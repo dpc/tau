@@ -173,7 +173,13 @@ Enable the whole Slack group, or grant `slack:profiles:read` or the exact scoped
 `slack_get_user_profile` tool.
 Input contains only `user_id`, for example `{"user_id":"U123456"}`. It accepts
 U/W accounts (including bots/apps), B workspace bot IDs, or retained same-agent
-opaque `slack-sender:…` references. A-prefixed app IDs are not account selectors.
+opaque `s:…` references. A-prefixed app IDs are not account selectors.
+Sender references are ten ASCII characters: `s:` and eight unpadded base64url
+characters. They are deterministic across restart, but retained locator authority
+does not survive restart. The bridge rejects detectable full-binding collisions;
+historical collisions remain possible with 48-bit hashes after all bindings
+expire. Old `slack-sender:…` values no longer work as tool selectors; use a fresh
+authorized read to obtain a current reference.
 Native IDs work without a cache. Opaque references resolve through current
 canonical live ownership or a 2,048-entry FIFO of historical/profile and native
 mention locators, scoped to the original agent and lifecycle.
@@ -210,11 +216,11 @@ subscription or SDK change.
 
 Supported avatars import automatically as original bytes through Artifact RPC.
 `avatar.status` is `available`, `not_provided`, `unsupported_origin` or
-`unavailable`. Available results include a bare key in `artifact`, `size`
+`unavailable`. Available results include a bare key in `artifact`, a `size`
 and an unverified `mime_type`. Inspect the avatar with a separately authorized
 image tool. The tool prefers the provider's original, otherwise its largest
-standard rendition. Transfers are credential-free, limited to 4 MiB/10 seconds,
-share the single binary slot with attachments, and reject redirects and encoded responses.
+standard rendition. Transfers are credential-free, limited to 4 MiB/10 seconds, share the
+single binary slot with attachments, and reject redirects and encoded responses.
 Supported HTTPS origins are exact `avatars.slack-edge.com` and narrow
 `secure.gravatar.com/avatar/<hash>` paths with bounded size/default queries.
 Other CDN hosts and default-avatar redirects are unavailable, not arbitrary-fetch
@@ -551,7 +557,7 @@ proactive posts and attachment comments: `<@U123>` or W account,
 recipient allowlist or fresh directory/membership check applies.
 Plain `@name` is not resolved; automatic name expansion remains disabled.
 Optional `mention_users` accepts 1–32 exact U/W IDs or current retained same-agent
-`slack-sender:…` account references (1–128 bytes each) and prepends native account
+`s:…` account references (1–128 bytes each) and prepends native account
 mentions. Bot accounts are allowed; B integrations are not account selectors.
 The bridge rejects unavailable, stale or other-agent references with categorical
 errors and no network I/O.
