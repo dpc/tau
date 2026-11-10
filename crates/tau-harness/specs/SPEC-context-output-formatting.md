@@ -22,6 +22,10 @@ Common anti-patterns include:
 
 An empty result is appropriate when there is nothing useful to report.
 
+Use the shortest practical unambiguous identifiers in model-visible tool inputs
+and outputs. Size them for their actual scope and lifetime, not an assumed need
+for long hashes.
+
 ## Envelopes
 
 Nearly every piece of data injected into an agent's context as a user prompt is wrapped in an XML-lite envelope to distinguish elements clearly and avoid confusion.

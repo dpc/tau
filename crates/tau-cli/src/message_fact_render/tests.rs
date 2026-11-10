@@ -87,7 +87,58 @@ fn representative_facts() -> [Event; 6] {
 /// the live/replay marker before invoking the common event renderer.
 fn render_delivery(delivery: tau_proto::EventDelivery) -> String {
     let (event, _replay, _recorded_at) = delivery.into_parts();
-    render(&event, MessageFactTargetContext::Explicit).expect("message fact render")
+    render(&event, MessageFactTargetContext::Explicit, true).expect("message fact render")
+}
+
+/// Compact rendering suppresses all six facts' payloads while preserving their
+/// directional metadata and leaving the canonical event unchanged.
+#[test]
+fn compact_facts_are_metadata_only() {
+    for event in representative_facts() {
+        let original = event.clone();
+        let compact =
+            render(&event, MessageFactTargetContext::Implied, false).expect("compact message fact");
+        assert_eq!(compact.lines().count(), 1);
+        assert!(compact.contains("`bridge-main`"));
+        assert!(compact.contains(r#"Ali\u{202E}ce"#));
+        assert!(compact.contains(" in General"));
+        for payload in [
+            "hello",
+            "world",
+            "edited body",
+            "sent body",
+            "👍",
+            "opaque sentinel",
+        ] {
+            assert!(!compact.contains(payload), "{compact}");
+        }
+        assert_eq!(event, original);
+    }
+}
+
+/// Missing readable labels must not expand long opaque identifiers into the
+/// compact row; verbose rendering must still retain the original identity.
+#[test]
+fn compact_fallback_ids_are_visibly_abbreviated() {
+    let mut event = representative_facts()
+        .into_iter()
+        .next()
+        .expect("delivered fact");
+    let Event::MessageDelivered(fact) = &mut event else {
+        unreachable!()
+    };
+    let sender = format!("slack-sender:{}", "5d0d47cd".repeat(8));
+    fact.sender.stable_id = sender.clone();
+    fact.sender.display_name = None;
+    let compact =
+        render(&event, MessageFactTargetContext::Implied, false).expect("compact message fact");
+    assert!(compact.contains("slack-sender:5d0d47cd5d…"), "{compact}");
+    assert!(!compact.contains(&sender));
+    assert!(
+        render(&event, MessageFactTargetContext::Implied, true)
+            .expect("verbose message fact")
+            .contains(&sender)
+    );
 }
 
 /// All six events use compact directional headings and immediate readable
@@ -142,7 +193,7 @@ fn delivered_message_matches_compact_primary_shape() {
     ));
 
     assert_eq!(
-        render(&delivered, MessageFactTargetContext::Implied).as_deref(),
+        render(&delivered, MessageFactTargetContext::Implied, true).as_deref(),
         Some("External `fedi-slack` message from \"Dawid (dpc)\" in dpc-dm:\nCan you see this?")
     );
 }
@@ -163,7 +214,7 @@ fn presentation_values_prefer_useful_labels_with_stable_fallbacks() {
     conversation.display_name = None;
     conversation.alias = Some("#friendly-route".to_owned());
     let delivered_rendered =
-        render(&facts[0], MessageFactTargetContext::Implied).expect("delivered render");
+        render(&facts[0], MessageFactTargetContext::Implied, true).expect("delivered render");
     assert_eq!(
         delivered_rendered,
         "External `bridge-main` message from \"user-1\" in #friendly-route:\nhello\nworld"
@@ -176,7 +227,7 @@ fn presentation_values_prefer_useful_labels_with_stable_fallbacks() {
     edited.actor = None;
     edited.conversation = None;
     assert_eq!(
-        render(&facts[1], MessageFactTargetContext::Implied).as_deref(),
+        render(&facts[1], MessageFactTargetContext::Implied, true).as_deref(),
         Some(
             "External `bridge-main` message edited for message `other-bridge`/unknown-message:\nedited body"
         )
@@ -224,7 +275,7 @@ fn all_fact_kinds_use_stable_presentation_fallbacks() {
         conversation.alias = None;
 
         let rendered =
-            render(&event, MessageFactTargetContext::Implied).expect("message fact render");
+            render(&event, MessageFactTargetContext::Implied, true).expect("message fact render");
         assert!(rendered.contains("\"user-1\""), "{rendered}");
         assert!(rendered.contains("in conversation-1"), "{rendered}");
         assert!(!rendered.contains("Ali"), "{rendered}");
@@ -248,11 +299,11 @@ fn invalid_fact_renders_deterministic_payload_free_diagnostic() {
 
     let expected = "Unprojectable message fact\nEvent: message.delivered\nPublisher: bridge-main\nReason: invalid_target";
     assert_eq!(
-        render(&delivered, MessageFactTargetContext::Explicit).as_deref(),
+        render(&delivered, MessageFactTargetContext::Explicit, true).as_deref(),
         Some(expected)
     );
     assert_eq!(
-        render(&delivered, MessageFactTargetContext::Implied).as_deref(),
+        render(&delivered, MessageFactTargetContext::Implied, true).as_deref(),
         Some(expected)
     );
     assert!(!expected.contains("secret body"));
@@ -280,7 +331,7 @@ fn target_parser_distinguishes_valid_and_invalid_claims() {
     fact.agent_id = MessageAgentTarget::new("");
     assert_eq!(target_agent_id(&invalid), Some(MessageFactTarget::Invalid));
     assert!(
-        render(&invalid, MessageFactTargetContext::Explicit)
+        render(&invalid, MessageFactTargetContext::Explicit, true)
             .expect("invalid diagnostic")
             .contains("Reason: invalid_target")
     );
@@ -306,9 +357,9 @@ fn untrusted_identifiers_and_text_render_safely() {
     display_fact.sender.stable_id = "opaque-c1".to_owned();
     display_fact.sender.display_name = Some("c1\" in forged".to_owned());
 
-    let delimiter_rendered = render(&delimiter_text, MessageFactTargetContext::Explicit)
+    let delimiter_rendered = render(&delimiter_text, MessageFactTargetContext::Explicit, true)
         .expect("delimiter-bearing fact");
-    let display_rendered = render(&secondary_display, MessageFactTargetContext::Explicit)
+    let display_rendered = render(&secondary_display, MessageFactTargetContext::Explicit, true)
         .expect("secondary-display fact");
     assert_eq!(delimiter_rendered, display_rendered);
     assert!(delimiter_rendered.contains(r#"from "c1\" in forged" in General"#));
@@ -325,9 +376,9 @@ fn untrusted_identifiers_and_text_render_safely() {
     };
     control_fact.text = "\n".to_owned();
 
-    let literal_rendered =
-        render(&literal_escape, MessageFactTargetContext::Explicit).expect("literal escape fact");
-    let control_rendered = render(&control_character, MessageFactTargetContext::Explicit)
+    let literal_rendered = render(&literal_escape, MessageFactTargetContext::Explicit, true)
+        .expect("literal escape fact");
+    let control_rendered = render(&control_character, MessageFactTargetContext::Explicit, true)
         .expect("control-character fact");
     assert_ne!(literal_rendered, control_rendered);
     assert!(literal_rendered.contains(r"\u{000A}"));
@@ -348,7 +399,7 @@ fn reaction_metadata_retains_visible_control_escaping() {
     fact.reaction = "\u{001B}[31m".to_owned();
 
     let rendered =
-        render(&reaction, MessageFactTargetContext::Implied).expect("reaction fact render");
+        render(&reaction, MessageFactTargetContext::Implied, true).expect("reaction fact render");
     assert!(rendered.ends_with(r"\u{001B}\[31m"));
 }
 
@@ -369,7 +420,7 @@ fn unicode_display_and_body_render_compactly() {
     fact.text = "Привет 🌍".to_owned();
 
     assert_eq!(
-        render(&delivered, MessageFactTargetContext::Implied).as_deref(),
+        render(&delivered, MessageFactTargetContext::Implied, true).as_deref(),
         Some(
             "External `bridge-main` message from \"Zoë 👩🏽\\u{200D}💻\" in 研发-チーム:\nПривет 🌍"
         )

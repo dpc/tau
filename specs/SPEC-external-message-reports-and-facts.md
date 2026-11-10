@@ -538,9 +538,11 @@ rendered system prompt outside the template.
 
 ## UI projection
 
-The CLI/UI consumes the same committed events and renders each type directly as
-a compact directional heading followed immediately by text or reaction content
-when applicable. The heading keeps the publisher inline and code-styled, uses
+The CLI/UI renders each committed event with a concise directional heading.
+Verbose mode follows the heading with text or reaction content when applicable.
+Compact mode shows one metadata row, as specified by
+[SPEC-tau-cli-transcript-context](../crates/tau-cli/specs/SPEC-tau-cli-transcript-context.md).
+The heading keeps the publisher inline and code-styled, uses
 `from`/`by`/`to` semantics appropriate to the fact, and includes the claimed Tau
 target when the containing view does not already imply it. Useful
 sender/actor/recipient and conversation display values are primary; their stable
@@ -553,7 +555,9 @@ its stable target reference as a fallback.
 The UI never infers verification, ownership, reply authority, or routing and
 never normally displays `extension_data`. All underlying typed fields remain in
 the committed event and raw inspection surfaces. Heading, routing, identifier,
-reaction, and diagnostic metadata use visible injective escaping. Text bodies
+reaction, and diagnostic metadata use visible injective escaping before
+compact-mode display abbreviation. Abbreviated labels are never routing
+identities. Text bodies
 instead preserve printable Unicode, spaces, tabs, and line feeds; omit complete
 terminal-control sequences; and omit nonrendering controls or format characters
 unless one replacement character is needed to keep visible text runs separate.

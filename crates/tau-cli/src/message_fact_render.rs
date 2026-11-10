@@ -179,11 +179,23 @@ pub(super) fn target_agent_id(event: &Event) -> Option<MessageFactTarget> {
 ///
 /// `target_context` identifies whether the containing transcript already names
 /// the claimed Tau target. Opaque extension data is intentionally never read.
-pub(super) fn render(event: &Event, target_context: MessageFactTargetContext) -> Option<String> {
+pub(super) fn render(
+    event: &Event,
+    target_context: MessageFactTargetContext,
+    verbose: bool,
+) -> Option<String> {
     let view = UiMessageFact::from_event(event)?;
     let classification = project_message_fact(event)
         .expect("the shared classifier recognizes every UI message fact variant");
     if let Err(reason) = classification {
+        if !verbose {
+            return Some(format!(
+                "Unprojectable {} from `{}`: {}",
+                view.event_name(),
+                compact_metadata(view.publisher().as_str()),
+                reason.as_str()
+            ));
+        }
         return Some(format!(
             "Unprojectable message fact\nEvent: {}\nPublisher: {}\nReason: {}",
             view.event_name(),
@@ -203,12 +215,22 @@ pub(super) fn render(event: &Event, target_context: MessageFactTargetContext) ->
         output.push(' ');
         output.push_str(preposition);
         output.push_str(" \"");
-        output.push_str(&escape_quoted(preferred_party_name(party)));
+        let name = preferred_party_name(party);
+        output.push_str(&if verbose {
+            escape_quoted(name)
+        } else {
+            compact_metadata(name).replace('"', r#"\""#)
+        });
         output.push('"');
     }
     if let Some(conversation) = view.conversation() {
         output.push_str(" in ");
-        push_context_value(&mut output, preferred_conversation_name(conversation));
+        let name = preferred_conversation_name(conversation);
+        if verbose {
+            push_context_value(&mut output, name);
+        } else {
+            push_compact_context_value(&mut output, name);
+        }
     }
     if !has_party
         && !has_conversation
@@ -217,11 +239,18 @@ pub(super) fn render(event: &Event, target_context: MessageFactTargetContext) ->
         output.push_str(" for message `");
         output.push_str(&escape(reference.publisher_extension_id.as_str()));
         output.push_str("`/");
-        push_context_value(&mut output, reference.message_id.as_str());
+        if verbose {
+            push_context_value(&mut output, reference.message_id.as_str());
+        } else {
+            push_compact_context_value(&mut output, reference.message_id.as_str());
+        }
     }
     if matches!(target_context, MessageFactTargetContext::Explicit) {
         output.push_str(" for Tau target ");
         push_context_value(&mut output, view.agent_id().as_str());
+    }
+    if !verbose {
+        return Some(output);
     }
     output.push(':');
     if let Some(text) = view.text() {
@@ -232,6 +261,24 @@ pub(super) fn render(event: &Event, target_context: MessageFactTargetContext) ->
         output.push_str(&escape(reaction));
     }
     Some(output)
+}
+
+/// Bound presentation labels, not routing identities, to leave room for the
+/// other endpoint and channel on a compact terminal row.
+fn compact_metadata(value: &str) -> String {
+    tau_term_screen::truncate_to_width(&escape(value), 24)
+}
+
+/// Preserve visible metadata boundaries even when labels are abbreviated.
+fn push_compact_context_value(output: &mut String, value: &str) {
+    let compact = compact_metadata(value);
+    if !value.is_empty() && value.chars().all(context_character_is_unambiguous) {
+        output.push_str(&compact);
+    } else {
+        output.push('"');
+        output.push_str(&compact.replace('"', r#"\""#));
+        output.push('"');
+    }
 }
 
 /// Choose a participant's useful display label, or its stable ID as fallback.

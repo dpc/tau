@@ -65,6 +65,13 @@ entries as headers without bodies and omits retained `WatchWorkStatus`
 transcript entries; the underlying event and hidden transcript state remain
 intact for verbose reprojection.
 
+In compact mode, external-message facts and extension-origin prompts retain one
+metadata row, with no body or reaction payload. Prefer readable participant and
+conversation labels over opaque IDs. Compact labels may be abbreviated for
+display, but are never used as routing identities. Verbose mode restores the
+full existing projection. Live delivery, replay, and hidden transcripts use the
+same rule without changing provider context.
+
 Internal prompt facts use their typed `submission_source` at the same live or
 replay position. `Extension { name }` renders once as an attributed message;
 typed `HarnessInternal` renders its plain payload in the dedicated

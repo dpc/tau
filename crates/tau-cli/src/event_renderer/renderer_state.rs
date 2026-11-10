@@ -242,6 +242,9 @@ pub(super) struct TranscriptHistoryState {
     pub(super) diagnostic_history: Vec<DiagnosticBlockEntry>,
     /// Harness-internal prompt blocks.
     pub(super) internal_prompt_history: Vec<InternalPromptBlockEntry>,
+    /// Canonical external facts and extension prompts retained across mode
+    /// changes.
+    pub(super) external_message_history: Vec<ExternalMessageBlockEntry>,
 }
 
 /// Status counters and activity owned by one transcript.

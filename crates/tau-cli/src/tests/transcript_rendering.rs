@@ -2674,11 +2674,11 @@ fn live_markdown_blank_line_seal_does_not_full_redraw_scrollback() {
     assert_eq!(handle.full_render_count(), full_render_count);
 }
 
-/// The compact delivered-message shape wraps naturally at narrow terminal
+/// The verbose delivered-message shape wraps naturally at narrow terminal
 /// widths, preserves its immediate body, and styles only publisher provenance
 /// as inline code.
 #[test]
-fn compact_message_fact_wraps_at_narrow_width_with_code_styled_publisher() {
+fn verbose_message_fact_wraps_at_narrow_width_with_code_styled_publisher() {
     let (_term, handle, vt) = setup(28, 20);
     let mut renderer = EventRenderer::new(
         handle.clone(),
@@ -2734,6 +2734,83 @@ fn compact_message_fact_wraps_at_narrow_width_with_code_styled_publisher() {
             vt.cell_style(publisher_row, external_col).0,
             "publisher should use the inline-code foreground; rows={rows:?}"
         );
+    }
+}
+
+/// Compact external facts stay on one row at narrow widths, never render body
+/// canaries, and restore bodies on verbose reprojection after replay or a
+/// switch.
+#[test]
+fn compact_external_messages_reproject_without_payloads() {
+    for replay in [false, true] {
+        for width in [28, 120] {
+            let (_term, handle, vt) = setup(width, 24);
+            let mut renderer = EventRenderer::new(
+                handle.clone(),
+                tau_cli_term::CompletionData::new(),
+                cli_test_theme(),
+            );
+            renderer
+                .agent_navigation()
+                .lock()
+                .expect("agent navigation lock")
+                .mark_live(agent_id("selected-agent"));
+            renderer.switch_agent(agent_id("selected-agent"));
+            renderer.toggle_verbose_mode();
+            sync(&handle);
+            let initial_rows = visible_lines(&vt, width).len();
+            let event = Event::MessageDelivered(tau_proto::MessageDelivered::new(
+                tau_proto::MessagePublisherId::parse("fedi-slack").expect("valid publisher"),
+                tau_proto::MessageAgentTarget::new("selected-agent"),
+                tau_proto::MessageFactId::new("opaque-message"),
+                tau_proto::MessageParty {
+                    stable_id: format!("slack-sender:{}", "5d0d47cd".repeat(8)),
+                    display_name: Some("Dawid".to_owned()),
+                    sender_auth: None,
+                    sender_trust: None,
+                },
+                Some(tau_proto::MessageConversation {
+                    stable_id: "opaque-channel".to_owned(),
+                    display_name: Some("project-manifold".to_owned()),
+                    alias: None,
+                }),
+                "EXTERNAL_BODY_CANARY\nEXTERNAL_SECOND_LINE",
+            ));
+            let original = event.clone();
+            if replay {
+                renderer.handle_recorded_at(&event, tau_proto::UnixMicros::new(1));
+            } else {
+                renderer.handle(&event);
+            }
+            sync(&handle);
+            let compact = visible_lines(&vt, width);
+            assert_eq!(compact.len(), initial_rows + 1, "{compact:?}");
+            assert_eq!(
+                compact.iter().filter(|line| line.contains("■")).count(),
+                1,
+                "{compact:?}"
+            );
+            assert!(!vt.scrollback_contains(width, 100, "EXTERNAL_BODY_CANARY"));
+            assert!(!vt.scrollback_contains(width, 100, "EXTERNAL_SECOND_LINE"));
+            assert!(!vt.scrollback_contains(width, 100, "slack-sender:"));
+            if width == 120 {
+                assert!(
+                    compact.iter().any(|line| line.trim_end()
+                        == "■ External `fedi-slack` message from \"Dawid\" in project-manifold"),
+                    "{compact:?}"
+                );
+            }
+            renderer.switch_agent(agent_id("other"));
+            renderer.toggle_verbose_mode();
+            renderer.switch_agent(agent_id("selected-agent"));
+            sync(&handle);
+            assert!(vt.screen_contains(width, "EXTERNAL_BODY_CANARY"));
+            assert!(vt.screen_contains(width, "EXTERNAL_SECOND_LINE"));
+            renderer.toggle_verbose_mode();
+            sync(&handle);
+            assert_eq!(visible_lines(&vt, width), compact);
+            assert_eq!(event, original);
+        }
     }
 }
 

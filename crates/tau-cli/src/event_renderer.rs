@@ -429,6 +429,16 @@ struct InternalPromptBlockEntry {
     projection: InternalPromptProjection,
 }
 
+/// An external message's two display projections retained for mode changes.
+struct ExternalMessageBlockEntry {
+    /// Position-stable block in its owning transcript.
+    block_id: tau_cli_term::BlockId,
+    /// Escaped metadata only; never includes message payload.
+    compact: String,
+    /// Original verbose projection, including the body.
+    verbose: String,
+}
+
 /// Typed human projection of one model-facing internal prompt.
 enum InternalPromptProjection {
     /// A generic prompt whose authenticated source controls its verbose
@@ -3209,6 +3219,12 @@ impl EventRenderer {
             self.resources.handle.set_block(
                 entry.block_id,
                 self.render_internal_prompt_projection(&entry.projection),
+            );
+        }
+        for entry in &self.transcript.history.external_message_history {
+            self.resources.handle.set_block(
+                entry.block_id,
+                self.external_message_block(&entry.compact, &entry.verbose),
             );
         }
         self.rerender_live_thinking();
@@ -6130,13 +6146,46 @@ impl EventRenderer {
         } else {
             path_crate_message_fact_render::MessageFactTargetContext::Explicit
         };
-        let Some(rendered) = crate::message_fact_render::render(event, target_context) else {
+        let Some(verbose) = crate::message_fact_render::render(event, target_context, true) else {
             return false;
         };
-        self.resources
-            .handle
-            .print_output("message-fact", self.submitted_message_fact_block(rendered));
+        let compact = crate::message_fact_render::render(event, target_context, false)
+            .expect("both projections recognize the same message facts");
+        self.print_external_message("message-fact", compact, verbose);
         true
+    }
+
+    /// Retain both human projections without changing canonical message data.
+    fn print_external_message(&mut self, label: &str, compact: String, verbose: String) {
+        let block_id = self
+            .resources
+            .handle
+            .print_output(label, self.external_message_block(&compact, &verbose));
+        self.transcript
+            .history
+            .external_message_history
+            .push(ExternalMessageBlockEntry {
+                block_id,
+                compact,
+                verbose,
+            });
+    }
+
+    /// Compact external messages occupy one width-adaptive row, including after
+    /// a terminal resize; verbose messages retain the full existing rendering.
+    fn external_message_block(&self, compact: &str, verbose: &str) -> tau_cli_term::StyledBlock {
+        if self.presentation.verbose_mode {
+            return self.submitted_message_fact_block(verbose.to_owned());
+        }
+        let block = self.submitted_message_fact_block(compact.to_owned());
+        let mut line = tau_cli_term::PriorityLine::new();
+        line.push_truncated(
+            tau_cli_term::PriorityLinePriority::new(0),
+            tau_cli_term::PriorityLineAlignment::Left,
+            block.content.clone(),
+            tau_cli_term::PriorityLineTruncation::new(1, usize::MAX),
+        );
+        block.priority_line(line)
     }
 
     fn trace_unhandled_event(event: &Event) {
@@ -6798,11 +6847,13 @@ impl EventRenderer {
         text: &str,
     ) -> bool {
         match submission_source {
-            tau_proto::PromptSubmissionSource::Extension { .. } => {
-                let block = self.render_source_aware_prompt_block(submission_source, text);
-                self.resources
-                    .handle
-                    .print_output("extension-prompt", block);
+            tau_proto::PromptSubmissionSource::Extension { name } => {
+                let compact = format!(
+                    "External `{}` message",
+                    tau_proto::visible_escape_metadata(name.as_str())
+                );
+                let verbose = format!("{compact}:\n{text}");
+                self.print_external_message("extension-prompt", compact, verbose);
                 true
             }
             tau_proto::PromptSubmissionSource::HarnessInternal => {
@@ -6833,14 +6884,13 @@ impl EventRenderer {
         text: &str,
     ) -> tau_cli_term::StyledBlock {
         match submission_source {
-            tau_proto::PromptSubmissionSource::Extension { name } => self.marked_plain_block(
-                tau_themes::names::SYSTEM_INFO,
-                crate::transcript_markers::MESSAGE,
-                format!(
-                    "External `{}` message:\n{text}",
+            tau_proto::PromptSubmissionSource::Extension { name } => {
+                let compact = format!(
+                    "External `{}` message",
                     tau_proto::visible_escape_metadata(name.as_str())
-                ),
-            ),
+                );
+                self.external_message_block(&compact, &format!("{compact}:\n{text}"))
+            }
             tau_proto::PromptSubmissionSource::HarnessInternal
                 if self.presentation.verbose_mode && self.presentation.show_internal_prompts =>
             {

@@ -667,10 +667,15 @@ fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
     sync(&handle);
     assert!(!vt.screen_contains(100, "harness submitted payload"));
     assert!(!vt.screen_contains(100, "harness steered payload"));
+    assert!(!vt.screen_contains(100, "extension submitted payload"));
+    assert!(!vt.screen_contains(100, "extension steered payload"));
+    assert!(vt.screen_contains(100, "External `std-swarm` message"));
     renderer.toggle_verbose_mode();
     sync(&handle);
     assert!(vt.screen_contains(100, "harness submitted payload"));
     assert!(vt.screen_contains(100, "harness steered payload"));
+    assert!(vt.screen_contains(100, "extension submitted payload"));
+    assert!(vt.screen_contains(100, "extension steered payload"));
 
     renderer.apply_setting("show-internal-prompts", "off");
     sync(&handle);
