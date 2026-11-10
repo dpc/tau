@@ -41,6 +41,11 @@ function job_lint() {
     selfci step fail
   fi
 
+  selfci step start "Linked Specs project skills"
+  if ! nix build -L --no-link .#linked-specs-skills-check; then
+    selfci step fail
+  fi
+
   selfci step start "quota extractor fixtures"
   if ! nix shell .#diagnostics -c tau-diagnostics-cargo test --manifest-path .agents/skills/tau-qodq/extract_quota.rs; then
     selfci step fail

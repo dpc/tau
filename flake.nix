@@ -9,6 +9,10 @@
       url = "github:dpc/flakebox?rev=105902c66930a9e6a874d27ea8430e8f8db864d7";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    linked-specs-skills = {
+      url = "git+https://radicle.dpc.pw/z2HR882B4c4mTdAgdt4SozpdeTuMf.git";
+      flake = false;
+    };
     tau-ext-rostra.url = "git+https://radicle.dpc.pw/z4LrrRivcgNjJii5wzbjTvA8ttt6o.git?ref=main";
     tau-ext-slack.url = "git+https://radicle.dpc.pw/z3NJhEtKWCbHPa28wDQSYJ8eEfBjg.git?ref=master";
     tau-ext-telegram.url = "git+https://radicle.dpc.pw/z3sPdSePnxtBvP9pTLwUwVgpMU68r.git?ref=main";
@@ -31,6 +35,7 @@
       nixpkgs,
       flake-utils,
       flakebox,
+      linked-specs-skills,
       tau-ext-pim,
       tau-ext-rostra,
       tau-ext-slack,
@@ -58,6 +63,9 @@
         cargoCrap = pkgs.callPackage ./nix/pkgs/cargo-crap.nix { };
         selfciPkg = selfci.packages.${system}.default;
         selfciMq = selfci.packages.${system}.mq;
+        projectSkills = pkgs.callPackage ./nix/pkgs/linked-specs-skills.nix {
+          source = linked-specs-skills;
+        };
         # Reuse the locked Fenix nightly without changing the workspace toolchain.
         diagnostics = pkgs.writeShellApplication {
           name = "tau-diagnostics-cargo";
@@ -606,6 +614,7 @@
       in
       {
         packages = {
+          linked-specs-skills-check = projectSkills.check;
           default = tauPackage;
           tau = tauPackage;
           site = site;
@@ -643,6 +652,7 @@
         };
 
         checks = {
+          linked-specs-skills = projectSkills.check;
           tau-version = tauPackage.passthru.tests.version;
           tau-provenance = pkgs.runCommand "tau-package-provenance" { nativeBuildInputs = [ tauPackage ]; } ''
             tau --version | grep -qF '(${tauBuildRevisionDisplay},'
@@ -670,6 +680,9 @@
             pkgs.python3
             selfciPkg
           ];
+          shellHook = ''
+            ${projectSkills.install}/bin/install-linked-specs-skills
+          '';
         };
       }
     );
