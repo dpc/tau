@@ -20,9 +20,10 @@ When a release changes the complete closure, publish `dpc-tau-actions` and
 
 ## Package and protocol versions
 
-### Source SDK 0.32.0: compact connection display
+### Published SDK 0.32.0: compact connection display
 
-Proto and client 0.32.0 use protocol **23.4**. `MessageDelivered` adds optional
+`dpc-tau-proto` and `dpc-tau-client` 0.32.0 use protocol **23.4**.
+`MessageDelivered` adds optional
 `connection_id: Option<std::num::NonZeroU64>`; constructors default it to `None`.
 The wire value is a positive integer, rendered as a decimal `connection_id`
 attribute of at most 20 digits instead of `sender_ref`. Canonical sender identity
@@ -31,15 +32,39 @@ sender, and grants no routing authority. Its publisher owns allocation and
 lookup and must never reassign it to a different connection.
 
 Acceptance freezes the first display snapshot, including absence. A retry that
-changes only this field matches without another fact or wake. All previous v2
-digest inputs remain unchanged; canonical sender, body, notice, and other
+changes only `connection_id` matches without another fact or wake. All previous
+v2 digest inputs remain unchanged; canonical sender, body, notice, and other
 content still participate. Both SDK acceptance methods reject connection-bearing
 requests below 23.4, retain notice-only support on 23.3, and plain acceptance on
 23.2 within major 23. Ordinary report producers must check Configure themselves
 if they require the compact display.
 
-This is source release preparation, not a registry publication or runtime
-activation record. Published 0.31.0 artifacts and tags remain immutable.
+Proto and then client were published on November 10, 2026 from
+`460196c1707ddc1d0fb837445cf14131fef60821`. Independent source review, full
+SelfCI, archive-consumer checks on Rust 1.91, and locked, verified publish
+dry-runs passed before publication.
+
+Both official sparse-index entries are unyanked. The downloaded registry archives
+match the candidate archives byte-for-byte, and their clean Cargo VCS metadata
+identifies that exact source. Every packaged source file matches that source.
+The client pins proto at `=0.32.0`; actions and blocking-notify-channel remain at `=0.1.0`.
+
+| Package | Registry archive SHA-256 |
+| --- | --- |
+| `dpc-tau-proto` | `fc5cd9fbcf1499f4df1cc7dc105b846b202dd9d595a97c51e619562cdd1b99d5` |
+| `dpc-tau-client` | `155907f99de9527892f77c948aef3f6fec2f6a4e86b9d1d5d5a84811b5a2d70a` |
+
+The registry-only consumer passed all 23 tests on Rust 1.91 with an initially
+empty `CARGO_HOME` and no local dependency patches. Its wire checks exercise
+both acceptance methods across connection-bearing 23.4, notice-only 23.3,
+and plain 23.2 requests.
+
+After registry verification, the `dpc-tau-proto-v0.32.0` and
+`dpc-tau-client-v0.32.0` tags were pushed and verified at that exact source on
+GitHub and the Radicle publishing namespace. This acceptance record does not
+change the tagged source or registry bytes. Published 0.31.0 artifacts and tags remain
+immutable. This SDK-only release does not advance trunk, publish the application,
+or activate any runtime.
 
 ### Published SDK 0.31.0: context-scoped incoming guidance
 
