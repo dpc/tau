@@ -78,7 +78,7 @@ expected_internal_dependencies = {
     },
     "dpc-tau-client": {
         "dpc-tau-blocking-notify-channel": "=0.1.0",
-        "dpc-tau-proto": "=0.34.0",
+        "dpc-tau-proto": "=0.35.0",
     },
 }
 
@@ -201,7 +201,7 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(24, 1));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(25, 0));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
 }
 
@@ -446,6 +446,7 @@ fn packaged_sdk_preserves_discovery_context() {
     let item = DiscoveryContextItem {
         identity: "skill:example".into(),
         version: "example-version".into(),
+        authority: ContextAuthority::ToolData,
         content: "Example skill advertisement".into(),
     };
     let delivery = DiscoveryContextDelivery {
@@ -976,6 +977,7 @@ fn packaged_sdk_preserves_original_discovery_paths() {
     let file = tau_proto::DiscoveryAgentsFile {
         file_path: "/resolved/AGENTS.md".into(),
         display_path: Some("/original/AGENTS.md".into()),
+        scope: tau_proto::DiscoveryScope::Other,
         content: "instructions".into(),
     };
     let encoded = tau_proto::encode_message_to_vec(&file).expect("discovery file should encode");

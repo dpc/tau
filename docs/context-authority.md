@@ -70,9 +70,9 @@ source items keep their roles; generated narratives are not System.
 
 ## Producer API changes
 
-Protocol 25.0 and source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.35.0
-require these changes. The SDKs have not been published, and the source changes
-have not been activated.
+Protocol 25.0 and the published `dpc-tau-proto` and `dpc-tau-client` 0.35.0
+SDKs require these changes. Publishing the SDKs does not activate the source
+changes in running harnesses or extensions.
 
 - `ContextRole::ToolData` adds a canonical serialized message role.
 - `TrustedInternalSpan` and `ContentPart::HarnessInternalText` carry required

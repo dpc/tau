@@ -53,6 +53,30 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Published SDK 0.35.0: coherent context producers and authority
+
+`dpc-tau-proto` and `dpc-tau-client` **0.35.0** use protocol **25.0**.
+Both packages were published from reviewed, SelfCI-tested revision
+`e6b1531129a10c88fb4f813275b83d84d938d6aa`. The client requires proto
+`=0.35.0`. Both official sparse-index entries are unyanked. The downloaded
+registry archives match their index checksums, identify that clean revision in
+Cargo VCS metadata, and contain byte-identical Rust sources.
+
+| Package | Registry archive SHA-256 |
+| --- | --- |
+| `dpc-tau-proto` | `06a59b12844efe0a344fbd1a5835d07083cbc89409f099ad010b84b37bd70b5b` |
+| `dpc-tau-client` | `6985e2d58b5b0590ab1a2607adb3ae9089e73f42d43d52cafee5a624c00566d4` |
+
+This release combines shared `ContextMessage`/`ContextNotice` producer content,
+typed `ToolOutput` and process/retention metadata, canonical `WorkStatusSnapshot`,
+and explicit context authority and discovery scope. Extension producers must
+migrate together; there is no compatibility inference. See
+[context authority](context-authority.md) for the source classifications and
+`InternalPromptContent::Notice` versus `Data` migration.
+
+This SDK-only publication does not imply an application release, installation,
+runtime activation, restart, or out-of-tree extension migration.
+
 ### Published SDK 0.32.0: compact connection display
 
 `dpc-tau-proto` and `dpc-tau-client` 0.32.0 use protocol **23.4**.
