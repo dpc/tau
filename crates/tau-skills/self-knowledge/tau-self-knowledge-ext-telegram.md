@@ -12,9 +12,9 @@ Tau supervises it over stdio. The
 owns setup and operational documentation. Its Cargo README installation
 instructions depend on future registry publication.
 
-For Tau protocol 23.1, rebuild the bridge and gateway with registry
-`dpc-tau-client`/`dpc-tau-proto` 0.29.0 and update them with a compatible harness
-before separately authorized activation. Older-protocol bridges fail before
+For Tau protocol 25.0, rebuild the bridge and gateway with registry
+`dpc-tau-client`/`dpc-tau-proto` pinned to exact `=0.35.0`. Update them with a
+compatible harness before separately authorized activation. Older-protocol bridges fail before
 configuration; changing the advertised version is not migration.
 The authenticated gateway protocol remains 0.
 
@@ -43,8 +43,9 @@ capabilities. Only the outer message controls admission, `/to`, routes and menti
 Context remains frozen through retries/ACKs; parent changes do not refresh it.
 Optional context may shrink or disappear to preserve the outer body.
 
-The SDK 0.29.0 migration preserves this text suffix; the producer does not use
-typed `quoted_message` parts.
+The producer preserves this bounded, escaped descriptive suffix as message-body
+data. It does not populate typed `reply_context` or cause a separate
+`quoted_message` projection.
 This adds no native per-message send routing.
 
 ## Gateway modes

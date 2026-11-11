@@ -12,9 +12,10 @@ description: Use when configuring, operating, or troubleshooting Tau std-zulip, 
 owns operational, security and routing documentation.
 
 The bridge uses bot email/API-key HTTP Basic authentication, queue registration
-and long polling, not webhooks. The linked-message producer uses registry
-SDK 0.29.1 and protocol 23.1. Rebuild all peers with compatible SDKs before
-separately authorized activation. Route changes do not fix a wire-version mismatch.
+and long polling, not webhooks. For protocol 25.0, rebuild the linked-message
+producer with registry `dpc-tau-client`/`dpc-tau-proto` pinned to exact `=0.35.0`.
+Rebuild all peers with compatible SDKs before separately authorized activation.
+Route changes do not fix a wire-version mismatch.
 
 ## Configuration and routing
 
@@ -89,7 +90,7 @@ unloaded saved agents are not force-loaded.
 
 ### Opt-in canonical-main receiver
 
-`target: canonical_main` requires the SDK's compiled protocol major, currently 23,
+`target: canonical_main` requires the SDK's compiled protocol major, currently 25,
 and accepts all minors within that major. The guard rejects missing or other
 majors before submission.
 With automatic registration, admitted input can create a missing main without a

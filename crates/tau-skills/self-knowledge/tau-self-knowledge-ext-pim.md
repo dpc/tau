@@ -9,9 +9,14 @@ advertise: false
 `std-pim` runs the separately installed `tau-ext-pim` executable. It provides
 split email/calendar tools and `:email` / `:calendar` approval actions.
 
-For Tau protocol 23.1, rebuild the extension with registry SDK crates
-`dpc-tau-client`/`dpc-tau-proto` pinned to 0.29.0 and update it with the harness
-before separately authorized activation.
+For Tau protocol 25.0, rebuild the extension with registry SDK crates
+`dpc-tau-client`/`dpc-tau-proto` pinned to exact `=0.35.0`. Update it with the
+harness before separately authorized activation.
+
+Producers use explicit native `ToolOutput`: list headers and rows are presentation,
+separate from machine data. Pagination uses `page_truncated`, not rendering
+omission or saved-output facts. Provider text remains tool data, not a configured
+notice or instruction.
 Older-protocol binaries are rejected before configuration; changing the advertised
 version alone is not a migration. The old `std-email` standard-instance alias
 is removed; rename it to `std-pim`. PIM configuration accepts only the nested

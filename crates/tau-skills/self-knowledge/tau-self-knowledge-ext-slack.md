@@ -21,8 +21,19 @@ as `disable_tools: ["fedi_slack_join_room"]` apply after group grants, but expli
 `enable_tools` entries can re-enable them. Existing whole-group grants gain tools
 that were previously outside the group; review those grants before upgrading.
 Grouping changes no receiver, route, sender, installation or OAuth policy.
-Slack text is always untrusted external content. This source uses published Tau
-SDK 0.29.1 and protocol 23.1. It requires a protocol-23-compatible harness.
+Slack text is always untrusted external content.
+
+For protocol 25.0, rebuild with registry `dpc-tau-client`/`dpc-tau-proto` pinned
+to exact `=0.35.0` and a protocol-25-compatible harness before separately
+authorized activation.
+
+Tool results present complete public records as explicit JSON bodies, separate
+from machine data. Historical text and profile metadata remain untrusted
+ToolData, not local guidance. Partial sharing, uncertain copy counts and
+retirement outcomes remain visible. Inventory pages may contain fewer rows to
+keep the full encoded result within 24 KiB. This migration changes no tool grants,
+sender references, routing or activation behavior.
+
 New original and avatar imports use anonymous metadata-bound artifact identity;
 outgoing originals verify complete descriptors, including historical payload-only
 objects. Local byte limits and tool grants remain unchanged.
@@ -239,7 +250,7 @@ immutable creation-role constraint. Defaults are automatic registration off,
 ordinary target, and no role constraint. Startup uses Select only; fully admitted
 plain input may use Ensure to create main without an explicit role or bootstrap
 prompt.
-Canonical-main targeting requires advertised protocol 23.x,
+Canonical-main targeting requires advertised protocol 25.x,
 never selects an ordinary substitute, and cannot replace an unavailable bound main.
 Configured manual registration uses exact harness caller validation with the same
 constraints. Automatic mode rejects unregister; disable it in configuration and
@@ -394,8 +405,8 @@ configured message limit. No new Slack scopes, configuration or tools are needed
 for uploads. **Permission broadening:** `slack:send`, exact scoped send grants and
 the ordinary Slack group now permit both text and files. Remove the obsolete
 `slack_send_attachment`/`slack:attach` grants and review former text-only roles
-before upgrading. SDK 0.21 cannot enforce an independent upload grant on this
-single tool; no duplicate tool or upload configuration switch is retained.
+before upgrading. This unified tool has no independent upload grant;
+no duplicate tool or upload configuration switch is retained.
 Add the scope and reinstall/re-authorize separately; source support
 does not prove live OAuth permissions. No new events or `files:read` are needed.
 

@@ -12,10 +12,10 @@ Tau supervises it over stdio. The
 [standalone project](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az4LrrRivcgNjJii5wzbjTvA8ttt6o)
 owns operational documentation.
 
-For Tau protocol 23.1, rebuild with registry `dpc-tau-client`/`dpc-tau-proto`
-0.29.0. Update the extension with the harness before separately authorized
-activation. Older-protocol binaries fail before configuration.
-Declaration inspection needs no secrets/state and starts no network work.
+For Tau protocol 25.0, rebuild with registry `dpc-tau-client`/`dpc-tau-proto`
+pinned to exact `=0.35.0`. Update the extension with the harness before
+separately authorized activation. Older-protocol binaries fail before
+configuration. Declaration inspection needs no secrets/state and starts no network work.
 
 One instance owns one Rostra identity and private durable local view. Transport
 uses relay-only Iroh and Pkarr HTTPS/DNS discovery, not direct peer IPs.

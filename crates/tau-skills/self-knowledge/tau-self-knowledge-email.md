@@ -103,6 +103,8 @@ sources are rejected.
 List results contain headers such as `format: ...`, a blank line, then
 unindented rows. Pass the leading message UID as `email_id` and folder IDs
 unchanged. `email_read` attachment metadata is structured detail, not a list.
+Pagination uses `page_truncated` and `next_cursor` when available; it is not
+rendering omission or a saved-output claim.
 
 
 ## Secrets
