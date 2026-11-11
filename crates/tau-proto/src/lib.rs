@@ -69,6 +69,7 @@ mod protocol_version;
 mod provider_cache_policy;
 mod provider_capture_attribution;
 pub use provider_capture_attribution::{CacheOperationId, ProviderCaptureAttribution};
+mod output_retention;
 mod provider_cache_privacy;
 mod provider_cache_quota;
 mod provider_cache_usage;
@@ -76,12 +77,14 @@ mod provider_quota;
 mod provider_quota_clock;
 mod provider_quota_sequence;
 mod reasoning_effort;
+mod shell_process_facts;
 mod shell_process_outcome;
 mod suggestion;
 mod token_count;
 mod token_usage;
 mod tool_name_prefix;
 mod tool_output;
+mod tool_output_content;
 use std::io::{BufReader, Cursor, Read, Write};
 use std::marker::PhantomData;
 
@@ -115,6 +118,7 @@ pub use message_reply_context::*;
 pub use messages::*;
 pub use notice_role::*;
 pub use observation::*;
+pub use output_retention::*;
 pub use passive_context::*;
 pub use prompt_envelope::*;
 pub use prompt_fragment::*;
@@ -132,6 +136,7 @@ pub use provider_quota_sequence::ProviderQuotaSequence;
 pub use reasoning_effort::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+pub use shell_process_facts::*;
 pub use shell_process_outcome::*;
 pub use suggestion::*;
 pub use tau_actions::*;
@@ -141,6 +146,7 @@ pub use tool_name_prefix::{
     InvalidToolNamePrefix, ToolNameCompositionError, ToolNamePrefix, ToolNameTarget,
 };
 pub use tool_output::*;
+pub use tool_output_content::*;
 
 /// Current harness-peer wire and extension-visible event contract revision.
 ///

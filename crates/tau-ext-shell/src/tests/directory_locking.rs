@@ -583,10 +583,10 @@ fn workdir_without_path_reports_current_status_without_mutation() {
         }
     };
     assert_eq!(
-        tau_proto::cbor_text_field(&result.result, "path"),
-        Some(remembered.path().display().to_string())
+        crate::test_output::text(&result.result, "path"),
+        Some(remembered.path().to_str().expect("UTF-8 temporary path"))
     );
-    assert_eq!(tau_proto::cbor_text_field(&result.result, "status"), None);
+    assert_eq!(crate::test_output::text(&result.result, "status"), None);
 }
 
 /// Malformed present metadata must fail closed while an absolute setter remains
@@ -2768,11 +2768,11 @@ fn locked_apply_patch_reports_uncovered_target_and_held_manual_coverage() {
                 assert_eq!(error.message, "dir-lock-outside-coverage");
                 let details = error.details.as_ref().expect("lock coverage diagnostics");
                 assert_eq!(
-                    tau_proto::cbor_text_field(details, "requested_directory").as_deref(),
+                    crate::test_output::text(details, "requested_directory"),
                     Some(root.to_str().unwrap())
                 );
                 assert_eq!(
-                    tau_proto::cbor_text_field(details, "blocking_directory").as_deref(),
+                    crate::test_output::text(details, "blocking_directory"),
                     Some(project.to_str().unwrap())
                 );
                 break;

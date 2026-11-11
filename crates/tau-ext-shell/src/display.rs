@@ -28,6 +28,24 @@ impl ErrorExplanation for tau_proto::ToolError {
 /// Read the diagnostic payload without conflating it with metadata headers.
 #[cfg(test)]
 fn diagnostic_output(details: Option<&CborValue>) -> String {
+    if let Some(value) = details
+        && let Ok(output) = tau_proto::ToolOutput::from_cbor(value)
+    {
+        return if output
+            .headers()
+            .iter()
+            .any(|header| header.key == "context_line_number")
+        {
+            output
+                .body_text()
+                .split("\n\n")
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            output.body_text().to_owned()
+        };
+    }
     let Some(CborValue::Map(entries)) = details else {
         return String::new();
     };
@@ -80,10 +98,12 @@ impl ToolFailure {
         let status_text = error_chip_text(&message);
         Self {
             message: "shell-tool-failed".to_owned(),
-            details: Some(Box::new(CborValue::Map(vec![(
-                CborValue::Text("output".to_owned()),
-                CborValue::Text(message),
-            )]))),
+            details: Some(Box::new(
+                tau_proto::ToolOutput::new()
+                    .body(message)
+                    .into_cbor()
+                    .expect("valid diagnostic output"),
+            )),
             display: Box::new(ToolUseState {
                 status: ToolUseStatus::Error,
                 status_text,
@@ -114,27 +134,24 @@ impl ToolFailure {
     /// Retain the diagnostic while adding structured evidence and recovery
     /// text.
     pub fn with_details(mut self, details: CborValue) -> Self {
-        let mut details = details;
-        if let (Some(previous), CborValue::Map(entries)) = (&self.details, &mut details)
-            && let CborValue::Map(previous) = previous.as_ref()
-        {
-            for (key, value) in previous {
-                if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| k == key) {
-                    if matches!(key, CborValue::Text(key) if key == "output")
-                        && let (CborValue::Text(before), CborValue::Text(after)) = (value, existing)
-                    {
-                        if after.is_empty() {
-                            *after = before.clone();
-                        } else if !before.is_empty() {
-                            *after = format!("{before}\n\n{after}");
-                        }
-                    }
-                } else {
-                    entries.push((key.clone(), value.clone()));
-                }
-            }
-        }
-        self.details = Some(Box::new(details));
+        let output = tau_proto::ToolOutput::from_cbor(&details)
+            .expect("in-tree shell diagnostic producers use explicit ToolOutput");
+        let previous = self
+            .details
+            .as_deref()
+            .map(|value| tau_proto::ToolOutput::from_cbor(value).expect("explicit diagnostic"))
+            .map(|output| output.body_text().to_owned())
+            .unwrap_or_default();
+        let body = if previous.is_empty() {
+            output.body_text().to_owned()
+        } else if output.body_text().is_empty() {
+            previous
+        } else {
+            format!("{previous}\n\n{}", output.body_text())
+        };
+        self.details = Some(Box::new(
+            output.body(body).into_cbor().expect("valid diagnostic"),
+        ));
         self
     }
 
@@ -191,6 +208,57 @@ pub(crate) fn ok_display(args: impl Into<String>) -> ToolUseState {
 /// This consumes only the tool's own structured result metadata. Normal
 /// untruncated displays stay unchanged, and an existing command body survives.
 pub(crate) fn describe_output_limits(display: &mut ToolUseState, result: &CborValue) {
+    if let Ok(output) = tau_proto::ToolOutput::from_cbor(result) {
+        let headers = output.headers();
+        let header = |key| {
+            headers
+                .iter()
+                .find(|header| header.key == key)
+                .map(|header| header.value.as_str())
+        };
+        let truncated = output
+            .retention()
+            .is_some_and(|retention| retention.omission.is_some());
+        let limited = header("limit_reached") == Some("true");
+        let invalid_utf8 = header("valid_utf8") == Some("false");
+        if truncated {
+            display.info_chips.push("truncated".to_owned());
+        } else if limited {
+            display.info_chips.push("limit reached".to_owned());
+        }
+        if invalid_utf8 {
+            display.info_chips.push("invalid UTF-8".to_owned());
+        }
+        let facts = headers
+            .iter()
+            .filter(|header| {
+                matches!(
+                    header.key.as_str(),
+                    "total_lines"
+                        | "total_bytes"
+                        | "full_output_path"
+                        | "saved_output_path"
+                        | "saved_output_truncated"
+                        | "saved_output_bytes"
+                        | "saved_output_unavailable"
+                        | "limit_reached"
+                )
+            })
+            .map(|header| format!("{}: {}", header.key, header.value))
+            .collect::<Vec<_>>();
+        if !facts.is_empty() {
+            let facts = facts.join("\n");
+            match &mut display.payload {
+                Some(ToolUsePayload::Text { text }) => {
+                    text.push_str("\n\n");
+                    text.push_str(&facts);
+                }
+                None => display.payload = Some(ToolUsePayload::Text { text: facts }),
+                _ => {}
+            }
+        }
+        return;
+    }
     let is_true = |key| {
         matches!(
             tau_proto::cbor_field(result, key),

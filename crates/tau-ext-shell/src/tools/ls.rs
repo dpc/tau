@@ -64,16 +64,10 @@ fn render_listing(mut entries: Vec<LsEntry>, limit: usize, display_args: String)
             bytes: Some(0),
         };
         return ToolOutput {
-            result: CborValue::Map(vec![
-                (
-                    CborValue::Text("entries".to_owned()),
-                    CborValue::Integer(0.into()),
-                ),
-                (
-                    CborValue::Text("output".to_owned()),
-                    CborValue::Text(String::new()),
-                ),
-            ]),
+            result: tau_proto::ToolOutput::new()
+                .custom_header("entries", "0")
+                .into_cbor()
+                .expect("valid empty directory output"),
             provider_content: Vec::new(),
             display,
         };
@@ -100,42 +94,29 @@ fn render_listing(mut entries: Vec<LsEntry>, limit: usize, display_args: String)
 
     let mut display = ok_display(display_args.clone());
     display.stats = text_stats(&output_text);
-    let mut result_entries = vec![
-        (
-            CborValue::Text("entries".to_owned()),
-            CborValue::Integer((displayed_line_count as i64).into()),
-        ),
-        (
-            CborValue::Text("output".to_owned()),
-            CborValue::Text(output_text),
-        ),
-    ];
+    let mut output = tau_proto::ToolOutput::new()
+        .custom_header("entries", displayed_line_count.to_string())
+        .body(output_text);
     if was_truncated {
-        result_entries.push((
-            CborValue::Text("truncated".to_owned()),
-            CborValue::Bool(true),
-        ));
+        output = output.output_retention(tau_proto::OutputRetention {
+            omission: Some(tau_proto::OutputOmission {
+                rendered_bytes_omitted: None,
+            }),
+            saved: None,
+        });
         if limit_reached {
-            result_entries.push((
-                CborValue::Text("limit_reached".to_owned()),
-                CborValue::Bool(true),
-            ));
+            output = output.custom_header("limit_reached", "true");
         }
         if truncated.was_truncated {
-            result_entries.push((
-                CborValue::Text("total_lines".to_owned()),
-                CborValue::Integer((displayed_line_count as i64).into()),
-            ));
-            result_entries.push((
-                CborValue::Text("total_bytes".to_owned()),
-                CborValue::Integer((displayed_bytes as i64).into()),
-            ));
+            output = output
+                .custom_header("total_lines", displayed_line_count.to_string())
+                .custom_header("total_bytes", displayed_bytes.to_string());
         }
         if truncated.was_truncated {
-            crate::shell_output_spool::append_metadata(&mut result_entries, &full_output_text);
+            output = crate::shell_output_spool::append_metadata(output, &full_output_text);
         }
     }
-    let result = CborValue::Map(result_entries);
+    let result = output.into_cbor().expect("valid directory output");
     crate::display::describe_output_limits(&mut display, &result);
     ToolOutput {
         result,

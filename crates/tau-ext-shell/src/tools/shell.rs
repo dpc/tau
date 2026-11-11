@@ -13,7 +13,8 @@ use std::task as path_std_task;
 
 pub(crate) use output_stream::OutputStreamCapture;
 use tau_proto::{
-    CborValue, Event, HarnessInputMessage, ToolUsePayload, ToolUseState, ToolUseStatus,
+    CborValue, Event, HarnessInputMessage, ShellProcessFacts, ShellTerminationReason,
+    ToolUsePayload, ToolUseState, ToolUseStatus,
 };
 use tracing::{debug, trace};
 
@@ -397,7 +398,7 @@ fn run_command_live_for_surface_with_authorized_cwd(
                     status: None,
                     signal: None,
                     duration_seconds: None,
-                    termination_reason: "start_error",
+                    termination_reason: ShellTerminationReason::StartError,
                     total_lines: None,
                     total_bytes: None,
                     output: String::new(),
@@ -480,14 +481,17 @@ fn run_command_live_for_surface_with_authorized_cwd(
         .omitted_bytes
             != 0
     {
-        let CborValue::Map(entries) = &mut result else {
-            unreachable!("command details are a map");
-        };
-        crate::shell_output_spool::append_prefix_metadata(
-            entries,
+        let output =
+            tau_proto::ToolOutput::from_cbor(&result).expect("command details are explicit output");
+        let retention = crate::shell_output_spool::retention(
             &wait.output.saved_output,
             wait.output.saved_output_incomplete,
+            None,
         );
+        result = output
+            .output_retention(retention)
+            .into_cbor()
+            .expect("valid spool facts");
     }
 
     let mut display = if success {
@@ -2771,15 +2775,15 @@ fn wait_result_from_parts(
     let success =
         !timed_out && !cancelled && status.as_ref().is_some_and(|status| status.success());
     let termination_reason = if cancelled {
-        "canceled"
+        ShellTerminationReason::Canceled
     } else if timed_out {
-        "timeout"
+        ShellTerminationReason::Timeout
     } else if signal.is_some() {
-        "signal"
+        ShellTerminationReason::Signal
     } else if status.is_some() {
-        "exit"
+        ShellTerminationReason::Exit
     } else {
-        "unknown"
+        ShellTerminationReason::Unknown
     };
 
     let had_invalid_utf8 = output.stdout.had_invalid_utf8 || output.stderr.had_invalid_utf8;
@@ -2803,7 +2807,7 @@ struct WaitResult {
     had_invalid_utf8: bool,
     timed_out: bool,
     cancelled: bool,
-    termination_reason: &'static str,
+    termination_reason: ShellTerminationReason,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3309,7 +3313,7 @@ pub(crate) struct CommandDetails {
     /// Approximate duration for slow commands.
     pub(crate) duration_seconds: Option<u64>,
     /// Machine-readable process termination classification.
-    pub(crate) termination_reason: &'static str,
+    pub(crate) termination_reason: ShellTerminationReason,
     /// Complete line count when model output was truncated.
     pub(crate) total_lines: Option<usize>,
     /// Complete byte count when model output was truncated.
@@ -3338,98 +3342,37 @@ pub(crate) fn command_details_value(details: CommandDetails) -> CborValue {
         valid_utf8,
         saved_output,
     } = details;
-    let mut entries = vec![(
-        CborValue::Text("output".to_owned()),
-        CborValue::Text(output),
-    )];
+    let mut result = tau_proto::ToolOutput::new()
+        .body(output)
+        .shell_process_facts(
+            ShellProcessFacts::new(termination_reason, status, signal)
+                .expect("platform wait supplies coherent process facts"),
+        );
     if !valid_utf8 {
-        entries.push((
-            CborValue::Text("valid_utf8".to_owned()),
-            CborValue::Bool(false),
-        ));
+        result = result.custom_header("valid_utf8", "false");
     }
-    entries.push((
-        CborValue::Text("termination_reason".to_owned()),
-        CborValue::Text(termination_reason.to_owned()),
-    ));
     if truncated {
-        entries.push((
-            CborValue::Text("truncated".to_owned()),
-            CborValue::Bool(true),
-        ));
         if let Some(total_lines) = total_lines {
-            entries.push((
-                CborValue::Text("total_lines".to_owned()),
-                CborValue::Integer((total_lines as i64).into()),
-            ));
+            result = result.custom_header("total_lines", total_lines.to_string());
         }
         if let Some(total_bytes) = total_bytes {
-            entries.push((
-                CborValue::Text("total_bytes".to_owned()),
-                CborValue::Integer((total_bytes as i64).into()),
-            ));
+            result = result.custom_header("total_bytes", total_bytes.to_string());
         }
-        entries.push((
-            CborValue::Text("truncation_warning".to_owned()),
-            CborValue::Text(
-                "Fetching excessive output is inefficient; prefer narrower commands or filters."
-                    .to_owned(),
-            ),
-        ));
+        result = result.custom_header(
+            "truncation_warning",
+            "Fetching excessive output is inefficient; prefer narrower commands or filters.",
+        );
     }
-    match &saved_output {
-        Some(SavedArtifact::Available(saved_output)) => entries.push((
-            CborValue::Text(
-                if saved_output.incomplete {
-                    "saved_output_path"
-                } else {
-                    "full_output_path"
-                }
-                .to_owned(),
-            ),
-            CborValue::Text(
-                saved_output
-                    .path
-                    .to_str()
-                    .expect("spool accepts only safe UTF-8 paths")
-                    .to_owned(),
-            ),
-        )),
-        Some(SavedArtifact::Unavailable) => entries.push((
-            CborValue::Text("saved_output_unavailable".to_owned()),
-            CborValue::Bool(true),
-        )),
-        None => {}
-    }
-    if let Some(SavedArtifact::Available(saved_output)) = &saved_output
-        && saved_output.incomplete
-    {
-        entries.push((
-            CborValue::Text("saved_output_truncated".to_owned()),
-            CborValue::Bool(true),
-        ));
-        entries.push((
-            CborValue::Text("saved_output_bytes".to_owned()),
-            CborValue::Integer((saved_output.saved_bytes as i64).into()),
-        ));
-    }
-    if let Some(status) = status {
-        entries.push((
-            CborValue::Text("exit_code".to_owned()),
-            CborValue::Integer(status.into()),
-        ));
-    }
-    if let Some(signal) = signal {
-        entries.push((
-            CborValue::Text("signal".to_owned()),
-            CborValue::Integer(signal.into()),
-        ));
-    }
+    result = result.output_retention(tau_proto::OutputRetention {
+        omission: truncated.then_some(tau_proto::OutputOmission {
+            // A streamed tail and native truncation markers are not an exact
+            // measurement of omitted bytes from this rendering scope.
+            rendered_bytes_omitted: None,
+        }),
+        saved: saved_output.as_ref().map(SavedArtifact::facts),
+    });
     if let Some(duration_seconds) = duration_seconds {
-        entries.push((
-            CborValue::Text("duration_seconds".to_owned()),
-            CborValue::Integer((duration_seconds as i64).into()),
-        ));
+        result = result.duration(path_std_time::Duration::from_secs(duration_seconds));
     }
-    CborValue::Map(entries)
+    result.into_cbor().expect("valid command output")
 }

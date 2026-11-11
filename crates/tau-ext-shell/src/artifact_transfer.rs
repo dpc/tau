@@ -1001,10 +1001,12 @@ fn report_error(output: &Output, invoke: &ToolStarted, message: String) {
         tool_name: invoke.tool_name.clone(),
         tool_type: tau_proto::ToolType::Function,
         message: "artifact-transfer-failed".to_owned(),
-        details: Some(CborValue::Map(vec![(
-            CborValue::Text("output".to_owned()),
-            CborValue::Text(message),
-        )])),
+        details: Some(
+            tau_proto::ToolOutput::new()
+                .body(message)
+                .into_cbor()
+                .expect("valid artifact transfer diagnostic"),
+        ),
         display: Some(*display),
         originator: invoke.originator.clone(),
     }));

@@ -428,13 +428,14 @@ impl Harness {
         let Some(pending) = self.peer_messaging.reviews.remove(source) else {
             return;
         };
-        let details = tau_proto::CborValue::Map(vec![
-            ("output".into(), error.into()),
-            (
-                "allowance".into(),
-                self.review_allowance_status(source, &pending.action).into(),
-            ),
-        ]);
+        let details = tau_proto::ToolOutput::new()
+            .body(error)
+            .custom_header(
+                "allowance",
+                self.review_allowance_status(source, &pending.action),
+            )
+            .into_cbor()
+            .expect("valid peer review diagnostic");
         self.finish_harness_owned_tool_with_display_error(
             &pending.conversation_id,
             pending.call_id,

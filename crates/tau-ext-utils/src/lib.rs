@@ -1155,15 +1155,13 @@ impl TimerRuntime {
                     output.push_str(record.session_id().as_str());
                     output.push_str("]\n");
                 }
-                Ok(result_fields(vec![
-                    ("generation", text_result(generation.to_string())),
-                    ("count", CborValue::Integer(records.len().into())),
-                    (
-                        "format",
-                        text_result("index: timestamp agent [session]".to_owned()),
-                    ),
-                    ("output", text_result(output)),
-                ]))
+                Ok(tau_proto::ToolOutput::new()
+                    .custom_header("generation", generation.to_string())
+                    .custom_header("count", records.len().to_string())
+                    .format("index: timestamp agent [session]")
+                    .body(output)
+                    .into_cbor()
+                    .expect("valid papercut listing"))
             }
             PapercutHistoryAction::Read => {
                 let record = records
@@ -1471,14 +1469,12 @@ impl TimerRuntime {
         let matches = u64::try_from(lines.len())
             .expect("the bounded timer list contains no more than 64 entries");
         TimerActionResult {
-            result: result_fields(vec![
-                ("count", CborValue::Integer(matches.into())),
-                (
-                    "format",
-                    text_result("timer_id: deadline, recurrence".to_owned()),
-                ),
-                ("output", text_result(lines.join("\n"))),
-            ]),
+            result: tau_proto::ToolOutput::new()
+                .custom_header("count", matches.to_string())
+                .format("timer_id: deadline, recurrence")
+                .body(lines.join("\n"))
+                .into_cbor()
+                .expect("valid timer listing"),
             outcome: TimerActionOutcome::Listed { matches },
         }
     }
@@ -1837,10 +1833,12 @@ fn report_timer_tool(
             tool_name: invoke.tool_name.clone(),
             tool_type: ToolType::Function,
             message: "timer-failed".to_owned(),
-            details: Some(CborValue::Map(vec![(
-                CborValue::Text("output".to_owned()),
-                CborValue::Text(message),
-            )])),
+            details: Some(
+                tau_proto::ToolOutput::new()
+                    .body(message)
+                    .into_cbor()
+                    .expect("valid timer diagnostic"),
+            ),
             display: Some(error_display(display_args)),
             originator: invoke.originator.clone(),
         }),
@@ -1977,10 +1975,12 @@ fn papercut_history_error(invoke: &ToolStarted, message: String) -> ToolError {
         tool_name: invoke.tool_name.clone(),
         tool_type: ToolType::Function,
         message: "papercut-history-failed".to_owned(),
-        details: Some(CborValue::Map(vec![(
-            CborValue::Text("output".to_owned()),
-            CborValue::Text(message),
-        )])),
+        details: Some(
+            tau_proto::ToolOutput::new()
+                .body(message)
+                .into_cbor()
+                .expect("valid papercut history diagnostic"),
+        ),
         display: Some(error_display(invoke.tool_name.as_str().to_owned())),
         originator: invoke.originator.clone(),
     }
@@ -2387,7 +2387,7 @@ fn text_result(text: String) -> CborValue {
     CborValue::Text(text)
 }
 
-/// Build semantic result fields for the shared `ToolResponse` projection.
+/// Build arbitrary tool-specific data, not an implicit presentation record.
 fn result_fields(fields: Vec<(&str, CborValue)>) -> CborValue {
     CborValue::Map(
         fields

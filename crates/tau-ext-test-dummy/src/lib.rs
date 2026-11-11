@@ -941,10 +941,12 @@ where
             tool_name: invoke.tool_name,
             tool_type: tau_proto::ToolType::Function,
             message: "hold-busy".to_owned(),
-            details: Some(CborValue::Map(vec![(
-                CborValue::Text("output".to_owned()),
-                CborValue::Text("a deterministic hold already has an active invocation".to_owned()),
-            )])),
+            details: Some(
+                tau_proto::ToolOutput::new()
+                    .body("a deterministic hold already has an active invocation")
+                    .into_cbor()
+                    .expect("valid hold diagnostic"),
+            ),
             originator: invoke.originator,
             display: None,
         });
@@ -1000,10 +1002,12 @@ where
             tool_name: invoke.tool_name,
             tool_type: tau_proto::ToolType::Function,
             message: "hold-busy".to_owned(),
-            details: Some(CborValue::Map(vec![(
-                CborValue::Text("output".to_owned()),
-                CborValue::Text("hold_no_side_effect already has an active invocation".to_owned()),
-            )])),
+            details: Some(
+                tau_proto::ToolOutput::new()
+                    .body("hold_no_side_effect already has an active invocation")
+                    .into_cbor()
+                    .expect("valid hold diagnostic"),
+            ),
             originator: invoke.originator,
             display: None,
         });
@@ -1047,12 +1051,9 @@ where
                     tool_name: invoke.tool_name,
                     tool_type: tau_proto::ToolType::Function,
                     message: "hold-deadline".to_owned(),
-                    details: Some(CborValue::Map(vec![(
-                        CborValue::Text("output".to_owned()),
-                        CborValue::Text(format!(
+                    details: Some(tau_proto::ToolOutput::new().body(format!(
                             "hold_no_side_effect reached its {HOLD_TERMINAL_TIMEOUT_SECS} second deadline"
-                        )),
-                    )])),
+                        )).into_cbor().expect("valid hold deadline diagnostic")),
                     originator: invoke.originator,
                     display: None,
                 }.into());

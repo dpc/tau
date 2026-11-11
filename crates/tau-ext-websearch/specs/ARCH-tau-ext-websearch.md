@@ -23,13 +23,13 @@ each admitted composite call, and is not persisted. Argument validation, busy
 rejection, and replay do not advance it. The serial protocol loop reserves
 starts before workers launch, so concurrent completion cannot change order.
 
-Every successful provider path serializes typed external web content with the
+Every successful provider path serializes typed external web content under the
 shared `ToolResponse` header/payload contract in
 [SPEC-context-output-formatting](../../tau-harness/specs/SPEC-context-output-formatting.md#canonical-tool-text),
-then submits the resulting text in an
-invocation-correlated `tool.result_reported`. The harness publishes the canonical
-terminal/provider projections, so existing transcript, replay, compaction,
-Chat Completions, and Codex/Responses paths therefore retain their normal
+then submits explicit CBOR `ToolOutput` in an invocation-correlated
+`tool.result_reported`. Shared projection produces the text, and the harness
+publishes the canonical terminal/provider projections. Transcript, replay,
+compaction, Chat Completions, and Codex/Responses paths retain their normal
 semantics without a websearch-specific protocol or persistence representation.
 Provider workers transfer their sole terminal outcome to the protocol loop over
 an unbounded internal channel. The loop performs checked ordered publication and

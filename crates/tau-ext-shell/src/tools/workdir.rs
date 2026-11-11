@@ -94,10 +94,12 @@ pub(crate) fn target_dir(
                 ErrorKind::PermissionDenied => "directory-inaccessible",
                 _ => "directory-resolution-failed",
             };
-            ToolFailure::identifier(identifier).with_details(CborValue::Map(vec![(
-                CborValue::Text("output".to_owned()),
-                CborValue::Text(error.to_string()),
-            )]))
+            ToolFailure::identifier(identifier).with_details(
+                tau_proto::ToolOutput::new()
+                    .body(error.to_string())
+                    .into_cbor()
+                    .expect("valid workdir diagnostic"),
+            )
         })
         .and_then(|path| {
             if path.is_dir() {
@@ -113,15 +115,12 @@ pub(crate) fn target_dir(
 
 /// Build a successful committed `workdir` setter result.
 pub(crate) fn output(path: &Path, report_canonical_path: bool) -> ToolOutput {
+    let mut result = tau_proto::ToolOutput::new();
+    if report_canonical_path {
+        result = result.custom_header("path", path.display().to_string());
+    }
     ToolOutput {
-        result: CborValue::Map(if report_canonical_path {
-            vec![(
-                CborValue::Text("path".to_owned()),
-                CborValue::Text(path.display().to_string()),
-            )]
-        } else {
-            Vec::new()
-        }),
+        result: result.into_cbor().expect("valid workdir output"),
         provider_content: Vec::new(),
         display: WorkdirOperation::Set.display(path.display().to_string()),
     }
@@ -132,20 +131,14 @@ pub(crate) fn output(path: &Path, report_canonical_path: bool) -> ToolOutput {
 pub(crate) fn status_output(path: Option<&Path>) -> ToolOutput {
     let workdir_status = workdir_status(path);
     let status = workdir_status.semantic_status();
-    let mut entries = Vec::new();
+    let mut output = tau_proto::ToolOutput::new();
     if let Some(path) = path {
-        entries.push((
-            CborValue::Text("path".to_owned()),
-            CborValue::Text(path.display().to_string()),
-        ));
+        output = output.custom_header("path", path.display().to_string());
     }
     if !matches!(workdir_status, WorkdirStatus::Available) {
-        entries.push((
-            CborValue::Text("status".to_owned()),
-            CborValue::Text(status.to_owned()),
-        ));
+        output = output.status(status);
     }
-    let result = CborValue::Map(entries);
+    let result = output.into_cbor().expect("valid workdir status");
     let display_path = path.map_or_else(
         || "<invalid> (invalid)".to_owned(),
         |path| {

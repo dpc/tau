@@ -16,6 +16,15 @@ use tau_proto::{
 
 use super::*;
 
+/// Shell callbacks retain their old JSON data independently of presentation.
+fn shell_data(value: &CborValue) -> &CborValue {
+    if tau_proto::cbor_text_field(value, "kind").as_deref() == Some("tool_output") {
+        tau_proto::cbor_field(value, "data").expect("script-facing shell data")
+    } else {
+        value
+    }
+}
+
 /// Preserve handler diagnostics while checking error identifiers separately.
 fn error_body(error: &tau_proto::ToolError) -> String {
     assert_eq!(error.message, "rhai-tool-failed");
@@ -472,7 +481,7 @@ fn tool_result_output(frames: &[HarnessInputMessage]) -> &str {
         let Some(Event::ToolResultReported(result)) = emitted_event(frame) else {
             continue;
         };
-        let CborValue::Map(fields) = &result.result else {
+        let CborValue::Map(fields) = shell_data(&result.result) else {
             continue;
         };
         for (key, value) in fields {
@@ -490,7 +499,7 @@ fn tool_result_has_output(frame: &HarnessInputMessage, expected: &str) -> bool {
     let Some(Event::ToolResultReported(result)) = emitted_event(frame) else {
         return false;
     };
-    let CborValue::Map(fields) = &result.result else {
+    let CborValue::Map(fields) = shell_data(&result.result) else {
         return false;
     };
     fields.iter().any(|(key, value)| {
@@ -2021,7 +2030,9 @@ fn shell_result_includes_cwd_stderr_exit_and_start_error_shape() {
                     "unexpected terminal call ID `{call_id}`"
                 );
                 assert!(
-                    terminals.insert(call_id, result.result.clone()).is_none(),
+                    terminals
+                        .insert(call_id, shell_data(&result.result).clone())
+                        .is_none(),
                     "duplicate terminal for call ID `{call_id}`"
                 );
             }
@@ -2119,7 +2130,7 @@ fn shell_job_result_preserves_unicode_and_utf8_metadata() {
     let result = frames
         .iter()
         .find_map(|frame| match emitted_event(frame) {
-            Some(Event::ToolResultReported(result)) => Some(&result.result),
+            Some(Event::ToolResultReported(result)) => Some(shell_data(&result.result)),
             _ => None,
         })
         .expect("Unicode shell tool result");
@@ -2464,7 +2475,7 @@ fn shell_timeout_kills_process_group_and_returns_result() {
     let result = frames
         .iter()
         .find_map(|frame| match emitted_event(frame) {
-            Some(Event::ToolResultReported(result)) => Some(&result.result),
+            Some(Event::ToolResultReported(result)) => Some(shell_data(&result.result)),
             _ => None,
         })
         .expect("tool result");

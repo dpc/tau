@@ -3304,19 +3304,15 @@ pub(super) fn wait_error_reply(
     message: String,
     details: Option<CborValue>,
 ) -> WaitReply {
-    let mut details = match details {
-        Some(CborValue::Map(entries)) => entries,
-        _ => Vec::new(),
-    };
-    details.push((
-        CborValue::Text("output".to_owned()),
-        CborValue::Text(message),
-    ));
+    let mut output = tau_proto::ToolOutput::new().body(message);
+    if let Some(details) = details {
+        output = output.data(details);
+    }
     wait_source_error_reply(
         wait_call_id,
         wait_tool_name,
         "wait-failed".to_owned(),
-        Some(CborValue::Map(details)),
+        Some(output.into_cbor().expect("valid wait diagnostic")),
     )
 }
 
@@ -3409,7 +3405,11 @@ fn interrupted_wait_reply(
         call_id,
         tool_name,
         source,
-        CborValue::Text("interrupted: other\ncause: unavailable".to_owned()),
+        tau_proto::ToolOutput::new()
+            .custom_header("interrupted", "other")
+            .custom_header("cause", "unavailable")
+            .into_cbor()
+            .expect("valid interrupted wait metadata"),
         None,
     );
     if let WaitReplyKind::Result {
@@ -3439,13 +3439,24 @@ fn result_with_original_tool_call_id(
     original_call_id: &ToolCallId,
     result: CborValue,
 ) -> CborValue {
+    if let Ok(output) = tau_proto::ToolOutput::from_cbor(&result) {
+        return output
+            .custom_header(ORIGINAL_TOOL_CALL_ID_HEADER, original_call_id.to_string())
+            .into_cbor()
+            .expect("valid correlated tool output");
+    }
     let header = original_tool_call_id_entry(original_call_id);
     match result {
         CborValue::Map(mut entries) => {
             entries.insert(0, header);
             CborValue::Map(entries)
         }
-        other => CborValue::Map(vec![header, (CborValue::Text("output".to_owned()), other)]),
+        other => tau_proto::ToolOutput::new()
+            .custom_header(ORIGINAL_TOOL_CALL_ID_HEADER, original_call_id.to_string())
+            .body(tau_proto::ToolResponse::from_cbor(&other).render())
+            .data(other)
+            .into_cbor()
+            .expect("valid correlated arbitrary output"),
     }
 }
 
@@ -3453,6 +3464,16 @@ fn details_with_original_tool_call_id(
     original_call_id: &ToolCallId,
     details: Option<CborValue>,
 ) -> Option<CborValue> {
+    if let Some(value) = &details
+        && let Ok(output) = tau_proto::ToolOutput::from_cbor(value)
+    {
+        return Some(
+            output
+                .custom_header(ORIGINAL_TOOL_CALL_ID_HEADER, original_call_id.to_string())
+                .into_cbor()
+                .expect("valid correlated diagnostic"),
+        );
+    }
     let header = original_tool_call_id_entry(original_call_id);
     Some(match details {
         Some(CborValue::Map(mut entries)) => {

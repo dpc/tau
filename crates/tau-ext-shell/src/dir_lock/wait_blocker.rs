@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-use tau_proto::{AgentId, ToolResponse, ToolResponseHeader};
+use tau_proto::{AgentId, ToolOutput};
 
 /// Display-path budget leaves ample room for worst-case header escaping.
 const MAX_DIRECTORY_BYTES: usize = 512;
@@ -75,31 +75,22 @@ impl WaitBlocker {
 
     /// Render ordinary tool headers through the shared escaping boundary.
     pub(super) fn render(&self) -> String {
-        let mut fields = vec![
-            ("status", "waiting".to_owned()),
-            ("blocker_snapshot", "true".to_owned()),
-            ("blocker_kind", self.kind.header().to_owned()),
-            ("blocker_agent", self.owner.to_string()),
-            ("blocker_directory", self.directory.clone()),
-        ];
+        let mut output = ToolOutput::new()
+            .status("waiting")
+            .custom_header("blocker_snapshot", "true")
+            .custom_header("blocker_kind", self.kind.header())
+            .custom_header("blocker_agent", self.owner.to_string())
+            .custom_header("blocker_directory", self.directory.clone());
         if self.omitted_bytes != 0 {
-            fields.push((
+            output = output.custom_header(
                 "blocker_directory_omitted_bytes",
                 self.omitted_bytes.to_string(),
-            ));
+            );
         }
-        ToolResponse {
-            raw: tau_proto::CborValue::Null,
-            headers: fields
-                .into_iter()
-                .map(|(key, value)| ToolResponseHeader {
-                    key: key.to_owned(),
-                    value,
-                })
-                .collect(),
-            body: String::new(),
-        }
-        .render()
+        output
+            .into_response()
+            .expect("valid blocker metadata")
+            .render()
     }
 }
 

@@ -463,21 +463,11 @@ impl Harness {
         else {
             return;
         };
-        let mut headers = vec![
-            (
-                CborValue::Text("status".to_owned()),
-                CborValue::Text("running-in-background".to_owned()),
-            ),
-            (
-                CborValue::Text("call_id".to_owned()),
-                CborValue::Text(call_id.to_string()),
-            ),
-        ];
+        let mut output = tau_proto::ToolOutput::new()
+            .status("running-in-background")
+            .custom_header("call_id", call_id.to_string());
         if let Some((_self_agent_id, sub_agent_id)) = agent_ids {
-            headers.extend([(
-                CborValue::Text("sub_agent_id".to_owned()),
-                CborValue::Text(sub_agent_id.to_owned()),
-            )]);
+            output = output.custom_header("sub_agent_id", sub_agent_id);
         }
         let result = ToolResult {
             captured_output: None,
@@ -485,7 +475,7 @@ impl Harness {
             call_id: call_id.clone(),
             tool_name: tool.name,
             tool_type: tool.tool_type,
-            result: CborValue::Map(headers),
+            result: output.into_cbor().expect("valid background placeholder"),
             provider_content: Vec::new(),
             kind: ToolResultKind::BackgroundPlaceholder,
             originator: PromptOriginator::User,

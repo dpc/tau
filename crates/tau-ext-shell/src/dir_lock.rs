@@ -202,13 +202,14 @@ impl AbandonedLock {
     }
 
     fn details(&self) -> CborValue {
-        CborValue::Map(vec![
-            cbor_text_entry("blocking_directory", self.dir.display().to_string()),
-            cbor_text_entry("lock_owner_id", self.owner.to_string()),
-            cbor_duration_seconds_entry("idle_seconds", self.idle_for),
-            cbor_duration_seconds_entry("held_seconds", self.held_for),
-            cbor_text_entry("output", ABANDONED_LOCK_OUTPUT),
-        ])
+        tau_proto::ToolOutput::new()
+            .custom_header("blocking_directory", self.dir.display().to_string())
+            .custom_header("lock_owner_id", self.owner.to_string())
+            .custom_header("idle_seconds", self.idle_for.as_secs().to_string())
+            .custom_header("held_seconds", self.held_for.as_secs().to_string())
+            .body(ABANDONED_LOCK_OUTPUT)
+            .into_cbor()
+            .expect("valid abandoned lock diagnostic")
     }
 
     pub(crate) fn tool_failure(&self) -> ToolFailure {
@@ -223,25 +224,11 @@ fn duplicate_manual_lock_details(
     blocking_dir: &Path,
     _requested_dir: &Path,
 ) -> CborValue {
-    CborValue::Map(vec![
-        cbor_text_entry("blocking_directory", blocking_dir.display().to_string()),
-        cbor_text_entry("output", DUPLICATE_LOCK_OUTPUT),
-    ])
-}
-
-fn cbor_text_entry(key: &str, value: impl Into<String>) -> (CborValue, CborValue) {
-    (
-        CborValue::Text(key.to_owned()),
-        CborValue::Text(value.into()),
-    )
-}
-
-fn cbor_duration_seconds_entry(key: &str, duration: Duration) -> (CborValue, CborValue) {
-    let seconds = i64::try_from(duration.as_secs()).unwrap_or(i64::MAX);
-    (
-        CborValue::Text(key.to_owned()),
-        CborValue::Integer(seconds.into()),
-    )
+    tau_proto::ToolOutput::new()
+        .custom_header("blocking_directory", blocking_dir.display().to_string())
+        .body(DUPLICATE_LOCK_OUTPUT)
+        .into_cbor()
+        .expect("valid duplicate lock diagnostic")
 }
 
 /// Shared state used by all ext-shell workers that participate in directory
@@ -1570,12 +1557,9 @@ fn backend_error_event(invoke: &ToolStarted, command: &str, dir: &Path, message:
     classified_tool_error_with_args(
         invoke,
         "dir_lock_backend_error".to_owned(),
-        Some(CborValue::Map(vec![cbor_text_entry(
-            "output",
-            format!(
+        Some(tau_proto::ToolOutput::new().body(format!(
                 "Directory lock backend failed: {message}\n\nThe requested mutating operation was not run."
-            ),
-        )])),
+            )).into_cbor().expect("valid lock backend diagnostic")),
         Some(dir_lock_display_args(command, dir)),
     )
 }

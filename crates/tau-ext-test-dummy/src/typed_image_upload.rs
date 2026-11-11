@@ -166,10 +166,12 @@ fn report_error(invoke: &ToolStarted, handle: &ClientHandle) -> ClientResult<()>
         tool_name: invoke.tool_name.clone(),
         tool_type: tau_proto::ToolType::Function,
         message: "image-publication-unavailable".to_owned(),
-        details: Some(tau_proto::CborValue::Map(vec![(
-            tau_proto::CborValue::Text("output".to_owned()),
-            tau_proto::CborValue::Text("fixed image artifact publication unavailable".to_owned()),
-        )])),
+        details: Some(
+            tau_proto::ToolOutput::new()
+                .body("fixed image artifact publication unavailable")
+                .into_cbor()
+                .expect("valid image publication diagnostic"),
+        ),
         display: None,
         originator: invoke.originator.clone(),
     })

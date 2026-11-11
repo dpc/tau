@@ -61,8 +61,7 @@ fn oversized_prepared_image_becomes_byte_free_error() {
         .expect_err("oversized image becomes error");
     assert_eq!(error.message, "image-limit-exceeded");
     assert_eq!(
-        tau_proto::cbor_text_field(error.details.as_ref().expect("diagnostic"), "output")
-            .as_deref(),
+        tau_proto::cbor_text_field(error.details.as_ref().expect("diagnostic"), "body").as_deref(),
         Some(IMAGE_TOO_LARGE_MESSAGE)
     );
     let message =

@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{CborValue, Event, ToolResultKind};
 
@@ -21,7 +21,7 @@ pub enum ShellProcessOutcomeSource {
 }
 
 /// Machine-readable process termination classification.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShellTerminationReason {
     /// A process exited with an exit code.
@@ -30,10 +30,27 @@ pub enum ShellTerminationReason {
     Timeout,
     /// A platform signal terminated the process.
     Signal,
+    /// An explicit cancellation request stopped the process.
+    Canceled,
     /// The extension could not start the process.
     StartError,
     /// The producer explicitly could not classify termination.
     Unknown,
+}
+
+impl ShellTerminationReason {
+    /// Canonical closed operational vocabulary used by process headers.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Exit => "exit",
+            Self::Timeout => "timeout",
+            Self::Signal => "signal",
+            Self::Canceled => "canceled",
+            Self::StartError => "start_error",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// Bounded process outcome read strictly from canonical shell terminal fields.
@@ -138,6 +155,24 @@ impl ShellProcessOutcome {
         let CborValue::Map(entries) = value else {
             return None;
         };
+        if crate::tool_output_content::is_explicit_output(entries) {
+            let output = crate::ToolOutput::from_cbor(value).ok()?;
+            let facts = output.process_facts()?;
+            if facts.reason() == ShellTerminationReason::StartError
+                && source != ShellProcessOutcomeSource::ToolErrorDetails
+            {
+                return None;
+            }
+            return Some(Self {
+                source,
+                success: facts.success(),
+                termination_reason: facts.reason(),
+                exit_code: facts.exit_code(),
+                signal: facts.signal(),
+                timed_out: (facts.reason() == ShellTerminationReason::Timeout).then_some(true),
+            });
+        }
+        // Historical/external presentation-map compatibility only.
         let mut exit_code = None;
         let mut signal = None;
         let mut timed_out = None;
@@ -175,6 +210,7 @@ impl ShellProcessOutcome {
                         "exit" => ShellTerminationReason::Exit,
                         "timeout" => ShellTerminationReason::Timeout,
                         "signal" => ShellTerminationReason::Signal,
+                        "canceled" => ShellTerminationReason::Canceled,
                         "start_error" => ShellTerminationReason::StartError,
                         "unknown" => ShellTerminationReason::Unknown,
                         _ => return None,
@@ -191,6 +227,7 @@ impl ShellProcessOutcome {
             }
             ShellTerminationReason::Timeout => did_time_out,
             ShellTerminationReason::Signal => signal.is_some() && !did_time_out,
+            ShellTerminationReason::Canceled => !did_time_out,
             ShellTerminationReason::StartError => {
                 source == ShellProcessOutcomeSource::ToolErrorDetails
             }

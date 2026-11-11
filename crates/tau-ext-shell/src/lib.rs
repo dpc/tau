@@ -58,6 +58,8 @@ mod ui_shell_shutdown_generation;
 mod user_shell_output;
 
 #[cfg(test)]
+mod test_output;
+#[cfg(test)]
 mod tests;
 
 use crate::agents::ancestor_dirs;
@@ -2104,11 +2106,11 @@ fn dispatch_locked_tool_invoke(
                 let _ = send_tool_failure(
                     invoke,
                     path_crate_display::ToolFailure::identifier("dir-lock-outside-coverage")
-                        .with_details(CborValue::Map(vec![
-                            (CborValue::Text("requested_directory".to_owned()), CborValue::Text(uncovered_dir.display().to_string())),
-                            (CborValue::Text("blocking_directory".to_owned()), CborValue::Text(held_dir.display().to_string())),
-                            (CborValue::Text("output".to_owned()), CborValue::Text("The automatic directory lock is outside your manual lock coverage. Release the existing lock or acquire a parent covering the requested directory.".to_owned())),
-                        ])),
+                        .with_details(tau_proto::ToolOutput::new()
+                            .custom_header("requested_directory", uncovered_dir.display().to_string())
+                            .custom_header("blocking_directory", held_dir.display().to_string())
+                            .body("The automatic directory lock is outside your manual lock coverage. Release the existing lock or acquire a parent covering the requested directory.")
+                            .into_cbor().expect("valid lock coverage diagnostic")),
                     &tx,
                 );
             }
@@ -2234,17 +2236,25 @@ fn with_lock_wait_duration(event: Event, lock_wait_duration_seconds: Option<u64>
 fn cbor_value_with_lock_wait_duration(
     value: CborValue,
     seconds: u64,
-    non_map_payload_key: &str,
+    _non_map_payload_key: &str,
 ) -> CborValue {
+    if let Ok(output) = tau_proto::ToolOutput::from_cbor(&value) {
+        return output
+            .custom_header(LOCK_WAIT_DURATION_SECONDS_HEADER, seconds.to_string())
+            .into_cbor()
+            .expect("valid lock wait metadata");
+    }
     match value {
         CborValue::Map(mut entries) => {
             prepend_lock_wait_duration(&mut entries, seconds);
             CborValue::Map(entries)
         }
-        value => CborValue::Map(vec![
-            lock_wait_duration_entry(seconds),
-            (CborValue::Text(non_map_payload_key.to_owned()), value),
-        ]),
+        value => tau_proto::ToolOutput::new()
+            .custom_header(LOCK_WAIT_DURATION_SECONDS_HEADER, seconds.to_string())
+            .body(tau_proto::ToolResponse::from_cbor(&value).render())
+            .data(value)
+            .into_cbor()
+            .expect("valid lock wait metadata"),
     }
 }
 

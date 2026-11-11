@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use prepared_upload::PreparedImageUpload;
 use tau_client::{ArtifactClient, ArtifactDownload, ClientHandle};
 use tau_proto::{
-    ArtifactError, ArtifactRequestId, ArtifactResult, CborValue, Event, HarnessOutputMessage,
-    ToolCallId, ToolCancelled, ToolError, ToolResult, ToolResultKind, ToolStarted, ToolType,
+    ArtifactError, ArtifactRequestId, ArtifactResult, Event, HarnessOutputMessage, ToolCallId,
+    ToolCancelled, ToolError, ToolResult, ToolResultKind, ToolStarted, ToolType,
 };
 
 use crate::read_image::{MAX_SOURCE_BYTES, ReadImageOutput, ReadImageRequest};
@@ -557,10 +557,12 @@ impl ArtifactImageManager {
             tool_name: invoke.tool_name.clone(),
             tool_type: ToolType::Function,
             message: image_error_identifier(&message).to_owned(),
-            details: Some(CborValue::Map(vec![(
-                CborValue::Text("output".to_owned()),
-                CborValue::Text(message.clone()),
-            )])),
+            details: Some(
+                tau_proto::ToolOutput::new()
+                    .body(message.clone())
+                    .into_cbor()
+                    .expect("valid image diagnostic"),
+            ),
             display: Some(tau_proto::ToolUseState {
                 status: tau_proto::ToolUseStatus::Error,
                 status_text: message.lines().next().unwrap_or_default().to_owned(),
@@ -617,10 +619,12 @@ fn budget_prepared_result(
         tool_name: result.tool_name,
         tool_type: result.tool_type,
         message: "image-limit-exceeded".to_owned(),
-        details: Some(CborValue::Map(vec![(
-            CborValue::Text("output".to_owned()),
-            CborValue::Text(IMAGE_TOO_LARGE_MESSAGE.to_owned()),
-        )])),
+        details: Some(
+            tau_proto::ToolOutput::new()
+                .body(IMAGE_TOO_LARGE_MESSAGE)
+                .into_cbor()
+                .expect("valid image limit diagnostic"),
+        ),
         display,
         originator: result.originator,
     }))

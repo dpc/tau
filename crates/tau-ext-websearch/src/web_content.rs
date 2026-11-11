@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use tau_proto::{CborValue, ToolResponse, ToolResponseHeader};
+use tau_proto::ToolOutput;
 
 use crate::{WebAdapter, WebOperation};
 
@@ -26,7 +26,7 @@ pub(crate) struct WebContent<'a> {
 impl WebContent<'_> {
     /// Serialize through `ToolResponse`, preserving LF and visible control
     /// escapes.
-    pub(crate) fn render(&self) -> String {
+    pub(crate) fn output(&self) -> ToolOutput {
         let mut body = String::with_capacity(self.body.len());
         for character in self.body.chars() {
             if character != '\n' && tau_proto::requires_visible_escape(character) {
@@ -35,20 +35,9 @@ impl WebContent<'_> {
                 body.push(character);
             }
         }
-        ToolResponse {
-            raw: CborValue::Null,
-            headers: [
-                ("adapter", self.adapter.as_str()),
-                ("operation", self.operation.as_str()),
-            ]
-            .into_iter()
-            .map(|(key, value)| ToolResponseHeader {
-                key: key.to_owned(),
-                value: value.to_owned(),
-            })
-            .collect(),
-            body,
-        }
-        .render()
+        ToolOutput::new()
+            .custom_header("adapter", self.adapter.as_str())
+            .custom_header("operation", self.operation.as_str())
+            .body(body)
     }
 }

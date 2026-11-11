@@ -121,13 +121,23 @@ struct ShellCancelState {
     completed: bool,
 }
 
-/// Run one shell command to completion with bounded capture and timeout.
+/// Script-facing values and explicit tool presentation for one owned shell job.
+pub(crate) struct ShellResult {
+    /// Existing callback data; script APIs retain their JSON shape.
+    pub(crate) value: serde_json::Value,
+    /// Explicit producer output used when the script returns the shell job
+    /// itself.
+    pub(crate) output: tau_proto::ToolOutput,
+}
+
+/// Execute one trusted host shell command with bounded capture and explicit
+/// presentation.
 pub(crate) fn run_shell_command(
     command: String,
     cwd: Option<PathBuf>,
     timeout: Duration,
     cancel: ShellCancel,
-) -> serde_json::Value {
+) -> ShellResult {
     let started = Instant::now();
     let mut command_builder = Command::new("sh");
     command_builder
@@ -264,7 +274,39 @@ pub(crate) fn run_shell_command(
     } else {
         "wait_error"
     };
-    serde_json::json!({
+    let reason = if process_outcome.canceled {
+        tau_proto::ShellTerminationReason::Canceled
+    } else if process_outcome.timed_out {
+        tau_proto::ShellTerminationReason::Timeout
+    } else if signal.is_some() {
+        tau_proto::ShellTerminationReason::Signal
+    } else if status_code.is_some() {
+        tau_proto::ShellTerminationReason::Exit
+    } else {
+        tau_proto::ShellTerminationReason::Unknown
+    };
+    let mut presentation = tau_proto::ToolOutput::new()
+        .body(output.clone())
+        .shell_process_facts(
+            tau_proto::ShellProcessFacts::new(reason, status_code, signal)
+                .expect("coherent platform wait observations"),
+        )
+        .duration(started.elapsed());
+    if truncated {
+        presentation = presentation
+            .custom_header("total_lines", total_lines.to_string())
+            .custom_header("total_bytes", bytes.to_string())
+            .output_retention(tau_proto::OutputRetention {
+                omission: Some(tau_proto::OutputOmission {
+                    rendered_bytes_omitted: None,
+                }),
+                saved: None,
+            });
+    }
+    if !valid_utf8 {
+        presentation = presentation.custom_header("valid_utf8", "false");
+    }
+    let value = serde_json::json!({
         "success": success,
         "status": status_code,
         "signal": signal,
@@ -276,12 +318,19 @@ pub(crate) fn run_shell_command(
         "total_lines": if truncated { Some(total_lines) } else { None },
         "total_bytes": if truncated { Some(bytes as u64) } else { None },
         "valid_utf8": valid_utf8,
-    })
+    });
+    ShellResult {
+        output: presentation.data(tau_proto::json_to_cbor(&value)),
+        value,
+    }
 }
 
 /// Build a shell result for errors that happen before a shell child starts.
-fn shell_start_error(output: String) -> serde_json::Value {
-    serde_json::json!({
+fn shell_start_error(output: String) -> ShellResult {
+    let presentation = tau_proto::ToolOutput::new()
+        .body(output.clone())
+        .shell_process_facts(tau_proto::ShellProcessFacts::start_error());
+    let value = serde_json::json!({
         "success": false,
         "status": null,
         "signal": null,
@@ -290,7 +339,11 @@ fn shell_start_error(output: String) -> serde_json::Value {
         "output": output,
         "truncated": false,
         "valid_utf8": true,
-    })
+    });
+    ShellResult {
+        output: presentation.data(tau_proto::json_to_cbor(&value)),
+        value,
+    }
 }
 
 /// Event sent by process supervision helper threads.

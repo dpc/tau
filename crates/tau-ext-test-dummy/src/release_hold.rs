@@ -415,10 +415,12 @@ fn worker_error(invoke: &tau_proto::ToolStarted, message: String) -> ToolError {
         tool_name: invoke.tool_name.clone(),
         tool_type: ToolType::Function,
         message: "hold-failed".to_owned(),
-        details: Some(tau_proto::CborValue::Map(vec![(
-            tau_proto::CborValue::Text("output".to_owned()),
-            tau_proto::CborValue::Text(message),
-        )])),
+        details: Some(
+            tau_proto::ToolOutput::new()
+                .body(message)
+                .into_cbor()
+                .expect("valid hold diagnostic"),
+        ),
         originator: invoke.originator.clone(),
         display: None,
     }

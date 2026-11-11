@@ -699,10 +699,12 @@ fn report_error(started: &ToolStarted, message: &str, handle: &ClientHandle) -> 
         tool_name: started.tool_name.clone(),
         tool_type: tau_proto::ToolType::Function,
         message: "image-generation-failed".to_owned(),
-        details: Some(tau_proto::CborValue::Map(vec![(
-            tau_proto::CborValue::Text("output".to_owned()),
-            tau_proto::CborValue::Text(message.to_owned()),
-        )])),
+        details: Some(
+            tau_proto::ToolOutput::new()
+                .body(message)
+                .into_cbor()
+                .expect("valid image generation diagnostic"),
+        ),
         presentation: Default::default(),
         display: request_display(started, tau_proto::ToolUseStatus::Error, message),
         originator: started.originator.clone(),

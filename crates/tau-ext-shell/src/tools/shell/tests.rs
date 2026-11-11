@@ -39,18 +39,7 @@ fn omitted_timeout_uses_default_and_explicit_timeout_overrides_it() {
 }
 
 fn output_text(result: &CborValue) -> &str {
-    let CborValue::Map(entries) = result else {
-        panic!("expected result map");
-    };
-    entries
-        .iter()
-        .find_map(|(key, value)| match (key, value) {
-            (CborValue::Text(key), CborValue::Text(value)) if key == "output" => {
-                Some(value.as_str())
-            }
-            _ => None,
-        })
-        .expect("output field")
+    crate::test_output::text(result, "output").expect("output body")
 }
 
 /// Cancellation before the first flush keeps available pipe diagnostics, and
@@ -211,8 +200,7 @@ fn live_batch_then_natural_completion_exposes_complete_shell_file() {
     worker.join().expect("worker");
     assert_eq!(output_text(&output.result), "err FINAL");
     assert!(tau_proto::cbor_field(&output.result, "truncated").is_none());
-    let path =
-        tau_proto::cbor_text_field(&output.result, "full_output_path").expect("complete path");
+    let path = crate::test_output::text(&output.result, "full_output_path").expect("complete path");
     let captured = tau_proto::ToolFinalOutput::capture(
         &output.result,
         tau_proto::ProviderToolResultStatus::Success,
@@ -1130,7 +1118,7 @@ fn earlier_stream_batches_keep_truthful_saved_headers_without_native_truncation(
             status: Some(0),
             signal: None,
             duration_seconds: None,
-            termination_reason: "exit",
+            termination_reason: tau_proto::ShellTerminationReason::Exit,
             total_lines: None,
             total_bytes: None,
             output: "out final".into(),
@@ -1241,7 +1229,7 @@ fn saved_capture_and_model_tail_preserve_observed_pipe_segments() {
         status: Some(0),
         signal: None,
         duration_seconds: None,
-        termination_reason: "exit",
+        termination_reason: tau_proto::ShellTerminationReason::Exit,
         total_lines: None,
         total_bytes: None,
         output: tail,

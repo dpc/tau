@@ -576,7 +576,12 @@ fn dir_lock_request_retains_only_valid_commands_after_existing_directory_checks(
         };
         assert_eq!(error.message, "shell-tool-failed");
         assert_eq!(error.explanation(), expected_message);
-        assert!(matches!(error.details, Some(CborValue::Map(ref entries)) if entries.len() == 1));
+        assert!(
+            tau_proto::ToolOutput::from_cbor(error.details.as_ref().expect("diagnostic"))
+                .expect("explicit diagnostic")
+                .headers()
+                .is_empty()
+        );
         let display = error.display.expect("error display");
         assert_eq!(display.args, expected_args.unwrap_or_default());
         assert_eq!(display.status, ToolUseStatus::Error);
@@ -585,43 +590,15 @@ fn dir_lock_request_retains_only_valid_commands_after_existing_directory_checks(
 }
 
 fn cbor_text_field<'a>(value: &'a CborValue, key: &str) -> Option<&'a str> {
-    let CborValue::Map(entries) = value else {
-        return None;
-    };
-    entries
-        .iter()
-        .find_map(|(field, value)| match (field, value) {
-            (CborValue::Text(field), CborValue::Text(value)) if field == key => {
-                Some(value.as_str())
-            }
-            _ => None,
-        })
+    crate::test_output::text(value, key)
 }
 
 fn cbor_int_field(value: &CborValue, key: &str) -> Option<i128> {
-    let CborValue::Map(entries) = value else {
-        return None;
-    };
-    entries
-        .iter()
-        .find_map(|(field, value)| match (field, value) {
-            (CborValue::Text(field), CborValue::Integer(value)) if field == key => {
-                Some((*value).into())
-            }
-            _ => None,
-        })
+    crate::test_output::int(value, key)
 }
 
 fn cbor_bool_field(value: &CborValue, key: &str) -> Option<bool> {
-    let CborValue::Map(entries) = value else {
-        return None;
-    };
-    entries
-        .iter()
-        .find_map(|(field, value)| match (field, value) {
-            (CborValue::Text(field), CborValue::Bool(value)) if field == key => Some(*value),
-            _ => None,
-        })
+    crate::test_output::boolean(value, key)
 }
 
 #[test]

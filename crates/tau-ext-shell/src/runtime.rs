@@ -532,13 +532,10 @@ impl ShellRuntime {
                     tool_name: pending_workdir.identity.wire_tool_name,
                     tool_type: tau_proto::ToolType::Function,
                     message: "workdir-commit-mismatch".to_owned(),
-                    details: Some(tau_proto::CborValue::Map(vec![(
-                        tau_proto::CborValue::Text("output".to_owned()),
-                        tau_proto::CborValue::Text(format!(
+                    details: Some(tau_proto::ToolOutput::new().body(format!(
                             "committed cwd metadata did not match requested cwd; cwd changed to {}",
                             cwd.display()
-                        )),
-                    )])),
+                        )).into_cbor().expect("valid workdir commit diagnostic")),
                     display: None,
                     originator: pending_workdir.identity.originator,
                 })
@@ -638,10 +635,12 @@ impl ShellRuntime {
                 tool_name: pending.identity.wire_tool_name,
                 tool_type: tau_proto::ToolType::Function,
                 message: "workdir-commit-failed".to_owned(),
-                details: Some(tau_proto::CborValue::Map(vec![(
-                    tau_proto::CborValue::Text("output".to_owned()),
-                    tau_proto::CborValue::Text(message.to_owned()),
-                )])),
+                details: Some(
+                    tau_proto::ToolOutput::new()
+                        .body(message)
+                        .into_cbor()
+                        .expect("valid workdir commit diagnostic"),
+                ),
                 display: None,
                 originator: pending.identity.originator,
             })

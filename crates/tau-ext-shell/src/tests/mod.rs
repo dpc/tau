@@ -23,9 +23,7 @@ use super::*;
 use crate::agents::{
     discover_agents_files_from, discover_agents_files_from_roots, user_agents_roots,
 };
-use crate::argument::{
-    cbor_map_int, cbor_map_text, optional_argument_bool, optional_argument_text,
-};
+use crate::argument::optional_argument_bool;
 use crate::dir_lock::DIR_LOCK_TOOL_NAME;
 use crate::tool_lifecycle::{ToolCancellationState, ToolLifecycleRegistry};
 use crate::tools::edit::edit_file as edit_file_with_world;
@@ -496,33 +494,37 @@ fn disconnect_frame(reason: Option<String>) -> HarnessOutputMessage {
 }
 
 fn cbor_int_field(value: &CborValue, key: &str) -> Option<i128> {
-    match value {
-        CborValue::Map(entries) => entries.iter().find_map(|(k, v)| match (k, v) {
-            (CborValue::Text(k), CborValue::Integer(n)) if k == key => Some((*n).into()),
-            _ => None,
-        }),
-        _ => None,
-    }
+    crate::test_output::int(value, key)
 }
 
 fn cbor_bool_field(value: &CborValue, key: &str) -> Option<bool> {
-    match value {
-        CborValue::Map(entries) => entries.iter().find_map(|(k, v)| match (k, v) {
-            (CborValue::Text(k), CborValue::Bool(n)) if k == key => Some(*n),
-            _ => None,
-        }),
-        _ => None,
-    }
+    crate::test_output::boolean(value, key)
 }
 
 fn cbor_map_field<'a>(value: &'a CborValue, key: &str) -> Option<&'a CborValue> {
-    match value {
-        CborValue::Map(entries) => entries.iter().find_map(|(k, v)| match k {
-            CborValue::Text(k) if k == key => Some(v),
-            _ => None,
-        }),
-        _ => None,
+    crate::test_output::field(value, key)
+}
+
+fn cbor_map_text<'a>(value: &'a CborValue, key: &str) -> Option<&'a str> {
+    crate::test_output::text(value, key)
+}
+
+fn cbor_map_int(value: &CborValue, key: &str) -> Option<i64> {
+    crate::test_output::int(value, key)?.try_into().ok()
+}
+
+fn optional_argument_text(value: &CborValue, key: &str) -> Result<Option<String>, String> {
+    if tau_proto::ToolOutput::from_cbor(value).is_ok() {
+        Ok(crate::test_output::text(value, key).map(str::to_owned))
+    } else {
+        crate::argument::optional_argument_text(value, key)
     }
+}
+
+fn body_only_diagnostic(value: Option<&CborValue>) -> bool {
+    value
+        .and_then(|value| tau_proto::ToolOutput::from_cbor(value).ok())
+        .is_some_and(|output| output.machine_data().is_none() && output.headers().is_empty())
 }
 
 fn spawn_extension() -> (TestExtensionReader, TestExtensionWriter) {

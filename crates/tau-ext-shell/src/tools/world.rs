@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use tau_proto::{CborValue, ToolUseState};
 
 use crate::display::ToolFailure;
+use crate::shell_output_spool::SavedArtifact;
 
 pub(crate) const MAX_SAFE_FILE_READ_BYTES: usize = 10 * 1024 * 1024;
 
@@ -633,6 +634,34 @@ impl WorldShellOutcome {
         else {
             return (self, None);
         };
+        if let Ok(output) = tau_proto::ToolOutput::from_cbor(result) {
+            let mut retention = output.retention().cloned().unwrap_or_default();
+            let side = match &retention.saved {
+                Some(tau_proto::SavedArtifact::Available(saved)) => {
+                    std::fs::read(&saved.path).ok().inspect(|content| {
+                        *saved_output = Some(RecordedSavedOutput {
+                            bytes: content.len() as u64,
+                            digest: *blake3::hash(content).as_bytes(),
+                            incomplete: !saved.complete_rendering,
+                        });
+                    })
+                }
+                _ => None,
+            };
+            if matches!(
+                retention.saved,
+                Some(tau_proto::SavedArtifact::Available(_))
+            ) {
+                // The VCR side blob replaces ephemeral filesystem identity.
+                retention.saved = None;
+            }
+            *result = output
+                .output_retention(retention)
+                .into_cbor()
+                .expect("valid recorded output");
+            return (self, side);
+        }
+        // Historical recordings used the old presentation map.
         let path = take_text_field(result, "full_output_path")
             .map(|path| (path, false))
             .or_else(|| take_text_field(result, "saved_output_path").map(|path| (path, true)));
@@ -659,6 +688,46 @@ impl WorldShellOutcome {
         else {
             return;
         };
+        if let Ok(mut output) = tau_proto::ToolOutput::from_cbor(result) {
+            let mut retention = output.retention().cloned().unwrap_or_default();
+            let required =
+                retention.omission.is_some() || retention.saved.is_some() || saved_output.is_some();
+            if output.body_text().len() > path_crate_tools::shell::MAX_MODEL_SHELL_OUTPUT_BYTES {
+                let truncated = crate::truncate::truncate_line_oriented_lines_with_byte_limit(
+                    output.body_text().lines(),
+                    output.body_text().lines().count(),
+                    output.body_text().len(),
+                    path_crate_tools::shell::MAX_MODEL_SHELL_OUTPUT_BYTES,
+                );
+                output = output.body(truncated.content);
+                retention.omission = Some(tau_proto::OutputOmission {
+                    rendered_bytes_omitted: None,
+                });
+            }
+            retention.saved = if let Some(saved) = saved_output
+                && let Ok(content) = store.get_side(
+                    key,
+                    &tau_vcr::ArtifactKind::new("shell-output").expect("static artifact kind"),
+                    tau_vcr::ByteLimit::new(
+                        crate::shell_output_spool::MAX_SAVED_OUTPUT_BYTES as u64,
+                    ),
+                )
+                && content.len() as u64 == saved.bytes
+                && blake3::hash(&content).as_bytes() == &saved.digest
+                && let Ok(content) = String::from_utf8(content)
+                && let Ok(saved) = crate::shell_output_spool::save(&content, saved.incomplete)
+            {
+                Some(SavedArtifact::Available(saved).facts())
+            } else {
+                required.then_some(tau_proto::SavedArtifact::Unavailable)
+            };
+            *result = output
+                .output_retention(retention)
+                .into_cbor()
+                .expect("valid replay output");
+            return;
+        }
+        // Historical recordings retain their compatibility decoder.
         let originally_unavailable = has_field(result, "saved_output_unavailable");
         remove_field(result, "full_output_path");
         remove_field(result, "saved_output_path");

@@ -474,7 +474,7 @@ fn prepared_upload_busy_fails_once_without_inline_fallback() {
         };
         assert_eq!(error.message, "image-artifact-transfer-failed");
         assert_eq!(
-            tau_proto::cbor_text_field(error.details.as_ref().expect("diagnostic"), "output")
+            tau_proto::cbor_text_field(error.details.as_ref().expect("diagnostic"), "body")
                 .as_deref(),
             Some("artifact storage is busy")
         );

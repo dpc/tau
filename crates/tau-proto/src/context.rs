@@ -1084,6 +1084,9 @@ fn cbor_tool_response_map_shape(
     framing: ToolResponseFraming,
     cache: &mut Option<HashMap<usize, ProviderTextShape>>,
 ) -> ProviderTextShape {
+    if crate::tool_output_content::is_explicit_output(entries) {
+        return cbor_tool_response_map_cached_shape(entries, prefix_header, framing, cache);
+    }
     let mut without_output = MapShapeAccumulator::new(prefix_header);
     let mut with_output = MapShapeAccumulator::new(prefix_header);
     let mut has_output = false;
@@ -1374,6 +1377,11 @@ fn visit_cbor_tool_response_map(
     framing: ToolResponseFraming,
     ops: &mut impl CborMapProjectionOps,
 ) -> fmt::Result {
+    if crate::tool_output_content::is_explicit_output(entries) {
+        return visit_explicit_tool_output(entries, prefix_header, ops);
+    }
+    // Compatibility boundary for historical records and extensions awaiting
+    // migration. New in-tree presentation producers must use ToolOutput.
     let has_output = entries.iter().any(|(key, _)| {
         matches!(
             ops.key_kind(key),
@@ -1422,6 +1430,69 @@ fn visit_cbor_tool_response_map(
         ops.framing_newline()?;
     }
     Ok(())
+}
+
+/// Traverse explicit presentation only; machine data never enters this path.
+fn visit_explicit_tool_output(
+    entries: &[(CborValue, CborValue)],
+    prefix: Option<(&str, &str)>,
+    ops: &mut impl CborMapProjectionOps,
+) -> fmt::Result {
+    let field = |name| {
+        entries.iter().find_map(|(key, value)| {
+            matches!(key, CborValue::Text(key) if key == name).then_some(value)
+        })
+    };
+    let Some(CborValue::Array(headers)) = field("headers") else {
+        return ops.prefix_header("error", "invalid-tool-output");
+    };
+    let Some(body @ CborValue::Text(_)) = field("body") else {
+        return ops.prefix_header("error", "invalid-tool-output");
+    };
+    let header_fields = |header: &CborValue| {
+        let CborValue::Map(fields) = header else {
+            return false;
+        };
+        ["key", "value"].iter().all(|name| {
+            fields.iter().any(|(key, value)| {
+                matches!(key, CborValue::Text(key) if key == *name)
+                    && matches!(value, CborValue::Text(_))
+            })
+        })
+    };
+    if !headers.iter().all(header_fields) {
+        return ops.prefix_header("error", "invalid-tool-output");
+    }
+    let mut wrote_header = false;
+    if let Some((key, value)) = prefix {
+        ops.prefix_header(key, value)?;
+        wrote_header = true;
+    }
+    for header in headers {
+        let CborValue::Map(fields) = header else {
+            unreachable!("validated header")
+        };
+        let text = |name| {
+            fields.iter().find_map(|(key, value)| {
+                (matches!(key, CborValue::Text(key) if key == name)
+                    && matches!(value, CborValue::Text(_)))
+                .then_some(value)
+            })
+        };
+        let (Some(key), Some(value)) = (text("key"), text("value")) else {
+            unreachable!("validated header fields")
+        };
+        if wrote_header {
+            ops.framing_newline()?;
+        }
+        ops.header(key, value)?;
+        wrote_header = true;
+    }
+    if wrote_header && !ops.value_is_empty(body) {
+        ops.framing_newline()?;
+        ops.framing_newline()?;
+    }
+    ops.body(body, body, false, false)
 }
 
 fn cbor_map_key_kind_from_text(text: &str) -> CborMapKeyKind {

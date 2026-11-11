@@ -893,8 +893,9 @@ fn reply_error_with_display(reply: WaitReply) -> (String, Option<CborValue>, Opt
 /// intact.
 fn error_diagnostic(message: &str, details: Option<&CborValue>) -> String {
     if message == "wait-failed" {
-        cbor_map_text(details.expect("wait diagnostic payload"), "output")
-            .expect("explanation")
+        tau_proto::ToolOutput::from_cbor(details.expect("wait diagnostic payload"))
+            .expect("explicit wait diagnostic")
+            .body_text()
             .to_owned()
     } else {
         message.to_owned()
@@ -2436,7 +2437,7 @@ fn duplicate_no_arg_waits_in_same_conversation_error() {
     )));
     assert!(message.contains("existing wait for a background tool call"));
     assert_eq!(
-        cbor_map_text(&details.expect("diagnostic only"), "output"),
+        cbor_map_text(&details.expect("diagnostic only"), "body"),
         Some(message.as_str())
     );
 }
@@ -2502,7 +2503,7 @@ fn exact_wait_does_not_consume_completed_background_result_from_other_conversati
     )));
     assert_eq!(message, "unknown tool call: `side-bg`");
     assert_eq!(
-        cbor_map_text(&details.expect("diagnostic only"), "output"),
+        cbor_map_text(&details.expect("diagnostic only"), "body"),
         Some(message.as_str())
     );
 
@@ -2544,7 +2545,7 @@ fn exact_wait_does_not_attach_to_running_background_call_from_other_conversation
     )));
     assert_eq!(message, "unknown tool call: `side-bg`");
     assert_eq!(
-        cbor_map_text(&details.expect("diagnostic only"), "output"),
+        cbor_map_text(&details.expect("diagnostic only"), "body"),
         Some(message.as_str())
     );
 

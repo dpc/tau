@@ -131,6 +131,13 @@ The normative entry point is
 `ToolResponse` owns optional headers/payload serialization. Injected user-role
 source has a separate registered semantic envelope; native typed results do not.
 
+In-tree producers specify presentation with `ToolOutput`, not guessed map fields.
+Verify that multiline custom headers remain headers and `.data(...)` remains
+hidden. Process and retention helpers replace their own semantic blocks, emit
+standard headers once, preserve typed facts separately from data, and reject
+conflicting custom headers. A nonzero process exit does not by itself make the
+tool invocation fail. Slow commands use the standard `duration` header.
+
 For model shell output, test both the native 15 KiB body budget and the separate
 8 KiB harness final capture. If either drops rendered bytes, the final header
 must expose a readable `full_output_path`, truthful partial `saved_output_path`
@@ -297,8 +304,9 @@ notices, report exact native totals, and save exactly the selected 100-record
 native rendering (not the sentinel or notices). Also verify the neighboring
 no-sentinel, already-over-budget, and multibyte-path cases.
 
-For `apply_patch` success, verify the canonical map has `format: status path...`
-and an `output` body of escaped `A`/`M`/`D` path records, grouped in that order.
+For `apply_patch` success, verify that the explicit output has the header
+`format: status path...` and escaped `A`/`M`/`D` path records grouped in that
+order in the body.
 The rendering has a blank line after the format header and no prose preamble or
 redundant success header. Errors and partial-mutation recovery retain their
 existing structured details and UI-only diffs.

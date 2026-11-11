@@ -185,16 +185,11 @@ fn render_find_output(request: FindRequest, matches: Vec<String>) -> ToolOutput 
         let mut display = crate::display::ok_display(request.display_args);
         display.stats.matches = Some(0);
         return ToolOutput {
-            result: CborValue::Map(vec![
-                (
-                    CborValue::Text("matches".to_owned()),
-                    CborValue::Integer(0.into()),
-                ),
-                (
-                    CborValue::Text("output".to_owned()),
-                    CborValue::Text("no files found matching pattern".to_owned()),
-                ),
-            ]),
+            result: tau_proto::ToolOutput::new()
+                .custom_header("matches", "0")
+                .body("no files found matching pattern")
+                .into_cbor()
+                .expect("valid find output"),
             provider_content: Vec::new(),
             display,
         };
@@ -218,38 +213,19 @@ fn render_find_output(request: FindRequest, matches: Vec<String>) -> ToolOutput 
     let mut display = crate::display::ok_display(request.display_args);
     display.stats = text_stats(&output_text);
     display.stats.matches = Some(displayed.len() as u64);
-    let mut result_entries = vec![
-        (
-            CborValue::Text("matches".to_owned()),
-            CborValue::Integer((displayed.len() as i64).into()),
-        ),
-        (
-            CborValue::Text("output".to_owned()),
-            CborValue::Text(output_text),
-        ),
-    ];
+    let mut output = tau_proto::ToolOutput::new()
+        .custom_header("matches", displayed.len().to_string())
+        .body(output_text);
     if truncated.was_truncated {
-        result_entries.push((
-            CborValue::Text("truncated".to_owned()),
-            CborValue::Bool(true),
-        ));
-        result_entries.push((
-            CborValue::Text("total_lines".to_owned()),
-            CborValue::Integer((displayed.len() as i64).into()),
-        ));
-        result_entries.push((
-            CborValue::Text("total_bytes".to_owned()),
-            CborValue::Integer((full_output_text.len() as i64).into()),
-        ));
-        crate::shell_output_spool::append_metadata(&mut result_entries, &full_output_text);
+        output = output
+            .custom_header("total_lines", displayed.len().to_string())
+            .custom_header("total_bytes", full_output_text.len().to_string());
+        output = crate::shell_output_spool::append_metadata(output, &full_output_text);
     }
     if limit_reached {
-        result_entries.push((
-            CborValue::Text("limit_reached".to_owned()),
-            CborValue::Bool(true),
-        ));
+        output = output.custom_header("limit_reached", "true");
     }
-    let result = CborValue::Map(result_entries);
+    let result = output.into_cbor().expect("valid find output");
     crate::display::describe_output_limits(&mut display, &result);
     ToolOutput {
         result,

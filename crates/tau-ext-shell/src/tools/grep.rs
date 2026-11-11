@@ -220,22 +220,14 @@ fn render_grep_output(
     display.stats = text_stats(&output_text);
     display.stats.matches = Some(match_count as u64);
     let mut result = grep_result_map(status, match_count, output_text);
-    if byte_truncated.was_truncated
-        && let CborValue::Map(entries) = &mut result
-    {
-        entries.push((
-            CborValue::Text("truncated".to_owned()),
-            CborValue::Bool(true),
-        ));
-        entries.push((
-            CborValue::Text("total_lines".to_owned()),
-            CborValue::Integer((total_output_lines as i64).into()),
-        ));
-        entries.push((
-            CborValue::Text("total_bytes".to_owned()),
-            CborValue::Integer((full_output_text.len() as i64).into()),
-        ));
-        crate::shell_output_spool::append_metadata(entries, &full_output_text);
+    if byte_truncated.was_truncated {
+        let output = tau_proto::ToolOutput::from_cbor(&result)
+            .expect("explicit grep output")
+            .custom_header("total_lines", total_output_lines.to_string())
+            .custom_header("total_bytes", full_output_text.len().to_string());
+        result = crate::shell_output_spool::append_metadata(output, &full_output_text)
+            .into_cbor()
+            .expect("valid grep retention");
     }
     crate::display::describe_output_limits(&mut display, &result);
     if match_limit_reached || lines_truncated {
@@ -293,28 +285,14 @@ struct GrepStreamResult {
 /// Call context such as `pattern`, `path`, and `glob` is already available to
 /// callers from the tool invocation; repeating it in the result wastes tokens.
 pub(crate) fn grep_result_map(status: i32, matches: usize, output_text: String) -> CborValue {
-    CborValue::Map(vec![
-        (
-            CborValue::Text("status".to_owned()),
-            CborValue::Integer((status as i64).into()),
-        ),
-        (
-            CborValue::Text("matches".to_owned()),
-            CborValue::Integer((matches as i64).into()),
-        ),
-        (
-            CborValue::Text("output".to_owned()),
-            CborValue::Text(output_text.clone()),
-        ),
-        (
-            CborValue::Text("output_lines".to_owned()),
-            CborValue::Integer((output_text.lines().count() as i64).into()),
-        ),
-        (
-            CborValue::Text("output_bytes".to_owned()),
-            CborValue::Integer((output_text.len() as i64).into()),
-        ),
-    ])
+    tau_proto::ToolOutput::new()
+        .status(status.to_string())
+        .custom_header("matches", matches.to_string())
+        .custom_header("output_lines", output_text.lines().count().to_string())
+        .custom_header("output_bytes", output_text.len().to_string())
+        .body(output_text)
+        .into_cbor()
+        .expect("valid grep output")
 }
 
 /// Render a per-file path heading line, capping over-long paths at the

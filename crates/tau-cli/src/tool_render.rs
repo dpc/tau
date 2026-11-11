@@ -599,6 +599,13 @@ pub(crate) fn build_delegate_completion_display(
 }
 
 fn delegate_response_text(details: &CborValue) -> &str {
+    if tau_proto::cbor_text_field(details, "kind").as_deref() == Some("tool_output") {
+        return match tau_proto::cbor_field(details, "body") {
+            Some(CborValue::Text(body)) => body,
+            _ => "",
+        };
+    }
+    // Historical result maps used an implicit output key.
     match details {
         CborValue::Text(text) => text.as_str(),
         CborValue::Map(entries) => entries

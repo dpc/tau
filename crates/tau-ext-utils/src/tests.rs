@@ -1877,7 +1877,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
                     assert_eq!(
                         tau_proto::cbor_text_field(
                             error.details.as_ref().expect("diagnostic"),
-                            "output"
+                            "body"
                         )
                         .as_deref(),
                         Some("too many active image reads")
@@ -1922,7 +1922,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
         {
             assert_eq!(error.message, "image-limit-exceeded");
             assert_eq!(
-                tau_proto::cbor_text_field(error.details.as_ref().expect("diagnostic"), "output")
+                tau_proto::cbor_text_field(error.details.as_ref().expect("diagnostic"), "body")
                     .as_deref(),
                 Some("too many active image reads")
             );
@@ -2082,7 +2082,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
                     assert!(
                         tau_proto::cbor_text_field(
                             error.details.as_ref().expect("diagnostic"),
-                            "output"
+                            "body"
                         )
                         .unwrap()
                         .contains("inspection limit")
@@ -2684,9 +2684,14 @@ fn archive_generation_arguments(generation: &str) -> CborValue {
 
 /// Extract the opaque receipt from the list's snapshot header.
 fn archive_read_arguments(read: &CborValue) -> CborValue {
-    archive_generation_arguments(
-        &tau_proto::cbor_text_field(read, "generation").expect("generation"),
-    )
+    let output = tau_proto::ToolOutput::from_cbor(read).expect("explicit list output");
+    let generation = output
+        .headers()
+        .into_iter()
+        .find(|header| header.key == "generation")
+        .expect("generation")
+        .value;
+    archive_generation_arguments(&generation)
 }
 
 /// A report appended after the listed snapshot must survive a stale archive;

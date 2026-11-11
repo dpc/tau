@@ -63,10 +63,12 @@ impl SelfInfoTool {
                 visible_tool_name,
                 call.tool_type,
                 "self-info-failed".to_owned(),
-                Some(CborValue::Map(vec![(
-                    CborValue::Text("output".to_owned()),
-                    CborValue::Text(message.to_owned()),
-                )])),
+                Some(
+                    tau_proto::ToolOutput::new()
+                        .body(message)
+                        .into_cbor()
+                        .expect("valid self-info diagnostic"),
+                ),
             ),
         }
     }
@@ -131,10 +133,12 @@ impl InternalToolHandler for SelfInfoTool {
                 visible_tool_name,
                 call.tool_type,
                 "unsupported-caller".to_owned(),
-                Some(CborValue::Map(vec![(
-                    CborValue::Text("output".to_owned()),
-                    CborValue::Text("configured extensions cannot invoke `self_info`".to_owned()),
-                )])),
+                Some(
+                    tau_proto::ToolOutput::new()
+                        .body("configured extensions cannot invoke `self_info`")
+                        .into_cbor()
+                        .expect("valid self-info diagnostic"),
+                ),
             );
             return Ok(());
         };

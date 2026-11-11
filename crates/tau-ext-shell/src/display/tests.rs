@@ -220,11 +220,10 @@ fn assert_saved_output_detail(display: &ToolUseState, result: &CborValue) {
     let Some(ToolUsePayload::Text { text }) = &display.payload else {
         panic!("recovery body")
     };
-    let path =
-        tau_proto::cbor_text_field(result, "full_output_path").expect("complete saved output");
+    let path = crate::test_output::text(result, "full_output_path").expect("complete saved output");
     assert!(text.contains(&format!("full_output_path: {path}")));
     for key in ["total_lines", "total_bytes"] {
-        let count = tau_proto::cbor_int_field(result, key).expect("native total");
+        let count = crate::test_output::int(result, key).expect("native total");
         assert!(text.contains(&format!("{key}: {count}")), "{key}");
     }
 }

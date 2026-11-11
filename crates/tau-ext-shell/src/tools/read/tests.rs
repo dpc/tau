@@ -162,12 +162,7 @@ fn read_rejects_multi_range_render_expansion_over_cap() {
 }
 
 fn result_field<'a>(result: &'a CborValue, name: &str) -> Option<&'a CborValue> {
-    let CborValue::Map(entries) = result else {
-        panic!("expected map");
-    };
-    entries
-        .iter()
-        .find_map(|(key, value)| (key == &CborValue::Text(name.to_owned())).then_some(value))
+    crate::test_output::field(result, name)
 }
 
 /// Default and both explicit single-range forms still accept dense sources.
@@ -205,23 +200,23 @@ fn read_dense_single_ranges_preserve_output_and_saved_prefix() {
         let result = &output.result;
         assert_eq!(
             result_field(result, "truncated"),
-            Some(&CborValue::Bool(true))
+            Some(&CborValue::Text("true".to_owned()))
         );
         for field in ["total_lines", "total_bytes"] {
             assert_eq!(
                 result_field(result, field),
-                Some(&CborValue::Integer((MAX_READ_FILE_BYTES as i64).into()))
+                Some(&CborValue::Text(MAX_READ_FILE_BYTES.to_string()))
             );
         }
         assert!(result_field(result, "valid_utf8").is_none());
         assert!(result_field(result, "full_output_path").is_none());
         assert_eq!(
             result_field(result, "saved_output_truncated"),
-            Some(&CborValue::Bool(true))
+            Some(&CborValue::Text("true".to_owned()))
         );
         assert_eq!(
             result_field(result, "saved_output_bytes"),
-            Some(&CborValue::Integer((MAX_SAVED_OUTPUT_BYTES as i64).into()))
+            Some(&CborValue::Text(MAX_SAVED_OUTPUT_BYTES.to_string()))
         );
         let Some(CborValue::Text(content)) = result_field(result, "line-numbered content") else {
             panic!("missing visible content");
@@ -270,7 +265,7 @@ fn read_single_range_preserves_validation_and_metadata_presence() {
         read_file(&args(2.into()), &mut ShellWorld::real()).expect("read valid selected line");
     assert_eq!(
         result_field(&output.result, "valid_utf8"),
-        Some(&CborValue::Bool(false))
+        Some(&CborValue::Text("false".to_owned()))
     );
     assert_eq!(
         result_field(&output.result, "line-numbered content"),

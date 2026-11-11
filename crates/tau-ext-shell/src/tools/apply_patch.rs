@@ -44,16 +44,11 @@ pub(crate) fn apply_patch(
 
     let summary = format_summary(&changes);
     let payload = display_payload_for_changes(&changes, &summary);
-    let result = CborValue::Map(vec![
-        (
-            CborValue::Text("format".to_owned()),
-            CborValue::Text("status path...".to_owned()),
-        ),
-        (
-            CborValue::Text("output".to_owned()),
-            CborValue::Text(summary.clone()),
-        ),
-    ]);
+    let result = tau_proto::ToolOutput::new()
+        .format("status path...")
+        .body(summary.clone())
+        .into_cbor()
+        .expect("valid patch summary");
 
     let mut display = crate::display::ok_display("");
     populate_change_display(&mut display, &changes);
@@ -499,20 +494,14 @@ fn failure_details(failure: &ApplyPatchFailure) -> Option<CborValue> {
         return None;
     }
 
-    let mut details = Vec::new();
+    let mut details = tau_proto::ToolOutput::new();
     if let Some(path) = &failure.target_path {
-        details.push((
-            CborValue::Text("path".to_owned()),
-            CborValue::Text(path.clone()),
-        ));
+        details = details.custom_header("path", path);
     }
     if let Some(output) = &failure.recovery_output {
-        details.push((
-            CborValue::Text("output".to_owned()),
-            CborValue::Text(output.clone()),
-        ));
+        details = details.body(output);
     }
-    let changes = failure
+    let changes: Vec<_> = failure
         .changes
         .iter()
         .map(|change| {
@@ -529,12 +518,19 @@ fn failure_details(failure: &ApplyPatchFailure) -> Option<CborValue> {
         })
         .collect();
     if !failure.changes.is_empty() {
-        details.push((
+        let summary = format_partial_summary(&failure.changes);
+        let body = if details.body_text().is_empty() {
+            summary
+        } else {
+            format!("{}\n\n{summary}", details.body_text())
+        };
+        details = details.body(body);
+        details = details.data(CborValue::Map(vec![(
             CborValue::Text("partial_changes".to_owned()),
             CborValue::Array(changes),
-        ));
+        )]));
     }
-    Some(CborValue::Map(details))
+    Some(details.into_cbor().expect("valid patch diagnostic"))
 }
 
 fn format_partial_summary(changes: &[AppliedChange]) -> String {

@@ -22,35 +22,15 @@ fn find_request(limit: usize) -> FindRequest {
 }
 
 fn map_text<'a>(result: &'a CborValue, field: &str) -> Option<&'a str> {
-    let CborValue::Map(entries) = result else {
-        return None;
-    };
-    entries.iter().find_map(|(key, value)| match (key, value) {
-        (CborValue::Text(key), CborValue::Text(value)) if key == field => Some(value.as_str()),
-        _ => None,
-    })
+    crate::test_output::text(result, field)
 }
 
 fn map_int(result: &CborValue, field: &str) -> Option<i64> {
-    let CborValue::Map(entries) = result else {
-        return None;
-    };
-    entries.iter().find_map(|(key, value)| match (key, value) {
-        (CborValue::Text(key), CborValue::Integer(value)) if key == field => {
-            i128::from(*value).try_into().ok()
-        }
-        _ => None,
-    })
+    crate::test_output::int(result, field)?.try_into().ok()
 }
 
 fn map_bool(result: &CborValue, field: &str) -> Option<bool> {
-    let CborValue::Map(entries) = result else {
-        return None;
-    };
-    entries.iter().find_map(|(key, value)| match (key, value) {
-        (CborValue::Text(key), CborValue::Bool(value)) if key == field => Some(*value),
-        _ => None,
-    })
+    crate::test_output::boolean(result, field)
 }
 
 fn fixed_width_paths(count: usize, suffix: &str) -> Vec<String> {
@@ -155,31 +135,9 @@ fn find_limit_bounds_collected_matches() {
     let tool_output = run_find(&args).expect("find");
     assert_eq!(tool_output.display.stats.matches, Some(1));
     let result = tool_output.result;
-    let CborValue::Map(entries) = &result else {
-        panic!("expected result map");
-    };
-    let output = entries
-        .iter()
-        .find_map(|(key, value)| match (key, value) {
-            (CborValue::Text(key), CborValue::Text(value)) if key == "output" => Some(value),
-            _ => None,
-        })
-        .expect("output");
-    let matches: i64 = entries
-        .iter()
-        .find_map(|(key, value)| match (key, value) {
-            (CborValue::Text(key), CborValue::Integer(value)) if key == "matches" => {
-                i128::from(*value).try_into().ok()
-            }
-            _ => None,
-        })
-        .expect("matches");
-    let limit_reached = entries.iter().any(|(key, value)| {
-        matches!(
-            (key, value),
-            (CborValue::Text(key), CborValue::Bool(true)) if key == "limit_reached"
-        )
-    });
+    let output = map_text(&result, "output").expect("output");
+    let matches = map_int(&result, "matches").expect("matches");
+    let limit_reached = map_bool(&result, "limit_reached") == Some(true);
 
     assert_eq!(
         output.lines().take_while(|line| !line.is_empty()).count(),
@@ -286,16 +244,7 @@ fn find_escapes_control_characters_in_paths() {
     ]);
 
     let result = run_find(&args).expect("find").result;
-    let CborValue::Map(entries) = result else {
-        panic!("expected result map");
-    };
-    let output = entries
-        .iter()
-        .find_map(|(key, value)| match (key, value) {
-            (CborValue::Text(key), CborValue::Text(value)) if key == "output" => Some(value),
-            _ => None,
-        })
-        .expect("output");
+    let output = map_text(&result, "output").expect("output");
 
     assert_eq!(output, "line\\nbreak.txt");
 }

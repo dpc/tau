@@ -57,68 +57,66 @@ pub(crate) enum SavedArtifact {
     Unavailable,
 }
 
+impl SavedArtifact {
+    /// Export value-only facts without moving spool ownership into tau-proto.
+    pub(crate) fn facts(&self) -> tau_proto::SavedArtifact {
+        match self {
+            Self::Available(saved) => tau_proto::SavedArtifact::Available(tau_proto::SavedOutput {
+                path: saved.path.clone(),
+                retained_rendered_bytes: tau_proto::ByteCount::new(saved.saved_bytes as u64),
+                complete_rendering: !saved.incomplete,
+            }),
+            Self::Unavailable => tau_proto::SavedArtifact::Unavailable,
+        }
+    }
+}
+
+/// Save a bounded prefix and return facts about this identified rendering.
+pub(crate) fn retention(
+    prefix: &str,
+    incomplete: bool,
+    omission: Option<tau_proto::OutputOmission>,
+) -> tau_proto::OutputRetention {
+    tau_proto::OutputRetention {
+        omission,
+        saved: Some(match save(prefix, incomplete) {
+            Ok(saved) => SavedArtifact::Available(saved).facts(),
+            Err(_) => tau_proto::SavedArtifact::Unavailable,
+        }),
+    }
+}
+
 /// Append standard saved-output metadata to a truncated tool result.
 pub(crate) fn append_metadata(
-    entries: &mut Vec<(tau_proto::CborValue, tau_proto::CborValue)>,
+    output: tau_proto::ToolOutput,
     rendered: &str,
-) {
+) -> tau_proto::ToolOutput {
     let mut end = rendered.len().min(MAX_SAVED_OUTPUT_BYTES);
     while !rendered.is_char_boundary(end) {
         end -= 1;
     }
-    append_prefix_metadata(entries, &rendered[..end], end < rendered.len());
+    append_prefix_metadata(output, &rendered[..end], end < rendered.len())
 }
 
 /// Append the same metadata for an already bounded native-rendering prefix.
 /// `incomplete` describes the original rendering, not just the supplied prefix.
 pub(crate) fn append_prefix_metadata(
-    entries: &mut Vec<(tau_proto::CborValue, tau_proto::CborValue)>,
+    output: tau_proto::ToolOutput,
     prefix: &str,
     incomplete: bool,
-) {
-    use tau_proto::CborValue;
-    entries.push((
-        CborValue::Text("truncation_warning".to_owned()),
-        CborValue::Text(
-            "Fetching excessive output is inefficient; prefer narrower ranges or filters."
-                .to_owned(),
-        ),
-    ));
-    match save(prefix, incomplete) {
-        Ok(saved) => {
-            entries.push((
-                CborValue::Text(
-                    if saved.incomplete {
-                        "saved_output_path"
-                    } else {
-                        "full_output_path"
-                    }
-                    .to_owned(),
-                ),
-                CborValue::Text(
-                    saved
-                        .path
-                        .to_str()
-                        .expect("spool accepts safe UTF-8 paths")
-                        .to_owned(),
-                ),
-            ));
-            if saved.incomplete {
-                entries.push((
-                    CborValue::Text("saved_output_truncated".to_owned()),
-                    CborValue::Bool(true),
-                ));
-                entries.push((
-                    CborValue::Text("saved_output_bytes".to_owned()),
-                    CborValue::Integer((saved.saved_bytes as i64).into()),
-                ));
-            }
-        }
-        Err(_) => entries.push((
-            CborValue::Text("saved_output_unavailable".to_owned()),
-            CborValue::Bool(true),
-        )),
-    }
+) -> tau_proto::ToolOutput {
+    output
+        .custom_header(
+            "truncation_warning",
+            "Fetching excessive output is inefficient; prefer narrower ranges or filters.",
+        )
+        .output_retention(retention(
+            prefix,
+            incomplete,
+            Some(tau_proto::OutputOmission {
+                rendered_bytes_omitted: None,
+            }),
+        ))
 }
 
 /// Advance cleanup accounting for one relevant ext-shell execution.

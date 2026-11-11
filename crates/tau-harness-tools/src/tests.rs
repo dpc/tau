@@ -47,7 +47,9 @@ fn native_validation_explanations_render_without_argument_echoes() {
         .expect("shared renderer");
         assert_eq!(text, format!("error: invalid-arguments\n\n{diagnostic}"));
         assert!(!text.contains("do not echo"));
-        assert!(matches!(details, CborValue::Map(entries) if entries.len() == 1));
+        let output = tau_proto::ToolOutput::from_cbor(&details).expect("explicit diagnostic");
+        assert!(output.headers().is_empty());
+        assert!(output.machine_data().is_none());
     }
 }
 
@@ -320,6 +322,14 @@ fn context_live_skill_body_recovery_does_not_resample_visibility() {
 }
 
 fn cbor_map_text<'a>(value: &'a CborValue, key: &str) -> Option<&'a str> {
+    if key == "output"
+        && tau_proto::cbor_text_field(value, "kind").as_deref() == Some("tool_output")
+    {
+        return match tau_proto::cbor_field(value, "body")? {
+            CborValue::Text(text) => Some(text),
+            _ => None,
+        };
+    }
     let CborValue::Map(entries) = value else {
         return None;
     };
@@ -1223,10 +1233,12 @@ fn finish_message_error_passes_recipient_display_without_message_payload() {
     assert_eq!(call.message, "invalid-message-body");
     assert_eq!(
         call.details,
-        Some(CborValue::Map(vec![(
-            CborValue::Text("output".into()),
-            CborValue::Text("`message` must be a string".into()),
-        )]))
+        Some(
+            tau_proto::ToolOutput::new()
+                .body("`message` must be a string")
+                .into_cbor()
+                .expect("valid message diagnostic")
+        )
     );
     assert_eq!(display.args, "agent-a");
     assert_eq!(display.status, ToolUseStatus::Error);

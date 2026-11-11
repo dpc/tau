@@ -4,21 +4,21 @@ use super::*;
 /// existing unavailable-storage warning path rather than claiming completeness.
 #[test]
 fn bounded_prefix_metadata_reports_true_completeness_and_save_failure() {
-    use tau_proto::CborValue;
     for incomplete in [false, true] {
-        let mut entries = Vec::new();
-        append_prefix_metadata(&mut entries, "1 content", incomplete);
+        let output = append_prefix_metadata(tau_proto::ToolOutput::new(), "1 content", incomplete);
+        let headers = output.headers();
         let field = |name: &str| {
-            entries.iter().find_map(|(key, value)| {
-                (key == &CborValue::Text(name.to_owned())).then_some(value)
-            })
+            headers
+                .iter()
+                .find(|header| header.key == name)
+                .map(|header| header.value.as_str())
         };
         let path_field = if incomplete {
             "saved_output_path"
         } else {
             "full_output_path"
         };
-        let Some(CborValue::Text(path)) = field(path_field) else {
+        let Some(path) = field(path_field) else {
             panic!("missing saved artifact");
         };
         assert_eq!(
@@ -27,34 +27,22 @@ fn bounded_prefix_metadata_reports_true_completeness_and_save_failure() {
         );
         assert_eq!(
             field("saved_output_truncated"),
-            incomplete.then_some(&CborValue::Bool(true))
+            incomplete.then_some("true")
         );
-        assert_eq!(
-            field("saved_output_bytes"),
-            incomplete.then_some(&CborValue::Integer(9.into()))
-        );
+        assert_eq!(field("saved_output_bytes"), incomplete.then_some("9"));
         assert!(field("truncation_warning").is_some());
         assert!(field("saved_output_unavailable").is_none());
     }
     // Force the existing save boundary to fail without modifying global temp
     // environment or depending on host permissions.
-    let mut entries = Vec::new();
-    append_prefix_metadata(&mut entries, &"x".repeat(MAX_SAVED_OUTPUT_BYTES + 1), true);
+    let output = append_prefix_metadata(
+        tau_proto::ToolOutput::new(),
+        &"x".repeat(MAX_SAVED_OUTPUT_BYTES + 1),
+        true,
+    );
     assert_eq!(
-        entries,
-        vec![
-            (
-                CborValue::Text("truncation_warning".to_owned()),
-                CborValue::Text(
-                    "Fetching excessive output is inefficient; prefer narrower ranges or filters."
-                        .to_owned()
-                )
-            ),
-            (
-                CborValue::Text("saved_output_unavailable".to_owned()),
-                CborValue::Bool(true)
-            ),
-        ]
+        output.retention().expect("retention").saved,
+        Some(tau_proto::SavedArtifact::Unavailable)
     );
 }
 

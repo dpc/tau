@@ -121,10 +121,12 @@ pub(super) fn handle_tool_call(
                 visible_tool_name,
                 call.tool_type,
                 "review-release-rejected".to_owned(),
-                Some(CborValue::Map(vec![(
-                    CborValue::Text("output".to_owned()),
-                    CborValue::Text(error),
-                )])),
+                Some(
+                    tau_proto::ToolOutput::new()
+                        .body(error)
+                        .into_cbor()
+                        .expect("valid review release diagnostic"),
+                ),
                 Some(display),
             )
         }

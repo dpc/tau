@@ -5,45 +5,15 @@ use crate::tools::world as path_crate_tools_world;
 use crate::truncate::MAX_OUTPUT_BYTES;
 
 fn cbor_map_text<'a>(value: &'a CborValue, key: &str) -> Option<&'a str> {
-    let CborValue::Map(entries) = value else {
-        return None;
-    };
-    entries
-        .iter()
-        .find_map(|(entry_key, value)| match (entry_key, value) {
-            (CborValue::Text(entry_key), CborValue::Text(value)) if entry_key == key => {
-                Some(value.as_str())
-            }
-            _ => None,
-        })
+    crate::test_output::text(value, key)
 }
 
 fn cbor_map_bool(value: &CborValue, key: &str) -> Option<bool> {
-    let CborValue::Map(entries) = value else {
-        return None;
-    };
-    entries
-        .iter()
-        .find_map(|(entry_key, value)| match (entry_key, value) {
-            (CborValue::Text(entry_key), CborValue::Bool(value)) if entry_key == key => {
-                Some(*value)
-            }
-            _ => None,
-        })
+    crate::test_output::boolean(value, key)
 }
 
 fn cbor_map_int(value: &CborValue, key: &str) -> Option<i64> {
-    let CborValue::Map(entries) = value else {
-        return None;
-    };
-    entries
-        .iter()
-        .find_map(|(entry_key, value)| match (entry_key, value) {
-            (CborValue::Text(entry_key), CborValue::Integer(value)) if entry_key == key => {
-                i128::from(*value).try_into().ok()
-            }
-            _ => None,
-        })
+    crate::test_output::int(value, key)?.try_into().ok()
 }
 
 fn ls_args(path: &std::path::Path) -> CborValue {

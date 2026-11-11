@@ -68,39 +68,22 @@ pub(crate) fn read_file(
                 false,
             )
         };
-    let content_value = CborValue::Text(truncated.content.clone());
-    let mut entries = vec![(
-        CborValue::Text("line-numbered content".to_owned()),
-        content_value,
-    )];
+    let mut output = tau_proto::ToolOutput::new().body(truncated.content.clone());
     if !valid_utf8 {
-        entries.push((
-            CborValue::Text("valid_utf8".to_owned()),
-            CborValue::Bool(false),
-        ));
+        output = output.custom_header("valid_utf8", "false");
     }
     if truncated.was_truncated || total_lines == 0 {
-        if truncated.was_truncated {
-            entries.push((
-                CborValue::Text("truncated".to_owned()),
-                CborValue::Bool(true),
-            ));
-        }
-        entries.push((
-            CborValue::Text("total_lines".to_owned()),
-            CborValue::Integer((total_lines as i64).into()),
-        ));
-        entries.push((
-            CborValue::Text("total_bytes".to_owned()),
-            CborValue::Integer((file_bytes as i64).into()),
-        ));
+        output = output
+            .custom_header("total_lines", total_lines.to_string())
+            .custom_header("total_bytes", file_bytes.to_string());
     }
     if truncated.was_truncated {
-        crate::shell_output_spool::append_prefix_metadata(&mut entries, &saved_prefix, incomplete);
+        output =
+            crate::shell_output_spool::append_prefix_metadata(output, &saved_prefix, incomplete);
     }
     let mut display = ok_display(display_args);
     display.stats = text_stats(&truncated.content);
-    let result = CborValue::Map(entries);
+    let result = output.into_cbor().expect("valid read output");
     crate::display::describe_output_limits(&mut display, &result);
     Ok(ToolOutput {
         result,

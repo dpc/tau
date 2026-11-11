@@ -29,17 +29,7 @@ fn search_file(
 }
 
 fn result_text(output: &ToolOutput) -> &str {
-    let CborValue::Map(entries) = &output.result else {
-        panic!("expected map")
-    };
-    let (_, CborValue::Text(text)) = entries
-        .iter()
-        .find(|(key, _)| key == &CborValue::Text("output".into()))
-        .expect("output field")
-    else {
-        panic!("expected output text")
-    };
-    text
+    crate::test_output::text(&output.result, "output").expect("output body")
 }
 
 fn search_dir(

@@ -6,9 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tau_proto::{
-    CborValue, Event, ToolProgress, ToolResult, ToolStarted, ToolUseState, ToolUseStatus,
-};
+use tau_proto::{Event, ToolProgress, ToolResult, ToolStarted, ToolUseState, ToolUseStatus};
 
 use super::hosted::{HostedAttempt, HostedClient, HostedRequest};
 use super::{
@@ -487,7 +485,7 @@ impl CompositeCall<'_> {
                         call_id: self.invoke.call_id,
                         tool_name: self.invoke.tool_name,
                         tool_type: tau_proto::ToolType::Function,
-                        result: CborValue::Text(projected),
+                        result: projected,
                         provider_content: Vec::new(),
                         kind: tau_proto::ToolResultKind::Final,
                         display: Some(display),

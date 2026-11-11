@@ -763,10 +763,12 @@ fn finish_agent_watch_success(
 
 /// Keep diagnostics in the semantic payload rather than the error identifier.
 fn error_output(message: impl Into<String>) -> Option<CborValue> {
-    Some(CborValue::Map(vec![(
-        CborValue::Text("output".to_owned()),
-        CborValue::Text(message.into()),
-    )]))
+    Some(
+        tau_proto::ToolOutput::new()
+            .body(message)
+            .into_cbor()
+            .expect("valid diagnostic output"),
+    )
 }
 
 fn finish_agent_watch_error(
@@ -790,10 +792,10 @@ fn finish_agent_watch_error(
             "invalid-agent-watch".to_owned()
         },
         (!message.starts_with("unknown agent:")).then(|| {
-            CborValue::Map(vec![(
-                CborValue::Text("output".to_owned()),
-                CborValue::Text(message),
-            )])
+            tau_proto::ToolOutput::new()
+                .body(message)
+                .into_cbor()
+                .expect("valid agent watch diagnostic")
         }),
         Some(display),
     );
@@ -1171,10 +1173,10 @@ fn skill_search_result(
     );
     if total_matches == 0 {
         return (
-            CborValue::Map(vec![(
-                CborValue::Text("output".to_owned()),
-                CborValue::Text(skill_search_guidance(total_matches, search_content)),
-            )]),
+            tau_proto::ToolOutput::new()
+                .body(skill_search_guidance(total_matches, search_content))
+                .into_cbor()
+                .expect("valid skill search guidance"),
             Some(display),
         );
     }
@@ -1560,10 +1562,7 @@ fn finish_message_error(
     } else {
         (
             message_error_identifier(&message).to_owned(),
-            Some(CborValue::Map(vec![(
-                CborValue::Text("output".to_owned()),
-                CborValue::Text(message),
-            )])),
+            error_output(message),
         )
     };
     finisher.finish_message_error(

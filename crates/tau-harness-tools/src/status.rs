@@ -70,10 +70,12 @@ pub(crate) fn handle_tool_call(
             visible_tool_name,
             call.tool_type,
             status_error_identifier(&message).to_owned(),
-            Some(CborValue::Map(vec![(
-                CborValue::Text("output".to_owned()),
-                CborValue::Text(message),
-            )])),
+            Some(
+                tau_proto::ToolOutput::new()
+                    .body(message)
+                    .into_cbor()
+                    .expect("valid status diagnostic"),
+            ),
         ),
     }
     Ok(())

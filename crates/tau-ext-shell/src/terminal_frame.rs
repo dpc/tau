@@ -96,10 +96,12 @@ fn image_too_large_error(result: ToolResult) -> ToolError {
         tool_name,
         tool_type,
         message: "image-limit-exceeded".to_owned(),
-        details: Some(tau_proto::CborValue::Map(vec![(
-            tau_proto::CborValue::Text("output".to_owned()),
-            tau_proto::CborValue::Text(IMAGE_TOO_LARGE_MESSAGE.to_owned()),
-        )])),
+        details: Some(
+            tau_proto::ToolOutput::new()
+                .body(IMAGE_TOO_LARGE_MESSAGE)
+                .into_cbor()
+                .expect("valid image limit diagnostic"),
+        ),
         display,
         originator,
     }

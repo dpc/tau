@@ -295,7 +295,7 @@ fn command_details_value_round_trips_explicit_normal_exit() {
         status: Some(0),
         signal: None,
         duration_seconds: None,
-        termination_reason: "exit",
+        termination_reason: tau_proto::ShellTerminationReason::Exit,
         total_lines: None,
         total_bytes: None,
         output: "out hi\nerr oops".to_owned(),
@@ -328,7 +328,7 @@ fn command_details_value_records_slow_command_exec_time() {
         status: Some(0),
         signal: None,
         duration_seconds: Some(6),
-        termination_reason: "exit",
+        termination_reason: tau_proto::ShellTerminationReason::Exit,
         total_lines: None,
         total_bytes: None,
         output: String::new(),
@@ -337,7 +337,7 @@ fn command_details_value_records_slow_command_exec_time() {
         saved_output: None,
     });
 
-    assert_eq!(cbor_int_field(&details, "duration_seconds"), Some(6));
+    assert_eq!(cbor_map_text(&details, "duration"), Some("6000ms"));
 }
 
 /// Ensures closed stdin presents persistent poll-visible readiness rather than

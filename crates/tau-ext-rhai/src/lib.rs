@@ -287,7 +287,7 @@ struct ShellCompletion {
     /// Completed host-local shell job identity.
     job_id: ShellJobId,
     /// Structured shell outcome.
-    result: serde_json::Value,
+    result: shell::ShellResult,
 }
 
 type HostStateRef = Rc<RefCell<HostState>>;
@@ -1395,7 +1395,7 @@ impl ScriptRuntime {
         else {
             return Ok(());
         };
-        let result_dynamic = match json_to_dynamic(&completion.result) {
+        let result_dynamic = match json_to_dynamic(&completion.result.value) {
             Ok(value) => value,
             Err(message) => {
                 if let Some(call) = &job.tool_call {
@@ -1454,11 +1454,15 @@ impl ScriptRuntime {
                 }
             }
             (Ok(value), Some(call)) => {
-                let json = if value.is_unit() && !had_callback {
-                    completion.result
+                let result = if value.is_unit() && !had_callback {
+                    completion
+                        .result
+                        .output
+                        .into_cbor()
+                        .expect("valid shell presentation")
                 } else {
                     match dynamic_to_json(&value) {
-                        Ok(json) => json,
+                        Ok(json) => tau_proto::json_to_cbor(&json),
                         Err(message) => {
                             emit_pending_tool_error(
                                 output,
@@ -1469,7 +1473,7 @@ impl ScriptRuntime {
                         }
                     }
                 };
-                emit_pending_tool_result(output, &call, tau_proto::json_to_cbor(&json))?;
+                emit_pending_tool_result(output, &call, result)?;
             }
             (Ok(_), None) => {}
             (Err(err), Some(call)) => emit_pending_tool_error(
@@ -1613,10 +1617,12 @@ fn emit_pending_tool_error(
         tool_name: call.tool_name.clone(),
         tool_type: call.tool_type,
         message: "rhai-tool-failed".to_owned(),
-        details: Some(CborValue::Map(vec![(
-            CborValue::Text("output".to_owned()),
-            CborValue::Text(message),
-        )])),
+        details: Some(
+            tau_proto::ToolOutput::new()
+                .body(message)
+                .into_cbor()
+                .expect("valid Rhai diagnostic"),
+        ),
         display: None,
         originator: call.originator.clone(),
     })

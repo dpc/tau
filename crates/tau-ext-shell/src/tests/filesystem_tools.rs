@@ -603,9 +603,11 @@ fn edit_context_line_rejects_stale_line_number_and_returns_context_line_context(
         "context_line wrong - must equal current line 12, see current content in the response"
     );
     let details = error.details.as_deref().expect("details");
-    assert_eq!(
-        cbor_map_text(details, "line-numbered content"),
-        Some(expected_context.as_str())
+    assert!(
+        tau_proto::ToolOutput::from_cbor(details)
+            .expect("explicit diagnostic")
+            .body_text()
+            .ends_with(&expected_context)
     );
     assert_eq!(cbor_int_field(details, "context_line_number"), Some(12));
     assert_eq!(error.display.payload, None);
@@ -656,9 +658,11 @@ fn edit_rejects_wrong_context_line_at_file_start_with_recovery_context() {
     );
     let details = error.details.as_deref().expect("details");
     assert_eq!(cbor_int_field(details, "context_line_number"), Some(1));
-    assert_eq!(
-        cbor_map_text(details, "line-numbered content"),
-        Some("1 alpha\n2 beta")
+    assert!(
+        tau_proto::ToolOutput::from_cbor(details)
+            .expect("explicit diagnostic")
+            .body_text()
+            .ends_with("1 alpha\n2 beta")
     );
     assert_eq!(
         fs::read_to_string(&file_path).expect("read back"),
@@ -1801,9 +1805,11 @@ fn edit_context_line_rejects_invalid_utf8_original_line() {
         "context_line wrong - current line 1 is not valid UTF-8, so no context_line string can match it; see current content in the response"
     );
     let details = error.details.as_deref().expect("details");
-    assert_eq!(
-        cbor_map_text(details, "line-numbered content"),
-        Some("1(invalid-utf8) abc�def\n2 second")
+    assert!(
+        tau_proto::ToolOutput::from_cbor(details)
+            .expect("explicit diagnostic")
+            .body_text()
+            .ends_with("1(invalid-utf8) abc�def\n2 second")
     );
     assert_eq!(cbor_bool_field(details, "valid_utf8"), Some(false));
     assert_eq!(
@@ -1940,9 +1946,7 @@ fn edit_rejects_negative_start_line_with_path_args() {
     assert_eq!(error.tool_name, EDIT_TOOL_NAME);
     assert_eq!(error.explanation(), "start_line must be at least 1");
     assert!(
-        error.details.as_ref().is_some_and(
-            |details| matches!(details, CborValue::Map(entries) if entries.len() == 1)
-        ),
+        body_only_diagnostic(error.details.as_ref()),
         "edit errors should not echo arguments"
     );
     assert_eq!(

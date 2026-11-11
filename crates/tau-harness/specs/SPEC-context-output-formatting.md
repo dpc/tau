@@ -57,6 +57,25 @@ budgets count their complete content rather than only body text.
 
 ## Tool outputs
 
+Producers use `ToolOutput` to declare ordered headers, body text and independent
+machine data. Header placement does not depend on a value containing newlines or
+on a tool-specific map key. Typed standard setters and `custom_header` share the
+canonical `ToolResponse` escaping and framing boundary. Replacing a header keeps
+its position; replacing the body or data does not change the other fields.
+
+Process and output-retention helpers replace their own semantic blocks. The
+canonical projection emits standard headers once and preserves the facts
+separately from tool-specific data. Conflicting custom headers fail validation.
+Process observations do not classify the tool invocation or acquire terminal-source
+authority: a nonzero command exit can be a successful tool invocation. Images
+remain in the existing typed provider-content carrier.
+
+Existing terminal events carry the explicit record as CBOR; the content does not
+introduce another terminal event. The legacy presentation-map decoder exists only
+for historical records and extensions awaiting migration. New in-tree presentation
+producers must not depend on it. Arbitrary tool-specific data can still use generic
+CBOR rendering when it is not an explicit presentation record.
+
 Whenever possible, tool outputs are delivered inline as tool-result prompt elements. In other circumstances, such as deferred delivery after backgrounding or partial streamed updates, they are delivered inside envelopes.
 
 Whether standalone or enveloped, tool outputs typically use `headers + single empty line + payload`. Both headers and payload may be empty or absent. The separating empty line is present only when both are present.

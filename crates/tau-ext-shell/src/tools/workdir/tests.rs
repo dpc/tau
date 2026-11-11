@@ -41,11 +41,12 @@ fn available_read_uses_path_only_display() {
         tau_proto::ToolResponse::from_cbor(&output.result).render(),
         format!("path: {}", dir.path().display())
     );
-    assert!(matches!(
-        output.result,
-        CborValue::Map(ref entries)
-            if entries.len() == 1
-    ));
+    assert!(
+        tau_proto::ToolOutput::from_cbor(&output.result)
+            .expect("explicit output")
+            .body_text()
+            .is_empty()
+    );
 }
 
 /// Successful setters preserve the committed canonical path in compact
@@ -79,14 +80,10 @@ fn unavailable_reads_show_compact_status() {
         missing_output.display.args,
         format!("{} (missing)", missing.display())
     );
-    assert!(matches!(
-        missing_output.result,
-        CborValue::Map(ref entries)
-            if entries.contains(&(
-                CborValue::Text("status".to_owned()),
-                CborValue::Text("unavailable".to_owned()),
-            ))
-    ));
+    assert_eq!(
+        crate::test_output::text(&missing_output.result, "status"),
+        Some("unavailable")
+    );
     assert_eq!(status_output(None).display.args, "<invalid> (invalid)");
 }
 

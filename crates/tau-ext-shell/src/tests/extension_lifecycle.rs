@@ -588,7 +588,7 @@ fn extension_read_missing_file_reports_error() {
     assert!(!error.explanation().contains("failed to read"));
     assert!(error.explanation().contains("No such file or directory"));
     assert!(
-        matches!(error.details.as_ref(), Some(CborValue::Map(entries)) if entries.len() == 1),
+        body_only_diagnostic(error.details.as_ref()),
         "read errors should not echo arguments"
     );
 
@@ -1043,7 +1043,8 @@ fn extension_apply_patch_escapes_control_characters_in_paths() {
     assert!(files[0].path.contains("created\\tfile.txt"));
     assert!(!files[0].path.contains("created\tfile.txt"));
     let details = error.details.expect("partial changes details");
-    let CborValue::Map(entries) = details else {
+    let details = tau_proto::ToolOutput::from_cbor(&details).expect("explicit diagnostic");
+    let CborValue::Map(entries) = details.machine_data().expect("partial change data") else {
         panic!("expected structured partial change details");
     };
     let partial_changes = entries
@@ -1407,28 +1408,22 @@ fn extension_apply_patch_context_mismatch_after_partial_success_leaves_changes()
     );
     assert!(!error.message.contains(['\n', '\r']));
     let details = error.details.expect("partial changes details");
-    let CborValue::Map(entries) = details else {
+    let details = tau_proto::ToolOutput::from_cbor(&details).expect("explicit diagnostic");
+    let CborValue::Map(entries) = details.machine_data().expect("partial change data") else {
         panic!("expected structured partial change details");
     };
     assert_eq!(
         entries.len(),
-        2,
-        "details must contain only output and partial_changes"
+        1,
+        "machine data must contain only partial_changes"
     );
     let expected_output = format!(
         "Failed to find expected lines in {}\n\nExpected lines in {}:\nold",
         mismatch_path.display(),
         mismatch_path.display()
     );
-    assert_eq!(
-        entries.iter().find_map(|(key, value)| match (key, value) {
-            (CborValue::Text(key), CborValue::Text(output)) if key == "output" => {
-                Some(output.as_str())
-            }
-            _ => None,
-        }),
-        Some(expected_output.as_str())
-    );
+    assert!(details.body_text().starts_with(expected_output.as_str()));
+    assert!(details.body_text().contains("A "));
     let partial_changes = entries
         .iter()
         .find_map(|(key, value)| match (key, value) {
@@ -1572,7 +1567,7 @@ fn extension_apply_patch_requires_existing_file_for_update() {
             .contains("Failed to read file to update")
     );
     assert!(
-        matches!(error.details.as_ref(), Some(CborValue::Map(entries)) if entries.len() == 1),
+        body_only_diagnostic(error.details.as_ref()),
         "apply_patch errors should not echo patch text"
     );
     assert!(

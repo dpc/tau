@@ -2284,7 +2284,7 @@ fn wait_start_is_interrupted_by_already_queued_user_prompt() {
         event,
         Event::ToolResult(result)
             if result.call_id.as_str() == wait_call_id.as_str()
-                && matches!(&result.result, CborValue::Text(text) if text.starts_with("interrupted: "))
+                && tau_proto::ToolResponse::from_cbor(&result.result).render().starts_with("interrupted: ")
     )));
     assert!(event_log_contains_any_source(&h, |event| matches!(
         event,

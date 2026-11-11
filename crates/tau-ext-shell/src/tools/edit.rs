@@ -414,38 +414,19 @@ fn context_line_mismatch_failure(
     }];
     let rendered = slice_line_ranges(original_bytes, &ranges);
     let truncated = truncate_line_oriented(&rendered.content);
-    let mut details = vec![
-        (
-            CborValue::Text("line-numbered content".to_owned()),
-            CborValue::Text(truncated.content.clone()),
-        ),
-        (
-            CborValue::Text("context_line_number".to_owned()),
-            CborValue::Integer((context_line_number as i64).into()),
-        ),
-    ];
+    let mut details = tau_proto::ToolOutput::new()
+        .body(truncated.content.clone())
+        .custom_header("context_line_number", context_line_number.to_string());
     if !rendered.valid_utf8 {
-        details.push((
-            CborValue::Text("valid_utf8".to_owned()),
-            CborValue::Bool(false),
-        ));
+        details = details.custom_header("valid_utf8", "false");
     }
     if truncated.was_truncated {
-        details.push((
-            CborValue::Text("truncated".to_owned()),
-            CborValue::Bool(true),
-        ));
-        crate::shell_output_spool::append_metadata(&mut details, &rendered.content);
+        details = crate::shell_output_spool::append_metadata(details, &rendered.content);
     }
     if truncated.was_truncated || truncated.content.is_empty() {
-        details.push((
-            CborValue::Text("total_lines".to_owned()),
-            CborValue::Integer((rendered.total_lines as i64).into()),
-        ));
-        details.push((
-            CborValue::Text("total_bytes".to_owned()),
-            CborValue::Integer((original_bytes.len() as i64).into()),
-        ));
+        details = details
+            .custom_header("total_lines", rendered.total_lines.to_string())
+            .custom_header("total_bytes", original_bytes.len().to_string());
     }
 
     let message = if current_context_line_invalid_utf8 {
@@ -463,7 +444,11 @@ fn context_line_mismatch_failure(
     };
     let mut failure = ToolFailure::new(message)
         .with_args(display_args.to_owned())
-        .with_details(CborValue::Map(details));
+        .with_details(
+            details
+                .into_cbor()
+                .expect("valid context mismatch diagnostic"),
+        );
     failure.display.stats = text_stats(&truncated.content);
     failure
 }

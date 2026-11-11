@@ -1481,7 +1481,7 @@ fn dispatch_exa_fetch(invoke: ToolStarted, searcher: &dyn Searcher, display_args
                 call_id: invoke.call_id,
                 tool_name: invoke.tool_name,
                 tool_type: tau_proto::ToolType::Function,
-                result: CborValue::Text(projected),
+                result: projected,
                 provider_content: Vec::new(),
                 kind: tau_proto::ToolResultKind::Final,
                 display: Some(ok_display(&text, display_args)),
@@ -1508,7 +1508,7 @@ fn dispatch_exa(invoke: ToolStarted, searcher: &dyn Searcher, display_args: Stri
                     call_id: invoke.call_id,
                     tool_name: invoke.tool_name,
                     tool_type: tau_proto::ToolType::Function,
-                    result: CborValue::Text(projected),
+                    result: projected,
                     provider_content: Vec::new(),
                     kind: tau_proto::ToolResultKind::Final,
                     display: Some(exa_ok_display(&text, display_args)),
@@ -1565,7 +1565,7 @@ fn dispatch_parallel(
                     call_id: invoke.call_id,
                     tool_name: invoke.tool_name,
                     tool_type: tau_proto::ToolType::Function,
-                    result: CborValue::Text(projected),
+                    result: projected,
                     provider_content: Vec::new(),
                     kind: tau_proto::ToolResultKind::Final,
                     display: Some(ok_display(&text, display_args)),
@@ -1635,14 +1635,22 @@ fn project_web_content(
     adapter: WebAdapter,
     operation: WebOperation,
     text: &str,
-) -> Result<String, String> {
+) -> Result<CborValue, String> {
     let output = web_content::WebContent {
         adapter,
         operation,
         body: text,
     }
-    .render();
-    if TOOL_OUTPUT_MAX_BYTES < output.len() {
+    .output()
+    .into_cbor()
+    .expect("valid web output");
+    if TOOL_OUTPUT_MAX_BYTES
+        < tau_proto::measure_provider_tool_result_text(
+            &output,
+            tau_proto::ProviderToolResultStatus::Success,
+        )
+        .rendered_bytes
+    {
         return Err(format!(
             "{} MCP projected web content exceeded {TOOL_OUTPUT_MAX_BYTES} bytes",
             adapter.as_str()
@@ -1660,10 +1668,12 @@ fn tool_error(invoke: ToolStarted, message: String, display_args: String) -> Eve
         tool_type: tau_proto::ToolType::Function,
         display: Some(error_display(&message, display_args)),
         message: "web-request-failed".to_owned(),
-        details: Some(CborValue::Map(vec![(
-            CborValue::Text("output".to_owned()),
-            CborValue::Text(message),
-        )])),
+        details: Some(
+            tau_proto::ToolOutput::new()
+                .body(message)
+                .into_cbor()
+                .expect("valid web request diagnostic"),
+        ),
         originator: invoke.originator,
     })
 }
