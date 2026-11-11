@@ -99,7 +99,7 @@ fn external_message_first_agent_is_immediately_navigable() -> Result<(), Box<dyn
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message,
+        message: message.into(),
     };
     let mut sender =
         FakeExternalSender::start(fixture.runtime_home(), &sender_session, request.clone())?;
@@ -216,7 +216,7 @@ fn external_message_auto_start_dispatches_tool_without_ui_prompt()
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message,
+        message: message.into(),
     };
     let mut sender =
         FakeExternalSender::start(fixture.runtime_home(), &sender_session, request.clone())?;

@@ -182,7 +182,7 @@ fn unloading_watched_agent_clears_status_and_stops_durable_fanout() {
         1,
         "the committed unload must notify a surviving watcher exactly once"
     );
-    assert_eq!(lifecycle_messages[0].message, "");
+    assert_eq!(lifecycle_messages[0].message.body(), "");
     assert_eq!(
         lifecycle_messages[0].watch_lifecycle,
         Some(tau_proto::AgentWatchLifecycleNotification {
@@ -540,7 +540,7 @@ fn agent_message_status_activation_class_covers_watch_prompt() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: String::new(),
+        message: String::new().into(),
     };
     for kind in [
         tau_proto::AgentMessageKind::Message,
@@ -1254,7 +1254,8 @@ fn working_final_gate_uses_bounded_escape() {
         "the bounded escape releases exactly one later final response to the watcher"
     );
     assert_eq!(
-        watch_responses[0].message, "accepted by bounded escape",
+        watch_responses[0].message.body(),
+        "accepted by bounded escape",
         "challenged candidate text must remain permanently withheld"
     );
     assert_eq!(agent.turn.turn_generation, outer_generation);
@@ -2224,7 +2225,7 @@ fn agent_watch_provider_status_fanout_dedupes_and_cleans_up() {
     assert!(
         watcher_statuses
             .iter()
-            .all(|message| !message.message.contains("secret-provider-body")),
+            .all(|message| !message.message.body().contains("secret-provider-body")),
         "only closed categories may cross the watch boundary"
     );
 

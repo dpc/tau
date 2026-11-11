@@ -194,14 +194,15 @@ impl Transcript<'_> {
             "sender_notice": sender_notice,
             "recipient_notice": recipient_notice,
             "peer_review": peer_review,
+            "content": (!message.is_plain_text()).then_some(message),
         });
         self.payload(
             "historical-delivery-metadata",
             &serde_json::to_string(&metadata).map_err(|_| ArtifactError::Invalid)?,
             8192,
         )?;
-        if !message.is_empty() {
-            self.payload("message", message, 8192)?;
+        if !message.body().is_empty() {
+            self.payload("message", message.body(), 8192)?;
         }
         Ok(())
     }

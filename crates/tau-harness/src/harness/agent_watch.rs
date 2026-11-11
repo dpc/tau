@@ -153,7 +153,7 @@ impl Harness {
                 .publish_agent_delivery_from_agent(
                     &sender_cid,
                     watcher_id.clone(),
-                    text.to_owned(),
+                    text.into(),
                     tau_proto::AgentMessageKind::WatchPrompt,
                 )
                 .is_err()

@@ -1337,7 +1337,7 @@ fn compact_mode_reprojects_agent_activity_without_content_leaks() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "COMPATIBILITY_STATUS_BODY_LEAK".to_owned(),
+        message: "COMPATIBILITY_STATUS_BODY_LEAK".to_owned().into(),
     });
     let message = Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         peer_review: None,
@@ -1353,7 +1353,9 @@ fn compact_mode_reprojects_agent_activity_without_content_leaks() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "COMPACT_MESSAGE_LEAK Δ\nCOMPACT_SECOND_LINE 🧪".to_owned(),
+        message: "COMPACT_MESSAGE_LEAK Δ\nCOMPACT_SECOND_LINE 🧪"
+            .to_owned()
+            .into(),
     });
     let mut watch_prompt = message.clone();
     let Event::AgentMessageReceived(watch_prompt_message) = &mut watch_prompt else {
@@ -1362,7 +1364,7 @@ fn compact_mode_reprojects_agent_activity_without_content_leaks() {
     watch_prompt_message.message_id =
         tau_proto::AgentMessageId::parse("compact-watch-prompt").expect("test message id");
     watch_prompt_message.kind = tau_proto::AgentMessageKind::WatchPrompt;
-    watch_prompt_message.message = "WATCH_PROMPT_BODY_RETAINS".to_owned();
+    watch_prompt_message.message = "WATCH_PROMPT_BODY_RETAINS".to_owned().into();
 
     let mut watch_lifecycle = message.clone();
     let Event::AgentMessageReceived(watch_lifecycle_message) = &mut watch_lifecycle else {
@@ -1375,7 +1377,7 @@ fn compact_mode_reprojects_agent_activity_without_content_leaks() {
         state: tau_proto::AgentWatchLifecycleState::Stopped,
         reason: tau_proto::AgentWatchLifecycleReason::UnexpectedUnload,
     });
-    watch_lifecycle_message.message = String::new();
+    watch_lifecycle_message.message = String::new().into();
 
     let assert_compact = |vt: &VtWriter| {
         let transcript = visible_lines(vt, 120).join("\n");
@@ -1499,7 +1501,7 @@ fn external_agent_messages_render_session_agent_labels() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "hello back".to_owned(),
+            message: "hello back".to_owned().into(),
         },
     ));
     sync(&handle);

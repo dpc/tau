@@ -2888,7 +2888,7 @@ fn output_length_real_terminal_race_cancels_with_exact_accounting() {
     assert!(!event_log_events(&h).iter().any(|event| matches!(
         event,
         Event::AgentMessageReceived(message)
-            if message.message.contains("must not become visible")
+            if message.message.body().contains("must not become visible")
     )));
     let events = event_log_events(&h);
     assert_eq!(

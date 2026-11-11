@@ -29,8 +29,8 @@ use tau_client::{
 };
 use tau_proto::{
     AgentPromptSubmitted, CborValue, Event, EventSelector, ImageContent, ImageDetail,
-    ImageMediaType, InterceptionPriority, MessageAgentTarget, MessageDelivered, MessageFactId,
-    MessageParty, NoticeLevel, RawMessagePublisherId, ToolError, ToolResult, ToolResultContentPart,
+    ImageMediaType, InterceptionPriority, MessageAgentTarget, MessageFactId, MessageParty,
+    NoticeLevel, RawMessagePublisherId, ToolError, ToolResult, ToolResultContentPart,
     ToolResultKind, ToolSpec,
 };
 #[cfg(test)]
@@ -827,19 +827,22 @@ where
     let text = text_field("text").ok_or_else(|| {
         tau_client::ClientError::handler("provider-context raw message omitted text")
     })?;
-    handle.emit(Event::MessageDeliveredReported(MessageDelivered::new(
-        RawMessagePublisherId::new("e2e-test-dummy"),
-        MessageAgentTarget::new(agent_id),
-        MessageFactId::new("provider-context-raw-message"),
-        MessageParty {
+    let message = tau_proto::ContextMessage::builder(text)
+        .sender(MessageParty {
             stable_id: "provider-context-raw-sender".to_owned(),
             display_name: None,
             sender_auth: None,
             sender_trust: None,
-        },
-        None,
-        text,
-    )))?;
+        })
+        .build()
+        .map_err(tau_client::ClientError::handler)?
+        .into_delivered(
+            RawMessagePublisherId::new("e2e-test-dummy"),
+            MessageAgentTarget::new(agent_id),
+            MessageFactId::new("provider-context-raw-message"),
+        )
+        .map_err(tau_client::ClientError::handler)?;
+    handle.emit(Event::MessageDeliveredReported(message))?;
     handle.report_tool_result(ToolResult {
         captured_output: None,
         presentation: Default::default(),

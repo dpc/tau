@@ -84,6 +84,35 @@ fn acceptance_modes_are_gated_before_transport_and_preserved_on_wire() {
         )
         .expect("existing only");
     noticed.connection_id = NonZeroU64::new(7);
+    for rich_notice in [false, true] {
+        let mut rich = noticed.clone();
+        if rich_notice {
+            rich.incoming_notice = Some(
+                tau_proto::MessageIncomingNotice::from_notice(
+                    "scope".to_owned(),
+                    tau_proto::ContextNotice::builder("guidance")
+                        .role(tau_proto::NoticeRole::parse("future-purpose").expect("role"))
+                        .build()
+                        .expect("notice"),
+                )
+                .expect("attachment"),
+            );
+        } else {
+            rich.attributes.insert("task", "work").expect("attribute");
+        }
+        for version in [ProtocolVersion::new(23, 99), ProtocolVersion::new(24, 0)] {
+            assert!(
+                client
+                    .start_request(session.clone(), rich.clone(), Some(version))
+                    .is_err()
+            );
+            assert!(
+                client
+                    .start_existing_request(session.clone(), rich.clone(), Some(version))
+                    .is_err()
+            );
+        }
+    }
     for minor in [2, 3] {
         let version = Some(ProtocolVersion::new(23, minor));
         assert!(
@@ -97,6 +126,10 @@ fn acceptance_modes_are_gated_before_transport_and_preserved_on_wire() {
                 .is_err()
         );
     }
+    noticed
+        .attributes
+        .insert("task", "work")
+        .expect("attribute");
     let third = client
         .start_request(session, noticed, Some(tau_proto::PROTOCOL_VERSION))
         .expect("connection display");
@@ -120,6 +153,12 @@ fn acceptance_modes_are_gated_before_transport_and_preserved_on_wire() {
         };
         assert_eq!(request.request_id, request_id);
         assert_eq!(request.mode, mode);
+        if request.report.connection_id.is_some() {
+            assert_eq!(
+                request.report.attributes.iter().collect::<Vec<_>>(),
+                vec![("task", "work")]
+            );
+        }
         assert_eq!(
             request.report.incoming_notice.is_some(),
             request.report.connection_id.is_some() || mode == MessageAcceptanceMode::ExistingOnly

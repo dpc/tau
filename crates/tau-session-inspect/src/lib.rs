@@ -244,7 +244,7 @@ pub fn format_session_entry(entry: &AgentEntry) -> String {
                 tau_core::AgentMessageDirection::Outbound => "agent.message_sent",
                 tau_core::AgentMessageDirection::Inbound => "agent.message_received",
             };
-            format!("{event_name}: {message}")
+            format!("{event_name}: {}", message.body())
         }
         AgentEntry::MessageFact { item, .. } => item
             .content

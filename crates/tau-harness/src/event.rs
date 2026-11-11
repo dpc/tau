@@ -120,7 +120,7 @@ pub(crate) struct ExternalMessageToolCompletedCommand {
     /// Optional sender-session advisory text.
     pub(crate) sender_notice: Option<tau_proto::InterSessionNotice>,
     /// Message body.
-    pub(crate) message: String,
+    pub(crate) message: tau_proto::ContextMessage,
 }
 
 /// Target-confirmed disposition of one committed peer occurrence.

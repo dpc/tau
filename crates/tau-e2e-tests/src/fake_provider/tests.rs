@@ -2099,7 +2099,7 @@ fn watch_response(
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: content.to_owned(),
+        message: content.to_owned().into(),
     }
 }
 
@@ -2123,7 +2123,7 @@ fn watch_prompt(
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: content.to_owned(),
+        message: content.to_owned().into(),
     }
 }
 

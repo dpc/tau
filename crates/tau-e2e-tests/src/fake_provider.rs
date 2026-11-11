@@ -713,7 +713,7 @@ impl FakeState {
                 .ok_or_else(|| ClientError::handler("CLI receipt has no seeded lane"))?;
             let cursor = self.lane_cursors[lane];
             if !matches!(&self.v2()?.lanes[lane].actions.get(cursor),
-                Some(ScenarioActionV2::CliMessage { message: expected, .. }) if expected == &message.message)
+                Some(ScenarioActionV2::CliMessage { message: expected, .. }) if expected == message.message.body())
                 || self.cli_messages.contains_key(&message.recipient_id)
             {
                 return Err(ClientError::handler("unexpected CLI receipt"));
@@ -842,14 +842,14 @@ impl FakeState {
             WatchNotificationV2::Response { content }
                 if message.kind == tau_proto::AgentMessageKind::WatchResponse
                     && message.watch_provider_status.is_none()
-                    && &message.message == content =>
+                    && message.message.body() == content =>
             {
                 Ok(())
             }
             WatchNotificationV2::Prompt { content }
                 if message.kind == tau_proto::AgentMessageKind::WatchPrompt
                     && message.watch_provider_status.is_none()
-                    && &message.message == content =>
+                    && message.message.body() == content =>
             {
                 Ok(())
             }
@@ -2818,7 +2818,7 @@ impl FakeState {
                     .cli_messages
                     .get(&prompt.agent_id)
                     .ok_or_else(|| ClientError::handler("CLI prompt lacks live receipt"))?;
-                if receipt.message != *message
+                if receipt.message.body() != *message
                     || (response.is_some()
                         && !matches!(
                             receipt.cli_origin,

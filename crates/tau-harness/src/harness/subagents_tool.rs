@@ -229,20 +229,22 @@ pub(super) fn external_agent_message_admission_bytes(
 ) -> usize {
     external_agent_message_parts_bytes(
         &message.message,
-        message.sender_notice.as_deref(),
-        message.recipient_notice.as_deref(),
+        message.sender_notice.as_ref(),
+        message.recipient_notice.as_ref(),
     )
 }
 
 fn external_agent_message_parts_bytes(
-    message: &str,
-    sender_notice: Option<&str>,
-    recipient_notice: Option<&str>,
+    message: &tau_proto::ContextMessage,
+    sender_notice: Option<&tau_proto::InterSessionNotice>,
+    recipient_notice: Option<&tau_proto::InterSessionNotice>,
 ) -> usize {
-    [Some(message), sender_notice, recipient_notice]
+    [sender_notice, recipient_notice]
         .into_iter()
         .flatten()
-        .fold(0usize, |bytes, part| bytes.saturating_add(part.len()))
+        .fold(message.content_bytes(), |bytes, part| {
+            bytes.saturating_add(part.notice().content_bytes())
+        })
 }
 
 /// Select the bounded watcher-visible response for one completed delegation.
@@ -1332,7 +1334,7 @@ impl Harness {
         &mut self,
         agent_id: &AgentId,
         recipient_id: String,
-        message: String,
+        message: tau_proto::ContextMessage,
     ) -> Result<tau_proto::AgentMessageId, String> {
         self.publish_agent_delivery_from_agent(
             agent_id,
@@ -1347,7 +1349,7 @@ impl Harness {
     pub(crate) fn publish_peer_entrypoint_message_from_agent(
         &mut self,
         conversation_id: &AgentId,
-        message: String,
+        message: tau_proto::ContextMessage,
         call_id: ToolCallId,
         tool_name: ToolName,
         tool_type: ToolType,
@@ -1357,7 +1359,7 @@ impl Harness {
             .ensure_agent_id_for_agent(conversation_id)
             .ok_or_else(|| "sender agent no longer exists".to_owned())?;
         let sender_id = sender;
-        if message.len() > MAX_EXTERNAL_AGENT_MESSAGE_BYTES {
+        if message.content_bytes() > MAX_EXTERNAL_AGENT_MESSAGE_BYTES {
             return Err("peer message exceeds the 64 KiB limit".to_owned());
         }
         let message_id = next_agent_message_id(&sender_id);
@@ -1372,7 +1374,7 @@ impl Harness {
             return Err("peer receive is already pending".to_owned());
         }
         let (recipient_id, started, rate_admitted_at) = self
-            .resolve_peer_entrypoint_recipient(&message_id, message.len())
+            .resolve_peer_entrypoint_recipient(&message_id, message.content_bytes())
             .map_err(PeerEntrypointResolutionError::into_diagnostic)?;
         let received = AgentMessageReceived {
             peer_review: None,
@@ -1435,7 +1437,7 @@ impl Harness {
         self.publish_agent_delivery_from_agent(
             agent_id,
             recipient_id,
-            message,
+            message.into(),
             tau_proto::AgentMessageKind::WatchResponse,
         )
         .map(|_| ())
@@ -1780,7 +1782,7 @@ impl Harness {
                 }),
                 sender_notice: None,
                 recipient_notice: None,
-                message: String::new(),
+                message: tau_proto::ContextMessage::default(),
             });
             let watcher_cid = self
                 .agent_runtime
@@ -2073,7 +2075,7 @@ impl Harness {
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message: String::new(),
+                message: tau_proto::ContextMessage::default(),
             }),
         );
     }
@@ -2112,7 +2114,7 @@ impl Harness {
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message: String::new(),
+                message: tau_proto::ContextMessage::default(),
             }),
         );
     }
@@ -2376,7 +2378,7 @@ impl Harness {
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message,
+                message: message.into(),
             }),
         );
     }
@@ -2385,7 +2387,7 @@ impl Harness {
         &mut self,
         agent_id: &AgentId,
         recipient_id: String,
-        message: String,
+        message: tau_proto::ContextMessage,
         kind: tau_proto::AgentMessageKind,
     ) -> Result<tau_proto::AgentMessageId, String> {
         let sender_id = self
@@ -2459,7 +2461,7 @@ impl Harness {
         conversation_id: &AgentId,
         recipient_session_id: tau_proto::SessionId,
         recipient: tau_proto::ExternalAgentMessageRecipient,
-        message: String,
+        message: tau_proto::ContextMessage,
         kind: tau_proto::AgentMessageKind,
         completion: Option<ExternalMessageToolCompletion>,
     ) -> Result<(), String> {
@@ -2482,7 +2484,7 @@ impl Harness {
         conversation_id: &AgentId,
         recipient_session_id: tau_proto::SessionId,
         recipient: tau_proto::ExternalAgentMessageRecipient,
-        message: String,
+        message: tau_proto::ContextMessage,
         completion: Option<ExternalMessageToolCompletion>,
         message_id: tau_proto::AgentMessageId,
         sender_notice: Option<tau_proto::InterSessionNotice>,
@@ -2504,7 +2506,7 @@ impl Harness {
         conversation_id: &AgentId,
         recipient_session_id: tau_proto::SessionId,
         recipient: tau_proto::ExternalAgentMessageRecipient,
-        message: String,
+        message: tau_proto::ContextMessage,
         kind: tau_proto::AgentMessageKind,
         completion: Option<ExternalMessageToolCompletion>,
         retained: Option<(
@@ -2805,8 +2807,8 @@ impl Harness {
             .flatten();
         let admission_bytes = external_agent_message_parts_bytes(
             &request.message,
-            request.sender_notice.as_deref(),
-            recipient_notice.as_deref(),
+            request.sender_notice.as_ref(),
+            recipient_notice.as_ref(),
         );
         let review_recipient = self.peer_review_recipient(&request);
         if review_recipient.is_some()
@@ -2946,8 +2948,8 @@ impl Harness {
             .flatten();
         let admission_bytes = external_agent_message_parts_bytes(
             &request.message,
-            request.sender_notice.as_deref(),
-            recipient_notice.as_deref(),
+            request.sender_notice.as_ref(),
+            recipient_notice.as_ref(),
         );
         let review_recipient = self.peer_review_recipient(&request);
         let (recipient_id, started, _rate_admitted_at) = match &request.recipient {
@@ -2996,7 +2998,7 @@ impl Harness {
         if request.recipient_session_id != self.session_runtime.current_session_id {
             return Err(tau_proto::ExternalAgentMessageFailure::TargetSessionChanged);
         }
-        if request.message.trim().is_empty() {
+        if request.message.body().trim().is_empty() {
             return Err(tau_proto::ExternalAgentMessageFailure::Rejected);
         }
         let tau_proto::ExternalAgentMessageRecipient::Exact(recipient_id) = &request.recipient
@@ -3032,10 +3034,10 @@ impl Harness {
         if request.recipient_session_id != self.session_runtime.current_session_id {
             return Err(tau_proto::ExternalAgentMessageFailure::TargetSessionChanged);
         }
-        if request.message.trim().is_empty() {
+        if request.message.body().trim().is_empty() {
             return Err(tau_proto::ExternalAgentMessageFailure::Rejected);
         }
-        if request.message.len() > MAX_EXTERNAL_AGENT_MESSAGE_BYTES {
+        if request.message.content_bytes() > MAX_EXTERNAL_AGENT_MESSAGE_BYTES {
             return Err(tau_proto::ExternalAgentMessageFailure::Rejected);
         }
         if request
@@ -3165,7 +3167,11 @@ impl Harness {
         let call_id: ToolCallId = call.id.clone();
         self.ensure_harness_owned_tool_tracking(agent_id, call, &visible_tool_name);
         let result = parse_message_args(&call.arguments).and_then(|parsed| {
-            self.publish_agent_message_from_agent(agent_id, parsed.recipient_id, parsed.message)
+            self.publish_agent_message_from_agent(
+                agent_id,
+                parsed.recipient_id,
+                parsed.message.into(),
+            )
         });
         match result {
             Ok(message_id) => self.finish_harness_owned_tool_with_cbor_result(

@@ -133,7 +133,7 @@ fn side_agent_drains_agent_message_before_extension_teardown() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "please include this".to_owned(),
+            message: "please include this".to_owned().into(),
         }),
     );
 
@@ -354,7 +354,7 @@ fn side_agent_pending_message_wake_defers_automatic_decision_until_final_respons
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message: "include this before finishing".to_owned(),
+                message: "include this before finishing".to_owned().into(),
             }),
         );
 
@@ -1337,7 +1337,7 @@ fn cold_restore_classifies_unroutable_extension_worker_as_unavailable() {
         .publish_agent_message_from_agent(
             &parent_cid,
             worker_agent_id.to_string(),
-            "must not run".to_owned(),
+            "must not run".to_owned().into(),
         )
         .expect_err("unavailable target must reject message");
     assert!(message_error.contains("cannot resume its pre-restart delegation"));

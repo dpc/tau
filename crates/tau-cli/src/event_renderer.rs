@@ -6299,13 +6299,14 @@ impl EventRenderer {
         if message.watch_provider_status.is_some() {
             let body = message
                 .message
+                .body()
                 .strip_prefix(tau_proto::TAU_INTERNAL_OPEN)
                 .and_then(|text| text.strip_suffix(tau_proto::TAU_INTERNAL_CLOSE))
                 .filter(|text| {
                     !text.contains(tau_proto::TAU_INTERNAL_OPEN)
                         && !text.contains(tau_proto::TAU_INTERNAL_CLOSE)
                 })
-                .unwrap_or(&message.message);
+                .unwrap_or(message.message.body());
             return Some(body.to_owned());
         }
         None
@@ -6471,8 +6472,8 @@ impl EventRenderer {
 
     fn agent_message_body(event: &Event) -> String {
         match event {
-            Event::AgentMessageSent(message) => message.message.clone(),
-            Event::AgentMessageReceived(message) => message.message.clone(),
+            Event::AgentMessageSent(message) => message.message.body().to_owned(),
+            Event::AgentMessageReceived(message) => message.message.body().to_owned(),
             _ => unreachable!("only agent message events are rendered here"),
         }
     }

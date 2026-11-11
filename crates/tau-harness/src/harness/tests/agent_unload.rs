@@ -27,7 +27,7 @@ fn received_event(recipient_id: tau_proto::AgentId) -> Event {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "accepted before unload".to_owned(),
+        message: "accepted before unload".to_owned().into(),
     })
 }
 

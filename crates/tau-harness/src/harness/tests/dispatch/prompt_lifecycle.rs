@@ -897,8 +897,13 @@ fn provider_execution_events_must_come_from_prompt_owner() {
         .into_iter()
         .find(|message| message.kind == tau_proto::AgentMessageKind::WatchProviderStatus)
         .expect("owner retry status reaches watcher");
-    assert!(safe_status.message.contains("throttle"));
-    assert!(!safe_status.message.contains("secret raw owner diagnostic"));
+    assert!(safe_status.message.body().contains("throttle"));
+    assert!(
+        !safe_status
+            .message
+            .body()
+            .contains("secret raw owner diagnostic")
+    );
     h.handle_extension_event(
         "provider-owner",
         TestProtocolItem::Event(Event::ProviderResponseFinishedReported(
@@ -3812,7 +3817,7 @@ fn eager_initial_prompt_waits_for_agent_context_before_strict_render() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "later durable message wake".to_owned(),
+            message: "later durable message wake".to_owned().into(),
         }),
     );
     h.publish_event(
@@ -3832,7 +3837,7 @@ fn eager_initial_prompt_waits_for_agent_context_before_strict_render() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "second durable message wake".to_owned(),
+            message: "second durable message wake".to_owned().into(),
         }),
     );
 

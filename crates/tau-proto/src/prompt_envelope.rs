@@ -305,6 +305,20 @@ impl RegisteredPayloadEnvelope {
         attributes: &[(&str, String)],
         body: &str,
     ) -> Result<String, PayloadEnvelopeRenderError> {
+        self.render_attributed_with_custom(attributes, &crate::ContextAttributes::default(), body)
+    }
+
+    /// Render registered source metadata and validated producer-defined
+    /// attributes.
+    ///
+    /// Custom names remain ordinary unprefixed names. They cannot override a
+    /// registered field, even when that field is absent from this occurrence.
+    pub fn render_attributed_with_custom(
+        self,
+        attributes: &[(&str, String)],
+        custom: &crate::ContextAttributes,
+        body: &str,
+    ) -> Result<String, PayloadEnvelopeRenderError> {
         let PayloadEnvelopeOpening::Attributed(opening) = self.opening else {
             return Err(PayloadEnvelopeRenderError::FixedOpening);
         };
@@ -320,17 +334,29 @@ impl RegisteredPayloadEnvelope {
             };
             next_index += relative + 1;
         }
+        for (name, _) in custom.iter() {
+            if self.ordered_attributes.contains(&name) {
+                return Err(PayloadEnvelopeRenderError::UnknownOrMisorderedAttribute(
+                    name.to_owned(),
+                ));
+            }
+        }
 
         let escaped_body = self.escape_body(body);
         let mut output = String::new();
         output.push_str(opening);
-        for (index, (name, value)) in attributes.iter().enumerate() {
+        let attributes = attributes
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()));
+        for (index, (name, value)) in attributes.chain(custom.iter()).enumerate() {
             if index != 0 {
                 output.push(' ');
             }
             output.push_str(name);
             output.push_str("=\"");
-            output.push_str(&escape_payload_envelope_attribute(value));
+            output.push_str(&escape_payload_envelope_attribute(
+                &crate::visible_escape_metadata(value),
+            ));
             output.push('"');
         }
         if body.is_empty() {
@@ -427,7 +453,7 @@ pub const TAU_INTERNAL_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredP
 pub const NOTICE_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayloadEnvelope {
     name: "notice",
     opening: PayloadEnvelopeOpening::Attributed("<notice "),
-    ordered_attributes: &["publisher", "authority"],
+    ordered_attributes: &["publisher", "origin", "authority", "role"],
     exact_close: "</notice>",
     visible_close: "&lt;/notice&gt;",
     carrier: PayloadEnvelopeCarrier::GenericUserText,
@@ -442,8 +468,10 @@ pub const MESSAGE_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayloa
         "publisher",
         "message_ref_publisher",
         "message_ref",
+        "root_id",
+        "previous_id",
+        "reply_to_id",
         "sender_ref",
-        "connection_id",
         "sender_display",
         "sender_auth",
         "sender_trust",

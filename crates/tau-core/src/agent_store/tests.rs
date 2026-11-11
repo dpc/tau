@@ -2070,7 +2070,7 @@ fn strict_replay_rejects_framed_record_with_malformed_watch_work_status() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: String::new(),
+            message: String::new().into(),
         }),
         parent: AgentEventParent::InheritHead,
         fold_semantics: crate::AgentJournalFoldSemantics::CommitOrder,
@@ -2129,7 +2129,7 @@ fn unknown_work_status_event(agent_id: &AgentId) -> Event {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: String::new(),
+        message: String::new().into(),
     })
 }
 

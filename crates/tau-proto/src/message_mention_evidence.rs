@@ -14,7 +14,7 @@ pub const MESSAGE_MENTION_TOKEN_MAX_BYTES: usize = 256;
 ///
 /// Absence is unknown, not false. Neither a partial people list nor any mention
 /// observation classifies the intended recipient or grants reply authority.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MessageMentionEvidence {
     /// Authoritative comparison with the bridge's authenticated transport
     /// identity. False requires a complete self-mention observation.
@@ -28,7 +28,7 @@ pub struct MessageMentionEvidence {
 
 /// One referenced participant, without sender authentication or admission
 /// claims.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MessageMentionPerson {
     /// Opaque-to-Tau participant reference using the publisher's existing
     /// identity namespace and disclosure policy, not a send selector or global
@@ -50,7 +50,7 @@ pub struct MessageMentionPerson {
 
 /// Half-open UTF-8 byte range in this fact's exact text, never in a prior
 /// version.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MessageMentionSpan {
     /// Inclusive byte offset on a UTF-8 boundary.
     pub start: usize,

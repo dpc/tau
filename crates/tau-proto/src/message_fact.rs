@@ -43,6 +43,9 @@ pub enum MessageProjectionFailure {
     EmptyText,
     /// A text-bearing fact exceeds the universal text limit.
     TextTooLarge,
+    /// Custom metadata conflicts with a legacy presentation field or exceeds
+    /// the existing content budget.
+    InvalidAttributes,
 }
 
 impl MessageProjectionFailure {
@@ -58,6 +61,7 @@ impl MessageProjectionFailure {
             Self::InvalidReaction => "invalid_reaction",
             Self::EmptyText => "empty_text",
             Self::TextTooLarge => "text_too_large",
+            Self::InvalidAttributes => "invalid_attributes",
         }
     }
 }
@@ -223,6 +227,9 @@ impl MessageAgentTarget {
 /// message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageDelivered<Publisher = MessagePublisherId> {
+    /// Nonstandard producer presentation metadata, never delivery authority.
+    #[serde(default, skip_serializing_if = "crate::ContextAttributes::is_empty")]
+    pub attributes: crate::ContextAttributes,
     /// Optional publisher-local connection handle for compact display only.
     ///
     /// Replaces the rendered sender reference, never canonical sender identity
@@ -283,6 +290,7 @@ impl<Publisher> MessageDelivered<Publisher> {
         text: impl Into<String>,
     ) -> Self {
         Self {
+            attributes: crate::ContextAttributes::default(),
             connection_id: None,
             incoming_notice: None,
             idempotent_acceptance: false,
@@ -307,6 +315,7 @@ impl<Publisher> MessageDelivered<Publisher> {
         publisher_extension_id: Canonical,
     ) -> MessageDelivered<Canonical> {
         MessageDelivered {
+            attributes: self.attributes,
             connection_id: self.connection_id,
             incoming_notice: self.incoming_notice,
             idempotent_acceptance: false,
@@ -662,6 +671,26 @@ pub fn project_message_fact(
     event: &Event,
 ) -> Option<Result<MessageFactProjection, MessageProjectionFailure>> {
     let view = MessageFactView::from_event(event)?;
+    if let MessageFactView::Delivered(fact) = &view {
+        let duplicate_connection = fact.connection_id.is_some()
+            && fact
+                .attributes
+                .iter()
+                .any(|(name, _)| name == "connection_id");
+        let metadata_bytes = if fact.attributes.is_empty() {
+            0
+        } else {
+            serde_json::to_vec(&fact.attributes)
+                .expect("validated attributes are JSON-serializable")
+                .len()
+        };
+        if duplicate_connection
+            || (!fact.attributes.is_empty()
+                && fact.text.len().saturating_add(metadata_bytes) > MESSAGE_TEXT_MAX_BYTES)
+        {
+            return Some(Err(MessageProjectionFailure::InvalidAttributes));
+        }
+    }
     if AgentId::parse(view.agent_id().as_str()).is_err() {
         return Some(Err(MessageProjectionFailure::InvalidTarget));
     }
@@ -1018,6 +1047,11 @@ fn render_message_fact(view: &MessageFactView<'_>, reply_attributes: Option<&str
     if let Some(attributes) = reply_attributes {
         output.push_str(attributes);
     }
+    if let MessageFactView::Delivered(fact) = view {
+        for (name, value) in fact.attributes.iter() {
+            push_attribute(&mut output, name, value);
+        }
+    }
     match view.text() {
         Some(text) => {
             if !matches!(view, MessageFactView::Sent(_)) {
@@ -1055,7 +1089,7 @@ fn render_reply_attributes(reply: &crate::MessageReplyContext) -> String {
 
 /// Render a supplied parent body as a second text part, not a delivery or
 /// speaker.
-fn render_quoted_message(reply: &crate::MessageReplyContext) -> Option<String> {
+pub(crate) fn render_quoted_message(reply: &crate::MessageReplyContext) -> Option<String> {
     let text = reply.text.as_deref().filter(|text| !text.is_empty())?;
     let visible = visible_escape_message_body(text);
     let envelope = crate::QUOTED_MESSAGE_PAYLOAD_ENVELOPE;
@@ -1122,7 +1156,7 @@ fn visible_escape_message_body(value: &str) -> String {
 
 impl MessageSenderAuth {
     /// Return the stable model-facing authentication label.
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::VerifiedAllowlisted => "verified_allowlisted",
             Self::VerifiedConversationAuthorized => "verified_conversation_authorized",
@@ -1133,7 +1167,7 @@ impl MessageSenderAuth {
 
 impl MessageSenderTrust {
     /// Return the stable model-facing trust qualification.
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Untrusted => "untrusted",
         }
@@ -1151,10 +1185,5 @@ fn push_attribute(output: &mut String, name: &str, value: &str) {
 
 /// Escape XML delimiters after making spoofing-prone Unicode visible.
 fn xml_escape(value: &str) -> String {
-    visible_escape_metadata(value)
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    crate::escape_payload_envelope_attribute(&visible_escape_metadata(value))
 }

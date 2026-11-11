@@ -2984,7 +2984,7 @@ fn non_tool_extension_query_pending_message_still_terminalizes_tool_call() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "notice".to_owned(),
+            message: "notice".to_owned().into(),
         }),
     );
 
@@ -4013,6 +4013,7 @@ fn extension_message_report_produces_stamped_durable_fact() {
     )
     .expect("subscribe");
     let report = tau_proto::MessageDelivered {
+        attributes: Default::default(),
         connection_id: None,
         incoming_notice: None,
         idempotent_acceptance: false,
@@ -4159,6 +4160,7 @@ fn extension_message_report_requires_exact_authenticated_publisher_claim() {
         "unicode-☃",
     ] {
         let report = tau_proto::MessageDelivered {
+            attributes: Default::default(),
             connection_id: None,
             incoming_notice: None,
             idempotent_acceptance: false,

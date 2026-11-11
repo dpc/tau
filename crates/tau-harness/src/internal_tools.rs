@@ -1237,7 +1237,7 @@ impl<'a> InternalToolHost<'a> {
         message: String,
     ) -> Result<tau_proto::AgentMessageId, String> {
         self.harness
-            .publish_agent_message_from_agent(conversation_id, recipient_id, message)
+            .publish_agent_message_from_agent(conversation_id, recipient_id, message.into())
     }
 
     /// Send a single final response to a live local CLI endpoint.
@@ -1263,7 +1263,7 @@ impl<'a> InternalToolHost<'a> {
     ) -> Result<(), String> {
         self.harness.publish_peer_entrypoint_message_from_agent(
             conversation_id,
-            message,
+            message.into(),
             call_id,
             tool_name,
             tool_type,
@@ -1288,7 +1288,7 @@ impl<'a> InternalToolHost<'a> {
             conversation_id,
             recipient_session_id,
             recipient,
-            message,
+            message.into(),
             tau_proto::AgentMessageKind::Message,
             Some(crate::harness::ExternalMessageToolCompletion {
                 conversation_id: conversation_id.clone(),
@@ -1310,7 +1310,7 @@ impl<'a> InternalToolHost<'a> {
     ) -> Result<tau_proto::AgentMessageId, String> {
         let sender_cid = self.sender_conversation_id(sender_agent_id)?;
         self.harness
-            .publish_agent_message_from_agent(&sender_cid, recipient_id, message)
+            .publish_agent_message_from_agent(&sender_cid, recipient_id, message.into())
     }
 
     /// Publish an `agent_watch` response notification by public sender and

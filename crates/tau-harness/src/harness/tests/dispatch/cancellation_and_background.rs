@@ -4600,7 +4600,7 @@ fn completed_internal_delegate_with_background_tool_accepts_followup_input() {
         durable_agent_message_received_events(&h)
             .iter()
             .any(|message| {
-                message.recipient_id == agent_id && message.message == "cancel preview"
+                message.recipient_id == agent_id && message.message.body() == "cancel preview"
             })
     );
     h.handle_provider_response_finished(provider_text_response(

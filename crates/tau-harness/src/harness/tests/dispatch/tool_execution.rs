@@ -1508,7 +1508,7 @@ fn peer_auto_start_handover_dispatches_tool_without_human_ui_prompt() {
             recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "use the test tool".to_owned(),
+            message: "use the test tool".to_owned().into(),
         },
     );
     let recipient = result.recipient_id.expect("peer recipient");

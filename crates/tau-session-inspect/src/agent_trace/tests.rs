@@ -377,7 +377,7 @@ fn public_compact_exports_project_persisted_explicit_observations() {
             },
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: semantic_text.clone(),
+            message: semantic_text.clone().into(),
         }),
         23,
     )
@@ -400,7 +400,7 @@ fn public_compact_exports_project_persisted_explicit_observations() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: semantic_text.clone(),
+            message: semantic_text.clone().into(),
         }),
         24,
     )

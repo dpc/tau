@@ -80,6 +80,20 @@ impl MessageAcceptanceClient {
         mode: MessageAcceptanceMode,
     ) -> Result<String, ClientError> {
         validate_version(harness_protocol_version)?;
+        let rich_content = !report.attributes.is_empty()
+            || report.incoming_notice.as_ref().is_some_and(|attachment| {
+                let notice = attachment.notice();
+                notice.notice_role() != &tau_proto::NoticeRole::Advisory
+                    || !notice.custom_attributes().is_empty()
+            });
+        if rich_content
+            && !harness_protocol_version
+                .is_some_and(|version| version.major == 24 && version.minor >= 1)
+        {
+            return Err(ClientError::handler(
+                "rich producer content requires harness protocol 24.1 or later in major 24",
+            ));
+        }
         if report.connection_id.is_some()
             && !harness_protocol_version
                 .is_some_and(|version| version.major == 24 || version.minor >= 4)

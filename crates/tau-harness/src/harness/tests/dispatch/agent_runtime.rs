@@ -72,7 +72,7 @@ fn terminating_agent_route_rejects_direct_work() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "must be rejected".to_owned(),
+            message: "must be rejected".to_owned().into(),
         },
         Some(&tau_core::AgentAppendOutcome {
             observation_id: tau_proto::ObservationId::from_bytes([1; 16]),

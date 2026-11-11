@@ -87,7 +87,7 @@ fn deterministic_peer_review_release_enforces_schema_authority_and_receipt()
         })
         .collect::<Vec<_>>();
     assert_eq!(receipts.len(), 1);
-    assert_eq!(receipts[0].message, "immutable original peer body");
+    assert_eq!(receipts[0].message.body(), "immutable original peer body");
     assert_eq!(receipts[0].sender_id.as_str(), "external-sender");
     assert_eq!(
         receipts[0].sender_session_id.as_ref().map(|id| id.as_str()),
@@ -161,7 +161,7 @@ fn seed_review(
             peer_review: Some(tau_proto::PeerMessageReview::Pending {
                 intended_recipient: worker.clone(),
             }),
-            message: "immutable original peer body".to_owned(),
+            message: "immutable original peer body".to_owned().into(),
         }),
     )?;
     assert_eq!(outcome.seq.get(), 1);

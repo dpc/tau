@@ -64,7 +64,7 @@ fn peer_review_source_survives_deferred_tool_input_and_compaction() {
             peer_review: Some(tau_proto::PeerMessageReview::Pending {
                 intended_recipient: other_agent_id(),
             }),
-            message: "retained through compaction".to_owned(),
+            message: "retained through compaction".to_owned().into(),
         }),
     );
     assert!(
@@ -145,7 +145,7 @@ fn peer_review_occurrences_and_receipts_survive_hidden_branch_replay() {
         peer_review: Some(tau_proto::PeerMessageReview::Pending {
             intended_recipient: worker.clone(),
         }),
-        message: "immutable original".to_owned(),
+        message: "immutable original".to_owned().into(),
     });
     let record = |seq, event| PersistedAgentEvent {
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
@@ -4030,7 +4030,7 @@ fn validate_event_enforces_watch_payload_discriminator() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: String::new(),
+            message: String::new().into(),
         });
         assert!(
             validation_error(&tree, event).contains("payload must be present exactly"),
@@ -4067,7 +4067,7 @@ fn validate_event_reuses_canonical_work_status_grammar() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: String::new(),
+            message: String::new().into(),
         })
     };
     let shape_diagnostic = "invalid watch work status: work-status title must be absent for \
@@ -4155,7 +4155,7 @@ fn validate_event_enforces_semantic_watch_payload_discriminators() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: String::new(),
+            message: String::new().into(),
         });
         assert_eq!(
             validation_error(&tree, event),
@@ -4191,7 +4191,7 @@ fn validate_event_enforces_semantic_watch_payload_discriminators() {
             lifecycle_event(
                 AgentMessageKind::WatchLifecycle,
                 Some(lifecycle.clone()),
-                "content must not survive".to_owned(),
+                "content must not survive".to_owned().into(),
             )
         ),
         "watch lifecycle messages must be content-free"
@@ -4199,7 +4199,11 @@ fn validate_event_enforces_semantic_watch_payload_discriminators() {
     assert_eq!(
         validation_error(
             &tree,
-            lifecycle_event(AgentMessageKind::Message, Some(lifecycle), String::new())
+            lifecycle_event(
+                AgentMessageKind::Message,
+                Some(lifecycle),
+                String::new().into()
+            )
         ),
         "watch payload must be present exactly for its matching watch message kind"
     );
@@ -4226,7 +4230,7 @@ fn agent_message_notices_require_bounded_external_message_facts() {
             watch_lifecycle: None,
             sender_notice,
             recipient_notice: None,
-            message: "body".to_owned(),
+            message: "body".to_owned().into(),
         })
     };
     assert_eq!(
@@ -4421,7 +4425,7 @@ fn provider_tool_round_waits_for_all_terminal_results() {
             },
             kind: AgentMessageKind::Message,
             sender_notice: None,
-            message: "outbound after result".to_owned(),
+            message: "outbound after result".to_owned().into(),
         }),
     );
     assert!(
@@ -4468,7 +4472,7 @@ fn provider_tool_round_waits_for_all_terminal_results() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "inbound after fact".to_owned(),
+            message: "inbound after fact".to_owned().into(),
         }),
     );
     assert!(
@@ -4667,7 +4671,7 @@ fn provider_tool_round_is_tree_global_and_branch_applicable() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "sibling materializes now".to_owned(),
+        message: "sibling materializes now".to_owned().into(),
     });
     let (_, sibling_node) = apply_persisted_test_record(
         &mut tree,
@@ -4697,7 +4701,7 @@ fn provider_tool_round_is_tree_global_and_branch_applicable() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "descendant waits".to_owned(),
+        message: "descendant waits".to_owned().into(),
     });
     let (_, descendant_node) = apply_persisted_test_record(
         &mut tree,
@@ -4754,7 +4758,7 @@ fn synthetic_agent_message_folds_advance_occurrence_sequence() {
             },
             kind: AgentMessageKind::Message,
             sender_notice: None,
-            message: message.to_owned(),
+            message: message.to_owned().into(),
         }));
     }
     let sequences = tree
@@ -4820,7 +4824,7 @@ fn inference_deferred_input_v1_matches_live_append_and_cold_replay() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "Q".to_owned(),
+        message: "Q".to_owned().into(),
     });
     let second_input = Event::AgentMessageReceived(AgentMessageReceived {
         peer_review: None,
@@ -4836,7 +4840,7 @@ fn inference_deferred_input_v1_matches_live_append_and_cold_replay() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "Q2".to_owned(),
+        message: "Q2".to_owned().into(),
     });
     let raw_input = Event::MessageDelivered(tau_proto::MessageDelivered::new(
         tau_proto::MessagePublisherId::parse("v1-bridge").expect("publisher"),

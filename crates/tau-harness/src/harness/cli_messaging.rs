@@ -128,7 +128,7 @@ impl Harness {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: request.message,
+            message: request.message.into(),
         };
         self.peer_messaging.pending_external_receive_acks.insert(
             message_id,

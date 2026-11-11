@@ -27,7 +27,7 @@ fn external_message_admission_bytes_include_both_notice_snapshots() {
         recipient_notice: Some(
             tau_proto::InterSessionNotice::new("recipient".to_owned()).expect("valid notice"),
         ),
-        message: "body".to_owned(),
+        message: "body".to_owned().into(),
     };
 
     assert_eq!(
@@ -123,7 +123,7 @@ fn external_message_rechecks_live_project_root_after_lookup() {
         )),
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "must not be delivered".to_owned(),
+        message: "must not be delivered".to_owned().into(),
     };
 
     let failure = match send_external_agent_message_request_inner(

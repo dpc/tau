@@ -247,7 +247,7 @@ pub enum AgentEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peer_review: Option<tau_proto::PeerMessageReview>,
         /// Message body.
-        message: String,
+        message: tau_proto::ContextMessage,
     },
     /// Escaped ordinary context message derived from a committed message fact.
     MessageFact {
@@ -5229,8 +5229,8 @@ impl AgentTree {
                         tau_proto::SessionAgentWorkStatus::new(status.phase, status.title.clone())
                     })
                     .transpose();
-                let lifecycle_body_valid =
-                    message.kind != AgentMessageKind::WatchLifecycle || message.message.is_empty();
+                let lifecycle_body_valid = message.kind != AgentMessageKind::WatchLifecycle
+                    || (message.message.body().is_empty() && message.message.is_plain_text());
                 let notices_valid = message
                     .sender_notice
                     .iter()

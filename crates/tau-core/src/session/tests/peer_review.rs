@@ -45,7 +45,7 @@ fn review_source(
         sender_notice: None,
         recipient_notice: None,
         peer_review: Some(review),
-        message: "immutable original".to_owned(),
+        message: "immutable original".to_owned().into(),
     });
     let record = record(0, event);
     (
@@ -241,7 +241,7 @@ fn peer_review_rejection_and_separate_notice_survive_replay() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "Not permitted.".to_owned(),
+        message: "Not permitted.".to_owned().into(),
         peer_review: Some(tau_proto::PeerMessageReview::Notice {
             source: source.clone(),
             allow: None,

@@ -507,7 +507,7 @@ pub struct ExternalAgentMessageRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_notice: Option<InterSessionNotice>,
     /// Message body.
-    pub message: String,
+    pub message: crate::ContextMessage,
 }
 
 /// Peer-to-harness RPC that asks a claimed sender harness to authenticate an
@@ -536,7 +536,7 @@ pub struct ExternalAgentMessageAuthRequest {
     pub sender_notice: Option<InterSessionNotice>,
     /// Claimed message body. The sender harness compares this with its pending
     /// outbound message so the capability cannot be replayed with altered text.
-    pub message: String,
+    pub message: crate::ContextMessage,
 }
 
 /// Harness-to-peer response for an external agent-message authentication RPC.

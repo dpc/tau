@@ -1958,7 +1958,7 @@ fn no_agent_overview_deduplicates_agent_message_projections() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "overview semantic body".to_owned(),
+            message: "overview semantic body".to_owned().into(),
         },
     ));
     sync(&handle);

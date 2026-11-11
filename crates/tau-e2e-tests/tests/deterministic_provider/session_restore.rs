@@ -495,7 +495,7 @@ fn run_gated_live_provider_context_placement(
         matches!(
             &observed.event,
             Event::AgentMessageReceived(received)
-                if received.recipient_id == target && received.message == TYPED
+                if received.recipient_id == target && received.message.body() == TYPED
         )
     })?;
     assert!(
@@ -617,7 +617,7 @@ fn run_gated_live_provider_context_placement(
             .iter()
             .filter(|record| {
                 matches!(&record.event, Event::AgentMessageReceived(received)
-                    if received.message == TYPED)
+                    if received.message.body() == TYPED)
             })
             .count(),
         1
@@ -651,7 +651,9 @@ fn run_gated_live_provider_context_placement(
                 );
                 Some("aggregate")
             }
-            tau_core::AgentEntry::AgentMessage { message, .. } if message == TYPED => Some("typed"),
+            tau_core::AgentEntry::AgentMessage { message, .. } if message.body() == TYPED => {
+                Some("typed")
+            }
             tau_core::AgentEntry::MessageFact { item, .. }
                 if serde_json::to_string(item).is_ok_and(|text| text.contains(RAW)) =>
             {
@@ -871,8 +873,8 @@ fn production_message_tool_delivers_one_canonical_inbound_wrapper()
     assert_eq!(received.watch_provider_status, None);
     assert_eq!(received.watch_work_status, None);
     assert_eq!(received.watch_long_wait, None);
-    assert_eq!(sent.message, body);
-    assert_eq!(received.message, body);
+    assert_eq!(sent.message.body(), body);
+    assert_eq!(received.message.body(), body);
     assert!(
         snapshot.agent_events[&worker]
             .iter()
@@ -964,7 +966,7 @@ fn crash_with_deferred_typed_receipt_recovers_owner_and_dispatches_once()
         if matches!(
             &observed.event,
             Event::AgentMessageReceived(message)
-                if message.recipient_id == target && message.message == BODY
+                if message.recipient_id == target && message.message.body() == BODY
         ) {
             break observer_a.events.len() - 1;
         }
@@ -982,7 +984,7 @@ fn crash_with_deferred_typed_receipt_recovers_owner_and_dispatches_once()
             .iter()
             .filter(
                 |record| matches!(&record.event, Event::AgentMessageReceived(message)
-                if message.message == BODY)
+                if message.message.body() == BODY)
             )
             .count(),
         1
@@ -1046,7 +1048,7 @@ fn crash_with_deferred_typed_receipt_recovers_owner_and_dispatches_once()
         .enumerate()
         .filter(|(_, record)| {
             matches!(&record.event, Event::AgentMessageReceived(message)
-                if message.message == BODY)
+                if message.message.body() == BODY)
         })
         .collect::<Vec<_>>();
     assert_eq!(receipts.len(), 1);
@@ -1819,8 +1821,8 @@ fn assert_watch_prompt_response(
         sole_watch_message(messages, AgentMessageKind::WatchPrompt)?;
     let (response_index, response_message) =
         sole_watch_message(messages, AgentMessageKind::WatchResponse)?;
-    if prompt_message.message != "fresh watched worker work"
-        || response_message.message != "fresh watched worker complete"
+    if prompt_message.message.body() != "fresh watched worker work"
+        || response_message.message.body() != "fresh watched worker complete"
         || response_index <= prompt_index
     {
         return Err("watched prompt/response content or causal order changed".into());
@@ -2030,7 +2032,7 @@ fn assert_replay_is_observational(
                     if message.kind == AgentMessageKind::WatchResponse
                         && message.sender_id == identities.worker
                         && message.recipient_id == identities.main
-                        && message.message == "worker boot-a complete"
+                        && message.message.body() == "worker boot-a complete"
             )
         })
         .collect::<Vec<_>>();

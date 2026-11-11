@@ -2316,7 +2316,7 @@ pub struct AgentMessageSent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_recipient: Option<AgentId>,
     /// Message body.
-    pub message: String,
+    pub message: crate::ContextMessage,
 }
 
 /// A harness-authored durable recipient-side projection of a message received
@@ -2370,7 +2370,7 @@ pub struct AgentMessageReceived {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_review: Option<PeerMessageReview>,
     /// Message body. Must be empty for [`AgentMessageKind::WatchLifecycle`].
-    pub message: String,
+    pub message: crate::ContextMessage,
 }
 
 /// Harness-authored reply policy for a local CLI message, persisted for replay.

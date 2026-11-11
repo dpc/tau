@@ -38,7 +38,7 @@ fn cli_message_metadata_is_additive_for_legacy_observers() {
     assert_eq!(legacy.message_id, received.message_id);
     assert_eq!(legacy.sender_id, received.sender_id);
     assert_eq!(legacy.recipient_id, received.recipient_id);
-    assert_eq!(legacy.message, received.message);
+    assert_eq!(legacy.message, received.message.body());
 }
 
 /// Shared maintenance prefixes preserve hosted options in JSON and CBOR, while
@@ -1557,6 +1557,7 @@ fn representative_events() -> Vec<Event> {
             details: None,
         }),
         Event::MessageDelivered(MessageDelivered {
+            attributes: Default::default(),
             connection_id: None,
             incoming_notice: None,
             idempotent_acceptance: false,
@@ -1677,7 +1678,7 @@ fn representative_events() -> Vec<Event> {
             },
             kind: AgentMessageKind::Message,
             sender_notice: None,
-            message: "hello".to_owned(),
+            message: "hello".to_owned().into(),
         }),
         Event::AgentMessageReceived(AgentMessageReceived {
             peer_review: None,
@@ -1694,7 +1695,7 @@ fn representative_events() -> Vec<Event> {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "hello back".to_owned(),
+            message: "hello back".to_owned().into(),
         }),
         Event::PeerMessageReviewUpdated(PeerMessageReviewUpdated {
             source: PeerMessageReviewReference {
@@ -2720,7 +2721,7 @@ fn representative_input_messages() -> Vec<HarnessInputMessage> {
             sender_notice: Some(
                 InterSessionNotice::new("sender guidance".to_owned()).expect("valid notice"),
             ),
-            message: "hello external".to_owned(),
+            message: "hello external".to_owned().into(),
         }),
         HarnessInputMessage::ExternalAgentMessageAuth(ExternalAgentMessageAuthRequest {
             request_id: "external-auth-1".to_owned(),
@@ -2735,7 +2736,7 @@ fn representative_input_messages() -> Vec<HarnessInputMessage> {
             sender_notice: Some(
                 InterSessionNotice::new("sender guidance".to_owned()).expect("valid notice"),
             ),
-            message: "hello external".to_owned(),
+            message: "hello external".to_owned().into(),
         }),
     ]
 }
@@ -3461,7 +3462,7 @@ fn agent_message_events_have_names_and_persistence_defaults() {
         },
         kind: AgentMessageKind::Message,
         sender_notice: None,
-        message: "hello".to_owned(),
+        message: "hello".to_owned().into(),
     });
     assert_eq!(sent.name(), EventName::AGENT_MESSAGE_SENT);
     assert_eq!(sent.name().to_string(), "agent.message_sent");
@@ -3482,7 +3483,7 @@ fn agent_message_events_have_names_and_persistence_defaults() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "hello back".to_owned(),
+        message: "hello back".to_owned().into(),
     });
     assert_eq!(received.name(), EventName::AGENT_MESSAGE_RECEIVED);
     assert_eq!(received.name().to_string(), "agent.message_received");
@@ -3534,7 +3535,7 @@ fn agent_message_kind_defaults_and_serializes_only_when_non_default() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "hello".to_owned(),
+        message: "hello".to_owned().into(),
     };
     let message_json = serde_json::to_value(&explicit_message).expect("serialize message");
     assert_eq!(message_json.get("kind"), None);

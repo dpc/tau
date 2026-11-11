@@ -78,7 +78,7 @@ expected_internal_dependencies = {
     },
     "dpc-tau-client": {
         "dpc-tau-blocking-notify-channel": "=0.1.0",
-        "dpc-tau-proto": "=0.32.0",
+        "dpc-tau-proto": "=0.34.0",
     },
 }
 
@@ -201,7 +201,7 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(23, 4));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(24, 1));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
 }
 
@@ -661,8 +661,8 @@ fn packaged_sdk_preserves_peer_review_routing() {
         },
     ] {
         let recipient_id = match &review {
-            PeerMessageReview::Pending { .. } => main.clone(),
-            PeerMessageReview::Released { .. } => worker.clone(),
+            PeerMessageReview::Pending { .. } | PeerMessageReview::Outbound { .. } => main.clone(),
+            PeerMessageReview::Released { .. } | PeerMessageReview::Notice { .. } => worker.clone(),
         };
         let received = Event::AgentMessageReceived(AgentMessageReceived {
             message_id: "message".parse().expect("message"),

@@ -1,5 +1,19 @@
 # ARCH-tau-proto: tau-proto architecture
 
+`ContextMessage` and `ContextNotice` are separate producer-owned content types.
+Messages carry participant metadata, native relationships, frozen reply context and mentions. Notices carry a descriptive,
+open-ended `NoticeRole`. Both own validated custom presentation attributes.
+Routing, authenticated source identity, acceptance, review, notice scope and
+delivery policy stay in their existing owners.
+
+Agent-message events and peer RPCs carry the complete message value through
+authorization, review retention and replay. External delivered-message DTOs
+remain boundary adapters: a producer can build shared content and convert it
+to a report before the harness stamps its publisher. Legacy compact connection
+display IDs retain their suppression and frozen-retry policy; an ordinary
+custom `connection_id` attribute has no such policy and participates in semantic
+identity. Supplying both forms is invalid.
+
 Protocol 24.0 and source SDK 0.33.0 add typed outbound peer reviews, separate local
 decision notices, and main-owned review-decision/completion transitions.
 Closed enum additions require configured peers and UIs to rebuild together.

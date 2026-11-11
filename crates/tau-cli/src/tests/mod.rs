@@ -355,7 +355,7 @@ fn agent_message(sender_id: &str, recipient: &str, message: &str) -> Event {
         },
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: message.to_owned(),
+        message: message.to_owned().into(),
     })
 }
 
@@ -378,7 +378,7 @@ fn external_agent_message(
         },
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: message.to_owned(),
+        message: message.to_owned().into(),
     })
 }
 

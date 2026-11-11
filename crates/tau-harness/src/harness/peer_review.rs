@@ -38,10 +38,10 @@ impl Harness {
         recipient: tau_proto::ExternalAgentMessageRecipient,
         message_id: tau_proto::AgentMessageId,
         sender_notice: Option<tau_proto::InterSessionNotice>,
-        message: String,
+        message: tau_proto::ContextMessage,
         completion: super::subagents_tool::ExternalMessageToolCompletion,
     ) -> Result<(), String> {
-        if message.trim().is_empty() || message.len() > 64 * 1024 {
+        if message.body().trim().is_empty() || message.content_bytes() > 64 * 1024 {
             return Err("peer message must be nonempty and at most 64 KiB".to_owned());
         }
         if self.peer_messaging.pending_external_receive_acks.len()
@@ -49,9 +49,11 @@ impl Harness {
         {
             return Err("peer receive queue is busy; retry later".to_owned());
         }
-        let bytes = message
-            .len()
-            .saturating_add(sender_notice.as_deref().map_or(0, str::len));
+        let bytes = message.content_bytes().saturating_add(
+            sender_notice
+                .as_ref()
+                .map_or(0, |notice| notice.notice().content_bytes()),
+        );
         let (main, started, rate_admitted_at) = self
             .resolve_peer_entrypoint_recipient(&message_id, bytes)
             .map_err(|_| "local canonical main is unavailable for outbound review".to_owned())?;
@@ -583,7 +585,7 @@ impl Harness {
                 source: source.clone(),
                 allow,
             }),
-            message: notice.to_owned(),
+            message: notice.into(),
         };
         if self.peer_messaging.pending_external_receive_acks.len()
             >= super::subagents_tool::MAX_INBOUND_PEER_AUTH_JOBS

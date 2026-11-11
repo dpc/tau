@@ -654,7 +654,7 @@ fn no_agent_overview_excludes_structured_current_watch_status() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: provider_status_body.to_owned(),
+            message: provider_status_body.to_owned().into(),
         },
     ));
     let long_wait_row = "▤ @watched-agent has been working for 5 minutes";
@@ -679,7 +679,7 @@ fn no_agent_overview_excludes_structured_current_watch_status() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: String::new(),
+            message: String::new().into(),
         },
     ));
     sync(&handle);
@@ -1726,7 +1726,7 @@ fn watched_agent_stats_redraws_status_row() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: String::new(),
+            message: String::new().into(),
         },
     ));
     assert!(
@@ -2045,7 +2045,7 @@ fn watched_agent_status_row_hides_when_done_or_unreported_and_idle() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: String::new(),
+            message: String::new().into(),
         })
     };
     let is_engineer_row = |row: &str| row.split_whitespace().nth(1) == Some("@engineer_1");
@@ -2132,7 +2132,7 @@ fn watched_agent_status_row_hides_when_done_or_unreported_and_idle() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "Finished implementation".to_owned(),
+            message: "Finished implementation".to_owned().into(),
         },
     ));
     sync(&handle);

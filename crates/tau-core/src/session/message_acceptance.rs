@@ -89,5 +89,15 @@ fn semantic_digest(message: &MessageDelivered) -> blake3::Hash {
         &mut hasher,
     )
     .expect("typed message content is CBOR encodable");
+    if !message.attributes.is_empty() {
+        ciborium::into_writer(
+            &(
+                "tau.message-acceptance.custom-attributes.v1",
+                &message.attributes,
+            ),
+            &mut hasher,
+        )
+        .expect("validated custom attributes are CBOR encodable");
+    }
     hasher.finalize()
 }

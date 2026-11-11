@@ -20,6 +20,15 @@ pub(super) enum Scope<'a> {
 }
 
 impl<'a> IncomingNotices<'a> {
+    /// Select complete producer content while retaining body-based suppression.
+    pub(super) fn select_notice(
+        &mut self,
+        scope: Scope<'a>,
+        notice: Option<&'a tau_proto::ContextNotice>,
+    ) -> Option<&'a tau_proto::ContextNotice> {
+        notice.filter(|notice| !notice.body().is_empty() && self.seen.insert(scope))
+    }
+
     /// Select the first nonempty snapshot for a scope in this context.
     pub(super) fn select(&mut self, scope: Scope<'a>, text: Option<&'a str>) -> Option<&'a str> {
         text.filter(|text| !text.is_empty() && self.seen.insert(scope))

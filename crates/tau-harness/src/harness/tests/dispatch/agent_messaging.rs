@@ -134,7 +134,7 @@ fn external_message_terminal_preserves_compact_metadata() {
                     recipient_session_id: test_session_id("other-session"),
                     kind: tau_proto::AgentMessageKind::Message,
                     sender_notice: None,
-                    message: "héllo\n世界\n".to_owned(),
+                    message: "héllo\n世界\n".to_owned().into(),
                 },
             )),
         )
@@ -351,7 +351,7 @@ fn external_agent_message_auth_binds_sender_identity_and_kind() {
                 "recipient_agent",
             )),
             kind: tau_proto::AgentMessageKind::Message,
-            message: "authorized body".to_owned(),
+            message: "authorized body".to_owned().into(),
         },
     );
 
@@ -369,7 +369,7 @@ fn external_agent_message_auth_binds_sender_identity_and_kind() {
         sender_notice: Some(
             tau_proto::InterSessionNotice::new("sender guidance".to_owned()).expect("valid notice"),
         ),
-        message: "authorized body".to_owned(),
+        message: "authorized body".to_owned().into(),
     };
     let result =
         h.handle_external_agent_message_auth_request(valid.clone(), tau_proto::PROTOCOL_VERSION);
@@ -432,7 +432,7 @@ fn external_agent_message_auth_binds_sender_identity_and_kind() {
     let forged_body = tau_proto::ExternalAgentMessageAuthRequest {
         request_id: "auth-forged-body".to_owned(),
         sender_notice: None,
-        message: "altered body".to_owned(),
+        message: "altered body".to_owned().into(),
         ..valid
     };
     let result =
@@ -514,7 +514,7 @@ fn external_receive_persists_sender_and_recipient_notice_snapshots() {
         sender_notice: Some(
             tau_proto::InterSessionNotice::new("sender guidance".to_owned()).expect("valid notice"),
         ),
-        message: "body".to_owned(),
+        message: "body".to_owned().into(),
     };
 
     let result = h.handle_external_agent_message_request_without_auth_for_test(request);
@@ -555,7 +555,7 @@ fn external_agent_message_rpc_requires_external_peer_hello() {
         )),
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "forged".to_owned(),
+        message: "forged".to_owned().into(),
     };
 
     h.handle_client_message(
@@ -669,7 +669,7 @@ fn external_agent_message_rpc_rejects_unauthenticated_socket_sender() {
             )),
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "hello over socket".to_owned(),
+            message: "hello over socket".to_owned().into(),
         },
     ))
     .expect("send external message");
@@ -766,7 +766,7 @@ fn external_agent_message_two_harness_live_success_commits_before_ack() {
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "hello between harnesses".to_owned(),
+        message: "hello between harnesses".to_owned().into(),
     };
     sender.peer_messaging.pending_external_message_auth.insert(
         message_id,
@@ -966,7 +966,7 @@ fn external_agent_message_authentication_starts_without_blocking_client_handler(
                 )),
                 kind: tau_proto::AgentMessageKind::Message,
                 sender_notice: None,
-                message: "hello".to_owned(),
+                message: "hello".to_owned().into(),
             },
         ),
     )
@@ -1017,7 +1017,7 @@ fn external_message_send_failure_does_not_publish_sent_projection() {
         &cid,
         test_session_id("missing-session"),
         tau_proto::ExternalAgentMessageRecipient::Exact(crate::parse_agent_id("recipient_agent")),
-        "héllo\n世界\n".to_owned(),
+        "héllo\n世界\n".to_owned().into(),
         tau_proto::AgentMessageKind::Message,
         Some(
             path_crate_harness::subagents_tool::ExternalMessageToolCompletion {
@@ -1093,7 +1093,7 @@ fn external_send_snapshots_configured_outgoing_notice_for_authentication() {
         &cid,
         test_session_id("missing-session"),
         tau_proto::ExternalAgentMessageRecipient::Exact(crate::parse_agent_id("recipient")),
-        "body".to_owned(),
+        "body".to_owned().into(),
         tau_proto::AgentMessageKind::Message,
         None,
     )
@@ -1145,7 +1145,7 @@ fn external_message_no_receiver_failure_is_actionable_to_caller() {
                 recipient_session_id: test_session_id("reachable-session"),
                 kind: tau_proto::AgentMessageKind::Message,
                 sender_notice: None,
-                message: "hello".to_owned(),
+                message: "hello".to_owned().into(),
             },
         )),
     )
@@ -1203,7 +1203,7 @@ fn external_message_major_skew_warning_headers_real_failure() {
                 recipient_session_id: test_session_id("skewed-session"),
                 kind: tau_proto::AgentMessageKind::Message,
                 sender_notice: None,
-                message: "hello".to_owned(),
+                message: "hello".to_owned().into(),
             },
         )),
     )
@@ -1265,7 +1265,7 @@ fn external_message_major_skew_warning_headers_success() {
                     tau_proto::InterSessionNotice::new("sender guidance".to_owned())
                         .expect("valid notice"),
                 ),
-                message: "hello".to_owned(),
+                message: "hello".to_owned().into(),
             },
         )),
     )
@@ -1366,7 +1366,7 @@ fn external_message_success_results_hide_bare_recipient_start_state() {
                     recipient_session_id: test_session_id("other-session"),
                     kind: tau_proto::AgentMessageKind::Message,
                     sender_notice: None,
-                    message: "delivered".to_owned(),
+                    message: "delivered".to_owned().into(),
                 },
             )),
         )
@@ -1455,7 +1455,7 @@ fn bare_peer_route_uses_main_not_idle_matching_role_worker() {
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "hello peer".to_owned(),
+        message: "hello peer".to_owned().into(),
     };
 
     let result = h.handle_external_agent_message_request_without_auth_for_test(request);
@@ -1490,7 +1490,7 @@ fn bare_peer_route_rejects_endpoint_after_role_model_becomes_unavailable() {
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "hello peer".to_owned(),
+        message: "hello peer".to_owned().into(),
     };
 
     let result = h.handle_external_agent_message_request_without_auth_for_test(request);
@@ -1523,7 +1523,7 @@ fn bare_peer_route_starts_explicit_role_without_remote_ancestry() {
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "hello peer".to_owned(),
+        message: "hello peer".to_owned().into(),
     };
 
     let result = h.handle_external_agent_message_request_without_auth_for_test(request);
@@ -1607,7 +1607,7 @@ fn bare_peer_auto_start_uses_configured_role() {
             recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "choose deterministically".to_owned(),
+            message: "choose deterministically".to_owned().into(),
         },
     );
 
@@ -1653,7 +1653,7 @@ fn bare_peer_auto_start_rejects_unavailable_role_model() {
             recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "fall back".to_owned(),
+            message: "fall back".to_owned().into(),
         },
     );
 
@@ -1696,7 +1696,7 @@ fn peer_auto_start_lifecycle_marker_survives_cold_resume() {
                 recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
                 kind: tau_proto::AgentMessageKind::Message,
                 sender_notice: None,
-                message: "persist purpose before response".to_owned(),
+                message: "persist purpose before response".to_owned().into(),
             },
         );
         let recipient_id = result.recipient_id.expect("auto-start recipient");
@@ -1781,7 +1781,7 @@ fn bare_peer_auto_start_is_live_single_flight_and_reuses_busy_agent() {
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: format!("hello {suffix}"),
+        message: format!("hello {suffix}").into(),
     };
 
     let first = h.handle_external_agent_message_request_without_auth_for_test(request("one"));
@@ -1852,7 +1852,7 @@ fn peer_input_queue_limit_rejects_before_auto_start_spend() {
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "rejected".to_owned(),
+        message: "rejected".to_owned().into(),
     };
 
     let result = h.handle_external_agent_message_request_without_auth_for_test(request);
@@ -1999,7 +1999,7 @@ fn external_message_auth_rejects_bare_exact_capability_substitution() {
             recipient_session_id: test_session_id("target-session"),
             recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
             kind: tau_proto::AgentMessageKind::Message,
-            message: "same body".to_owned(),
+            message: "same body".to_owned().into(),
         },
     );
     let result = h.handle_external_agent_message_auth_request(
@@ -2015,7 +2015,7 @@ fn external_message_auth_rejects_bare_exact_capability_substitution() {
             )),
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "same body".to_owned(),
+            message: "same body".to_owned().into(),
         },
         tau_proto::PROTOCOL_VERSION,
     );
@@ -2070,7 +2070,7 @@ fn cold_resume_reports_historically_unloaded_message_recipient_as_stopped() {
             )),
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "hello".to_owned(),
+            message: "hello".to_owned().into(),
         },
     );
     assert_eq!(
@@ -2301,7 +2301,7 @@ fn nested_message_and_input_wait_drain_both_publish_idle_dispatches() {
             .filter(|record| matches!(
                 &record.event,
                 Event::AgentMessageReceived(message)
-                    if message.sender_id == sender_id && message.message == BODY
+                    if message.sender_id == sender_id && message.message.body() == BODY
             ))
             .count(),
         1
@@ -2336,7 +2336,7 @@ fn nested_message_and_input_wait_drain_both_publish_idle_dispatches() {
                         == tau_proto::AgentMessageRecipient::Agent {
                             agent_id: recipient_id.clone(),
                         }
-                        && message.message == BODY
+                        && message.message.body() == BODY
             ))
             .count(),
         1
@@ -2349,7 +2349,7 @@ fn nested_message_and_input_wait_drain_both_publish_idle_dispatches() {
                     == tau_proto::AgentMessageRecipient::Agent {
                         agent_id: recipient_id.clone(),
                     }
-                    && message.message == BODY =>
+                    && message.message.body() == BODY =>
             {
                 Some(message.message_id.to_string())
             }
@@ -2636,7 +2636,7 @@ fn local_message_to_exact_waiter_releases_sender_and_parallel_successor() {
                 event,
                 Event::AgentMessageReceived(message)
                     if message.recipient_id == first_recipient_id
-                        && message.message == FIRST_BODY
+                        && message.message.body() == FIRST_BODY
             ))
             .count(),
         1,
@@ -2694,7 +2694,7 @@ fn local_message_to_exact_waiter_releases_sender_and_parallel_successor() {
                 .filter(|event| matches!(
                     event,
                     Event::AgentMessageReceived(message)
-                        if &message.recipient_id == recipient_id && message.message == body
+                        if &message.recipient_id == recipient_id && message.message.body() == body
                 ))
                 .count(),
             1,
@@ -2725,7 +2725,7 @@ fn local_message_to_exact_waiter_releases_sender_and_parallel_successor() {
         matches!(
             event,
             Event::AgentMessageReceived(message)
-                if message.recipient_id == first_recipient_id && message.message == FIRST_BODY
+                if message.recipient_id == first_recipient_id && message.message.body() == FIRST_BODY
         )
     });
     let first_terminal = position(&|event| {
@@ -2739,7 +2739,7 @@ fn local_message_to_exact_waiter_releases_sender_and_parallel_successor() {
         matches!(
             event,
             Event::AgentMessageReceived(message)
-                if message.recipient_id == second_recipient_id && message.message == SECOND_BODY
+                if message.recipient_id == second_recipient_id && message.message.body() == SECOND_BODY
         )
     });
     let second_terminal = position(&|event| {
@@ -2819,7 +2819,7 @@ fn local_message_to_exact_waiter_releases_sender_and_parallel_successor() {
             .filter(|record| matches!(
                 &record.event,
                 Event::AgentMessageReceived(message)
-                    if message.sender_id == sender_id && message.message == FIRST_BODY
+                    if message.sender_id == sender_id && message.message.body() == FIRST_BODY
             ))
             .count(),
         1,
@@ -2835,7 +2835,7 @@ fn local_message_to_exact_waiter_releases_sender_and_parallel_successor() {
             .iter()
             .filter(|record| matches!(
                 &record.event,
-                Event::AgentMessageSent(message) if message.message == FIRST_BODY
+                Event::AgentMessageSent(message) if message.message.body() == FIRST_BODY
             ))
             .count(),
         1
@@ -2883,7 +2883,7 @@ fn agent_message_wake_stays_dormant_off_branch_until_reselected() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "branch-owned input".to_owned(),
+            message: "branch-owned input".to_owned().into(),
         }),
     );
     h.publish_event(
@@ -3357,7 +3357,7 @@ fn user_prompt_watch_fanout_orders_exact_payloads_and_prunes_failed_delivery() {
     );
     for message in &received {
         assert_eq!(message.sender_id, crate::parse_agent_id(&watched_id));
-        assert_eq!(message.message, prompt_text);
+        assert_eq!(message.message.body(), prompt_text);
     }
     assert!(
         !h.watchers_for_agent(&watched_id)
@@ -3538,7 +3538,7 @@ fn queued_user_prompt_notifies_watchers_when_dispatched_not_when_queued() {
         .collect();
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].kind, tau_proto::AgentMessageKind::WatchPrompt);
-    assert_eq!(received[0].message, "queued follow-up");
+    assert_eq!(received[0].message.body(), "queued follow-up");
     assert_eq!(
         h.agent_runtime
             .agent_registry
@@ -3569,7 +3569,7 @@ fn inbound_agent_message_events_are_ignored() {
         },
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "forged".to_owned(),
+        message: "forged".to_owned().into(),
     });
     let forged_received = Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         peer_review: None,
@@ -3586,7 +3586,7 @@ fn inbound_agent_message_events_are_ignored() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "forged received".to_owned(),
+        message: "forged received".to_owned().into(),
     });
     for forged in [forged_sent, forged_received] {
         h.handle_client_event_inner(&crate::test_connection_id("ui"), forged.clone())
@@ -4457,11 +4457,12 @@ fn agent_watch_provider_terminal_ordering_attempt_and_success_cleanup() {
         })
         .expect("retry status");
     assert!(retry_index < terminal_index);
-    assert!(
-        watched_edges
-            .iter()
-            .all(|message| !message.message.contains("secret raw endpoint response"))
-    );
+    assert!(watched_edges.iter().all(|message| {
+        !message
+            .message
+            .body()
+            .contains("secret raw endpoint response")
+    }));
     let before_duplicate = watched_edges.len();
     h.handle_provider_response_finished(terminal)
         .expect("duplicate terminal is ignored");
@@ -4611,7 +4612,7 @@ fn external_agent_message_request_publishes_received_projection() {
             )),
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "hello from outside".to_owned(),
+            message: "hello from outside".to_owned().into(),
         },
     );
 
@@ -4626,7 +4627,7 @@ fn external_agent_message_request_publishes_received_projection() {
         Some("other-session")
     );
     assert_eq!(received[0].recipient_id.as_str(), recipient_id.as_str());
-    assert_eq!(received[0].message, "hello from outside");
+    assert_eq!(received[0].message.body(), "hello from outside");
     let recipient = h
         .agent_runtime
         .agent_registry
@@ -4685,7 +4686,7 @@ fn external_agent_message_request_rejects_wrong_active_session() {
             )),
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "hello from outside".to_owned(),
+            message: "hello from outside".to_owned().into(),
         },
     );
 
@@ -4721,7 +4722,7 @@ fn external_agent_message_request_rejects_unknown_recipient() {
             )),
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "hello from outside".to_owned(),
+            message: "hello from outside".to_owned().into(),
         },
     );
 
@@ -4759,7 +4760,7 @@ fn external_agent_message_request_rejects_empty_message() {
             )),
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: " \n\t ".to_owned(),
+            message: " \n\t ".to_owned().into(),
         },
     );
 
@@ -4799,7 +4800,7 @@ fn external_agent_message_auth_start_rejects_invalid_target_before_callback() {
         )),
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "hello".to_owned(),
+        message: "hello".to_owned().into(),
     };
 
     let cases = [
@@ -4815,7 +4816,7 @@ fn external_agent_message_auth_start_rejects_invalid_target_before_callback() {
             tau_proto::ExternalAgentMessageRequest {
                 request_id: "external-preauth-empty".to_owned(),
                 sender_notice: None,
-                message: " \n\t ".to_owned(),
+                message: " \n\t ".to_owned().into(),
                 ..base.clone()
             },
             tau_proto::ExternalAgentMessageFailure::Rejected,
@@ -4902,7 +4903,7 @@ fn readiness_deferred_activation_does_not_absorb_sibling_message_wake() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "branch B wake".to_owned(),
+            message: "branch B wake".to_owned().into(),
         }),
     );
     let branch_b = h.agent_runtime.agent_registry.agents[&cid]
@@ -5012,7 +5013,7 @@ fn render_failed_message_wake_does_not_block_other_agent() {
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message: format!("wake for {message_id}"),
+                message: format!("wake for {message_id}").into(),
             }),
         );
         h.set_agent_turn_state(cid, AgentTurnState::Idle);
@@ -5180,7 +5181,7 @@ fn agent_message_interrupts_recipient_active_wait() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "please stop waiting".to_owned(),
+            message: "please stop waiting".to_owned().into(),
         }),
     );
     assert!(!event_log_contains_any_source(&h, |event| matches!(
@@ -5300,7 +5301,7 @@ fn wait_start_is_interrupted_by_already_queued_agent_message() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "queued manager message".to_owned(),
+            message: "queued manager message".to_owned().into(),
         }),
     );
     let activation = h.agent_runtime.agent_registry.agents[&cid]
@@ -5397,7 +5398,7 @@ fn wait_start_cites_selected_branch_activation_after_off_branch_wake() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: body.to_owned(),
+            message: body.to_owned().into(),
         })
     };
     h.publish_event(
@@ -5508,7 +5509,7 @@ fn cold_restore_does_not_detach_worker_with_message_continuation() {
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message: "continue before completion".to_owned(),
+                message: "continue before completion".to_owned().into(),
             }),
         );
         let mut response =
@@ -5607,7 +5608,7 @@ fn cold_restore_does_not_detach_worker_with_message_continuation() {
         .publish_agent_message_from_agent(
             &parent_cid,
             worker_agent_id.to_string(),
-            "continue after restart".to_owned(),
+            "continue after restart".to_owned().into(),
         )
         .expect("message restored worker");
     let continued_prompt_id = resumed.agent_runtime.agent_registry.agents[&worker_cid]
@@ -5763,7 +5764,7 @@ fn route_loss_emits_one_typed_lifecycle_before_watch_prune() {
             })
             .collect();
         assert_eq!(deliveries.len(), 1);
-        assert_eq!(deliveries[0].message, "");
+        assert_eq!(deliveries[0].message.body(), "");
         assert_eq!(
             deliveries[0].watch_lifecycle,
             Some(tau_proto::AgentWatchLifecycleNotification {
@@ -5852,7 +5853,7 @@ fn durable_message_wake_extends_session_retention() {
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message: "MESSAGE-WAKE-CANARY".to_owned(),
+                message: "MESSAGE-WAKE-CANARY".to_owned().into(),
             }),
         );
         let meta_path = stale_session_manifest(&h);

@@ -61,7 +61,7 @@ fn message_acceptance_replay_retains_identity_but_lost_tail_does_not() {
     );
     let lost = AgentTree::try_from_events(agent_id(), &[]).expect("lost asynchronous tail");
     assert_eq!(lost.message_acceptance_matches(&message), None);
-    for field in 0..8 {
+    for field in 0..10 {
         let mut changed = message.clone();
         match field {
             0 => changed.text.push_str(" changed"),
@@ -70,6 +70,24 @@ fn message_acceptance_replay_retains_identity_but_lost_tail_does_not() {
             3 => changed.sender.sender_trust = Some(tau_proto::MessageSenderTrust::Untrusted),
             4 => changed.incoming_notice = None,
             7 => changed.sender.stable_id.push_str("-changed"),
+            8 => changed
+                .attributes
+                .insert("connection_id", "7")
+                .expect("custom attribute"),
+            9 => {
+                changed.incoming_notice = Some(
+                    tau_proto::MessageIncomingNotice::from_notice(
+                        "endpoint".to_owned(),
+                        tau_proto::ContextNotice::builder("local advice")
+                            .role(tau_proto::NoticeRole::parse("future-purpose").expect("role"))
+                            .custom_attribute("task", "changed")
+                            .expect("attribute")
+                            .build()
+                            .expect("notice"),
+                    )
+                    .expect("attachment"),
+                );
+            }
             5 => {
                 changed.incoming_notice = Some(
                     tau_proto::MessageIncomingNotice::new(

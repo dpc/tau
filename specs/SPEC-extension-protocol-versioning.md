@@ -8,6 +8,18 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 24.1 and source SDK 0.34.0 introduce shared producer message and notice
+content. Plain agent messages and advisory notices retain their existing wire
+forms; new readers also accept rich objects, including unfamiliar notice-role
+strings.
+Older peers can still exchange plain content but cannot decode rich agent
+messages. External delivered-message custom attributes are additive. SDK
+acceptance refuses rich attributes or notice content before 24.1 because older
+hosts could silently discard them. The source API changes require consumers to
+rebuild when adopting this SDK; this change does not publish packages or rebuild
+out-of-tree extensions. Journal framing, routing and receipt authority do not
+change.
+
 Protocol 24.0 and source SDK 0.33.0 add closed peer-review variants for outbound
 retention and local coordinator guidance, plus a durable review-decision event.
 Configured extensions and UIs must rebuild together; old readers cannot decode

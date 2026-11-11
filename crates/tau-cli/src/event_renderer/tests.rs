@@ -2729,7 +2729,7 @@ fn done_watched_agent_visibility_converges_with_runtime_catch_up() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: String::new(),
+            message: String::new().into(),
         });
         let stats = |runtime_state| {
             tau_proto::Event::AgentStatsUpdated(tau_proto::AgentStatsUpdated {
@@ -3374,7 +3374,7 @@ fn agent_message(sender_id: &str, recipient: &str, message: &str) -> tau_proto::
         },
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: message.to_owned(),
+        message: message.to_owned().into(),
     })
 }
 
@@ -3405,7 +3405,7 @@ fn received_agent_message(
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: message.to_owned(),
+        message: message.to_owned().into(),
     })
 }
 
@@ -4069,7 +4069,7 @@ fn peer_message_names_require_endpoint_authority() {
         },
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "payload".to_owned(),
+        message: "payload".to_owned().into(),
     });
     assert_eq!(
         renderer.agent_message_summary(&event),
@@ -4135,7 +4135,7 @@ fn watch_content_summaries_preserve_wording_with_names() {
             },
             kind,
             sender_notice: None,
-            message: "content".to_owned(),
+            message: "content".to_owned().into(),
         });
         assert_eq!(renderer.agent_message_summary(&event), expected);
     }
@@ -4356,7 +4356,7 @@ fn watch_work_status_renders_all_reportable_states() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "must not render".to_owned(),
+            message: "must not render".to_owned().into(),
         });
 
         assert_eq!(
@@ -4410,7 +4410,7 @@ fn initial_watch_work_status_is_cached_without_a_transcript_notification() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: String::new(),
+            message: String::new().into(),
         })
     };
 
@@ -4507,7 +4507,7 @@ fn watch_provider_and_long_wait_statuses_use_intentional_markers() {
             "{}Watched agent worker provider status: retrying (unknown, attempt 1, next retry about 11s){}",
             tau_proto::TAU_INTERNAL_OPEN,
             tau_proto::TAU_INTERNAL_CLOSE,
-        ),
+        ).into(),
     });
     let mut initial_provider = provider.clone();
     let tau_proto::Event::AgentMessageReceived(initial_message) = &mut initial_provider else {
@@ -4538,7 +4538,7 @@ fn watch_provider_and_long_wait_statuses_use_intentional_markers() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: String::new(),
+        message: String::new().into(),
     });
 
     assert_eq!(
@@ -4600,7 +4600,7 @@ fn watch_provider_and_long_wait_statuses_use_intentional_markers() {
         let tau_proto::Event::AgentMessageReceived(message) = &mut noncanonical else {
             unreachable!("cloned provider event retains its variant");
         };
-        message.message = body;
+        message.message = body.into();
         assert_eq!(
             block_text(&renderer.render_agent_message_block(&noncanonical)),
             expected
@@ -4667,7 +4667,7 @@ fn watch_work_status_visibly_escapes_structural_unicode() {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "must not render".to_owned(),
+        message: "must not render".to_owned().into(),
     });
 
     let text = block_text(&renderer.render_agent_message_block(&event));

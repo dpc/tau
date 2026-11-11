@@ -246,7 +246,7 @@ fn watched_agent_retirement_waits_for_intercepted_lifecycle_commit() {
         intercepted.0,
         Event::AgentMessageReceived(ref message)
             if message.kind == tau_proto::AgentMessageKind::WatchLifecycle
-                && message.message.is_empty()
+                && message.message.body().is_empty()
     ));
     assert!(
         h.watchers_for_agent(watched_id.as_str())
@@ -287,7 +287,7 @@ fn watched_agent_retirement_waits_for_intercepted_lifecycle_commit() {
                 message.kind == tau_proto::AgentMessageKind::WatchLifecycle
                     && message.sender_id == watched_id
                     && message.recipient_id == watcher_id
-                    && message.message.is_empty()
+                    && message.message.body().is_empty()
             })
             .count(),
         1
@@ -1939,7 +1939,7 @@ fn queue_intercepted_peer_receive(
             recipient: tau_proto::ExternalAgentMessageRecipient::Exact(recipient_id),
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "peer body".to_owned(),
+            message: "peer body".to_owned().into(),
         },
         Ok(()),
     );
@@ -2104,7 +2104,7 @@ fn local_peer_sent_projection_waits_for_receive_commit() {
 
     h.publish_peer_entrypoint_message_from_agent(
         &cid,
-        "local peer body".to_owned(),
+        "local peer body".to_owned().into(),
         "local-peer-call".into(),
         ToolName::new("message"),
         tau_proto::ToolType::Function,
@@ -2150,7 +2150,7 @@ fn local_peer_oversized_message_rejects_before_auto_start() {
     let error = h
         .publish_peer_entrypoint_message_from_agent(
             &sender,
-            "x".repeat(64 * 1024 + 1),
+            "x".repeat(64 * 1024 + 1).into(),
             "oversized-local-peer".into(),
             ToolName::new("message"),
             tau_proto::ToolType::Function,
@@ -2189,7 +2189,7 @@ fn local_peer_auto_start_reports_started_only_after_receive_commit() {
 
     h.publish_peer_entrypoint_message_from_agent(
         &sender,
-        "auto-start body".to_owned(),
+        "auto-start body".to_owned().into(),
         "local-auto-start-call".into(),
         ToolName::new("message"),
         tau_proto::ToolType::Function,
@@ -2261,7 +2261,7 @@ fn parked_local_and_remote_peer_sends_coalesce_on_one_auto_start() {
     .expect("register interceptor");
     h.publish_peer_entrypoint_message_from_agent(
         &sender,
-        "local first".to_owned(),
+        "local first".to_owned().into(),
         "coalesce-local-call".into(),
         ToolName::new("message"),
         tau_proto::ToolType::Function,
@@ -2297,7 +2297,7 @@ fn parked_local_and_remote_peer_sends_coalesce_on_one_auto_start() {
             recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "remote second".to_owned(),
+            message: "remote second".to_owned().into(),
         },
         Ok(()),
     );
@@ -2345,7 +2345,7 @@ fn peer_auto_start_authentication_failure_precedes_spend() {
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "must not create".to_owned(),
+        message: "must not create".to_owned().into(),
     };
 
     let result = h
@@ -2386,7 +2386,7 @@ fn stale_or_disconnected_auth_completion_cannot_auto_start() {
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: "must not create".to_owned(),
+        message: "must not create".to_owned().into(),
     };
     let peer: tau_proto::ConnectionId = crate::test_connection_id("peer-client");
     h.peer_messaging.external_message_peers.insert(peer.clone());
@@ -2463,7 +2463,7 @@ fn peer_receive_bare_authority_revocation_before_commit_fails() {
             recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "peer body".to_owned(),
+            message: "peer body".to_owned().into(),
         },
         Ok(()),
     );
@@ -2549,7 +2549,7 @@ fn peer_receive_bare_target_loss_never_reselects_before_commit() {
             recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "peer body".to_owned(),
+            message: "peer body".to_owned().into(),
         },
         Ok(()),
     );
@@ -3292,7 +3292,7 @@ fn ordinary_queued_steers_retry_after_capacity_recovery() {
             .last()
             .expect("one new watcher prompt")
             .message,
-        "retained first steer"
+        "retained first steer".into()
     );
 }
 
@@ -6416,7 +6416,7 @@ fn agent_message_sent_event(message: &str) -> Event {
         },
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: message.to_owned(),
+        message: message.to_owned().into(),
     })
 }
 
@@ -6436,7 +6436,7 @@ fn agent_message_received_event(sender_id: AgentId, recipient_id: AgentId) -> Ev
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
-        message: "hello".to_owned(),
+        message: "hello".to_owned().into(),
     })
 }
 

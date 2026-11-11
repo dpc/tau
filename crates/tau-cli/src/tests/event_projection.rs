@@ -134,7 +134,8 @@ fn authenticated_internal_notices_are_consistent_live_and_replayed() {
             "{}watch{}",
             tau_proto::TAU_INTERNAL_OPEN,
             tau_proto::TAU_INTERNAL_CLOSE,
-        ),
+        )
+        .into(),
     });
     let mut wrong_kind_provider = provider_snapshot.clone();
     let Event::AgentMessageReceived(message) = &mut wrong_kind_provider else {
@@ -145,7 +146,8 @@ fn authenticated_internal_notices_are_consistent_live_and_replayed() {
         "{}wrong-kind provider body{}",
         tau_proto::TAU_INTERNAL_OPEN,
         tau_proto::TAU_INTERNAL_CLOSE,
-    );
+    )
+    .into();
     let mut missing_typed_provider = provider_snapshot.clone();
     let Event::AgentMessageReceived(message) = &mut missing_typed_provider else {
         unreachable!("cloned provider event retains its variant");
@@ -155,7 +157,8 @@ fn authenticated_internal_notices_are_consistent_live_and_replayed() {
         "{}missing-typed provider body{}",
         tau_proto::TAU_INTERNAL_OPEN,
         tau_proto::TAU_INTERNAL_CLOSE,
-    );
+    )
+    .into();
     let submitted = Event::AgentPromptSubmitted(AgentPromptSubmitted {
         delayed: false,
         inference_activation: false,

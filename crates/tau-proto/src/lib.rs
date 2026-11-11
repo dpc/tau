@@ -47,6 +47,9 @@ mod interception;
 mod local_summary_continuation;
 pub use local_summary_continuation::*;
 mod activity_lease;
+mod context_attributes;
+mod context_message;
+mod context_notice;
 mod inspection;
 mod message_extension_data;
 mod message_fact;
@@ -56,6 +59,7 @@ mod message_mention_evidence;
 mod message_reply_context;
 mod messages;
 pub mod notice_kind;
+mod notice_role;
 mod observation;
 mod passive_context;
 mod prompt_envelope;
@@ -88,6 +92,9 @@ pub use byte_count::ByteCount;
 pub use ciborium::value::Value as CborValue;
 pub use compaction_recall_artifact::CompactionRecallArtifact;
 pub use context::*;
+pub use context_attributes::*;
+pub use context_message::*;
+pub use context_notice::*;
 pub use context_visibility::*;
 pub use diff::{DiffHunk, DiffLine, DiffSegment, DiffSummary, FileDiffSummary};
 pub use discovery_context::*;
@@ -106,6 +113,7 @@ pub use message_links::*;
 pub use message_mention_evidence::*;
 pub use message_reply_context::*;
 pub use messages::*;
+pub use notice_role::*;
 pub use observation::*;
 pub use passive_context::*;
 pub use prompt_envelope::*;
@@ -137,7 +145,7 @@ pub use tool_output::*;
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(24, 0);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(24, 1);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

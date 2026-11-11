@@ -926,7 +926,8 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
             assert!(
                 crate::MESSAGE_PAYLOAD_ENVELOPE
                     .ordered_attributes
-                    .contains(&attribute),
+                    .contains(&attribute)
+                    || attribute == "connection_id",
                 "unregistered message attribute {attribute}"
             );
         }
@@ -937,6 +938,10 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
         crate::MESSAGE_PAYLOAD_ENVELOPE
             .ordered_attributes
             .iter()
+            // Native links have their own projection oracle; connection_id is
+            // retained only by the legacy compact-display boundary adapter.
+            .filter(|attribute| !["root_id", "previous_id", "reply_to_id"].contains(attribute))
+            .chain(std::iter::once(&"connection_id"))
             .map(|attribute| (*attribute).to_owned())
             .collect()
     );
@@ -1346,6 +1351,7 @@ fn publisher_id_grammar_is_bounded_ascii() {
 fn telegram_and_xmpp_fit_delivered_schema() {
     for fact in [
         MessageDelivered {
+            attributes: Default::default(),
             connection_id: None,
             incoming_notice: None,
             idempotent_acceptance: false,
@@ -1372,6 +1378,7 @@ fn telegram_and_xmpp_fit_delivered_schema() {
             extension_data: MessageExtensionData::default(),
         },
         MessageDelivered {
+            attributes: Default::default(),
             connection_id: None,
             incoming_notice: None,
             idempotent_acceptance: false,

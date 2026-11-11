@@ -2,6 +2,7 @@
 //! AGENTS.md context message, and the conversation assembly that turns a
 //! [`tau_core::AgentTree`] into item-based prompt context.
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher as PathStdDefaultHasher;
 use std::{
     cell as path_std_cell, cmp as path_std_cmp, collections as path_std_collections,
@@ -97,11 +98,8 @@ const BUILT_IN_SYSTEM_PROMPT_TEMPLATE: &str = include_str!("../prompts/system.hb
 const BIG_SYSTEM_TEMPLATE_NAME: &str = "big";
 const BIG_SYSTEM_PROMPT_TEMPLATE: &str = include_str!("../prompts/big.hbs");
 const MESSAGE_CLOSE: &str = "</message>";
-const MESSAGE_CLOSE_VISIBLE: &str = "&lt;/message&gt;";
 const PEER_MESSAGE_CLOSE: &str = "</tau_peer_message>";
 const PEER_MESSAGE_CLOSE_VISIBLE: &str = "&lt;/tau_peer_message&gt;";
-const NOTICE_CLOSE: &str = "</notice>";
-const NOTICE_CLOSE_VISIBLE: &str = "&lt;/notice&gt;";
 const WATCH_RESPONSE_CLOSE: &str = "</response>";
 const WATCH_PROMPT_CLOSE: &str = "</prompt>";
 
@@ -1576,14 +1574,19 @@ pub(crate) fn active_prompt_prefix_json_measurements(
 fn render_peer_agent_message(
     sender_session_id: &tau_proto::SessionId,
     sender_id: &tau_proto::AgentId,
-    sender_notice: Option<&str>,
-    recipient_notice: Option<&str>,
+    sender_notice: Option<&tau_proto::ContextNotice>,
+    recipient_notice: Option<&tau_proto::ContextNotice>,
     review_annotation: &str,
-    message: &str,
+    message: &tau_proto::ContextMessage,
 ) -> String {
     if sender_notice.is_none() && recipient_notice.is_none() {
+        let content = if message.is_plain_text() {
+            Cow::Borrowed(message.body())
+        } else {
+            Cow::Owned(message.render())
+        };
         let body = tau_proto::escape_exact_sentinel_close(
-            message,
+            &content,
             PEER_MESSAGE_CLOSE,
             PEER_MESSAGE_CLOSE_VISIBLE,
         );
@@ -1597,19 +1600,21 @@ fn render_peer_agent_message(
     }
 
     let sender_notice = sender_notice.map(|notice| {
-        let notice =
-            tau_proto::escape_exact_sentinel_close(notice, NOTICE_CLOSE, NOTICE_CLOSE_VISIBLE);
-        format!("<notice origin=\"sender_config\" authority=\"advisory\">\n{notice}\n</notice>\n")
+        notice
+            .render(&[
+                ("origin", "sender_config".to_owned()),
+                ("authority", "advisory".to_owned()),
+            ])
+            .expect("sender notice source follows the registry")
     });
     let recipient_notice = recipient_notice.map(|notice| {
-        let notice =
-            tau_proto::escape_exact_sentinel_close(notice, NOTICE_CLOSE, NOTICE_CLOSE_VISIBLE);
-        format!("\n<notice authority=\"advisory\">\n{notice}\n</notice>")
+        notice
+            .render(&[("authority", "advisory".to_owned())])
+            .expect("recipient notice source follows the registry")
     });
-    let message =
-        tau_proto::escape_exact_sentinel_close(message, MESSAGE_CLOSE, MESSAGE_CLOSE_VISIBLE);
+    let message = message.render();
     let body = format!(
-        "{}<message>\n{message}\n</message>{}",
+        "{}{message}{}",
         sender_notice.as_deref().unwrap_or_default(),
         recipient_notice.as_deref().unwrap_or_default(),
     );
@@ -1912,23 +1917,34 @@ fn assemble_prompt_context_window(
                         if let tau_proto::CliMessageOrigin::FinalResponse { recipient } = origin {
                             headers.push(("recipient", recipient.to_string()));
                         }
+                        let content = if message.is_plain_text() {
+                            Cow::Borrowed(message.body())
+                        } else {
+                            Cow::Owned(message.render())
+                        };
                         tau_proto::SemanticEnvelope::CliMessage
-                            .render_fields(&headers, &format!("{policy}\n\n{message}"))
+                            .render_fields(&headers, &format!("{policy}\n\n{content}"))
                     } else {
                         match sender_session_id {
                             Some(sender_session_id) => render_peer_agent_message(
                                 sender_session_id,
                                 sender_id,
-                                sender_notice.as_deref(),
-                                incoming_notices.select(
+                                sender_notice
+                                    .as_ref()
+                                    .map(tau_proto::InterSessionNotice::notice),
+                                incoming_notices.select_notice(
                                     incoming_notices::Scope::InterSession,
-                                    recipient_notice.as_deref(),
+                                    recipient_notice
+                                        .as_ref()
+                                        .map(tau_proto::InterSessionNotice::notice),
                                 ),
                                 &review_annotation,
                                 message,
                             ),
-                            None => tau_proto::SemanticEnvelope::AgentMessage
-                                .render_fields(&[("sender", sender_id.to_string())], message),
+                            None => message.render_in(
+                                tau_proto::SemanticEnvelope::AgentMessage,
+                                &[("sender", sender_id.to_string())],
+                            ),
                         }
                     };
                     blocks.push(tau_proto::ContextBlock::UserInput(
@@ -1955,12 +1971,12 @@ fn assemble_prompt_context_window(
                                     role: tau_proto::ContextRole::User,
                                     content: vec![tau_proto::ContentPart::Text {
                                         text: {
-                                            tau_proto::SemanticEnvelope::AgentUpdate.render_fields(
+                                            message.render_in(
+                                                tau_proto::SemanticEnvelope::AgentUpdate,
                                                 &[
                                                     ("agent", sender_label),
                                                     ("event", "response".to_owned()),
                                                 ],
-                                                message,
                                             )
                                         },
                                     }],
@@ -1984,12 +2000,12 @@ fn assemble_prompt_context_window(
                                     role: tau_proto::ContextRole::User,
                                     content: vec![tau_proto::ContentPart::Text {
                                         text: {
-                                            tau_proto::SemanticEnvelope::AgentUpdate.render_fields(
+                                            message.render_in(
+                                                tau_proto::SemanticEnvelope::AgentUpdate,
                                                 &[
                                                     ("agent", sender_label),
                                                     ("event", "prompt".to_owned()),
                                                 ],
-                                                message,
                                             )
                                         },
                                     }],

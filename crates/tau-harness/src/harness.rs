@@ -638,7 +638,8 @@ fn watch_retirement_event_matches(
                 && message.recipient_id == completion.watcher_id
                 && message.kind == tau_proto::AgentMessageKind::WatchLifecycle
                 && message.watch_lifecycle.is_some()
-                && message.message.is_empty()
+                && message.message.body().is_empty()
+                && message.message.is_plain_text()
     )
 }
 

@@ -1203,7 +1203,7 @@ fn received_agent_message_replay_restores_context_and_activation() {
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message: "persisted <message>& body".to_owned(),
+                message: "persisted <message>& body".to_owned().into(),
             }),
         );
         assert_eq!(
@@ -2164,7 +2164,7 @@ fn resume_repairs_unresolved_tool_call_before_next_prompt_context() {
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message: "deferred behind repaired aggregate".to_owned(),
+                message: "deferred behind repaired aggregate".to_owned().into(),
             }),
         )
         .expect("seed deferred activating input");
@@ -2437,7 +2437,7 @@ fn late_joining_ui_client_receives_replayed_agent_message_exact_selector() {
                 },
                 kind: tau_proto::AgentMessageKind::Message,
                 sender_notice: None,
-                message: "persisted hello".to_owned(),
+                message: "persisted hello".to_owned().into(),
             }),
         )
         .expect("seed agent message");
@@ -2484,7 +2484,7 @@ fn late_joining_ui_client_receives_replayed_agent_message_exact_selector() {
                         == tau_proto::AgentMessageRecipient::Agent {
                             agent_id: crate::parse_agent_id("recipient-agent"),
                         }
-                    && message.message == "persisted hello"
+                    && message.message.body() == "persisted hello"
         );
     }
 
@@ -3864,8 +3864,17 @@ fn resumed_harness_replays_persisted_session_history() {
 fn resumed_peer_messages_use_persisted_notice_snapshots() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
-    let notice =
-        |text: &str| tau_proto::InterSessionNotice::new(text.to_owned()).expect("valid notice");
+    let notice = |text: &str| {
+        tau_proto::InterSessionNotice::from_notice(
+            tau_proto::ContextNotice::builder(text)
+                .role(tau_proto::NoticeRole::parse("future-guidance").expect("role"))
+                .custom_attribute("task", "review")
+                .expect("attribute")
+                .build()
+                .expect("notice"),
+        )
+        .expect("valid notice")
+    };
     let recipient_id = {
         let mut h = echo_harness_for("s1", &sp).expect("start");
         h.config
@@ -3893,7 +3902,11 @@ fn resumed_peer_messages_use_persisted_notice_snapshots() {
                 )),
                 kind: tau_proto::AgentMessageKind::Message,
                 sender_notice: Some(notice("persisted sender guidance")),
-                message: "notice body".to_owned(),
+                message: tau_proto::ContextMessage::builder("notice body")
+                    .custom_attribute("connection_id", "7")
+                    .expect("attribute")
+                    .build()
+                    .expect("message"),
             },
         );
         assert_eq!(notice_result.failure, None);
@@ -3917,7 +3930,7 @@ fn resumed_peer_messages_use_persisted_notice_snapshots() {
                 )),
                 kind: tau_proto::AgentMessageKind::Message,
                 sender_notice: None,
-                message: "legacy body".to_owned(),
+                message: "legacy body".to_owned().into(),
             },
         );
         assert_eq!(legacy_result.failure, None);
@@ -3973,7 +3986,7 @@ fn resumed_peer_messages_use_persisted_notice_snapshots() {
     assert_eq!(
         peer_messages,
         [
-            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><notice origin=\"sender_config\" authority=\"advisory\">\npersisted sender guidance\n</notice>\n<message>\nnotice body\n</message>\n<notice authority=\"advisory\">\npersisted recipient guidance\n</notice></peer_message>",
+            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><notice origin=\"sender_config\" authority=\"advisory\" role=\"future-guidance\" task=\"review\">persisted sender guidance</notice><message connection_id=\"7\">notice body</message><notice authority=\"advisory\" role=\"future-guidance\" task=\"review\">persisted recipient guidance</notice></peer_message>",
             "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\">legacy body</peer_message>",
         ]
     );

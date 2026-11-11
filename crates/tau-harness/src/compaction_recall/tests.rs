@@ -446,7 +446,7 @@ fn delivery(agent: &AgentId, id: &str) -> tau_proto::AgentMessageReceived {
         sender_notice: None,
         recipient_notice: None,
         peer_review: None,
-        message: String::new(),
+        message: String::new().into(),
     }
 }
 
@@ -502,11 +502,11 @@ fn watch_payloads_and_delivery_provenance_survive_archive_projection() {
             durable_event_seq: 42,
         },
     });
-    peer.message = "cross-session body".to_owned();
+    peer.message = "cross-session body".to_owned().into();
     fixture.append(Event::AgentMessageReceived(peer));
     let mut cli = delivery(&fixture.agent, "cli");
     cli.cli_origin = Some(tau_proto::CliMessageOrigin::OneWay);
-    cli.message = "historical one-way CLI content".to_owned();
+    cli.message = "historical one-way CLI content".to_owned().into();
     fixture.append(Event::AgentMessageReceived(cli));
     let cut = fixture.tree.head().expect("message head");
     let boundary = fixture.compact(cut, summary("replacement"));

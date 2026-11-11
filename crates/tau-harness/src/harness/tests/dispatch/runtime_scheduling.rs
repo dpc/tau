@@ -3226,7 +3226,7 @@ fn peer_entrypoint_activating_wait_settlement_dispatches_once() {
             recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
             kind: tau_proto::AgentMessageKind::Message,
             sender_notice: None,
-            message: "wait for visible input".to_owned(),
+            message: "wait for visible input".to_owned().into(),
         },
     );
     assert_eq!(received.failure, None);
@@ -3442,7 +3442,7 @@ fn peer_entrypoint_activating_wait_restart_recovers_committed_steer_once() {
                 recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
                 kind: tau_proto::AgentMessageKind::Message,
                 sender_notice: None,
-                message: "wait for visible input".to_owned(),
+                message: "wait for visible input".to_owned().into(),
             },
         );
         assert_eq!(received.failure, None);
@@ -3779,7 +3779,7 @@ fn cross_owner_exact_wait_is_rejected_without_active_wait_state() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "target owner only".to_owned(),
+            message: "target owner only".to_owned().into(),
         }),
     );
 
@@ -3807,7 +3807,7 @@ fn cross_owner_exact_wait_is_rejected_without_active_wait_state() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
-            message: "waiter should resume".to_owned(),
+            message: "waiter should resume".to_owned().into(),
         }),
     );
 
@@ -3870,7 +3870,7 @@ fn resume_supersedes_uncertain_v1_owner_for_each_activation_variant() {
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message: "typed message deferred Q".to_owned(),
+                message: "typed message deferred Q".to_owned().into(),
             }),
         ),
         (

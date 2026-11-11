@@ -324,7 +324,7 @@ fn assert_boot_a_agent_payloads(
                     || message.sender_session_id.is_some()
                     || message.recipient_id != identities.main
                     || &message.kind != kind
-                    || &message.message != text
+                    || message.message.body() != text
                     || message.watch_provider_status.is_some()
             })
     {

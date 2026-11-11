@@ -1263,7 +1263,7 @@ fn settled_empty_model_inventory_terminalizes_message_wake_and_later_recovers() 
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message: message.to_owned(),
+                message: message.to_owned().into(),
             }),
         );
     };

@@ -68,7 +68,7 @@ pub(crate) struct PendingExternalAgentMessageAuth {
     /// Sender-session advisory text authorized with the message body.
     pub(crate) sender_notice: Option<tau_proto::InterSessionNotice>,
     /// Message body authorized by the harness-owned source path.
-    pub(crate) message: String,
+    pub(crate) message: tau_proto::ContextMessage,
 }
 
 /// Remote acknowledgement held until the exact receive projection commits.
@@ -136,7 +136,7 @@ pub(crate) enum PendingPeerReceiveCompletion {
         /// Harness-authored sender id.
         sender_id: tau_proto::AgentId,
         /// Original message body for the sent projection.
-        message: String,
+        message: tau_proto::ContextMessage,
         /// Body-free compact metadata retained until terminal publication.
         display: Box<tau_proto::ToolUseState>,
     },

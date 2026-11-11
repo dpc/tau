@@ -8031,7 +8031,7 @@ fn reactive_compaction_includes_coalesced_agent_message_wakes() {
                 watch_lifecycle: None,
                 sender_notice: None,
                 recipient_notice: None,
-                message: body.to_owned(),
+                message: body.to_owned().into(),
             }),
         );
     }

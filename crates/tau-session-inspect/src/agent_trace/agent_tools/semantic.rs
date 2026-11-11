@@ -208,7 +208,7 @@ pub(super) fn project_message_event(
                     message_id: sent.message_id.clone(),
                     sender_id: sent.sender_id.clone(),
                     recipient,
-                    text: TextProjection::new(&sent.message, mode),
+                    text: TextProjection::new(sent.message.body(), mode),
                 }),
                 rank: RecordRank::MessageSent,
             })
@@ -221,7 +221,7 @@ pub(super) fn project_message_event(
                     sender_id: received.sender_id.clone(),
                     sender_session_id: received.sender_session_id.clone(),
                     recipient_id: received.recipient_id.clone(),
-                    text: TextProjection::new(&received.message, mode),
+                    text: TextProjection::new(received.message.body(), mode),
                 }),
                 rank: RecordRank::MessageReceived,
             })

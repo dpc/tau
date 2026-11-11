@@ -118,7 +118,7 @@ fn message_sent(id: usize, payload: &str) -> Event {
         },
         kind: tau_proto::AgentMessageKind::Message,
         sender_notice: None,
-        message: payload.to_owned(),
+        message: payload.to_owned().into(),
     })
 }
 

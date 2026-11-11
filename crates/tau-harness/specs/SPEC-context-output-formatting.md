@@ -34,6 +34,27 @@ Envelope tags should have meaningful names. Optional attributes should carry inf
 
 Injected notices and messages are not tool outputs. Their metadata, such as sender, agent, or task, belongs in envelope attributes rather than header-formatted body text.
 
+### Producer content and registered envelopes
+
+Message and notice producers supply separate semantic content values rather than
+preformatted wrappers. Shared serializers own attribute escaping, deterministic
+ordering and exact closing-delimiter escaping. Authenticated source frames stay
+outside producer content; descriptive participant metadata and notice roles do
+not grant routing, reply, review or instruction authority.
+
+Nonstandard fields use explicit `custom_attribute` construction and render with
+ordinary unprefixed names. They cannot replace standard or provenance fields, even
+when those fields are absent. `NoticeRole` is an open descriptive string, not a
+UI severity or an authority selector. Unknown roles survive
+transport and replay. Attachment scopes and first-nonempty-notice suppression
+remain delivery-owned.
+
+Plain message framing remains unchanged where no attachment requires a nested
+message. Rich content uses a nested message inside the existing authenticated
+outer family. Message content and attached notice metadata remain intact through
+review, authorization, persistence and prompt reconstruction; delivery byte
+budgets count their complete content rather than only body text.
+
 ## Tool outputs
 
 Whenever possible, tool outputs are delivered inline as tool-result prompt elements. In other circumstances, such as deferred delivery after backgrounding or partial streamed updates, they are delivered inside envelopes.
