@@ -346,11 +346,7 @@ fn run_output_length_restart_cut(
 }
 
 const WORKER_PROMPT: &str = "Complete the deterministic worker instruction.";
-const WORKER_PROVIDER_INITIAL: &str = concat!(
-    "<agent_context>You were started by an agent `main`. Your responses will be delivered to it. ",
-    "You can use the `message` tool to communicate with agents.\n\n</agent_context>",
-    "Complete the deterministic worker instruction."
-);
+const WORKER_PROVIDER_INITIAL: &str = WORKER_PROMPT;
 
 /// A held non-tool response durably precedes typed and raw inputs that arrive
 /// while its marked owner remains unresolved.

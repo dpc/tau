@@ -212,7 +212,7 @@ fn discord_reply_context_renders_adjacent_envelopes() {
         .expect("message")
         .expect("valid");
     assert!(projection.activates_model);
-    assert_eq!(projection.item.role, ContextRole::User);
+    assert_eq!(projection.item.role, ContextRole::ToolData);
     assert_eq!(projection.item.content.len(), 2);
     let rendered = projection
         .item
@@ -414,7 +414,7 @@ fn mention_projection(fact: &Event) -> String {
         .expect("fact")
         .expect("projection");
     assert!(projection.activates_model);
-    assert_eq!(projection.item.role, ContextRole::User);
+    assert_eq!(projection.item.role, ContextRole::ToolData);
     let ContentPart::Text { text } = &projection.item.content[0] else {
         panic!("text projection");
     };
@@ -889,7 +889,7 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
             | Event::MessageEdited(_)
             | Event::MessageDeleted(_)
             | Event::MessageReactionAdded(_)
-            | Event::MessageReactionRemoved(_) => (ContextRole::User, true),
+            | Event::MessageReactionRemoved(_) => (ContextRole::ToolData, true),
             _ => unreachable!("fixture contains only message facts"),
         };
         assert_eq!(projection.item.role, expected_role);
@@ -1116,7 +1116,7 @@ fn notification_presentation_preserves_identity_and_validation() {
         .expect("message fact")
         .expect("valid notification");
     assert!(projection.activates_model);
-    assert_eq!(projection.item.role, ContextRole::User);
+    assert_eq!(projection.item.role, ContextRole::ToolData);
     assert_eq!(
         projection.item.content,
         vec![ContentPart::Text {

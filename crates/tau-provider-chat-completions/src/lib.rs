@@ -541,7 +541,6 @@ enum LlmError {
     RepetitionDetected(tau_provider::StreamRepetition),
     Canceled,
     UnsupportedToolType(ToolType),
-    UnsupportedMessageRole,
     UnknownFinishReason,
     ExtraBodyCollision(String),
     InvalidCompaction(String),
@@ -605,10 +604,6 @@ impl std::fmt::Display for LlmError {
             Self::UnsupportedToolType(tool_type) => {
                 write!(f, "Chat Completions does not support {tool_type:?} tools")
             }
-            Self::UnsupportedMessageRole => write!(
-                f,
-                "provider chat template accepts only the initial system message"
-            ),
             Self::UnknownFinishReason => {
                 write!(f, "provider returned an unsupported finish reason")
             }
@@ -637,7 +632,6 @@ impl LlmError {
             Self::RepetitionDetected(_)
             | Self::Canceled
             | Self::UnsupportedToolType(_)
-            | Self::UnsupportedMessageRole
             | Self::UnknownFinishReason
             | Self::InvalidCompaction(_)
             | Self::UnresolvedImageReference
@@ -2337,14 +2331,20 @@ fn build_request_after_prefix_admission(
             },
         }));
     }
-    if provider.compat.single_initial_system_message
-        && prompt
-            .context
-            .blocks
-            .iter()
-            .any(context_block_has_system_authority)
-    {
-        return Err(LlmError::UnsupportedMessageRole);
+    if provider.compat.single_initial_system_message {
+        // Preserve scoped instruction order; never hoist it into the permanent
+        // prefix. This request-local fallback leaves canonical roles intact.
+        for block in &mut context.blocks {
+            if let tau_proto::ContextBlock::UserInput(input) = block {
+                for item in &mut input.items {
+                    if let ContextItem::Message(message) = item
+                        && matches!(message.role, ContextRole::System | ContextRole::Developer)
+                    {
+                        message.role = ContextRole::User;
+                    }
+                }
+            }
+        }
     }
     let mut image_budget = ImageRequestBudget::new(model.supports_image_tool_results);
     for block in &context.blocks {
@@ -2441,19 +2441,6 @@ fn with_admitted_historical_prefix<T>(
         }
     }
     lower()
-}
-
-fn context_block_has_system_authority(block: &tau_proto::ContextBlock) -> bool {
-    let tau_proto::ContextBlock::UserInput(block) = block else {
-        return false;
-    };
-    block.items.iter().any(|item| {
-        matches!(
-            item,
-            ContextItem::Message(message)
-                if matches!(message.role, ContextRole::System | ContextRole::Developer)
-        )
-    })
 }
 
 fn validate_extra_body(extra_body: &BTreeMap<String, serde_json::Value>) -> Result<(), LlmError> {
@@ -3068,7 +3055,7 @@ fn role_wire(role: &ContextRole) -> &'static str {
     match role {
         ContextRole::System => "system",
         ContextRole::Developer => "system",
-        ContextRole::User => "user",
+        ContextRole::User | ContextRole::ToolData => "user",
         ContextRole::Assistant => "assistant",
     }
 }

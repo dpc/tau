@@ -1235,6 +1235,7 @@ fn built_in_discovered_skills() -> HashMap<tau_proto::SkillName, DiscoveredSkill
             (
                 skill.name,
                 DiscoveredSkill {
+                    scope: tau_proto::DiscoveryScope::Other,
                     visibility: skill.visibility,
                     source_id: tau_proto::ConnectionId::parse(BUILT_IN_SKILLS_SOURCE_ID).expect(
                         "built-in skills source id must satisfy the connection identifier grammar",
@@ -1280,9 +1281,10 @@ fn discovered_skill_to_effective(
         name: name.clone(),
         description: skill.description.clone(),
         source: match &skill.source {
-            DiscoveredSkillSource::File(path) => {
-                tau_proto::DiscoveryEffectiveSkillSource::File { path: path.clone() }
-            }
+            DiscoveredSkillSource::File(path) => tau_proto::DiscoveryEffectiveSkillSource::File {
+                path: path.clone(),
+                scope: skill.scope,
+            },
             DiscoveredSkillSource::BuiltIn { .. } => {
                 tau_proto::DiscoveryEffectiveSkillSource::BuiltIn
             }
@@ -2030,6 +2032,14 @@ pub struct Harness {
 /// provider.
 #[cfg(any(test, feature = "echo-agent"))]
 fn decode_echo_user_prompt(text: &str) -> String {
+    let delegate = tau_proto::SemanticEnvelope::AgentContext.family();
+    if let tau_proto::PayloadEnvelopeOpening::Fixed(open) = delegate.opening
+        && let Some(body) = text
+            .strip_prefix(open)
+            .and_then(|text| text.strip_suffix(delegate.exact_close))
+    {
+        return body.replace(delegate.visible_close, delegate.exact_close);
+    }
     let Some(body) = text
         .strip_prefix("<user source=\"ui\">")
         .or_else(|| text.strip_prefix("<user source=\"ui\" delayed=\"true\">"))
@@ -2151,11 +2161,11 @@ where
                 }),
             ))?;
 
-            // Canonical output follows the native receipt as user-role source
+            // Canonical output follows the native receipt as tool-data source
             // context. It is not a new command for this deterministic fixture.
             let last_command_item = context_items.iter().rev().find(|item| {
                 !matches!(item, ContextItem::Message(message)
-                    if message.role == ContextRole::User
+                    if message.role == ContextRole::ToolData
                         && matches!(message.content.first(), Some(ContentPart::Text { text })
                             if tau_proto::TAU_TOOL_OUTPUT_PAYLOAD_ENVELOPE.matches_whole(text)))
             });
@@ -2200,7 +2210,12 @@ where
                     .iter()
                     .rev()
                     .find_map(|item| match item {
-                        ContextItem::Message(message) if message.role == ContextRole::User => {
+                        ContextItem::Message(message)
+                            if matches!(
+                                message.role,
+                                ContextRole::User | ContextRole::ToolData
+                            ) =>
+                        {
                             // The fixture echoes the task, not lazy harness
                             // guidance.
                             if matches!(message.content.first(), Some(ContentPart::Text { text })
@@ -3586,8 +3601,12 @@ impl Harness {
             ));
             return Ok(());
         };
-        let mut prompt = PendingPrompt::untrusted_internal(request.text.clone())
-            .with_ctx_id(request.ctx_id.clone());
+        let mut prompt = PendingPrompt::semantic(
+            request.content.render(),
+            tau_proto::SemanticEnvelope::ExtensionOutput,
+        )
+        .with_ctx_id(request.ctx_id.clone());
+        prompt.trusted_internal_spans[0].authority = request.content.authority();
         prompt.submission_source = tau_proto::PromptSubmissionSource::Extension {
             name: extension_name.clone(),
         };

@@ -1977,7 +1977,7 @@ fn summary_prompt_appends_instruction_to_ordinary_prefix() {
     let [tau_proto::ContextItem::Message(message)] = block.items.as_slice() else {
         panic!("trailing instruction must be one message");
     };
-    assert_eq!(message.role, tau_proto::ContextRole::User);
+    assert_eq!(message.role, tau_proto::ContextRole::System);
     assert_eq!(
         message.content,
         [tau_proto::ContentPart::Text {

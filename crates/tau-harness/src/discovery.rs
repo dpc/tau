@@ -34,6 +34,8 @@ impl DiscoveredSkillSource {
 /// A skill discovered by an extension or bundled into Tau.
 #[derive(Clone)]
 pub(crate) struct DiscoveredSkill {
+    /// Original file-loader scope; built-in source identity takes precedence.
+    pub(crate) scope: tau_proto::DiscoveryScope,
     /// Role policy sampled at discovery, never refreshed by a live body read.
     pub(crate) visibility: tau_proto::ContextVisibility,
     pub(crate) source_id: tau_proto::ConnectionId,
@@ -50,6 +52,8 @@ pub(crate) struct DiscoveredSkill {
 /// One AGENTS.md file discovered by an extension.
 #[derive(Clone)]
 pub(crate) struct DiscoveredAgentsFile {
+    /// Original instruction-loader scope.
+    pub(crate) scope: tau_proto::DiscoveryScope,
     /// Extension owning the sampled instructions.
     pub(crate) source_id: tau_proto::ConnectionId,
     /// Canonical identity used by validation and model context.

@@ -287,7 +287,7 @@ fn assert_boot_a_agent_payloads(
                             if name.as_str() == "__harness__" && query_id == "delegate-0"
                     )
                     && prompt.submission_source
-                        == tau_proto::PromptSubmissionSource::HarnessInternal
+                        == tau_proto::PromptSubmissionSource::DelegatedTask
                     && prompt.display_name.as_deref() == Some(identities.worker.as_str())
                     && prompt.ctx_id.is_none()
         )

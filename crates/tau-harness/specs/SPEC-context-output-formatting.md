@@ -28,7 +28,9 @@ for long hashes.
 
 ## Envelopes
 
-Nearly every piece of data injected into an agent's context as a user prompt is wrapped in an XML-lite envelope to distinguish elements clearly and avoid confusion.
+Injected context retains its registered XML-lite envelope independently of its
+semantic authority or provider wire role. Ordinary typed tool results remain
+self-identifying and do not need an additional envelope.
 
 Envelope tags should have meaningful names. Optional attributes should carry information that is not already present in tool-output headers.
 
@@ -54,6 +56,36 @@ message. Rich content uses a nested message inside the existing authenticated
 outer family. Message content and attached notice metadata remain intact through
 review, authorization, persistence and prompt reconstruction; delivery byte
 budgets count their complete content rather than only body text.
+
+### Semantic authority and provider lowering
+
+Typed producers classify content as System, User, or ToolData before framing.
+`ContextRole` retains that classification in canonical messages; native
+`ToolResultItem` content is ToolData with a real call linkage. Presentation
+families, descriptive `NoticeRole`, names, paths, body text, and custom attributes
+never select authority.
+
+Interactive UI and CLI messages and initial delegated tasks are User.
+Harness bootstrap rules, operational notices, configured reminders, and
+compaction/continuation instructions are System. Ordinary peer messages,
+observed activity, external messages, extension data and deferred tool output
+are ToolData. User-scoped discovery is User, other file scopes are ToolData,
+and actual embedded self-knowledge is System. Generated summaries remain
+ToolData; preserved source items retain their original roles.
+
+Mixed projections split at authority boundaries while keeping attachment
+ordering and first-nonempty notice suppression. Roles and typed span authority
+survive durable delivery, review, replay and compaction. Discovery versions
+include authority, so an authority change cannot reuse an old content-only receipt.
+
+Providers lower chronological System content to their supported instruction
+role without moving it into the permanent prompt prefix. Unsupported standalone
+ToolData uses an enveloped user carrier, never a fabricated tool call. A
+single-initial-system-only backend also uses a chronological user fallback for
+later instructions. Wire fallback does not rewrite canonical authority.
+
+The complete family inventory and extension migration surface are documented in
+[`docs/context-authority.md`](../../../docs/context-authority.md).
 
 ## Tool outputs
 

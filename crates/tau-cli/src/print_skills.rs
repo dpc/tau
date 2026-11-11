@@ -43,7 +43,7 @@ struct SkillPreview {
 impl From<tau_proto::DiscoveryEffectiveSkill> for SkillPreview {
     fn from(skill: tau_proto::DiscoveryEffectiveSkill) -> Self {
         let path = match skill.source {
-            tau_proto::DiscoveryEffectiveSkillSource::File { path } => Some(path),
+            tau_proto::DiscoveryEffectiveSkillSource::File { path, .. } => Some(path),
             tau_proto::DiscoveryEffectiveSkillSource::BuiltIn => None,
         };
         Self {

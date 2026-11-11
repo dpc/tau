@@ -50,11 +50,7 @@ const WORKER_INITIAL: &str = concat!(
     "You can use the `message` tool to communicate with agents.\n\n",
     "Complete the deterministic worker instruction."
 );
-const WORKER_PROVIDER_INITIAL: &str = concat!(
-    "<agent_context>You were started by an agent `main`. Your responses will be delivered to it. ",
-    "You can use the `message` tool to communicate with agents.\n\n</agent_context>",
-    "Complete the deterministic worker instruction."
-);
+const WORKER_PROVIDER_INITIAL: &str = WORKER_PROMPT;
 const RESTORE_NOTICE: &str = concat!(
     "Previous session was interrupted and restored. Less than 1 minute has passed ",
     "since the last recorded session event, and the state of the world might have changed. ",

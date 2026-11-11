@@ -6858,7 +6858,8 @@ impl EventRenderer {
                 self.print_external_message("extension-prompt", compact, verbose);
                 true
             }
-            tau_proto::PromptSubmissionSource::HarnessInternal => {
+            tau_proto::PromptSubmissionSource::HarnessInternal
+            | tau_proto::PromptSubmissionSource::DelegatedTask => {
                 let block_id = self.resources.handle.print_output(
                     "harness-internal-prompt",
                     self.render_source_aware_prompt_block(submission_source, text),
@@ -6894,11 +6895,13 @@ impl EventRenderer {
                 self.external_message_block(&compact, &format!("{compact}:\n{text}"))
             }
             tau_proto::PromptSubmissionSource::HarnessInternal
+            | tau_proto::PromptSubmissionSource::DelegatedTask
                 if self.presentation.verbose_mode && self.presentation.show_internal_prompts =>
             {
                 self.internal_notice_block(text)
             }
             tau_proto::PromptSubmissionSource::HarnessInternal
+            | tau_proto::PromptSubmissionSource::DelegatedTask
             | tau_proto::PromptSubmissionSource::HumanUi => Self::empty_block(),
         }
     }

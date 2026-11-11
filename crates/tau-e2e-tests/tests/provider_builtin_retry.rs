@@ -95,7 +95,7 @@ fn provider_builtin_manual_retry_releases_parked_cooldown() -> Result<(), Box<dy
         }
     };
     assert_chat_request(&request1)?;
-    assert_one_user_turn(&request1, P1)?;
+    assert_one_user_turn(&request1, P1, "system")?;
     fixture.require_no_ready_request()?;
     lifecycle.require_parked(&p1.agent_prompt_id)?;
     require_no_terminal_ready(&mut peer, &mut lifecycle)?;
@@ -117,7 +117,7 @@ fn provider_builtin_manual_retry_releases_parked_cooldown() -> Result<(), Box<dy
     assert_chat_request(&request2)?;
     assert_eq!(request1.body["model"], request2.body["model"]);
     assert_eq!(request1.body["messages"], request2.body["messages"]);
-    assert_one_user_turn(&request2, P1)?;
+    assert_one_user_turn(&request2, P1, "system")?;
     fixture.require_no_ready_request()?;
 
     wait_for_finished(
@@ -182,7 +182,7 @@ fn provider_builtin_qwen_text_tool_continuation_is_exact() -> Result<(), Box<dyn
     let prompt = wait_for_created(&mut peer, &mut lifecycle, "qwen")?;
     let request1 = fixture.recv_request()?;
     assert_qwen_common_request(&request1)?;
-    assert_one_user_turn(&request1, "exercise qwen tools")?;
+    assert_one_user_turn(&request1, "exercise qwen tools", "user")?;
 
     let request2 = fixture.recv_request()?;
     assert_qwen_common_request(&request2)?;
@@ -1165,24 +1165,25 @@ fn assert_chat_request(request: &CapturedChatRequest) -> Result<(), Box<dyn std:
     Ok(())
 }
 
-/// Requires exactly the task followed by its passive discovery message.
+/// Requires exactly the task followed by built-in discovery at the adapter's
+/// expected wire role (System normally, User for Qwen's scoped fallback).
 fn assert_one_user_turn(
     request: &CapturedChatRequest,
     expected_prompt: &str,
+    discovery_wire_role: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let messages = request.body["messages"]
         .as_array()
         .ok_or("Chat Completions request omitted messages")?;
-    let users = messages
-        .iter()
-        .filter(|message| message["role"] == "user")
-        .collect::<Vec<_>>();
     let expected_content = format!("<user source=\"ui\">{expected_prompt}</user>");
-    if users.len() != 2
-        || users[0]["content"] != expected_content
-        || users[1]["content"] != discovery::expected_message()
+    if messages.len() != 3
+        || messages[0]["role"] != "system"
+        || messages[1]["role"] != "user"
+        || messages[1]["content"] != expected_content
+        || messages[2]["role"] != discovery_wire_role
+        || messages[2]["content"] != discovery::expected_message()
     {
-        return Err(format!("unexpected upstream user messages: {users:?}").into());
+        return Err(format!("unexpected upstream messages: {messages:?}").into());
     }
     Ok(())
 }
@@ -1196,14 +1197,14 @@ fn assert_completed_p1_context(
         .ok_or("Chat Completions request omitted messages")?;
     let conversational = messages
         .iter()
-        .filter(|message| message["role"] == "user" || message["role"] == "assistant")
+        .skip(1)
         .map(|message| Some((message["role"].as_str()?, message["content"].as_str()?)))
         .collect::<Option<Vec<_>>>()
         .ok_or("Chat Completions conversational message was not text")?;
     let discovery = discovery::expected_message();
     let expected = [
         ("user", "<user source=\"ui\">first retry prompt</user>"),
-        ("user", discovery.as_str()),
+        ("system", discovery.as_str()),
         ("assistant", "P1 complete"),
         ("user", "<user source=\"ui\">later prompt</user>"),
     ];

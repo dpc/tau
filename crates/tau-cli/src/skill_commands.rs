@@ -143,7 +143,7 @@ impl SkillCommandState {
         for skill in eligible {
             let name = skill.name.as_str();
             let source_label = match &skill.source {
-                tau_proto::DiscoveryEffectiveSkillSource::File { path } => {
+                tau_proto::DiscoveryEffectiveSkillSource::File { path, .. } => {
                     path.display().to_string()
                 }
                 tau_proto::DiscoveryEffectiveSkillSource::BuiltIn => "built-in skill".to_owned(),

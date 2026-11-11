@@ -4538,6 +4538,7 @@ fn assert_interception_preserves_internal_prompt_kind_and_text(
     match &mut rewritten_spans {
         Event::AgentPromptSubmitted(prompt) => {
             prompt.trusted_internal_spans = vec![tau_proto::TrustedInternalSpan {
+                authority: tau_proto::ContextAuthority::System,
                 envelope: None,
                 start: 0,
                 end: 1,
@@ -4545,6 +4546,7 @@ fn assert_interception_preserves_internal_prompt_kind_and_text(
         }
         Event::AgentPromptSteered(prompt) => {
             prompt.trusted_internal_spans = vec![tau_proto::TrustedInternalSpan {
+                authority: tau_proto::ContextAuthority::System,
                 envelope: None,
                 start: 0,
                 end: 1,

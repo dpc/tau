@@ -8,6 +8,20 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 25.0 and source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.35.0
+classify model context independently of envelope presentation and provider wire
+roles. The contract requires authority on trusted spans and internal text,
+discovery source scopes, the `ToolData` context role, the `DelegatedTask` prompt
+source, and typed `InternalPromptContent::Notice`/`Data`. Old readers cannot
+decode these records; configured extensions, providers and UIs must rebuild
+together. Internal prompt producers select Notice for configured instructions
+and Data for observations, rather than encoding authority in body tags. The
+authenticated delegated-task source leaves mutable task text unspanned as
+User/AgentContext and marks bootstrap spans as System, so an intercepted
+replacement cannot leave stale task byte spans. Journal framing, routing and
+receipt authority do not change. These source changes do not publish the SDKs or
+activate a runtime.
+
 Protocol 24.1 and source SDK 0.34.0 introduce shared producer message and notice
 content. Plain agent messages and advisory notices retain their existing wire
 forms; new readers also accept rich objects, including unfamiliar notice-role

@@ -41,20 +41,25 @@ struct CapturedScope {
 impl CapturedScope {
     /// Scan one scope without prematurely discarding skill collision
     /// candidates.
-    fn scan(skill_dirs: &[SkillDir], agents_roots: Vec<PathBuf>) -> Self {
+    fn scan(
+        skill_dirs: &[SkillDir],
+        agents_roots: Vec<PathBuf>,
+        scope: tau_proto::DiscoveryScope,
+    ) -> Self {
         let skills = SkillDiscovery::scan(skill_dirs);
         let wire_skills = skills
             .candidates()
             .map(|(skill, modified)| {
                 (
                     skill.file_path.clone(),
-                    discovery_skill_candidate(skill.clone(), modified),
+                    discovery_skill_candidate(skill.clone(), modified, scope),
                 )
             })
             .collect();
         let agents_files = discover_agents_files_from_roots(agents_roots)
             .into_iter()
             .map(|file| DiscoveryAgentsFile {
+                scope,
                 file_path: file.file_path,
                 display_path: Some(file.display_path),
                 content: file.content,
@@ -105,7 +110,7 @@ impl DiscoverySource {
     /// Capture no ambient inputs for an isolated harness fixture.
     pub(crate) fn empty() -> Self {
         Self {
-            user: CapturedScope::scan(&[], Vec::new()),
+            user: CapturedScope::scan(&[], Vec::new(), tau_proto::DiscoveryScope::User),
             home: None,
         }
     }
@@ -114,6 +119,7 @@ impl DiscoverySource {
         let user = CapturedScope::scan(
             &session_skill_dirs(None, home.clone()),
             home.as_deref().map(user_agents_roots).unwrap_or_default(),
+            tau_proto::DiscoveryScope::User,
         );
         Self { user, home }
     }
@@ -133,6 +139,7 @@ impl DiscoverySource {
         let project = CapturedScope::scan(
             &project_dirs,
             cwd.map(ancestor_agents_roots).unwrap_or_default(),
+            tau_proto::DiscoveryScope::Other,
         );
         let resolved = SkillDiscovery::resolve([&project.skills, &self.user.skills]);
         let skills = resolved

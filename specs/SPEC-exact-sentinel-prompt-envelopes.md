@@ -1,9 +1,9 @@
-# SPEC-exact-sentinel-prompt-envelopes: Generic user-payload envelope contract
+# SPEC-exact-sentinel-prompt-envelopes: Injected payload envelope contract
 
 ## Record justification
 
 Payload-envelope behavior spans protocol provenance and rendering, core transcript
-folding, harness user-role projection, agent/watch/external inputs, compaction and
+folding, harness classified projection, agent/watch/external inputs, compaction and
 replay, and provider lowering, so no one local artifact can own the contract.
 
 ## Prospective scope
@@ -22,6 +22,14 @@ content parts, the system/developer prompt channel, non-model text, assistant-ro
 facts, and immutable provider-native replay items are also outside the gate.
 Existing legacy projections remain unchanged until separately approved; unrelated
 maintenance does not trigger migration.
+
+Injected messages retain these envelopes when classified as System, User or
+ToolData. The gate's user-carrier scope does not remove framing from messages
+delivered through another provider role. The registry's historical
+`GenericUserText` and `GenericUserOrAssistantText` carrier labels describe
+textual presentation, not semantic authority or mandatory wire roles.
+Classification comes from typed producer provenance and loader scope, as
+specified by [SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md).
 
 ## Registered outer families
 
@@ -114,10 +122,12 @@ Durable `agent.prompt_submitted` and `agent.prompt_steered` facts carry
 `HarnessInternalText`, while an absent list projects ordinary payload. The
 in-process `agent_start` path may attach equivalent transient spans, which the
 harness copies to the child prompt fact; configured extensions cannot assert them.
-New spans carry an optional typed `SemanticEnvelope` kind, propagated into the
-context part. Missing kinds retain the historical internal projection. No text
-parser guesses a kind. Internal lifecycle classification alone, including timer
-and configured UI content, never grants this presentation authority.
+Spans carry explicit `ContextAuthority` separately from their optional typed
+`SemanticEnvelope` presentation. Both survive the durable context part.
+Mixed authority splits before rendering erases that discriminator. No text
+parser guesses a kind or authority. Internal lifecycle classification alone
+never grants instruction authority: configured extensions choose typed Notice
+or Data content, and the harness selects its authority and authenticated frame.
 
 Each durable provider-visible tool terminal carries `ToolResultPresentation`.
 Ordinary `tool_payload` remains in the typed result channel with an exact

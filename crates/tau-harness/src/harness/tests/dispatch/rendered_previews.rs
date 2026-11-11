@@ -68,6 +68,7 @@ fn context_role_preview_uses_requested_role_for_skills_and_agents() {
             session_id: h.session_runtime.current_session_id.clone(),
             frontmatter_diagnostics: Vec::new(),
             skills: vec![tau_proto::DiscoverySkillCandidate {
+                scope: tau_proto::DiscoveryScope::Other,
                 visibility: tau_proto::ContextVisibility {
                     only_roles: Some(vec![requested.to_owned()]),
                     ..Default::default()
@@ -83,11 +84,13 @@ fn context_role_preview_uses_requested_role_for_skills_and_agents() {
             }],
             agents_files: vec![
                 tau_proto::DiscoveryAgentsFile {
+                    scope: tau_proto::DiscoveryScope::Other,
                     display_path: None,
                     file_path: td.path().join("AGENTS.requested.md"),
                     content: format!("---\nonly-roles: [{requested}]\n---\nREQUESTED BOOTSTRAP"),
                 },
                 tau_proto::DiscoveryAgentsFile {
+                    scope: tau_proto::DiscoveryScope::Other,
                     display_path: None,
                     file_path: td.path().join("AGENTS.selected.md"),
                     content: format!("---\nonly-roles: [{selected}]\n---\nSELECTED BOOTSTRAP"),

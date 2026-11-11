@@ -1466,6 +1466,7 @@ fn compact_mixed_prefix_context() -> tau_proto::PromptContext {
                     tau_proto::ContextItem::Message(tau_proto::MessageItem {
                         role: tau_proto::ContextRole::User,
                         content: vec![tau_proto::ContentPart::HarnessInternalText {
+                            authority: tau_proto::ContextAuthority::System,
                             envelope: None,
                             text: "<agent_update>\nagent: worker\nkind: work_status\nstatus: working\n</agent_update>"
                                 .to_owned(),

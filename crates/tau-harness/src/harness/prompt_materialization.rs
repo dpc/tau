@@ -1317,7 +1317,7 @@ impl Harness {
                 usize::from(!context.blocks.is_empty()),
                 tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
                     items: vec![ContextItem::Message(tau_proto::MessageItem {
-                        role: tau_proto::ContextRole::User,
+                        role: tau_proto::ContextRole::System,
                         content: vec![tau_proto::ContentPart::Text {
                             text: tau_proto::SemanticEnvelope::CompactionRecall.render(&notice),
                         }],

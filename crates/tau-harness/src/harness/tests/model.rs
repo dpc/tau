@@ -1743,6 +1743,7 @@ fn ui_create_agent_expands_initial_skill_from_frozen_agent_snapshot() {
     .expect("frozen skill");
     let make_skill =
         |path: std::path::PathBuf, description: &str| crate::discovery::DiscoveredSkill {
+            scope: tau_proto::DiscoveryScope::Other,
             visibility: Default::default(),
             source_id: crate::test_connection_id("test-source"),
             description: description.to_owned(),

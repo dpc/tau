@@ -403,7 +403,8 @@ impl Harness {
         if matches!(
             prompt.submission_source,
             tau_proto::PromptSubmissionSource::HumanUi
-        ) && prompt.initial_prompt_correlation.is_none()
+        ) && !prompt.is_internal()
+            && prompt.initial_prompt_correlation.is_none()
         {
             self.observe_activation_queued_with_id(cid, observation_id, kind, None, None);
         } else {

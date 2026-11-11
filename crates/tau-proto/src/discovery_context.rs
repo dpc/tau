@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 /// A separately deduplicated piece of discovered guidance.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DiscoveryContextItem {
+    /// Authority resolved from actual loader scope and built-in identity.
+    pub authority: crate::ContextAuthority,
     /// Skill name or canonical AGENTS.md path, qualified by kind.
     pub identity: String,
     /// Digest of the exact model-facing content.
@@ -58,19 +60,34 @@ impl DiscoveryContextDelivery {
     /// Render each top-level family separately for generic user text carriers.
     #[must_use]
     pub fn render_envelopes(&self) -> Vec<String> {
+        self.classified_envelopes()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    /// Render separate envelopes for each authority without merging origins.
+    #[must_use]
+    pub fn classified_envelopes(&self) -> Vec<(crate::ContextAuthority, String)> {
         use std::fmt::Write as _;
 
         let mut envelopes = Vec::new();
-        let mut skills = String::from("\n");
-        for item in &self.items {
-            let updated = self.updated.contains(&item.identity);
-            if let Some(name) = item.identity.strip_prefix("skill:") {
-                let marker = if updated { " (updated)" } else { "" };
-                let _ = writeln!(skills, "* `{name}`{marker} - {}", item.content);
+        for authority in [
+            crate::ContextAuthority::System,
+            crate::ContextAuthority::User,
+            crate::ContextAuthority::ToolData,
+        ] {
+            let mut skills = String::from("\n");
+            for item in self.items.iter().filter(|item| item.authority == authority) {
+                let updated = self.updated.contains(&item.identity);
+                if let Some(name) = item.identity.strip_prefix("skill:") {
+                    let marker = if updated { " (updated)" } else { "" };
+                    let _ = writeln!(skills, "* `{name}`{marker} - {}", item.content);
+                }
             }
-        }
-        if skills.len() > 1 {
-            envelopes.push(crate::SKILLS_PAYLOAD_ENVELOPE.render(&skills));
+            if skills.len() > 1 {
+                envelopes.push((authority, crate::SKILLS_PAYLOAD_ENVELOPE.render(&skills)));
+            }
         }
         for item in &self.items {
             if let Some(path) = item.identity.strip_prefix("agents:") {
@@ -82,11 +99,12 @@ impl DiscoveryContextDelivery {
                 if !body.ends_with('\n') {
                     body.push('\n');
                 }
-                envelopes.push(
+                envelopes.push((
+                    item.authority,
                     crate::AGENTS_MD_PAYLOAD_ENVELOPE
                         .render_attributed(&attributes, &body)
                         .expect("discovery attributes follow the shared registry"),
-                );
+                ));
             }
         }
         envelopes

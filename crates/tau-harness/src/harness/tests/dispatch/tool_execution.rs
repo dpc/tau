@@ -5063,7 +5063,7 @@ fn non_tool_start_agent_request_starts_fresh_agent_branch() {
                 role: ContextRole::User,
                 ..
             }) if text_part(item)
-                == Some("Summarize in one sentence.")
+                == Some(tau_proto::SemanticEnvelope::AgentContext.render("Summarize in one sentence.").as_str())
         )
     });
     assert!(

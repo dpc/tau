@@ -105,6 +105,12 @@ opaque authority. Malformed reasoning items do not enter the transcript.
 
 ## Responses assistant message dual representation
 
+`ContextRole` describes canonical semantics, not a provider wire-role spelling.
+ToolData messages carry standalone data without tool-call linkage; native tool
+results have the same data authority but retain their typed linked carrier.
+Provider fallback never changes canonical roles. Typed internal spans retain
+their own authority until mixed-origin messages split during projection.
+
 `MessageItem.role`, `MessageItem.content`, and `MessageItem.phase` are Tau's
 semantic assistant-message truth. Rendering, prompt display, and any future
 message-level validation must use those typed fields.

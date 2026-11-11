@@ -2138,8 +2138,8 @@ pub enum InternalPromptActivationKind {
 pub struct ExtInternalPromptSubmitRequest {
     /// Loaded agent that should receive the prompt.
     pub agent_id: AgentId,
-    /// Prompt text to submit.
-    pub text: String,
+    /// Instructions or data, classified independently of activation.
+    pub content: crate::InternalPromptContent,
     /// Optional submitter correlation id copied to the created prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ctx_id: Option<String>,
@@ -4611,6 +4611,8 @@ pub struct TermBell {}
 /// internal envelope.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct TrustedInternalSpan {
+    /// Producer-selected authority retained independently of presentation.
+    pub authority: crate::ContextAuthority,
     /// Semantic presentation selected by the harness. Old records retain their
     /// historical generic internal projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -587,8 +587,7 @@ impl Harness {
                         operation.pending.query.trusted_internal_spans.clone(),
                     )
                 };
-                let mut prompt = PendingPrompt::user(instruction);
-                prompt.trusted_internal_spans = spans;
+                let mut prompt = PendingPrompt::delegated(instruction, spans);
                 prompt.start_operation_id = Some(owner.start_id);
                 if let Err(error) = self.publish_pending_prompt_for_agent(&cid, prompt) {
                     self.emit_harness_failure(&format!(

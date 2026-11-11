@@ -52,6 +52,7 @@ fn resumed_session_init_does_not_reinject_agents_context() {
         .context_discovery
         .agents_files
         .push(DiscoveredAgentsFile {
+            scope: tau_proto::DiscoveryScope::Other,
             display_path: None,
             source_id: crate::test_connection_id(tools_connection_id.clone()),
             file_path: PathBuf::from("/repo/AGENTS.md"),

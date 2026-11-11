@@ -1994,17 +1994,18 @@ impl Harness {
                 .context_discovery
                 .pending_agents
                 .contains_key(&prompt.agent_id);
-        let text = if is_user_interaction && !prompt.literal && !defer_skill {
-            match self.expand_user_skill_command(&prompt.agent_id, &prompt.text) {
-                Ok(text) => text,
-                Err(message) => {
-                    self.send_ui_error_response(client_id, message);
-                    return Ok(true);
+        let (text, trusted_internal_spans) =
+            if is_user_interaction && !prompt.literal && !defer_skill {
+                match self.expand_user_skill_command(&prompt.agent_id, &prompt.text) {
+                    Ok(text) => text,
+                    Err(message) => {
+                        self.send_ui_error_response(client_id, message);
+                        return Ok(true);
+                    }
                 }
-            }
-        } else {
-            prompt.text.clone()
-        };
+            } else {
+                (prompt.text.clone(), Vec::new())
+            };
         let mut pending = Self::pending_authenticated_ui_prompt(
             text,
             prompt.message_class,
@@ -2012,6 +2013,7 @@ impl Harness {
             prompt.ctx_id.clone(),
         );
         pending.expand_user_skill_on_dispatch = defer_skill;
+        pending.trusted_internal_spans = trusted_internal_spans;
         let will_accept = prompt.session_id == self.session_runtime.current_session_id
             && self
                 .agent_runtime
@@ -2089,9 +2091,9 @@ impl Harness {
         &mut self,
         agent_id: &tau_proto::AgentId,
         text: &str,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Vec<tau_proto::TrustedInternalSpan>), String> {
         let Some((name, args)) = user_skill_invocation::parse_user_skill_command(text) else {
-            return Ok(text.to_owned());
+            return Ok((text.to_owned(), Vec::new()));
         };
         if let Some(message) = tau_skills::skill_name_validation_message(name) {
             let message = format!(":skill: invalid skill name `{name}`: {message}");
@@ -2135,12 +2137,30 @@ impl Harness {
                         user_skill_invocation::MAX_USER_INVOKED_SKILL_BYTES
                     ));
                 }
-                Ok(user_skill_invocation::format_user_invoked_skill_prompt(
+                let mut text = user_skill_invocation::format_user_invoked_skill_prompt(
                     name,
                     &skill.source,
                     &loaded.body,
                     loaded.truncated.then_some(loaded.total_bytes),
-                    args,
+                    "",
+                );
+                let end = u32::try_from(text.len()).expect("bounded skill body fits u32");
+                let authority = match skill.source {
+                    DiscoveredSkillSource::BuiltIn { .. } => tau_proto::ContextAuthority::System,
+                    DiscoveredSkillSource::File(_) => skill.scope.authority(),
+                };
+                if !args.is_empty() {
+                    text.push_str("\n\n");
+                    text.push_str(args);
+                }
+                Ok((
+                    text,
+                    vec![tau_proto::TrustedInternalSpan {
+                        authority,
+                        envelope: Some(tau_proto::SemanticEnvelope::Skill),
+                        start: 0,
+                        end,
+                    }],
                 ))
             }
             Err(message) => {
@@ -2162,7 +2182,8 @@ impl Harness {
         let Some(agent_id) = self.target_agent_id_for_agent(cid) else {
             return Err("created agent route is unavailable".to_owned());
         };
-        prompt.text = self.expand_user_skill_command(&agent_id, &prompt.text)?;
+        (prompt.text, prompt.trusted_internal_spans) =
+            self.expand_user_skill_command(&agent_id, &prompt.text)?;
         prompt.expand_user_skill_on_dispatch = false;
         Ok(prompt)
     }

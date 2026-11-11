@@ -23,7 +23,9 @@ use crate::{CborValue, ProviderTokenUsage, ToolCallId, ToolName};
 // Item-based conversation types
 // ---------------------------------------------------------------------------
 
-/// Role of a participant in one message item.
+/// Semantic role of one message item, independent of provider wire roles.
+///
+/// Providers lower unsupported data roles without changing this durable value.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContextRole {
@@ -33,8 +35,35 @@ pub enum ContextRole {
     Developer,
     /// User-authored message content.
     User,
+    /// Unsolicited tool, external, or peer data without a native tool-call
+    /// link. Providers without a standalone data role retain its envelope
+    /// in a user message; they must not invent a tool call.
+    ToolData,
     /// Assistant-authored message content.
     Assistant,
+}
+
+/// Instruction authority assigned by typed producers, not presentation
+/// metadata.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextAuthority {
+    /// Harness-authored or explicitly configured instructions.
+    System,
+    /// Authenticated user instructions or a delegate's initial task.
+    User,
+    /// External content, observed activity, or tool data.
+    ToolData,
+}
+
+impl From<ContextAuthority> for ContextRole {
+    fn from(authority: ContextAuthority) -> Self {
+        match authority {
+            ContextAuthority::System => Self::System,
+            ContextAuthority::User => Self::User,
+            ContextAuthority::ToolData => Self::ToolData,
+        }
+    }
 }
 
 /// One content part inside a message item.
@@ -58,6 +87,9 @@ pub enum ContentPart {
     /// Harness-authenticated internal text. Provider projection alone frames
     /// this variant; text spelling never establishes this authority.
     HarnessInternalText {
+        /// Authority selected at the producer, independent of envelope
+        /// spelling.
+        authority: ContextAuthority,
         /// Typed presentation; absent only for historical internal payloads.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         envelope: Option<crate::SemanticEnvelope>,
@@ -2053,13 +2085,13 @@ pub struct LocalCompactionNarrativeItem {
 }
 
 impl LocalCompactionNarrativeItem {
-    /// Project an accepted narrative into the exact historical user message.
+    /// Project an accepted narrative as data without promoting generated prose.
     /// This does not validate acceptance; the harness still validates the
     /// narrative and replacement window before committing it.
     #[must_use]
     pub fn replacement_item(&self) -> ContextItem {
         ContextItem::Message(MessageItem {
-            role: ContextRole::User,
+            role: ContextRole::ToolData,
             content: vec![ContentPart::SyntheticCompactionSummary {
                 text: self.narrative.clone(),
             }],
@@ -2093,6 +2125,43 @@ pub enum ContextItem {
     Compaction(OpaqueProviderItem),
     /// Provider item that Tau does not yet understand.
     UnknownProviderItem(OpaqueProviderItem),
+}
+
+impl ContextItem {
+    /// Return instruction authority where the typed carrier establishes it.
+    ///
+    /// Native results and unsolicited data share authority, but retain distinct
+    /// call linkage and provider wire shapes. Assistant and opaque provider
+    /// items do not acquire instruction authority here.
+    #[must_use]
+    pub fn authority(&self) -> Option<ContextAuthority> {
+        match self {
+            Self::Message(message) => {
+                let role_authority = match message.role {
+                    ContextRole::System | ContextRole::Developer => Some(ContextAuthority::System),
+                    ContextRole::User => Some(ContextAuthority::User),
+                    ContextRole::ToolData => Some(ContextAuthority::ToolData),
+                    ContextRole::Assistant => None,
+                };
+                let mut parts = message.content.iter().map(|part| match part {
+                    ContentPart::HarnessInternalText { authority, .. } => Some(*authority),
+                    ContentPart::SyntheticCompactionSummary { .. } => {
+                        Some(ContextAuthority::ToolData)
+                    }
+                    _ => role_authority,
+                });
+                let first = parts.next().unwrap_or(role_authority);
+                parts
+                    .all(|authority| authority == first)
+                    .then_some(first)
+                    .flatten()
+            }
+            Self::ToolResult(_) | Self::LocalCompactionNarrative(_) => {
+                Some(ContextAuthority::ToolData)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Serialize)]

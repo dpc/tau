@@ -695,7 +695,9 @@ fn extension_internal_prompt_submit_request_routes_as_internal_prompt() {
         TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
             tau_proto::ExtInternalPromptSubmitRequest {
                 agent_id: agent_id.clone(),
-                text: "timer fired".to_owned(),
+                content: tau_proto::InternalPromptContent::Notice(
+                    tau_proto::ContextNotice::builder("timer fired"),
+                ),
                 ctx_id: Some("timer:wake:1".to_owned()),
                 activation_kind: None,
             },
@@ -707,7 +709,8 @@ fn extension_internal_prompt_submit_request_routes_as_internal_prompt() {
         event,
         Event::AgentPromptSubmitted(prompt)
             if prompt.agent_id == agent_id
-                && prompt.text == "timer fired"
+                && prompt.text == tau_proto::InternalPromptContent::Notice(tau_proto::ContextNotice::builder("timer fired")).render()
+                && prompt.trusted_internal_spans[0].authority == tau_proto::ContextAuthority::System
                 && prompt.message_class == tau_proto::PromptMessageClass::Internal
                 && prompt.submission_source
                     == tau_proto::PromptSubmissionSource::Extension {
@@ -756,7 +759,9 @@ fn ordinary_side_preemption_clears_internal_queue_before_targeted_cancel() {
         TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
             tau_proto::ExtInternalPromptSubmitRequest {
                 agent_id: agent_id.clone(),
-                text: "queued internal wake".to_owned(),
+                content: tau_proto::InternalPromptContent::Notice(
+                    tau_proto::ContextNotice::builder("queued internal wake"),
+                ),
                 ctx_id: Some("internal-before-preemption".to_owned()),
                 activation_kind: None,
             },
@@ -824,7 +829,7 @@ fn extension_internal_prompt_submit_request_rejects_unknown_agent() {
         TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
             tau_proto::ExtInternalPromptSubmitRequest {
                 agent_id: tau_proto::AgentId::parse("missing-agent").expect("agent id"),
-                text: "hello".to_owned(),
+                content: tau_proto::InternalPromptContent::Data("hello".into()),
                 ctx_id: None,
                 activation_kind: None,
             },
@@ -872,7 +877,9 @@ fn queued_extension_internal_prompt_submit_request_preserves_ctx_id_when_steered
         TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
             tau_proto::ExtInternalPromptSubmitRequest {
                 agent_id: agent_id.clone(),
-                text: "timer fired".to_owned(),
+                content: tau_proto::InternalPromptContent::Notice(
+                    tau_proto::ContextNotice::builder("timer fired"),
+                ),
                 ctx_id: Some("timer:wake:1".to_owned()),
                 activation_kind: None,
             },
@@ -885,7 +892,8 @@ fn queued_extension_internal_prompt_submit_request_preserves_ctx_id_when_steered
         event,
         Event::AgentPromptSteered(steered)
             if steered.agent_id == agent_id
-                && steered.text == "timer fired"
+                && steered.text == tau_proto::InternalPromptContent::Notice(tau_proto::ContextNotice::builder("timer fired")).render()
+                && steered.trusted_internal_spans[0].authority == tau_proto::ContextAuthority::System
                 && steered.message_class == tau_proto::PromptMessageClass::Internal
                 && steered.submission_source
                     == tau_proto::PromptSubmissionSource::Extension {
@@ -927,7 +935,7 @@ fn queued_extension_internal_prompt_submit_requests_preserve_individual_ctx_ids(
             TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
                 tau_proto::ExtInternalPromptSubmitRequest {
                     agent_id: agent_id.clone(),
-                    text: text.to_owned(),
+                    content: tau_proto::InternalPromptContent::Data(text.into()),
                     ctx_id: Some(ctx_id.to_owned()),
                     activation_kind: None,
                 },

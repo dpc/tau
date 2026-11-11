@@ -16,6 +16,7 @@ use tungstenite::protocol::frame::coding::{Data as WebSocketData, OpCode};
 use super::*;
 
 mod cache_diagnostics;
+mod context_authority;
 mod prepared_sse;
 mod retry_evidence;
 
@@ -5087,7 +5088,7 @@ fn local_compaction_request_extends_the_actual_ordinary_wire_prefix() {
     assert_eq!(
         compact_input.last(),
         Some(&serde_json::json!({
-            "role": "user",
+            "role": "system",
             "content": [{
                 "type": "input_text",
                 "text": tau_provider::local_summary_compaction::REQUEST.as_str(),

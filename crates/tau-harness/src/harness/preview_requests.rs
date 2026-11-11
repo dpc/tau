@@ -331,13 +331,7 @@ impl Harness {
         result: Result<String, String>,
     ) {
         let result = result.map(|system_prompt| {
-            render_effective_prompt_message(
-                &system_prompt,
-                discovery_context
-                    .as_ref()
-                    .map(tau_proto::DiscoveryContextDelivery::render)
-                    .as_deref(),
-            )
+            render_effective_prompt_message(&system_prompt, discovery_context.as_ref())
         });
         let (prompt, error) =
             result.map_or_else(|error| (None, Some(error)), |prompt| (Some(prompt), None));

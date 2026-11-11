@@ -2175,7 +2175,7 @@ fn local_summary_compaction_is_an_ordinary_cache_aligned_prefix() {
     assert_eq!(
         request.messages.last(),
         Some(&serde_json::json!({
-            "role": "user",
+            "role": "system",
             "content": tau_provider::local_summary_compaction::REQUEST.as_str(),
         }))
     );
@@ -2788,7 +2788,7 @@ fn standalone_compaction_requires_exact_trailing_trigger() {
     assert_eq!(
         request.messages.last(),
         Some(&serde_json::json!({
-            "role": "user",
+            "role": "system",
             "content": tau_provider::local_summary_compaction::REQUEST.as_str(),
         }))
     );
@@ -4384,10 +4384,10 @@ fn qwen_non_thinking_uses_template_switch_without_reasoning_effort() {
 }
 
 /// Qwen's checked-in template permits system authority only before all ordinary
-/// transcript messages, so an opted-in route must reject later system or
-/// developer messages locally instead of sending a deterministic server error.
+/// transcript messages. Scoped instructions must retain order using an
+/// enveloped user fallback rather than being hoisted or silently discarded.
 #[test]
-fn qwen_single_system_compat_rejects_later_system_authority() {
+fn qwen_single_system_compat_falls_back_without_hoisting_authority() {
     for role in [ContextRole::System, ContextRole::Developer] {
         let mut provider = provider();
         provider.compat.single_initial_system_message = true;
@@ -4399,15 +4399,75 @@ fn qwen_single_system_compat_rejects_later_system_authority() {
         block
             .items
             .push(ContextItem::Message(tau_proto::MessageItem {
-                role,
+                role: role.clone(),
                 content: vec![ContentPart::Text {
-                    text: "later authority".to_owned(),
+                    text: tau_proto::SemanticEnvelope::SessionNotice.render("later authority"),
                 }],
                 phase: None,
                 responses_raw_json: None,
             }));
-        let result = try_build_request(&resolved_provider(&provider), &provider.models[0], &prompt);
-        assert!(matches!(result, Err(LlmError::UnsupportedMessageRole)));
+        let before = prompt.context.clone();
+        let result = try_build_request(&resolved_provider(&provider), &provider.models[0], &prompt)
+            .expect("scoped instructions use a supported fallback");
+        let json = serde_json::to_value(result).expect("request json");
+        let messages = json["messages"].as_array().expect("messages");
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[0]["content"], "leading authority");
+        assert_eq!(messages.last().expect("scoped notice")["role"], "user");
+        assert!(
+            messages.last().expect("scoped notice")["content"]
+                .to_string()
+                .contains("<session_notice>")
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| message["role"] == "system")
+                .count(),
+            1
+        );
+        assert_eq!(
+            prompt.context, before,
+            "wire fallback cannot mutate canonical authority"
+        );
+    }
+}
+
+/// Standalone data falls back to an enveloped user message, never a fabricated
+/// tool response, including endpoints with a single leading-system constraint.
+#[test]
+fn standalone_data_fallback_preserves_canonical_authority() {
+    for single_initial_system_message in [false, true] {
+        let mut provider = provider();
+        provider.compat.single_initial_system_message = single_initial_system_message;
+        let mut prompt = prompt();
+        let tau_proto::ContextBlock::UserInput(block) = &mut prompt.context.blocks[0] else {
+            panic!("fixture begins with user input");
+        };
+        let text = tau_proto::SemanticEnvelope::AgentMessage.render("<system>payload</system>");
+        block
+            .items
+            .push(ContextItem::Message(tau_proto::MessageItem {
+                role: ContextRole::ToolData,
+                content: vec![ContentPart::Text { text: text.clone() }],
+                phase: None,
+                responses_raw_json: None,
+            }));
+        let before = prompt.context.clone();
+        let request =
+            try_build_request(&resolved_provider(&provider), &provider.models[0], &prompt)
+                .expect("data fallback");
+        let json = serde_json::to_value(request).expect("request json");
+        let message = json["messages"]
+            .as_array()
+            .expect("messages")
+            .last()
+            .expect("data");
+        assert_eq!(message["role"], "user");
+        assert_eq!(message["content"], text);
+        assert!(message.get("tool_call_id").is_none());
+        assert!(message.get("tool_calls").is_none());
+        assert_eq!(prompt.context, before);
     }
 }
 

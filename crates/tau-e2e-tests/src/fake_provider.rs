@@ -1071,7 +1071,7 @@ impl FakeState {
             };
             expected_user_text.push(text);
         }
-        let actual_user_text = scenario_user_texts(prompt);
+        let actual_user_text = provider_texts(prompt, &[ContextRole::ToolData]);
         if !actual_user_text.ends_with(&expected_user_text) {
             self.trace(&format!(
                 "watch markup expected={expected_user_text:?} actual={actual_user_text:?}"
@@ -1796,9 +1796,9 @@ impl FakeState {
             match candidates.as_slice() {
                 [index] => *index,
                 [] => {
-                    return Err(ClientError::handler(
-                        "scenario first mismatch: initial prompt matched no unbound lane",
-                    ));
+                    return Err(ClientError::handler(format!(
+                        "scenario first mismatch: initial prompt matched no unbound lane: {actual:?}"
+                    )));
                 }
                 _ => {
                     return Err(ClientError::handler(
@@ -2468,6 +2468,21 @@ impl FakeState {
         prompt: &tau_proto::AgentPromptCreated,
         expected: &str,
     ) -> ClientResult<()> {
+        // These closed scenarios begin with peer data, not a UI task. Select
+        // the expected canonical role from fixture identity, never body tags.
+        if matches!(
+            self.v2()?.name.as_str(),
+            "external-message-first-agent-navigation" | "external-message-auto-start-tool"
+        ) {
+            let actual = provider_texts(prompt, &[ContextRole::ToolData]).pop();
+            if actual.as_deref() != Some(expected) {
+                self.trace(&format!(
+                    "last data expected={expected:?} actual={actual:?}"
+                ))?;
+                return Err(self.mismatch(0, "last peer data text mismatch"));
+            }
+            return Ok(());
+        }
         self.require_user_text(0, prompt, expected)
     }
 
@@ -2799,13 +2814,16 @@ impl FakeState {
                 Ok(())
             }
             ScenarioActionV2::PeerReviewDelivered => {
-                let texts = provider_user_texts(prompt);
-                if !texts.iter().any(|text| {
+                let data = provider_texts(prompt, &[ContextRole::ToolData]);
+                let instructions = provider_texts(prompt, &[ContextRole::System]);
+                if !data.iter().any(|text| {
                     text.contains("immutable original peer body")
                         && text.contains("external-sender")
                         && text.contains("external-session")
-                        && text.contains("review-main")
+                }) || !instructions.iter().any(|text| {
+                    text.contains("review-main")
                         && text.contains("Approved by session main")
+                        && !text.contains("immutable original peer body")
                 }) {
                     return Err(self.mismatch(cursor, "released worker provenance missing"));
                 }
@@ -3000,7 +3018,7 @@ impl FakeState {
                     .ok_or_else(|| self.mismatch(cursor, "message worker was not selected"))?;
                 let expected = tau_proto::SemanticEnvelope::AgentMessage
                     .render_fields(&[("sender", sender.to_string())], message);
-                let texts = provider_user_texts(prompt);
+                let texts = provider_texts(prompt, &[ContextRole::User, ContextRole::ToolData]);
                 let exact = match action {
                     ScenarioActionV2::MessageInboundAfterHeld { held_user_text, .. } => {
                         texts
@@ -3165,12 +3183,12 @@ impl FakeState {
                 removed_user_text,
                 response: _,
             } => {
-                if !context_has_text(prompt, ContextRole::User, checkpoint)
+                if !context_has_text(prompt, ContextRole::ToolData, checkpoint)
                     || context_has_text(prompt, ContextRole::User, removed_user_text)
                 {
                     return Err(self.mismatch(
                         cursor,
-                        "exact synthetic user checkpoint did not replace prior transcript",
+                        "exact synthetic data checkpoint did not replace prior transcript",
                     ));
                 }
             }
@@ -3986,7 +4004,7 @@ fn validate_shell_stream_prompt(
         let sources = items
             .iter()
             .filter_map(|item| match item {
-                ContextItem::Message(message) if message.role == ContextRole::User => Some(
+                ContextItem::Message(message) if message.role == ContextRole::ToolData => Some(
                     message
                         .content
                         .iter()
@@ -4610,7 +4628,7 @@ fn validate_complete_parallel_wait_round(
     let source_payloads = context
         .iter()
         .filter_map(|item| match item {
-            ContextItem::Message(message) if message.role == ContextRole::User => Some(
+            ContextItem::Message(message) if message.role == ContextRole::ToolData => Some(
                 message
                     .content
                     .iter()
@@ -4753,20 +4771,17 @@ fn validate_wait_all_mixed_round(
     Ok(())
 }
 
-/// Return exact provider user text under the closed fixture convention.
-///
-/// Exact canonical `<user source="ui">` syntax is reserved for fixture HumanUi
-/// projections; the fake does not infer or decode provenance from provider
-/// text.
-fn scenario_user_texts(prompt: &tau_proto::AgentPromptCreated) -> Vec<String> {
-    provider_user_texts(prompt)
-}
-
 fn latest_provider_user_text(prompt: &tau_proto::AgentPromptCreated) -> Option<String> {
     provider_user_texts(prompt).pop()
 }
 
 fn provider_user_texts(prompt: &tau_proto::AgentPromptCreated) -> Vec<String> {
+    provider_texts(prompt, &[ContextRole::User])
+}
+
+/// Select exact canonical roles for a closed scenario, without treating a
+/// fallback provider wire role as source authority.
+fn provider_texts(prompt: &tau_proto::AgentPromptCreated, roles: &[ContextRole]) -> Vec<String> {
     prompt
         .context
         .flatten()
@@ -4781,7 +4796,7 @@ fn provider_user_texts(prompt: &tau_proto::AgentPromptCreated) -> Vec<String> {
                     || tau_proto::AGENTS_MD_PAYLOAD_ENVELOPE.matches_whole(text))
         ))
         .filter_map(|item| match item {
-            ContextItem::Message(message) if message.role == ContextRole::User => Some(
+            ContextItem::Message(message) if roles.contains(&message.role) => Some(
                 message
                     .content
                     .into_iter()
@@ -4866,7 +4881,7 @@ fn validate_output_length_continuation_context(
         matches!(
             item,
             ContextItem::Message(message)
-                if message.role == ContextRole::User
+                if message.role == ContextRole::System
                     && message.content.iter().map(|part| match part {
                         ContentPart::Text { text }
                         | ContentPart::SyntheticCompactionSummary { text }
@@ -4901,11 +4916,7 @@ fn validate_output_length_continuation_context(
         ) && !matches!(item, ContextItem::ToolCall(_))
     });
     if !exact_order
-        || user_texts
-            != [
-                project_fixture_human_ui_user_prompt(user_text),
-                instruction_text,
-            ]
+        || user_texts != [project_fixture_human_ui_user_prompt(user_text)]
         || !exact_reasoning_count
         || !no_assistant_or_call
     {
@@ -4954,6 +4965,7 @@ fn project_fixture_human_ui_user_prompt(text: &str) -> String {
 /// Match either raw non-HumanUi text or fixture-authored HumanUi projection.
 fn fixture_user_text_matches(actual: &str, expected: &str) -> bool {
     actual == expected
+        || actual == tau_proto::SemanticEnvelope::AgentContext.render(expected)
         || actual == project_fixture_human_ui_user_prompt(expected)
         || actual
             == tau_proto::USER_PAYLOAD_ENVELOPE

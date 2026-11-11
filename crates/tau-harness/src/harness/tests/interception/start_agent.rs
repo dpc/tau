@@ -900,9 +900,12 @@ fn startup_prompt_replacement_reaches_provider_with_canonical_text_only() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(provider_prompts.len(), 1);
+    assert_eq!(provider_prompts.len(), 1, "{events:?}");
     assert_eq!(
-        provider_context_text_count(&provider_prompts[0], "canonical replacement text"),
+        provider_context_text_count(
+            &provider_prompts[0],
+            &tau_proto::SemanticEnvelope::AgentContext.render("canonical replacement text"),
+        ),
         1
     );
     assert_eq!(
@@ -1410,6 +1413,7 @@ fn configured_extension_cannot_assert_trusted_instruction_spans() {
     );
     let mut invalid = request("q-forged-span", "untrusted instruction");
     invalid.trusted_internal_spans = vec![tau_proto::TrustedInternalSpan {
+        authority: tau_proto::ContextAuthority::System,
         envelope: None,
         start: 0,
         end: 9,

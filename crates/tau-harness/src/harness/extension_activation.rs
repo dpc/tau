@@ -538,6 +538,7 @@ impl Harness {
             validated_skills.push((
                 skill.name,
                 DiscoveredSkill {
+                    scope: skill.scope,
                     visibility: skill.visibility,
                     source_id: source_id.clone(),
                     description,
@@ -608,6 +609,7 @@ impl Harness {
                 self.emit_context_frontmatter_warning(&path, &warning);
             }
             validated_files.push(DiscoveredAgentsFile {
+                scope: file.scope,
                 source_id: source_id.clone(),
                 file_path: path,
                 display_path: file.display_path.filter(|path| path.is_absolute()),

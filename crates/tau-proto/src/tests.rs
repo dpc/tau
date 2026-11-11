@@ -471,7 +471,7 @@ fn routing_identifier_path_components_are_safe_by_construction() {
 fn internal_prompt_activation_kind_is_optional_and_typed() {
     let base = ExtInternalPromptSubmitRequest {
         agent_id: AgentId::parse("agent-timer").expect("agent id"),
-        text: "wake".into(),
+        content: InternalPromptContent::Notice(ContextNotice::builder("wake")),
         ctx_id: None,
         activation_kind: None,
     };
@@ -2056,6 +2056,7 @@ fn representative_events() -> Vec<Event> {
                 frontmatter_diagnostics: Vec::new(),
                 session_id: test_session_id("s1"),
                 skills: vec![DiscoverySkillCandidate {
+                    scope: DiscoveryScope::Other,
                     visibility: Default::default(),
                     name: "brave-search".into(),
                     description: "Web search via Brave API".to_owned(),
@@ -2067,6 +2068,7 @@ fn representative_events() -> Vec<Event> {
                     sampled_modified: Some(DiscoveryModifiedMicros::new(123_000_000)),
                 }],
                 agents_files: vec![DiscoveryAgentsFile {
+                    scope: DiscoveryScope::Other,
                     display_path: None,
                     file_path: "/home/user/src/project/AGENTS.md".into(),
                     content: "# Project instructions\n- Run tests".to_owned(),
@@ -2083,6 +2085,7 @@ fn representative_events() -> Vec<Event> {
             agent_initialization_id: AgentInitializationId::parse("init-1")
                 .expect("test identifier must be valid"),
             skills: vec![DiscoverySkillCandidate {
+                scope: DiscoveryScope::Other,
                 visibility: Default::default(),
                 name: "local-search".into(),
                 description: "Search locally".to_owned(),
@@ -2094,6 +2097,7 @@ fn representative_events() -> Vec<Event> {
                 sampled_modified: Some(DiscoveryModifiedMicros::new(-1)),
             }],
             agents_files: vec![DiscoveryAgentsFile {
+                scope: DiscoveryScope::Other,
                 display_path: None,
                 file_path: "/project/AGENTS.md".into(),
                 content: "Run local checks.".to_owned(),
@@ -2129,7 +2133,7 @@ fn representative_events() -> Vec<Event> {
         }),
         Event::ExtInternalPromptSubmitRequest(ExtInternalPromptSubmitRequest {
             agent_id: agent_id("agent-1"),
-            text: "internal extension prompt".to_owned(),
+            content: InternalPromptContent::Data("internal extension prompt".into()),
             ctx_id: Some("ctx-1".to_owned()),
             activation_kind: None,
         }),
@@ -2175,6 +2179,7 @@ fn representative_events() -> Vec<Event> {
                     name: "brave-search".into(),
                     description: "Web search via Brave API".to_owned(),
                     source: DiscoveryEffectiveSkillSource::File {
+                        scope: DiscoveryScope::Other,
                         path: "/home/user/.agents/skills/brave-search/SKILL.md".into(),
                     },
                     add_to_prompt: true,
@@ -2297,6 +2302,7 @@ fn representative_events() -> Vec<Event> {
                 name: "brave-search".into(),
                 description: "Web search via Brave API".to_owned(),
                 source: DiscoveryEffectiveSkillSource::File {
+                    scope: DiscoveryScope::Other,
                     path: "/home/user/.agents/skills/brave-search/SKILL.md".into(),
                 },
                 add_to_prompt: true,
@@ -3109,6 +3115,7 @@ fn discovery_snapshot_events_round_trip_complete_wire_payloads() {
 fn discovery_snapshot_timestamp_and_empty_replacement_wire_shapes_are_stable() {
     for micros in [-1, 0, 1] {
         let candidate = DiscoverySkillCandidate {
+            scope: DiscoveryScope::Other,
             visibility: Default::default(),
             name: "sample".into(),
             description: "sample".to_owned(),
@@ -3128,6 +3135,7 @@ fn discovery_snapshot_timestamp_and_empty_replacement_wire_shapes_are_stable() {
     }
 
     let absent = DiscoverySkillCandidate {
+        scope: DiscoveryScope::Other,
         visibility: Default::default(),
         name: "sample".into(),
         description: "sample".to_owned(),
@@ -4877,7 +4885,7 @@ fn event_wire_form_uses_dotted_event_tag() {
 fn extension_internal_prompt_submit_request_wire_form() {
     let event = Event::ExtInternalPromptSubmitRequest(ExtInternalPromptSubmitRequest {
         agent_id: agent_id("agent-1"),
-        text: "timer fired".to_owned(),
+        content: InternalPromptContent::Notice(ContextNotice::builder("timer fired")),
         ctx_id: Some("timer:wake:1".to_owned()),
         activation_kind: None,
     });

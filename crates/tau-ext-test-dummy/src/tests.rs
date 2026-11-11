@@ -2342,6 +2342,7 @@ fn prompt_correction_preserves_prompt_identity_fields() {
     let mut prompt = test_prompt("internal Tao");
     prompt.inference_activation = true;
     prompt.trusted_internal_spans = vec![tau_proto::TrustedInternalSpan {
+        authority: tau_proto::ContextAuthority::System,
         envelope: None,
         start: 0,
         end: 8,

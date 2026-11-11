@@ -145,7 +145,9 @@ impl Harness {
         // an ordinary user turn. Payload fields cannot assert this
         // authority: only the harness-stamped submission source can.
         let originator = match &prompt.submission_source {
-            tau_proto::PromptSubmissionSource::HumanUi => tau_proto::PromptOriginator::User,
+            tau_proto::PromptSubmissionSource::HumanUi if !prompt.is_internal() => {
+                tau_proto::PromptOriginator::User
+            }
             _ => branch_originator,
         };
         if prompt.ctx_id.is_some()
@@ -276,7 +278,8 @@ impl Harness {
             matches!(
                 prompt.submission_source,
                 tau_proto::PromptSubmissionSource::HumanUi
-            ) && prompt.initial_prompt_correlation.is_none(),
+            ) && !prompt.is_internal()
+                && prompt.initial_prompt_correlation.is_none(),
         );
         if let Some(timing) = prompt_acceptance.as_mut() {
             timing.note_precursor_stats();

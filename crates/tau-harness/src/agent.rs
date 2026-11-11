@@ -524,9 +524,20 @@ impl PendingPrompt {
     }
 
     /// Create a prompt accepted from the authenticated interactive UI path.
+    ///
+    /// Delegated tasks use `delegated` to retain their separate source frame.
     pub(crate) fn human_ui(text: String) -> Self {
         let mut prompt = Self::user(text);
         prompt.submission_source = tau_proto::PromptSubmissionSource::HumanUi;
+        prompt
+    }
+
+    /// Frame an accepted initial task as User while preserving the separately
+    /// validated harness bootstrap spans and their instruction authority.
+    pub(crate) fn delegated(text: String, bootstrap: Vec<tau_proto::TrustedInternalSpan>) -> Self {
+        let mut prompt = Self::user(text);
+        prompt.submission_source = tau_proto::PromptSubmissionSource::DelegatedTask;
+        prompt.trusted_internal_spans = bootstrap;
         prompt
     }
 
@@ -544,6 +555,7 @@ impl PendingPrompt {
         Self {
             text,
             trusted_internal_spans: vec![tau_proto::TrustedInternalSpan {
+                authority: tau_proto::ContextAuthority::System,
                 envelope: None,
                 start: 0,
                 end,
@@ -571,10 +583,10 @@ impl PendingPrompt {
     }
 
     /// Create an internal-class prompt whose bytes came from an authenticated
-    /// UI or configured extension. Its class affects lifecycle only; it has no
-    /// provider-presentation authority.
+    /// UI. Its class affects lifecycle only; its authority and source framing
+    /// remain those of UI input rather than harness instructions.
     pub(crate) fn untrusted_internal(text: String) -> Self {
-        let mut prompt = Self::user(text);
+        let mut prompt = Self::human_ui(text);
         prompt.message_class = PromptMessageClass::Internal;
         prompt
     }
@@ -645,6 +657,7 @@ impl PendingPrompt {
     ) -> Self {
         self.self_compaction_terminal = Some(terminal);
         for span in &mut self.trusted_internal_spans {
+            span.authority = tau_proto::ContextAuthority::ToolData;
             span.envelope = Some(tau_proto::SemanticEnvelope::CompactionResult);
         }
         self
@@ -744,7 +757,8 @@ impl PendingPrompt {
             }
             PendingPromptSource::WatchNotifiedUser => tau_proto::ActivationKind::VisibleUser,
             PendingPromptSource::General
-                if self.submission_source == tau_proto::PromptSubmissionSource::HumanUi =>
+                if self.submission_source == tau_proto::PromptSubmissionSource::HumanUi
+                    && !self.is_internal() =>
             {
                 tau_proto::ActivationKind::VisibleUser
             }

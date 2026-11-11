@@ -6,6 +6,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AgentId, SessionId, SkillName};
 
+/// Scope sampled by the discovery owner before merging candidates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryScope {
+    /// Explicit user-level instructions and skills.
+    User,
+    /// Project, workspace, or other non-user instructions and skills.
+    Other,
+}
+
+impl DiscoveryScope {
+    /// Classify file-backed discovery without consulting its path or body.
+    #[must_use]
+    pub const fn authority(self) -> crate::ContextAuthority {
+        match self {
+            Self::User => crate::ContextAuthority::User,
+            Self::Other => crate::ContextAuthority::ToolData,
+        }
+    }
+}
+
 crate::validated_string_newtype!(
     /// Opaque correlation for one attempt to initialize a loaded agent's
     /// context.
@@ -39,6 +60,8 @@ impl DiscoveryModifiedMicros {
 /// One raw skill candidate in a complete extension discovery snapshot.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DiscoverySkillCandidate {
+    /// Scope captured by the loader before candidate precedence is resolved.
+    pub scope: DiscoveryScope,
     /// Role policy sampled with this candidate; omission is unrestricted.
     #[serde(default)]
     pub visibility: crate::ContextVisibility,
@@ -66,6 +89,8 @@ pub struct DiscoverySkillCandidate {
 /// One ordered AGENTS.md file in a complete extension discovery snapshot.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DiscoveryAgentsFile {
+    /// Scope captured by the instruction loader.
+    pub scope: DiscoveryScope,
     /// Absolute path to the AGENTS.md file.
     pub file_path: PathBuf,
     /// Original discovery path for UI display only; omission uses `file_path`.
@@ -81,6 +106,8 @@ pub struct DiscoveryAgentsFile {
 pub enum DiscoveryEffectiveSkillSource {
     /// A skill loaded from an absolute Markdown file path.
     File {
+        /// Original loader scope, not inferred from the file path.
+        scope: DiscoveryScope,
         /// Absolute path from which the skill can be loaded.
         path: PathBuf,
     },

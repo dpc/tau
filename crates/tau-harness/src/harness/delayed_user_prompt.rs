@@ -26,12 +26,14 @@ impl Harness {
             .is_some_and(|agent| agent.dispatch.visible_response_generation != baseline);
         match event {
             Event::AgentPromptSubmitted(prompt)
-                if prompt.submission_source == PromptSubmissionSource::HumanUi =>
+                if prompt.submission_source == PromptSubmissionSource::HumanUi
+                    && !prompt.message_class.is_internal() =>
             {
                 prompt.delayed = delayed;
             }
             Event::AgentPromptSteered(prompt)
-                if prompt.submission_source == PromptSubmissionSource::HumanUi =>
+                if prompt.submission_source == PromptSubmissionSource::HumanUi
+                    && !prompt.message_class.is_internal() =>
             {
                 prompt.delayed = delayed;
             }

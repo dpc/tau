@@ -96,18 +96,20 @@ canonical workdir mutations explicitly replace only their bound source.
 Skill advertisements and AGENTS.md instructions never enter system/developer
 templates or a replaceable provider prefix. Before the first already-authorized
 inference, the harness appends a passive canonical `agent.user_message_injected`
-with typed discovery content, rendered in user-role context as one `skills`
-envelope for advertisements and a separate `agents_md` envelope per instruction
+with typed discovery content, rendered in chronological context as one `skills`
+envelope per authority group and a separate `agents_md` envelope per instruction
 file, following
 [SPEC-discovery-context-presentation](SPEC-discovery-context-presentation.md).
 The empty `text` field avoids storing the rendered body twice. Discovery alone
 does not activate inference or start an outer turn.
 
 Each item has a kind-qualified identity (skill name or canonical AGENTS.md path)
-and a digest of its exact model-facing content. Deliveries include only items
-that are new or whose content differs from their latest delivery across surviving
-cumulative receipts in the selected context. Returning to an unchanged item omits
-it even after visiting other directories. Changed or reverted content is delivered
+and a digest of its exact model-facing content and authority. Loader scope and
+actual built-in identity survive frozen snapshots and durable projections.
+Deliveries include only items that are new or whose content or authority differs
+from their latest delivery across surviving cumulative receipts in the selected
+context. Returning to an unchanged item omits it even after visiting other
+directories. Changed or reverted content is delivered
 in full with an updated marker. Removal alone causes no injection.
 No visible scope inventory, versions, or discovery wrapper is rendered.
 Role filtering, frontmatter stripping, collision selection, and advertisement

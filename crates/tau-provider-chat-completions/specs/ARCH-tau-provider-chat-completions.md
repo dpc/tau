@@ -32,8 +32,11 @@ both aliases. Qwen routes use both so current vLLM schemas and compatible server
 receive preserved thinking on tool continuations.
 
 An opted-in route may require all system authority to be the one initial system
-message. The adapter rejects later System or Developer transcript messages for
-that route before dispatch. Stream termination accepts absent/null finish
+message. The adapter lowers later System or Developer transcript messages to
+chronological enveloped user messages for that route, retaining their canonical
+authority without hoisting them into the initial message. Standalone ToolData
+also uses a user carrier; only real linked tool results use native tool messages.
+Stream termination accepts absent/null finish
 reasons and the known `stop`, `tool_calls`, and `length` values. Any other
 non-null finish reason is a terminal protocol error rather than successful
 completion with unknown semantics.

@@ -4153,16 +4153,18 @@ impl AgentTree {
                             )
                         },
                         |delivery| AgentEntry::UserInput {
-                            items: vec![ContextItem::Message(MessageItem {
-                                role: ContextRole::User,
-                                content: delivery
-                                    .render_envelopes()
-                                    .into_iter()
-                                    .map(|text| ContentPart::Text { text })
-                                    .collect(),
-                                phase: None,
-                                responses_raw_json: None,
-                            })],
+                            items: delivery
+                                .classified_envelopes()
+                                .into_iter()
+                                .map(|(authority, text)| {
+                                    ContextItem::Message(MessageItem {
+                                        role: authority.into(),
+                                        content: vec![ContentPart::Text { text }],
+                                        phase: None,
+                                        responses_raw_json: None,
+                                    })
+                                })
+                                .collect(),
                             submission_source: None,
                             delayed: false,
                             inference_activation: false,
@@ -4441,7 +4443,16 @@ impl AgentTree {
     ) -> AgentEntry {
         AgentEntry::UserInput {
             items: vec![ContextItem::Message(MessageItem {
-                role: ContextRole::User,
+                role: match submission_source {
+                    Some(
+                        tau_proto::PromptSubmissionSource::HumanUi
+                        | tau_proto::PromptSubmissionSource::DelegatedTask
+                        | tau_proto::PromptSubmissionSource::HarnessInternal,
+                    ) => ContextRole::User,
+                    Some(tau_proto::PromptSubmissionSource::Extension { .. }) | None => {
+                        ContextRole::ToolData
+                    }
+                },
                 content: Self::prompt_content_parts(text, trusted_internal_spans),
                 phase: None,
                 responses_raw_json: None,
@@ -4514,6 +4525,7 @@ impl AgentTree {
             }
             if start < end {
                 parts.push(ContentPart::HarnessInternalText {
+                    authority: span.authority,
                     envelope: span.envelope,
                     text: text[start..end].to_owned(),
                 });
@@ -6825,6 +6837,7 @@ impl AgentTree {
             .and_then(|instruction| u32::try_from(instruction.len()).ok())
             .map(|end| {
                 vec![tau_proto::TrustedInternalSpan {
+                    authority: tau_proto::ContextAuthority::System,
                     envelope: steered
                         .trusted_internal_spans
                         .first()

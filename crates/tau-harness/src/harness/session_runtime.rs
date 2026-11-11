@@ -471,7 +471,7 @@ impl Harness {
             let human_ui = matches!(
                 prompt.submission_source,
                 tau_proto::PromptSubmissionSource::HumanUi
-            );
+            ) && !prompt.is_internal();
             if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                 let mut queued_prompt = prompt.clone();
                 queued_prompt.activation_observation = activation;
@@ -519,7 +519,7 @@ impl Harness {
             let human_ui = matches!(
                 prompt.submission_source,
                 tau_proto::PromptSubmissionSource::HumanUi
-            );
+            ) && !prompt.is_internal();
             if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                 let mut queued_prompt = prompt.clone();
                 queued_prompt.activation_observation = activation;

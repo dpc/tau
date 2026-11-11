@@ -3206,6 +3206,90 @@ fn activating_wait_settlement_dispatches_once_and_preserves_next_input() {
     h.shutdown().expect("shutdown");
 }
 
+/// UI content retains User framing even when Internal lifecycle deliberately
+/// leaves a peer-created endpoint's ownership and activation class unchanged.
+#[test]
+fn internal_ui_input_preserves_peer_endpoint_ownership() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    configure_main_role(&mut h, "engineer");
+    let received = h.handle_external_agent_message_request_without_auth_for_test(
+        tau_proto::ExternalAgentMessageRequest {
+            request_id: "peer-internal-ui".to_owned(),
+            message_id: tau_proto::AgentMessageId::parse("peer-internal-ui-message")
+                .expect("message id"),
+            capability: "test-only".to_owned(),
+            sender_session_id: test_session_id("sender-session"),
+            sender_id: crate::parse_agent_id("sender-agent"),
+            recipient_session_id: h.session_runtime.current_session_id.clone(),
+            recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
+            kind: tau_proto::AgentMessageKind::Message,
+            sender_notice: None,
+            message: "initialize endpoint".to_owned().into(),
+        },
+    );
+    assert_eq!(received.failure, None);
+    let agent_id = received.recipient_id.expect("peer endpoint");
+    let cid = h.agent_runtime.agent_registry.agent_routes[agent_id.as_str()].clone();
+    let initial = h
+        .prompt_coordination
+        .prompt_runtime
+        .agents
+        .iter()
+        .find_map(|(prompt_id, prompt_cid)| {
+            (prompt_cid == &cid).then(|| read_prompt_created(&h, prompt_id))
+        })
+        .expect("initial prompt");
+    let mut response =
+        provider_text_response(&initial.agent_prompt_id, agent_id.clone(), "complete");
+    response.originator = initial.originator.clone();
+    h.handle_provider_response_finished(response)
+        .expect("finish");
+    let source_connection = h.agent_runtime.agent_registry.agents[&cid]
+        .identity
+        .source_connection
+        .clone();
+    assert!(matches!(
+        initial.originator,
+        tau_proto::PromptOriginator::Extension { .. }
+    ));
+    submit_authenticated_ui_prompt(
+        &mut h,
+        agent_id.clone(),
+        "internal UI content",
+        tau_proto::PromptMessageClass::Internal,
+    )
+    .expect("submit internal UI input");
+    let agent = &h.agent_runtime.agent_registry.agents[&cid];
+    assert_eq!(agent.identity.originator, initial.originator);
+    assert_eq!(agent.identity.source_connection, source_connection);
+    let prompt = read_prompt_created(
+        &h,
+        agent
+            .dispatch
+            .in_flight_prompt
+            .as_ref()
+            .expect("internal turn"),
+    );
+    assert_eq!(prompt.originator, initial.originator);
+    assert!(prompt.context.flatten_iter().any(|item| matches!(
+        &item,
+        ContextItem::Message(message)
+            if message.role == tau_proto::ContextRole::User
+                && text_part(&item) == Some("<user source=\"ui\">internal UI content</user>")
+    )));
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(&agent_id)
+        .expect("agent records");
+    let activation = records.iter().rev().find_map(|record| match &record.event {
+        Event::AgentActivationQueued(activation) => Some(activation.kind),
+        _ => None,
+    });
+    assert_eq!(activation, Some(tau_proto::ActivationKind::InternalPrompt));
+}
+
 /// A peer-created endpoint adopts user authority before opening an activating
 /// wait. Later visible input must settle the wait and release exactly one
 /// continuation under that adopted authority.

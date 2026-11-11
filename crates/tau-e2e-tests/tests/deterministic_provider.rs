@@ -1737,7 +1737,7 @@ fn assert_restart_context(context: &tau_proto::PromptContext, h: &str, r: &str, 
         &format!("<user source=\"ui\">{h}</user>"),
     );
     assert_exact_text_message(r_item, tau_proto::ContextRole::Assistant, r);
-    assert_eq!(discovery_item.role, tau_proto::ContextRole::User);
+    assert_eq!(discovery_item.role, tau_proto::ContextRole::System);
     assert!(
         matches!(discovery_item.content.as_slice(),
             [tau_proto::ContentPart::Text { text }]
@@ -1747,7 +1747,7 @@ fn assert_restart_context(context: &tau_proto::PromptContext, h: &str, r: &str, 
     );
     assert_exact_text_message(
         restore_item,
-        tau_proto::ContextRole::User,
+        tau_proto::ContextRole::System,
         &format!("<session_notice>{RESTORE_NOTICE}</session_notice>"),
     );
     assert_exact_text_message(

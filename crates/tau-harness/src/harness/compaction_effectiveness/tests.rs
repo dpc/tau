@@ -4,7 +4,7 @@ use crate::harness::compaction_supplement;
 /// Build ordinary text history with explicit retained role/framing.
 fn text(text: &str) -> ContextItem {
     ContextItem::Message(tau_proto::MessageItem {
-        role: ContextRole::User,
+        role: tau_proto::ContextRole::User,
         content: vec![ContentPart::Text {
             text: text.to_owned(),
         }],

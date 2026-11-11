@@ -2919,10 +2919,12 @@ fn build_discovery_snapshot(
 fn discovery_skill_candidate(
     skill: tau_skills::Skill,
     modified: Option<std::time::SystemTime>,
+    scope: tau_proto::DiscoveryScope,
 ) -> DiscoverySkillCandidate {
     let file_path = skill.file_path.canonicalize().unwrap_or(skill.file_path);
     let sampled_modified = modified.and_then(system_time_to_discovery_micros);
     DiscoverySkillCandidate {
+        scope,
         visibility: skill.visibility,
         name: skill.name,
         description: skill.description,

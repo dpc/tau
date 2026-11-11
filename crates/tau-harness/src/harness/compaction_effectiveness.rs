@@ -14,7 +14,7 @@
 
 use tau_proto::{
     AgentHead, AgentPromptCreated, AgentPromptId, CompactionEffectiveness, ContentPart,
-    ContextItem, ContextRole, ProviderBackendKind, ProviderResponseFinished, TokenCount, ToolType,
+    ContextItem, ProviderBackendKind, ProviderResponseFinished, TokenCount, ToolType,
 };
 
 use super::Harness;
@@ -147,9 +147,6 @@ fn items_tokens(items: &[ContextItem]) -> Option<u64> {
 fn item_tokens(item: &ContextItem) -> Option<u64> {
     let bytes = match item {
         ContextItem::Message(message) => {
-            if !matches!(message.role, ContextRole::User | ContextRole::Assistant) {
-                return Some(0); // Codex ordinary lowering omits these history roles.
-            }
             // Raw assistant sidecars may contain media or future content parts.
             if let Some(raw) = &message.responses_raw_json {
                 let raw: serde_json::Value = serde_json::from_str(raw).ok()?;

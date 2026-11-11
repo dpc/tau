@@ -6,16 +6,8 @@ const ALPHA_ROLE: &str = "deterministic-worker-alpha";
 const BETA_ROLE: &str = "deterministic-worker-beta";
 const ALPHA_INSTRUCTION: &str = "Complete alpha instruction.";
 const BETA_INSTRUCTION: &str = "Complete beta instruction.";
-const ALPHA_PROVIDER_INITIAL: &str = concat!(
-    "<agent_context>You were started by an agent `main`. Your responses will be delivered to it. ",
-    "You can use the `message` tool to communicate with agents.\n\n</agent_context>",
-    "Complete alpha instruction."
-);
-const BETA_PROVIDER_INITIAL: &str = concat!(
-    "<agent_context>You were started by an agent `main`. Your responses will be delivered to it. ",
-    "You can use the `message` tool to communicate with agents.\n\n</agent_context>",
-    "Complete beta instruction."
-);
+const ALPHA_PROVIDER_INITIAL: &str = ALPHA_INSTRUCTION;
+const BETA_PROVIDER_INITIAL: &str = BETA_INSTRUCTION;
 
 /// Proves a three-member session restores by identity rather than worker
 /// completion, roster-row, or resumed-activation order.
@@ -29,10 +21,10 @@ fn cold_resume_multiple_workers_is_order_independent() -> Result<(), Box<dyn std
         .map(|lane| lane.actions.len())
         .collect::<Vec<_>>();
     let encoded_bytes = serde_json::to_vec(&scenario)?.len();
-    if action_counts != [6, 2, 2] || encoded_bytes != 1_734 {
+    if action_counts != [6, 2, 2] || encoded_bytes != 1_394 {
         return Err(format!(
             "S4 scenario no longer matches its three-lane [6, 2, 2]-action, \
-             1,734-byte budget: actions={action_counts:?}, bytes={encoded_bytes}"
+             1,394-byte budget: actions={action_counts:?}, bytes={encoded_bytes}"
         )
         .into());
     }

@@ -3622,6 +3622,7 @@ fn rendered_prompt_with_seeded_agents_md_includes_discovery_preview_without_infe
         .context_discovery
         .agents_files
         .push(DiscoveredAgentsFile {
+            scope: tau_proto::DiscoveryScope::Other,
             display_path: None,
             source_id: crate::test_connection_id("shell"),
             file_path: td.path().join("AGENTS.md"),
@@ -3633,7 +3634,10 @@ fn rendered_prompt_with_seeded_agents_md_includes_discovery_preview_without_infe
 
     assert_eq!(result.error, None);
     let delivery = result.discovery_context.expect("initial discovery preview");
-    assert!(prompt.contains(&delivery.render()));
+    for (_, envelope) in delivery.classified_envelopes() {
+        assert!(prompt.contains(&envelope));
+    }
+    assert!(prompt.contains("<message role=\"tool_data\" source=\"discovery\">"));
     assert!(
         prompt.contains("`<agents_md>`"),
         "preview includes provenance guidance"

@@ -669,7 +669,9 @@ impl FireRecord {
         HarnessInputMessage::emit_transient(Event::ExtInternalPromptSubmitRequest(
             ExtInternalPromptSubmitRequest {
                 agent_id: self.agent_id,
-                text: self.prompt,
+                content: tau_proto::InternalPromptContent::Notice(
+                    tau_proto::ContextNotice::builder(self.prompt),
+                ),
                 ctx_id: Some(self.ctx_id),
                 activation_kind: Some(tau_proto::InternalPromptActivationKind::Timer),
             },

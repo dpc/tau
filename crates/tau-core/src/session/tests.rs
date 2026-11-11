@@ -1329,6 +1329,7 @@ fn trusted_internal_prompt_spans_are_typed_utf8_ranges() {
     };
     prompt.text = text.to_owned();
     prompt.trusted_internal_spans = vec![tau_proto::TrustedInternalSpan {
+        authority: tau_proto::ContextAuthority::System,
         envelope: Some(tau_proto::SemanticEnvelope::AgentContext),
         start: 0,
         end: 11,
@@ -1346,7 +1347,7 @@ fn trusted_internal_prompt_spans_are_typed_utf8_ranges() {
                     if matches!(
                         content.as_slice(),
                         [
-                            ContentPart::HarnessInternalText { text: prefix, envelope: Some(tau_proto::SemanticEnvelope::AgentContext) },
+                            ContentPart::HarnessInternalText { text: prefix, envelope: Some(tau_proto::SemanticEnvelope::AgentContext), authority: tau_proto::ContextAuthority::System },
                             ContentPart::Text { text: task },
                         ] if prefix == "bootstrap\n\n" && task == "雪 user task"
                     )
@@ -1358,6 +1359,7 @@ fn trusted_internal_prompt_spans_are_typed_utf8_ranges() {
         unreachable!()
     };
     prompt.trusted_internal_spans = vec![tau_proto::TrustedInternalSpan {
+        authority: tau_proto::ContextAuthority::System,
         envelope: None,
         start: 12,
         end: 13,
@@ -6868,6 +6870,7 @@ fn output_length_steer(agent_id: tau_proto::AgentId) -> tau_proto::AgentPromptSt
         submission_source: tau_proto::PromptSubmissionSource::HarnessInternal,
         text: tau_proto::OUTPUT_LENGTH_CONTINUATION_INSTRUCTION.to_owned(),
         trusted_internal_spans: vec![tau_proto::TrustedInternalSpan {
+            authority: tau_proto::ContextAuthority::System,
             envelope: None,
             start: 0,
             end: u32::try_from(tau_proto::OUTPUT_LENGTH_CONTINUATION_INSTRUCTION.len())

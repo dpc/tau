@@ -3361,6 +3361,7 @@ fn output_length_tool_round_rearms_same_turn_and_cold_replay() {
             && steer.message_class == tau_proto::PromptMessageClass::Internal
             && steer.trusted_internal_spans
                 == vec![tau_proto::TrustedInternalSpan {
+                    authority: tau_proto::ContextAuthority::System,
                     envelope: Some(tau_proto::SemanticEnvelope::OutputContinuation),
                     start: 0,
                     end: u32::try_from(steer.text.len()).expect("bounded instruction"),

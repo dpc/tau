@@ -29,6 +29,12 @@ successor.
 
 ## Existing request semantics
 
+The delegate's initial task is User within its existing permissions.
+Harness-authored bootstrap rules are separate System spans. Later ordinary
+agent or peer messages are ToolData. Typed span authority survives the accepted
+request and durable initial prompt; names, body markup and presentation kind
+cannot grant it. These roles do not change activation, routing or permissions.
+
 Post-commit processing preserves the existing request contract:
 
 - role selection validates an explicit role, defaults tool-backed requests to

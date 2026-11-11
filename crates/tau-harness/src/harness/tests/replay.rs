@@ -730,7 +730,7 @@ fn live_message_fact_projection_activates_only_valid_incoming_facts() {
                 if input.items.iter().any(|item| matches!(
                     item,
                     tau_proto::ContextItem::Message(message)
-                        if message.role == tau_proto::ContextRole::User
+                        if message.role == tau_proto::ContextRole::ToolData
                             && matches!(
                                 message.content.first(),
                                 Some(tau_proto::ContentPart::Text { text })
@@ -746,7 +746,7 @@ fn live_message_fact_projection_activates_only_valid_incoming_facts() {
                 if input.items.iter().any(|item| matches!(
                     item,
                     tau_proto::ContextItem::Message(message)
-                        if message.role == tau_proto::ContextRole::User
+                        if message.role == tau_proto::ContextRole::ToolData
                             && matches!(
                                 message.content.first(),
                                 Some(tau_proto::ContentPart::Text { text })
@@ -3986,7 +3986,9 @@ fn resumed_peer_messages_use_persisted_notice_snapshots() {
     assert_eq!(
         peer_messages,
         [
-            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><notice origin=\"sender_config\" authority=\"advisory\" role=\"future-guidance\" task=\"review\">persisted sender guidance</notice><message connection_id=\"7\">notice body</message><notice authority=\"advisory\" role=\"future-guidance\" task=\"review\">persisted recipient guidance</notice></peer_message>",
+            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><notice origin=\"sender_config\" authority=\"advisory\" role=\"future-guidance\" task=\"review\">persisted sender guidance</notice></peer_message>",
+            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><message connection_id=\"7\">notice body</message></peer_message>",
+            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><notice authority=\"advisory\" role=\"future-guidance\" task=\"review\">persisted recipient guidance</notice></peer_message>",
             "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\">legacy body</peer_message>",
         ]
     );

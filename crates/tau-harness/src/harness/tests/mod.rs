@@ -408,6 +408,7 @@ fn test_discovered_skill(
     modified_secs: u64,
 ) -> DiscoveredSkill {
     DiscoveredSkill {
+        scope: tau_proto::DiscoveryScope::Other,
         visibility: Default::default(),
         source_id: crate::test_connection_id(source_id),
         description: description.to_owned(),
@@ -614,7 +615,7 @@ fn authenticated_ui_pending_prompt_classification_moves_text_buffer() {
             false,
             tau_proto::PromptMessageClass::Internal,
             PendingPromptSource::General,
-            tau_proto::PromptSubmissionSource::HarnessInternal,
+            tau_proto::PromptSubmissionSource::HumanUi,
         ),
         (
             tau_proto::PromptMessageClass::User,

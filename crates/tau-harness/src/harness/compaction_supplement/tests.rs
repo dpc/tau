@@ -21,7 +21,7 @@ fn final_text_becomes_exact_typed_user_checkpoint() {
     assert_eq!(
         window.items(),
         [ContextItem::Message(MessageItem {
-            role: ContextRole::User,
+            role: ContextRole::ToolData,
             content: vec![ContentPart::SyntheticCompactionSummary {
                 text: text.to_owned()
             }],
@@ -78,7 +78,7 @@ fn reserved_envelope_near_matches_remain_exact() {
         assert_eq!(
             window.items(),
             [ContextItem::Message(MessageItem {
-                role: ContextRole::User,
+                role: ContextRole::ToolData,
                 content: vec![ContentPart::SyntheticCompactionSummary {
                     text: text.to_owned(),
                 }],

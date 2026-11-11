@@ -30,6 +30,9 @@ pub enum InternalPromptKind {
 pub enum PromptSubmissionSource {
     /// Authenticated interactive UI.
     HumanUi,
+    /// Accepted initial task for a delegated agent. Bootstrap instructions
+    /// retain their separate trusted spans.
+    DelegatedTask,
     /// Extension-originated input.
     Extension {
         /// Authenticated extension instance name.

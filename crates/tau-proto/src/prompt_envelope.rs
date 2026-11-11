@@ -44,13 +44,21 @@ pub enum SemanticEnvelope {
     SummaryRequest,
     /// Provisional local-summary continuation.
     SummaryContinuation,
+    /// Explicitly loaded skill body, classified from its loader provenance.
+    Skill,
+    /// Content from an authenticated configured extension.
+    ExtensionOutput,
 }
 
 impl SemanticEnvelope {
     /// Select the registered family from typed harness provenance, not text.
     #[must_use]
     pub const fn family(self) -> RegisteredPayloadEnvelope {
-        SEMANTIC_PAYLOAD_ENVELOPES[self as usize]
+        match self {
+            Self::Skill => SKILLS_PAYLOAD_ENVELOPE,
+            Self::ExtensionOutput => EXTENSION_OUTPUT_PAYLOAD_ENVELOPE,
+            _ => SEMANTIC_PAYLOAD_ENVELOPES[self as usize],
+        }
     }
 
     /// Escape the complete body and frame it in exactly one semantic family.

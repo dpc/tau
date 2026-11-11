@@ -168,7 +168,9 @@ fn per_agent_context_events_never_enter_semantic_history() {
 fn internal_prompt_requests_never_enter_semantic_history() {
     let event = Event::ExtInternalPromptSubmitRequest(tau_proto::ExtInternalPromptSubmitRequest {
         agent_id: tau_proto::AgentId::parse("agent-1").expect("agent id"),
-        text: "wake".to_owned(),
+        content: tau_proto::InternalPromptContent::Notice(tau_proto::ContextNotice::builder(
+            "wake",
+        )),
         ctx_id: Some("timer:1".to_owned()),
         activation_kind: None,
     });

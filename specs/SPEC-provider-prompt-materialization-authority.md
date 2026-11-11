@@ -23,7 +23,8 @@ Tau-owned local compaction summaries retain a typed
 `SyntheticCompactionSummary` origin in their canonical replacement message.
 Prompt assembly uses only that origin, never the narrative spelling, to select
 synthetic-summary provenance guidance. Provider materialization still emits the
-accepted narrative bytes unchanged under the existing user role. A complete
+accepted narrative bytes unchanged as ToolData, using a user wire carrier where
+no standalone data role exists. A complete
 canonical reserved Tau provenance envelope is rejected before the replacement
 fact commits; substrings and lexical near-matches do not trigger rejection.
 
@@ -48,8 +49,9 @@ A canonical source-local workdir refresh may park an exact retained undelivered
 phase outside the global publication queue until discovery installs. The retained
 request keeps its canonical user context and original capability/provider surface;
 refresh never rewrites earlier discovery messages. The harness appends discovery
-to the next writable authorized inference as a separate passive canonical user
-message, never as a synthetic prefix or system/developer catalog. Prompt identity,
+to the next writable authorized inference as separate passive classified messages,
+never as a synthetic or permanent instruction prefix. Scoped System discoveries
+remain chronological messages. Prompt identity,
 selected model, tools, accounting, compaction trigger/owner, opaque history, and historical skill loads
 are unchanged. Pre-materialization waits retain only their exact live callback;
 neither form reconstructs replayed work or reissues an already delivered request.

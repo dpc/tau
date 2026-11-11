@@ -3086,6 +3086,7 @@ impl Harness {
         }
         if let Event::AgentPromptSubmitted(prompt) = event
             && prompt.submission_source == tau_proto::PromptSubmissionSource::HumanUi
+            && !prompt.message_class.is_internal()
             && let Some(cid) =
                 self.runtime_agent_id_for_target_agent(Some(prompt.agent_id.as_str()))
             && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)

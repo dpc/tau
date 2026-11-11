@@ -268,9 +268,13 @@ impl Transcript<'_> {
                 ContentPart::SyntheticCompactionSummary { text } => {
                     self.payload("generated-summary", text, 8192)?
                 }
-                ContentPart::HarnessInternalText { text, .. } => {
-                    self.payload("historical-harness-internal", text, 8192)?
-                }
+                ContentPart::HarnessInternalText {
+                    text, authority, ..
+                } => self.payload(
+                    &format!("historical-harness-internal authority={authority:?}"),
+                    text,
+                    8192,
+                )?,
                 ContentPart::UrlCitation { citation } => {
                     self.payload(
                         "citation",

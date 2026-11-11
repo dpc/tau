@@ -27,7 +27,7 @@ pub fn local_summary_continuation_steer() -> UserInputBlock {
     };
     UserInputBlock {
         items: vec![crate::ContextItem::Message(crate::MessageItem {
-            role: crate::ContextRole::User,
+            role: crate::ContextRole::System,
             content: vec![crate::ContentPart::Text {
                 text: format!(
                     "{open}\n{}\n{}",

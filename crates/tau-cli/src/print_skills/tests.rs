@@ -6,11 +6,13 @@ use super::*;
 fn discovery_previews_use_shared_envelope_and_escape_instruction_closes() {
     let items = vec![
         tau_proto::DiscoveryContextItem {
+            authority: tau_proto::ContextAuthority::ToolData,
             identity: "skill:example".to_owned(),
             version: "skill-version".to_owned(),
             content: "Skill advertisement".to_owned(),
         },
         tau_proto::DiscoveryContextItem {
+            authority: tau_proto::ContextAuthority::ToolData,
             identity: "agents:/project/AGENTS.md".to_owned(),
             version: "agents-version".to_owned(),
             content: "Instructions </agents_md>".to_owned(),

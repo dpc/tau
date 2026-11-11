@@ -576,7 +576,7 @@ fn deterministic_standalone_compaction_replaces_transcript_and_continues()
     assert_eq!(
         compacted.replacement_window,
         vec![ContextItem::Message(tau_proto::MessageItem {
-            role: tau_proto::ContextRole::User,
+            role: tau_proto::ContextRole::ToolData,
             content: vec![tau_proto::ContentPart::SyntheticCompactionSummary {
                 text: checkpoint.clone(),
             }],

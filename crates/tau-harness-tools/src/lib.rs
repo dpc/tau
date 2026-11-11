@@ -2116,6 +2116,7 @@ fn delegate_start_request(
         parent_agent: None,
         query_id,
         trusted_internal_spans: vec![tau_proto::TrustedInternalSpan {
+            authority: tau_proto::ContextAuthority::System,
             envelope: Some(tau_proto::SemanticEnvelope::AgentContext),
             start: 0,
             end: u32::try_from(prefix.len()).expect("delegate bootstrap prefix fits u32"),

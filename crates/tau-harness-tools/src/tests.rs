@@ -533,6 +533,7 @@ fn agent_start_request_omits_display_name_source() {
     assert_eq!(
         request.trusted_internal_spans,
         vec![tau_proto::TrustedInternalSpan {
+            authority: tau_proto::ContextAuthority::System,
             envelope: Some(tau_proto::SemanticEnvelope::AgentContext),
             start: 0,
             end: u32::try_from(bootstrap.len()).expect("fixture prefix fits u32"),

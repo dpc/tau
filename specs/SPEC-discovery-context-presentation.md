@@ -10,9 +10,9 @@ Discovery gives the agent applicable AGENTS.md instructions and available skill 
 
 ## Delivery
 
-Startup and workdir changes use the same compact presentation. Scanning happens eagerly; model-context delivery is lazy and passive, accompanying an already-authorized inference rather than starting a turn of its own. Initial discovery accompanies the first inference as separate user-role context, not text inserted into the user's prompt.
+Startup and workdir changes use the same compact presentation. Scanning happens eagerly; model-context delivery is lazy and passive, accompanying an already-authorized inference rather than starting a turn of its own. Initial discovery accompanies the first inference as separate classified context, not text inserted into the user's prompt or global instruction prefix.
 
-Delivery considers items from startup and all previous workdir discoveries in the agent's surviving selected context, not just the previous directory. Unchanged items are omitted, including when returning to a directory. Changed items are delivered in full with an updated marker, not as diffs, relative to their latest delivered content.
+Delivery considers items from startup and all previous workdir discoveries in the agent's surviving selected context, not just the previous directory. Unchanged items are omitted, including when returning to a directory. Changed content or authority is delivered in full with an updated marker, not as a diff.
 
 No new or changed items means no injection. Removal alone does not produce a notice.
 
@@ -24,7 +24,16 @@ Each file has its own `<agents_md path="…">` envelope containing its full appl
 
 ## Skills
 
-Skill advertisements share one `<skills>` envelope per delivery. Each entry uses the form ``* `skill-name` - description``. An updated entry uses ``* `skill-name` (updated) - description`` with the current description.
+Skill advertisements share one `<skills>` envelope per authority group in a
+delivery. Each entry uses the form ``* `skill-name` - description``. An updated
+entry uses ``* `skill-name` (updated) - description`` with the current description.
+
+Loaders retain actual user versus other scope before resolving candidates.
+User-scoped files and skills are User; other scopes are ToolData. Actual
+embedded self-knowledge is System, regardless of name collisions. Explicit
+user skill loading applies the same source classification to the body and
+keeps the user's arguments separate as User. Ordinary skill tool results remain
+tool results.
 
 Discovery advertises skills; it does not load their full bodies.
 

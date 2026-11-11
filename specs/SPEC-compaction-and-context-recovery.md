@@ -45,9 +45,9 @@ controls. Before lowering, the provider adapter requires exactly one
 `CompactionTrigger` in the complete standalone context, as the sole item of the
 final `UserInput` block. Missing, malformed, non-final, duplicated, and mixed
 triggers reject the request. The adapter replaces that trigger with one
-harness-authored user message last, inside
+harness-authored System message last, inside
 the registered `summary_request` family, which asks for a continuation summary
-and forbids tool calls. Provisional continuation steers use `summary_continuation`;
+and forbids tool calls. Provisional System continuation steers use `summary_continuation`;
 both follow [SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md#registered-injected-context-envelopes).
 The ordinary prefix is not canonicalized, stripped, or rewritten, so a provider
 may reuse the prefix warmed by ordinary inference. Cache reuse remains a
@@ -59,10 +59,11 @@ nonempty bounded final assistant text is accepted, assembled from provisional
 fragments under the local-summary continuation contract below. Provider reasoning may be
 separately bounded and discarded; attempted tool calls, reasoning, and opaque
 replay items do not become semantic history. The accepted text becomes exactly
-one synthetic user-role replacement message, with no wrapper, escaping,
+one synthetic ToolData replacement message, with no wrapper, escaping,
 deterministic supplement, or second rewrite. Its typed
 `SyntheticCompactionSummary` origin is durable prompt-assembly provenance and
-does not change its provider-facing role or narrative bytes. Prompt assembly
+does not promote its narrative to instructions. Providers without a standalone
+data role use a user carrier without changing the narrative bytes. Prompt assembly
 never infers that provenance from narrative text. A narrative rejects as an
 invalid compaction window only when its complete value is one canonical
 reserved Tau provenance envelope; substrings and lexical near-matches remain

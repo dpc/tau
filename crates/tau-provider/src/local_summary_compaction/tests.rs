@@ -138,7 +138,7 @@ fn brief_request_replaces_only_the_final_trigger() {
     assert_eq!(
         final_block.items,
         vec![ContextItem::Message(MessageItem {
-            role: ContextRole::User,
+            role: ContextRole::System,
             content: vec![ContentPart::Text {
                 text: REQUEST.to_string(),
             }],

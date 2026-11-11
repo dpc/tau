@@ -3261,7 +3261,7 @@ fn lower_borrowed_item(item: BorrowedContextItem<'_>) -> Result<Option<Responses
             let role = match message.role {
                 ContextRole::System => "system",
                 ContextRole::Developer => "developer",
-                ContextRole::User => "user",
+                ContextRole::User | ContextRole::ToolData => "user",
                 ContextRole::Assistant => "assistant",
             };
             let text = message

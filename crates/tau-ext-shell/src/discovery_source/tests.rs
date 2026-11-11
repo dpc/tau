@@ -46,6 +46,18 @@ fn replacing_project_preserves_user_snapshot_and_collision_fallback() {
     let first = source.scan_project("session".parse().expect("session id"), Some(&a));
     assert_eq!(first.snapshot.skills[0].description, "legacy-user");
     assert_eq!(
+        first.snapshot.skills[0].scope,
+        tau_proto::DiscoveryScope::User
+    );
+    assert!(first.snapshot.agents_files.iter().all(|file| {
+        file.scope
+            == if file.content == "USER ORIGINAL" {
+                tau_proto::DiscoveryScope::User
+            } else {
+                tau_proto::DiscoveryScope::Other
+            }
+    }));
+    assert_eq!(
         first.snapshot.skills[0]
             .sampled_modified
             .expect("sampled mtime")
@@ -72,6 +84,7 @@ fn replacing_project_preserves_user_snapshot_and_collision_fallback() {
     assert_eq!(second.snapshot.skills.len(), 1);
     let user = &second.snapshot.skills[0];
     assert_eq!(user.description, "xdg-user");
+    assert_eq!(user.scope, tau_proto::DiscoveryScope::User);
     assert_eq!(
         user.sampled_modified.expect("sampled mtime").get(),
         100_000_000

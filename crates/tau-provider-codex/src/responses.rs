@@ -3486,7 +3486,7 @@ fn convert_borrowed_context_item(
         return;
     };
     match item {
-        ContextItem::Message(msg) if msg.role == ContextRole::User => {
+        ContextItem::Message(msg) if msg.role != ContextRole::Assistant => {
             convert_user_message(msg, out);
         }
         ContextItem::Message(msg) if msg.role == ContextRole::Assistant => {
@@ -3539,7 +3539,11 @@ fn convert_user_message(msg: &MessageItem, out: &mut Vec<ResponsesInputItem>) {
         .collect();
     if !text_items.is_empty() {
         out.push(ResponsesInputItem::json(serde_json::json!({
-            "role": "user",
+            "role": match msg.role {
+                ContextRole::System | ContextRole::Developer => "developer",
+                ContextRole::User | ContextRole::ToolData => "user",
+                ContextRole::Assistant => unreachable!("assistant has a separate lowering path"),
+            },
             "content": text_items,
         })));
     }

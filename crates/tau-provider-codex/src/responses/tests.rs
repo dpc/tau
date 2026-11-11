@@ -12,6 +12,7 @@ use crate::common::LlmError;
 use crate::{attempt_failure as path_crate_attempt_failure, common as path_crate_common};
 
 mod compatibility;
+mod context_authority;
 mod failure_accounting;
 mod output_index;
 
@@ -128,7 +129,7 @@ fn local_compaction_narrative_is_not_provider_lowerable() {
 #[test]
 fn synthetic_compaction_summary_lowers_as_exact_user_message() {
     let item = ContextItem::Message(MessageItem {
-        role: ContextRole::User,
+        role: ContextRole::ToolData,
         content: vec![ContentPart::SyntheticCompactionSummary {
             text: "exact <summary> bytes".to_owned(),
         }],

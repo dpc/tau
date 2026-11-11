@@ -914,7 +914,7 @@ impl<'a> MessageFactView<'a> {
             | Self::Edited(_)
             | Self::Deleted(_)
             | Self::ReactionAdded(_)
-            | Self::ReactionRemoved(_) => ContextRole::User,
+            | Self::ReactionRemoved(_) => ContextRole::ToolData,
         }
     }
 

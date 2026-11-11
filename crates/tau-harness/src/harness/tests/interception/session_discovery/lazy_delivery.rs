@@ -9,9 +9,9 @@ use crate::harness::tests::dispatch::{
 };
 
 /// Initial discovery remains passive until an ordinary turn, appears only in
-/// user context, and subsequent requests retain that one original occurrence.
+/// chronological classified context, never the global instruction prefix.
 #[test]
-fn discovery_initial_delivery_is_lazy_and_not_system_content() {
+fn discovery_initial_delivery_is_lazy_and_preserves_source_authority() {
     let tmp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     h.apply_session_discovery_snapshot(
@@ -23,6 +23,7 @@ fn discovery_initial_delivery_is_lazy_and_not_system_content() {
                 None,
             )],
             vec![tau_proto::DiscoveryAgentsFile {
+                scope: tau_proto::DiscoveryScope::Other,
                 file_path: tmp.path().join("AGENTS.md"),
                 display_path: None,
                 content: "lazy-agents-sentinel </agents_md>".to_owned(),
@@ -61,20 +62,24 @@ fn discovery_initial_delivery_is_lazy_and_not_system_content() {
         .discovery_context
         .as_ref()
         .expect("initial discovery")
-        .render_envelopes();
-    assert_eq!(envelopes.len(), 2);
-    assert!(tau_proto::SKILLS_PAYLOAD_ENVELOPE.matches_whole(&envelopes[0]));
-    assert!(tau_proto::AGENTS_MD_PAYLOAD_ENVELOPE.matches_whole(&envelopes[1]));
+        .classified_envelopes();
+    assert_eq!(envelopes.len(), 3);
+    assert_eq!(envelopes[0].0, tau_proto::ContextAuthority::System);
+    assert_eq!(envelopes[1].0, tau_proto::ContextAuthority::ToolData);
+    assert_eq!(envelopes[2].0, tau_proto::ContextAuthority::ToolData);
+    assert!(tau_proto::SKILLS_PAYLOAD_ENVELOPE.matches_whole(&envelopes[0].1));
+    assert!(tau_proto::SKILLS_PAYLOAD_ENVELOPE.matches_whole(&envelopes[1].1));
+    assert!(tau_proto::AGENTS_MD_PAYLOAD_ENVELOPE.matches_whole(&envelopes[2].1));
     assert!(rendered.contains("lazy-agents-sentinel &lt;/agents_md&gt;"));
-    assert!(
+    for (authority, text) in &envelopes {
+        assert!(
         first.context.flatten().iter().any(|item| matches!(item,
             tau_proto::ContextItem::Message(message)
-                if message.content == envelopes.iter().map(|text| tau_proto::ContentPart::Text {
-                    text: text.clone(),
-                }).collect::<Vec<_>>()
+                if message.role == (*authority).into() && message.content == vec![tau_proto::ContentPart::Text { text: text.clone() }]
         )),
         "each discovery envelope has its own generic text carrier"
-    );
+      );
+    }
     assert!(
         serde_json::to_string(&first.context)
             .expect("context")
@@ -92,7 +97,7 @@ fn discovery_initial_delivery_is_lazy_and_not_system_content() {
     assert_eq!(prompt_created_count(&h), 2);
     let second = read_nth_prompt_created(&h, 1);
     let text = serde_json::to_string(&second.context).expect("context");
-    assert_eq!(text.matches("<skills>").count(), 1);
+    assert_eq!(text.matches("<skills>").count(), 2);
     assert_eq!(text.matches("<agents_md ").count(), 1);
     h.shutdown().expect("shutdown");
 }
@@ -116,11 +121,13 @@ fn discovery_instruction_refreshes_deliver_only_new_or_latest_changed_files() {
         .expect("initial");
     let mut prompt = read_nth_prompt_created(&h, 0);
     let original = tau_proto::DiscoveryAgentsFile {
+        scope: tau_proto::DiscoveryScope::Other,
         display_path: None,
         file_path: tmp.path().join("AGENTS.project.md"),
         content: "old project instructions one".to_owned(),
     };
     let new = tau_proto::DiscoveryAgentsFile {
+        scope: tau_proto::DiscoveryScope::Other,
         display_path: None,
         file_path: tmp.path().join("other/AGENTS.md"),
         content: "new instructions".to_owned(),

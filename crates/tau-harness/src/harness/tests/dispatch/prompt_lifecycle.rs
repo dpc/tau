@@ -1310,6 +1310,7 @@ fn system_prompt_drift_invalidates_chain_anchor() {
     h.prompt_coordination.context_discovery.skills.insert(
         tau_proto::SkillName::new("late-loaded"),
         crate::discovery::DiscoveredSkill {
+            scope: tau_proto::DiscoveryScope::Other,
             visibility: Default::default(),
             source_id: tau_proto::ConnectionId::parse("test-ext")
                 .expect("test connection id must satisfy the identifier grammar"),

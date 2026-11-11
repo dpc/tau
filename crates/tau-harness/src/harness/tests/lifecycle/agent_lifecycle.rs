@@ -30,6 +30,7 @@ fn agents_context_is_injected_when_agent_is_created() {
         .context_discovery
         .agents_files
         .push(DiscoveredAgentsFile {
+            scope: tau_proto::DiscoveryScope::Other,
             display_path: None,
             source_id: crate::test_connection_id(tools_connection_id.clone()),
             file_path: PathBuf::from("/repo/AGENTS.md"),
@@ -39,6 +40,7 @@ fn agents_context_is_injected_when_agent_is_created() {
         .context_discovery
         .agents_files
         .push(DiscoveredAgentsFile {
+            scope: tau_proto::DiscoveryScope::Other,
             display_path: None,
             source_id: crate::test_connection_id(tools_connection_id.clone()),
             file_path: PathBuf::from("/repo/pkg/AGENTS.md"),
@@ -272,6 +274,7 @@ fn output_length_steer_append_failure_retains_pending_cancellation() {
                             == tau_proto::PromptSubmissionSource::HarnessInternal
                         && steered.trusted_internal_spans
                             == vec![tau_proto::TrustedInternalSpan {
+                                authority: tau_proto::ContextAuthority::System,
                                 envelope: Some(tau_proto::SemanticEnvelope::OutputContinuation),
                                 start: 0,
                                 end: u32::try_from(

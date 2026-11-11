@@ -1155,8 +1155,7 @@ impl Harness {
             // Publish the accepted instruction into the side agent transcript
             // and dispatch only after that prompt folds into the
             // agent head.
-            let mut prompt = PendingPrompt::user(query.instruction);
-            prompt.trusted_internal_spans = query.trusted_internal_spans;
+            let prompt = PendingPrompt::delegated(query.instruction, query.trusted_internal_spans);
             self.publish_pending_prompt_for_agent(&cid, prompt)?;
             self.drain_publish_idle_dispatches();
         }

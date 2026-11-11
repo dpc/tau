@@ -432,7 +432,9 @@ impl Harness {
         .with_ctx_id(Some(ctx_id.clone()));
         // Preserve the response baseline captured when this input chose its
         // target; bootstrap can now address an already-active main.
-        if prompt.submission_source == tau_proto::PromptSubmissionSource::HumanUi {
+        if prompt.submission_source == tau_proto::PromptSubmissionSource::HumanUi
+            && !prompt.is_internal()
+        {
             prompt.user_response_baseline = Some(user_response_baseline);
         }
         prompt.expand_user_skill_on_dispatch = defer_skill_expansion;
