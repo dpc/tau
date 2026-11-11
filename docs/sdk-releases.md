@@ -22,7 +22,7 @@ published independently; neither the client nor protocol depends on it.
 
 ### Shared templates 0.1.0
 
-`dpc-tau-template` 0.1.0 is unpublished. It extracts strict, unescaped
+`dpc-tau-template` 0.1.0 is published. It extracts strict, unescaped
 Handlebars rendering and identity-helper argument handling. The random helper
 retains Tau's permissive length syntax; the stable helper requires exactly one
 unsigned length from 1 to 64 and rejects hash arguments. Callbacks receive the
@@ -30,8 +30,26 @@ root render context and own generation. The crate imposes no alphabet, randomnes
 stable derivation, or identity registry.
 
 This independent package does not change the protocol or require a client/proto
-version bump. Package readiness checks include its archive and a fresh Rust 1.91
-consumer. Registry-only acceptance must also pass after publication.
+version bump. Package readiness checks covered its archive and a fresh Rust 1.91
+consumer.
+
+The package was published from `2d8544dfca6d2ea3cee6e5be2409f6e538dd0378`
+after independent source review, full SelfCI, and a locked, verified publish
+dry-run passed. Its official sparse-index entry is unyanked. The downloaded
+registry archive equals the dry-run archive byte-for-byte, with SHA-256
+`46b5e19e9b29de344135866b2c430a2ebf730f8b37f884e0f0d7d83155a89677`.
+Its clean Cargo VCS metadata and all packaged source files identify that exact
+source.
+
+The registry-only SDK consumer passed all 24 tests on Rust 1.91 with an initially
+empty `CARGO_HOME` and no local dependency patches, including shared template
+rendering and identity helper behavior. After registry acceptance,
+`dpc-tau-template-v0.1.0` was pushed through Radicle and verified at the exact
+source in the publishing namespace. The GitHub tag was not verified. Existing
+SDK tags remain unchanged.
+No other package was republished, and no application release, trunk push,
+runtime activation, or restart occurred. This separate acceptance record does
+not modify the published source or archive.
 
 ## Package and protocol versions
 
