@@ -94,10 +94,11 @@ are durable typed, isolated notifications. Prompt presentation escapes the title
 as untrusted visible metadata and uses `status` and `task` attributes without
 inferring start/update sequencing. Provider terminal errors remain provider
 status, not lifecycle-stopped notifications.
-Watch-status protocol and journal decoding applies this phase/title grammar
-through `SessionAgentWorkStatus`. A malformed live or historical notification
-fails closed with one bounded diagnostic and never reaches a consumer through a
-compatibility representation.
+Watch-status protocol and journal decoding apply this phase/title grammar through
+the embedded `WorkStatusSnapshot` shared with agent listings. Subscription, epoch,
+and initial-delivery metadata stay outside the snapshot. A malformed live or
+historical notification fails closed with one bounded diagnostic; consumers receive
+no compatibility representation.
 
 The default `status` tool remains subject to each effective prompt's ordinary
 tool policy. When the harness admits a model-originated substantive tool request

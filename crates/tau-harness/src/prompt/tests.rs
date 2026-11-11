@@ -360,8 +360,11 @@ fn work_status_prompt_is_generic_escaped_and_ignores_initial_snapshot() {
         session_id: "session-1".parse().expect("valid session id"),
         subscription_id: "watch-1".to_owned(),
         status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(2),
-        phase: tau_proto::AgentWorkStatusPhase::Working,
-        title: Some("trace\u{202e}restore".to_owned()),
+        work_status: tau_proto::WorkStatusSnapshot::new(
+            tau_proto::AgentWorkStatusPhase::Working,
+            Some("trace\u{202e}restore".to_owned()),
+        )
+        .expect("canonical work status"),
         initial: false,
     };
     let text = watch_work_status_text("worker", &status).expect("transition must render");
@@ -374,7 +377,11 @@ fn work_status_prompt_is_generic_escaped_and_ignores_initial_snapshot() {
         (tau_proto::AgentWorkStatusPhase::Waiting, "waiting"),
         (tau_proto::AgentWorkStatusPhase::Unknown, "unknown"),
     ] {
-        status.phase = phase;
+        status.work_status = tau_proto::WorkStatusSnapshot::new(
+            phase,
+            status.work_status.title().map(ToOwned::to_owned),
+        )
+        .expect("canonical work status");
         assert_eq!(
             watch_work_status_text("worker", &status).as_deref(),
             Some(
@@ -3870,8 +3877,11 @@ fn semantic_watch_payloads_replay_with_activation_boundaries() {
             session_id: session_id.clone(),
             subscription_id: "watch-1".to_owned(),
             status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(3),
-            phase: tau_proto::AgentWorkStatusPhase::Working,
-            title: Some("trace restore".to_owned()),
+            work_status: tau_proto::WorkStatusSnapshot::new(
+                tau_proto::AgentWorkStatusPhase::Working,
+                Some("trace restore".to_owned()),
+            )
+            .expect("canonical work status"),
             initial,
         }),
         watch_long_wait: None,

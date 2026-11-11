@@ -1325,11 +1325,8 @@ fn agent_completion_status_tracks_stats_and_unload() {
         Event::AgentStatsUpdated(tau_proto::AgentStatsUpdated {
             session_id: test_session_id("s1"),
             agent_id: agent_id.clone(),
-            work_status: tau_proto::SessionAgentWorkStatus::new(
-                phase,
-                Some("Read logs".to_owned()),
-            )
-            .expect("valid work status"),
+            work_status: tau_proto::WorkStatusSnapshot::new(phase, Some("Read logs".to_owned()))
+                .expect("valid work status"),
             navigation_mode: tau_proto::AgentNavigationMode::Active,
             runtime_state: tau_proto::AgentRuntimeState::Running,
             turn_activity: activity,
@@ -2442,8 +2439,11 @@ fn watched_agent_indirect_attribution_respects_width_priorities() {
         session_id: test_session_id("s1"),
         subscription_id: "watch-1".to_owned(),
         status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-        phase: tau_proto::AgentWorkStatusPhase::Working,
-        title: Some("review changes".to_owned()),
+        work_status: tau_proto::WorkStatusSnapshot::new(
+            tau_proto::AgentWorkStatusPhase::Working,
+            Some("review changes".to_owned()),
+        )
+        .expect("canonical work status"),
         initial: false,
     };
     let stats = tau_proto::AgentStatsUpdated {

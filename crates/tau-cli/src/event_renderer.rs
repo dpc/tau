@@ -1346,7 +1346,7 @@ pub(crate) fn watched_agent_tool_display(
         ),
         ToolStatus::Progress,
     ));
-    if let Some(title) = work_status.and_then(|status| status.title.as_deref()) {
+    if let Some(title) = work_status.and_then(|status| status.work_status.title()) {
         rendered.leading_segments.push(ToolLineSegment {
             text: tau_proto::visible_escape_metadata(title),
             status: ToolStatus::WorkTitle,
@@ -1379,7 +1379,8 @@ pub(crate) fn watched_agent_tool_display(
 fn watched_agent_work_status_symbol(
     status: Option<&tau_proto::AgentWatchWorkStatusNotification>,
 ) -> String {
-    crate::list_agents::work_status_symbol(status.map(|status| status.phase)).to_owned()
+    crate::list_agents::work_status_symbol(status.map(|status| status.work_status.phase()))
+        .to_owned()
 }
 
 impl EventRenderer {
@@ -2182,7 +2183,7 @@ impl EventRenderer {
             self.watches
                 .watched_agent_work_statuses
                 .get(agent_id)
-                .map(|status| status.phase),
+                .map(|status| status.work_status.phase()),
             None | Some(
                 tau_proto::AgentWorkStatusPhase::Done | tau_proto::AgentWorkStatusPhase::Unreported
             )
@@ -6450,11 +6451,11 @@ impl EventRenderer {
             return None;
         };
         let status = message.watch_work_status.as_ref()?;
-        let phase_symbol = crate::list_agents::work_status_symbol(Some(status.phase));
+        let phase_symbol = crate::list_agents::work_status_symbol(Some(status.work_status.phase()));
         let sender = self.agent_message_received_sender_label(message, use_local_names);
         let title = status
-            .title
-            .as_deref()
+            .work_status
+            .title()
             .map(tau_proto::visible_escape_metadata)
             .unwrap_or_else(|| "no reported task".to_owned());
         Some(format!(

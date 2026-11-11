@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tau_proto::{
-    CborValue, Event, ModelId, SessionAgentWorkStatus, SessionId, StartAgentRequest, ToolCallId,
-    ToolError, ToolName, ToolProgress, ToolResult, ToolSpec, ToolUseState,
+    CborValue, Event, ModelId, SessionId, StartAgentRequest, ToolCallId, ToolError, ToolName,
+    ToolProgress, ToolResult, ToolSpec, ToolUseState, WorkStatusSnapshot,
 };
 
 #[cfg(test)]
@@ -233,7 +233,7 @@ pub(crate) struct InternalSelfInfo {
     /// Current validated quota state for the prompt model's provider.
     pub provider_quota: Option<InternalSelfProviderQuota>,
     /// Current canonical harness-owned semantic work status.
-    pub work_status: SessionAgentWorkStatus,
+    pub work_status: WorkStatusSnapshot,
 }
 
 /// Model-qualified context accounting exposed to the calling agent.
@@ -1000,7 +1000,7 @@ impl<'a> InternalToolHost<'a> {
             context,
             compaction,
             provider_quota,
-            work_status: SessionAgentWorkStatus::new(
+            work_status: WorkStatusSnapshot::new(
                 agent.turn.work_status.phase(),
                 agent.turn.work_status.title().map(ToOwned::to_owned),
             )

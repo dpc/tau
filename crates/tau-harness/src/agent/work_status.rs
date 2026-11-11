@@ -92,6 +92,12 @@ impl WorkStatusReport {
     pub fn title(&self) -> &str {
         &self.title
     }
+
+    /// Return the normalized report as a canonical retained snapshot.
+    pub fn snapshot(&self) -> tau_proto::WorkStatusSnapshot {
+        tau_proto::WorkStatusSnapshot::new(self.phase, Some(self.title.clone()))
+            .expect("accepted report has a canonical phase and title")
+    }
 }
 
 /// Semantic unresolved status captured for one final challenge.

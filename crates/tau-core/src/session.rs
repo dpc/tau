@@ -5222,13 +5222,6 @@ impl AgentTree {
                         == message.watch_long_wait.is_some())
                     && ((message.kind == AgentMessageKind::WatchLifecycle)
                         == message.watch_lifecycle.is_some());
-                let work_status_validation = message
-                    .watch_work_status
-                    .as_ref()
-                    .map(|status| {
-                        tau_proto::SessionAgentWorkStatus::new(status.phase, status.title.clone())
-                    })
-                    .transpose();
                 let lifecycle_body_valid = message.kind != AgentMessageKind::WatchLifecycle
                     || (message.message.body().is_empty() && message.message.is_plain_text());
                 let notices_valid = message
@@ -5293,10 +5286,6 @@ impl AgentTree {
                     Err(AgentEventValidationError::new(
                         "inter-session notices require an ordinary external message",
                     ))
-                } else if let Err(error) = work_status_validation {
-                    Err(AgentEventValidationError::new(format!(
-                        "invalid watch work status: {error}"
-                    )))
                 } else {
                     Ok(())
                 })

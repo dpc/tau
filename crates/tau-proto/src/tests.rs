@@ -2850,7 +2850,7 @@ fn representative_output_messages() -> Vec<HarnessOutputMessage> {
                         display_name: Some("Agent one".to_owned()),
                     },
                     work_status: Some(
-                        SessionAgentWorkStatus::new(
+                        WorkStatusSnapshot::new(
                             AgentWorkStatusPhase::Working,
                             Some("testing roster status".to_owned()),
                         )
@@ -3733,12 +3733,15 @@ fn semantic_watch_notifications_round_trip_with_closed_phases() {
         session_id: test_session_id("session-1"),
         subscription_id: "watch-1".to_owned(),
         status_epoch: crate::AgentWorkStatusEpoch::from_raw(4),
-        phase: AgentWorkStatusPhase::Working,
-        title: Some("trace restore".to_owned()),
+        work_status: WorkStatusSnapshot::new(
+            AgentWorkStatusPhase::Working,
+            Some("trace restore".to_owned()),
+        )
+        .expect("canonical work status"),
         initial: false,
     };
     let value = serde_json::to_value(&status).expect("serialize work status");
-    assert_eq!(value["phase"], "working");
+    assert_eq!(value["work_status"]["phase"], "working");
     assert_eq!(
         serde_json::from_value::<AgentWatchWorkStatusNotification>(value.clone())
             .expect("decode canonical work status"),
@@ -3749,8 +3752,7 @@ fn semantic_watch_notifications_round_trip_with_closed_phases() {
             "session_id": "session-1",
             "subscription_id": "watch-1",
             "status_epoch": 4,
-            "phase": "invented",
-            "title": "trace restore",
+            "work_status": { "phase": "invented", "title": "trace restore" },
             "initial": false
         }))
         .is_err()
@@ -3777,8 +3779,7 @@ fn watch_work_status_wire_rejects_malformed_phase_title_with_bounded_diagnostic(
         "session_id": "session-1",
         "subscription_id": "watch-1",
         "status_epoch": 4,
-        "phase": "unreported",
-        "title": malformed_title,
+        "work_status": { "phase": "unreported", "title": malformed_title },
         "initial": false,
     });
 
@@ -3786,7 +3787,7 @@ fn watch_work_status_wire_rejects_malformed_phase_title_with_bounded_diagnostic(
         .expect_err("malformed live work-status notification must fail decoding");
     let diagnostic = error.to_string();
     assert!(
-        diagnostic.contains("invalid watch work status: work-status title must be absent"),
+        diagnostic.contains("work-status title must be absent"),
         "diagnostic must identify the rejected watch-status shape: {diagnostic}"
     );
     assert!(
@@ -5455,7 +5456,7 @@ fn agent_stats_updated_serde_round_trip() {
     let update = AgentStatsUpdated {
         session_id: test_session_id("session_123"),
         agent_id: agent_id("engineer_child"),
-        work_status: SessionAgentWorkStatus::new(
+        work_status: WorkStatusSnapshot::new(
             AgentWorkStatusPhase::Working,
             Some("trace lifecycle".to_owned()),
         )
@@ -5519,7 +5520,8 @@ fn agent_stats_updated_defaults_missing_creator_subtree_cost() {
 /// Work-status serde accepts every approved phase/title shape and preserves its
 /// canonical wire representation.
 #[test]
-fn session_agent_work_status_serde_accepts_valid_phase_title_shapes() {
+fn work_status_snapshot_serde_accepts_valid_phase_title_shapes() {
+    let multibyte_boundary_title = "🦀".repeat(40);
     let cases = [
         ("unreported", AgentWorkStatusPhase::Unreported, None),
         (
@@ -5544,17 +5546,52 @@ fn session_agent_work_status_serde_accepts_valid_phase_title_shapes() {
             AgentWorkStatusPhase::Unknown,
             Some("last known task"),
         ),
+        (
+            "working",
+            AgentWorkStatusPhase::Working,
+            Some(multibyte_boundary_title.as_str()),
+        ),
     ];
 
     for (wire_phase, phase, title) in cases {
         let wire = serde_json::json!({ "phase": wire_phase, "title": title });
-        let decoded = serde_json::from_value::<SessionAgentWorkStatus>(wire.clone())
+        let decoded = serde_json::from_value::<WorkStatusSnapshot>(wire.clone())
             .expect("valid work-status wire shape");
         assert_eq!(decoded.phase(), phase);
         assert_eq!(decoded.title(), title);
         assert_eq!(
-            serde_json::to_value(decoded).expect("serialize canonical work status"),
+            serde_json::to_value(&decoded).expect("serialize canonical work status"),
             wire
+        );
+        let notification = AgentWatchWorkStatusNotification {
+            session_id: test_session_id("session-1"),
+            subscription_id: "watch-1".to_owned(),
+            status_epoch: AgentWorkStatusEpoch::from_raw(1),
+            work_status: decoded.clone(),
+            initial: true,
+        };
+        let entry = SessionAgentListEntry {
+            agent_id: agent_id("agent-1"),
+            lifecycle: SessionAgentLifecycle::Live {
+                runtime_state: AgentRuntimeState::Idle,
+                navigation_mode: AgentNavigationMode::Active,
+            },
+            persistence: SessionAgentPersistence::Durable,
+            facts: SessionAgentFacts::Missing,
+            work_status: Some(decoded),
+            turn_activity: None,
+        };
+        let mut encoded = Vec::new();
+        ciborium::into_writer(&notification, &mut encoded).expect("encode watch snapshot");
+        let restored: AgentWatchWorkStatusNotification =
+            ciborium::from_reader(encoded.as_slice()).expect("decode watch snapshot");
+        let restored_entry: SessionAgentListEntry =
+            serde_json::from_value(serde_json::to_value(entry).expect("serialize listed snapshot"))
+                .expect("decode listed snapshot");
+        assert_eq!(restored, notification);
+        assert_eq!(
+            restored_entry.work_status.as_ref(),
+            Some(&restored.work_status)
         );
     }
 }
@@ -5562,7 +5599,7 @@ fn session_agent_work_status_serde_accepts_valid_phase_title_shapes() {
 /// Work-status serde rejects invalid phase/title shapes and noncanonical
 /// titles.
 #[test]
-fn session_agent_work_status_serde_rejects_invalid_phase_title_shapes() {
+fn work_status_snapshot_serde_rejects_invalid_phase_title_shapes() {
     let invalid = [
         serde_json::json!({ "phase": "unreported", "title": "unexpected task" }),
         serde_json::json!({ "phase": "working", "title": null }),
@@ -5574,12 +5611,15 @@ fn session_agent_work_status_serde_rejects_invalid_phase_title_shapes() {
         serde_json::json!({ "phase": "unknown", "title": "trailing space " }),
         serde_json::json!({ "phase": "unknown", "title": "two\nlines" }),
         serde_json::json!({ "phase": "unknown", "title": "two\u{2028}lines" }),
+        serde_json::json!({ "phase": "unknown", "title": "two\u{2029}lines" }),
+        serde_json::json!({ "phase": "working", "title": "control\u{7}" }),
+        serde_json::json!({ "phase": "working", "title": "🦀".repeat(41) }),
         serde_json::json!({ "phase": "unknown", "title": "x".repeat(161) }),
     ];
 
     for wire in invalid {
         assert!(
-            serde_json::from_value::<SessionAgentWorkStatus>(wire).is_err(),
+            serde_json::from_value::<WorkStatusSnapshot>(wire).is_err(),
             "invalid wire must fail decoding"
         );
     }

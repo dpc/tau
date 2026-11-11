@@ -601,7 +601,7 @@ impl Harness {
                 .then(|| self.agent_runtime.agent_registry.agents.get(&agent_id))
                 .flatten()
                 .map(|agent| {
-                    tau_proto::SessionAgentWorkStatus::new(
+                    tau_proto::WorkStatusSnapshot::new(
                         agent.turn.work_status.phase(),
                         agent.turn.work_status.title().map(ToOwned::to_owned),
                     )

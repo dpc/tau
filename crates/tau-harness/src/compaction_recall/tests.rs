@@ -461,8 +461,11 @@ fn watch_payloads_and_delivery_provenance_survive_archive_projection() {
         session_id: "watch-session".parse().expect("session"),
         subscription_id: "subscription-work".to_owned(),
         status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(7),
-        phase: tau_proto::AgentWorkStatusPhase::Blocked,
-        title: Some("waiting for exact source detail".to_owned()),
+        work_status: tau_proto::WorkStatusSnapshot::new(
+            tau_proto::AgentWorkStatusPhase::Blocked,
+            Some("waiting for exact source detail".to_owned()),
+        )
+        .expect("canonical work status"),
         initial: false,
     });
     fixture.append(Event::AgentMessageReceived(work));

@@ -4039,81 +4039,6 @@ fn validate_event_enforces_watch_payload_discriminator() {
     }
 }
 
-/// Ensures durable watch status uses the shared canonical phase/title grammar.
-#[test]
-fn validate_event_reuses_canonical_work_status_grammar() {
-    let id = agent_id();
-    let tree = AgentTree::from_events(id.clone(), &[]);
-    let event_for = |phase, title: Option<String>| {
-        Event::AgentMessageReceived(AgentMessageReceived {
-            peer_review: None,
-            message_id: tau_proto::AgentMessageId::parse("msg-invalid-work-status")
-                .expect("test message id must satisfy its grammar"),
-            sender_id: other_agent_id(),
-            sender_session_id: None,
-            cli_origin: None,
-            recipient_id: id.clone(),
-            kind: AgentMessageKind::WatchWorkStatus,
-            watch_provider_status: None,
-            watch_work_status: Some(tau_proto::AgentWatchWorkStatusNotification {
-                session_id: "session-1".parse().expect("valid session id"),
-                subscription_id: "watch-1".to_owned(),
-                status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-                phase,
-                title,
-                initial: true,
-            }),
-            watch_long_wait: None,
-            watch_lifecycle: None,
-            sender_notice: None,
-            recipient_notice: None,
-            message: String::new().into(),
-        })
-    };
-    let shape_diagnostic = "invalid watch work status: work-status title must be absent for \
-        unreported and present for working, done, blocked, and waiting";
-    for (phase, title) in [
-        (
-            tau_proto::AgentWorkStatusPhase::Unreported,
-            Some("title".to_owned()),
-        ),
-        (tau_proto::AgentWorkStatusPhase::Working, None),
-    ] {
-        assert_eq!(
-            validation_error(&tree, event_for(phase, title)),
-            shape_diagnostic
-        );
-    }
-    let canonical_diagnostic = "invalid watch work status: work-status title must be nonempty, \
-        trimmed, one line, control-free, and at most 160 UTF-8 bytes";
-    for title in [
-        String::new(),
-        " ".to_owned(),
-        " title".to_owned(),
-        "title ".to_owned(),
-        "two\nlines".to_owned(),
-        "control\u{7}".to_owned(),
-        "line\u{2028}separator".to_owned(),
-        "paragraph\u{2029}separator".to_owned(),
-        "x".repeat(161),
-    ] {
-        assert_eq!(
-            validation_error(
-                &tree,
-                event_for(tau_proto::AgentWorkStatusPhase::Working, Some(title))
-            ),
-            canonical_diagnostic
-        );
-    }
-    tree.validate_event(&event_for(
-        tau_proto::AgentWorkStatusPhase::Working,
-        Some("x".repeat(160)),
-    ))
-    .expect("the exact 160-byte boundary must remain valid");
-    tree.validate_event(&event_for(tau_proto::AgentWorkStatusPhase::Unknown, None))
-        .expect("unknown status may omit a title");
-}
-
 /// Ensures semantic watch kinds require exactly their matching typed payload
 /// and lifecycle facts remain content-free.
 #[test]
@@ -4124,8 +4049,11 @@ fn validate_event_enforces_semantic_watch_payload_discriminators() {
         session_id: "session-1".parse().expect("valid session id"),
         subscription_id: "watch-1".to_owned(),
         status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-        phase: tau_proto::AgentWorkStatusPhase::Working,
-        title: Some("work".to_owned()),
+        work_status: tau_proto::WorkStatusSnapshot::new(
+            tau_proto::AgentWorkStatusPhase::Working,
+            Some("work".to_owned()),
+        )
+        .expect("canonical work status"),
         initial: false,
     };
     let wait = tau_proto::AgentWatchLongWaitNotification {

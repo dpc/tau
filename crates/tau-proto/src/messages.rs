@@ -872,18 +872,15 @@ pub struct SessionAgentListEntry {
     /// Bounded creation-fact enrichment.
     pub facts: SessionAgentFacts,
     /// Current runtime-only canonical work status, absent without a live agent.
-    pub work_status: Option<SessionAgentWorkStatus>,
+    pub work_status: Option<crate::WorkStatusSnapshot>,
     /// Detailed transient activity, absent when the agent is not live.
     pub turn_activity: Option<crate::AgentTurnActivity>,
 }
 
-/// Current canonical self-reported work status for one live roster agent.
+/// Canonical self-reported work status shared by listings and notifications.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(
-    try_from = "SessionAgentWorkStatusWire",
-    into = "SessionAgentWorkStatusWire"
-)]
-pub struct SessionAgentWorkStatus {
+#[serde(try_from = "WorkStatusSnapshotWire", into = "WorkStatusSnapshotWire")]
+pub struct WorkStatusSnapshot {
     /// Closed self-reported task phase.
     phase: crate::AgentWorkStatusPhase,
     /// Canonical model-authored title: absent for `Unreported`; required for
@@ -895,7 +892,7 @@ pub struct SessionAgentWorkStatus {
     title: Option<String>,
 }
 
-impl Default for SessionAgentWorkStatus {
+impl Default for WorkStatusSnapshot {
     fn default() -> Self {
         Self {
             phase: crate::AgentWorkStatusPhase::Unreported,
@@ -904,7 +901,7 @@ impl Default for SessionAgentWorkStatus {
     }
 }
 
-impl SessionAgentWorkStatus {
+impl WorkStatusSnapshot {
     /// Validates one canonical work-status phase and optional task title.
     ///
     /// # Errors
@@ -957,15 +954,15 @@ impl SessionAgentWorkStatus {
 
 /// Wire form used to validate a work-status snapshot before exposing it.
 #[derive(Serialize, Deserialize)]
-struct SessionAgentWorkStatusWire {
+struct WorkStatusSnapshotWire {
     /// Closed self-reported task phase.
     phase: crate::AgentWorkStatusPhase,
     /// Potential canonical model-authored task title.
     title: Option<String>,
 }
 
-impl From<SessionAgentWorkStatus> for SessionAgentWorkStatusWire {
-    fn from(status: SessionAgentWorkStatus) -> Self {
+impl From<WorkStatusSnapshot> for WorkStatusSnapshotWire {
+    fn from(status: WorkStatusSnapshot) -> Self {
         Self {
             phase: status.phase,
             title: status.title,
@@ -973,10 +970,10 @@ impl From<SessionAgentWorkStatus> for SessionAgentWorkStatusWire {
     }
 }
 
-impl TryFrom<SessionAgentWorkStatusWire> for SessionAgentWorkStatus {
+impl TryFrom<WorkStatusSnapshotWire> for WorkStatusSnapshot {
     type Error = String;
 
-    fn try_from(status: SessionAgentWorkStatusWire) -> Result<Self, Self::Error> {
+    fn try_from(status: WorkStatusSnapshotWire) -> Result<Self, Self::Error> {
         Self::new(status.phase, status.title)
     }
 }

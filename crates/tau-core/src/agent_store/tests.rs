@@ -2062,8 +2062,11 @@ fn strict_replay_rejects_framed_record_with_malformed_watch_work_status() {
                 session_id: tau_proto::SessionId::parse("session-1").expect("session id"),
                 subscription_id: "watch-1".to_owned(),
                 status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-                phase: tau_proto::AgentWorkStatusPhase::Working,
-                title: Some("inspect replay".to_owned()),
+                work_status: tau_proto::WorkStatusSnapshot::new(
+                    tau_proto::AgentWorkStatusPhase::Working,
+                    Some("inspect replay".to_owned()),
+                )
+                .expect("canonical work status"),
                 initial: false,
             }),
             watch_long_wait: None,
@@ -2078,7 +2081,7 @@ fn strict_replay_rejects_framed_record_with_malformed_watch_work_status() {
     };
     let mut malformed = serde_json::to_value(valid).expect("serialize record value");
     *malformed
-        .pointer_mut("/event/payload/watch_work_status/title")
+        .pointer_mut("/event/payload/watch_work_status/work_status/title")
         .expect("watch-status title field") = serde_json::Value::Null;
     let mut encoded = Vec::new();
     ciborium::into_writer(&malformed, &mut encoded).expect("encode malformed framed record");
@@ -2097,7 +2100,7 @@ fn strict_replay_rejects_framed_record_with_malformed_watch_work_status() {
     assert!(matches!(error, AgentStoreError::Decode { .. }));
     let diagnostic = error.to_string();
     assert!(
-        diagnostic.contains("invalid watch work status: work-status title must be absent"),
+        diagnostic.contains("work-status title must be absent"),
         "replay diagnostic must identify the rejected watch-status shape: {diagnostic}"
     );
     assert!(
@@ -2121,8 +2124,11 @@ fn unknown_work_status_event(agent_id: &AgentId) -> Event {
             session_id: tau_proto::SessionId::parse("session-1").expect("session id"),
             subscription_id: "watch-1".to_owned(),
             status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-            phase: tau_proto::AgentWorkStatusPhase::Unknown,
-            title: None,
+            work_status: tau_proto::WorkStatusSnapshot::new(
+                tau_proto::AgentWorkStatusPhase::Unknown,
+                None,
+            )
+            .expect("canonical work status"),
             initial: false,
         }),
         watch_long_wait: None,

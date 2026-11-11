@@ -370,7 +370,7 @@ fn selected_agent_status_row_renders_phase_and_adapts_task_title() {
         renderer.handle(&Event::AgentStatsUpdated(tau_proto::AgentStatsUpdated {
             session_id: test_session_id("s1"),
             agent_id: agent_id("worker"),
-            work_status: tau_proto::SessionAgentWorkStatus::new(
+            work_status: tau_proto::WorkStatusSnapshot::new(
                 tau_proto::AgentWorkStatusPhase::Blocked,
                 Some(title.to_owned()),
             )
@@ -961,7 +961,7 @@ fn selected_agent_status_free_text_shares_width_with_metrics() {
         creator_subtree_estimated_api_cost: tau_proto::EstimatedApiCost::from_picodollars(
             590_000_000_000,
         ),
-        work_status: tau_proto::SessionAgentWorkStatus::new(
+        work_status: tau_proto::WorkStatusSnapshot::new(
             tau_proto::AgentWorkStatusPhase::Done,
             Some(title.to_owned()),
         )
@@ -1082,7 +1082,7 @@ fn status_agent_work_title_matches_watched_agent_status_style() {
     renderer.handle(&Event::AgentStatsUpdated(tau_proto::AgentStatsUpdated {
         session_id: test_session_id("s1"),
         agent_id: agent,
-        work_status: tau_proto::SessionAgentWorkStatus::new(
+        work_status: tau_proto::WorkStatusSnapshot::new(
             tau_proto::AgentWorkStatusPhase::Working,
             Some(title.to_owned()),
         )
@@ -1102,8 +1102,11 @@ fn status_agent_work_title_matches_watched_agent_status_style() {
         session_id: test_session_id("s1"),
         subscription_id: "watch-engineer-junior".to_owned(),
         status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-        phase: tau_proto::AgentWorkStatusPhase::Working,
-        title: Some(title.to_owned()),
+        work_status: tau_proto::WorkStatusSnapshot::new(
+            tau_proto::AgentWorkStatusPhase::Working,
+            Some(title.to_owned()),
+        )
+        .expect("canonical work status"),
         initial: false,
     };
     let watched_cells = priority_header_cells(
@@ -1718,8 +1721,11 @@ fn watched_agent_stats_redraws_status_row() {
                 session_id: test_session_id("s1"),
                 subscription_id: "watch-engineer-1".to_owned(),
                 status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-                phase: tau_proto::AgentWorkStatusPhase::Working,
-                title: Some("investigate session".to_owned()),
+                work_status: tau_proto::WorkStatusSnapshot::new(
+                    tau_proto::AgentWorkStatusPhase::Working,
+                    Some("investigate session".to_owned()),
+                )
+                .expect("canonical work status"),
                 initial: true,
             }),
             watch_long_wait: None,
@@ -2037,8 +2043,8 @@ fn watched_agent_status_row_hides_when_done_or_unreported_and_idle() {
                 session_id: test_session_id("s1"),
                 subscription_id: "watch-1".to_owned(),
                 status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-                phase,
-                title: title.map(str::to_owned),
+                work_status: tau_proto::WorkStatusSnapshot::new(phase, title.map(str::to_owned))
+                    .expect("canonical status"),
                 initial: false,
             }),
             watch_long_wait: None,
@@ -2278,8 +2284,11 @@ fn watched_agent_display_uses_tool_block_styles_and_counters() {
         session_id: test_session_id("s1"),
         subscription_id: "watch-1".to_owned(),
         status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-        phase: tau_proto::AgentWorkStatusPhase::Working,
-        title: Some("review changes".to_owned()),
+        work_status: tau_proto::WorkStatusSnapshot::new(
+            tau_proto::AgentWorkStatusPhase::Working,
+            Some("review changes".to_owned()),
+        )
+        .expect("canonical work status"),
         initial: false,
     };
 
@@ -2485,8 +2494,11 @@ fn watched_agent_work_title_fits_wide_medium_and_tiny_rows() {
         session_id: test_session_id("s1"),
         subscription_id: "watch-1".to_owned(),
         status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-        phase: tau_proto::AgentWorkStatusPhase::Working,
-        title: Some(title.clone()),
+        work_status: tau_proto::WorkStatusSnapshot::new(
+            tau_proto::AgentWorkStatusPhase::Working,
+            Some(title.clone()),
+        )
+        .expect("canonical work status"),
         initial: false,
     };
     let display = watched_agent_tool_display(

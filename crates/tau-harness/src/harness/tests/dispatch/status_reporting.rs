@@ -450,7 +450,10 @@ fn agent_watch_reports_structured_work_status() {
         .and_then(|message| message.watch_work_status)
         .expect("initial status");
     assert!(initial.initial);
-    assert_eq!(initial.phase, tau_proto::AgentWorkStatusPhase::Unreported);
+    assert_eq!(
+        initial.work_status.phase(),
+        tau_proto::AgentWorkStatusPhase::Unreported
+    );
     assert!(
         h.agent_runtime.agent_registry.agents[&watcher_cid]
             .dispatch
@@ -463,7 +466,7 @@ fn agent_watch_reports_structured_work_status() {
             &watched_cid,
             crate::WorkStatusReport::new(
                 tau_proto::AgentWorkStatusPhase::Working,
-                "trace lifecycle".to_owned()
+                "  trace lifecycle  ".to_owned()
             )
             .expect("valid work status report"),
         )
@@ -491,7 +494,24 @@ fn agent_watch_reports_structured_work_status() {
         update.status_epoch,
         tau_proto::AgentWorkStatusEpoch::from_raw(1)
     );
-    assert_eq!(update.title.as_deref(), Some("trace lifecycle"));
+    assert_eq!(update.work_status.title(), Some("trace lifecycle"));
+    let roster = h
+        .build_session_agent_list(
+            &h.session_runtime.current_session_id,
+            tau_proto::SessionAgentListScope::Current,
+        )
+        .expect("current roster");
+    let listed = roster
+        .iter()
+        .find(|entry| entry.agent_id.as_str() == watched_id)
+        .expect("watched agent is listed");
+    assert_eq!(listed.work_status.as_ref(), Some(&update.work_status));
+    let report = crate::WorkStatusReport::new(
+        tau_proto::AgentWorkStatusPhase::Working,
+        "  trace lifecycle  ".to_owned(),
+    )
+    .expect("normalized ingress report");
+    assert_eq!(report.snapshot(), update.work_status);
 
     let late_cid = h.create_durable_user_agent(
         h.session_runtime.current_session_id.clone(),
@@ -517,8 +537,7 @@ fn agent_watch_reports_structured_work_status() {
         .as_ref()
         .expect("late current status");
     assert!(late_status.initial);
-    assert_eq!(late_status.phase, tau_proto::AgentWorkStatusPhase::Working);
-    assert_eq!(late_status.title.as_deref(), Some("trace lifecycle"));
+    assert_eq!(late_status.work_status, update.work_status);
     h.shutdown().expect("shutdown");
 }
 
@@ -1865,7 +1884,8 @@ fn synthetic_dispatch_terminal_emits_one_unknown_without_reminder() {
         .filter(|message| {
             message.kind == tau_proto::AgentMessageKind::WatchWorkStatus
                 && message.watch_work_status.as_ref().is_some_and(|status| {
-                    !status.initial && status.phase == tau_proto::AgentWorkStatusPhase::Unknown
+                    !status.initial
+                        && status.work_status.phase() == tau_proto::AgentWorkStatusPhase::Unknown
                 })
         })
         .count();

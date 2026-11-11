@@ -19,7 +19,7 @@ fn entry(id: &str, parent: Option<&str>, started_at: Option<u64>) -> SessionAgen
             role: "engineer".to_owned(),
             display_name: None,
         },
-        work_status: Some(tau_proto::SessionAgentWorkStatus::default()),
+        work_status: Some(tau_proto::WorkStatusSnapshot::default()),
         turn_activity: Some(tau_proto::AgentTurnActivity::Idle),
     }
 }
@@ -149,7 +149,7 @@ fn picker_rows_append_canonical_cost_and_status() {
     let zero = entry("zero", None, Some(1));
     let mut nonzero = entry("nonzero", None, Some(2));
     nonzero.work_status = Some(
-        tau_proto::SessionAgentWorkStatus::new(
+        tau_proto::WorkStatusSnapshot::new(
             tau_proto::AgentWorkStatusPhase::Working,
             Some("verify \\ picker\u{202e} rows".to_owned()),
         )

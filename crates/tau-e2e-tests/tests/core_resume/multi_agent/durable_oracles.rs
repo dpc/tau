@@ -340,9 +340,9 @@ fn assert_boot_a_agent_payloads(
     if initial.session_id != snapshot.session_id
         || initial.subscription_id.is_empty()
         || !initial.initial
-        || initial.phase != tau_proto::AgentWorkStatusPhase::Unreported
+        || initial.work_status.phase() != tau_proto::AgentWorkStatusPhase::Unreported
         || initial.status_epoch != tau_proto::AgentWorkStatusEpoch::initial()
-        || initial.title.is_some()
+        || initial.work_status.title().is_some()
         || messages[1].watch_work_status.is_some()
     {
         return Err("S8 exact durable structured work status changed".into());

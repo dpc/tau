@@ -509,7 +509,7 @@ fn assert_recovered_worker_watch(
         || !work.initial
         || &work.session_id != session_id
         || work.subscription_id != subscription_id
-        || work.phase != tau_proto::AgentWorkStatusPhase::Unreported
+        || work.work_status.phase() != tau_proto::AgentWorkStatusPhase::Unreported
     {
         return Err("explicit S5 watch initial snapshot payload or ordering changed".into());
     }

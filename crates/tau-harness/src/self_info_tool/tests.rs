@@ -24,7 +24,7 @@ fn contract_is_default_and_input_free() {
     );
 }
 
-fn info(status: tau_proto::SessionAgentWorkStatus) -> InternalSelfInfo {
+fn info(status: tau_proto::WorkStatusSnapshot) -> InternalSelfInfo {
     InternalSelfInfo {
         extensions: Vec::new(),
         agent_id: "engineer-test".parse().expect("agent id"),
@@ -72,7 +72,7 @@ fn self_info_ui_uses_known_context_without_private_configuration() {
 #[test]
 fn extension_headers_show_reported_builds_and_explicit_unknowns() {
     let mut info = info(
-        tau_proto::SessionAgentWorkStatus::new(tau_proto::AgentWorkStatusPhase::Unreported, None)
+        tau_proto::WorkStatusSnapshot::new(tau_proto::AgentWorkStatusPhase::Unreported, None)
             .expect("status"),
     );
     info.extensions = vec![
@@ -109,7 +109,7 @@ fn extension_headers_show_reported_builds_and_explicit_unknowns() {
 #[test]
 fn production_result_has_exact_current_status_headers() {
     let info = info(
-        tau_proto::SessionAgentWorkStatus::new(
+        tau_proto::WorkStatusSnapshot::new(
             tau_proto::AgentWorkStatusPhase::Working,
             Some("Implement self information".to_owned()),
         )
@@ -145,7 +145,7 @@ fn production_result_rejects_input_and_missing_metadata() {
 /// non-applicable diagnostic details stay hidden.
 #[test]
 fn operational_records_are_concise_and_applicable() {
-    let mut info = info(tau_proto::SessionAgentWorkStatus::default());
+    let mut info = info(tau_proto::WorkStatusSnapshot::default());
     info.context = InternalSelfContext {
         input_tokens: Some(tau_proto::TokenCount::new(1_234)),
         cached_tokens: Some(tau_proto::TokenCount::new(234)),
@@ -206,7 +206,7 @@ fn operational_records_are_concise_and_applicable() {
 /// missing reset and multiple windows receive the shortest useful identity.
 #[test]
 fn partial_context_and_multiple_quota_windows_stay_truthful() {
-    let mut info = info(tau_proto::SessionAgentWorkStatus::default());
+    let mut info = info(tau_proto::WorkStatusSnapshot::default());
     info.context.input_token_limit = Some(tau_proto::TokenCount::new(10_000));
     let window =
         |window_id: &str, used_basis_points, applies_to_model| InternalSelfProviderQuotaWindow {
@@ -264,7 +264,7 @@ fn quota_discriminator_uses_pool_for_duplicate_window_names() {
 #[test]
 fn headers_escape_controls_backslashes_and_invalid_path_bytes() {
     use std::os::unix::ffi::OsStringExt as _;
-    let mut info = info(tau_proto::SessionAgentWorkStatus::default());
+    let mut info = info(tau_proto::WorkStatusSnapshot::default());
     info.session_dir = Some(PathBuf::from(OsString::from_vec(
         b"/tmp/a\\b\n\xFF".to_vec(),
     )));

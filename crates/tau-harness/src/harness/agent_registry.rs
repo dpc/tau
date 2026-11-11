@@ -1194,7 +1194,7 @@ impl Harness {
         Some(AgentStatsUpdated {
             session_id: self.session_runtime.current_session_id.clone(),
             agent_id: stable_agent_id.clone(),
-            work_status: tau_proto::SessionAgentWorkStatus::new(
+            work_status: tau_proto::WorkStatusSnapshot::new(
                 agent.turn.work_status.phase(),
                 agent.turn.work_status.title().map(ToOwned::to_owned),
             )

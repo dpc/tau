@@ -1329,8 +1329,11 @@ fn compact_mode_reprojects_agent_activity_without_content_leaks() {
             session_id: test_session_id("compact-session"),
             subscription_id: "compact-subscription".to_owned(),
             status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-            phase: tau_proto::AgentWorkStatusPhase::Working,
-            title: Some("COMPACT_STATUS_LEAK".to_owned()),
+            work_status: tau_proto::WorkStatusSnapshot::new(
+                tau_proto::AgentWorkStatusPhase::Working,
+                Some("COMPACT_STATUS_LEAK".to_owned()),
+            )
+            .expect("canonical work status"),
             initial: false,
         }),
         watch_long_wait: None,

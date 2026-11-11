@@ -329,10 +329,13 @@ Both accept 1 through 128 bytes containing only ASCII letters, digits, `_`, and
 `-`. Construction and deserialization validate that grammar; invalid protocol
 or historical journal values fail closed rather than receiving a compatibility
 or sanitization path.
-`AgentWatchWorkStatusNotification` similarly validates its phase/title pair
-through `SessionAgentWorkStatus` during protocol and journal decoding. Invalid
-watch-status payloads fail closed with a fixed bounded diagnostic and no
-compatibility representation; valid wire payloads retain their existing shape.
+`WorkStatusSnapshot`, promoted from `SessionAgentWorkStatus`, owns the canonical
+phase/title pair used by agent listings, self-information, and watch notifications.
+`AgentWatchWorkStatusNotification` embeds the snapshot under `work_status`, separate
+from subscription, epoch, and initial-delivery metadata. Snapshot construction and
+protocol and journal decoding reject noncanonical values with bounded diagnostics.
+Model reports normalize their title and accept only reportable phases; retained
+snapshots also permit runtime-authored unreported and unknown states.
 
 The protocol now separates transient `message.*_reported` inputs from
 harness-authored canonical `message.*` facts, carries declared

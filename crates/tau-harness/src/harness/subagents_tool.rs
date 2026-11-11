@@ -2067,8 +2067,11 @@ impl Harness {
                     session_id: self.session_runtime.current_session_id.clone(),
                     subscription_id,
                     status_epoch: status.epoch(),
-                    phase: status.phase(),
-                    title: status.title().map(ToOwned::to_owned),
+                    work_status: tau_proto::WorkStatusSnapshot::new(
+                        status.phase(),
+                        status.title().map(ToOwned::to_owned),
+                    )
+                    .expect("runtime work status is canonical"),
                     initial,
                 }),
                 watch_long_wait: None,

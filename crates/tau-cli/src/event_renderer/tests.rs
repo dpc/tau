@@ -2642,8 +2642,11 @@ fn watched_agent_visibility_status_matrix() {
                     session_id: tau_proto::SessionId::parse("s1").expect("valid session ID"),
                     subscription_id: "watch-1".to_owned(),
                     status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-                    phase,
-                    title: (phase != Phase::Unreported).then(|| "Task".to_owned()),
+                    work_status: tau_proto::WorkStatusSnapshot::new(
+                        phase,
+                        (phase != Phase::Unreported).then(|| "Task".to_owned()),
+                    )
+                    .expect("canonical status"),
                     initial: true,
                 },
             );
@@ -2720,9 +2723,12 @@ fn done_watched_agent_visibility_converges_with_runtime_catch_up() {
                 session_id: session.clone(),
                 subscription_id: "watch-1".to_owned(),
                 status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-                phase,
-                title: (phase == tau_proto::AgentWorkStatusPhase::Done)
-                    .then(|| "Finished review".to_owned()),
+                work_status: tau_proto::WorkStatusSnapshot::new(
+                    phase,
+                    (phase == tau_proto::AgentWorkStatusPhase::Done)
+                        .then(|| "Finished review".to_owned()),
+                )
+                .expect("canonical status"),
                 initial: true,
             }),
             watch_long_wait: None,
@@ -4348,8 +4354,11 @@ fn watch_work_status_renders_all_reportable_states() {
                     .expect("known-safe SessionId must be valid"),
                 subscription_id: "subscription-1".to_owned(),
                 status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-                phase,
-                title: Some(format!("{label} task")),
+                work_status: tau_proto::WorkStatusSnapshot::new(
+                    phase,
+                    Some(format!("{label} task")),
+                )
+                .expect("canonical status"),
                 initial: false,
             }),
             watch_long_wait: None,
@@ -4402,8 +4411,8 @@ fn initial_watch_work_status_is_cached_without_a_transcript_notification() {
                 session_id: tau_proto::SessionId::parse("session-1").expect("valid session ID"),
                 subscription_id: "subscription-1".to_owned(),
                 status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-                phase,
-                title,
+                work_status: tau_proto::WorkStatusSnapshot::new(phase, title)
+                    .expect("canonical status"),
                 initial,
             }),
             watch_long_wait: None,
@@ -4431,7 +4440,8 @@ fn initial_watch_work_status_is_cached_without_a_transcript_notification() {
             .watched_agent_work_statuses
             .get("worker")
             .expect("initial snapshot cached")
-            .phase,
+            .work_status
+            .phase(),
         tau_proto::AgentWorkStatusPhase::Unreported
     );
 
@@ -4452,7 +4462,8 @@ fn initial_watch_work_status_is_cached_without_a_transcript_notification() {
             .watched_agent_work_statuses
             .get("worker")
             .expect("explicit transition cached")
-            .phase,
+            .work_status
+            .phase(),
         tau_proto::AgentWorkStatusPhase::Working
     );
     assert_eq!(
@@ -4464,13 +4475,13 @@ fn initial_watch_work_status_is_cached_without_a_transcript_notification() {
     );
     let missing_task = status_event(
         "missing-task-status",
-        tau_proto::AgentWorkStatusPhase::Working,
+        tau_proto::AgentWorkStatusPhase::Unknown,
         None,
         false,
     );
     assert_eq!(
         block_text(&renderer.render_agent_message_block(&missing_task)),
-        "▤ Status update from @worker: 🚀 no reported task"
+        "▤ Status update from @worker: ❓ no reported task"
     );
 }
 
@@ -4659,8 +4670,11 @@ fn watch_work_status_visibly_escapes_structural_unicode() {
                 .expect("known-safe SessionId must be valid"),
             subscription_id: "subscription-1".to_owned(),
             status_epoch: tau_proto::AgentWorkStatusEpoch::from_raw(1),
-            phase: tau_proto::AgentWorkStatusPhase::Blocked,
-            title: Some("blocked \u{202e} task".to_owned()),
+            work_status: tau_proto::WorkStatusSnapshot::new(
+                tau_proto::AgentWorkStatusPhase::Blocked,
+                Some("blocked \u{202e} task".to_owned()),
+            )
+            .expect("canonical work status"),
             initial: false,
         }),
         watch_long_wait: None,

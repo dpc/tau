@@ -1741,7 +1741,7 @@ fn assert_explicit_watch_initial(
                             state.initial
                                 && &state.session_id == session_id
                                 && state.subscription_id == subscription_id
-                                && state.phase == tau_proto::AgentWorkStatusPhase::Unreported
+                                && state.work_status.phase() == tau_proto::AgentWorkStatusPhase::Unreported
                         })
             )
     });
@@ -1807,7 +1807,7 @@ fn assert_explicit_watch_notifications(
         status.initial
             && &status.session_id == session_id
             && status.subscription_id == subscription_id
-            && status.phase == tau_proto::AgentWorkStatusPhase::Unreported
+            && status.work_status.phase() == tau_proto::AgentWorkStatusPhase::Unreported
     }) {
         return Err("explicit watch initial work-status snapshot changed".into());
     }

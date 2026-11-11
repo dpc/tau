@@ -1023,8 +1023,8 @@ pub(crate) fn watch_work_status_text(
     if status.initial {
         return None;
     }
-    let title = status.title.clone().unwrap_or_default();
-    let state = match status.phase {
+    let title = status.work_status.title().unwrap_or_default().to_owned();
+    let state = match status.work_status.phase() {
         tau_proto::AgentWorkStatusPhase::Unreported => return None,
         tau_proto::AgentWorkStatusPhase::Working => "working",
         tau_proto::AgentWorkStatusPhase::Done => "done",
