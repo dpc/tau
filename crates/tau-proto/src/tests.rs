@@ -1696,6 +1696,16 @@ fn representative_events() -> Vec<Event> {
             recipient_notice: None,
             message: "hello back".to_owned(),
         }),
+        Event::PeerMessageReviewUpdated(PeerMessageReviewUpdated {
+            source: PeerMessageReviewReference {
+                main_agent_id: agent_id("main"),
+                durable_event_seq: 7,
+            },
+            action: PeerMessageReviewAction::Approve {
+                allow: PeerMessageReviewAllow::Conversation,
+                notice: Some("Communicate only about this task.".to_owned()),
+            },
+        }),
         Event::AgentWatchesUpdated(AgentWatchesUpdated {
             session_id: test_session_id("session_123"),
             watcher_id: agent_id("engineer_parent"),
@@ -3290,6 +3300,7 @@ fn expected_first_party_event_names() -> std::collections::BTreeSet<String> {
         "agent.inference_dispatch_started",
         "agent.initialization_context_set",
         "agent.message_received",
+        "agent.peer_message_review_updated",
         "agent.message_sent",
         "agent.metadata_set",
         "agent.metadata_set_request",

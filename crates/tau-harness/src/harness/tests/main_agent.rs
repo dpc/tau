@@ -1,4 +1,633 @@
 use super::*;
+use crate::event::HarnessCommand;
+use crate::harness::subagents_tool::ExternalMessageToolCompletion;
+
+/// Finds the main-owned occurrence rather than relying on a logical message ID.
+fn retained_review(
+    h: &Harness,
+    message: &tau_proto::AgentMessageId,
+) -> tau_proto::PeerMessageReviewReference {
+    let main = h.main_agent_id().expect("canonical main");
+    h.session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(main.as_str())
+        .expect("main journal")
+        .iter()
+        .find_map(|record| match &record.event {
+            Event::AgentMessageReceived(received) if &received.message_id == message => {
+                Some(tau_proto::PeerMessageReviewReference {
+                    main_agent_id: main.clone(),
+                    durable_event_seq: record.seq.get(),
+                })
+            }
+            _ => None,
+        })
+        .expect("retained review occurrence")
+}
+
+/// Invokes the same decision entrypoint as both production coordinator tools.
+fn decide_review(
+    h: &mut Harness,
+    source: &tau_proto::PeerMessageReviewReference,
+    call: &str,
+    action: tau_proto::PeerMessageReviewAction,
+) -> Result<(), String> {
+    let main_cid = h.agent_runtime.agent_registry.agent_routes[&source.main_agent_id].clone();
+    let call_id: ToolCallId = call.into();
+    h.tool_routing
+        .tool_runtime
+        .tool_agents
+        .insert(call_id.clone(), main_cid.clone());
+    h.decide_peer_review(
+        &main_cid,
+        source.clone(),
+        action,
+        call_id,
+        ToolName::new("message_release"),
+        tau_proto::ToolType::Function,
+    )
+}
+
+/// Scope approvals bypass only matching future traffic. Local guidance commits
+/// before the original peer body, while rejection delivers only the guidance.
+#[test]
+fn peer_review_scoped_decisions_deliver_notice_before_original_and_reject_locally() {
+    use tau_proto::{PeerMessageReviewAction as Action, PeerMessageReviewAllow as Allow};
+    for allow in [
+        Some(Allow::Message),
+        Some(Allow::Direction),
+        Some(Allow::Conversation),
+        None,
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let worker_cid = ensure_test_user_agent(&mut h);
+        let worker = h.ensure_agent_id_for_agent(&worker_cid).expect("worker");
+        configure_main_role(&mut h, "engineer");
+        let request = review_request(
+            &h,
+            tau_proto::ExternalAgentMessageRecipient::Exact(worker.clone()),
+        );
+        let acceptance =
+            h.handle_external_agent_message_request_without_auth_for_test(request.clone());
+        assert!(acceptance.failure.is_none());
+        let source = retained_review(&h, &request.message_id);
+        let action = match allow {
+            Some(allow) => Action::Approve {
+                allow,
+                notice: Some("Only discuss the scoped task.".to_owned()),
+            },
+            None => Action::Reject {
+                notice: "This task does not permit peer communication.".to_owned(),
+            },
+        };
+        decide_review(&mut h, &source, "decide", action.clone()).expect("decision");
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(worker.as_str())
+            .expect("worker");
+        let received = records
+            .iter()
+            .filter_map(|record| match &record.event {
+                Event::AgentMessageReceived(message) => Some(message),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(received.len(), if allow.is_some() { 2 } else { 1 });
+        assert_eq!(received[0].sender_id, source.main_agent_id);
+        assert_eq!(received[0].sender_session_id, None);
+        assert_eq!(
+            received[0].peer_review,
+            Some(tau_proto::PeerMessageReview::Notice {
+                source: source.clone(),
+                allow
+            })
+        );
+        if allow.is_some() {
+            assert_eq!(received[1].sender_id, request.sender_id);
+            assert_eq!(received[1].message, request.message);
+            assert!(matches!(
+                received[1].peer_review,
+                Some(tau_proto::PeerMessageReview::Released { .. })
+            ));
+        }
+        decide_review(&mut h, &source, "retry", action).expect("identical retry");
+        assert_eq!(
+            h.session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(worker.as_str())
+                .expect("worker")
+                .len(),
+            records.len()
+        );
+        assert!(
+            decide_review(
+                &mut h,
+                &source,
+                "change-decision",
+                Action::Reject {
+                    notice: "A different decision is not allowed.".to_owned()
+                }
+            )
+            .is_err()
+        );
+        let mut next = request.clone();
+        next.message_id = "next-peer-message".parse().expect("message");
+        let result = h.handle_external_agent_message_request_without_auth_for_test(next);
+        assert!(result.failure.is_none());
+        assert_eq!(
+            result.review_recipient.is_none(),
+            matches!(allow, Some(Allow::Direction | Allow::Conversation))
+        );
+        assert_eq!(
+            h.peer_review_permits(
+                &worker,
+                &request.sender_session_id,
+                &request.sender_id,
+                true
+            ),
+            allow == Some(Allow::Conversation)
+        );
+        assert!(!h.peer_review_permits(
+            &worker,
+            &"other-session".parse().expect("session"),
+            &request.sender_id,
+            false
+        ));
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// A worker's send completes at its local review gate without network I/O.
+/// Rejection is communicated to that worker, never to the remote destination.
+#[test]
+fn peer_review_outbound_hold_and_rejection_do_not_send_remote_message() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let worker_cid = ensure_test_user_agent(&mut h);
+    let worker = h.ensure_agent_id_for_agent(&worker_cid).expect("worker");
+    configure_main_role(&mut h, "engineer");
+    let call_id: ToolCallId = "outbound-held".into();
+    h.tool_routing
+        .tool_runtime
+        .tool_agents
+        .insert(call_id.clone(), worker_cid.clone());
+    h.publish_external_agent_message_from_agent(
+        &worker_cid,
+        "remote-session".parse().expect("session"),
+        tau_proto::ExternalAgentMessageRecipient::Exact("remote-agent".parse().expect("agent")),
+        "Original outbound body.".to_owned(),
+        tau_proto::AgentMessageKind::Message,
+        Some(ExternalMessageToolCompletion {
+            conversation_id: worker_cid.clone(),
+            session_generation: h.session_runtime.current_session_generation,
+            call_id: call_id.clone(),
+            tool_name: ToolName::new("message"),
+            tool_type: tau_proto::ToolType::Function,
+            details: tau_proto::CborValue::Null,
+        }),
+    )
+    .expect("held send");
+    assert!(
+        h.peer_messaging.pending_external_message_auth.is_empty(),
+        "holding must not create remote authentication authority"
+    );
+    let events = event_log_events(&h);
+    assert!(events.iter().any(|event| matches!(event, Event::ToolResult(result)
+        if result.call_id == call_id && tau_proto::ToolResponse::from_cbor(&result.result).render().contains("accepted_for_review"))));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::AgentMessageSent(_)))
+    );
+    let held = events
+        .iter()
+        .find_map(|event| match event {
+            Event::AgentMessageReceived(message)
+                if matches!(
+                    message.peer_review,
+                    Some(tau_proto::PeerMessageReview::Outbound { .. })
+                ) =>
+            {
+                Some(message)
+            }
+            _ => None,
+        })
+        .expect("outbound source");
+    assert_eq!(held.sender_id, worker);
+    let source = retained_review(&h, &held.message_id);
+    decide_review(
+        &mut h,
+        &source,
+        "reject-outbound",
+        tau_proto::PeerMessageReviewAction::Reject {
+            notice: "Do not contact that peer for this task.".to_owned(),
+        },
+    )
+    .expect("reject");
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(worker.as_str())
+        .expect("worker");
+    let notices = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::AgentMessageReceived(message) => Some(message),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(notices.len(), 1);
+    assert!(matches!(
+        notices[0].peer_review,
+        Some(tau_proto::PeerMessageReview::Notice { allow: None, .. })
+    ));
+    assert!(
+        !event_log_events(&h)
+            .iter()
+            .any(|event| matches!(event, Event::AgentMessageSent(_)))
+    );
+    h.shutdown().expect("shutdown");
+}
+
+/// Outbound approval authenticates as the original worker, completes at remote
+/// acceptance rather than remote approval, and binds bare scopes only once.
+/// Stale generations, reused tool IDs, old capabilities, and mismatched
+/// retained payloads must not consume the current attempt or bind its alias.
+#[test]
+fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
+    for bare in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let worker_cid = ensure_test_user_agent(&mut h);
+        let worker = h.ensure_agent_id_for_agent(&worker_cid).expect("worker");
+        configure_main_role(&mut h, "engineer");
+        let remote: AgentId = "remote-agent".parse().expect("agent");
+        let session: tau_proto::SessionId = "absent-peer-session".parse().expect("session");
+        let recipient = if bare {
+            tau_proto::ExternalAgentMessageRecipient::BareEntrypoint
+        } else {
+            tau_proto::ExternalAgentMessageRecipient::Exact(remote.clone())
+        };
+        let message_id: tau_proto::AgentMessageId = "outbound-to-release".parse().expect("message");
+        let original_notice = Some(
+            "Original sender guidance."
+                .to_owned()
+                .try_into()
+                .expect("notice"),
+        );
+        let send_call: ToolCallId = "held-send".into();
+        h.tool_routing
+            .tool_runtime
+            .tool_agents
+            .insert(send_call.clone(), worker_cid.clone());
+        h.retain_outbound_review(
+            worker.clone(),
+            session.clone(),
+            recipient.clone(),
+            message_id.clone(),
+            original_notice.clone(),
+            "Original retained body.".to_owned(),
+            ExternalMessageToolCompletion {
+                conversation_id: worker_cid,
+                session_generation: h.session_runtime.current_session_generation,
+                call_id: send_call,
+                tool_name: ToolName::new("message"),
+                tool_type: tau_proto::ToolType::Function,
+                details: tau_proto::CborValue::Null,
+            },
+        )
+        .expect("retained outbound");
+        let source = retained_review(&h, &message_id);
+        let action = tau_proto::PeerMessageReviewAction::Approve {
+            allow: tau_proto::PeerMessageReviewAllow::Conversation,
+            notice: None,
+        };
+        decide_review(&mut h, &source, "release-outbound", action.clone()).expect("release");
+        let auth = h.peer_messaging.pending_external_message_auth[&message_id].clone();
+        assert_eq!(auth.sender_id, worker);
+        assert_eq!(auth.recipient, recipient);
+        assert_eq!(auth.message, "Original retained body.");
+        assert_eq!(auth.sender_notice, original_notice);
+        assert_eq!(
+            h.peer_review_permits(&worker, &session, &remote, true),
+            !bare
+        );
+        let main_cid = h.agent_runtime.agent_registry.agent_routes[&source.main_agent_id].clone();
+        // Deterministically supply the worker thread's authenticated RPC result
+        // through its ordinary command boundary; no model or remote main
+        // decision participates in local completion.
+        let generation = h.session_runtime.current_session_generation;
+        let completion = || crate::event::ExternalMessageToolCompletedCommand {
+            _permit: None,
+            conversation_id: main_cid.clone(),
+            session_generation: generation,
+            call_id: "release-outbound".into(),
+            tool_name: ToolName::new("message_release"),
+            tool_type: tau_proto::ToolType::Function,
+            result: Ok(crate::event::ExternalMessageAcceptance {
+                recipient_id: if bare {
+                    remote.clone()
+                } else {
+                    "remote-main".parse().expect("main")
+                },
+                review_recipient: (!bare).then(|| remote.clone()),
+            }),
+            protocol_warning: None,
+            details: tau_proto::CborValue::Null,
+            auth_message_id: message_id.clone(),
+            auth_capability: auth.capability.clone(),
+            publish_sent: true,
+            sender_id: worker.clone(),
+            recipient_session_id: session.clone(),
+            kind: tau_proto::AgentMessageKind::Message,
+            sender_notice: original_notice.clone(),
+            message: "Original retained body.".to_owned(),
+        };
+        for mismatch in [
+            "generation",
+            "capability",
+            "message-id",
+            "sender",
+            "session",
+            "body",
+            "notice",
+        ] {
+            let mut stale = completion();
+            match mismatch {
+                "generation" => stale.session_generation = generation.saturating_next(),
+                "capability" => stale.auth_capability = "previous-attempt-capability".to_owned(),
+                "message-id" => {
+                    stale.auth_message_id = "previous-message".parse().expect("message")
+                }
+                "sender" => stale.sender_id = "previous-worker".parse().expect("worker"),
+                "session" => {
+                    stale.recipient_session_id = "previous-peer-session".parse().expect("session")
+                }
+                "body" => stale.message = "Previous retained body.".to_owned(),
+                "notice" => stale.sender_notice = None,
+                _ => unreachable!(),
+            }
+            h.handle_harness_command(HarnessCommand::ExternalMessageToolCompleted(Box::new(
+                stale,
+            )))
+            .expect("ignore stale completion");
+            assert_eq!(
+                h.peer_messaging.pending_external_message_auth[&message_id].capability,
+                auth.capability,
+                "{mismatch}"
+            );
+            assert!(h.peer_messaging.reviews.contains_key(&source), "{mismatch}");
+            assert!(
+                h.session_runtime
+                    .agent_store
+                    .agent(source.main_agent_id.as_str())
+                    .expect("main")
+                    .peer_review_sent(&source)
+                    .is_none(),
+                "{mismatch}"
+            );
+            assert!(
+                !event_log_events(&h)
+                    .iter()
+                    .any(|event| matches!(event, Event::AgentMessageSent(_))),
+                "{mismatch}"
+            );
+        }
+        h.handle_harness_command(HarnessCommand::ExternalMessageToolCompleted(Box::new(
+            completion(),
+        )))
+        .expect("authenticated completion");
+        let main_tree = h
+            .session_runtime
+            .agent_store
+            .agent(source.main_agent_id.as_str())
+            .expect("main");
+        assert_eq!(main_tree.peer_review_sent(&source), Some(&remote));
+        assert!(h.peer_review_permits(&worker, &session, &remote, true));
+        assert!(h.peer_review_permits(&worker, &session, &remote, false));
+        assert_eq!(
+            main_tree.peer_review_bound_main(&worker, &session),
+            bare.then_some(&remote)
+        );
+        let sent_before = event_log_events(&h)
+            .iter()
+            .filter(|event| matches!(event, Event::AgentMessageSent(_)))
+            .count();
+        decide_review(&mut h, &source, "retry-outbound", action).expect("retained retry");
+        assert_eq!(
+            event_log_events(&h)
+                .iter()
+                .filter(|event| matches!(event, Event::AgentMessageSent(_)))
+                .count(),
+            sent_before
+        );
+        assert!(h.peer_messaging.pending_external_message_auth.is_empty());
+        let result = event_log_events(&h)
+            .iter()
+            .find_map(|event| match event {
+                Event::ToolResult(result) if result.call_id.as_str() == "release-outbound" => {
+                    Some(tau_proto::ToolResponse::from_cbor(&result.result).render())
+                }
+                _ => None,
+            })
+            .expect("completed main tool");
+        assert!(
+            result.contains(if bare {
+                "delivered"
+            } else {
+                "accepted_for_remote_review"
+            }),
+            "{result}"
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// A dropped notice must leave the original held and preserve the decision for
+/// an identical retry. A late reply for a canceled notice must not consume the
+/// retry. Guidance and original remain separate ordered receives.
+#[test]
+fn peer_review_notice_failure_resumes_without_replacing_decision() {
+    for canceled in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let worker_cid = ensure_test_user_agent(&mut h);
+        let worker = h.ensure_agent_id_for_agent(&worker_cid).expect("worker");
+        configure_main_role(&mut h, "engineer");
+        let request = review_request(
+            &h,
+            tau_proto::ExternalAgentMessageRecipient::Exact(worker.clone()),
+        );
+        h.handle_external_agent_message_request_without_auth_for_test(request.clone());
+        let source = retained_review(&h, &request.message_id);
+        let _sink = connect_test_tool(&mut h, "notice-interceptor");
+        h.handle_extension_event(
+            "notice-interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::AGENT_MESSAGE_RECEIVED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("intercept");
+        let action = tau_proto::PeerMessageReviewAction::Approve {
+            allow: tau_proto::PeerMessageReviewAllow::Direction,
+            notice: Some("Only exchange findings.".to_owned()),
+        };
+        decide_review(&mut h, &source, "notice-first", action.clone()).expect("decision");
+        if canceled {
+            h.tool_routing
+                .tool_runtime
+                .tool_agents
+                .remove(&ToolCallId::from("notice-first"));
+            decide_review(&mut h, &source, "notice-retry", action.clone())
+                .expect("retry before old reply");
+        }
+        h.handle_extension_event(
+            "notice-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: if canceled {
+                    InterceptAction::Pass(None)
+                } else {
+                    InterceptAction::Drop
+                },
+            })),
+        )
+        .expect("drop guidance");
+        let tree = h
+            .session_runtime
+            .agent_store
+            .agent(worker.as_str())
+            .expect("worker");
+        assert!(!tree.has_peer_review_receipt(&source));
+        assert!(!tree.has_peer_review_notice(&source));
+        if canceled {
+            assert!(
+                h.peer_messaging.reviews.contains_key(&source),
+                "old reply cannot clear the retry"
+            );
+        } else {
+            assert!(h.peer_messaging.reviews.is_empty());
+            decide_review(&mut h, &source, "notice-retry", action).expect("identical retry");
+        }
+        h.handle_extension_event(
+            "notice-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("commit guidance");
+        let tree = h
+            .session_runtime
+            .agent_store
+            .agent(worker.as_str())
+            .expect("worker");
+        assert!(tree.has_peer_review_notice(&source));
+        assert!(!tree.has_peer_review_receipt(&source));
+        h.handle_extension_event(
+            "notice-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("commit original");
+        let tree = h
+            .session_runtime
+            .agent_store
+            .agent(worker.as_str())
+            .expect("worker");
+        assert!(tree.has_peer_review_receipt(&source));
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// A canceled, uncommitted decision cannot overwrite or fail a later different
+/// decision for the same source when its delayed interceptor reply arrives.
+#[test]
+fn peer_review_canceled_decision_does_not_consume_replacement_attempt() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let worker_cid = ensure_test_user_agent(&mut h);
+    let worker = h.ensure_agent_id_for_agent(&worker_cid).expect("worker");
+    configure_main_role(&mut h, "engineer");
+    let request = review_request(
+        &h,
+        tau_proto::ExternalAgentMessageRecipient::Exact(worker.clone()),
+    );
+    h.handle_external_agent_message_request_without_auth_for_test(request.clone());
+    let source = retained_review(&h, &request.message_id);
+    let _sink = connect_test_tool(&mut h, "decision-interceptor");
+    h.handle_extension_event(
+        "decision-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PEER_MESSAGE_REVIEW_UPDATED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept");
+    decide_review(
+        &mut h,
+        &source,
+        "old-decision",
+        tau_proto::PeerMessageReviewAction::Approve {
+            allow: tau_proto::PeerMessageReviewAllow::Conversation,
+            notice: None,
+        },
+    )
+    .expect("parked decision");
+    h.tool_routing
+        .tool_runtime
+        .tool_agents
+        .remove(&ToolCallId::from("old-decision"));
+    let rejection = tau_proto::PeerMessageReviewAction::Reject {
+        notice: "Not permitted.".to_owned(),
+    };
+    decide_review(&mut h, &source, "new-decision", rejection.clone()).expect("new decision");
+    h.handle_extension_event(
+        "decision-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("old delayed reply");
+    assert!(h.peer_messaging.reviews.contains_key(&source));
+    assert!(
+        h.session_runtime
+            .agent_store
+            .agent(source.main_agent_id.as_str())
+            .expect("main")
+            .peer_review_decision(&source)
+            .is_none()
+    );
+    h.handle_extension_event(
+        "decision-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("new decision commit");
+    assert_eq!(
+        h.session_runtime
+            .agent_store
+            .agent(source.main_agent_id.as_str())
+            .expect("main")
+            .peer_review_decision(&source),
+        Some(&rejection)
+    );
+    let worker_tree = h
+        .session_runtime
+        .agent_store
+        .agent(worker.as_str())
+        .expect("worker");
+    assert!(worker_tree.has_peer_review_notice(&source));
+    assert!(!worker_tree.has_peer_review_receipt(&source));
+    h.shutdown().expect("shutdown");
+}
 
 fn review_request(
     h: &Harness,

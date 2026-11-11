@@ -10,7 +10,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InterSessionPolicy {
-    /// Route authenticated exact-worker peer messages through main review.
+    /// Route incoming exact-worker and outgoing worker peer messages through
+    /// their local canonical main's review unless this exact pair is approved.
     /// Local and CLI exact-agent delivery is unaffected.
     pub review_direct_messages: bool,
     /// Optional advisory text attached to every outgoing cross-session message.

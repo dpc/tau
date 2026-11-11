@@ -612,9 +612,11 @@ impl Harness {
             }
             HarnessCommand::ConnectExtension(command) => self.connect_extension(*command)?,
             HarnessCommand::ExternalMessageToolCompleted(command) => {
-                self.peer_messaging
+                let current_attempt = self
+                    .peer_messaging
                     .pending_external_message_auth
-                    .remove(&command.auth_message_id);
+                    .get(&command.auth_message_id)
+                    .is_some_and(|auth| auth.capability == command.auth_capability);
                 if command.session_generation != self.session_runtime.current_session_generation
                     || self
                         .tool_routing
@@ -628,6 +630,14 @@ impl Harness {
                         .agents
                         .contains_key(&command.conversation_id)
                 {
+                    if current_attempt
+                        && command.session_generation
+                            == self.session_runtime.current_session_generation
+                    {
+                        self.peer_messaging
+                            .pending_external_message_auth
+                            .remove(&command.auth_message_id);
+                    }
                     tracing::debug!(
                         target: "tau_harness::external_agent_message",
                         conversation_id = %command.conversation_id,
@@ -637,6 +647,14 @@ impl Harness {
                         "dropping stale external message tool completion"
                     );
                     return Ok(());
+                }
+                if self.complete_reviewed_outbound(&command, current_attempt) {
+                    return Ok(());
+                }
+                if current_attempt {
+                    self.peer_messaging
+                        .pending_external_message_auth
+                        .remove(&command.auth_message_id);
                 }
                 let mut display = crate::message_tool_display(&command.details);
                 match command.result {

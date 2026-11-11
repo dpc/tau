@@ -51,6 +51,20 @@ impl Harness {
         if worker.has_peer_review_receipt(&source) {
             return Ok(true);
         }
+        if !self.review_continuation_is_live(&source) {
+            self.decide_peer_review(
+                conversation_id,
+                source,
+                tau_proto::PeerMessageReviewAction::Approve {
+                    allow: tau_proto::PeerMessageReviewAllow::Message,
+                    notice: None,
+                },
+                call_id,
+                tool_name,
+                tool_type,
+            )?;
+            return Ok(false);
+        }
         if self.agent_message_recipient_status(recipient.as_str())
             != AgentMessageRecipientStatus::Live
         {
@@ -107,6 +121,17 @@ impl Harness {
             return false;
         };
         self.main_agent_id() == Some(&source.main_agent_id)
+            && self.review_continuation_is_live(source)
+            && self
+                .session_runtime
+                .agent_store
+                .agent(source.main_agent_id.as_str())
+                .is_some_and(|tree| {
+                    matches!(
+                        tree.peer_review_decision(source),
+                        Some(tau_proto::PeerMessageReviewAction::Approve { .. })
+                    )
+                })
             && self.main_agent_is_eligible(&source.main_agent_id)
             && self
                 .agent_runtime

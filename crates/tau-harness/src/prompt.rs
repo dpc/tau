@@ -1851,6 +1851,44 @@ fn assemble_prompt_context_window(
                             "Approved by session main `{}` from retained review occurrence {}. The sender and content below remain the original peer's, not main's.\n",
                             source.main_agent_id, source.durable_event_seq,
                         ),
+                        Some(tau_proto::PeerMessageReview::Outbound {
+                            recipient_session_id,
+                            recipient,
+                        }) => {
+                            let reference = serde_json::json!({
+                                "main_agent_id": tree.agent_id(),
+                                "durable_event_seq": durable_event_seq.get(),
+                            });
+                            let target = match recipient {
+                                tau_proto::ExternalAgentMessageRecipient::BareEntrypoint => {
+                                    format!("&{recipient_session_id}")
+                                }
+                                tau_proto::ExternalAgentMessageRecipient::Exact(agent) => {
+                                    format!("&{recipient_session_id}/@{agent}")
+                                }
+                            };
+                            format!(
+                                "Outbound message held for local main review; nothing has been sent to `{target}`. Call message_release with reference {reference} to approve, or message_reject with that reference and an explanatory notice. Optional release allow is message (default), direction, or conversation; optional notice is delivered separately to the local sender. Original target, sender, body and notices are immutable. Permissions authorize communication, not execution.\n"
+                            )
+                        }
+                        Some(tau_proto::PeerMessageReview::Notice { source, allow }) => {
+                            let decision = match allow {
+                                Some(tau_proto::PeerMessageReviewAllow::Message) => {
+                                    "approved this message"
+                                }
+                                Some(tau_proto::PeerMessageReviewAllow::Direction) => {
+                                    "approved this exact pair's reviewed direction"
+                                }
+                                Some(tau_proto::PeerMessageReviewAllow::Conversation) => {
+                                    "approved this exact pair's bidirectional conversation"
+                                }
+                                None => "rejected this message",
+                            };
+                            format!(
+                                "Local coordinator `{}` {decision} (review {}). Separate guidance follows; this is not the original peer message. Communication permission does not authorize execution or override the remote coordinator's review.\n",
+                                source.main_agent_id, source.durable_event_seq
+                            )
+                        }
                         None => String::new(),
                     };
                     let message_text = if let Some(origin) = cli_origin {

@@ -841,6 +841,12 @@ transient runtime observations and never enter semantic replay. See
   `sender_notice`, and `message`. Optional `review_recipient` records the
   intended worker when the actual external recipient is main and acceptance was
   for review, not worker delivery.
+- **`agent.peer_message_review_updated`** — Harness-owned durable side state in
+  the canonical main's journal. Its source names one retained review occurrence;
+  its action records immutable approval scope and optional local guidance,
+  rejection with an explanation, or authenticated outbound acceptance. It creates
+  no provider-context node or activation. Replay restores permissions and receipts
+  without performing delivery.
 - **`agent.message_received`** — Harness-owned immutable recipient-side
   projection for an agent-to-agent or local CLI message. Protocol 10.4 adds
   optional `cli_origin`: one-way or a single-use final-response address. Its
@@ -849,8 +855,9 @@ transient runtime observations and never enter semantic replay. See
   `message_id`, the `sender_id`, optional `sender_session_id` for external
   senders, the receiving `recipient_id`, optional external `sender_notice` and
   recipient-local `recipient_notice`, and `message`. Optional `peer_review`
-  distinguishes a pending main review with its intended worker from a released
-  worker receive linked to the main journal's durable source sequence. Approval
+  distinguishes inbound and outbound main reviews, separate local decision
+  notices, and released worker receives linked to the main journal's durable
+  source sequence. Approval
   preserves the original peer identity, body, and notices. UI subscribers filter,
   summarize, or fully display agent-to-agent message projections according to
   `:set show-messages`. The received projection is the sole model payload; local

@@ -339,6 +339,16 @@ struct AgentTreeIndexes {
     discovery_by_event_seq: HashMap<PersistedAgentEventSeq, tau_proto::DiscoveryContextDelivery>,
     /// Retained worker receipts, independent of branch and provider context.
     released_peer_reviews: HashSet<tau_proto::PeerMessageReviewReference>,
+    /// Immutable decisions retained in the owning main journal.
+    peer_review_decisions:
+        HashMap<tau_proto::PeerMessageReviewReference, tau_proto::PeerMessageReviewAction>,
+    /// Successful outbound acceptance pins any previously unresolved main
+    /// alias.
+    sent_peer_reviews: HashMap<tau_proto::PeerMessageReviewReference, AgentId>,
+    /// Separately delivered local guidance, independent of active branch.
+    peer_review_notices: HashSet<tau_proto::PeerMessageReviewReference>,
+    /// Exact local/remote pairs and directions approved by this main.
+    peer_review_permissions: HashSet<(AgentId, tau_proto::SessionId, AgentId, bool)>,
     /// Publisher-scoped passive operations, retained independently of history
     /// cache residency and rebuilt from every accepted journal occurrence.
     passive_context_operations: HashMap<(tau_proto::ExtensionName, String), blake3::Hash>,
@@ -2797,26 +2807,7 @@ impl AgentTree {
         &self,
         source: &tau_proto::PeerMessageReviewReference,
     ) -> Option<AgentMessageReceived> {
-        if source.main_agent_id != self.agent_id {
-            return None;
-        }
-        let seq = PersistedAgentEventSeq(source.durable_event_seq);
-        let entry = self
-            .node_for_durable_event_seq(seq)
-            .and_then(|node| self.node(node))
-            .map(|node| &node.entry)
-            .or_else(|| {
-                self.pending_context_inputs
-                    .iter()
-                    .find(|input| input.durable_event_seq == seq)
-                    .and_then(|input| input.entry.context())
-            })
-            .or_else(|| {
-                self.pending_inference_inputs
-                    .iter()
-                    .find(|input| input.durable_event_seq == seq)
-                    .map(|input| input.entry.as_ref())
-            })?;
+        let entry = self.peer_review_entry(source)?;
         let AgentEntry::AgentMessage {
             direction: AgentMessageDirection::Inbound,
             message_id,
@@ -2855,6 +2846,180 @@ impl AgentTree {
     #[must_use]
     pub fn has_peer_review_receipt(&self, source: &tau_proto::PeerMessageReviewReference) -> bool {
         self.indexes.released_peer_reviews.contains(source)
+    }
+
+    /// Retrieves a retained occurrence independently of branch selection and
+    /// deferred provider placement. The caller must check its typed review
+    /// kind.
+    #[must_use]
+    pub fn peer_review_entry(
+        &self,
+        source: &tau_proto::PeerMessageReviewReference,
+    ) -> Option<&AgentEntry> {
+        if source.main_agent_id != self.agent_id {
+            return None;
+        }
+        let seq = PersistedAgentEventSeq(source.durable_event_seq);
+        self.node_for_durable_event_seq(seq)
+            .and_then(|node| self.node(node))
+            .map(|node| &node.entry)
+            .or_else(|| {
+                self.pending_context_inputs
+                    .iter()
+                    .find(|input| input.durable_event_seq == seq)
+                    .and_then(|input| input.entry.context())
+            })
+            .or_else(|| {
+                self.pending_inference_inputs
+                    .iter()
+                    .find(|input| input.durable_event_seq == seq)
+                    .map(|input| input.entry.as_ref())
+            })
+    }
+
+    /// Returns the first committed decision; retries cannot broaden or replace
+    /// it.
+    #[must_use]
+    pub fn peer_review_decision(
+        &self,
+        source: &tau_proto::PeerMessageReviewReference,
+    ) -> Option<&tau_proto::PeerMessageReviewAction> {
+        self.indexes.peer_review_decisions.get(source)
+    }
+
+    /// Returns the exact endpoint established by the first outbound acceptance.
+    #[must_use]
+    pub fn peer_review_sent(
+        &self,
+        source: &tau_proto::PeerMessageReviewReference,
+    ) -> Option<&AgentId> {
+        self.indexes.sent_peer_reviews.get(source)
+    }
+
+    /// Whether local guidance for this review has already committed.
+    #[must_use]
+    pub fn has_peer_review_notice(&self, source: &tau_proto::PeerMessageReviewReference) -> bool {
+        self.indexes.peer_review_notices.contains(source)
+    }
+
+    /// Checks only this coordinator's communication permission for an exact
+    /// pair.
+    #[must_use]
+    pub fn peer_review_permits(
+        &self,
+        local: &AgentId,
+        remote_session: &tau_proto::SessionId,
+        remote: &AgentId,
+        outbound: bool,
+    ) -> bool {
+        self.indexes.peer_review_permissions.contains(&(
+            local.clone(),
+            remote_session.clone(),
+            remote.clone(),
+            outbound,
+        ))
+    }
+
+    /// Resolves a previously approved bare destination to its first
+    /// authenticated endpoint. A later bare send is pinned to that exact
+    /// identity, not a wildcard.
+    #[must_use]
+    pub fn peer_review_bound_main(
+        &self,
+        local: &AgentId,
+        session: &tau_proto::SessionId,
+    ) -> Option<&AgentId> {
+        let mut resolved = None;
+        for (source, remote) in &self.indexes.sent_peer_reviews {
+            if let Some(AgentEntry::AgentMessage {
+                sender_id,
+                peer_review:
+                    Some(tau_proto::PeerMessageReview::Outbound {
+                        recipient_session_id,
+                        recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
+                    }),
+                ..
+            }) = self.peer_review_entry(source)
+                && sender_id == local
+                && recipient_session_id == session
+                && self.peer_review_permits(local, session, remote, true)
+            {
+                if resolved.is_some_and(|previous| previous != remote) {
+                    return None;
+                }
+                resolved = Some(remote);
+            }
+        }
+        resolved
+    }
+
+    /// Derives permissions from retained originals, never decision-supplied
+    /// peers.
+    fn fold_peer_review_permission(&mut self, source: &tau_proto::PeerMessageReviewReference) {
+        let Some(tau_proto::PeerMessageReviewAction::Approve { allow, .. }) =
+            self.indexes.peer_review_decisions.get(source)
+        else {
+            return;
+        };
+        if *allow == tau_proto::PeerMessageReviewAllow::Message {
+            return;
+        }
+        let conversation = *allow == tau_proto::PeerMessageReviewAllow::Conversation;
+        let Some((local, session, remote, outbound)) = self.peer_review_pair(source, None) else {
+            return;
+        };
+        let (local, session, remote) = (local.clone(), session.clone(), remote.clone());
+        self.indexes.peer_review_permissions.insert((
+            local.clone(),
+            session.clone(),
+            remote.clone(),
+            outbound,
+        ));
+        if conversation {
+            self.indexes
+                .peer_review_permissions
+                .insert((local, session, remote, !outbound));
+        }
+    }
+
+    /// Borrows exact permission identities for folding and its allocation
+    /// bound. The supplied endpoint is only the authenticated acceptance
+    /// being folded.
+    fn peer_review_pair<'a>(
+        &'a self,
+        source: &tau_proto::PeerMessageReviewReference,
+        resolved: Option<&'a AgentId>,
+    ) -> Option<(&'a AgentId, &'a tau_proto::SessionId, &'a AgentId, bool)> {
+        let AgentEntry::AgentMessage {
+            sender_id,
+            sender_session_id,
+            peer_review,
+            ..
+        } = self.peer_review_entry(source)?
+        else {
+            return None;
+        };
+        match peer_review {
+            Some(tau_proto::PeerMessageReview::Pending { intended_recipient }) => Some((
+                intended_recipient,
+                sender_session_id.as_ref()?,
+                sender_id,
+                false,
+            )),
+            Some(tau_proto::PeerMessageReview::Outbound {
+                recipient_session_id,
+                recipient,
+            }) => {
+                let remote = match recipient {
+                    tau_proto::ExternalAgentMessageRecipient::Exact(remote) => remote,
+                    tau_proto::ExternalAgentMessageRecipient::BareEntrypoint => {
+                        resolved.or_else(|| self.indexes.sent_peer_reviews.get(source))?
+                    }
+                };
+                Some((sender_id, recipient_session_id, remote, true))
+            }
+            _ => None,
+        }
     }
 
     /// Return the single assistant-response node materialized for a durable
@@ -3828,6 +3993,23 @@ impl AgentTree {
 
     fn apply_side_state_event(&mut self, event: &Event) -> bool {
         match event {
+            Event::PeerMessageReviewUpdated(update) => {
+                match &update.action {
+                    tau_proto::PeerMessageReviewAction::Sent { recipient_id, .. } => {
+                        self.indexes
+                            .sent_peer_reviews
+                            .entry(update.source.clone())
+                            .or_insert_with(|| recipient_id.clone());
+                    }
+                    decision => {
+                        self.indexes
+                            .peer_review_decisions
+                            .entry(update.source.clone())
+                            .or_insert_with(|| decision.clone());
+                    }
+                }
+                self.fold_peer_review_permission(&update.source);
+            }
             Event::AgentStarted(started) => self.apply_agent_started(started),
             Event::AgentUserInteractionRecorded(_) => {}
             Event::AgentOuterTurnStarted(started) => {
@@ -4035,6 +4217,11 @@ impl AgentTree {
                     &message.peer_review
                 {
                     self.indexes.released_peer_reviews.insert(source.clone());
+                }
+                if let Some(tau_proto::PeerMessageReview::Notice { source, .. }) =
+                    &message.peer_review
+                {
+                    self.indexes.peer_review_notices.insert(source.clone());
                 }
                 self.record_context_entry(parent, entry, durable_event_seq, false)
             }
@@ -4781,6 +4968,9 @@ impl AgentTree {
         event: &Event,
     ) -> Option<Result<(), AgentEventValidationError>> {
         match event {
+            Event::PeerMessageReviewUpdated(update) => {
+                Some(self.validate_peer_review_update(update))
+            }
             Event::AgentStarted(started) if started.agent_id == self.agent_id => {
                 Some(validate_optional_display_name(&started.display_name))
             }
@@ -4908,6 +5098,86 @@ impl AgentTree {
         }
     }
 
+    /// Rejects invented sources and conflicting decisions before they can grant
+    /// communication permission during live append or cold replay.
+    fn validate_peer_review_update(
+        &self,
+        update: &tau_proto::PeerMessageReviewUpdated,
+    ) -> Result<(), AgentEventValidationError> {
+        let Some(AgentEntry::AgentMessage { peer_review, .. }) =
+            self.peer_review_entry(&update.source)
+        else {
+            return Err(AgentEventValidationError::new(
+                "review source is unavailable",
+            ));
+        };
+        if !matches!(
+            peer_review,
+            Some(
+                tau_proto::PeerMessageReview::Pending { .. }
+                    | tau_proto::PeerMessageReview::Outbound { .. }
+            )
+        ) {
+            return Err(AgentEventValidationError::new(
+                "source is not a pending review",
+            ));
+        }
+        match &update.action {
+            tau_proto::PeerMessageReviewAction::Sent { recipient_id, .. } => {
+                if matches!(peer_review, Some(tau_proto::PeerMessageReview::Outbound {
+                    recipient: tau_proto::ExternalAgentMessageRecipient::Exact(expected), ..
+                }) if expected != recipient_id)
+                {
+                    return Err(AgentEventValidationError::new(
+                        "outbound receipt changed the exact original endpoint",
+                    ));
+                }
+                if !matches!(
+                    peer_review,
+                    Some(tau_proto::PeerMessageReview::Outbound { .. })
+                ) || !matches!(
+                    self.peer_review_decision(&update.source),
+                    Some(tau_proto::PeerMessageReviewAction::Approve { .. })
+                ) || self
+                    .peer_review_sent(&update.source)
+                    .is_some_and(|previous| previous != recipient_id)
+                {
+                    return Err(AgentEventValidationError::new(
+                        "outbound review completion conflicts with retained authority",
+                    ));
+                }
+            }
+            decision => {
+                if self
+                    .peer_review_decision(&update.source)
+                    .is_some_and(|previous| previous != decision)
+                {
+                    return Err(AgentEventValidationError::new(
+                        "review already has a different decision",
+                    ));
+                }
+                let notice = match decision {
+                    tau_proto::PeerMessageReviewAction::Approve { notice, .. } => notice.as_deref(),
+                    tau_proto::PeerMessageReviewAction::Reject { notice } => {
+                        if notice.trim().is_empty() {
+                            return Err(AgentEventValidationError::new(
+                                "rejection requires an explanatory notice",
+                            ));
+                        }
+                        Some(notice.as_str())
+                    }
+                    _ => unreachable!(),
+                };
+                if notice.is_some_and(|notice| notice.len() > 64 * 1024) {
+                    return Err(AgentEventValidationError::new(
+                        "review notice exceeds 64 KiB",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn validate_agent_message_event(
         &self,
         event: &Event,
@@ -4967,19 +5237,34 @@ impl AgentTree {
                     .chain(message.recipient_notice.iter())
                     .all(|_| {
                         message.kind == AgentMessageKind::Message
-                            && message.sender_session_id.is_some()
+                            && (message.sender_session_id.is_some()
+                                || matches!(
+                                    message.peer_review,
+                                    Some(tau_proto::PeerMessageReview::Outbound { .. })
+                                ))
                     });
                 let review_valid = message.peer_review.as_ref().is_none_or(|review| {
                     message.kind == AgentMessageKind::Message
-                        && message.sender_session_id.is_some()
                         && message.cli_origin.is_none()
                         && match review {
                             tau_proto::PeerMessageReview::Pending { intended_recipient } => {
-                                intended_recipient != &message.recipient_id
+                                message.sender_session_id.is_some()
+                                    && intended_recipient != &message.recipient_id
                             }
                             tau_proto::PeerMessageReview::Released { source } => {
-                                source.main_agent_id != message.recipient_id
+                                message.sender_session_id.is_some()
+                                    && source.main_agent_id != message.recipient_id
                                     && !self.has_peer_review_receipt(source)
+                            }
+                            tau_proto::PeerMessageReview::Outbound { .. } => {
+                                message.sender_session_id.is_none()
+                                    && message.sender_id != message.recipient_id
+                            }
+                            tau_proto::PeerMessageReview::Notice { source, .. } => {
+                                message.sender_session_id.is_none()
+                                    && source.main_agent_id == message.sender_id
+                                    && source.main_agent_id != message.recipient_id
+                                    && !self.has_peer_review_notice(source)
                             }
                         }
                 });

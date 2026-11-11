@@ -603,12 +603,14 @@ The same event loop owns optional canonical main construction and bounded peer
 admission under
 [SPEC-session-main-agent](../../../specs/SPEC-session-main-agent.md).
 Bare input uses the bound main rather than a pool of matching-role workers.
-Exact-worker review defaults to enabled, runs after original-target callback
-authentication, and commits to main only. Its ACK and sender history distinguish
-accepted review from worker delivery. The narrow `message_release` host derives immutable facts
-from main's retained occurrence and publishes a linked worker receipt. Precommit
-checks cover original target, canonical main, tool ownership, and current
-admission; postcommit completion never waits for model execution. In-memory
+Worker review defaults to enabled. Inbound review runs after original-target
+callback authentication; outbound worker review runs before network I/O. Both
+retain immutable content in the local canonical main's journal and distinguish
+accepted review from remote or worker delivery. Coordinator decisions grant one
+message, an exact pair's direction, or both directions, or reject with a separate
+local-worker explanation. The decision, optional local guidance, and delivery each commit separately.
+Precommit checks cover the original target, canonical main, tool ownership, and
+current admission; postcommit completion never waits for model execution. In-memory
 continuations are generation-bound. Receipt replay provides source-local retry
 idempotency, while transport and writeback retain best-effort crash ambiguity.
 The committed directional facts, sequence-aware semantic placement, runtime-only

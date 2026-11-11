@@ -8,6 +8,14 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 24.0 and source SDK 0.33.0 add closed peer-review variants for outbound
+retention and local coordinator guidance, plus a durable review-decision event.
+Configured extensions and UIs must rebuild together; old readers cannot decode
+these variants. Inter-harness message RPC remains unchanged; each session
+independently applies its own review gate. Journal framing and ordinary writeback
+crash guarantees remain unchanged. This source revision neither publishes the
+SDK nor activates a runtime.
+
 Protocol 23.4 and source SDK 0.32.0 add optional display-only connection IDs to
 delivered messages. Both SDK acceptance methods require major 23, minor 4 or
 later when the field is present, because older hosts may silently ignore it.

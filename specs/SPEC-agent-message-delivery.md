@@ -41,8 +41,12 @@ An authenticated exact-worker message may commit as a pending review in the
 session main's journal. `peer_review` identifies the intended worker; the actual
 recipient remains main. The sender projection and RPC result identify both and
 must describe acceptance for review, not worker delivery or promised approval.
-Only ordinary remote messages use this policy; local messages, exact-main input,
-watches, CLI input, and tool/control traffic retain their own contracts.
+The same local gate retains a worker's ordinary outbound cross-session request
+before network I/O, including bare-session destinations. Its sender tool reports
+accepted-for-review with `remote_delivery: not_sent`; it never waits for a model
+decision. Incoming bare/exact-main messages and outgoing canonical-main messages
+bypass the worker gate. Local messages, watches, CLI input, and control traffic
+retain their own contracts.
 
 A release reference is the main journal identity plus `durable_event_seq`.
 `message_id` is not a release identity: transport retries may create distinct
@@ -51,17 +55,42 @@ hidden branches and deferred entries, not just current provider context.
 Compaction or head selection does not consume or retarget a retained source.
 
 Only the session's currently available canonical main may release its source.
-Release derives all message facts from retained history and exposes no replacement
-sender, target, body, or notice arguments. Worker delivery preserves the original
-authenticated peer identities and notice snapshots, adding separate typed main
+Release derives all message facts from retained history and accepts no replacement
+sender, target, body, or original-notice arguments. Worker delivery preserves the
+original authenticated peer identities and notice snapshots and adds typed main
 approval metadata. Rendering keeps peer content inside the existing registered
 internal envelope; payload text cannot supply review or approval authority.
 
-The retained worker receive linked to this exact source is the sole completed
-release fact. Live append and cold replay reconstruct the same receipt index,
-independent of active branch selection. A retry with a receipt reports already
-delivered without another append. There is no source-consumed event, persisted
-second payload queue, automatic restart release, or model rerun for review.
+The canonical main commits an immutable decision before dependent delivery.
+`message_release` defaults to one message; `allow: direction` permits the exact
+local/remote agent pair in the reviewed direction, and `allow: conversation`
+permits both directions. These permissions affect only this session's review gate,
+not remote review, transport/project policy, or execution authority. They apply
+to future traffic and the referenced message, not other already-retained reviews.
+There is no grant-management, revocation, or task-lifetime interface.
+
+Exact-agent scopes take effect at decision commit. A bare outbound destination
+remains unchanged for its first approved send; its broader scope remains
+`pending_resolution` until authenticated remote acceptance identifies one exact
+endpoint. A committed outbound receipt pins that identity. Later approved bare
+sends use that exact endpoint, never a session-wide wildcard or replacement main.
+
+Optional release guidance and mandatory rejection explanations are separate
+local-main messages to the local worker: the receiver for inbound reviews and
+the sender for outbound reviews. They use the registered `agent_message` envelope
+and typed review disposition, never the original peer envelope. Guidance commits
+before release of the referenced original. Rejection never delivers that original
+and never sends the explanation to the remote side. An inbound remote sender
+already observed review acceptance; there is no later remote rejection callback.
+
+Decision, local notice receipt, and delivery are independent publication phases.
+Retrying identical decision arguments resumes missing phases; conflicting decisions
+are rejected. A linked worker receive records completed inbound release. A
+main-owned outbound acceptance transition records completed outbound release and
+distinguishes remote review acceptance from worker delivery. Live append and cold
+replay rebuild decisions, permissions and receipts independently of branch selection.
+Replay does not send, release, or rerun a review. A retained notice
+receipt prevents duplicate guidance on retry.
 If the original worker's history is not loaded after restart, release fails
 until you load that worker; it does not open a foreign leased journal, revive a
 worker, claim non-delivery, or consume the source.
@@ -71,10 +100,17 @@ acceptance, including when that completion arrives late. A retry backed by a
 retained worker receipt reports `status: already_delivered`, `receipt: retained`,
 and `new_message: false`; it does not assert current worker liveness.
 
+Both sessions may review the same message: outbound approval finishes when the
+remote receive or review is accepted, without waiting for its coordinator.
+Remote release does not resend through the origin gate. This avoids a cycle of
+coordinator approvals.
+
 Review and release inherit ordinary receive admission, interception validation,
 post-commit completion, and writeback durability. An append lost before durable
 writeback can lose a receipt even if a result escaped. Receipt idempotency depends
 on retained history; it does not guarantee global exactly-once delivery or inference.
+Remote acceptance followed by loss before the local outbound receipt is
+indeterminate; an explicit retry may duplicate remote delivery or paid work.
 
 ## Local CLI messages
 

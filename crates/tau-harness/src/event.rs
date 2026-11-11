@@ -106,6 +106,9 @@ pub(crate) struct ExternalMessageToolCompletedCommand {
     /// Pending sender-authentication entry to remove when the async attempt
     /// ends.
     pub(crate) auth_message_id: tau_proto::AgentMessageId,
+    /// Exact attempt capability, so an old completion cannot retire a retry's
+    /// authentication entry when both reuse the retained logical message ID.
+    pub(crate) auth_capability: String,
     /// Whether an ordinary message needs a sender-side durable projection.
     pub(crate) publish_sent: bool,
     /// Harness-authored sender id for the eventual projection.

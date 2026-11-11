@@ -7,29 +7,44 @@ use tau_proto::{
 
 /// Model-visible operation accepts a retained occurrence reference, never
 /// replacement message facts.
-pub(super) fn tool_spec() -> ToolSpec {
+pub(super) fn tool_spec(reject: bool) -> ToolSpec {
+    let mut parameters = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "reference": {
+                "type": "object",
+                "properties": {
+                    "main_agent_id": {"type": "string", "description": "Canonical main owning the review journal."},
+                    "durable_event_seq": {"type": "integer", "minimum": 0, "description": "Accepted review occurrence sequence."}
+                },
+                "required": ["main_agent_id", "durable_event_seq"],
+                "additionalProperties": false
+            },
+            "notice": {"type": "string", "description": "Separate local-agent guidance, at most 64 KiB. Never edits the original peer message."}
+        },
+        "required": ["reference"],
+        "additionalProperties": false
+    });
+    if reject {
+        parameters["required"] = serde_json::json!(["reference", "notice"]);
+        parameters["properties"]["notice"]["minLength"] = serde_json::json!(1);
+    } else {
+        parameters["properties"]["allow"] = serde_json::json!({
+            "type": "string", "enum": ["message", "direction", "conversation"], "default": "message",
+            "description": "Only this message (default), its exact agent-pair direction, or both directions. Communication permission only; the remote session's gate remains independent."
+        });
+    }
     ToolSpec {
         provider_scope: None,
-        name: ToolName::new(super::MESSAGE_RELEASE_TOOL_NAME),
+        name: ToolName::new(if reject { super::MESSAGE_REJECT_TOOL_NAME } else { super::MESSAGE_RELEASE_TOOL_NAME }),
         model_visible_name: None,
-        description: Some("Approve immutable delivery of one retained peer review.".to_owned()),
+        description: Some(if reject {
+            "Reject one retained peer review and deliver a separate explanation to our local agent."
+        } else {
+            "Approve immutable delivery of a retained inbound or outbound review, optionally allowing this exact pair's direction or conversation and notifying our local agent."
+        }.to_owned()),
         tool_type: ToolType::Function,
-        parameters: Some(serde_json::json!({
-            "type": "object",
-            "properties": {
-                "reference": {
-                    "type": "object",
-                    "properties": {
-                        "main_agent_id": {"type": "string", "description": "Canonical main owning the review journal."},
-                        "durable_event_seq": {"type": "integer", "minimum": 0, "description": "Accepted review occurrence sequence."}
-                    },
-                    "required": ["main_agent_id", "durable_event_seq"],
-                    "additionalProperties": false
-                }
-            },
-            "required": ["reference"],
-            "additionalProperties": false
-        })),
+        parameters: Some(parameters),
         format: None,
         tags: Vec::new(),
         enabled_by_default: true,
@@ -61,6 +76,7 @@ pub(super) fn handle_tool_call(
     conversation_id: &AgentId,
     call: &AgentToolCall,
     visible_tool_name: ToolName,
+    reject: bool,
 ) -> Result<(), HarnessError> {
     host.ensure_internal_tool_tracking(conversation_id, call, &visible_tool_name);
     let mut display = parse_reference(&call.arguments)
@@ -68,27 +84,34 @@ pub(super) fn handle_tool_call(
         .map(|reference| tau_harness::peer_review_release_display(&reference))
         .unwrap_or_default();
     let result = parse_reference(&call.arguments).and_then(|source| {
-        host.release_peer_review(
+        let notice = tau_proto::cbor_text_field(&call.arguments, "notice");
+        let action = if reject {
+            tau_proto::PeerMessageReviewAction::Reject {
+                notice: notice.ok_or_else(|| "rejection requires notice".to_owned())?,
+            }
+        } else {
+            let allow = match tau_proto::cbor_text_field(&call.arguments, "allow")
+                .as_deref()
+                .unwrap_or("message")
+            {
+                "message" => tau_proto::PeerMessageReviewAllow::Message,
+                "direction" => tau_proto::PeerMessageReviewAllow::Direction,
+                "conversation" => tau_proto::PeerMessageReviewAllow::Conversation,
+                _ => return Err("unknown approval scope".to_owned()),
+            };
+            tau_proto::PeerMessageReviewAction::Approve { allow, notice }
+        };
+        host.decide_peer_review(
             conversation_id,
             source,
+            action,
             call.id.clone(),
             visible_tool_name.clone(),
             call.tool_type,
         )
     });
     match result {
-        Ok(false) => {}
-        Ok(true) => {
-            display.info_chips.push("already delivered".to_owned());
-            host.finish_tool_with_cbor_result(
-                conversation_id,
-                call.id.clone(),
-                visible_tool_name,
-                call.tool_type,
-                already_delivered_receipt(),
-                Some(display),
-            )
-        }
+        Ok(()) => {}
         Err(error) => {
             display.status = tau_proto::ToolUseStatus::Error;
             display.status_text = error.lines().next().unwrap_or("err").to_owned();
@@ -110,6 +133,7 @@ pub(super) fn handle_tool_call(
 }
 
 /// Reports retained delivery without claiming current recipient liveness.
+#[cfg(test)]
 pub(super) fn already_delivered_receipt() -> CborValue {
     CborValue::Map(vec![
         (

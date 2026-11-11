@@ -20,6 +20,9 @@ use super::*;
 /// coordinator, and this state has no independent drop side effects.
 #[derive(Default)]
 pub(super) struct PeerMessagingState {
+    /// Live tool continuations for committed review decisions; never replayed.
+    pub(super) reviews:
+        HashMap<tau_proto::PeerMessageReviewReference, super::peer_review::PendingReview>,
     /// One request per CLI socket, with its pinned session generation.
     pub(super) cli_connections: HashMap<tau_proto::ConnectionId, SessionGeneration>,
     /// Single-use local reply capabilities, never restored from journals.
@@ -90,6 +93,13 @@ pub(crate) struct PendingExternalReceiveAck {
 
 /// Live-only completion waiting for one exact peer receive commit.
 pub(crate) enum PendingPeerReceiveCompletion {
+    /// Separate guidance must commit before the reviewed message is released.
+    ReviewNotice {
+        /// Owning retained review and live decision continuation.
+        source: tau_proto::PeerMessageReviewReference,
+        /// Exact tool attempt; a canceled notice cannot consume a later retry.
+        call_id: ToolCallId,
+    },
     /// Main's immutable approval, completed only by the worker receipt commit.
     Release {
         /// Conversation whose live tool invocation authorized the release.

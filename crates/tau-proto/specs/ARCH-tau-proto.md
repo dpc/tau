@@ -1,5 +1,11 @@
 # ARCH-tau-proto: tau-proto architecture
 
+Protocol 24.0 and source SDK 0.33.0 add typed outbound peer reviews, separate local
+decision notices, and main-owned review-decision/completion transitions.
+Closed enum additions require configured peers and UIs to rebuild together.
+Inter-harness message RPC and journal framing are unchanged. See
+[SPEC-agent-message-delivery](../../../specs/SPEC-agent-message-delivery.md).
+
 Protocol 23.4 and source SDK 0.32.0 add optional positive integer connection
 display IDs to delivered facts. The shared renderer substitutes this compact
 handle for the sender reference without changing canonical sender identity.

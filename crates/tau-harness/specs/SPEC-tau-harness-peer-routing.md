@@ -76,9 +76,12 @@ Ordinary remote exact-worker input is reviewed by default. Callback authenticati
 first binds the original exact worker request, including its body and sender
 notice. Only then may target-local `inter_session.review_direct_messages`
 redirect the receive to main, retaining the intended worker in typed metadata.
-Bare and exact-main messages, local exact messages, CLI input, watches, and control
-traffic do not take this path. Disabling review restores exact-worker delivery.
-Mainless sessions remain valid, but worker input with review enabled fails closed there.
+Incoming bare and exact-main messages, local exact messages, CLI input, watches,
+and control traffic do not take this path. Local workers' outgoing ordinary
+cross-session messages are retained by their own main before network submission;
+outgoing main messages bypass this gate. Disabling review restores direct
+communication in both directions. Mainless sessions remain valid, but worker
+traffic requiring review fails closed there.
 Reviewed delivery requires a sender protocol capable of representing the review
 disposition (major 16 or later); older peers fail before main creation/publication.
 Typed message and release receipts use optional headers and an optional payload,
@@ -95,8 +98,11 @@ by its owning journal and accepted event sequence. Release revalidates the origi
 worker, admission, current main authority, tool ownership, and exact retained facts
 at commit. It cannot change sender, body, notices, or target. The worker receives
 original peer provenance plus separate approval metadata. A retained linked worker
-receipt is the only successful-release idempotency fact; there is no source-side
-consumed write. See
+receipt establishes completed inbound release. Main-owned immutable decisions
+carry one-message, exact-direction or exact-conversation approval, or rejection;
+outbound acceptance has a separate main-owned completion fact. Local guidance
+commits separately before release of the referenced message. Both coordinators'
+gates remain independent, and neither waits for the other's model decision. See
 [SPEC-agent-message-delivery](../../../specs/SPEC-agent-message-delivery.md).
 
 After validation and endpoint selection, the target enqueues the exact

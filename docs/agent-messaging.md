@@ -39,9 +39,10 @@ note to another agent or session. Direct-delivery success returns payload-free
 headers: `status: committed`, `msg_id: <actual-message-id>`, and
 `recipient_status: live`.
 This reports harness acceptance and correlation, not inference, reply, or
-completion. Every successful send is recorded as an
-`agent.message_sent` sender projection; agent recipients also get a separate
-`agent.message_received` recipient projection with the same `message_id`.
+completion. A delivered send is recorded as an `agent.message_sent` sender
+projection; agent recipients also get a separate `agent.message_received`
+recipient projection with the same `message_id`. An outbound hold does not yet
+record a successful sender-side projection.
 Reviewed remote input instead reports `status: accepted_for_review`, the actual
 live main recipient, and the intended worker's `pending_review` state.
 These typed tool receipts use optional headers and an optional payload. Injected
@@ -193,26 +194,56 @@ inputs per rolling minute, and 64 KiB per message.
 ### Main review and release
 
 `inter_session.review_direct_messages` defaults to true. Tau authenticates the
-original exact-worker request before committing its review to main. Main sees
-the original sender, body and notice snapshots, the intended worker, and a
-retained occurrence reference. The sender receives an accepted-for-review
-result immediately after that commit; it does not wait for an LLM decision and
-must not report that the worker received the message. Bare-session and exact-main
-messages are ordinary main input. Local exact messages, human CLI messages,
-watches, and control traffic are unchanged.
+original incoming exact-worker request before committing its review to main.
+It also holds local workers' outgoing cross-session messages at their own main
+before sending, including bare-session destinations. Main sees the original
+identities, target, body, notice snapshots and retained occurrence reference.
+The sender gets `accepted_for_review` immediately after retention, without
+waiting for a model decision. An outbound hold adds `remote_delivery: not_sent`.
+Incoming bare-session and exact-main messages and outgoing main messages bypass
+the worker gate. Local messages, human CLI messages, watches and control traffic
+are unchanged.
 
 Only canonical main can approve delivery:
 
 ```text
 message_release({"reference":{"main_agent_id":"main-id","durable_event_seq":42}})
+message_release({"reference":{"main_agent_id":"main-id","durable_event_seq":42},"allow":"conversation","notice":"Coordinate only on this task."})
+message_reject({"reference":{"main_agent_id":"main-id","durable_event_seq":42},"notice":"That communication is outside this task."})
 ```
 
-Copy the reference from the review. There are no replacement sender, worker, body,
-or notice arguments. The worker receives the original peer input with separate
-main approval metadata. Retrying the same retained source returns already
-delivered when its linked worker receipt exists, including after restart.
-Distinct review occurrences can share a logical message ID; approve each by its
-own reference. Restart does not automatically approve or rerun reviews.
+`allow` defaults to `message`. `direction` permits future messages between this
+exact local/remote agent pair in the reviewed direction; `conversation` permits
+both directions. It does not release other already-held messages, bypass the
+remote coordinator or project policy, or authorize execution. There is no separate
+approval-management or revocation interface.
+
+For a bare remote session, the broader allowance remains `pending_resolution`
+until the first successful remote acceptance pins an exact agent. Future sends
+to that approved bare destination use the pinned identity, never a wildcard or
+replacement agent. Exact-agent allowances become `installed` at decision commit.
+Results report this state even if delivery later fails.
+
+`notice` is optional on release and required on rejection. It goes only to our
+local worker: the receiver of an inbound review or sender of an outbound review.
+It is a separate coordinator-authored `agent_message` envelope, committed before
+release of the original. Rejection delivers that explanation but never the
+original message. The remote sender of an already-held inbound message keeps its
+earlier acceptance-for-review result; there is no remote rejection callback.
+
+Copy the reference from the review. Neither tool accepts replacement original
+sender, target, body or configured notices. Decisions are immutable; retries must
+use the same arguments and resume only missing phases. Retained notice and
+delivery receipts prevent duplicate local context. Outbound retry returns
+`already_accepted`; the remote side may still be reviewing the message.
+Distinct review occurrences may share a logical message ID; each has its own
+reference. Restart rebuilds permissions and receipts but never automatically
+approves, sends or reruns a review.
+
+If both sessions review the message, our outbound release finishes at remote
+acceptance, including acceptance for its own review. It does not wait for the
+remote main to decide. Remote release preserves the original worker sender and
+does not send the message back through our outbound gate.
 
 Release fails if main or the original worker is unavailable. If worker history
 was not loaded after restart, load that original worker before retrying; Tau
@@ -220,9 +251,11 @@ does not revive it automatically or substitute another worker. This failure
 does not consume the review or assert that delivery never occurred.
 Receipt idempotency depends on retained history and ordinary writeback durability.
 It does not guarantee global exactly-once delivery, inference, or a reply.
+In particular, losing the local outbound receipt after remote acceptance makes
+an explicit retry indeterminate and may duplicate remote delivery or paid work.
 
-Set `inter_session.review_direct_messages: false` to restore direct remote
-exact-worker delivery, including in a mainless session. With review enabled,
+Set `inter_session.review_direct_messages: false` to restore direct worker
+communication in both directions, including in a mainless session. With review enabled,
 missing main fails closed. Older peer protocols that cannot report reviewed
 acceptance fail rather than claim worker delivery.
 

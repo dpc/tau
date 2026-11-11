@@ -2253,7 +2253,10 @@ impl Harness {
                     Event::AgentMessageReceived(message)
                         if matches!(
                             message.peer_review,
-                            Some(tau_proto::PeerMessageReview::Pending { .. })
+                            Some(
+                                tau_proto::PeerMessageReview::Pending { .. }
+                                    | tau_proto::PeerMessageReview::Outbound { .. }
+                            )
                         ) =>
                     {
                         None

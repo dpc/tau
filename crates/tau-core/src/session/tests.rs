@@ -8,6 +8,7 @@ mod discovery_context;
 mod fold_allocation;
 mod message_acceptance;
 mod partial_provider_error;
+mod peer_review;
 mod tool_output;
 
 /// Retained review lookup is independent of provider placement: it resolves

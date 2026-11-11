@@ -23,6 +23,16 @@ impl EventRenderer {
                     " — approved by @{} (review {})",
                     source.main_agent_id, source.durable_event_seq
                 )),
+                Some(tau_proto::PeerMessageReview::Outbound {
+                    recipient_session_id,
+                    ..
+                }) => Some(format!(
+                    " — outbound review for &{recipient_session_id}; not sent"
+                )),
+                Some(tau_proto::PeerMessageReview::Notice { source, .. }) => Some(format!(
+                    " — local guidance for review {}",
+                    source.durable_event_seq
+                )),
                 None => None,
             },
             _ => None,

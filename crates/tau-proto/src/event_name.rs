@@ -342,6 +342,9 @@ impl EventName {
     pub const AGENT_MESSAGE_SENT: Self = Self::from_static(EventCategory::Agent, "message_sent");
     pub const AGENT_MESSAGE_RECEIVED: Self =
         Self::from_static(EventCategory::Agent, "message_received");
+    /// Local coordinator decision or outbound review completion.
+    pub const AGENT_PEER_MESSAGE_REVIEW_UPDATED: Self =
+        Self::from_static(EventCategory::Agent, "peer_message_review_updated");
     pub const AGENT_STATE: Self = Self::from_static(EventCategory::Agent, "state");
     pub const AGENT_WATCHES_UPDATED: Self =
         Self::from_static(EventCategory::Agent, "watches_updated");

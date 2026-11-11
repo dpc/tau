@@ -987,6 +987,7 @@ impl AgentPublishCompletion {
 /// Interceptors that try to
 /// drop one of these are almost certainly buggy.
 const MUST_PASS_BY_DEFAULT: &[EventName] = &[
+    EventName::AGENT_PEER_MESSAGE_REVIEW_UPDATED,
     // User-message-bearing events: dropping any of these would
     // make the user's input vanish silently while the harness
     // believes the prompt was delivered.
@@ -1174,6 +1175,7 @@ pub(super) fn immutable_protected_fact_was_modified(original: &Event, replacemen
     matches!(
         original,
         Event::StartAgentAccepted(_)
+            | Event::PeerMessageReviewUpdated(_)
             | Event::AgentPassiveContextAppended(_)
             | Event::ExtPassiveContextAppendResult(_)
             | Event::ExtActivityLeaseRequest(_)

@@ -414,7 +414,7 @@ fn build_agent_message_id(
     .expect("Tau-generated agent message id must be valid")
 }
 
-fn next_agent_message_id(sender_id: &AgentId) -> tau_proto::AgentMessageId {
+pub(super) fn next_agent_message_id(sender_id: &AgentId) -> tau_proto::AgentMessageId {
     build_agent_message_id(
         sender_id,
         tau_proto::UnixMicros::now(),
@@ -2463,25 +2463,124 @@ impl Harness {
         kind: tau_proto::AgentMessageKind,
         completion: Option<ExternalMessageToolCompletion>,
     ) -> Result<(), String> {
+        self.publish_external_agent_message_inner(
+            conversation_id,
+            recipient_session_id,
+            recipient,
+            message,
+            kind,
+            completion,
+            None,
+        )
+    }
+
+    /// Dispatches only a main-approved retained outbound message, preserving
+    /// its logical identity and original sender-notice snapshot.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn dispatch_reviewed_external_message(
+        &mut self,
+        conversation_id: &AgentId,
+        recipient_session_id: tau_proto::SessionId,
+        recipient: tau_proto::ExternalAgentMessageRecipient,
+        message: String,
+        completion: Option<ExternalMessageToolCompletion>,
+        message_id: tau_proto::AgentMessageId,
+        sender_notice: Option<tau_proto::InterSessionNotice>,
+    ) -> Result<(), String> {
+        self.publish_external_agent_message_inner(
+            conversation_id,
+            recipient_session_id,
+            recipient,
+            message,
+            tau_proto::AgentMessageKind::Message,
+            completion,
+            Some((message_id, sender_notice)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn publish_external_agent_message_inner(
+        &mut self,
+        conversation_id: &AgentId,
+        recipient_session_id: tau_proto::SessionId,
+        recipient: tau_proto::ExternalAgentMessageRecipient,
+        message: String,
+        kind: tau_proto::AgentMessageKind,
+        completion: Option<ExternalMessageToolCompletion>,
+        retained: Option<(
+            tau_proto::AgentMessageId,
+            Option<tau_proto::InterSessionNotice>,
+        )>,
+    ) -> Result<(), String> {
         let permit = PeerIoPermit::outbound()
             .ok_or_else(|| "peer message I/O is busy; retry later".to_owned())?;
         let sender_id = self
             .ensure_agent_id_for_agent(conversation_id)
             .ok_or_else(|| "sender agent no longer exists".to_owned())?;
-        let message_id = next_agent_message_id(&sender_id);
+        let recipient = if retained.is_none()
+            && matches!(
+                recipient,
+                tau_proto::ExternalAgentMessageRecipient::BareEntrypoint
+            ) {
+            self.main_agent_id()
+                .and_then(|main| self.session_runtime.agent_store.agent(main.as_str()))
+                .and_then(|tree| tree.peer_review_bound_main(&sender_id, &recipient_session_id))
+                .cloned()
+                .map(tau_proto::ExternalAgentMessageRecipient::Exact)
+                .unwrap_or(recipient)
+        } else {
+            recipient
+        };
+        let message_id = retained
+            .as_ref()
+            .map(|(id, _)| id.clone())
+            .unwrap_or_else(|| next_agent_message_id(&sender_id));
         let request_id = format!("external-{message_id}");
         let capability =
             random_external_message_capability(&mut self.agent_runtime.agent_registry.id_rng);
         let publish_sent = kind == tau_proto::AgentMessageKind::Message;
-        let sender_notice = publish_sent
-            .then(|| {
-                self.config
-                    .accepted_harness_settings
-                    .inter_session
-                    .outgoing_notice
-                    .clone()
-            })
-            .flatten();
+        let sender_notice = retained
+            .as_ref()
+            .map(|(_, notice)| notice.clone())
+            .unwrap_or_else(|| {
+                publish_sent
+                    .then(|| {
+                        self.config
+                            .accepted_harness_settings
+                            .inter_session
+                            .outgoing_notice
+                            .clone()
+                    })
+                    .flatten()
+            });
+        let allowed = match &recipient {
+            tau_proto::ExternalAgentMessageRecipient::Exact(remote) => {
+                self.peer_review_permits(&sender_id, &recipient_session_id, remote, true)
+            }
+            tau_proto::ExternalAgentMessageRecipient::BareEntrypoint => false,
+        };
+        if retained.is_none()
+            && publish_sent
+            && self
+                .config
+                .accepted_harness_settings
+                .inter_session
+                .review_direct_messages
+            && self.main_agent_id() != Some(&sender_id)
+            && !allowed
+        {
+            let completion = completion
+                .ok_or_else(|| "outbound review requires a live message tool".to_owned())?;
+            return self.retain_outbound_review(
+                sender_id,
+                recipient_session_id,
+                recipient,
+                message_id,
+                sender_notice,
+                message,
+                completion,
+            );
+        }
         self.peer_messaging.pending_external_message_auth.insert(
             message_id.clone(),
             PendingExternalAgentMessageAuth {
@@ -2538,6 +2637,7 @@ impl Harness {
                             protocol_warning,
                             details: completion.details,
                             auth_message_id,
+                            auth_capability: request.capability.clone(),
                             publish_sent,
                             sender_id: request.sender_id.clone(),
                             recipient_session_id: request.recipient_session_id.clone(),
@@ -2793,7 +2893,13 @@ impl Harness {
         }
         match &request.recipient {
             tau_proto::ExternalAgentMessageRecipient::Exact(worker)
-                if self.main_agent_id() != Some(worker) =>
+                if self.main_agent_id() != Some(worker)
+                    && !self.peer_review_permits(
+                        worker,
+                        &request.sender_session_id,
+                        &request.sender_id,
+                        false,
+                    ) =>
             {
                 Some(worker.clone())
             }

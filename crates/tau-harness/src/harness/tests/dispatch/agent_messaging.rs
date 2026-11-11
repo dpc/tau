@@ -126,6 +126,7 @@ fn external_message_terminal_preserves_compact_metadata() {
                     },
                     protocol_warning: None,
                     details: call.arguments,
+                    auth_capability: String::new(),
                     auth_message_id: tau_proto::AgentMessageId::parse("metadata-message")
                         .expect("id"),
                     publish_sent: true,
@@ -1001,6 +1002,10 @@ fn external_message_send_failure_does_not_publish_sent_projection() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("start");
+    h.config
+        .accepted_harness_settings
+        .inter_session
+        .review_direct_messages = false;
     let cid = ensure_test_user_agent(&mut h);
     let call_id: tau_proto::ToolCallId = "external-message-call".into();
     h.tool_routing
@@ -1072,6 +1077,10 @@ fn external_message_send_failure_does_not_publish_sent_projection() {
 fn external_send_snapshots_configured_outgoing_notice_for_authentication() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
+    h.config
+        .accepted_harness_settings
+        .inter_session
+        .review_direct_messages = false;
     let cid = ensure_test_user_agent(&mut h);
     h.config
         .accepted_harness_settings
@@ -1128,6 +1137,7 @@ fn external_message_no_receiver_failure_is_actionable_to_caller() {
                 )),
                 protocol_warning: None,
                 details: CborValue::Null,
+                auth_capability: String::new(),
                 auth_message_id: tau_proto::AgentMessageId::parse("no-receiver-message")
                     .expect("test identifier must satisfy its grammar"),
                 publish_sent: true,
@@ -1185,6 +1195,7 @@ fn external_message_major_skew_warning_headers_real_failure() {
                 )),
                 protocol_warning: Some(warning.to_owned()),
                 details: CborValue::Null,
+                auth_capability: String::new(),
                 auth_message_id: tau_proto::AgentMessageId::parse("skew-failure-message")
                     .expect("test identifier must satisfy its grammar"),
                 publish_sent: true,
@@ -1243,6 +1254,7 @@ fn external_message_major_skew_warning_headers_success() {
                 }),
                 protocol_warning: Some(warning.to_owned()),
                 details: CborValue::Null,
+                auth_capability: String::new(),
                 auth_message_id: tau_proto::AgentMessageId::parse("skew-success-message")
                     .expect("test identifier must satisfy its grammar"),
                 publish_sent: true,
@@ -1346,6 +1358,7 @@ fn external_message_success_results_hide_bare_recipient_start_state() {
                     }),
                     protocol_warning: None,
                     details: CborValue::Null,
+                    auth_capability: String::new(),
                     auth_message_id: tau_proto::AgentMessageId::parse(message_id)
                         .expect("test identifier must satisfy its grammar"),
                     publish_sent: true,

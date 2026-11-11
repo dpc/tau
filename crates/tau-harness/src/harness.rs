@@ -1681,6 +1681,7 @@ mod output_length_continuation_reducer;
 mod passive_context;
 mod peer_messaging;
 mod peer_reports;
+mod peer_review;
 mod prepared_automatic_compaction_decision;
 mod prepared_ordinary_provider_terminal;
 mod prepared_output_length_continuation;

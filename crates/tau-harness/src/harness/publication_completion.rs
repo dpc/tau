@@ -2142,6 +2142,11 @@ impl Harness {
             return true;
         };
         let completion_live = match &pending.completion {
+            PendingPeerReceiveCompletion::ReviewNotice { source, call_id } => {
+                self.review_continuation_is_live(source)
+                    && self.review_tool_matches(source, call_id)
+                    && self.review_notice_matches(source, &pending.expected_receive.message_id)
+            }
             PendingPeerReceiveCompletion::Release {
                 conversation_id,
                 call_id,
@@ -2189,6 +2194,11 @@ impl Harness {
                             PendingPeerReceiveCompletion::Release { .. }
                         ) && agent_id == &pending.recipient_id
                     }
+                    Some(tau_proto::PeerMessageReview::Notice { source, .. }) => {
+                        matches!(&pending.completion, PendingPeerReceiveCompletion::ReviewNotice { source: expected, .. } if expected == source)
+                            && agent_id == &pending.recipient_id
+                    }
+                    Some(tau_proto::PeerMessageReview::Outbound { .. }) => false,
                 }
             }
             tau_proto::ExternalAgentMessageRecipient::BareEntrypoint => {
@@ -2250,6 +2260,12 @@ impl Harness {
         error: &str,
         failure: tau_proto::ExternalAgentMessageFailure,
     ) {
+        if let Event::PeerMessageReviewUpdated(update) = event {
+            if self.review_update_matches(update) {
+                self.fail_peer_review(&update.source, error);
+            }
+            return;
+        }
         let Some(message_id) = Self::pending_external_receive_message_id(event) else {
             return;
         };
@@ -2267,12 +2283,25 @@ impl Harness {
             return;
         }
         match pending.completion {
+            PendingPeerReceiveCompletion::ReviewNotice { source, call_id } => {
+                if self.review_tool_matches(&source, &call_id)
+                    && self.review_notice_matches(&source, &pending.expected_receive.message_id)
+                {
+                    self.fail_peer_review(&source, error);
+                }
+            }
             PendingPeerReceiveCompletion::Release {
                 conversation_id,
                 call_id,
                 tool_name,
                 tool_type,
             } => {
+                if let Some(tau_proto::PeerMessageReview::Released { source }) =
+                    &pending.expected_receive.peer_review
+                    && self.review_tool_matches(source, &call_id)
+                {
+                    self.peer_messaging.reviews.remove(source);
+                }
                 let display = match &pending.expected_receive.peer_review {
                     Some(tau_proto::PeerMessageReview::Released { source }) => {
                         let mut display = crate::peer_review_release_display(source);
@@ -2353,12 +2382,26 @@ impl Harness {
             return;
         };
         match pending.completion {
+            PendingPeerReceiveCompletion::ReviewNotice { source, call_id } => {
+                if self.review_tool_matches(&source, &call_id)
+                    && self.review_notice_matches(&source, &pending.expected_receive.message_id)
+                {
+                    self.advance_peer_review(&source);
+                }
+            }
             PendingPeerReceiveCompletion::Release {
                 conversation_id,
                 call_id,
                 tool_name,
                 tool_type,
             } => {
+                if let Some(tau_proto::PeerMessageReview::Released { source }) =
+                    &pending.expected_receive.peer_review
+                    && self.review_tool_matches(source, &call_id)
+                {
+                    self.finish_peer_review(source, "delivered", true);
+                    return;
+                }
                 let display = match &pending.expected_receive.peer_review {
                     Some(tau_proto::PeerMessageReview::Released { source }) => {
                         let mut display = crate::peer_review_release_display(source);
@@ -2411,6 +2454,28 @@ impl Harness {
                 message,
                 display,
             } => {
+                if matches!(
+                    pending.expected_receive.peer_review,
+                    Some(tau_proto::PeerMessageReview::Outbound { .. })
+                ) {
+                    self.finish_harness_owned_tool_with_cbor_result(
+                        &conversation_id,
+                        call_id,
+                        tool_name,
+                        tool_type,
+                        tau_proto::CborValue::Map(vec![
+                            ("status".into(), "accepted_for_review".into()),
+                            ("msg_id".into(), message_id.to_string().into()),
+                            (
+                                "review_main".into(),
+                                pending.recipient_id.to_string().into(),
+                            ),
+                            ("remote_delivery".into(), "not_sent".into()),
+                        ]),
+                        Some(*display),
+                    );
+                    return;
+                }
                 self.publish_for_agent_from(
                     &conversation_id,
                     Some(crate::harness::harness_connection_id()),
@@ -5453,6 +5518,7 @@ impl Harness {
             Event::ExtPassiveContextAppendResult(result) => Some(result.agent_id.clone()),
             Event::AgentMessageSent(message) => Some(message.sender_id.clone()),
             Event::AgentMessageReceived(message) => Some(message.recipient_id.clone()),
+            Event::PeerMessageReviewUpdated(update) => Some(update.source.main_agent_id.clone()),
             Event::AgentHeadMoved(moved) => Some(moved.agent_id.clone()),
             Event::ProviderResponseFinished(finished) => Some(finished.agent_id.clone()),
             Event::ProviderStandaloneExecutionAccounted(accounted) => {

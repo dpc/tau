@@ -2448,7 +2448,9 @@ impl Harness {
             self.commit_message_fact(source, event);
             return;
         }
-        if !self.validate_pending_external_receive_before_commit(&event) {
+        if !self.validate_peer_review_update(&event)
+            || !self.validate_pending_external_receive_before_commit(&event)
+        {
             return;
         }
         if !self.synchronized_inference_checkpoint_has_live_owner(&event, sync_head_for.as_ref()) {
@@ -3342,6 +3344,7 @@ impl Harness {
             }
         }
         self.complete_pending_external_receive(&event);
+        self.complete_peer_review_update(&event);
         if let Some(owner) = ui_interaction.take() {
             self.commit_ui_interaction(*owner);
         }

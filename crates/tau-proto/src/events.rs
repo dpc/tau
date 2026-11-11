@@ -2218,11 +2218,76 @@ pub enum PeerMessageReview {
         /// Exact worker authenticated in the original peer request.
         intended_recipient: AgentId,
     },
+    /// A local worker's outbound message retained by its own main before I/O.
+    Outbound {
+        /// Remote session originally addressed by the worker.
+        recipient_session_id: SessionId,
+        /// Original remote destination, including an unresolved main alias.
+        recipient: crate::ExternalAgentMessageRecipient,
+    },
+    /// A separate local-main message explaining an approval or rejection.
+    Notice {
+        /// Retained review to which this notice belongs.
+        source: PeerMessageReviewReference,
+        /// Approved communication scope, or `None` for rejection.
+        allow: Option<PeerMessageReviewAllow>,
+    },
     /// Main approved the original immutable review occurrence.
     Released {
         /// Retained occurrence whose facts were copied without editing.
         source: PeerMessageReviewReference,
     },
+}
+
+/// Permission granted by one local coordinator for one retained review.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerMessageReviewAllow {
+    /// Release only the referenced message.
+    #[default]
+    Message,
+    /// Permit subsequent messages in the reviewed direction for this exact
+    /// pair.
+    Direction,
+    /// Permit both directions between this exact local and remote agent.
+    Conversation,
+}
+
+/// Immutable local decision, separate from the original message and its
+/// notices.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PeerMessageReviewAction {
+    /// Authorize delivery and optionally subsequent exact-pair communication.
+    Approve {
+        /// Extent of the permission, never an execution authorization.
+        allow: PeerMessageReviewAllow,
+        /// Optional separate guidance for our own worker.
+        notice: Option<String>,
+    },
+    /// Refuse delivery and explain the refusal to our own worker.
+    Reject {
+        /// Required explanatory local notice.
+        notice: String,
+    },
+    /// Record the peer's acceptance of a released outbound message.
+    Sent {
+        /// Exact original endpoint, not a remote review coordinator.
+        recipient_id: AgentId,
+        /// Whether the peer retained the message at its own independent review
+        /// gate instead of delivering it to the addressed worker.
+        pending_review: bool,
+    },
+}
+
+/// One committed transition of a retained review in its owning main journal.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerMessageReviewUpdated {
+    /// Journal and occurrence identifying the immutable original message.
+    pub source: PeerMessageReviewReference,
+    /// Decision or outbound completion established by this transition.
+    pub action: PeerMessageReviewAction,
 }
 
 /// A harness-authored durable sender-side projection of a message sent by one
@@ -7519,6 +7584,8 @@ pub enum Event {
     AgentMessageSent(AgentMessageSent),
     #[serde(rename = "agent.message_received")]
     AgentMessageReceived(AgentMessageReceived),
+    #[serde(rename = "agent.peer_message_review_updated")]
+    PeerMessageReviewUpdated(PeerMessageReviewUpdated),
     #[serde(rename = "extension.event")]
     ExtensionEvent(CustomEvent),
     #[serde(rename = "provider.models_declared")]
@@ -8017,6 +8084,7 @@ impl Event {
             Self::StartAgentResult(_) => EventName::AGENT_START_RESULT,
             Self::AgentMessageSent(_) => EventName::AGENT_MESSAGE_SENT,
             Self::AgentMessageReceived(_) => EventName::AGENT_MESSAGE_RECEIVED,
+            Self::PeerMessageReviewUpdated(_) => EventName::AGENT_PEER_MESSAGE_REVIEW_UPDATED,
             _ => return None,
         }
         .into()

@@ -259,6 +259,13 @@ impl AgentTree {
                     .saturating_add(self.context_allocation_charge(parent, false, &mut additions));
             }
             Event::AgentMessageReceived(message) => {
+                if let Some(tau_proto::PeerMessageReview::Notice { source, .. }) =
+                    &message.peer_review
+                {
+                    charge = charge
+                        .saturating_add(set_growth(&self.indexes.peer_review_notices, 1))
+                        .saturating_add(owned_value(source));
+                }
                 charge = charge
                     .saturating_add(owned_value(message))
                     .saturating_add(self.context_allocation_charge(parent, false, &mut additions));
@@ -269,6 +276,29 @@ impl AgentTree {
                         .saturating_add(owned_value(source))
                         .saturating_add(set_growth(&self.indexes.released_peer_reviews, 1));
                 }
+            }
+            Event::PeerMessageReviewUpdated(update) => {
+                let (index_growth, resolved) = match &update.action {
+                    tau_proto::PeerMessageReviewAction::Sent { recipient_id, .. } => (
+                        map_growth(&self.indexes.sent_peer_reviews, 1),
+                        Some(recipient_id),
+                    ),
+                    _ => (map_growth(&self.indexes.peer_review_decisions, 1), None),
+                };
+                let pair_clones = self.peer_review_pair(&update.source, resolved).map_or(
+                    0,
+                    |(local, session, remote, _)| {
+                        owned_value(local)
+                            .saturating_add(owned_value(session))
+                            .saturating_add(owned_value(remote))
+                            .saturating_mul(2)
+                    },
+                );
+                charge = charge
+                    .saturating_add(index_growth)
+                    .saturating_add(set_growth(&self.indexes.peer_review_permissions, 2))
+                    .saturating_add(owned_value(update))
+                    .saturating_add(pair_clones);
             }
             Event::AgentCompactionTriggered(_) => additions.nodes = 1,
             Event::AgentCompacted(compacted) => {

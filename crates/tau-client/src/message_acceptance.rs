@@ -81,14 +81,16 @@ impl MessageAcceptanceClient {
     ) -> Result<String, ClientError> {
         validate_version(harness_protocol_version)?;
         if report.connection_id.is_some()
-            && !harness_protocol_version.is_some_and(|version| version.minor >= 4)
+            && !harness_protocol_version
+                .is_some_and(|version| version.major == 24 || version.minor >= 4)
         {
             return Err(ClientError::handler(
                 "connection display IDs require harness protocol 23.4 or later in major 23",
             ));
         }
         if report.incoming_notice.is_some()
-            && !harness_protocol_version.is_some_and(|version| version.minor >= 3)
+            && !harness_protocol_version
+                .is_some_and(|version| version.major == 24 || version.minor >= 3)
         {
             return Err(ClientError::handler(
                 "incoming notices require harness protocol 23.3 or later in major 23",
@@ -114,9 +116,11 @@ impl MessageAcceptanceClient {
 
 /// Gate the new wire shape before any output on older or unknown runtimes.
 fn validate_version(version: Option<ProtocolVersion>) -> Result<(), ClientError> {
-    if !version.is_some_and(|version| version.major == 23 && version.minor >= 2) {
+    if !version
+        .is_some_and(|version| version.major == 24 || (version.major == 23 && version.minor >= 2))
+    {
         return Err(ClientError::handler(
-            "canonical message acceptance requires harness protocol 23.2 or later in major 23",
+            "canonical message acceptance requires harness protocol 24 or 23.2 and later in major 23",
         ));
     }
     Ok(())

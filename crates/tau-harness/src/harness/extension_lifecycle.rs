@@ -1404,7 +1404,10 @@ impl Harness {
     }
 
     pub(super) fn is_peer_forbidden_harness_fact(event: &Event) -> bool {
-        if matches!(event, Event::ToolOutputUpdated(_)) {
+        if matches!(
+            event,
+            Event::ToolOutputUpdated(_) | Event::PeerMessageReviewUpdated(_)
+        ) {
             return true;
         }
         // Peer intake rejects the same harness-owned facts that interception

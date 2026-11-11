@@ -1208,19 +1208,25 @@ impl<'a> InternalToolHost<'a> {
         )
     }
 
-    /// Release one immutable review as canonical main. Returns true only when a
-    /// retained worker receipt already records delivery; queued commits finish
-    /// the tool asynchronously.
-    pub fn release_peer_review(
+    /// Decide one retained review as canonical main. Durable decision and
+    /// delivery callbacks finish the tool, including retained-receipt retries.
+    pub fn decide_peer_review(
         &mut self,
         conversation_id: &AgentId,
         source: tau_proto::PeerMessageReviewReference,
+        action: tau_proto::PeerMessageReviewAction,
         call_id: ToolCallId,
         tool_name: ToolName,
         tool_type: tau_proto::ToolType,
-    ) -> Result<bool, String> {
-        self.harness
-            .release_peer_review(conversation_id, source, call_id, tool_name, tool_type)
+    ) -> Result<(), String> {
+        self.harness.decide_peer_review(
+            conversation_id,
+            source,
+            action,
+            call_id,
+            tool_name,
+            tool_type,
+        )
     }
 
     /// Publish an agent-to-agent message from a conversation.
