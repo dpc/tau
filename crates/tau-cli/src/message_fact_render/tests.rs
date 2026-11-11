@@ -1,11 +1,63 @@
 //! Rendering tests for committed canonical external-message facts.
 
+use std::num::NonZeroU64;
+
 use tau_proto::{
     CborValue, MessageDeleted, MessageDelivered, MessageEdited, MessageExtensionData,
     MessageFactId, MessageReactionAdded, MessageReactionRemoved, MessageSent,
 };
 
 use super::*;
+
+/// Connection hints replace opaque sender endpoints in both UI modes without
+/// changing canonical facts; human labels still win and missing hints fall
+/// back.
+#[test]
+fn delivered_connection_heading_precedence_preserves_canonical_fact() {
+    let endpoint = "ed25519:0123456789abcdef0123456789abcdef/remote-agent";
+    for (display, connection, expected) in [
+        (Some("Alice"), Some(7), "Alice"),
+        (None, Some(7), "connection:7"),
+        (Some(" \t\n"), Some(7), "connection:7"),
+        (None, None, endpoint),
+        (Some(" \t\n"), None, endpoint),
+    ] {
+        let mut event = representative_facts()
+            .into_iter()
+            .next()
+            .expect("delivered fixture");
+        let Event::MessageDelivered(fact) = &mut event else {
+            unreachable!("first fixture is delivered")
+        };
+        fact.sender.stable_id = endpoint.to_owned();
+        fact.sender.display_name = display.map(str::to_owned);
+        fact.connection_id = connection.and_then(NonZeroU64::new);
+        let original = event.clone();
+        for verbose in [false, true] {
+            let heading = render(&event, MessageFactTargetContext::Implied, verbose)
+                .expect("delivered heading");
+            let expected = if verbose {
+                escape_quoted(expected)
+            } else {
+                compact_metadata(expected)
+            };
+            assert!(
+                heading.contains(&format!("from \"{expected}\"")),
+                "{heading}"
+            );
+            if connection.is_some() {
+                assert!(!heading.contains(endpoint), "{heading}");
+                assert!(!heading.contains("ed25519"), "{heading}");
+            }
+        }
+        let recorded_at = tau_proto::UnixMicros::new(1_700_000_000_000_000);
+        assert_eq!(
+            render_delivery(tau_proto::EventDelivery::live(recorded_at, event.clone())),
+            render_delivery(tau_proto::EventDelivery::replay(recorded_at, event.clone()))
+        );
+        assert_eq!(event, original);
+    }
+}
 
 /// Build the six representative valid facts used to compare distinct UI
 /// operations and live/replay-stable output.

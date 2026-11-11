@@ -215,11 +215,15 @@ pub(super) fn render(
         output.push(' ');
         output.push_str(preposition);
         output.push_str(" \"");
-        let name = preferred_party_name(party);
+        let connection_id = match &view {
+            UiMessageFact::Delivered(fact) => fact.connection_id,
+            _ => None,
+        };
+        let name = preferred_party_name(party, connection_id);
         output.push_str(&if verbose {
-            escape_quoted(name)
+            escape_quoted(&name)
         } else {
-            compact_metadata(name).replace('"', r#"\""#)
+            compact_metadata(&name).replace('"', r#"\""#)
         });
         output.push('"');
     }
@@ -281,13 +285,22 @@ fn push_compact_context_value(output: &mut String, value: &str) {
     }
 }
 
-/// Choose a participant's useful display label, or its stable ID as fallback.
-fn preferred_party_name(party: &MessageParty) -> &str {
-    party
+/// Prefer a human label, then a delivered connection handle, then canonical ID.
+fn preferred_party_name(
+    party: &MessageParty,
+    connection_id: Option<std::num::NonZeroU64>,
+) -> std::borrow::Cow<'_, str> {
+    if let Some(display) = party
         .display_name
         .as_deref()
         .filter(|display| useful_display(display))
-        .unwrap_or(&party.stable_id)
+    {
+        return display.into();
+    }
+    if let Some(connection_id) = connection_id {
+        return format!("connection:{connection_id}").into();
+    }
+    party.stable_id.as_str().into()
 }
 
 /// Choose a conversation display, alias, or stable ID in decreasing preference.
