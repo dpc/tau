@@ -1135,6 +1135,7 @@ dependencies = [
  "dpc-tau-session-inspect",
  "dpc-tau-skills",
  "dpc-tau-socket",
+ "dpc-tau-template",
  "dpc-tau-util-fs-err",
  "fs2",
  "handlebars",
@@ -1372,6 +1373,14 @@ dependencies = [
  "dpc-tau-proto",
  "rustix 0.38.44",
  "tempfile",
+]
+
+[[package]]
+name = "dpc-tau-template"
+version = "0.1.0"
+dependencies = [
+ "handlebars",
+ "serde_json",
 ]
 
 [[package]]

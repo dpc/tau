@@ -1,7 +1,6 @@
 # Extension SDK releases
 
-Tau publishes the minimum Rust SDK closure needed to build standalone
-extensions:
+The Rust SDK packages needed to build standalone extensions are:
 
 | Package | Direct internal package dependencies |
 | --- | --- |
@@ -9,14 +8,30 @@ extensions:
 | `dpc-tau-blocking-notify-channel` | none |
 | `dpc-tau-proto` | `dpc-tau-actions` |
 | `dpc-tau-client` | `dpc-tau-blocking-notify-channel`, `dpc-tau-proto` |
+| `dpc-tau-template` (optional) | none |
 
-These four SDK packages retain Rust 1.91 support even though the complete Tau
-workspace requires stable Rust 1.97 or newer.
+These five SDK packages support Rust 1.91; the complete Tau workspace requires
+stable Rust 1.97 or newer.
 
 When a release changes the complete closure, publish `dpc-tau-actions` and
 `dpc-tau-blocking-notify-channel` first, followed by `dpc-tau-proto`, then
 `dpc-tau-client`. Rust source continues to import these packages as
 `tau_actions`, `tau_blocking_notify_channel`, `tau_proto`, and `tau_client`.
+The optional `dpc-tau-template` package is imported as `tau_template` and can be
+published independently; neither the client nor protocol depends on it.
+
+### Shared templates 0.1.0
+
+`dpc-tau-template` 0.1.0 is unpublished. It extracts strict, unescaped
+Handlebars rendering and identity-helper argument handling. The random helper
+retains Tau's permissive length syntax; the stable helper requires exactly one
+unsigned length from 1 to 64 and rejects hash arguments. Callbacks receive the
+root render context and own generation. The crate imposes no alphabet, randomness,
+stable derivation, or identity registry.
+
+This independent package does not change the protocol or require a client/proto
+version bump. Package readiness checks include its archive and a fresh Rust 1.91
+consumer. Registry-only acceptance must also pass after publication.
 
 ## Package and protocol versions
 

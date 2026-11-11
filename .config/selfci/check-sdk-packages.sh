@@ -20,6 +20,7 @@ packages=(
   dpc-tau-blocking-notify-channel
   dpc-tau-proto
   dpc-tau-client
+  dpc-tau-template
 )
 msrv_nixpkgs=github:NixOS/nixpkgs/b6018f87da91d19d0ab4cf979885689b469cdd41
 
@@ -70,6 +71,7 @@ manifest = tomllib.loads(pathlib.Path(sys.argv[2]).read_text())
 
 expected_internal_dependencies = {
     "dpc-tau-actions": {},
+    "dpc-tau-template": {},
     "dpc-tau-blocking-notify-channel": {},
     "dpc-tau-proto": {
         "dpc-tau-actions": "=0.1.0",
@@ -140,6 +142,8 @@ tau-actions = { package = "dpc-tau-actions", version = "=${versions[dpc-tau-acti
 tau-blocking-notify-channel = { package = "dpc-tau-blocking-notify-channel", version = "=${versions[dpc-tau-blocking-notify-channel]}" }
 tau-client = { package = "dpc-tau-client", version = "=${versions[dpc-tau-client]}" }
 tau-proto = { package = "dpc-tau-proto", version = "=${versions[dpc-tau-proto]}" }
+tau-template = { package = "dpc-tau-template", version = "=${versions[dpc-tau-template]}" }
+serde_json = "1"
 
 [build-dependencies]
 tau-client = { package = "dpc-tau-client", version = "=${versions[dpc-tau-client]}", features = ["build"] }
@@ -153,6 +157,7 @@ dpc-tau-actions = { path = "$tmp/packages/dpc-tau-actions-${versions[dpc-tau-act
 dpc-tau-blocking-notify-channel = { path = "$tmp/packages/dpc-tau-blocking-notify-channel-${versions[dpc-tau-blocking-notify-channel]}" }
 dpc-tau-client = { path = "$tmp/packages/dpc-tau-client-${versions[dpc-tau-client]}" }
 dpc-tau-proto = { path = "$tmp/packages/dpc-tau-proto-${versions[dpc-tau-proto]}" }
+dpc-tau-template = { path = "$tmp/packages/dpc-tau-template-${versions[dpc-tau-template]}" }
 EOF
 fi
 
@@ -162,6 +167,20 @@ fn main() {
 }
 EOF
 cat >"$tmp/consumer/src/lib.rs" <<'EOF'
+/// Checks the standalone template archive and its callback context on the SDK MSRV.
+#[test]
+fn packaged_templates_share_strict_rendering_and_identity_helpers() {
+    let mut renderer = tau_template::renderer();
+    tau_template::register_stable_alphanumeric(&mut renderer, |len, context| {
+        Ok(context.data()["owner"].as_str().expect("owner").repeat(len))
+    });
+    tau_template::register_random_alphanumeric(&mut renderer, |len, _| Ok("X".repeat(len)));
+    let context = serde_json::json!({"owner": "a", "role": "<role>"});
+    assert_eq!(renderer.render_template("{{role}}-{{stable_alphanumeric 4}}-{{random_alphanumeric}}", &context).unwrap(), "<role>-aaaa-XXXXXX");
+    assert!(renderer.render_template("{{missing}}", &context).is_err());
+    assert!(renderer.render_template("{{stable_alphanumeric 0}}", &context).is_err());
+}
+
 /// Archives capture the caller package version without borrowing SDK provenance.
 #[test]
 fn packaged_sdk_captures_consumer_build_identity() {

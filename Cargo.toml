@@ -35,6 +35,7 @@ members = [
   "crates/tau-socket",
   "crates/tau-summary-eval",
   "crates/tau-supervisor",
+  "crates/tau-template",
   "crates/tau-term-screen",
   "crates/tau-test-support",
   "crates/tau-themes",
@@ -69,6 +70,7 @@ unwrap_used = "deny"
 httpdate = "1.0.3"
 proptest = "1.7"
 tau-shell-interaction = { package = "dpc-tau-shell-interaction", path = "crates/tau-shell-interaction", version = "=0.3.0" }
+tau-template = { package = "dpc-tau-template", path = "crates/tau-template", version = "=0.1.0" }
 winapi-util = "0.1.11"
 # Internal crates
 tau-actions = { package = "dpc-tau-actions", path = "crates/tau-actions", version = "=0.1.0" }

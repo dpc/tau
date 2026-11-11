@@ -1094,6 +1094,37 @@ fn minted_agent_ids_use_default_random_alphanumeric_template() {
     assert_agent_id_chars(&agent_id);
 }
 
+/// Shared helper extraction must preserve RNG consumption, legacy argument
+/// defaults, and collision-attempt length growth byte for byte.
+#[test]
+fn agent_template_helper_preserves_rng_and_collision_lengths() {
+    let mut actual_rng = super::deterministic_agent_id_rng();
+    let mut expected_rng = super::deterministic_agent_id_rng();
+    for extra in [0, 1, 3] {
+        for (args, requested) in [
+            ("", 6_usize),
+            ("4", 4),
+            ("0", 0),
+            ("-1", 6),
+            ("\"4\"", 6),
+            ("4 9 ignored=true", 4),
+        ] {
+            let actual = super::agent_registry::render_agent_id_template(
+                &format!("{{{{random_alphanumeric {args}}}}}"),
+                "engineer",
+                "engineer",
+                extra,
+                &mut actual_rng,
+            )
+            .expect("render");
+            assert_eq!(
+                actual,
+                super::agent_registry::random_alphanumeric(requested + extra, &mut expected_rng)
+            );
+        }
+    }
+}
+
 #[test]
 fn minted_agent_ids_use_deterministic_test_rng_sequence() {
     // Harness tests install a fixed RNG seed. The sequence should be stable

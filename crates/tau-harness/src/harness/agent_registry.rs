@@ -130,31 +130,6 @@ pub(super) fn random_alphanumeric(len: usize, rng: &mut StdRng) -> String {
         .collect()
 }
 
-pub(super) struct RandomAlphanumericHelper<'a> {
-    collision_extra_len: usize,
-    rng: Mutex<&'a mut StdRng>,
-}
-
-impl handlebars::HelperDef for RandomAlphanumericHelper<'_> {
-    fn call_inner<'reg: 'rc, 'rc>(
-        &self,
-        h: &handlebars::Helper<'rc>,
-        _: &'reg handlebars::Handlebars<'reg>,
-        _: &'rc handlebars::Context,
-        _: &mut handlebars::RenderContext<'reg, 'rc>,
-    ) -> Result<handlebars::ScopedJson<'rc>, handlebars::RenderError> {
-        let requested = h
-            .param(0)
-            .and_then(|param| param.value().as_u64())
-            .and_then(|value| usize::try_from(value).ok())
-            .unwrap_or(6);
-        let mut rng = self.rng.lock().expect("agent id rng lock poisoned");
-        Ok(handlebars::ScopedJson::Derived(serde_json::Value::String(
-            random_alphanumeric(requested.saturating_add(self.collision_extra_len), &mut rng),
-        )))
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum AgentIdTemplateKind {
     Configured,
@@ -172,16 +147,15 @@ pub(super) fn handlebars_for_agent_template<'a>(
     collision_extra_len: usize,
     rng: &'a mut StdRng,
 ) -> handlebars::Handlebars<'a> {
-    let mut handlebars = handlebars::Handlebars::new();
-    handlebars.set_strict_mode(true);
-    handlebars.register_escape_fn(handlebars::no_escape);
-    handlebars.register_helper(
-        "random_alphanumeric",
-        Box::new(RandomAlphanumericHelper {
-            collision_extra_len,
-            rng: Mutex::new(rng),
-        }),
-    );
+    let mut handlebars = tau_template::renderer();
+    let rng = Mutex::new(rng);
+    tau_template::register_random_alphanumeric(&mut handlebars, move |requested, _| {
+        let mut rng = rng.lock().expect("agent id rng lock poisoned");
+        Ok(random_alphanumeric(
+            requested.saturating_add(collision_extra_len),
+            &mut rng,
+        ))
+    });
     handlebars
 }
 

@@ -12,6 +12,7 @@ PUBLICATION_ORDER = [
     "dpc-tau-actions",
     "dpc-tau-artifact",
     "dpc-tau-blocking-notify-channel",
+    "dpc-tau-template",
     "dpc-tau-themes",
     "dpc-tau-util-fs-err",
     "dpc-tau-vcr",
