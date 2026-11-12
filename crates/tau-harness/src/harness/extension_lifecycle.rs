@@ -1249,6 +1249,10 @@ impl Harness {
     /// runtime metadata.
     pub(crate) fn clear_tool_call_tracking(&mut self, call_id: &str) {
         self.tool_routing.tool_runtime.output_lanes.remove(call_id);
+        self.tool_routing
+            .tool_runtime
+            .terminal_report_receipts
+            .remove(call_id);
         self.tool_routing.tool_runtime.images.remove(call_id);
         let owner = self
             .tool_routing

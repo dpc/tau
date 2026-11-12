@@ -232,9 +232,8 @@ fn instant_background_completes_foreground_but_remains_running() {
     assert_eq!(machine.in_flight_len(), 1);
 }
 
-/// MinForegroundSeconds uses the dispatch instant as the start time. The
-/// harness event loop can sleep until `next_background_deadline` instead of
-/// polling.
+/// A minimum below fifteen seconds gates early input-driven sealing but does
+/// not shorten the dispatch-anchored fallback.
 #[test]
 fn min_foreground_deadline_backgrounds_once_when_due() {
     let mut machine = ToolTurnMachine::default();
@@ -248,21 +247,72 @@ fn min_foreground_deadline_backgrounds_once_when_due() {
     let (_, action) = machine.pop_dispatchable(start).expect("dispatch");
     assert_eq!(action, ForegroundAction::None);
     assert_eq!(
-        machine.background_due(start + std::time::Duration::from_secs(4)),
+        machine.background_due(start + std::time::Duration::from_secs(14)),
         Vec::<ToolCallId>::new()
     );
 
     assert_eq!(
-        machine.background_due(start + std::time::Duration::from_secs(5)),
+        machine.background_due(start + std::time::Duration::from_secs(15)),
         vec![ToolCallId::from("slow")]
     );
     assert!(machine.begin_backgrounding(&"slow".into()));
     assert_eq!(
-        machine.background_due(start + std::time::Duration::from_secs(6)),
+        machine.background_due(start + std::time::Duration::from_secs(16)),
         Vec::<ToolCallId>::new()
     );
     assert!(machine.mark_backgrounded(&"slow".into()));
     assert!(machine.is_backgrounded(&"slow".into()));
+}
+
+/// Time spent queued buys no minimum or fallback time. Staggered dispatches
+/// retain separate anchors, and a completed long-minimum sibling no longer
+/// delays the remaining short-minimum call.
+#[test]
+fn provisional_round_uses_actual_staggered_dispatch_and_live_membership() {
+    let mut machine = ToolTurnMachine::default();
+    let owner = cid("staggered");
+    let first = Instant::now() + Duration::from_secs(100);
+    machine.push(
+        owner.clone(),
+        call("short"),
+        BackgroundSupport::MinForegroundSeconds(2),
+    );
+    machine.push(
+        owner.clone(),
+        call("long"),
+        BackgroundSupport::MinForegroundSeconds(20),
+    );
+    machine.pop_dispatchable(first).expect("first dispatch");
+    assert!(
+        machine.provisional_round_for(&owner).is_none(),
+        "queued sibling cannot be sealed"
+    );
+    machine
+        .pop_dispatchable(first + Duration::from_secs(5))
+        .expect("later dispatch");
+    let round = machine.provisional_round_for(&owner).expect("whole round");
+    assert_eq!(
+        round.eligible_at,
+        first + std::time::Duration::from_secs(25)
+    );
+    assert_eq!(
+        round.fallback_at,
+        first + std::time::Duration::from_secs(15)
+    );
+    machine.mark_complete(&"long".into());
+    let round = machine
+        .provisional_round_for(&owner)
+        .expect("remaining short call");
+    assert_eq!(round.eligible_at, first + std::time::Duration::from_secs(2));
+    assert_eq!(
+        round.fallback_at,
+        first + std::time::Duration::from_secs(15)
+    );
+    assert!(machine.begin_backgrounding(&"short".into()));
+    assert!(
+        machine.provisional_round_for(&owner).is_none(),
+        "reserved publication owns the cut"
+    );
 }
 
 /// Never preserves old foreground behavior: no deadline is armed, but it no
@@ -295,3 +345,4 @@ fn late_background_completion_clears_actual_running_once() {
     assert!(!machine.mark_complete(&"late".into()));
     assert!(!machine.is_backgrounded(&"late".into()));
 }
+use std::time::Duration;

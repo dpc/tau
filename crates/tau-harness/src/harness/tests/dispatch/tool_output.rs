@@ -7,6 +7,95 @@ use tau_proto::ToolResultKind;
 use super::*;
 use crate::agent::PendingMessageWakeSource;
 
+/// Accepted partials are immediately durable but only trigger at the oldest
+/// ten-second deadline. Later frames and duplicate reports must not debounce
+/// the wake, and one due turn must opportunistically include both frames.
+#[test]
+fn partial_delivery_batches_without_debouncing_or_duplicate_activation() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let connection = crate::test_connection_id("stream-worker");
+    connect_ready_configured_extension(
+        &mut h,
+        "stream-worker",
+        "stream-worker",
+        tau_proto::ClientKind::Tool,
+    );
+    let mut spec = instant_background_test_tool_spec("streaming");
+    spec.tags
+        .push(tau_proto::ToolTag::new(tau_proto::TOOL_OUTPUT_STREAM_TAG));
+    h.tool_routing.registry.register(&connection, spec.clone());
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    h.prompt_coordination
+        .prompt_runtime
+        .tool_specs
+        .insert(test_agent_prompt_id("sp-batched-stream"), vec![spec]);
+    start_background_tool_and_finish_placeholder_turn(&mut h, &cid, "batched-stream", "streaming");
+    let prompt_count = |h: &Harness| {
+        event_log_events(h)
+            .iter()
+            .filter(|event| matches!(event, Event::AgentPromptCreated(_)))
+            .count()
+    };
+    let before = prompt_count(&h);
+    let received_before = Instant::now();
+    let first = Event::ToolOutputReported(tau_proto::ToolOutputReport {
+        call_id: "batched-stream".into(),
+        tool_name: ToolName::new("streaming"),
+        sequence: 0,
+        text: "first accepted frame".into(),
+        omitted_bytes: 0,
+    });
+    h.handle_extension_event_inner(&connection, first.clone())
+        .expect("first frame");
+    let received_after = Instant::now();
+    let deadline = h.next_notification_delivery_deadline().expect("deadline");
+    assert!(deadline >= received_before + Duration::from_secs(10));
+    assert!(deadline <= received_after + Duration::from_secs(10));
+    h.handle_extension_event_inner(&connection, first)
+        .expect("duplicate frame");
+    h.handle_extension_event_inner(
+        &connection,
+        Event::ToolOutputReported(tau_proto::ToolOutputReport {
+            call_id: "batched-stream".into(),
+            tool_name: ToolName::new("streaming"),
+            sequence: 1,
+            text: "second accepted frame".into(),
+            omitted_bytes: 0,
+        }),
+    )
+    .expect("second frame");
+    assert_eq!(h.next_notification_delivery_deadline(), Some(deadline));
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("already durable");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| matches!(record.event, Event::ToolOutputUpdated(_)))
+            .count(),
+        2
+    );
+    h.process_notification_delivery_deadlines_at(deadline - Duration::from_nanos(1));
+    assert_eq!(prompt_count(&h), before);
+    h.process_notification_delivery_deadlines_at(deadline);
+    assert_eq!(prompt_count(&h), before + 1);
+    h.process_notification_delivery_deadlines_at(deadline + Duration::from_secs(30));
+    assert_eq!(prompt_count(&h), before + 1);
+    let text = materialized_source_text(
+        h.session_runtime
+            .agent_store
+            .agent(agent.as_str())
+            .expect("tree"),
+    );
+    assert_eq!(text.matches("first accepted frame").count(), 1);
+    assert_eq!(text.matches("second accepted frame").count(), 1);
+    h.shutdown().expect("shutdown");
+}
+
 /// Background output already carries completion. Its control notice must still
 /// wake inference once without adding a second visible completion, both live
 /// and after cold replay, including failed terminals.
@@ -73,8 +162,32 @@ fn background_terminal_source_replaces_visible_completion_notice() {
                 "source-result </tool_output>",
             ))
         };
+        let received_before = Instant::now();
         h.handle_extension_event_inner(&connection, terminal)
             .expect("canonical terminal");
+        let received_after = Instant::now();
+        assert_eq!(
+            event_log_events(&h)
+                .iter()
+                .filter(|event| matches!(event, Event::AgentPromptCreated(_)))
+                .count(),
+            before,
+            "unsolicited completion must batch rather than dispatch immediately"
+        );
+        let deadline = h
+            .next_notification_delivery_deadline()
+            .expect("completion deadline");
+        assert!(deadline >= received_before + Duration::from_secs(5));
+        assert!(deadline <= received_after + Duration::from_secs(5));
+        h.process_notification_delivery_deadlines_at(deadline - Duration::from_nanos(1));
+        assert_eq!(
+            event_log_events(&h)
+                .iter()
+                .filter(|event| matches!(event, Event::AgentPromptCreated(_)))
+                .count(),
+            before
+        );
+        h.process_notification_delivery_deadlines_at(deadline);
         let records = h
             .session_runtime
             .agent_store
@@ -880,6 +993,11 @@ fn complete_only_filters_queued_and_live_updates_in_each_wait_mode() {
                     h.handle_extension_event_inner(&connection, update)
                         .expect("live update");
                 }
+                assert_eq!(tool_result_count(&h, "waiting-stream"), 0);
+                let deadline = h
+                    .next_notification_delivery_deadline()
+                    .expect("update deadline");
+                h.process_notification_delivery_deadlines_at(deadline);
                 assert_eq!(
                     tool_result_count(&h, "waiting-stream"),
                     usize::from(!complete_only),
@@ -925,6 +1043,13 @@ fn complete_only_filters_queued_and_live_updates_in_each_wait_mode() {
                     )),
                 )
                 .expect("actual completion");
+                if mode == "input" && complete_only {
+                    assert_eq!(tool_result_count(&h, "waiting-stream"), 0);
+                    let deadline = h
+                        .next_notification_delivery_deadline()
+                        .expect("unsolicited completion deadline");
+                    h.process_notification_delivery_deadlines_at(deadline);
+                }
                 assert_eq!(
                     tool_result_count(&h, "waiting-stream"),
                     1,
@@ -1154,7 +1279,7 @@ fn parked_terminal_report_honors_reserved_background_lane() {
         h.config.selected_model = Some("test/model".into());
         let cid = ensure_test_user_agent(&mut h);
         let agent = durable_agent_id_for_conversation(&h, &cid);
-        start_stream_with_foreground_sibling(&mut h, &cid);
+        start_stream_round(&mut h, &cid, vec![("stream-call", "streaming")]);
         let _interceptor = connect_test_tool(&mut h, "terminal-interceptor");
         let (selector, terminal) = match outcome {
             0 => (
@@ -1223,16 +1348,6 @@ fn parked_terminal_report_honors_reserved_background_lane() {
             })),
         )
         .expect("release report before queued placeholder");
-        finish_stream_sibling(&mut h);
-        if h.runtime_io.publication.pending_intercept.is_some() {
-            h.handle_extension_event(
-                "terminal-interceptor",
-                TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
-                    action: InterceptAction::Pass(None),
-                })),
-            )
-            .expect("release sibling result");
-        }
         let records = h
             .session_runtime
             .agent_store

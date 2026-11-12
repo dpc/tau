@@ -17,6 +17,9 @@ use tau_proto::{AgentId, BackgroundSupport, ConnectionId, ToolCallId, ToolName, 
 
 use crate::harness::AgentToolCall;
 
+mod provisional_round;
+pub(crate) use provisional_round::ProvisionalToolRound;
+
 /// Recognized static turn-activity categories frozen for one tool invocation.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ToolTurnCategories {
@@ -219,6 +222,9 @@ struct InFlightToolInvocation {
     foreground_terminal: bool,
     backgrounded: bool,
     foreground_deadline: Option<Instant>,
+    /// Earliest legal placeholder reservation, distinct from fallback
+    /// readiness.
+    background_eligible_at: Option<Instant>,
 }
 
 impl ToolTurnMachine {
@@ -309,6 +315,7 @@ impl ToolTurnMachine {
                 foreground_terminal: false,
                 backgrounded: false,
                 foreground_deadline: None,
+                background_eligible_at: None,
                 turn_categories: turn_categories.normalized_call(),
             },
         );
@@ -377,6 +384,7 @@ impl ToolTurnMachine {
                 backgrounded: true,
                 foreground_terminal: false,
                 foreground_deadline: None,
+                background_eligible_at: None,
             });
     }
 
@@ -422,6 +430,7 @@ impl ToolTurnMachine {
     }
 
     /// Return calls whose foreground deadline has expired.
+    #[cfg(test)]
     pub(crate) fn background_due(&self, now: Instant) -> Vec<ToolCallId> {
         self.in_flight_tool_invocations
             .iter()
@@ -437,12 +446,51 @@ impl ToolTurnMachine {
     }
 
     /// Earliest foreground background deadline that still needs a wakeup.
+    #[cfg(test)]
     pub(crate) fn next_background_deadline(&self) -> Option<Instant> {
         self.in_flight_tool_invocations
             .values()
             .filter(|in_flight| in_flight.foreground_pending && !in_flight.backgrounding)
             .filter_map(|in_flight| in_flight.foreground_deadline)
             .min()
+    }
+
+    /// Snapshot a round that can close entirely with ordinary provisional
+    /// placeholders. Native-only, retained-terminal, queued and
+    /// already-reserved calls must finish through their existing owners
+    /// first.
+    pub(crate) fn provisional_round_for(
+        &self,
+        conversation_id: &AgentId,
+    ) -> Option<ProvisionalToolRound> {
+        if self
+            .pending_tool_invocations
+            .iter()
+            .any(|pending| &pending.conversation_id == conversation_id)
+        {
+            return None;
+        }
+        let mut calls = Vec::new();
+        let mut eligible = None;
+        let mut fallback = None;
+        for (call_id, call) in &self.in_flight_tool_invocations {
+            if &call.conversation_id != conversation_id || !call.foreground_pending {
+                continue;
+            }
+            if call.backgrounding || call.foreground_terminal {
+                return None;
+            }
+            let call_eligible = call.background_eligible_at?;
+            let call_fallback = call.foreground_deadline?;
+            eligible = Some(eligible.map_or(call_eligible, |at: Instant| at.max(call_eligible)));
+            fallback = Some(fallback.map_or(call_fallback, |at: Instant| at.min(call_fallback)));
+            calls.push(call_id.clone());
+        }
+        Some(ProvisionalToolRound {
+            calls,
+            eligible_at: eligible?,
+            fallback_at: fallback?,
+        })
     }
 
     /// Remove all queued invocations for `conversation_id` whose call id is in
@@ -541,7 +589,7 @@ impl ToolTurnMachine {
                 BackgroundSupport::MinForegroundSeconds(seconds) => (
                     true,
                     false,
-                    Some(now + path_std_time::Duration::from_secs(seconds)),
+                    Some(now + path_std_time::Duration::from_secs(seconds.max(15))),
                     ForegroundAction::None,
                 ),
                 BackgroundSupport::Never => (true, false, None, ForegroundAction::None),
@@ -555,6 +603,12 @@ impl ToolTurnMachine {
                 backgrounded,
                 foreground_terminal: false,
                 foreground_deadline,
+                background_eligible_at: match pending.background_support {
+                    BackgroundSupport::MinForegroundSeconds(seconds) => {
+                        Some(now + path_std_time::Duration::from_secs(seconds))
+                    }
+                    BackgroundSupport::Instant | BackgroundSupport::Never => None,
+                },
                 turn_categories: pending.turn_categories.normalized_call(),
             },
         );

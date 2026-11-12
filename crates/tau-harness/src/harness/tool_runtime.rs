@@ -7,7 +7,7 @@
 use std::fmt::{self, Write as _};
 
 use super::*;
-use crate::agent::OutputLengthContinuationState;
+use crate::agent::{DeliverySchedule, OutputLengthContinuationState};
 
 /// Whether a FIFO fold had no work, published it, or retained its live owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -181,6 +181,14 @@ pub(crate) struct ToolRuntimeState {
     /// Exact prompt policy and typed outcome retained until each background
     /// terminal commits.
     pub(super) pending_background_completions: HashMap<ToolCallId, PendingBackgroundCompletion>,
+    /// Original terminal receipts for live completion notices, including
+    /// generations temporarily suppressed by plural waits. Recovery has no
+    /// monotonic receipt and remains immediately ready.
+    pub(super) background_completion_receipts:
+        HashMap<tau_proto::ObservationId, (ToolCallId, Instant)>,
+    /// First authenticated terminal report receipt while its call is live.
+    /// Canonical publication may wait behind interception, images or output.
+    pub(super) terminal_report_receipts: HashMap<ToolCallId, Instant>,
     /// First accepted cancellation observation for each live target.
     pub(super) pending_cancellation_observations: HashMap<ToolCallId, tau_proto::ObservationId>,
     /// Ownerless calls admitted from committed configured-peer requests.
@@ -486,25 +494,7 @@ impl Harness {
     }
 
     pub(super) fn process_background_deadlines_at(&mut self, now: Instant) {
-        for call_id in self.tool_routing.tool_runtime.tool_turn.background_due(now) {
-            if self
-                .tool_routing
-                .tool_runtime
-                .retained_terminals
-                .contains_key(&call_id)
-            {
-                continue;
-            }
-            if self
-                .tool_routing
-                .tool_runtime
-                .tool_turn
-                .begin_backgrounding(&call_id)
-            {
-                self.observe_tool_backgrounded(&call_id);
-                self.publish_synthetic_background_result(&call_id);
-            }
-        }
+        self.seal_provisional_tool_rounds_at(now);
     }
 
     pub(crate) fn on_tool_call_foreground_complete(&mut self, call_id: &str) {
@@ -600,6 +590,7 @@ impl Harness {
         }
         let terminal =
             self.observe_tool_terminal(&cid, &call_id, tau_proto::ToolTerminalCause::Completed);
+        self.remember_background_completion_receipt(&call_id, terminal);
         let pending = PendingBackgroundCompletion {
             mode: completion_prompt_mode,
             terminal,
@@ -750,6 +741,7 @@ impl Harness {
             return;
         }
         let terminal = self.observe_tool_terminal(&cid, &call_id, cause);
+        self.remember_background_completion_receipt(&call_id, terminal);
         let pending = PendingBackgroundCompletion {
             mode: completion_prompt_mode,
             terminal,
@@ -835,6 +827,28 @@ impl Harness {
         // Recording the terminal can synchronously satisfy a wait before this
         // function installs its routing entry. Do not resurrect consumed work.
         self.retire_consumed_background_completion_targets();
+    }
+
+    /// Freeze the first accepted terminal receipt, never debouncing retries.
+    fn remember_background_completion_receipt(
+        &mut self,
+        call_id: &ToolCallId,
+        terminal: Option<tau_proto::ObservationId>,
+    ) {
+        if let Some(terminal) = terminal {
+            let received_at = self
+                .tool_routing
+                .tool_runtime
+                .terminal_report_receipts
+                .get(call_id)
+                .copied()
+                .unwrap_or_else(Instant::now);
+            self.tool_routing
+                .tool_runtime
+                .background_completion_receipts
+                .entry(terminal)
+                .or_insert_with(|| (call_id.clone(), received_at));
+        }
     }
 
     pub(super) fn queue_background_completion_prompt(
@@ -962,6 +976,25 @@ impl Harness {
             source_terminal: source.terminal,
         };
         let activation = tau_proto::ObservationId::random();
+        let received_at = source.terminal.and_then(|terminal| {
+            self.tool_routing
+                .tool_runtime
+                .background_completion_receipts
+                .get(&terminal)
+                .map(|(_, received_at)| *received_at)
+        });
+        let schedule = received_at.map(|received_at| {
+            DeliverySchedule::advised(
+                received_at,
+                Some(Duration::from_secs(5)),
+                self.config
+                    .accepted_harness_settings
+                    .notification_delivery
+                    .agent_message,
+            )
+            .expect("fixed completion delay fits the monotonic clock")
+            .expect("finite completion delay creates a schedule")
+        });
         let has_terminal_source = source.call.is_some_and(|call| {
             self.session_runtime
                 .agent_store
@@ -996,6 +1029,9 @@ impl Harness {
             prompt.background_completion = Some(correlation);
             let inference_activation = prompt.creates_inference_activation();
             prompt.activation_observation = inference_activation.then_some(activation);
+            if inference_activation {
+                prompt.delivery_schedule = schedule;
+            }
             conv.dispatch.pending_prompts.push_back(prompt);
             inference_activation
         } else {
@@ -1009,9 +1045,12 @@ impl Harness {
                 source.terminal,
                 source.call,
             );
-            self.activate_waits_for(cid, activation);
+            if received_at.is_none() {
+                self.activate_waits_for(cid, activation);
+            }
         }
         if advance_queue {
+            self.process_new_notification_delivery(Instant::now());
             self.try_advance_queue();
         }
     }
@@ -1133,6 +1172,10 @@ impl Harness {
                 .tool_runtime
                 .background_completion_targets
                 .remove(&call_id);
+            self.tool_routing
+                .tool_runtime
+                .background_completion_receipts
+                .retain(|_, (owner_call, _)| owner_call != &call_id);
             self.clear_tool_call_tracking(call_id.as_str());
         }
         for call_id in self.discard_wait_owner_before_teardown(cid) {

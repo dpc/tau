@@ -1969,6 +1969,11 @@ impl Harness {
         {
             return;
         }
+        self.tool_routing
+            .tool_runtime
+            .terminal_report_receipts
+            .entry(call_id.clone())
+            .or_insert_with(|| peer_context.received_at.unwrap_or_else(Instant::now));
         let source_id = &extension.source;
         match event {
             Event::ToolResultReported(result) => {

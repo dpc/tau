@@ -29,7 +29,12 @@ case advertises parallel calls, while the violating-response control retains
 one-call guidance and still requires lossless aggregation. Each fixed command
 uses the preflight-resolved Cargo-built helper path, synchronizes through private cwd marker
 files retained for the fixture lifetime, and records monotonic timestamps around
-a three-second sleep. One bounded plural exact `wait` call collects the real
+a three-second sleep. After all sibling calls start, the fixture submits fixed
+authenticated UI input to request an earlier continuation. The ordinary
+minimum-foreground rules still gate each placeholder. The probes begin their
+measured work only after all placeholders commit, avoiding a race between native
+completion and a loaded test reader without shortening any runtime clock. One bounded
+plural exact `wait` call collects the real
 background receipts in request order after the commands finish in reverse order.
 Canonical source occurrences carry each command's output exactly once. The oracle
 requires all requests and starts before the first placeholder, exact

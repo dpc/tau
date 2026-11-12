@@ -90,8 +90,20 @@ outcome rather than infer it from an error message.
 
 Incremental source is ordinary activating tool-origin input. It can wake an idle
 agent or interrupt an eligible wait without consuming the source completion.
-It never cancels active provider inference. Existing background policy and
-foreground continuation barriers remain in force; opting in does not force a
+Capture is immediate. The wake deadline is ten seconds after receipt of the
+original accepted report; for unsolicited background-completion notices, it is
+five seconds after the original terminal receipt. Retries and later updates do
+not postpone an earlier deadline. Independently authorized turns can include the
+source sooner.
+
+A short delay can batch partial output with a tool's final result, giving the
+agent more context in one turn. When every call in a native tool round returns a
+real final result, native continuation remains immediate. Explicit completion
+waits also settle immediately when their requested completion is available; the
+unsolicited-notice deadline does not delay settlement.
+
+Incremental source never cancels active provider inference. Existing background
+policy and foreground continuation barriers remain in force; opting in does not force a
 tool into the background or bypass `BackgroundSupport::Never`.
 
 When native foreground completion absorbs deferred updates, native continuation
@@ -110,6 +122,37 @@ Final source is nonactivating. Existing foreground continuation,
 background disposition, correlated completion notice, and dedicated
 self-compaction ownership remain responsible for terminal activation. No
 synthetic final-source replay wake duplicates that authority.
+
+## Provisional native rounds
+
+Ordinary minimum-foreground calls remain provisionally native after dispatch.
+Their fallback deadline is dispatch plus the greater of fifteen seconds and the
+declared minimum. The current default minimum is two seconds; the fifteen-second
+fallback does not add a three-second placeholder grace.
+
+Independently ready input may close the whole safely closable round sooner, once
+every unfinished call is eligible for backgrounding. A call's minimum constrains
+its own transition, not unrelated already-safe turns. The oldest fallback may
+close the round once every remaining call is eligible. An unfinished
+foreground-only call, pending typed image, accepted native terminal, queued
+invocation or reserved publication keeps its existing owner and blocks closure.
+Blocked fallback deadlines do not cause timer polling; owner transitions recheck
+overdue work. Declared instant-background calls, including special compaction
+acknowledgments, retain their existing behavior. Waits remain native and use
+their ordinary interruption terminal rather than a background placeholder.
+
+A real terminal arriving before the harness reserves a placeholder for
+publication wins the native lane and removes the need for a placeholder.
+Reservation is the irreversible cutoff, not physical provider dispatch or network
+send: a terminal arriving after reservation takes the background lane even if
+publication or inference is delayed. Each placeholder and terminal commits
+independently and atomically; published history is never rewritten to hide
+backgrounding. Compaction and provider-dispatch authority remain unchanged.
+
+The delay gives sibling tools, or the same tool, time to finish so the next turn
+has more useful results. An independently ready input can still continue the
+round sooner once each minimum is satisfied. A round containing only completed
+real results needs no grace and continues immediately.
 
 ## Bounded custody and recovery
 

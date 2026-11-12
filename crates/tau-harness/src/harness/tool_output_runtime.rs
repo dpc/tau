@@ -16,6 +16,8 @@ pub(super) struct ToolOutputLane {
     /// Reports accepted from this configured invocation, for exact retry
     /// checks.
     reports: Vec<tau_proto::ToolOutputReport>,
+    /// Original report receipts, indexed by sequence, retained across retries.
+    received_at: Vec<Instant>,
     /// Canonical updates awaiting semantic acceptance, in producer order.
     pending: VecDeque<tau_proto::ToolOutputUpdate>,
     /// Whether the head is inside ordinary publication/interception.
@@ -200,8 +202,8 @@ impl Harness {
         }
     }
 
-    /// Queue a payload-free, immediately ready activation after canonical
-    /// append.
+    /// Queue a payload-free activation after canonical append; source capture
+    /// stays immediate while partial-output wakeups allow ten seconds to batch.
     pub(super) fn activate_tool_output(
         &mut self,
         update: &tau_proto::ToolOutputUpdate,
@@ -217,6 +219,22 @@ impl Harness {
             return;
         };
         let activation = tau_proto::ObservationId::random();
+        let received_at = self
+            .tool_routing
+            .tool_runtime
+            .output_lanes
+            .get(&update.output.call_id)
+            .and_then(|lane| lane.received_at.get(update.output.sequence as usize))
+            .copied()
+            .unwrap_or_else(Instant::now);
+        let source = PendingMessageWakeSource::ToolOutput {
+            call_id: update.output.call_id.clone(),
+            durable_event_seq: outcome.seq,
+            terminal: false,
+        };
+        let delivery_schedule = self
+            .message_wake_delivery_schedule(&source, received_at)
+            .expect("fixed tool-output delay fits the monotonic clock");
         let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) else {
             return;
         };
@@ -236,15 +254,11 @@ impl Harness {
             .pending_message_wakes
             .push_back(crate::agent::PendingMessageWake {
                 ui_context_item: None,
-                source: PendingMessageWakeSource::ToolOutput {
-                    call_id: update.output.call_id.clone(),
-                    durable_event_seq: outcome.seq,
-                    terminal: false,
-                },
+                source,
                 node_id: outcome.folded_node_id,
                 activation_observation: Some(activation),
                 source_observation: Some(outcome.observation_id),
-                delivery_schedule: None,
+                delivery_schedule,
             });
         self.append_activation_queued(
             &cid,
@@ -253,10 +267,7 @@ impl Harness {
             Some(outcome.observation_id),
             Some(update.call),
         );
-        if !self.suppresses_tool_update_wakes(&cid) {
-            self.activate_waits_for(&cid, activation);
-        }
-        self.try_advance_queue();
+        self.process_new_notification_delivery(Instant::now());
     }
     /// Validate the configured generation, route, opt-in, sequence and bounds.
     pub(super) fn process_committed_tool_output_report(
@@ -342,6 +353,8 @@ impl Harness {
         }
         lane.bytes += report.text.len();
         lane.reports.push(report.clone());
+        lane.received_at
+            .push(peer.received_at.unwrap_or_else(Instant::now));
         lane.pending.push_back(tau_proto::ToolOutputUpdate {
             call,
             output: report.clone(),

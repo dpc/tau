@@ -353,6 +353,29 @@ fn ephemeral_agent(h: &mut Harness) -> (AgentId, AgentId) {
 fn referenced_tool_image_is_rooted_before_canonical_publication() {
     let mut fixture = ImageFixture::new();
     let (result, descriptor) = fixture.image("verified-image");
+    // Exercise the pending-image guard independently of read_image's Never
+    // declaration: even a future image-capable minimum-foreground producer
+    // cannot lose native content while its verification worker owns the result.
+    seed_tools_running(&mut fixture.h, &fixture.cid, vec!["verified-image".into()]);
+    fixture.h.tool_routing.tool_runtime.tool_turn.push(
+        fixture.cid.clone(),
+        AgentToolCall {
+            call_ref: None,
+            id: "verified-image".into(),
+            name: ToolName::new("read_image"),
+            tool_type: tau_proto::ToolType::Function,
+            arguments: CborValue::Null,
+        },
+        tau_proto::BackgroundSupport::MinForegroundSeconds(2),
+    );
+    fixture
+        .h
+        .tool_routing
+        .tool_runtime
+        .tool_turn
+        .pop_dispatchable(Instant::now())
+        .expect("dispatch");
+    assert!(fixture.h.next_provisional_background_deadline().is_some());
     let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Retained);
     fixture.report(result.clone());
     pause.wait();
@@ -364,6 +387,18 @@ fn referenced_tool_image_is_rooted_before_canonical_publication() {
             .tool_runtime
             .images
             .contains("verified-image")
+    );
+    assert!(fixture.h.next_provisional_background_deadline().is_none());
+    fixture
+        .h
+        .process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+    assert!(
+        !fixture
+            .h
+            .tool_routing
+            .tool_runtime
+            .tool_turn
+            .background_selected(&"verified-image".into())
     );
     assert!(
         std::fs::read_to_string(fixture.roots())

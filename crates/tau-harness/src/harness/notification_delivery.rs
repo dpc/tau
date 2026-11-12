@@ -82,7 +82,16 @@ impl Harness {
     ) -> Result<Option<DeliverySchedule>, String> {
         let policies = self.config.accepted_harness_settings.notification_delivery;
         let policy = match source {
-            PendingMessageWakeSource::ToolOutput { .. } => return Ok(None),
+            PendingMessageWakeSource::ToolOutput {
+                terminal: false, ..
+            } => {
+                return DeliverySchedule::advised(
+                    now,
+                    Some(Duration::from_secs(10)),
+                    policies.agent_message,
+                );
+            }
+            PendingMessageWakeSource::ToolOutput { terminal: true, .. } => return Ok(None),
             PendingMessageWakeSource::AgentMessageReceived {
                 activation_class: AgentMessageActivationClass::OrdinaryAgentInput,
                 ..
@@ -238,7 +247,7 @@ impl Harness {
             .agents
             .iter()
             .flat_map(|(agent_id, agent)| {
-                let kind = self.notification_deadline_kind_for(agent_id);
+                let kind = self.notification_scheduling_kind_for(agent_id);
                 agent
                     .dispatch
                     .pending_prompts
@@ -281,8 +290,9 @@ impl Harness {
             if remaining == 0 {
                 break;
             }
-            let kind = self.notification_deadline_kind_for(&agent_id);
+            let kind = self.notification_scheduling_kind_for(&agent_id);
             let selected_nodes = self.notification_selected_branch_nodes(&agent_id);
+            let suppress_updates = self.suppresses_tool_update_wakes(&agent_id);
             let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&agent_id) else {
                 continue;
             };
@@ -313,7 +323,15 @@ impl Harness {
                     .is_none_or(|node| selected_nodes.contains(&node));
                 if let Some(schedule) = wake.delivery_schedule.as_mut() {
                     schedule.mark_ready_at(kind, now);
-                    if applies && schedule.take_ready_activation() {
+                    let suppressed = suppress_updates
+                        && matches!(
+                            wake.source,
+                            PendingMessageWakeSource::ToolOutput {
+                                terminal: false,
+                                ..
+                            }
+                        );
+                    if applies && !suppressed && schedule.take_ready_activation() {
                         remaining -= 1;
                         activations.push(ReadyDelivery {
                             agent_id: agent_id.clone(),
@@ -352,7 +370,21 @@ impl Harness {
             }
             self.terminalize_uncertain_marked_owner_for_live_activation(&agent_id);
         }
+        self.seal_provisional_tool_rounds_at(now);
         self.try_advance_queue();
+    }
+
+    /// Ready input may request sealing a provisional round, but never makes
+    /// that still-open round directly dispatchable.
+    fn notification_scheduling_kind_for(&self, agent_id: &AgentId) -> DeliveryDeadlineKind {
+        let kind = self.notification_deadline_kind_for(agent_id);
+        if kind == DeliveryDeadlineKind::Unavailable
+            && self.provisional_tool_round(agent_id).is_some()
+        {
+            self.provisional_notification_kind(agent_id)
+        } else {
+            kind
+        }
     }
 
     /// Process immediate deadlines after one newly admitted runtime obligation.

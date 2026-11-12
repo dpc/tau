@@ -428,8 +428,13 @@ fn run_core_shell_four_sibling_commands(
     create_agent_without_prompt(&mut peer)?;
     let agent_id = wait_agent_and_context_ready(&mut peer, false, fixture.shell_base())?;
     submit_prompt(&mut peer, &agent_id, "core-shell-parallel-lane", PROMPT)?;
-    let final_response =
-        recv_end_turn_with_sibling_handoff(&mut peer, &call_ids, fixture.shell_base())?;
+    let final_response = recv_end_turn_with_sibling_handoff(
+        &mut peer,
+        &agent_id,
+        &call_ids,
+        fixture.shell_base(),
+        PROMPT,
+    )?;
     assert_eq!(assistant_text(&final_response.output_items), RESPONSE);
     disconnect_ui(&mut peer)?;
     daemon.finish()?;
@@ -982,12 +987,39 @@ fn recv_end_turn(
 
 fn recv_end_turn_with_sibling_handoff(
     peer: &mut tau_socket::SocketPeer,
+    agent_id: &tau_proto::AgentId,
     call_ids: &[tau_proto::ToolCallId; 4],
     release_directory: &std::path::Path,
+    prompt: &str,
 ) -> Result<tau_proto::ProviderResponseFinished, Box<dyn std::error::Error>> {
     let mut next_completion = call_ids.len();
+    let mut started = path_std_collections::BTreeSet::new();
+    let mut backgrounded = path_std_collections::BTreeSet::new();
     loop {
         match recv_event(peer)? {
+            Event::ToolStarted(tool) if call_ids.contains(&tool.call_id) => {
+                if started.insert(tool.call_id) && started.len() == call_ids.len() {
+                    // A real independent input requests continuation, but the
+                    // production minimum still gates each placeholder. Reuse
+                    // the closed scenario's text and authenticated UI surface.
+                    submit_prompt(peer, agent_id, "core-shell-parallel-lane", prompt)?;
+                }
+            }
+            Event::ToolResultDisplay(result)
+                if call_ids.contains(&result.call_id)
+                    && result.kind == tau_proto::ToolResultKind::BackgroundPlaceholder =>
+            {
+                if backgrounded.insert(result.call_id) && backgrounded.len() == call_ids.len() {
+                    // Do not race a fast native result against the event reader
+                    // on a loaded CI host. Probes begin measured work only
+                    // after every ordinary minimum-gated
+                    // placeholder has committed.
+                    std::fs::write(
+                        release_directory.join(".tau-parallel-backgrounded"),
+                        b"ready",
+                    )?;
+                }
+            }
             Event::ToolBackgroundResultDisplay(result) if call_ids.contains(&result.call_id) => {
                 release_next_sibling(
                     &result.call_id,

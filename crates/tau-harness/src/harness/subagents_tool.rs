@@ -692,10 +692,20 @@ impl Harness {
     /// Consume a terminal that a harness-owned control continuation delivered
     /// directly instead of retaining it for `wait`.
     pub(crate) fn consume_wait_background_completion(&mut self, call_id: &ToolCallId) {
+        let source_call = self.wait_tool_call_ref(call_id);
+        let source_terminal = self.wait_tool_terminal_observation(call_id);
         self.agent_runtime
             .subagents
             .wait_tracker
             .consume_completed_call(call_id);
+        if source_terminal
+            .is_some_and(|terminal| self.wait_background_terminal_is_consumed(call_id, terminal))
+        {
+            // A control continuation may consume before the unsolicited notice
+            // is due. Retire only this generation, not a reused display ID's
+            // separately retained completion.
+            self.remove_pending_background_completion_notice(call_id, source_call, source_terminal);
+        }
         self.retire_consumed_background_completion_targets();
         self.synchronize_work_waits();
     }
@@ -716,14 +726,6 @@ impl Harness {
     /// Routing ownership must not outlive the retained output it protects.
     /// Pending wait terminals have their own publication and tool-work owners.
     pub(super) fn retire_consumed_background_completion_targets(&mut self) {
-        if self
-            .tool_routing
-            .tool_runtime
-            .background_completion_targets
-            .is_empty()
-        {
-            return;
-        }
         let retained = self
             .agent_runtime
             .subagents
@@ -733,6 +735,13 @@ impl Harness {
             .tool_runtime
             .background_completion_targets
             .retain(|call_id, _| retained.contains(call_id));
+        let runtime = &mut self.tool_routing.tool_runtime;
+        runtime
+            .background_completion_receipts
+            .retain(|_, (call_id, _)| {
+                retained.contains(call_id)
+                    || runtime.pending_background_completions.contains_key(call_id)
+            });
     }
 
     /// Only an unreserved current-generation canonical background terminal can

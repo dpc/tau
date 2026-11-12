@@ -30,6 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let deadline = Instant::now() + Duration::from_secs(30);
     std::fs::write(format!(".tau-parallel-ready-{ordinal}"), b"ready")?;
     wait_for_marker_count(directory, ".tau-parallel-ready-", 4, deadline)?;
+    wait_for_marker(&directory.join(".tau-parallel-backgrounded"), deadline)?;
 
     let start = monotonic_ns()?;
     std::fs::write(format!(".tau-parallel-started-{ordinal}"), b"started")?;

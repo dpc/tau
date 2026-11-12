@@ -115,6 +115,10 @@ fn unsolicited_cancellation_preserves_live_and_restored_wait_outcome() {
                 )),
                 "explicit cancellation must not invent a request cause"
             );
+            let deadline = h
+                .next_notification_delivery_deadline()
+                .expect("completion advice");
+            h.process_runtime_deadlines_at(deadline);
             let prompt = active_prompt_for(&h, &cid);
             let live_context = event_log_events(&h)
                 .into_iter()
@@ -241,6 +245,10 @@ fn unread_background_completion_allows_idle_shutdown_and_cold_wait() {
             };
             h.handle_extension_event_inner(&connection, event)
                 .expect("complete");
+            let deadline = h
+                .next_notification_delivery_deadline()
+                .expect("completion advice");
+            h.process_runtime_deadlines_at(deadline);
             let prompt = active_prompt_for(&h, &cid);
             h.handle_provider_response_finished(provider_text_response(
                 &prompt,
@@ -430,7 +438,19 @@ fn consumed_background_wait_allows_idle_shutdown() {
                 )]);
             }
             if mode == "direct" {
+                let prompts_before =
+                    event_log_count(&h, |event| matches!(event, Event::AgentPromptCreated(_)));
+                let notice_deadline = h
+                    .next_notification_delivery_deadline()
+                    .expect("delayed notice");
                 h.consume_wait_background_completion(&ToolCallId::from("idle-source"));
+                h.process_notification_delivery_deadlines_at(
+                    notice_deadline + Duration::from_secs(1),
+                );
+                assert_eq!(
+                    event_log_count(&h, |event| matches!(event, Event::AgentPromptCreated(_))),
+                    prompts_before
+                );
             } else {
                 h.handle_wait_tool_call(&cid, &wait, ToolName::new("wait"))
                     .expect("wait");
@@ -1678,6 +1698,10 @@ fn disconnect_idle_multi_background_errors_dispatch_prompt_after_batch() {
     ));
 
     h.handle_disconnect(&crate::test_connection_id("conn-bg-idle-disconnect"));
+    let deadline = h
+        .next_notification_delivery_deadline()
+        .expect("batched completion advice");
+    h.process_runtime_deadlines_at(deadline);
 
     let first_error_seq = event_log_position(&h, |event| {
         matches!(
@@ -6436,41 +6460,36 @@ fn background_wait_rejections_do_not_count_as_input_timeouts() {
 }
 
 /// The combined runtime scheduler chooses the earlier background or input
-/// deadline in both directions, then advances to the remaining deadline.
+/// deadline in both directions across independent agents, then advances to the
+/// remaining deadline. A wait in the same native round is instead a closure
+/// barrier, not permission to publish sibling placeholders early.
 #[test]
 fn runtime_deadline_scheduler_orders_input_and_background_deadlines() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
     let cid = ensure_test_user_agent(&mut h);
     let input = wait_input_call("wait-input-combined-deadline");
-    seed_assistant_tool_round(
-        &mut h,
-        &cid,
-        &[
-            (input.id.as_str(), "wait"),
-            ("combined-deadline-sibling", "slow"),
-            ("background-deadline-first", "slow"),
-            ("background-deadline-after-input", "slow"),
-        ],
-    );
-    seed_tools_running(
-        &mut h,
-        &cid,
-        vec![
-            input.id.clone(),
-            ToolCallId::from("combined-deadline-sibling"),
-            ToolCallId::from("background-deadline-first"),
+    seed_assistant_tool_round(&mut h, &cid, &[(input.id.as_str(), "wait")]);
+    seed_tools_running(&mut h, &cid, vec![input.id.clone()]);
+    let session = h.session_runtime.current_session_id.clone();
+    let role = h.config.selected_role.clone();
+    let first_cid = h.create_durable_user_agent(session.clone(), &role);
+    let later_cid = h.create_durable_user_agent(session, &role);
+    for (call_id, owner) in [
+        (ToolCallId::from("background-deadline-first"), &first_cid),
+        (
             ToolCallId::from("background-deadline-after-input"),
-        ],
-    );
-    for call_id in [
-        ToolCallId::from("background-deadline-first"),
-        ToolCallId::from("background-deadline-after-input"),
+            &later_cid,
+        ),
     ] {
+        let agent_id = durable_agent_id_for_conversation(&h, owner);
+        finish_test_agent_context_wait(&mut h, &agent_id);
+        seed_assistant_tool_round(&mut h, owner, &[(call_id.as_str(), "slow")]);
+        seed_tools_running(&mut h, owner, vec![call_id.clone()]);
         h.tool_routing
             .tool_runtime
             .tool_agents
-            .insert(call_id.clone(), cid.clone());
+            .insert(call_id.clone(), owner.clone());
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id,
             PendingTool {
@@ -6494,7 +6513,7 @@ fn runtime_deadline_scheduler_orders_input_and_background_deadlines() {
         arguments: CborValue::Map(Vec::new()),
     };
     h.tool_routing.tool_runtime.tool_turn.push(
-        cid.clone(),
+        first_cid,
         background_call.clone(),
         tau_proto::BackgroundSupport::MinForegroundSeconds(30),
     );
@@ -6523,7 +6542,7 @@ fn runtime_deadline_scheduler_orders_input_and_background_deadlines() {
         arguments: CborValue::Map(Vec::new()),
     };
     h.tool_routing.tool_runtime.tool_turn.push(
-        cid.clone(),
+        later_cid,
         later_background_call.clone(),
         tau_proto::BackgroundSupport::MinForegroundSeconds(60),
     );
@@ -7187,6 +7206,10 @@ fn scheduler_wait_for_completed_background_call_retains_durable_correlation() {
         .expect("source call reference");
 
     let wait_call_id = ToolCallId::from("wait-for-completed-source");
+    let deadline = h
+        .next_notification_delivery_deadline()
+        .expect("completion advice");
+    h.process_runtime_deadlines_at(deadline);
     let completion_prompt = active_prompt_for(&h, &cid);
     let completion_prompt = event_log_events(&h)
         .into_iter()
@@ -7444,6 +7467,10 @@ fn scheduler_plural_wait_retains_ordered_durable_correlation() {
         .expect("source b terminal");
 
     let wait_call_id = ToolCallId::from("plural-durable-wait");
+    let deadline = h
+        .next_notification_delivery_deadline()
+        .expect("completion advice");
+    h.process_runtime_deadlines_at(deadline);
     let completion_prompt = active_prompt_for(&h, &cid);
     let completion_prompt = event_log_events(&h)
         .into_iter()
