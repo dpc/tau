@@ -53,27 +53,51 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
-### Unpublished source SDK 0.38.0: contextual edit projection
+### Published SDK 0.38.0: contextual edit projection
 
-Source `dpc-tau-proto` and `dpc-tau-client` **0.38.0** keep protocol **25.2**
+`dpc-tau-proto` and `dpc-tau-client` **0.38.0** keep protocol **25.2**
 and the existing wire DTOs. The public Rust `MessageFactProjection.item` is now
 optional: after validation, known-equal edits yield `item = None` and
-`activates_model = false`, with no model item or wake, while raw canonical
-facts remain available to journals, UI and subscribers. Consumers rebuilding
-against this SDK must handle the optional projection item. Existing 0.36.0 and
+`activates_model = false`, with no model item or wake. Raw canonical facts remain available to journals,
+UI and subscribers. Consumers rebuilding against this SDK must handle the
+optional projection item. Existing 0.36.0 and
 0.37.0 producers need no migration for the rendering correction.
 
-Text-changing edits use contextual bounded line hunks through the workspace's
-existing `similar` dependency, with deterministic work admission rather than a
-wall-clock limit and an explicitly abbreviated linear fallback. Long-line windows
-include byte offsets and omission markers around the first change. Line-ending
+Text-changing edits use bounded contextual line hunks through the workspace's
+existing `similar` dependency. Work admission is deterministic rather than
+wall-clock-based, with an explicitly abbreviated linear fallback. Long-line
+windows include byte offsets and omission markers around the first change. Line-ending
 changes remain observable. Known text equality also suppresses model-facing
-metadata-only updates;
-their exact metadata remains canonical. Envelope framing is unchanged.
+metadata-only updates; their exact metadata remains canonical. Envelope framing
+is unchanged.
 
-The client pins proto `=0.38.0`; later authorized publication must publish proto
-before client. Existing support dependencies remain `=0.1.0`. Source changes and
-updated package-consumer gates do not publish, push or activate anything.
+The client pins proto `=0.38.0`. Both packages were published from reviewed,
+full-SelfCI-tested revision `f2e3ed5f56351bcb18a8acd648a5068c10eab119`,
+with proto published before client on November 12, 2026 (UTC). Existing support
+dependencies remain `=0.1.0` and were not republished.
+
+Both official sparse-index entries are unyanked. Their downloaded archives equal
+the locked, verified publish dry-run archives byte-for-byte. Clean Cargo VCS
+metadata identifies that exact source, and all packaged source files match it.
+
+| Package | Registry archive SHA-256 |
+| --- | --- |
+| `dpc-tau-proto` | `e3e39117debb2befdcea195174442747f3bfc10ed2f793e3ad5b2bc7ceb89695` |
+| `dpc-tau-client` | `5eb23e2785945351fe804ba9438adada3f6b8d3bb277176f2b2499bb32a215d2` |
+
+The registry-only SDK consumer passed all 25 tests on Rust 1.91 with an initially
+empty Cargo home and no local dependency patches, including contextual edit
+projection and unchanged-text suppression. This acceptance record does not alter
+the published package sources.
+
+After registry acceptance, `dpc-tau-proto-v0.38.0` and
+`dpc-tau-client-v0.38.0` were pushed via Radicle and publicly verified in the
+publishing namespace at `f2e3ed5f56351bcb18a8acd648a5068c10eab119`. A fresh
+public HTTPS fetch succeeded. The trunk push remains a separate next step.
+
+Publication does not install or activate a runtime, restart services, or update
+external consumers. Core source publication is separately authorized; final
+consumer and flake pins follow producer integration.
 
 ### Published SDK 0.37.0: concise edit notifications
 
