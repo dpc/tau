@@ -668,6 +668,8 @@ impl FireRecord {
     fn into_internal_prompt_message(self) -> HarnessInputMessage {
         HarnessInputMessage::emit_transient(Event::ExtInternalPromptSubmitRequest(
             ExtInternalPromptSubmitRequest {
+                // Firing owns the timer's delay; the reminder is due at receipt.
+                delivery_delay: Some(Duration::ZERO),
                 agent_id: self.agent_id,
                 content: tau_proto::InternalPromptContent::Notice(
                     tau_proto::ContextNotice::builder(self.prompt),

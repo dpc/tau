@@ -901,6 +901,7 @@ fn queued_prompt_is_steered_into_next_round_after_tool_result() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "redirect".to_owned(),
@@ -2771,6 +2772,7 @@ fn mutating_tools_in_distinct_side_conversations_dispatch_concurrently() {
     h.publish_for_agent(
         &parent_cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "fan out".to_owned(),
@@ -3297,6 +3299,7 @@ fn sibling_side_conv_teardown_does_not_misplace_other_side_conv_tool_result() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "delegate something".to_owned(),
@@ -3632,6 +3635,7 @@ fn nested_start_agent_request_branches_from_tool_owner_conversation() {
     h.publish_for_agent(
         &default_cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "delegate something".to_owned(),
@@ -3846,6 +3850,7 @@ fn completed_side_conversation_tool_result_reprompts_parent() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "delegate something".to_owned(),
@@ -4249,6 +4254,7 @@ fn start_agent_request_dispatches_while_tool_is_running_and_restores_turn() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "delegate something".to_owned(),
@@ -4778,6 +4784,7 @@ fn start_agent_request_during_tool_call_branches_off_unresolved_tool_use() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "delegate something".to_owned(),
@@ -4935,6 +4942,7 @@ fn non_tool_start_agent_request_starts_fresh_agent_branch() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "find the bug in foo.rs".to_owned(),
@@ -5263,6 +5271,7 @@ fn delegate_start_agent_request_keeps_tool_choice_auto() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "go".to_owned(),
@@ -5511,6 +5520,7 @@ fn side_conversation_shared_tool_dispatches_through_parent_exclusive_delegate() 
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "delegate something".to_owned(),
@@ -7381,6 +7391,7 @@ fn disconnect_with_multiple_inflight_tools_cleans_up_all_calls() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "run two slow tools".to_owned(),

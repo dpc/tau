@@ -1057,9 +1057,11 @@ impl Harness {
             self.discard_peer_activation_reservation(peer_context);
             return;
         }
-        if let Err(error) =
-            self.handle_extension_internal_prompt_submit_request(&extension.publisher, request)
-        {
+        if let Err(error) = self.handle_extension_internal_prompt_submit_request(
+            &extension.publisher,
+            request,
+            extension.admission.received_at,
+        ) {
             self.runtime_io
                 .publication
                 .pending_error

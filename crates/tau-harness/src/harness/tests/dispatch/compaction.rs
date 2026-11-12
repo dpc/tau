@@ -6571,6 +6571,7 @@ fn explicit_parent_compaction_failed_worker_remains_loaded_across_resume() {
         .handle_authenticated_ui_prompt_submitted(
             crate::harness::harness_connection_id(),
             UiPromptSubmitted {
+                delivery_delay: None,
                 literal: false,
                 session_id: test_session_id("s1"),
                 text: "fresh after compaction failure".to_owned(),

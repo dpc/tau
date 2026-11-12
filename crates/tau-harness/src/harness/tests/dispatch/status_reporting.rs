@@ -401,6 +401,7 @@ fn agent_watch_provider_status_replay_preserves_context_without_refanout() {
         .handle_authenticated_ui_prompt_submitted(
             crate::harness::harness_connection_id(),
             UiPromptSubmitted {
+                delivery_delay: None,
                 literal: false,
                 session_id: test_session_id("s1"),
                 text: "continue after restart".to_owned(),

@@ -1,8 +1,53 @@
+use std::time::Duration;
 use std::{collections as path_std_collections, io as path_std_io, path as path_std_path};
 
 use ciborium::value as path_ciborium_value;
 
 use super::*;
+
+/// Queued-prompt ingress must preserve exact finite and MAX advice in CBOR,
+/// while omitted advice remains absent and decodes to source defaults.
+#[test]
+fn queued_prompt_delivery_advice_roundtrips() {
+    for delay in [
+        None,
+        Some(Duration::ZERO),
+        Some(Duration::from_millis(501)),
+        Some(Duration::MAX),
+    ] {
+        for event in [
+            Event::UiPromptSubmitted(UiPromptSubmitted {
+                delivery_delay: delay,
+                session_id: test_session_id("session"),
+                agent_id: agent_id("agent-one"),
+                text: "input".to_owned(),
+                literal: true,
+                message_class: PromptMessageClass::User,
+                originator: PromptOriginator::User,
+                ctx_id: None,
+            }),
+            Event::ExtInternalPromptSubmitRequest(ExtInternalPromptSubmitRequest {
+                delivery_delay: delay,
+                agent_id: agent_id("agent-one"),
+                content: InternalPromptContent::Notice(ContextNotice::builder("reminder")),
+                ctx_id: None,
+                activation_kind: None,
+            }),
+        ] {
+            let json = serde_json::to_value(&event).expect("JSON");
+            assert_eq!(
+                json["payload"].get("delivery_delay").is_some(),
+                delay.is_some()
+            );
+            let mut cbor = Vec::new();
+            ciborium::into_writer(&event, &mut cbor).expect("CBOR");
+            assert_eq!(
+                ciborium::from_reader::<Event, _>(cbor.as_slice()).expect("decode"),
+                event
+            );
+        }
+    }
+}
 
 /// Optional CLI origin survives CBOR while an older derived receive schema
 /// ignores it and continues observing the unchanged sender/body fields.
@@ -470,6 +515,7 @@ fn routing_identifier_path_components_are_safe_by_construction() {
 #[test]
 fn internal_prompt_activation_kind_is_optional_and_typed() {
     let base = ExtInternalPromptSubmitRequest {
+        delivery_delay: None,
         agent_id: AgentId::parse("agent-timer").expect("agent id"),
         content: InternalPromptContent::Notice(ContextNotice::builder("wake")),
         ctx_id: None,
@@ -690,6 +736,7 @@ fn metadata_requests_have_distinct_transient_wire_names() {
 #[test]
 fn ui_prompt_literal_marker_round_trips_and_defaults_false() {
     let request = UiPromptSubmitted {
+        delivery_delay: None,
         session_id: test_session_id("session"),
         text: ":skill example".to_owned(),
         literal: true,
@@ -1665,6 +1712,7 @@ fn representative_events() -> Vec<Event> {
                 .expect("bounded extension data"),
         }),
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "hello".to_owned(),
@@ -2137,6 +2185,7 @@ fn representative_events() -> Vec<Event> {
             ),
         }),
         Event::ExtInternalPromptSubmitRequest(ExtInternalPromptSubmitRequest {
+            delivery_delay: None,
             agent_id: agent_id("agent-1"),
             content: InternalPromptContent::Data("internal extension prompt".into()),
             ctx_id: Some("ctx-1".to_owned()),
@@ -4889,6 +4938,7 @@ fn event_wire_form_uses_dotted_event_tag() {
 #[test]
 fn extension_internal_prompt_submit_request_wire_form() {
     let event = Event::ExtInternalPromptSubmitRequest(ExtInternalPromptSubmitRequest {
+        delivery_delay: None,
         agent_id: agent_id("agent-1"),
         content: InternalPromptContent::Notice(ContextNotice::builder("timer fired")),
         ctx_id: Some("timer:wake:1".to_owned()),
@@ -6131,6 +6181,7 @@ fn event_defaults_to_persist_separates_live_only_and_durable_kinds() {
             text: Some("draft".to_owned()),
         }),
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "hi".to_owned(),

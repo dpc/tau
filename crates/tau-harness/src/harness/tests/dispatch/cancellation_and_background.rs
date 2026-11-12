@@ -1399,6 +1399,7 @@ fn backgrounded_tool_progress_is_not_published() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "run slow".to_owned(),
@@ -2050,6 +2051,7 @@ fn background_notification_suppression_keeps_error_event_but_skips_prompt() {
     h.publish_for_agent(
         &cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "run fail".to_owned(),
@@ -4213,6 +4215,7 @@ fn background_completion_from_preserved_delegate_queues_on_delegate() {
     h.publish_for_agent(
         &parent_cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "delegate slow work".to_owned(),
@@ -6053,6 +6056,7 @@ fn canceled_side_conversation_drops_inner_background_completion() {
     h.publish_for_agent(
         &parent_cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "delegate slow work".to_owned(),

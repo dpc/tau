@@ -812,6 +812,7 @@ fn prompt_traffic_classes_are_fixed_content_free_and_prompt_only() {
     let session_id = tau_proto::SessionId::parse("s1").expect("session id");
     let submitted =
         HarnessInputMessage::emit(Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: session_id.clone(),
             text: canary.to_owned(),

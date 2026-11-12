@@ -601,6 +601,7 @@ pub(super) fn submit_prompt(
 ) -> Result<(), Box<dyn std::error::Error>> {
     peer.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         tau_proto::UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: "deterministic-e2e-session"
                 .parse::<tau_proto::SessionId>()

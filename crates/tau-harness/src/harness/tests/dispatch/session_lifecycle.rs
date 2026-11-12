@@ -981,6 +981,7 @@ fn cold_restored_completed_worker_is_ordinary_and_remains_loaded() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "fresh worker turn".to_owned(),
@@ -1022,6 +1023,7 @@ fn cold_restored_completed_worker_is_ordinary_and_remains_loaded() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "queued behind resumed replacement".to_owned(),
@@ -1448,6 +1450,7 @@ fn cold_restore_detaches_explicit_parent_worker_at_terminal_before_teardown_cut(
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "fresh after terminal cut".to_owned(),

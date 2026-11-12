@@ -296,6 +296,64 @@ fn final_quit_selects_canonical_shutdown_before_transport_eof() {
     );
 }
 
+/// Both socket dispatch paths carry decoded receipt through UI authentication;
+/// an expired finite delay must not restart at handler admission.
+#[test]
+fn source_delivery_ui_socket_receipt_survives_startup_and_runtime() {
+    for startup in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let agent_id = durable_agent_id_for_conversation(&h, &cid);
+        let (ui_id, _ui) = connect_socket_ui(&mut h);
+        let message =
+            HarnessInputMessage::emit(Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+                delivery_delay: Some(Duration::from_secs(30)),
+                literal: true,
+                session_id: h.session_runtime.current_session_id.clone(),
+                text: "socket-receipt-input".to_owned(),
+                agent_id,
+                message_class: tau_proto::PromptMessageClass::User,
+                originator: tau_proto::PromptOriginator::User,
+                ctx_id: None,
+            }));
+        let frame_bytes = tau_proto::ProtocolMessageBytes::new(
+            tau_proto::encode_message_to_vec(&message)
+                .expect("frame")
+                .len() as u64,
+        )
+        .expect("nonempty frame");
+        let received_at = Instant::now() - Duration::from_secs(60);
+        if startup {
+            h.handle_startup_from_connection_with_frame_bytes(
+                &ui_id,
+                message,
+                frame_bytes,
+                received_at,
+            )
+            .expect("startup receipt");
+        } else {
+            h.handle_runtime_event(
+                HarnessEvent::FromConnection {
+                    connection_id: ui_id,
+                    message: Box::new(message),
+                    frame_bytes,
+                    decoded_at: received_at,
+                },
+                &mut 0,
+            )
+            .expect("runtime receipt");
+        }
+        assert_eq!(
+            event_log_events(&h)
+                .iter()
+                .filter(|e| matches!(e, Event::AgentPromptCreated(_)))
+                .count(),
+            1
+        );
+    }
+}
+
 /// Startup detach has the same authority and ordering as runtime detach, and
 /// acknowledged UI loss must not turn a deliberate background launch into a
 /// fatal startup-handshake failure.
@@ -462,6 +520,7 @@ fn ui_command_response_is_requester_only_and_not_logged() {
     h.handle_client_ui_event(
         &requesting_ui_id,
         Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+            delivery_delay: None,
             literal: true,
             session_id: test_session_id("stale-session"),
             text: "rejected prompt".to_owned(),

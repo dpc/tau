@@ -342,6 +342,7 @@ fn workdir_refresh_defers_mixed_steers_without_losing_output_length_owner() {
         h.handle_authenticated_ui_prompt_submitted(
             crate::harness::harness_connection_id(),
             tau_proto::UiPromptSubmitted {
+                delivery_delay: None,
                 literal: false,
                 session_id: h.session_runtime.current_session_id.clone(),
                 text: ":skill new".to_owned(),
@@ -1323,6 +1324,7 @@ fn workdir_refresh_defers_selected_agent_skill_expansion() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         tau_proto::UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),
             text: ":skill new arguments".to_owned(),
@@ -1410,6 +1412,7 @@ fn workdir_refresh_retains_pre_materialization_checkpoint_callback() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         tau_proto::UiPromptSubmitted {
+            delivery_delay: None,
             literal: true,
             session_id: h.session_runtime.current_session_id.clone(),
             text: "second input while discovery waits".to_owned(),

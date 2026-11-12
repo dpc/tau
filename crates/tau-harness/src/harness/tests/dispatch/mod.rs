@@ -116,6 +116,7 @@ fn submit_authenticated_ui_prompt(
     harness.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         tau_proto::UiPromptSubmitted {
+            delivery_delay: message_class.is_internal().then_some(Duration::ZERO),
             literal: true,
             session_id: harness.session_runtime.current_session_id.clone(),
             text: text.to_owned(),

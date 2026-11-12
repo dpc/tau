@@ -81,6 +81,7 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
     ui.send(&HarnessInputMessage::UiEnsureMainAgent)?;
     ui.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         tau_proto::UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: SESSION.parse()?,
             agent_id: AGENT.parse()?,

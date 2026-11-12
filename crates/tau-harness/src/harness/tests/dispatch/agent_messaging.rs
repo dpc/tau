@@ -3088,6 +3088,7 @@ fn user_prompt_without_watchers_does_not_clone_text_for_watch_fanout() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),
             text: "unwatched prompt".to_owned(),
@@ -3176,6 +3177,7 @@ fn user_prompt_to_watched_agent_notifies_watchers_with_prompt_markup() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),
             text: "please continue <now>&</now> >".to_owned(),
@@ -3326,6 +3328,7 @@ fn user_prompt_watch_fanout_orders_exact_payloads_and_prunes_failed_delivery() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),
             text: prompt_text.clone(),
@@ -3408,6 +3411,7 @@ fn internal_prompt_to_watched_agent_does_not_notify_watchers() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),
             text: background_completion_prompt(&ToolCallId::from("call-1")),
@@ -3492,6 +3496,7 @@ fn queued_user_prompt_notifies_watchers_when_dispatched_not_when_queued() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),
             text: "queued follow-up".to_owned(),
@@ -5540,6 +5545,7 @@ fn cold_restore_does_not_detach_worker_with_message_continuation() {
         h.handle_authenticated_ui_prompt_submitted(
             crate::harness::harness_connection_id(),
             UiPromptSubmitted {
+                delivery_delay: None,
                 literal: false,
                 session_id: test_session_id("s1"),
                 text: "keep coordinating".to_owned(),

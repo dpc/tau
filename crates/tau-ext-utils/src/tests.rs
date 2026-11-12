@@ -427,6 +427,7 @@ fn timer_wakeup_message_uses_persist_false() {
                     emit.event.as_ref(),
                     Event::ExtInternalPromptSubmitRequest(request)
                          if request.content.body() == "wake now"
+                             && request.delivery_delay == Some(Duration::ZERO)
                              && request.ctx_id.as_deref() == Some("timer:wake:1")
                              && request.activation_kind
                                  == Some(tau_proto::InternalPromptActivationKind::Timer)

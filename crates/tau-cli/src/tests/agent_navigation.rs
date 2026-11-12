@@ -317,6 +317,7 @@ fn admitted_replay_before_local_display_preserves_input_intent() {
     );
     let local = agent_id("local-agent");
     let replay = Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "retained replay".into(),
@@ -484,6 +485,7 @@ fn clear_selection_first_frame_has_new_agent_placeholder() {
     handle.with_redraw_suppressed(|| {
         renderer.switch_agent(agent_id("worker-1"));
         renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "selected agent transcript".into(),
@@ -1663,6 +1665,7 @@ fn old_agent_message_updates_overview_without_selecting_sender() {
         reason: tau_proto::SessionStartReason::Initial,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "old agent prompt".to_owned(),
@@ -1993,6 +1996,7 @@ fn no_agent_overview_deduplicates_agent_message_projections() {
 
     renderer.clear_selected_agent();
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "start fresh from overview".to_owned(),

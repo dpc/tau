@@ -739,11 +739,15 @@ impl PendingPrompt {
     /// Whether committing this prompt creates checkpoint-governed inference.
     #[must_use]
     pub(crate) fn creates_inference_activation(&self) -> bool {
-        !matches!(
-            self.source,
-            PendingPromptSource::PassiveBackgroundCompletion
-                | PendingPromptSource::PassiveRestoreNotice
-        )
+        !self
+            .delivery_schedule
+            .as_ref()
+            .is_some_and(DeliverySchedule::is_pull_only)
+            && !matches!(
+                self.source,
+                PendingPromptSource::PassiveBackgroundCompletion
+                    | PendingPromptSource::PassiveRestoreNotice
+            )
     }
 
     /// Maps this accepted queue item to its content-free activation class.

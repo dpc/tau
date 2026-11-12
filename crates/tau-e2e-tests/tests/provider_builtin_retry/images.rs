@@ -62,6 +62,7 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
         }
         peer.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
             UiPromptSubmitted {
+                delivery_delay: None,
                 literal: false,
                 session_id: session_id(),
                 text: "inspect the fixed original image".into(),

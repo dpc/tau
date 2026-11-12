@@ -1568,10 +1568,21 @@ impl Harness {
                 .contains(client_id)
     }
 
+    #[cfg(test)]
     pub(super) fn handle_client_ui_event(
         &mut self,
         client_id: &tau_proto::ConnectionId,
         event: Event,
+    ) -> Result<(bool, Option<Event>), HarnessError> {
+        self.handle_client_ui_event_at(client_id, event, Instant::now())
+    }
+
+    /// Classify one UI event while retaining its transport receipt timestamp.
+    pub(super) fn handle_client_ui_event_at(
+        &mut self,
+        client_id: &tau_proto::ConnectionId,
+        event: Event,
+        received_at: Instant,
     ) -> Result<(bool, Option<Event>), HarnessError> {
         match event {
             Event::UiRoleSelect(select) => self
@@ -1588,7 +1599,7 @@ impl Harness {
                 .map(|keep_going| (keep_going, None)),
             Event::UiPromptSubmitted(prompt) => {
                 if self.is_attached_socket_ui(client_id) {
-                    self.handle_authenticated_ui_prompt_submitted(client_id, prompt)
+                    self.handle_authenticated_ui_prompt_submitted_at(client_id, prompt, received_at)
                         .map(|keep_going| (keep_going, None))
                 } else {
                     Ok((true, None))
@@ -1979,10 +1990,21 @@ impl Harness {
         Ok(false)
     }
 
+    #[cfg(test)]
     pub(super) fn handle_authenticated_ui_prompt_submitted(
         &mut self,
         client_id: &tau_proto::ConnectionId,
         prompt: tau_proto::UiPromptSubmitted,
+    ) -> Result<bool, HarnessError> {
+        self.handle_authenticated_ui_prompt_submitted_at(client_id, prompt, Instant::now())
+    }
+
+    /// Freeze delivery advice before asynchronous UI interaction publication.
+    pub(super) fn handle_authenticated_ui_prompt_submitted_at(
+        &mut self,
+        client_id: &tau_proto::ConnectionId,
+        prompt: tau_proto::UiPromptSubmitted,
+        received_at: Instant,
     ) -> Result<bool, HarnessError> {
         let agent_id = &prompt.agent_id;
         let is_user_interaction =
@@ -2014,6 +2036,28 @@ impl Harness {
         );
         pending.expand_user_skill_on_dispatch = defer_skill;
         pending.trusted_internal_spans = trusted_internal_spans;
+        let advice = if is_user_interaction {
+            prompt.delivery_delay
+        } else {
+            prompt.delivery_delay.or(Some(Duration::MAX))
+        };
+        pending.delivery_schedule =
+            match path_crate_agent::DeliverySchedule::advised(
+                received_at,
+                advice,
+                self.config
+                    .accepted_harness_settings
+                    .notification_delivery
+                    .user_prompt,
+            ) {
+                Ok(schedule) => Some(schedule.unwrap_or_else(|| {
+                    path_crate_agent::DeliverySchedule::replay_ready(received_at)
+                })),
+                Err(reason) => {
+                    self.send_ui_error_response(client_id, reason);
+                    return Ok(true);
+                }
+            };
         let will_accept = prompt.session_id == self.session_runtime.current_session_id
             && self
                 .agent_runtime

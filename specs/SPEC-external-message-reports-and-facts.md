@@ -9,9 +9,10 @@ suffixes are not extracted or migrated.
 Updating Tau alone does not deploy or activate those producer changes.
 
 Receipt-based `delivery_delay` is an unpublished source foundation for incoming
-external reports and facts and directed message acceptance. UI, internal
-prompt, and peer-message advice, scheduler-pending reconciliation, SDK interfaces,
-and the additive minor protocol revision remain incomplete. New consumers assume
+external reports and facts, directed message acceptance, and queued UI/internal
+prompts, including timer producers. Agent-message publication advice (CLI, local,
+peer, watch, and retained-review paths), scheduler-pending reconciliation, SDK
+interfaces, and the additive minor protocol revision remain incomplete. New consumers assume
 the updated core; no old-core negotiation or fallback is planned. Do not publish
 or activate this interface as the complete source-advised delivery feature.
 

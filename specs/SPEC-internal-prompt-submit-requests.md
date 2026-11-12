@@ -32,8 +32,8 @@ optional submitter correlation `ctx_id`. Notice contains configured reminders
 or operational instructions and is System; Data contains a semantic message and
 is ToolData. Descriptive notice roles and body syntax do not select authority.
 It also carries optional typed
-activation provenance: absent or `internal_prompt` preserves ordinary internal
-prompt behavior, while `timer` classifies the resulting content-free queued
+activation provenance: absent or `internal_prompt` classifies ordinary internal
+prompt work, while `timer` classifies the resulting content-free queued
 activation as a timer. This field grants no authority beyond the existing
 configured-local-extension admission. The downstream consumer preserves the
 existing loaded-agent and session-route validation. An invalid target remains
@@ -59,14 +59,34 @@ declaration. Its typed provenance only classifies the harness-authored
 extension activation barrier and execute only after the source reaches Ready
 and earlier ordered activation work settles.
 
+## Delivery advice
+
+Optional `delivery_delay` is measured from receipt of the complete decoded frame,
+not commit, Ready, or queue insertion. The captured receipt survives interception,
+extension activation deferral, and prompt publication retries. Omitted advice and
+exact `Duration::MAX` are pull-only for this internal-notice source. Every other
+duration replaces the default; zero is due immediately. Finite clock overflow
+rejects prompt admission rather than granting passive delivery or wrapping a
+deadline. Notice versus Data authority and timer provenance do not grant activation.
+
+The existing prompt queue holds delayed and passive context. Once independently
+authorized work reaches a writable cut, it includes eligible queued prompts
+regardless of their individual deadlines. Native continuations keep their existing
+activation reasons and frozen recovery cuts. Canonical prompt facts record
+pull-only occurrences with `inference_activation=false`, so cold replay does not
+activate them. Uncovered finite canonical occurrences recover immediately under
+the existing restart rule; transient unmaterialized requests have no new durability.
+
 ## Persistence and first-party producer
 
 The raw request defaults to `persist=false` and is unconditionally excluded from semantic
 agent, session, and restore journals for either caller-supplied
 `Emit.persist` value. It has no cold replay or current-state synthesis.
 Harness-owned prompt facts keep their existing transcript classifications.
-`tau-ext-utils` sends timer wake notices with `persist=false` and explicit
-`timer` provenance. Replay does not resubmit a request or alter timer recovery.
+`tau-ext-utils` sends timer wake notices with `persist=false`, explicit
+`timer` provenance, and zero delivery delay. The timer schedule owns the
+pre-firing delay; receipt of the fired reminder makes it due. Replay does not
+resubmit a request or alter timer recovery.
 
 The configured-local-extension boundary is documented in
 [`SECURITY.md`](../SECURITY.md). Unrelated authority-matrix rows remain outside

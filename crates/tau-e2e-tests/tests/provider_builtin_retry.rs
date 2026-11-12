@@ -276,6 +276,7 @@ fn run_compaction_recovery(continue_summary: bool) -> Result<(), Box<dyn std::er
 
     peer.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: session_id(),
             text: "history B".to_owned(),
@@ -296,6 +297,7 @@ fn run_compaction_recovery(continue_summary: bool) -> Result<(), Box<dyn std::er
 
     peer.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: session_id(),
             text: "overflow activation".to_owned(),
@@ -963,6 +965,7 @@ fn submit_p2(
 ) -> Result<(), Box<dyn std::error::Error>> {
     peer.send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: session_id(),
             text: P2.to_owned(),

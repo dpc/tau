@@ -573,6 +573,16 @@ pub(crate) enum OwnedPublicationRetryPolicy {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct OrdinarySteerBatchId(pub(crate) u64);
 
+/// Selected ordinary input waiting for its coalesced predecessors to commit.
+#[derive(Clone, Debug)]
+pub(crate) struct OrdinarySteerSuccessor {
+    /// Original input, including frozen delivery advice and authenticated
+    /// source.
+    pub(crate) prompt: crate::agent::PendingPrompt,
+    /// Preserve the direct visible-UI acceptance trace on final submission.
+    pub(crate) trace_acceptance: bool,
+}
+
 /// Harness-owned continuation bound to one exact agent publication envelope.
 #[derive(Clone)]
 pub(crate) enum AgentPublishCompletion {
@@ -713,6 +723,10 @@ pub(crate) enum AgentPublishCompletion {
         batch_id: OrdinarySteerBatchId,
         /// Uncommitted suffix beginning with this exact publication.
         retry_prompts: Vec<crate::agent::PendingPrompt>,
+        /// Submit this selected input only after the entire suffix commits.
+        /// It retains the ordinary Submitted authority and correlation
+        /// boundary.
+        successor: Option<Box<OrdinarySteerSuccessor>>,
         /// Whether commit must resume the untouched suffix and dispatch seam.
         resume_suffix_on_commit: bool,
         /// Exact interceptor-approved steer retained after persistence
@@ -2339,16 +2353,62 @@ impl Harness {
     /// True when `cid` already has a prompt dispatch waiting for a
     /// publish/interception condition.
     pub(crate) fn has_deferred_prompt_dispatch_for(&self, cid: &AgentId) -> bool {
-        self.runtime_io
-            .publication
-            .idle_dispatches
-            .iter()
-            .any(|queued| {
-                &queued.cid == cid
-                    && (!queued.obligation.is_committed()
-                        || queued.activation_through.is_none()
-                        || self.deferred_activation_is_selected(queued))
-            })
+        self.has_ordinary_prompt_successor(cid)
+            || self
+                .runtime_io
+                .publication
+                .idle_dispatches
+                .iter()
+                .any(|queued| {
+                    &queued.cid == cid
+                        && (!queued.obligation.is_committed()
+                            || queued.activation_through.is_none()
+                            || self.deferred_activation_is_selected(queued))
+                })
+    }
+
+    /// Existing publication owners reserve selected input until its coalesced
+    /// predecessors commit. Other activations cannot overtake that branch
+    /// write.
+    fn has_ordinary_prompt_successor(&self, cid: &AgentId) -> bool {
+        let owns_successor = |completion: &AgentPublishCompletion| {
+            matches!(
+                completion,
+                AgentPublishCompletion::OrdinarySteer {
+                    successor: Some(_),
+                    ..
+                }
+            )
+        };
+        let sync_owns_successor = |sync: &ConversationHeadSync| {
+            &sync.cid == cid && sync.completion().is_some_and(owns_successor)
+        };
+        self.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .get(cid)
+            .is_some_and(owns_successor)
+            || self
+                .prompt_coordination
+                .context_discovery
+                .deferred_folds
+                .get(cid)
+                .and_then(|fold| fold.completion.as_ref())
+                .is_some_and(owns_successor)
+            || self
+                .runtime_io
+                .publication
+                .pending_intercept
+                .as_ref()
+                .and_then(|pending| pending.sync_head_for.as_ref())
+                .is_some_and(sync_owns_successor)
+            || self
+                .runtime_io
+                .publication
+                .deferred
+                .iter()
+                .filter_map(|pending| pending.sync_head_for.as_ref())
+                .any(sync_owns_successor)
     }
 
     /// Send `cid`'s prompt now if the publish chain is idle; otherwise
@@ -2539,7 +2599,8 @@ impl Harness {
     /// checkpointing would create a durable dispatch with no possible
     /// provider request.
     fn agent_can_start_deferred_inference_dispatch(&self, cid: &AgentId) -> bool {
-        self.agent_context_ready_for(cid)
+        !self.has_ordinary_prompt_successor(cid)
+            && self.agent_context_ready_for(cid)
             && self.inference_compaction_failure(cid, None).is_none()
             && !self
                 .agent_runtime

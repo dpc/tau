@@ -38,7 +38,13 @@ pub(crate) struct DeliverySchedule {
 }
 
 impl DeliverySchedule {
-    /// Anchor all deadlines to one post-admission monotonic cut.
+    /// Whether this occurrence may only accompany independently authorized
+    /// work.
+    pub(crate) fn is_pull_only(&self) -> bool {
+        self.pull_only
+    }
+
+    /// Anchor all default-policy deadlines to one immutable monotonic cut.
     pub(crate) fn new(
         admitted_at: Instant,
         policy: NotificationDeliveryPolicy,

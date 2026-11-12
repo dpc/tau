@@ -766,6 +766,7 @@ fn submitted_prompt_debug_projection_borrows_and_matches_legacy_json() {
     let text = format!("prefix-{}-suffix", "prompt-body-".repeat(1_000));
     let message =
         HarnessInputMessage::emit(Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+            delivery_delay: None,
             session_id: SessionId::parse("s1").expect("session id"),
             text,
             literal: true,

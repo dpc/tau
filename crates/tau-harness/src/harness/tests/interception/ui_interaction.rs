@@ -3,7 +3,42 @@
 use tau_proto::UiCancelPrompt;
 
 use super::*;
-use crate::harness::tests::dispatch::enable_remote_compaction_for_test_model;
+use crate::harness::tests::dispatch::{enable_remote_compaction_for_test_model, event_log_count};
+
+/// UI interaction publication cannot reset an occurrence's decoded receipt,
+/// even though that publication asynchronously owns admission.
+#[test]
+fn source_delivery_ui_interaction_retains_receipt() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    intercept_interactions(&mut h);
+    h.handle_authenticated_ui_prompt_submitted_at(
+        &crate::test_connection_id("interaction-ui"),
+        tau_proto::UiPromptSubmitted {
+            delivery_delay: Some(Duration::from_secs(30)),
+            literal: true,
+            session_id: h.session_runtime.current_session_id.clone(),
+            text: "held-advised-input".to_owned(),
+            agent_id: id,
+            message_class: tau_proto::PromptMessageClass::User,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: None,
+        },
+        Instant::now() - Duration::from_secs(60),
+    )
+    .expect("UI intake");
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    release_interaction(&mut h);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+}
 
 /// Park interaction facts without parking unrelated agent creation or prompts.
 fn intercept_interactions(h: &mut Harness) {
@@ -62,6 +97,7 @@ fn submit(h: &mut Harness, agent_id: &AgentId, text: &str) {
     h.handle_authenticated_ui_prompt_submitted(
         &crate::test_connection_id("interaction-ui"),
         tau_proto::UiPromptSubmitted {
+            delivery_delay: None,
             literal: true,
             session_id: h.session_runtime.current_session_id.clone(),
             text: text.to_owned(),

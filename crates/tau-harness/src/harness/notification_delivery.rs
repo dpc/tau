@@ -66,13 +66,23 @@ impl Harness {
         }
     }
 
-    /// Stamp the latest queued user prompt after admission and installation.
+    /// Install legacy local defaults without replacing frozen ingress advice.
     pub(super) fn arm_latest_user_prompt_delivery(
         &mut self,
         agent_id: &AgentId,
     ) -> (Instant, bool) {
         let admitted_at = Instant::now();
-        let schedule = self.user_prompt_delivery_schedule(admitted_at);
+        let schedule = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(agent_id)
+            .and_then(|agent| agent.dispatch.pending_prompts.back())
+            .and_then(|prompt| prompt.delivery_schedule.clone())
+            .map_or_else(
+                || self.user_prompt_delivery_schedule(admitted_at),
+                |schedule| Ok(Some(schedule)),
+            );
         let delayed = matches!(schedule, Ok(Some(_)));
         match schedule {
             Ok(Some(mut schedule)) => {

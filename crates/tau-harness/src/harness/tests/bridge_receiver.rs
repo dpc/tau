@@ -547,6 +547,7 @@ fn bridge_receiver_directed_fixture_retains_endpoint_after_response() {
         "bridge",
         TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
             tau_proto::ExtInternalPromptSubmitRequest {
+                delivery_delay: Some(Duration::ZERO),
                 agent_id: id.clone(),
                 content: tau_proto::InternalPromptContent::Data("ordinary receiving turn".into()),
                 ctx_id: None,

@@ -694,6 +694,7 @@ fn extension_internal_prompt_submit_request_routes_as_internal_prompt() {
         "utils-ext",
         TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
             tau_proto::ExtInternalPromptSubmitRequest {
+                delivery_delay: Some(Duration::ZERO),
                 agent_id: agent_id.clone(),
                 content: tau_proto::InternalPromptContent::Notice(
                     tau_proto::ContextNotice::builder("timer fired"),
@@ -758,6 +759,7 @@ fn ordinary_side_preemption_clears_internal_queue_before_targeted_cancel() {
         "utils-ext",
         TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
             tau_proto::ExtInternalPromptSubmitRequest {
+                delivery_delay: Some(Duration::ZERO),
                 agent_id: agent_id.clone(),
                 content: tau_proto::InternalPromptContent::Notice(
                     tau_proto::ContextNotice::builder("queued internal wake"),
@@ -828,6 +830,7 @@ fn extension_internal_prompt_submit_request_rejects_unknown_agent() {
         "utils-ext",
         TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
             tau_proto::ExtInternalPromptSubmitRequest {
+                delivery_delay: Some(Duration::ZERO),
                 agent_id: tau_proto::AgentId::parse("missing-agent").expect("agent id"),
                 content: tau_proto::InternalPromptContent::Data("hello".into()),
                 ctx_id: None,
@@ -876,6 +879,7 @@ fn queued_extension_internal_prompt_submit_request_preserves_ctx_id_when_steered
         "utils-ext",
         TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
             tau_proto::ExtInternalPromptSubmitRequest {
+                delivery_delay: Some(Duration::ZERO),
                 agent_id: agent_id.clone(),
                 content: tau_proto::InternalPromptContent::Notice(
                     tau_proto::ContextNotice::builder("timer fired"),
@@ -907,8 +911,8 @@ fn queued_extension_internal_prompt_submit_request_preserves_ctx_id_when_steered
 }
 
 /// Queued extension internal-prompt requests must keep their own ctx_id values;
-/// a single per-agent scratch slot would make later queued prompts overwrite
-/// earlier request correlation ids.
+/// coalescing into one inference must not overwrite their canonical
+/// correlations.
 #[test]
 fn queued_extension_internal_prompt_submit_requests_preserve_individual_ctx_ids() {
     let td = TempDir::new().expect("tempdir");
@@ -934,6 +938,7 @@ fn queued_extension_internal_prompt_submit_requests_preserve_individual_ctx_ids(
             "utils-ext",
             TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
                 tau_proto::ExtInternalPromptSubmitRequest {
+                    delivery_delay: Some(Duration::ZERO),
                     agent_id: agent_id.clone(),
                     content: tau_proto::InternalPromptContent::Data(text.into()),
                     ctx_id: Some(ctx_id.to_owned()),
@@ -960,19 +965,17 @@ fn queued_extension_internal_prompt_submit_requests_preserve_individual_ctx_ids(
             if created.agent_id == agent_id && created.ctx_id.as_deref() == Some("ctx-1")
     )));
 
-    let first = read_nth_prompt_created(&h, 0);
-    h.handle_provider_response_finished(provider_text_response(
-        &first.agent_prompt_id,
-        first.agent_id,
-        "first done",
-    ))
-    .expect("durably finish first checkpointed dispatch");
-    h.try_advance_queue();
     assert!(event_log_contains_any_source(&h, |event| matches!(
         event,
-        Event::AgentPromptCreated(created)
-            if created.agent_id == agent_id && created.ctx_id.as_deref() == Some("ctx-2")
+        Event::AgentPromptSteered(prompt)
+            if prompt.agent_id == agent_id && prompt.ctx_id.as_deref() == Some("ctx-2")
     )));
+    let prompt = serde_json::to_string(&read_nth_prompt_created(&h, 0)).expect("prompt");
+    assert!(prompt.contains("first") && prompt.contains("second"));
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
 
     h.shutdown().expect("shutdown");
 }
@@ -1290,6 +1293,7 @@ fn cold_restore_classifies_unroutable_extension_worker_as_unavailable() {
         h.handle_authenticated_ui_prompt_submitted(
             crate::harness::harness_connection_id(),
             UiPromptSubmitted {
+                delivery_delay: None,
                 literal: false,
                 session_id: test_session_id("s1"),
                 text: "keep coordinating".to_owned(),

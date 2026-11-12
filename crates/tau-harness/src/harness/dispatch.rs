@@ -22,8 +22,10 @@ use std::time::Instant;
 
 use tau_proto::{AgentId, Event, SessionId};
 
+use super::interception::OrdinarySteerSuccessor;
 use super::prompt_materialization_timing::PrecheckpointMaterializationTiming;
 use super::start_coordinator::{StartPhase, StartPhaseOwner};
+use super::tool_runtime::PromptFoldDisposition;
 use crate::agent as path_crate_agent;
 use crate::agent::{AgentTurnState, InitialPromptCorrelation, PendingPrompt};
 use crate::error::HarnessError;
@@ -271,6 +273,9 @@ impl Harness {
             self.fail_initial_prompt_preflight(correlation);
             return Ok(());
         }
+        if self.coalesce_before_ordinary_prompt(agent_id, &prompt, trace_prompt_acceptance) {
+            return Ok(());
+        }
         let mut prompt_acceptance =
             trace_prompt_acceptance.then(prompt_acceptance_timing::PromptAcceptanceTiming::new);
         self.record_durable_agent_session_activity(
@@ -362,6 +367,53 @@ impl Harness {
         // `send_prompt_to_agent_for` will include it.
         self.drain_publish_idle_dispatches();
         Ok(())
+    }
+
+    /// Keep selected input behind coalesced context using the existing steer
+    /// completion owner. A rejected predecessor cannot become its sibling.
+    fn coalesce_before_ordinary_prompt(
+        &mut self,
+        agent_id: &AgentId,
+        prompt: &PendingPrompt,
+        trace_acceptance: bool,
+    ) -> bool {
+        let eligible = prompt.initial_prompt_correlation.is_none()
+            && prompt.start_operation_id.is_none()
+            && self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(agent_id)
+                .is_some_and(|agent| {
+                    matches!(
+                        agent.dispatch.activation_dispatch,
+                        path_crate_agent::ActivationDispatchState::None
+                    ) && !agent.dispatch.pending_prompts.is_empty()
+                        && agent.dispatch.pending_prompts.iter().all(|queued| {
+                            queued.initial_prompt_correlation.is_none()
+                                && queued.start_operation_id.is_none()
+                        })
+                });
+        if !eligible {
+            return false;
+        }
+        let batch_id = self
+            .prompt_coordination
+            .prompt_runtime
+            .allocate_ordinary_steer_batch_id();
+        self.fold_pending_prompts_as_steered_with_completion(
+            agent_id,
+            Some(AgentPublishCompletion::OrdinarySteer {
+                batch_id,
+                retry_prompts: Vec::new(),
+                successor: Some(Box::new(OrdinarySteerSuccessor {
+                    prompt: prompt.clone(),
+                    trace_acceptance,
+                })),
+                resume_suffix_on_commit: false,
+                owned_publication: None,
+            }),
+        ) != PromptFoldDisposition::Empty
     }
 
     /// Drains every runnable agent's pending prompt queue.
@@ -492,14 +544,7 @@ impl Harness {
                     });
                 // A restored continuation already owns an exact through cut.
                 // Leave ordinary restore/input notices for the following turn.
-                if !output_length_owner_ready
-                    && self
-                        .agent_runtime
-                        .agent_registry
-                        .agents
-                        .get(&agent_id)
-                        .is_some_and(|agent| agent.dispatch.pending_replay_activation)
-                {
+                if !output_length_owner_ready {
                     let restore_prompts =
                         self.take_pending_restore_prompts_for_user_prompt(&agent_id);
                     if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&agent_id)

@@ -204,6 +204,16 @@ Tool lifecycle/terminal facts and harness-owned lifecycle,
 membership, transcript, and status facts must not be accepted through client
 fallback.
 
+`UiPromptSubmitted.delivery_delay` uses the original decoded-frame receipt in
+both startup and runtime socket paths. Authenticated visible user input uses
+the configured user-prompt policy when advice is omitted; non-visible internal
+UI input defaults to pull-only. Exact `Duration::MAX` is pull-only; all other
+supplied durations replace the default. The harness resolves advice before asynchronous
+user-interaction admission and retains it in the pending prompt, including retries.
+Overflow rejects before interaction or prompt admission. An already-due prompt
+keeps the immediate dispatch path; idle agents cannot bypass future advice.
+Passive canonical prompt facts have no inference activation on replay.
+
 Configured Tool/Core/Provider peers publish terminal outcomes only as transient
 `tool.result_reported`, `tool.error_reported`, or
 `tool.cancelled_reported` observations. They commit through ordinary

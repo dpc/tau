@@ -1887,6 +1887,7 @@ fn recursive_delegate_prompt_contains_only_leaf_instruction() {
     h.publish_for_agent(
         &default_cid,
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "ROOT: ask top delegate to delegate again".to_owned(),

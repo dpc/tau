@@ -4592,6 +4592,7 @@ impl<'a> TerminalInputSession<'a> {
         }
         let event = if let UiTarget::Viewing(target_agent_id) = target {
             Event::UiPromptSubmitted(UiPromptSubmitted {
+                delivery_delay: None,
                 literal: matches!(command_handling, PromptCommandHandling::LiteralEscape),
                 session_id: self.session_id.clone(),
                 text: text.to_owned(),

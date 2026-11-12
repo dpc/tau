@@ -456,6 +456,9 @@ impl Harness {
             || (self.config.selected_model.is_none() && self.provider_runtime.model_info.is_empty())
             || !self.session_runtime.turn_state.is_idle()
             || !self.extensions_all_ready()
+            || prompt.delivery_schedule.as_ref().is_some_and(|schedule| {
+                !schedule.is_ready_at(self.notification_deadline_kind_for(&cid), Instant::now())
+            })
         {
             let may_supersede_uncertain = matches!(
                 prompt.submission_source,
@@ -480,7 +483,7 @@ impl Harness {
             if let Some(activation) = activation {
                 self.append_prompt_activation_queued(&cid, activation, activation_kind, &prompt);
             }
-            let (admitted_at, delayed) = if human_ui {
+            let (admitted_at, delayed) = if human_ui || prompt.delivery_schedule.is_some() {
                 self.arm_latest_user_prompt_delivery(&cid)
             } else {
                 (Instant::now(), false)
@@ -528,7 +531,7 @@ impl Harness {
             if let Some(activation) = activation {
                 self.append_prompt_activation_queued(&cid, activation, activation_kind, &prompt);
             }
-            let (admitted_at, delayed) = if human_ui {
+            let (admitted_at, delayed) = if human_ui || prompt.delivery_schedule.is_some() {
                 self.arm_latest_user_prompt_delivery(&cid)
             } else {
                 (Instant::now(), false)

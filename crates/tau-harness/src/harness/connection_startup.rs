@@ -346,7 +346,8 @@ impl Harness {
         if matches!(&message, HarnessInputMessage::UiDebugEventStatsRequest(_))
             && !self.extensions.entries.contains_key(connection_id)
         {
-            let _disposition = self.handle_client_message_disposition(connection_id, message)?;
+            let _disposition =
+                self.handle_client_message_disposition_at(connection_id, message, received_at)?;
             self.take_pending_publish_error()?;
             return Ok(false);
         }
@@ -366,7 +367,8 @@ impl Harness {
                     self.publish_ui_quit_dispositions();
                 }
                 self.handle_ui_quit_request(connection_id, &message);
-                let disposition = self.handle_client_message_disposition(connection_id, message)?;
+                let disposition =
+                    self.handle_client_message_disposition_at(connection_id, message, received_at)?;
                 if is_hello && matches!(disposition, ClientMessageDisposition::Continue) {
                     self.ui_runtime
                         .pending_socket_admission

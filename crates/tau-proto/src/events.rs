@@ -2136,6 +2136,10 @@ pub enum InternalPromptActivationKind {
 /// extensions must not publish `agent.prompt_submitted` directly.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExtInternalPromptSubmitRequest {
+    /// Delivery advice measured from decoded-frame receipt. Omitted advice and
+    /// exact `Duration::MAX` are pull-only; other values replace that default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
     /// Loaded agent that should receive the prompt.
     pub agent_id: AgentId,
     /// Instructions or data, classified independently of activation.
@@ -3816,6 +3820,13 @@ impl PromptMessageClass {
 /// conversations as real user turns.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UiPromptSubmitted {
+    /// Delivery advice measured from frame receipt: omitted uses source
+    /// defaults, exact `Duration::MAX` is pull-only, and other values
+    /// replace the default.
+    /// Visible authenticated UI input defaults to user-prompt policy; internal
+    /// input defaults to pull-only. Advice does not grant user authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
     pub session_id: SessionId,
     pub text: String,
     /// Whether the canonical text came from a doubled-colon literal escape and

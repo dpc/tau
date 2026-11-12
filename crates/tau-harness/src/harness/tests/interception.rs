@@ -6220,6 +6220,7 @@ fn parked_ui_prompt_has_committed_interaction_fact() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         tau_proto::UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),
             text: "park me".to_owned(),

@@ -35,6 +35,7 @@ fn owned_durable_emit_message_preserves_prompt_allocation_identity() {
     let text = "large prompt sentinel ".repeat(4_096);
     let text_pointer = text.as_ptr();
     let event = Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         session_id: "s1"
             .parse::<tau_proto::SessionId>()
             .expect("known-safe SessionId must be valid"),
@@ -64,6 +65,7 @@ fn owned_durable_emit_message_preserves_prompt_allocation_identity() {
 #[test]
 fn owned_and_borrowed_durable_emit_messages_encode_identically() {
     let event = Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         session_id: "s1"
             .parse::<tau_proto::SessionId>()
             .expect("known-safe SessionId must be valid"),

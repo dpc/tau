@@ -1064,7 +1064,8 @@ impl Harness {
             .contains(&connection_id)
             && !self.extensions.entries.contains_key(&connection_id)
         {
-            let _disposition = self.handle_client_message_disposition(&connection_id, *message)?;
+            let _disposition =
+                self.handle_client_message_disposition_at(&connection_id, *message, received_at)?;
             return Ok(());
         }
         let origin = self
@@ -1100,8 +1101,11 @@ impl Harness {
                         *served_clients += 1;
                         return Ok(());
                     }
-                    let disposition =
-                        self.handle_client_message_disposition(&connection_id, *message)?;
+                    let disposition = self.handle_client_message_disposition_at(
+                        &connection_id,
+                        *message,
+                        received_at,
+                    )?;
                     if matches!(disposition, ClientMessageDisposition::Continue) {
                         self.ui_runtime
                             .pending_socket_admission
@@ -1123,8 +1127,11 @@ impl Harness {
                 }
                 let is_hello = matches!(message.as_ref(), HarnessInputMessage::Hello(_));
                 self.handle_ui_quit_request(&connection_id, &message);
-                let disposition =
-                    self.handle_client_message_disposition(&connection_id, *message)?;
+                let disposition = self.handle_client_message_disposition_at(
+                    &connection_id,
+                    *message,
+                    received_at,
+                )?;
                 if is_hello && matches!(disposition, ClientMessageDisposition::Continue) {
                     self.publish_ui_quit_dispositions();
                 }

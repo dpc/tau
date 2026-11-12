@@ -577,6 +577,7 @@ fn literal_existing_agent_skill_text_bypasses_skill_expansion() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: true,
             session_id: "s1"
                 .parse::<tau_proto::SessionId>()

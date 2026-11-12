@@ -145,6 +145,7 @@ fn queued_prompt_wins_at_idle_deadline() {
         .send(HarnessEvent::from_connection_for_test(
             ui,
             HarnessInputMessage::emit(Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+                delivery_delay: None,
                 literal: true,
                 session_id: harness.session_runtime.current_session_id.clone(),
                 text: "queued at cutoff".to_owned(),

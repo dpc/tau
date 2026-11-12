@@ -1496,6 +1496,7 @@ impl Harness {
                         batch_id: ordinary_batch_id
                             .expect("ordinary publication allocated one batch identity"),
                         retry_prompts: retry_prompts[index..].to_vec(),
+                        successor: None,
                         resume_suffix_on_commit: false,
                         owned_publication: None,
                     })

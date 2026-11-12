@@ -285,7 +285,10 @@ later input and state changes never reset them. Incoming external message facts
 use the original decoded-frame receipt cut and may replace defaults with
 `delivery_delay`, including the pull-only MAX sentinel, as specified by
 [SPEC-external-message-reports-and-facts](SPEC-external-message-reports-and-facts.md#harness-prompt-consumer).
-Other source classes still use their existing post-admission cuts.
+Queued UI and configured-extension prompts also use their decoded-frame receipt.
+Visible UI input defaults to user-prompt policy; internal notices default to
+pull-only. Agent-message publication sources (CLI, local/peer messages, watches,
+and retained reviews) still use their existing post-admission cuts.
 Admission, folding, publication, peer acknowledgement, and activation observation
 remain immediate. Only a trigger-ready selected-branch wake completes a registered
 wait, preempts an otherwise eligible queued tool, enters no-provider failure, or

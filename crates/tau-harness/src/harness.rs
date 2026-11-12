@@ -3198,10 +3198,21 @@ impl Harness {
             })
     }
 
+    #[cfg(test)]
     fn handle_client_message_disposition(
         &mut self,
         client_id: &tau_proto::ConnectionId,
         message: HarnessInputMessage,
+    ) -> Result<ClientMessageDisposition, HarnessError> {
+        self.handle_client_message_disposition_at(client_id, message, Instant::now())
+    }
+
+    /// Preserve the decoded frame receipt through authenticated UI admission.
+    fn handle_client_message_disposition_at(
+        &mut self,
+        client_id: &tau_proto::ConnectionId,
+        message: HarnessInputMessage,
+        received_at: Instant,
     ) -> Result<ClientMessageDisposition, HarnessError> {
         if self.ui_runtime.runtime_probe_peers.contains(client_id)
             && !matches!(
@@ -3498,7 +3509,12 @@ impl Harness {
                 // process them downstream of commit or use a dedicated message
                 // for directed/control operations.
                 let (event, persist) = emit.into_parts();
-                self.handle_client_event_inner_with_persist(client_id, event, Some(persist))?;
+                self.handle_client_event_inner_with_persist_at(
+                    client_id,
+                    event,
+                    Some(persist),
+                    received_at,
+                )?;
                 Ok(ClientMessageDisposition::Continue)
             }
             // Other input messages from clients are ignored.
@@ -3525,11 +3541,29 @@ impl Harness {
         self.handle_client_event_inner_with_persist(client_id, event, None)
     }
 
+    #[cfg(test)]
     fn handle_client_event_inner_with_persist(
         &mut self,
         client_id: &tau_proto::ConnectionId,
         event: Event,
         persist_override: Option<bool>,
+    ) -> Result<bool, HarnessError> {
+        self.handle_client_event_inner_with_persist_at(
+            client_id,
+            event,
+            persist_override,
+            Instant::now(),
+        )
+    }
+
+    /// Carry receipt time through UI classification without resetting its
+    /// clock.
+    fn handle_client_event_inner_with_persist_at(
+        &mut self,
+        client_id: &tau_proto::ConnectionId,
+        event: Event,
+        persist_override: Option<bool>,
+        received_at: Instant,
     ) -> Result<bool, HarnessError> {
         let event_name = event.name();
         if event_name.category() == &tau_proto::EventCategory::Message {
@@ -3544,7 +3578,7 @@ impl Harness {
             return Ok(true);
         }
 
-        let (keep_going, event) = self.handle_client_ui_event(client_id, event)?;
+        let (keep_going, event) = self.handle_client_ui_event_at(client_id, event, received_at)?;
         let Some(event) = event else {
             return Ok(keep_going);
         };
@@ -3576,6 +3610,7 @@ impl Harness {
         &mut self,
         extension_name: &tau_proto::ExtensionName,
         request: &tau_proto::ExtInternalPromptSubmitRequest,
+        received_at: Instant,
     ) -> Result<(), HarnessError> {
         let agent_id = &request.agent_id;
         let Some(cid) = self
@@ -3614,6 +3649,21 @@ impl Harness {
         if request.activation_kind == Some(tau_proto::InternalPromptActivationKind::Timer) {
             prompt.source = path_crate_agent::PendingPromptSource::Timer;
         }
+        let advice = request.delivery_delay.or(Some(Duration::MAX));
+        prompt.delivery_schedule = match path_crate_agent::DeliverySchedule::advised(
+            received_at,
+            advice,
+            self.config
+                .accepted_harness_settings
+                .notification_delivery
+                .user_prompt,
+        ) {
+            Ok(schedule) => schedule,
+            Err(reason) => {
+                self.emit_info(&format!("extension prompt submit rejected: {reason}"));
+                return Ok(());
+            }
+        };
         if let PromptSubmission::Rejected { reason } =
             self.submit_prompt_to_agent(session_id, agent_id.as_str(), prompt)?
         {

@@ -110,9 +110,11 @@ extension reconstructs active timers by folding catch-up input:
 
 Timer wakeups use the narrow `extension.internal_prompt_submit_request`, which
 has no user-message class, is sent explicitly with `Emit.persist=false`, and
-carries typed `timer` activation provenance. The optional provenance does not
-change configured-extension authority, replay, or recovery; it only lets the
-harness copy an exact content-free classification into
+carries typed `timer` activation provenance plus explicit zero delivery advice.
+The timer schedule determines when to fire; the fired reminder is due from its
+decoded-frame receipt rather than defaulting to a passive internal notice.
+The optional provenance does not change configured-extension authority, replay,
+or recovery; it only lets the harness copy an exact content-free classification into
 `agent.activation_queued`. The harness remains the only component that
 publishes `agent.prompt_submitted`; the extension never forges transcript prompt facts.
 See

@@ -20,6 +20,7 @@ fn historical_prompt(text: &str) -> Event {
 /// Builds one plain replayable transcript prompt for a specific owner.
 fn historical_prompt_for(agent_id: &str, text: &str) -> Event {
     Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: "session-1".parse().expect("valid session id"),
         text: text.to_owned(),
@@ -702,6 +703,7 @@ fn places_state_before_history_and_live_after_boundary() {
     let session_id: tau_proto::SessionId = "session-1".parse().expect("valid session id");
     let agent_id = "agent-1".parse().expect("valid agent id");
     let prompt = Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: session_id.clone(),
         text: "historical prompt".to_owned(),

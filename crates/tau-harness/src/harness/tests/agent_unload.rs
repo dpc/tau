@@ -627,6 +627,7 @@ fn parked_unload_is_idempotent_until_interceptor_releases_commit() {
         .handle_authenticated_ui_prompt_submitted(
             crate::harness::harness_connection_id(),
             tau_proto::UiPromptSubmitted {
+                delivery_delay: None,
                 literal: false,
                 session_id: harness.session_runtime.current_session_id.clone(),
                 text: "must reject after reservation".to_owned(),

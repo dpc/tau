@@ -837,6 +837,7 @@ fn queued_prompt_uses_composing_marker() {
     assert!(!vt.screen_contains(80, "⬤ queued marker check (queued)"));
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "queued marker check".into(),
@@ -1385,6 +1386,7 @@ fn accepted_prompt_submission_starts_main_turn_before_provider_activity() {
     );
     let in_progress = renderer.agent_in_progress_state();
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "warm up locally".to_owned(),
@@ -1493,6 +1495,7 @@ fn queued_prompt_from_old_agent_does_not_steal_no_agent_selection() {
         reason: tau_proto::SessionStartReason::Initial,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "old agent prompt".to_owned(),
@@ -1511,6 +1514,7 @@ fn queued_prompt_from_old_agent_does_not_steal_no_agent_selection() {
         message_class: tau_proto::PromptMessageClass::User,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "stale old-agent prompt".to_owned(),
@@ -1841,6 +1845,7 @@ fn prompt_submission_suppresses_draft_validated_before_writer_acquisition() {
 
     invalidate_pending_draft(handle.as_ref());
     let submitted = Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "submitted".to_owned(),
@@ -1945,6 +1950,7 @@ fn agent_in_progress_ignores_completed_replayed_prompt_history() {
     let in_progress = renderer.agent_in_progress_state();
 
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "old prompt".into(),
@@ -2121,6 +2127,7 @@ fn single_prompt_response_cycle() {
 
     // User submits prompt.
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "hello".into(),
@@ -2189,6 +2196,7 @@ fn queued_prompt_then_late_ui_submit_advances_without_duplicate() {
     let redraw_wakes = handle.redraw_request_count();
     let redraw_passes = vt.frame_generation();
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "late echo".into(),
@@ -2560,6 +2568,7 @@ fn queued_prompt_does_not_replace_dispatched_same_text() {
     // not remove the earlier transcript block while rendering the queued
     // marker.
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: None,
         literal: false,
         session_id: test_session_id("s1"),
         text: "repeat".into(),

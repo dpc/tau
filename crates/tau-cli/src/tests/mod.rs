@@ -626,6 +626,7 @@ fn render_submitted_prompt_projections(theme: tau_themes::Theme) -> VtWriter {
         EventRenderer::new(handle.clone(), tau_cli_term::CompletionData::new(), theme);
     let ui_prompt = |text: &str| {
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: text.to_owned(),

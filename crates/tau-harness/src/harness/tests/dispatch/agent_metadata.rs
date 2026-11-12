@@ -376,6 +376,7 @@ fn explicit_parent_typed_start_inherits_metadata_and_remains_loaded_after_comple
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: "fresh child turn".to_owned(),

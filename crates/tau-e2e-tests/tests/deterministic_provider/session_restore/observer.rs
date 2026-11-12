@@ -304,6 +304,7 @@ impl SessionRestoreObserver {
         self.peer
             .send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
                 tau_proto::UiPromptSubmitted {
+                    delivery_delay: None,
                     literal: false,
                     session_id: SESSION
                         .parse::<tau_proto::SessionId>()

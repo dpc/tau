@@ -1064,6 +1064,7 @@ impl Harness {
             batch_id,
             retry_prompts,
             resume_suffix_on_commit,
+            successor,
             ..
         } = completion
         {
@@ -1074,10 +1075,29 @@ impl Harness {
                     Some(AgentPublishCompletion::OrdinarySteer {
                         batch_id,
                         retry_prompts: Vec::new(),
+                        successor: successor.clone(),
                         resume_suffix_on_commit: false,
                         owned_publication: None,
                     }),
                 );
+                if successor.is_some() {
+                    return;
+                }
+            }
+            if retry_prompts.len() <= 1
+                && let Some(successor) = successor
+            {
+                let result = if successor.trace_acceptance {
+                    self.dispatch_prompt_for_agent_with_acceptance_trace(cid, successor.prompt)
+                } else {
+                    self.dispatch_prompt_for_agent(cid, successor.prompt)
+                };
+                if let Err(error) = result {
+                    self.emit_harness_failure(&format!(
+                        "failed to submit coalesced input: {error}"
+                    ));
+                }
+                return;
             }
             if resume_suffix_on_commit {
                 self.dispatch_activation_after_publish_idle(cid);

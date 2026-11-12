@@ -1035,6 +1035,7 @@ fn accepted_ui_prompt_resumes_exact_target_before_queue_or_dispatch() {
         h.handle_client_event_inner(
             &crate::test_connection_id("prompt-ui"),
             Event::UiPromptSubmitted(UiPromptSubmitted {
+                delivery_delay: None,
                 literal: false,
                 session_id: h.session_runtime.current_session_id.clone(),
                 text: format!("target this agent, not @{other_id}"),
@@ -1327,6 +1328,7 @@ fn assert_ui_prompt_auto_resume_rejected_cases(cases: &[RejectedAutoResumeCase])
         };
 
         let prompt_event = Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: Some(Duration::ZERO),
             literal: false,
             session_id,
             text,
@@ -1495,6 +1497,7 @@ fn ui_prompt_interaction_append_failure_does_not_resume_or_admit() {
     let result = h.handle_client_event_inner(
         &crate::test_connection_id("append-failure-ui"),
         Event::UiPromptSubmitted(UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),
             text: "must not be admitted".to_owned(),
@@ -2361,6 +2364,7 @@ fn existing_agent_human_ui_prompt_is_wrapped_only_in_provider_context() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: test_session_id("s1"),
             text: raw.to_owned(),
@@ -3273,6 +3277,7 @@ fn shared_agent_navigation_mode_writes_are_ui_only_and_absolute() {
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
+            delivery_delay: None,
             literal: false,
             session_id: h.session_runtime.current_session_id.clone(),
             text: "resume before reconnect".to_owned(),
