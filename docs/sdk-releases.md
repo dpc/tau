@@ -53,25 +53,41 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
-### Unpublished source SDK 0.37.0: concise edit notifications
+### Published SDK 0.37.0: concise edit notifications
 
-`dpc-tau-proto` and `dpc-tau-client` source **0.37.0** advertise protocol **25.2**.
-The client pins proto `=0.37.0`; publish proto before client after release
-verification. Existing support dependencies remain `=0.1.0` and need no new
-publication. This source change does not publish, push, deploy or activate.
+`dpc-tau-proto` and `dpc-tau-client` **0.37.0** advertise protocol **25.2**.
+The client pins proto `=0.37.0`. Both packages were published from reviewed,
+full-SelfCI-tested revision `47260250b5682131cf3c6e169e76b1067b0d74bb`,
+with proto published before client on November 12, 2026 (UTC). Existing support dependencies
+remain `=0.1.0` and were not republished.
 
-Producers may populate `MessageEdited.previous_text` with the immediate native
-before snapshot after their existing identity/admission checks. `text` stays the
+Both official sparse-index entries are unyanked. Their downloaded archives equal
+the locked, verified publish dry-run archives byte-for-byte. Clean Cargo VCS
+metadata identifies that exact source, and all packaged source files match it.
+
+| Package | Registry archive SHA-256 |
+| --- | --- |
+| `dpc-tau-proto` | `92f88edb36c374b1d393d8a67735bbfc8949479a907d3ce623849aa4846b0686` |
+| `dpc-tau-client` | `569e6c7dd393d30a1c8f1e81892dd5d2c88acf59f8d2f9fd39958e7a296751d0` |
+
+The registry-only SDK consumer passed all 25 tests on Rust 1.91 with an initially
+empty Cargo home and no local dependency patches. The tests included a native edit
+snapshot round-trip through report CBOR. This acceptance record does not alter
+the published package sources.
+
+Producers may populate `MessageEdited.previous_text` with the native snapshot
+immediately before the edit, after their existing identity/admission checks. `text` stays the
 full replacement, which may be empty. Updated core emits a separate stateless diff
 notification per edit. A missing snapshot or one over 131,072 bytes produces an
-explicit unavailable-before notice; a known empty snapshot is distinct from missing.
+explicit unavailable-before notice; a known empty snapshot is distinct from a missing one.
 Existing 0.36.0 consumers remain compatible and may migrate independently.
 Adopters assume new core without new feature negotiation or fallback. Slack's
 native `previous_message.text` and Zulip's `orig_content` population remain
 separate producer work; no Rostra edit events are introduced.
 
-The package consumer gate checks the new version, exact proto dependency and
-native edit snapshot round-trip as part of release readiness.
+No application release, source/trunk or tag push, installation, runtime activation,
+restart or external consumer migration was performed. Remote source-identifying
+SDK tags remain pending separate authorization.
 
 ### Published SDK 0.36.0: receipt-based delivery advice
 
