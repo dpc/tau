@@ -1151,8 +1151,7 @@ fn render_message_fact(view: &MessageFactView<'_>, reply_attributes: Option<&str
         }
         push_attribute(&mut output, "content_trust", "external");
         output.push('>');
-        output.push_str(&edit_projection::render(fact));
-        output.push_str(MESSAGE_PAYLOAD_ENVELOPE.exact_close);
+        MESSAGE_PAYLOAD_ENVELOPE.append_escaped_body(&mut output, &edit_projection::render(fact));
         return output;
     }
     match view.text() {
@@ -1162,8 +1161,10 @@ fn render_message_fact(view: &MessageFactView<'_>, reply_attributes: Option<&str
             }
             output.push('>');
             let visible_body = visible_escape_message_body(text);
-            output.push_str(&MESSAGE_PAYLOAD_ENVELOPE.escape_body(&visible_body));
-            output.push_str(MESSAGE_PAYLOAD_ENVELOPE.exact_close);
+            MESSAGE_PAYLOAD_ENVELOPE.append_escaped_body(
+                &mut output,
+                &MESSAGE_PAYLOAD_ENVELOPE.escape_body(&visible_body),
+            );
         }
         None => output.push_str("/>"),
     }

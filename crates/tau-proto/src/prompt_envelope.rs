@@ -372,9 +372,26 @@ impl RegisteredPayloadEnvelope {
             return Ok(output);
         }
         output.push('>');
-        output.push_str(&escaped_body);
-        output.push_str(self.exact_close);
+        self.append_escaped_body(&mut output, &escaped_body);
         Ok(output)
+    }
+
+    /// Append an already escaped body and the trusted close after an opening
+    /// tag.
+    ///
+    /// Message bodies get two framing newlines without trimming source
+    /// newlines. Other registered families retain their existing
+    /// presentation.
+    pub(crate) fn append_escaped_body(self, output: &mut String, body: &str) {
+        let separate_lines = self == MESSAGE_PAYLOAD_ENVELOPE;
+        if separate_lines {
+            output.push('\n');
+        }
+        output.push_str(body);
+        if separate_lines {
+            output.push('\n');
+        }
+        output.push_str(self.exact_close);
     }
 }
 

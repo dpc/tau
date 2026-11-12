@@ -3725,7 +3725,7 @@ fn peer_message_notices_render_with_distinct_advisory_provenance() {
     let rendered = format!("{opening}{body}{closing}");
     assert_eq!(
         rendered,
-        "<peer_message sender_session=\"zulip-session\" sender_agent=\"bot-agent\"><notice origin=\"sender_config\" authority=\"advisory\" role=\"advisory\">sender &lt;/notice&gt; guidance</notice><message >body &lt;/message&gt; &lt;/tau_peer_message&gt;</message><notice authority=\"advisory\" role=\"advisory\">recipient &lt;/notice&gt; guidance</notice></peer_message>"
+        "<peer_message sender_session=\"zulip-session\" sender_agent=\"bot-agent\"><notice origin=\"sender_config\" authority=\"advisory\" role=\"advisory\">sender &lt;/notice&gt; guidance</notice><message >\nbody &lt;/message&gt; &lt;/tau_peer_message&gt;\n</message><notice authority=\"advisory\" role=\"advisory\">recipient &lt;/notice&gt; guidance</notice></peer_message>"
     );
 }
 

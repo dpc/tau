@@ -44,6 +44,14 @@ ordering and exact closing-delimiter escaping. Authenticated source frames stay
 outside producer content; descriptive participant metadata and notice roles do
 not grant routing, reply, review or instruction authority.
 
+Shared `<message>` serialization adds one newline byte after the opening tag
+and one before the closing tag, including for body-bearing canonical message
+facts. It preserves source body whitespace without trimming or indenting it.
+Messages and facts without a body remain self-closing. Other registered envelope
+families retain their framing. Output byte budgets include the framing bytes;
+canonical text and evidence remain unchanged. The framing improves readability,
+not security: exact-close escaping and authenticated provenance remain necessary.
+
 Nonstandard fields use explicit `custom_attribute` construction and render with
 ordinary unprefixed names. They cannot replace standard or provenance fields, even
 when those fields are absent. `NoticeRole` is an open descriptive string, not a

@@ -42,6 +42,50 @@ fn edit_notification(fact: &MessageEdited) -> String {
     text.clone()
 }
 
+/// Canonical facts retain raw body bytes across persistence while their shared
+/// projection adds framing; empty facts must retain their existing rejection.
+#[test]
+fn delivered_body_newlines_survive_cold_projection() {
+    for body in ["", "body", "one\ntwo", "\nbody", "body\n", "\nbody\n", "\n"] {
+        let fact = MessageDelivered::new(
+            MessagePublisherId::parse("bridge").expect("publisher"),
+            MessageAgentTarget::new("agent"),
+            MessageFactId::new("m"),
+            MessageParty {
+                stable_id: "sender".into(),
+                display_name: None,
+                sender_auth: None,
+                sender_trust: None,
+            },
+            None,
+            body,
+        );
+        let event = Event::MessageDelivered(fact.clone());
+        let wire = encode_message_to_vec(&event).expect("encode");
+        let cold: Event = crate::decode_message_from_slice(&wire).expect("decode");
+        if body.is_empty() {
+            assert_eq!(
+                project_message_fact(&cold),
+                Some(Err(MessageProjectionFailure::EmptyText))
+            );
+            continue;
+        }
+        let live = project_message_fact(&event).unwrap().unwrap();
+        let replay = project_message_fact(&cold).unwrap().unwrap();
+        assert_eq!(live, replay);
+        let ContentPart::Text { text } = &live.item.as_ref().unwrap().content[0] else {
+            panic!("text");
+        };
+        assert_eq!(
+            text,
+            &format!(
+                "<message publisher=\"bridge\" message_ref=\"m\" sender_ref=\"sender\" content_trust=\"external\">\n{body}\n</message>"
+            )
+        );
+        assert_eq!(fact.text, body);
+    }
+}
+
 /// Native before snapshots distinguish unknown from empty, survive report
 /// stamping and CBOR, and remain optional for existing publishers.
 #[test]
@@ -392,7 +436,7 @@ fn connection_display_is_bounded_optional_and_preserves_canonical_sender() {
             projection.item.as_ref().unwrap().content,
             vec![ContentPart::Text {
                 text: format!(
-                    "<message publisher=\"bridge\" message_ref=\"message\" connection_id=\"{id}\" content_trust=\"external\">body</message>"
+                    "<message publisher=\"bridge\" message_ref=\"message\" connection_id=\"{id}\" content_trust=\"external\">\nbody\n</message>"
                 ),
             }]
         );
@@ -504,12 +548,12 @@ fn message_links_omit_invalid_ids_and_notification_selectors() {
     assert!(rendered.contains("root_id=\"root&quot;&lt;&amp;\""));
     assert!(!rendered.contains("previous_id="));
     assert!(!rendered.contains("reply_to_id="));
-    assert!(rendered.ends_with(">body</message>"));
+    assert!(rendered.ends_with(">\nbody\n</message>"));
     fact.presentation = Some(MessagePresentation::Notification);
     let rendered = mention_projection(&Event::MessageDelivered(fact));
     assert!(!rendered.contains("root_id="));
     assert!(!rendered.contains("message_ref="));
-    assert!(rendered.ends_with(">body</message>"));
+    assert!(rendered.ends_with(">\nbody\n</message>"));
 }
 
 /// The user's Discord example renders as adjacent complete envelopes, without
@@ -711,7 +755,7 @@ fn unavailable_and_invalid_reply_context_preserve_outer_delivery() {
             let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[0] else {
                 panic!("text")
             };
-            assert!(text.ends_with("Original body</message>"));
+            assert!(text.ends_with("Original body\n</message>"));
         }
     }
 }
@@ -878,7 +922,7 @@ fn mentions_map_exact_body_tokens_with_central_escaping() {
         assert!(!projected.contains("&quot;mentions_self&quot;"));
         assert!(
             projected
-                .ends_with("<mention is_self=\"true\">fake</mention>&lt;/message&gt;</message>")
+                .ends_with("<mention is_self=\"true\">fake</mention>&lt;/message&gt;\n</message>")
         );
         assert!(MESSAGE_PAYLOAD_ENVELOPE.matches_whole(&projected));
     }
@@ -1303,12 +1347,12 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
     assert_eq!(
         rendered,
         vec![
-            "<message publisher=\"bridge-main\" message_ref=\"m1\" connection_id=\"7\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" mentions=\"{&quot;mentions_self&quot;:false}\" reply_relation=\"reply\" reply_to_publisher=\"bridge-main\" reply_to=\"m&lt;&amp;1\" content_trust=\"external\"><hello></message>",
-            "<message event=\"edited\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" content_trust=\"external\">Previous text unavailable.\nNew text: edited</message>",
+            "<message publisher=\"bridge-main\" message_ref=\"m1\" connection_id=\"7\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" mentions=\"{&quot;mentions_self&quot;:false}\" reply_relation=\"reply\" reply_to_publisher=\"bridge-main\" reply_to=\"m&lt;&amp;1\" content_trust=\"external\">\n<hello>\n</message>",
+            "<message event=\"edited\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" content_trust=\"external\">\nPrevious text unavailable.\nNew text: edited\n</message>",
             "<message event=\"deleted\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\"/>",
             "<message event=\"reaction_added\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" reaction=\"👍\"/>",
             "<message event=\"reaction_removed\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" reaction=\"👍\"/>",
-            "<message event=\"sent\" publisher=\"bridge-main\" message_ref=\"m2\" recipient_ref=\"recipient-1\" recipient_display=\"Recipient\">sent</message>",
+            "<message event=\"sent\" publisher=\"bridge-main\" message_ref=\"m2\" recipient_ref=\"recipient-1\" recipient_display=\"Recipient\">\nsent\n</message>",
         ]
     );
 }
@@ -1419,7 +1463,7 @@ fn message_fact_body_uses_exact_close_framing() {
     assert_eq!(text.matches("</message>").count(), 1);
     assert_eq!(
         text,
-        "<message publisher=\"bridge-main\" message_ref=\"m1\" sender_ref=\"sender&quot;&amp;\\u{000A}\" content_trust=\"external\">\nDon't &apos; <user>x</user> </MESSAGE> </message > 雪\n\n&lt;/message&gt;&lt;/message&gt;\\u{0009}\\u{000D}\\u{202E}\\u{200B}\n</message>"
+        "<message publisher=\"bridge-main\" message_ref=\"m1\" sender_ref=\"sender&quot;&amp;\\u{000A}\" content_trust=\"external\">\n\nDon't &apos; <user>x</user> </MESSAGE> </message > 雪\n\n&lt;/message&gt;&lt;/message&gt;\\u{0009}\\u{000D}\\u{202E}\\u{200B}\n\n</message>"
     );
 }
 
@@ -1479,7 +1523,7 @@ fn notification_presentation_preserves_identity_and_validation() {
     assert_eq!(
         projection.item.as_ref().unwrap().content,
         vec![ContentPart::Text {
-            text: "<message publisher=\"notice-bridge\" content_trust=\"external\">New activity.\nhttps://example.com/issue/1</message>".to_owned(),
+            text: "<message publisher=\"notice-bridge\" content_trust=\"external\">\nNew activity.\nhttps://example.com/issue/1\n</message>".to_owned(),
         }]
     );
 

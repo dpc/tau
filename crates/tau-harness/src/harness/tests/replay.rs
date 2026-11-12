@@ -1320,7 +1320,7 @@ fn assert_message_fact_replay_rebuilds_uncovered_wake(
         assert_eq!(
             text,
             &format!(
-                "<message publisher=\"bridge\"{references} sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"general\" content_trust=\"external\">persisted message\nhttps://example.com/issue/1</message>"
+                "<message publisher=\"bridge\"{references} sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"general\" content_trust=\"external\">\npersisted message\nhttps://example.com/issue/1\n</message>"
             )
         );
     }
@@ -4164,7 +4164,7 @@ fn resumed_peer_messages_use_persisted_notice_snapshots() {
         peer_messages,
         [
             "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><notice origin=\"sender_config\" authority=\"advisory\" role=\"future-guidance\" task=\"review\">persisted sender guidance</notice></peer_message>",
-            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><message connection_id=\"7\">notice body</message></peer_message>",
+            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><message connection_id=\"7\">\nnotice body\n</message></peer_message>",
             "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><notice authority=\"advisory\" role=\"future-guidance\" task=\"review\">persisted recipient guidance</notice></peer_message>",
             "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\">legacy body</peer_message>",
         ]

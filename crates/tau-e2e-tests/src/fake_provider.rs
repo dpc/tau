@@ -3041,7 +3041,7 @@ impl FakeState {
                             "<message publisher=\"e2e-test-dummy\" \
               message_ref=\"provider-context-raw-message\" \
               sender_ref=\"provider-context-raw-sender\" \
-              content_trust=\"external\">{raw_text}</message>"
+              content_trust=\"external\">\n{raw_text}\n</message>"
                         );
                         texts
                             == vec![

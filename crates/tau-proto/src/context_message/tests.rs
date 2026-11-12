@@ -1,5 +1,24 @@
 use super::*;
 
+/// Framing must add exactly two bytes without trimming body whitespace or
+/// turning absent content into a fabricated body.
+#[test]
+fn message_framing_preserves_body_boundaries() {
+    for body in ["", "body", "one\ntwo", "\nbody", "body\n", "\nbody\n", "\n"] {
+        let message = ContextMessage::from(body);
+        let expected = if body.is_empty() {
+            "<message />".to_owned()
+        } else {
+            format!("<message >\n{body}\n</message>")
+        };
+        assert_eq!(message.render(), expected);
+        assert_eq!(message.body(), body);
+        let wire = crate::encode_message_to_vec(&message).expect("encode");
+        let replay: ContextMessage = crate::decode_message_from_slice(&wire).expect("decode");
+        assert_eq!(replay.render(), expected);
+    }
+}
+
 /// Shared content survives both transports and the external publisher boundary;
 /// custom connection metadata never replaces canonical participant identity.
 #[test]
@@ -29,7 +48,7 @@ fn rich_message_roundtrips_and_preserves_external_identity() {
     assert!(rendered.contains("sender_ref=\"canonical-sender\""));
     assert!(rendered.contains("connection_id=\"7\""));
     assert!(rendered.contains("task=\"a&quot;\\u{000A}&lt;/message&gt;\""));
-    assert!(rendered.ends_with("body &lt;/message&gt;</message>"));
+    assert!(rendered.ends_with("body &lt;/message&gt;\n</message>"));
     let report = message
         .into_delivered(
             crate::RawMessagePublisherId::new("claimed"),
