@@ -12,10 +12,11 @@ description: Use when configuring, operating, or troubleshooting Tau std-zulip, 
 owns operational, security and routing documentation.
 
 The bridge uses bot email/API-key HTTP Basic authentication, queue registration
-and long polling, not webhooks. For protocol 25.0, rebuild the linked-message
-producer with registry `dpc-tau-client`/`dpc-tau-proto` pinned to exact `=0.35.0`.
-Rebuild all peers with compatible SDKs before separately authorized activation.
-Route changes do not fix a wire-version mismatch.
+and long polling, not webhooks. For protocol 25.2, rebuild the linked-message
+producer with registry `dpc-tau-client`/`dpc-tau-proto` pinned to exact `=0.37.0`.
+Rebuild affected producers with a compatible source-delivery-aware core before
+separately authorized activation. Unrelated 25.x extensions need no coordinated
+rebuild. Route changes do not fix a wire-version mismatch.
 
 ## Configuration and routing
 
@@ -413,6 +414,22 @@ Supplied mutation actors must belong to the full-content sender tiers.
 A singular delete without an actor is accepted only against exact current source
 ownership; unsupported/ambiguous deletes fail.
 
+Admitted messages submit immediately. Current native self-mention evidence advises
+zero seconds; otherwise native private/direct routes (including admitted group
+DMs) advise ten seconds, and streams advise sixty. Edits use current flags; deletes
+and reactions use their frozen route without inheriting a mention. Core schedules
+delivery; advice is neither a local wait nor a not-before constraint or completion
+guarantee.
+Sent reports remain passive; tool continuations retain native behavior.
+
+Distinct content edits retain full replacement Markdown and optional bounded
+native `orig_content`, preserving an empty string versus unavailable previous
+text. Core 0.38 renders concise post-identifying edit notifications with bounded
+contextual line diffs, suppresses unchanged text, and puts envelope bodies on
+separate lines. The extension does not cache old bodies, fetch history for diffs,
+render diffs locally, or emit an additional delivered report. Rendering-only updates are ignored; native
+retry suppression remains independent.
+
 `offline_message_catch_up` defaults false. When enabled, the bridge opens a fresh
 live queue, retrieves bounded created-message history after its durable checkpoint,
 deduplicates overlap, and advances after canonical delivery confirmation.
@@ -433,35 +450,30 @@ To limit eligible live ingress:
 
 ```yaml
 ingress_rate_limit:
-  soft_limit: 5
   hard_limit: 20
   window_seconds: 60
-  flush_delay_seconds: 30
 ```
 
-Omission disables it. All four integers are required; unknown fields fail.
-Require `1 <= soft_limit <= hard_limit <= 1024`, `window_seconds` 1–86,400,
-`flush_delay_seconds` 1–3,600, and at most 256 configured full-content senders.
+Omission disables it. Both integers are required; unknown fields fail.
+Require `1 <= hard_limit <= 1024`, `window_seconds` 1–86,400,
+and at most 256 configured full-content senders. Remove obsolete `soft_limit`
+and `flush_delay_seconds` fields from existing configuration.
 Send-only rejects this policy.
 
-Each sender's window spans conversations: creates through `soft_limit` deliver
-normally, through `hard_limit` queue, and later bodies drop. Unique eligible
-creates spend budget even when dropped; invalid/duplicate/unadmitted traffic does
-not. Edits/reactions share the actor's hard budget without a soft delay; deletes
-do not spend it.
+Each sender's window spans conversations: creates through `hard_limit` submit
+immediately, and later bodies drop. Unique eligible creates spend budget even
+when dropped; invalid/duplicate/unadmitted traffic does not. Edits/reactions share
+the actor's hard budget; deletes do not spend it.
 
-The first queued create sets a fixed flush timer; a below-soft create can also
-flush pending work for the same agent. Reports retain separate exact bodies.
-The volatile queue holds at most 256 creates/4 MiB globally and 16 creates/256 KiB
-per sender. Overflow, re-registration or restart can lose bodies.
-Queued sources have no mutation/reaction owner before reporting; edits replace
-accepted bodies without extending timers, deletes cancel them, and queued-source
-reactions drop.
+There is no optional delivery-delay queue, flush timer, edit coalescing,
+queue-capacity loss or volatile local acceptance ACK.
 
 Hard-dropped stream creates can contribute body-free activity counts to a later
-normal-tier same-topic message. Queue-capacity losses do not count.
+normal-tier same-topic message. Summaries remain attached without an independent wake.
 History catch-up bypasses this live rate policy and still requires canonical ACK
-checkpointing; accepting volatile live work is not durable delivery.
+checkpointing. Every admitted live create also requires canonical confirmation,
+including formerly deferred messages; submission or scheduling readiness is not
+that receipt.
 
 ## Provider failure diagnostics
 

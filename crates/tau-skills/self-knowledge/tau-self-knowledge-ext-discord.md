@@ -7,12 +7,14 @@ advertise: false
 # Tau Discord bridge self-knowledge
 
 `tau-ext-discord` is a separately maintained MessageBridge executable. Its
-`docs/setup.md` owns setup, `SECURITY.md` owns trust boundaries, and
-`docs/design.md` and `docs/runtime.md` own the full contract and limits.
-For protocol 25.0, rebuild the linked-message producer with registry
-`dpc-tau-client`/`dpc-tau-proto` pinned to exact `=0.35.0`. Update the installed
-extension with a compatible harness before separately authorized activation. Ready or registration success
-does not prove Discord authentication, Gateway connectivity, or delivery.
+`docs/setup.md` covers setup, `SECURITY.md` defines trust boundaries, and
+`docs/design.md` and `docs/runtime.md` define the full contract and limits.
+The deadline-advice producer pins registry `dpc-tau-client`/`dpc-tau-proto`
+to exact `=0.37.0` (protocol 25.2), including the build client. Deploy the new
+core before adopting this producer; it has no old-core compatibility fallback.
+Update the installed extension only under separate authorization. Ready or
+registration success does not prove Discord authentication, Gateway connectivity,
+or delivery.
 
 ## Private maintainer channel
 
@@ -229,6 +231,36 @@ The list can be partial and cannot prove absence. Edits replace evidence with
 their body; quoted parents contribute no outer evidence. Delivery, activation,
 mentions and reply selectors do not establish that a message addresses this
 agent or grant it authority.
+
+## Source-advised deadlines and rate-policy migration
+
+The extension includes `delivery_delay` in delivered, edited, deleted,
+reaction-added and reaction-removed facts: zero for a native mention of the
+authenticated bridge identity; otherwise 10 seconds for a proven 1:1 DM;
+otherwise 60 seconds, including unknown evidence. Full edits use fresh native
+mention evidence. For deletes and reactions, the extension may reuse the base's
+proven native DM scope, but never its mention-zero advice. Text, aliases, reply
+relationships and quoted parents are not native mention evidence.
+
+The extension submits immediately after scope proof, receiver resolution and
+canonical base-ACK barriers where required. The harness controls timing from
+receipt; advice is not a not-before promise, a completion deadline, or an
+authority grant.
+Recovery creates use the same policy. Passive sent reports, handoff control
+notices, quoted parents and attached activity summaries acquire no separate wake.
+
+Optional `ingress_rate_limit` now accepts only `hard_limit` (1–1024) and
+`window_seconds` (1–86400), with at most 256 configured senders. Remove obsolete
+`soft_limit` and `flush_delay_seconds`; the strict configuration rejects them.
+The extension no longer uses the soft-delay queue or its queue-specific storage
+caps: 256 messages/4 MiB globally and 16 messages/256 KiB per sender. It adds no
+downstream pending budgets or persistent accounting in their place. Hard sender
+admission, the separately bounded receiver-resolution queue, and independent
+transport flow control, retry, proof, ownership, mutation and recovery protections
+remain.
+Exact live canonical ACK equality and durable recovery digests bind advice;
+historical absent-advice digests remain matchable.
+These paths have mock coverage, not live Discord validation.
 
 ## Native reply context
 

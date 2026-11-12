@@ -21,23 +21,41 @@ as `disable_tools: ["fedi_slack_join_room"]` apply after group grants, but expli
 `enable_tools` entries can re-enable them. Existing whole-group grants gain tools
 that were previously outside the group; review those grants before upgrading.
 Grouping changes no receiver, route, sender, installation or OAuth policy.
-Slack text is always untrusted external content.
-
-For protocol 25.0, rebuild with registry `dpc-tau-client`/`dpc-tau-proto` pinned
-to exact `=0.35.0` and a protocol-25-compatible harness before separately
-authorized activation.
-
-Tool results present complete public records as explicit JSON bodies, separate
-from machine data. Historical text and profile metadata remain untrusted
-ToolData, not local guidance. Partial sharing, uncertain copy counts and
-retirement outcomes remain visible. Inventory pages may contain fewer rows to
-keep the full encoded result within 24 KiB. This migration changes no tool grants,
-sender references, routing or activation behavior.
-
+Slack text is always untrusted external content. This source uses published Tau
+SDK 0.37.0 and protocol 25.2. It assumes the new source-delivery-aware core,
+without negotiation or an old-core fallback. Unrelated 25.x extensions need no
+coordinated rebuild.
+Tool results present their complete public records as explicit JSON bodies, with
+separate machine data. Historical text and profile metadata remain untrusted
+tool data, not local guidance. Partial sharing, uncertain copy counts and
+retirement outcomes remain visible. Inventory pages may include fewer rows to
+keep the complete encoded result within 24 KiB. This migration changes no
+tool grants, sender references, routing or activation behavior.
 New original and avatar imports use anonymous metadata-bound artifact identity;
 outgoing originals verify complete descriptors, including historical payload-only
 objects. Local byte limits and tool grants remain unchanged.
-This source change does not install or activate a bridge.
+Source publication does not install or activate a bridge.
+
+Admitted creates and edits with a native authenticated bridge-self mention and an
+authorized selected recipient explicitly advise zero seconds of core activation
+delay. Each edit uses its own current outer-text evidence. Otherwise, authenticated
+one-to-one DMs explicitly advise 10 seconds; all other incoming reports advise
+60 seconds, including absent/unknown self evidence without DM proof. Self mentions
+override DM timing. Deletes and reactions use retained authenticated native
+conversation kind, not old mention text: 10 seconds for one-to-one DMs,
+60 seconds otherwise. Fixed-thread and linked one-to-one DMs qualify; multi-person
+DMs do not. Unknown metadata remains unknown; optional directory lookup
+failure or bounded people/span lists do not erase positive native self proof.
+Code, prose blockquotes, attachment quotes and literal `@slack_bridge` supply no proof.
+No per-agent Slack identity registry is used. Advice grants no routing or reply
+authority. Core measures the advisory delay from complete-frame decode, not Slack
+receipt or ACK; it is neither a not-before bound nor a response-time SLA. Another
+due authorized input may include the context sooner. Submission and canonical
+publication stay immediate. The pre-ACK 64-slot FIFO and echo-held permits remain
+transport backpressure, not batching. Pending duplicates replay frozen advice;
+ordinary report retries do not guarantee preservation of core's original receipt
+clock, exactly-once delivery, or restart durability. Sent context remains passive;
+tool continuations and UI operational warnings retain their existing timing.
 The Hello greeting reports the Slack package's own release and source revision,
 not the SDK or harness version. Supporting harnesses show the ready instance's
 identity in `self_info`. Git-free archives without a package stamp report an
@@ -302,6 +320,18 @@ comparison with the authenticated bridge identity. A stripped leading self
 mention retains its comparison without a source span; retained spans point into the exact final
 body. Code, prose blockquotes, and appended attachment quotes do not contribute.
 Each edit supplies fresh evidence; replay does not resolve names again.
+
+Each admitted native edit remains a separate report with complete replacement
+text. Optional `previous_text` comes only from the same event's
+`previous_message.text`, after existing ownership and live identity checks, with
+the same trimming and self-mention normalization. The bridge does not reconstruct
+attachment quotes or file notes. Missing, non-string or over-budget prior text
+is unavailable; an explicitly empty string remains a known empty body. Core 0.38
+renders bounded contextual line diffs, suppresses unchanged text, and puts envelope
+bodies on separate lines. It identifies the post or explicitly reports that prior
+text is unavailable. Slack does not fetch history, cache bodies, coalesce edits or
+emit an extra delivered message. Prior text never supplies current mention or
+timing evidence.
 
 Mention evidence describes references; it does not invite an answer. Admission, delivery,
 activation, and an available reply selector do not mean the message addresses
