@@ -794,6 +794,7 @@ dependencies = [
  "clap",
  "dirs",
  "dpc-tau-actions",
+ "dpc-tau-artifact",
  "dpc-tau-blocking-notify-channel",
  "dpc-tau-cli-picker",
  "dpc-tau-cli-term",

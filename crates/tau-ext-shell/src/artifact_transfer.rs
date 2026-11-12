@@ -736,6 +736,16 @@ fn prepare_export_with_limits(
             "export path is not a regular file or directory".to_owned(),
         ));
     }
+    if !directory
+        && tau_proto::cbor_text_field(&invoke.arguments, "mime_type").as_deref()
+            == Some(tau_artifact::DIRECTORY_MIME)
+    {
+        return Err((
+            invoke,
+            lifecycle,
+            "directory MIME is reserved for directory exports".to_owned(),
+        ));
+    }
     if !directory && metadata.len() > limits.stored_bytes {
         return Err((
             invoke,
@@ -767,9 +777,6 @@ fn prepare_export_with_limits(
             format!("failed to read {}: {error}", path.display()),
         )
     })?;
-    // Kind follows the reserved byte identity even when the source is an
-    // already-encoded regular file. Import still validates the whole bundle.
-    let directory = tau_artifact::is_directory(&bytes);
     let filename = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -884,7 +891,7 @@ fn write_import(
     if bytes.len() as u64 > limits.stored_bytes {
         return Err("artifact exceeds configured stored-byte limit".to_owned());
     }
-    if tau_artifact::is_directory(bytes) {
+    if identity.mime_type() == Some(tau_artifact::DIRECTORY_MIME) {
         let temp = tau_artifact::unpack(bytes, limits, || cancel.load(Ordering::Acquire))
             .map_err(|error| format!("failed to extract directory artifact: {error}"))?;
         Ok(RetainedTemp {

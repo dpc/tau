@@ -79,15 +79,21 @@ fn reply(rpc: &Rpc, request: ArtifactRequest, value: ArtifactValue) {
 /// the read.
 #[test]
 fn verified_download_waits_for_close_and_rejects_corrupt_originals() {
-    for corrupt in [false, true] {
+    for (corrupt, named) in [(false, false), (true, false), (false, true), (true, true)] {
         let (rpc, mut reader) = bridge();
         let bytes = b"exact\0\xfforiginal".to_vec();
-        let key: ArtifactKey = blake3::hash(&bytes).to_hex()[..24]
-            .to_owned()
-            .parse()
-            .expect("canonical digest");
+        let identity = if named {
+            tau_proto::ArtifactIdentity::metadata(
+                Some("source".into()),
+                Some(tau_artifact::DIRECTORY_MIME.into()),
+            )
+            .expect("directory identity")
+        } else {
+            tau_proto::ArtifactIdentity::LegacyPayload
+        };
         let descriptor =
-            ArtifactDescriptor::new(key.clone(), bytes.len() as u64).expect("bounded original");
+            ArtifactDescriptor::from_bytes(&bytes, identity.clone()).expect("bounded original");
+        let key = descriptor.key.clone();
         let worker_rpc = rpc.clone();
         let (done, result) = mpsc::sync_channel(1);
         let worker = std::thread::spawn(move || {
@@ -136,7 +142,7 @@ fn verified_download_waits_for_close_and_rejects_corrupt_originals() {
                     .recv_timeout(Duration::from_secs(1))
                     .expect("download completes")
                     .expect("verified original"),
-                bytes
+                (bytes, identity)
             );
         }
         rpc.stop();

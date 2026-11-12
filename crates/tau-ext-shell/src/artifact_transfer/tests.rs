@@ -108,7 +108,7 @@ use crate::runtime::ShellRuntime;
 use crate::tool_lifecycle::ToolLifecycleRegistry;
 
 /// Unreported extracted directories are removed recursively; cancellation and
-/// malformed typed bytes never return a misleading regular-file success.
+/// malformed directory archives never return a misleading regular-file success.
 #[test]
 fn directory_import_cleanup_and_type_identity() {
     let source = tempfile::tempdir().expect("private source");
@@ -116,7 +116,11 @@ fn directory_import_cleanup_and_type_identity() {
     let limits = tau_artifact::Limits::default();
     let bytes = tau_artifact::pack(source.path(), limits, || false).expect("encode fixture");
     let cancel = AtomicBool::new(false);
-    let identity = tau_proto::ArtifactIdentity::LegacyPayload;
+    let identity = tau_proto::ArtifactIdentity::metadata(
+        Some("source".into()),
+        Some(tau_artifact::DIRECTORY_MIME.into()),
+    )
+    .expect("directory identity");
     let temp = write_import(&bytes, &cancel, limits, &identity).expect("import fixture");
     let path = temp.path().to_owned();
     assert!(temp.directory);
@@ -130,11 +134,21 @@ fn directory_import_cleanup_and_type_identity() {
     assert!(write_import(&bytes, &cancel, limits, &identity).is_err());
     cancel.store(false, Ordering::Release);
     assert!(write_import(&bytes[..bytes.len() - 1], &cancel, limits, &identity).is_err());
+    assert!(write_import(b"not a directory", &cancel, limits, &identity).is_err());
+    let file_identity = tau_proto::ArtifactIdentity::metadata(
+        Some("source.tar.zst".into()),
+        Some("application/zstd".into()),
+    )
+    .expect("ordinary archive identity");
     let ordinary =
-        write_import(b"not a directory", &cancel, limits, &identity).expect("ordinary import");
+        write_import(&bytes, &cancel, limits, &file_identity).expect("ordinary archive import");
     assert!(
         !ordinary.directory,
-        "only typed bundle bytes select extraction"
+        "identical tar.zst bytes stay a file under ordinary media metadata"
+    );
+    assert_eq!(
+        fs::read(ordinary.path()).expect("ordinary archive bytes"),
+        bytes
     );
 }
 
@@ -453,6 +467,27 @@ fn regular_file_export_preparation_preserves_bytes() {
         panic!("expected upload write");
     };
     assert_eq!(bytes, expected);
+}
+
+/// A file MIME override cannot opt into directory extraction and break the
+/// source-kind roundtrip contract before any artifact is uploaded.
+#[test]
+fn regular_file_export_rejects_reserved_directory_mime() {
+    let tempdir = tempfile::tempdir().expect("file fixture");
+    let path = tempdir.path().join("ordinary.tar.zst");
+    fs::write(&path, b"ordinary file").expect("source bytes");
+    let (mut invoke, lifecycle, _output, _rx) = export_preparation_fixture(&path);
+    let CborValue::Map(arguments) = &mut invoke.arguments else {
+        panic!("export arguments")
+    };
+    arguments.push((
+        CborValue::Text("mime_type".to_owned()),
+        CborValue::Text(tau_artifact::DIRECTORY_MIME.to_owned()),
+    ));
+    let Err((_, _, error)) = prepare_export(invoke, lifecycle, tempdir.path()) else {
+        panic!("reserved MIME must not queue an upload")
+    };
+    assert_eq!(error, "directory MIME is reserved for directory exports");
 }
 
 /// The shell boundary must reject directory-root links even when trailing slash

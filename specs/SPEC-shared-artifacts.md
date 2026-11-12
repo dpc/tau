@@ -147,19 +147,25 @@ cross-process coordination so cleanup skips them. Stat alone does not pin.
 Consumers verify original size and digest before use; a digest proves equality,
 not provenance, safe content, or media validity.
 
-Directory exports use an in-process versioned tar+zstd codec shared with other
-producers. The identifying bytes are part of the digest; recorded MIME remains
-an unverified declaration and cannot trigger extraction. Key-only import
-recognizes
-directory bundles, verifies the full stored original, then validates and extracts
-regular files and directories into private staging. Unsupported versions,
-unsafe paths, links, special entries, exceeded limits and malformed/trailing
+Directory exports use a standard tar+zstd codec in-process, shared with other
+producers and without custom framing. Immutable `application/vnd.tau.directory`
+metadata selects directory import; it does not establish archive validity.
+Key-only import verifies the full stored original and metadata, then validates
+and extracts regular files and directories into private staging. Ordinary archive
+file exports remain files even when their bytes match a directory artifact.
+Unsafe paths, links, special entries, exceeded limits and malformed/trailing
 streams fail closed with staging cleanup. Returned files are non-executable.
 Directory traversal does not follow symlinks; existing top-level regular-file
 symlink exports remain supported. The encoder uses sorted paths, normalized
 metadata and fixed settings for repeatable bytes within an encoder version,
 without cross-version canonicalization or filesystem snapshot semantics.
 Artifact transfer bytes remain outside event logs.
+
+External file presentation preserves original bytes and safe explicit names.
+For directory filenames, append `.tar.zst` to the recorded basename or a safe
+generated fallback; leave stored metadata unchanged. Regular file presentation
+preserves safe recorded filenames. Clipboard inference supplies useful suffixes
+when no usable recorded filename exists.
 
 Finalization publishes complete originals and explicit metadata atomically,
 synchronizing files and publication directories before a successful descriptor.

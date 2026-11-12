@@ -223,7 +223,7 @@ fn put(
             connection,
             ArtifactOp::Begin {
                 identity: tau_proto::ArtifactIdentity::metadata(
-                    None,
+                    Some("compaction".to_owned()),
                     Some(tau_artifact::DIRECTORY_MIME.to_owned()),
                 )?,
                 size: tau_proto::ArtifactSize::new(bytes.len() as u64)

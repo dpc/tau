@@ -30,10 +30,13 @@ recorded MIME when present. Legacy or unusable filenames use a generic private f
 Files are mode 0600 and their parents mode 0700. `read_image(key)` consumes
 the original without granting shell or filesystem authority; use it for images
 when available. All three remain subject to their respective tool-role policy.
-Directory export packs a versioned tar+zstd bundle in-process. Key-only import
-recognizes its bytes and extracts a private directory. Results include
-`kind: file|directory`. The codec supports only regular files and directories
-and does not restore executable permissions.
+Directory export packs standard tar+zstd bytes in-process without a custom header.
+Immutable `application/vnd.tau.directory` metadata selects private directory
+extraction on key-only import; ordinary archive file exports remain files.
+UI clipboard export offers the unchanged directory archive as `<basename>.tar.zst`
+for standard local archive tools. Results include `kind: file|directory`. The codec
+supports only regular files and directories and does not restore executable
+permissions.
 It rejects directory symlinks and special files; use a quiescent source tree.
 `artifact_limits.stored_bytes` and `expanded_bytes` in `harness.yaml` each default
 to 32 MiB and accept integer bytes through 512 MiB. Image and clipboard limits

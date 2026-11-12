@@ -1,6 +1,6 @@
-//! Versioned directory bundles. Identity covers the marker and compressed
-//! bytes; MIME is only a hint. This codec never invokes external archive
-//! programs.
+//! Standard tar+zstd directory archives with bounded extraction. Callers select
+//! extraction using artifact metadata. No external archive programs are
+//! invoked.
 
 use std::io;
 
@@ -13,13 +13,8 @@ mod tests;
 pub use decode::unpack;
 pub use encode::pack;
 
-/// Advisory media hint for the versioned Tau directory format.
+/// Artifact media declaration selecting directory extraction on import.
 pub const DIRECTORY_MIME: &str = "application/vnd.tau.directory";
-/// Reserved byte prefix identifying directory bundles, including unknown
-/// versions.
-const MAGIC: &[u8] = b"TAU-DIRECTORY\0";
-/// Version one contains exactly one zstd frame holding a restricted tar stream.
-const VERSION: u8 = 1;
 /// Maximum number of files and directories, including empty directories.
 const MAX_ENTRIES: usize = 10_000;
 /// Maximum UTF-8 archive path length supported by the ustar subset.
@@ -30,7 +25,7 @@ const MAX_DEPTH: usize = 32;
 /// Operational byte limits supplied by the caller, independent of transport.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Complete encoded bytes, including the identifying header.
+    /// Complete compressed archive bytes.
     pub stored_bytes: u64,
     /// Aggregate logical regular-file bytes, not compressed sizes.
     pub expanded_bytes: u64,
@@ -53,9 +48,24 @@ impl Limits {
     }
 }
 
-/// Identifies reserved directory bytes without trusting filename or MIME hints.
-pub fn is_directory(bytes: &[u8]) -> bool {
-    bytes.starts_with(MAGIC)
+/// Recognizes a standard zstd frame without trusting filename or MIME hints.
+pub fn is_zstd(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x28\xb5\x2f\xfd")
+}
+
+/// Names a directory's archive file within the artifact basename limit.
+///
+/// The caller supplies a basename, not a path, and validates it for its target
+/// filesystem or transport. The suffix is always appended: a directory called
+/// `data.tar.zst` is distinct from its `data.tar.zst.tar.zst` archive file.
+/// Truncation preserves UTF-8 boundaries without changing stored metadata.
+pub fn directory_filename(basename: &str) -> String {
+    const SUFFIX: &str = ".tar.zst";
+    let mut end = basename.len().min(255 - SUFFIX.len());
+    while !basename.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{SUFFIX}", &basename[..end])
 }
 
 fn invalid(message: &str) -> io::Error {

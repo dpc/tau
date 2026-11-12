@@ -54,9 +54,13 @@ must reject URI/autolink spellings. Import accepts only the key argument.
 Export a small nested directory with an empty directory and binary member, then
 import using only its reference. Check `kind: directory`, the fixed directory
 MIME, exact member bytes and private non-executable permissions. Check that
-directory symlinks are rejected and malformed typed bundles fail closed. MIME hints
-must not turn ordinary bytes into an extraction request. Stored and expanded
-limits each default to 32 MiB; inspect effective configuration before testing bounds.
+directory symlinks are rejected and malformed directory archives fail closed.
+Verify that standard zstd/tar tools decode the stored bytes without a custom header.
+Exporting the same tar.zst bytes as a regular file must import as a file, while
+immutable `application/vnd.tau.directory` metadata selects validated directory
+extraction. Clipboard directory files use `<basename>.tar.zst` without changing
+stored bytes or metadata; explicit safe names win. Stored and expanded
+limits each default to 32 MiB; inspect the effective configuration before testing bounds.
 Explicit export MIME is a declaration, not verified media. Check a PNG clipboard
 artifact inserts its reference with `mime_type: image/png`, never an invented filename.
 For an image original, pass

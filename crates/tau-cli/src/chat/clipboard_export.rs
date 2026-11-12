@@ -224,8 +224,9 @@ impl ClipboardExport {
                 .download(export.key.clone(), deadline, || {
                     export.term.clipboard_export_live(export.token)
                 })
-                .and_then(|bytes| {
-                    match selection::Selection::select(&export.key, export.mode, &bytes)? {
+                .and_then(|(bytes, identity)| {
+                    match selection::Selection::select(&export.key, export.mode, &bytes, &identity)?
+                    {
                         selection::Selection::File(name) => export
                             .term
                             .supply_clipboard_file_export(export.token, bytes, &name),

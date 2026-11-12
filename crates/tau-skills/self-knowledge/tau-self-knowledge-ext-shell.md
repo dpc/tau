@@ -29,9 +29,10 @@ advertise: false
   parent with a mode-0600 child; legacy or unusable names get a generic private file.
   Pass the bare 24-digit lowercase hex key; plain `tau-artifact:KEY` URIs and
   Markdown `<tau-artifact:KEY>` references also work. No other arguments are needed.
-  Import recognizes versioned directory bundles by their bytes and extracts them
-  into a private mode-0700 directory.
-  It extracts only regular files and directories, without executable permissions.
+  Immutable `application/vnd.tau.directory` metadata selects standard tar+zstd
+  extraction into a private mode-0700 directory. Ordinary archive files remain
+  files, even when their bytes match a directory export.
+  Extraction permits only regular files and directories, without executable permissions.
   Results include `kind: file|directory`. Import does not renew retention or
   execute content. Pass image references directly to `read_image` for inspection.
 - `edit`: normally the exact-text `replace` implementation. All `oldText` targets

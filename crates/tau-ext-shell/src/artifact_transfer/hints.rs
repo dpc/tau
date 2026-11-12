@@ -15,6 +15,7 @@ const MEDIA_TYPES: &[(&str, &str)] = &[
     ("text/html", "html"),
     ("text/csv", "csv"),
     ("application/zip", "zip"),
+    ("application/zstd", "zst"),
 ];
 
 /// Returns an explicit bounded declaration, otherwise a common extension hint.

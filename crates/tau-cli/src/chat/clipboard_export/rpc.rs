@@ -134,7 +134,7 @@ impl Rpc {
         key: tau_proto::ArtifactKey,
         deadline: Instant,
         live: impl Fn() -> bool,
-    ) -> Result<Vec<u8>, &'static str> {
+    ) -> Result<(Vec<u8>, tau_proto::ArtifactIdentity), &'static str> {
         let mut download = tau_client::ArtifactDownload::new(key);
         let result = (|| {
             while let Some(op) = download.next_op() {
@@ -151,8 +151,14 @@ impl Rpc {
             }
             return Err(error);
         }
+        let identity = download
+            .descriptor()
+            .expect("completed download has descriptor")
+            .identity
+            .clone();
         download
             .into_bytes()
+            .map(|bytes| (bytes, identity))
             .map_err(|_| "Artifact download was not verified and closed")
     }
 

@@ -7,7 +7,8 @@ use zstd::stream::write::Encoder;
 use super::*;
 
 /// Round trips nested, empty, binary and executable source files privately;
-/// source metadata and insertion order do not change same-version encoding.
+/// source metadata and insertion order do not change encoding. Independent
+/// standard zstd/tar readers can consume the stored original without a wrapper.
 #[test]
 fn roundtrip_is_private_and_repeatable() {
     let source = tempfile::tempdir().expect("private source");
@@ -16,6 +17,20 @@ fn roundtrip_is_private_and_repeatable() {
     fs::write(source.path().join("nested/data"), [0, 255, 1]).expect("binary fixture");
     fs::write(source.path().join("zero"), []).expect("empty fixture");
     let bytes = pack(source.path(), Limits::default(), || false).expect("encode directory");
+    assert!(is_zstd(&bytes));
+    let tar = zstd::stream::decode_all(&bytes[..]).expect("standard zstd decoder");
+    let paths = tar::Archive::new(&tar[..])
+        .entries()
+        .expect("standard tar reader")
+        .map(|entry| {
+            entry
+                .expect("valid tar member")
+                .path()
+                .expect("valid member path")
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    assert!(paths.contains(&std::path::PathBuf::from("nested/data")));
     fs::set_permissions(
         source.path().join("nested/data"),
         fs::Permissions::from_mode(0o755),
@@ -91,21 +106,19 @@ fn rejects_export_links() {
     }
 }
 
-/// Typed bundles fail closed for unknown versions, truncated frames, appended
-/// bytes and checksum corruption rather than silently becoming regular files.
+/// Truncated frames, appended bytes, concatenated frames and checksum
+/// corruption cannot pass full extraction.
 #[test]
 fn rejects_malformed_frames() {
     let source = tempfile::tempdir().expect("private source");
     let bytes = pack(source.path(), Limits::default(), || false).expect("valid bundle");
-    for size in MAGIC.len()..bytes.len() {
-        assert!(is_directory(&bytes[..size]));
+    for size in 0..bytes.len() {
         assert!(unpack(&bytes[..size], Limits::default(), || false).is_err());
     }
     let mut bad = bytes.clone();
-    bad[MAGIC.len()] = 2;
-    assert!(unpack(&bad, Limits::default(), || false).is_err());
-    bad = bytes.clone();
     bad.push(0);
+    assert!(unpack(&bad, Limits::default(), || false).is_err());
+    bad = [bytes.as_slice(), bytes.as_slice()].concat();
     assert!(unpack(&bad, Limits::default(), || false).is_err());
     bad = bytes.clone();
     *bad.last_mut().expect("nonempty frame") ^= 1;
@@ -126,8 +139,7 @@ fn bundle(entries: &[(&str, tar::EntryType)]) -> Vec<u8> {
             .expect("fixture tar entry");
     }
     let tar = builder.into_inner().expect("finish tar");
-    let mut bytes = MAGIC.to_vec();
-    bytes.push(VERSION);
+    let mut bytes = Vec::new();
     let mut encoder = Encoder::new(&mut bytes, 3).expect("zstd encoder");
     encoder.write_all(&tar).expect("compress tar");
     encoder.finish().expect("finish frame");
@@ -146,7 +158,8 @@ fn rejects_unsupported_members_and_collisions() {
         tar::EntryType::GNUSparse,
         tar::EntryType::XGlobalHeader,
     ] {
-        assert!(unpack(&bundle(&[("bad", kind)]), Limits::default(), || false).is_err());
+        let bytes = bundle(&[("bad", kind)]);
+        assert!(unpack(&bytes, Limits::default(), || false).is_err());
     }
     for entries in [
         vec![
@@ -206,9 +219,7 @@ fn unsafe_paths_are_rejected() {
         header.set_cksum();
         let mut tar = header.as_bytes().to_vec();
         tar.extend_from_slice(&[0; 1024]);
-        let mut bytes = MAGIC.to_vec();
-        bytes.push(VERSION);
-        bytes.extend(zstd::stream::encode_all(&tar[..], 3).expect("compress malicious tar"));
+        let bytes = zstd::stream::encode_all(&tar[..], 3).expect("compress malicious tar");
         assert!(
             unpack(&bytes, Limits::default(), || false).is_err(),
             "{path}"
@@ -222,6 +233,29 @@ fn unsafe_paths_are_rejected() {
         )
         .is_err()
     );
+}
+
+/// Empty directories remain valid standard archives; corrupt tar headers cannot
+/// pass directory extraction even when their compressed framing is valid.
+#[test]
+fn empty_directories_and_corrupt_tar_headers() {
+    let source = tempfile::tempdir().expect("empty directory fixture");
+    let empty = pack(source.path(), Limits::default(), || false).expect("encode empty directory");
+    assert!(is_zstd(&empty));
+    let extracted = unpack(&empty, Limits::default(), || false).expect("decode empty directory");
+    assert_eq!(
+        fs::read_dir(extracted.path())
+            .expect("extracted directory")
+            .count(),
+        0
+    );
+
+    let good = bundle(&[("data", tar::EntryType::Regular)]);
+    let mut tar = zstd::stream::decode_all(&good[..]).expect("standard archive decoder");
+    tar[148] ^= 1;
+    let corrupt = zstd::stream::encode_all(&tar[..], 3).expect("compress corrupt tar");
+    assert!(is_zstd(&corrupt));
+    assert!(unpack(&corrupt, Limits::default(), || false).is_err());
 }
 
 /// Thousands of empty members still consume finite entry and metadata budgets.

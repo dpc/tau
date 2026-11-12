@@ -15,12 +15,13 @@ pub(super) enum Selection {
 }
 
 impl Selection {
-    /// Resolves explicit intent first; neither filenames nor catalog hints
-    /// influence inference or authorize a path.
+    /// Resolves explicit intent first. Verified recorded basenames can name
+    /// files, but never influence media inference or authorize a path.
     pub(super) fn select(
         key: &ArtifactKey,
         mode: Mode,
         bytes: &[u8],
+        identity: &tau_proto::ArtifactIdentity,
     ) -> Result<Self, &'static str> {
         let mode = match mode {
             Mode::Raw(Some(mime)) => {
@@ -30,17 +31,27 @@ impl Selection {
             mode => mode,
         };
         let media = infer(bytes)?;
+        let directory = identity.mime_type() == Some(tau_artifact::DIRECTORY_MIME);
         let native = media.plain_alias
             || matches!(
                 media.mime.as_str(),
                 "image/png" | "image/jpeg" | "image/gif" | "image/webp"
             );
-        if matches!(mode, Mode::Raw(_)) || (matches!(mode, Mode::Auto) && native) {
+        if matches!(mode, Mode::Raw(_)) || (matches!(mode, Mode::Auto) && native && !directory) {
             return Ok(Self::Raw(media));
         }
         let digest = tau_proto::artifact_digest(key).expect("validated artifact key");
-        ClipboardFileName::new(format!("artifact-{digest}.{}", extension(&media.mime)))
-            .map(Self::File)
+        let recorded = identity
+            .filename()
+            .filter(|name| ClipboardFileName::new((*name).to_owned()).is_ok());
+        let name = if directory {
+            tau_artifact::directory_filename(recorded.unwrap_or(&format!("artifact-{digest}")))
+        } else {
+            recorded
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("artifact-{digest}.{}", extension(&media.mime)))
+        };
+        ClipboardFileName::new(name).map(Self::File)
     }
 }
 
@@ -61,7 +72,9 @@ fn infer(bytes: &[u8]) -> Result<ArtifactMedia, &'static str> {
 /// box. Patterns follow the WHATWG MIME Sniffing audio/video/archive tables,
 /// without adopting browser active-content or permissive text sniffing.
 fn binary_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
+    if tau_artifact::is_zstd(bytes) {
+        Some("application/zstd")
+    } else if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
         Some("application/zip")
     } else if bytes.starts_with(b"\x1f\x8b\x08") {
         Some("application/gzip")
@@ -115,6 +128,7 @@ fn extension(mime: &str) -> &'static str {
         "text/plain;charset=utf-8" => "txt",
         "application/zip" => "zip",
         "application/gzip" => "gz",
+        "application/zstd" => "zst",
         "application/vnd.rar" => "rar",
         "audio/mpeg" => "mp3",
         "application/ogg" => "ogg",

@@ -395,6 +395,11 @@ fn oversized_ancestor_does_not_disable_current_archive() {
         &|| false,
     )
     .expect("current archive survives old overflow");
+    assert_eq!(descriptor.identity.filename(), Some("compaction"));
+    assert_eq!(
+        descriptor.identity.mime_type(),
+        Some(tau_artifact::DIRECTORY_MIME)
+    );
     let mut download = tau_client::ArtifactDownload::new(descriptor.key);
     while let Some(op) = download.next_op() {
         download

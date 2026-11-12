@@ -9,7 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use zstd::stream::read::Decoder;
 
 use crate::bounded_io::BoundedIo;
-use crate::{Limits, MAGIC, MAX_ENTRIES, VERSION, check_cancel, check_path, invalid};
+use crate::{Limits, MAX_ENTRIES, check_cancel, check_path, invalid, is_zstd};
 
 /// Validates and extracts a complete verified bundle into an owned private
 /// temp.
@@ -22,14 +22,10 @@ pub fn unpack(
     limits: Limits,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<tempfile::TempDir> {
-    if bytes.len() as u64 > limits.stored_bytes
-        || !bytes.starts_with(MAGIC)
-        || bytes.get(MAGIC.len()) != Some(&VERSION)
-    {
-        return Err(invalid("invalid or unsupported Tau directory bundle"));
+    if bytes.len() as u64 > limits.stored_bytes || !is_zstd(bytes) {
+        return Err(invalid("invalid or oversized tar.zst directory archive"));
     }
-    let payload = &bytes[MAGIC.len() + 1..];
-    let mut decoder = Decoder::with_buffer(Cursor::new(payload))?.single_frame();
+    let mut decoder = Decoder::with_buffer(Cursor::new(bytes))?.single_frame();
     decoder.window_log_max(23)?;
     let bounded = BoundedIo {
         inner: decoder,
@@ -97,7 +93,7 @@ pub fn unpack(
         }
         trailing += count;
     }
-    if trailing < 512 || bounded.inner.finish().position() != payload.len() as u64 {
+    if trailing < 512 || bounded.inner.finish().position() != bytes.len() as u64 {
         return Err(invalid("incomplete tar end or trailing compressed bytes"));
     }
     check_cancel(&cancelled)?;

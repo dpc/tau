@@ -8,7 +8,7 @@ use rustix_v1::fs::{Dir, Mode, OFlags, open, openat};
 use zstd::stream::write::Encoder;
 
 use crate::bounded_io::BoundedIo;
-use crate::{Limits, MAGIC, MAX_ENTRIES, VERSION, check_cancel, check_path, invalid};
+use crate::{Limits, MAX_ENTRIES, check_cancel, check_path, invalid};
 
 /// Encodes a quiescent directory with sorted paths and normalized metadata.
 ///
@@ -24,13 +24,11 @@ pub fn pack(path: &Path, limits: Limits, cancelled: impl Fn() -> bool) -> io::Re
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
-    let mut output = BoundedIo {
+    let output = BoundedIo {
         inner: Vec::new(),
         remaining: limits.stored_bytes,
         cancelled: &cancelled,
     };
-    output.write_all(MAGIC)?;
-    output.write_all(&[VERSION])?;
     let mut encoder = Encoder::new(output, 3)?;
     encoder.include_checksum(true)?;
     encoder.window_log(23)?;

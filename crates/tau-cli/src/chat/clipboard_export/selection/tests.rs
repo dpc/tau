@@ -9,7 +9,12 @@ fn key() -> ArtifactKey {
 /// Exercises the actual command-to-policy seam, not a separate test-only mode.
 fn select(options: &str, bytes: &[u8]) -> Result<Selection, &'static str> {
     let command = Command::parse(&format!("{} {options}", key()))?;
-    Selection::select(&command.key, command.mode, bytes)
+    Selection::select(
+        &command.key,
+        command.mode,
+        bytes,
+        &tau_proto::ArtifactIdentity::LegacyPayload,
+    )
 }
 
 /// Checks both file operation choice and the complete deterministic basename.
@@ -125,6 +130,72 @@ fn overrides_remain_literal_and_authoritative() {
     }
     assert!(select("--mime text/plain;charset=utf-8", b"\xff").is_err());
     assert!(select("--raw --mime text/plain;charset=utf-8", b"\xff").is_err());
+}
+
+/// Verified directory metadata selects an ordinary .tar.zst copied file without
+/// changing stored basenames; regular archives and explicit names remain
+/// literal.
+#[test]
+fn directory_archives_use_metadata_and_standard_names() {
+    let source = tempfile::tempdir().expect("directory fixture");
+    std::fs::write(source.path().join("transcript.txt"), "private transcript")
+        .expect("transcript fixture");
+    let bytes = tau_artifact::pack(source.path(), Default::default(), || false)
+        .expect("standard directory archive");
+    for (basename, expected) in [
+        (Some("transcripts"), "transcripts.tar.zst".to_owned()),
+        (
+            Some("transcripts.tar.zst"),
+            "transcripts.tar.zst.tar.zst".to_owned(),
+        ),
+        (
+            Some("../unsafe"),
+            format!("artifact-{}.tar.zst", "a".repeat(24)),
+        ),
+        (None, format!("artifact-{}.tar.zst", "a".repeat(24))),
+    ] {
+        let identity = tau_proto::ArtifactIdentity::metadata(
+            basename.map(str::to_owned),
+            Some(tau_artifact::DIRECTORY_MIME.into()),
+        )
+        .expect("directory identity");
+        for options in ["", "--file"] {
+            let command = Command::parse(&format!("{} {options}", key())).expect("export command");
+            let Selection::File(name) =
+                Selection::select(&key(), command.mode, &bytes, &identity).expect("directory file")
+            else {
+                panic!("directory must be a copied file")
+            };
+            assert_eq!(name.as_str(), expected);
+        }
+        let command = Command::parse(&format!("{} --file --name custom.archive", key()))
+            .expect("named file command");
+        let Selection::File(name) =
+            Selection::select(&key(), command.mode, &bytes, &identity).expect("explicit file")
+        else {
+            panic!("explicit copied file")
+        };
+        assert_eq!(name.as_str(), "custom.archive");
+        let Selection::Raw(media) =
+            Selection::select(&key(), Mode::Raw(None), &bytes, &identity).expect("raw selection")
+        else {
+            panic!("raw override")
+        };
+        assert_eq!(media.mime, "application/zstd");
+    }
+
+    let file_identity = tau_proto::ArtifactIdentity::metadata(
+        Some("original.tar.zst".into()),
+        Some("application/zstd".into()),
+    )
+    .expect("ordinary archive identity");
+    let Selection::File(name) = Selection::select(&key(), Mode::Auto, &bytes, &file_identity)
+        .expect("ordinary archive selection")
+    else {
+        panic!("regular compressed file")
+    };
+    assert_eq!(name.as_str(), "original.tar.zst");
+    assert_file("", &bytes, "zst");
 }
 
 /// Incomplete, unrelated, and oversized containers must not masquerade as

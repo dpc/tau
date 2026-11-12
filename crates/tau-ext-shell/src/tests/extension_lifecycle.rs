@@ -103,24 +103,28 @@ fn artifact_export_import_round_trip_preserves_original_and_private_path() {
     artifact_roundtrip(false, false);
 }
 
-/// Directory identity survives RPC using only the key, not untrusted MIME/name
-/// hints, and extraction returns a private directory with binary/empty members.
+/// Immutable directory metadata survives key-only RPC import, and extraction
+/// returns a private directory with binary/empty members.
 #[test]
 fn directory_artifact_round_trip_with_key_only_import() {
     artifact_roundtrip(true, false);
 }
 
-/// Exporting already-encoded bundle bytes reports the same kind and fixed MIME
-/// as directory-source export; filesystem source type cannot change key
-/// meaning.
+/// A regular tar.zst file stays a file even when its bytes exactly match a
+/// directory export. Filesystem kind chooses immutable artifact media metadata.
 #[test]
-fn encoded_directory_file_round_trip_reports_directory_kind() {
+fn encoded_directory_file_round_trip_preserves_file_kind() {
     artifact_roundtrip(true, true);
 }
 
 fn artifact_roundtrip(directory: bool, preencoded: bool) {
     let tempdir = TempDir::new().expect("tempdir");
-    let source = tempdir.path().join("original.png");
+    let basename = if preencoded {
+        "original.tar.zst"
+    } else {
+        "original.png"
+    };
+    let source = tempdir.path().join(basename);
     let original = if directory {
         fs::create_dir(&source).expect("source directory");
         fs::create_dir(source.join("empty")).expect("empty member");
@@ -137,13 +141,16 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
         fs::remove_dir_all(&source).expect("replace source tree");
         fs::write(&source, &original).expect("write already-encoded bundle");
     }
+    let directory = directory && !preencoded;
     let descriptor = tau_proto::ArtifactDescriptor::from_bytes(
         &original,
         tau_proto::ArtifactIdentity::metadata(
-            Some("original.png".into()),
+            Some(basename.into()),
             Some(
                 if directory {
                     tau_artifact::DIRECTORY_MIME
+                } else if preencoded {
+                    "application/zstd"
                 } else {
                     "application/x-custom"
                 }
@@ -157,21 +164,22 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
 
     let (mut reader, mut writer) = spawn_extension();
     drain_startup(&mut reader);
+    let source_text = source.display().to_string();
+    let mut arguments = vec![("path", source_text.as_str())];
+    if !preencoded {
+        arguments.push(("mime_type", "application/x-custom"));
+    }
     writer
         .write_event(&Event::SessionStarted(tau_proto::SessionStarted {
             session_id: "artifact-session".parse().expect("session id"),
             reason: tau_proto::SessionStartReason::Initial,
         }))
         .expect("session start");
-    let source_text = source.display().to_string();
     writer
         .write_event(&tool_started(
             "export-call",
             EXPORT_TOOL_NAME,
-            cbor_text_map(vec![
-                ("path", source_text.as_str()),
-                ("mime_type", "application/x-custom"),
-            ]),
+            cbor_text_map(arguments),
             "agent-artifact",
         ))
         .expect("export");
@@ -296,7 +304,7 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
         descriptor.identity.mime_type()
     );
     if !directory {
-        assert_eq!(path.file_name().unwrap(), "original.png");
+        assert_eq!(path.file_name().unwrap(), basename);
         assert!(
             path.parent()
                 .unwrap()

@@ -38,19 +38,24 @@ normalization, transcoding or base64-as-text substitute.
 No options or filename are needed:
 
 - PNG/JPEG/GIF/WebP signatures select native image MIME writes, not files.
-- PDF, ZIP/GZIP/RAR, MP4, AVI, WAV, Ogg and ID3-tagged MP3 headers select copied
+- Directory artifacts select copied files named `<basename>.tar.zst`. Standard
+  tar/zstd tools can read their unchanged bytes.
+- PDF, ZIP/GZIP/RAR/ZSTD, MP4, AVI, WAV, Ogg and ID3-tagged MP3 headers select copied
   files with matching extensions.
 - Otherwise complete strict UTF-8 without control characters (except TAB/LF/CR)
   becomes ordinary `text/plain;charset=utf-8`, with a `text/plain` alias.
   HTML, SVG, JSON and source code remain plain text, not active formats.
-- Unknown binary data becomes a copied file with a `.bin` extension.
+- Copied files preserve safe recorded basenames. Without one, unknown binary
+  data receives a `.bin` extension; ordinary zstd receives `.zst`.
 
 These bounded header guesses are not media validation. MP4 recognition checks
 only a complete `ftyp` box of at most 512 bytes for `mp41`/`mp42` brands; other
 containers (including WebM, HEIF and AVIF) fall back conservatively. No parsing of
-archive contents or recovery of original filenames occurs. Completion shows
-stored MIME only; clipboard export independently selects its operation from the
-verified original and explicit arguments.
+archive contents occurs. Completion shows stored MIME only. Clipboard export
+uses verified directory MIME and basename metadata for archive filenames;
+ordinary media inference still uses original bytes and explicit arguments.
+An explicit `--file --name` always wins. Original directory basenames are not
+rewritten: a directory named `data.tar.zst` exports as `data.tar.zst.tar.zst`.
 
 Use `--raw` to force a raw MIME write even for binary data, retaining inferred
 MIME or `application/octet-stream` for unknown binary. Override both mode and type
@@ -171,13 +176,19 @@ Protocol 22.0 requires a coordinated rebuild of configured peers.
 
 ### Directory artifacts
 
-Export packs directories in-process as versioned tar+zstd bundles. The complete
-bundle, including its identifying header, is the content-addressed original.
-Import recognizes that header from the bytes, not a media declaration. Results
-include `kind: file` or `kind: directory`.
-Directory exports always advertise `application/vnd.tau.directory`.
-Malformed or unsupported typed bundles fail rather than becoming regular files.
-Ordinary tar/zstd files without the Tau header remain ordinary files.
+The MIME `application/vnd.tau.directory` is reserved for directory-source shell exports.
+A regular-file `export` that overrides its MIME to that value fails, preserving file-to-file round trips.
+
+Export packs directories in-process as standard tar+zstd archives, without a
+custom header or internal marker. The complete compressed archive is the stored
+original. Directory exports record `application/vnd.tau.directory` in immutable
+metadata; only that exact MIME selects directory extraction on import.
+Results include `kind: file` or `kind: directory`. A directory and a regular
+tar.zst file can have identical bytes but different metadata-bound identities:
+directory export/import returns a directory, while regular-file export/import
+preserves the file. Ordinary zstd files use `application/zstd` when inferred
+from their extension. MIME selects intent, not validity: malformed directory
+archives fail rather than becoming regular files.
 
 The directory codec supports only regular files and directories. Export rejects
 directory-root and member symlinks and special files; existing top-level symlinks
@@ -212,9 +223,9 @@ and terminal-paste consumers retain their own smaller bounds.
 Directory processing also limits entries to 10,000, UTF-8 paths to 255 bytes and
 32 components, zstd windows to 8 MiB, and the full decoded tar stream to the
 expanded limit plus 16 MiB. Limits apply during I/O, including trailer validation.
-The format is a reserved `TAU-DIRECTORY` prefix plus NUL, version byte 1, and
-exactly one zstd frame containing restricted tar. The decoder rejects concatenated
-frames and hidden nonzero payload after the tar end.
+The format is exactly one standard zstd frame containing restricted tar.
+The decoder rejects concatenated frames and hidden nonzero payload after the tar
+end. The former custom-header format is not supported.
 
 ## Compacted-prefix recall
 
