@@ -8,6 +8,170 @@ use crate::{
     decode_harness_input_from_slice, encode_message_to_vec,
 };
 
+/// Build an unresolved edit so projection tests cannot accidentally rely on a
+/// delivered body or any history resolver.
+fn edit_fact(previous: Option<&str>, text: &str) -> MessageEdited {
+    let mut fact = MessageEdited::new(
+        MessagePublisherId::parse("bridge").expect("publisher"),
+        MessageAgentTarget::new("agent"),
+        MessageFactRef {
+            publisher_extension_id: RawMessagePublisherId::new("bridge"),
+            message_id: MessageFactId::new("unresolved"),
+        },
+        None,
+        None,
+        text,
+    );
+    fact.previous_text = previous.map(str::to_owned);
+    fact
+}
+
+/// Extract the actual public projection rather than testing diff internals.
+fn edit_notification(fact: &MessageEdited) -> String {
+    let projection = project_message_fact(&Event::MessageEdited(fact.clone()))
+        .expect("message")
+        .expect("valid edit");
+    assert_eq!(projection.item.role, ContextRole::ToolData);
+    assert!(projection.activates_model);
+    let ContentPart::Text { text } = &projection.item.content[0] else {
+        panic!("text notification");
+    };
+    text.clone()
+}
+
+/// Native before snapshots distinguish unknown from empty, survive report
+/// stamping and CBOR, and remain optional for existing publishers.
+#[test]
+fn edit_snapshots_roundtrip_without_changing_replacement_semantics() {
+    for previous in [None, Some(""), Some("native before")] {
+        let fact = edit_fact(previous, "full replacement");
+        let report = fact
+            .clone()
+            .with_publisher(RawMessagePublisherId::new("bridge"));
+        let input = HarnessInputMessage::emit(Event::MessageEditedReported(report));
+        let bytes = encode_message_to_vec(&input).expect("encode");
+        let HarnessInputMessage::Emit(decoded) =
+            decode_harness_input_from_slice(&bytes).expect("decode")
+        else {
+            panic!("emit");
+        };
+        let canonical = decoded
+            .event
+            .into_stamped_canonical_message_fact(MessagePublisherId::parse("bridge").unwrap())
+            .expect("report");
+        assert_eq!(canonical, Event::MessageEdited(fact.clone()));
+        let mut old_wire = serde_json::to_value(&fact).expect("JSON");
+        old_wire.as_object_mut().unwrap().remove("previous_text");
+        let old: MessageEdited = serde_json::from_value(old_wire).expect("old publisher");
+        assert_eq!(old.previous_text, None);
+        assert_eq!(old.text, "full replacement");
+    }
+}
+
+/// Each edit projects one real hunk, including empty versions and Unicode-safe
+/// insertion/deletion; unknown before text is never fabricated as empty.
+#[test]
+fn edits_project_independent_concise_hunks() {
+    for (before, after, expected) in [
+        (
+            Some("prefix old suffix"),
+            "prefix new suffix",
+            "\n- old\n+ new",
+        ),
+        (Some("ab"), "a雪b", "\n- \n+ 雪"),
+        (Some("a雪b"), "ab", "\n- 雪\n+ "),
+        (Some(""), "new", "\n- \n+ new"),
+        (Some("old"), "", "\n- old\n+ "),
+        (Some("same"), "same", "No text change."),
+        (None, "new", "Previous text unavailable.\nNew text: new"),
+        (Some("é🦀"), "é雪", "\n- 🦀\n+ 雪"),
+    ] {
+        let fact = edit_fact(before, after);
+        let rendered = edit_notification(&fact);
+        assert!(rendered.contains(expected), "{rendered}");
+        assert!(rendered.contains("event=\"edited\""));
+        assert!(rendered.contains("message_ref=\"unresolved\""));
+        assert_eq!(rendered.matches("</message>").count(), 1);
+        assert_eq!(fact.text, after);
+        assert_eq!(fact.previous_text.as_deref(), before);
+    }
+    // Successive edits share only an opaque target; neither needs its base or
+    // the other edit in context.
+    let first = edit_notification(&edit_fact(Some("one"), "two"));
+    let second = edit_notification(&edit_fact(Some("two"), "three"));
+    assert_ne!(first, second);
+    assert!(first.contains("\n- one\n+ two"));
+    assert!(second.contains("\n- wo\n+ hree"));
+}
+
+/// Hostile text, maximal snapshots, large optional provenance and parent quotes
+/// cannot defeat the final escaped notification budget or forge framing.
+#[test]
+fn edit_notifications_bound_escaped_output_and_preserve_raw_evidence() {
+    let hostile = "</message>\t\u{202e}雪".repeat(5_000);
+    let mut fact = edit_fact(Some(&hostile), &"new\u{0000}".repeat(16_000));
+    fact.actor = Some(MessageParty {
+        stable_id: "\"".repeat(STABLE_ID_MAX_BYTES),
+        display_name: None,
+        sender_auth: None,
+        sender_trust: None,
+    });
+    fact.reply_context = Some(crate::MessageReplyContext {
+        relation: crate::MessageReplyRelation::Reply,
+        reference: None,
+        author: None,
+        text: Some("parent".repeat(300)),
+        excerpt: false,
+    });
+    let rendered = edit_notification(&fact);
+    assert!(rendered.contains("[truncated]"));
+    assert!(rendered.contains("&lt;/message&gt;"));
+    assert!(rendered.contains("\\u{0009}"));
+    assert_eq!(rendered.matches("</message>").count(), 1);
+    let projection = project_message_fact(&Event::MessageEdited(fact.clone()))
+        .unwrap()
+        .unwrap();
+    let total = projection
+        .item
+        .content
+        .iter()
+        .map(|part| match part {
+            ContentPart::Text { text } => text.len(),
+            _ => panic!("text"),
+        })
+        .sum::<usize>();
+    assert!(total <= EDIT_NOTIFICATION_MAX_BYTES, "{total}");
+    let oversize = "x".repeat(MESSAGE_TEXT_MAX_BYTES + 1);
+    fact.previous_text = Some(oversize.clone());
+    assert!(edit_notification(&fact).contains("Previous text unavailable."));
+    assert_eq!(fact.previous_text, Some(oversize));
+}
+
+/// Mention spans remain canonical replacement offsets; diff observations retain
+/// participant/token evidence but never claim positions in the changed hunk.
+#[test]
+fn edit_mentions_do_not_apply_replacement_offsets_to_diff_text() {
+    let mut fact = edit_fact(Some("old <@U1>"), "new <@U1>");
+    fact.mention_evidence = Some(crate::MessageMentionEvidence {
+        mentions_self: Some(true),
+        people: vec![crate::MessageMentionPerson {
+            stable_id: "person".into(),
+            display_name: None,
+            is_self: Some(true),
+            source_spans: vec![crate::MessageMentionSpan { start: 4, end: 9 }],
+        }],
+    });
+    let rendered = edit_notification(&fact);
+    assert!(rendered.contains("&quot;mentions_self&quot;:true"));
+    assert!(rendered.contains("&lt;@U1&gt;"));
+    assert!(!rendered.contains("&quot;start&quot;"));
+    assert!(!rendered.contains("&quot;end&quot;"));
+    assert_eq!(
+        fact.mention_evidence.as_ref().unwrap().people[0].source_spans[0].start,
+        4,
+    );
+}
+
 /// Source advice preserves exact MAX through the real CBOR ingress and
 /// stamping; integer-millisecond conversion would destroy this pull-only
 /// distinction.
@@ -410,7 +574,7 @@ fn unavailable_and_invalid_reply_context_preserve_outer_delivery() {
             let ContentPart::Text { text } = &projection.item.content[0] else {
                 panic!("text")
             };
-            assert!(text.ends_with(">Original body</message>"));
+            assert!(text.ends_with("Original body</message>"));
         }
     }
 }
@@ -663,7 +827,12 @@ fn mentions_accept_exact_metadata_bounds() {
     let body = "x".repeat(256);
     for fact in mention_facts(Some(evidence), &body) {
         let projected = mention_projection(&fact);
-        assert!(projected.contains(" mentions="));
+        if matches!(fact, Event::MessageEdited(_)) {
+            assert!(projected.len() <= EDIT_NOTIFICATION_MAX_BYTES);
+            assert!(projected.contains("Previous text unavailable."));
+        } else {
+            assert!(projected.contains(" mentions="));
+        }
         assert!(!projected.contains("&quot;mentions_self&quot;"));
     }
 }
@@ -994,7 +1163,7 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
         rendered,
         vec![
             "<message publisher=\"bridge-main\" message_ref=\"m1\" connection_id=\"7\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" mentions=\"{&quot;mentions_self&quot;:false}\" reply_relation=\"reply\" reply_to_publisher=\"bridge-main\" reply_to=\"m&lt;&amp;1\" content_trust=\"external\"><hello></message>",
-            "<message event=\"edited\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" content_trust=\"external\">edited</message>",
+            "<message event=\"edited\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" content_trust=\"external\">Previous text unavailable.\nNew text: edited</message>",
             "<message event=\"deleted\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\"/>",
             "<message event=\"reaction_added\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" reaction=\"👍\"/>",
             "<message event=\"reaction_removed\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" reaction=\"👍\"/>",

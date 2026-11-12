@@ -266,7 +266,8 @@ consumer, not deserialization or append, applies:
 - display names, conversation displays, and conversation aliases: at most 256
   UTF-8 bytes and 80 Unicode scalar values;
 - reaction: non-empty and at most 128 UTF-8 bytes and 64 scalar values;
-- delivered, edited, and sent text: non-empty and at most 131,072 UTF-8 bytes.
+- delivered and sent text: non-empty and at most 131,072 UTF-8 bytes;
+- edited text: at most 131,072 UTF-8 bytes; empty replacements are valid.
 
 Dangerous-looking Unicode or markup is escaped during presentation rather than
 rejected. These limits do not make a fact authoritative or valid in its native
@@ -459,6 +460,26 @@ Ordinary delivered messages omit the default `event="created"` attribute.
 Edits, deletions, reactions, and sent messages retain their explicit event labels.
 An omitted `event` means ordinary delivery.
 
+Each distinct edit projects a separate `event="edited"` notification naming the
+opaque target publisher and post. Canonical `text` remains the full replacement.
+Optional `previous_text` carries only a publisher-reported immediate native
+before snapshot obtained after existing identity/admission checks; it is external
+content, not authenticated wording supplied by core. `None` means unavailable,
+while an empty snapshot means a known empty prior body. Snapshots above 131,072
+UTF-8 bytes remain canonical but are unusable for projection. An empty replacement
+is valid for edits.
+
+Projection compares the supplied versions without state and shows one common-prefix/
+suffix replacement hunk with truncated removed and added excerpts. Unknown or
+oversized before text yields “Previous text unavailable” and a bounded new-text
+excerpt, rather than treating the prior body as empty. Equal versions show
+“No text change.” The escaped notification and any adjacent parent quote fit
+within 8,192 bytes. Projection may omit optional provenance to retain the target
+and hunk; canonical fields stay unchanged. Edits do not coalesce, resolve history,
+cache bodies, fetch remotely, mutate another post or transcript item, or create a
+second delivered fact. Replay computes the same notification from the same
+canonical fields.
+
 Delivered reports and canonical facts may carry the optional typed
 `presentation=notification` hint. It suppresses only the model-facing
 `message_ref`, `sender_ref`, `connection_id`, and `sender_display` attributes.
@@ -545,6 +566,11 @@ and before `content_trust`, using the registered metadata escaping. For each pro
 span, the renderer slices the exact source `text` from the body and escapes it
 with the rest of the metadata. This makes the mappings readable
 without rewriting Markdown or trusting inline mention tags.
+Edit notifications retain participant and source-token observations but omit
+projected offsets: canonical spans still refer to the full replacement, not to
+the diff body. Optional metadata that cannot fit the edit notification budget is
+omitted, preserving an independently valid `mentions_self` observation when
+present.
 
 Bounds are 32 people, the existing 4096-byte stable-ID and 256-byte/80-scalar
 display limits, eight spans per person, and 256 bytes per source token. Each span
@@ -552,8 +578,8 @@ must be nonempty, in range, and aligned to UTF-8 boundaries. If optional enrichm
 is invalid, the renderer omits the entire `mentions` attribute, retaining the original typed
 fact, body projection, and activation. Producers should omit unavailable or
 excess enrichment rather than fail delivery; truncation never asserts completeness.
-Absent fields preserve the previous projection byte-for-byte, and older
-readers may ignore the optional evidence.
+Absent mention evidence leaves mention metadata absent. Older readers may ignore
+the optional evidence; edit notifications still use the concise projection above.
 
 ### Shared escaping and provenance
 

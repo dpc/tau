@@ -8,6 +8,14 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 25.2 and source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.37.0 add
+optional `MessageEdited.previous_text`. New core projects one concise, stateless
+before/after notification per edit, with an explicit fallback when the snapshot
+is absent or exceeds 131,072 bytes. Existing 0.36.0 / 25.1 producers remain
+compatible and may adopt the field independently. Adopters assume new core; there is no added
+negotiation or old-core fallback. The source versions do not publish packages,
+deploy producers, or activate a runtime.
+
 Protocol 25.1 and source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.36.0 add
 optional receipt-relative delivery advice and requester-directed current
 scheduler-pending reconciliation. Omission retains source defaults; exact

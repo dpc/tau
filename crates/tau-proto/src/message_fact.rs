@@ -23,6 +23,10 @@ const DISPLAY_MAX_SCALARS: usize = 80;
 const REACTION_MAX_BYTES: usize = 128;
 const REACTION_MAX_SCALARS: usize = 64;
 const MESSAGE_TEXT_MAX_BYTES: usize = 131_072;
+/// Total escaped edit notification budget, including an optional parent quote.
+const EDIT_NOTIFICATION_MAX_BYTES: usize = 8_192;
+/// Escaped changed-text budget, independent of optional provenance metadata.
+const EDIT_EXCERPT_MAX_BYTES: usize = 768;
 
 /// Deterministic reason a committed message fact has no model projection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -383,6 +387,14 @@ pub struct MessageEdited<Publisher = MessagePublisherId> {
     pub conversation: Option<MessageConversation>,
     /// Untrusted replacement text.
     pub text: String,
+    /// Publisher-reported immediate native before snapshot, not a history
+    /// lookup.
+    ///
+    /// `None` means unavailable; `Some("")` means a known empty prior body.
+    /// Snapshots over 131,072 UTF-8 bytes remain canonical but are not
+    /// projected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_text: Option<String>,
     /// Required bounded extension-private value.
     pub extension_data: MessageExtensionData,
 }
@@ -408,6 +420,7 @@ impl<Publisher> MessageEdited<Publisher> {
             reply_context: None,
             conversation,
             text: text.into(),
+            previous_text: None,
             extension_data: MessageExtensionData::default(),
         }
     }
@@ -428,6 +441,7 @@ impl<Publisher> MessageEdited<Publisher> {
             reply_context: self.reply_context,
             conversation: self.conversation,
             text: self.text,
+            previous_text: self.previous_text,
             extension_data: self.extension_data,
         }
     }
@@ -752,7 +766,7 @@ pub fn project_message_fact(
         return Some(Err(MessageProjectionFailure::InvalidReaction));
     }
     if let Some(text) = view.text() {
-        if text.is_empty() {
+        if text.is_empty() && !matches!(view, MessageFactView::Edited(_)) {
             return Some(Err(MessageProjectionFailure::EmptyText));
         }
         if text.len() > MESSAGE_TEXT_MAX_BYTES {
@@ -762,13 +776,16 @@ pub fn project_message_fact(
 
     let reply = view.reply_context();
     let reply_attributes = reply.map(render_reply_attributes);
+    let rendered = render_message_fact(&view, reply_attributes.as_deref());
     let quote = reply
         .and_then(render_quoted_message)
-        .filter(|quote| quote.len() + reply_attributes.as_ref().map_or(0, String::len) <= 4_096);
+        .filter(|quote| quote.len() + reply_attributes.as_ref().map_or(0, String::len) <= 4_096)
+        .filter(|quote| {
+            !matches!(view, MessageFactView::Edited(_))
+                || rendered.len() + quote.len() <= EDIT_NOTIFICATION_MAX_BYTES
+        });
     let mut content = Vec::with_capacity(if reply.is_some() { 2 } else { 1 });
-    content.push(ContentPart::Text {
-        text: render_message_fact(&view, reply_attributes.as_deref()),
-    });
+    content.push(ContentPart::Text { text: rendered });
     if let Some(quote) = quote {
         content.push(ContentPart::Text { text: quote });
     }
@@ -1071,8 +1088,11 @@ fn render_message_fact(view: &MessageFactView<'_>, reply_attributes: Option<&str
         MessageFactView::Edited(fact) => fact.mention_evidence.as_ref(),
         _ => None,
     };
-    if let Some(metadata) = evidence.and_then(|evidence| evidence.projection(view.text()?)) {
-        push_attribute(&mut output, "mentions", &metadata);
+    let mention_metadata = evidence.and_then(|evidence| {
+        evidence.projection(view.text()?, !matches!(view, MessageFactView::Edited(_)))
+    });
+    if let Some(metadata) = &mention_metadata {
+        push_attribute(&mut output, "mentions", metadata);
     }
     if let Some(attributes) = reply_attributes {
         output.push_str(attributes);
@@ -1081,6 +1101,38 @@ fn render_message_fact(view: &MessageFactView<'_>, reply_attributes: Option<&str
         for (name, value) in fact.attributes.iter() {
             push_attribute(&mut output, name, value);
         }
+    }
+    if let MessageFactView::Edited(fact) = view {
+        // Keep the established metadata when it fits. Large optional provenance
+        // must not turn a short edit into an unbounded notification.
+        if output.len() > EDIT_NOTIFICATION_MAX_BYTES - 2_048 {
+            output = String::from("<message");
+            push_attribute(&mut output, "event", "edited");
+            push_attribute(&mut output, "publisher", view.publisher().as_str());
+            push_attribute(
+                &mut output,
+                "message_ref_publisher",
+                fact.target.publisher_extension_id.as_str(),
+            );
+            push_attribute(&mut output, "message_ref", fact.target.message_id.as_str());
+            if let Some(mentions_self) = fact
+                .mention_evidence
+                .as_ref()
+                .filter(|_| mention_metadata.is_some())
+                .and_then(|e| e.mentions_self)
+            {
+                push_attribute(
+                    &mut output,
+                    "mentions",
+                    &format!("{{\"mentions_self\":{mentions_self}}}"),
+                );
+            }
+        }
+        push_attribute(&mut output, "content_trust", "external");
+        output.push('>');
+        output.push_str(&render_edit_body(fact));
+        output.push_str(MESSAGE_PAYLOAD_ENVELOPE.exact_close);
+        return output;
     }
     match view.text() {
         Some(text) => {
@@ -1095,6 +1147,63 @@ fn render_message_fact(view: &MessageFactView<'_>, reply_attributes: Option<&str
         None => output.push_str("/>"),
     }
     output
+}
+
+/// Render one linear-time replacement hunk without copying either full body.
+fn render_edit_body(fact: &MessageEdited) -> String {
+    let Some(before) = fact
+        .previous_text
+        .as_deref()
+        .filter(|text| text.len() <= MESSAGE_TEXT_MAX_BYTES)
+    else {
+        return format!(
+            "Previous text unavailable.\nNew text: {}",
+            edit_excerpt(&fact.text)
+        );
+    };
+    if before == fact.text {
+        return "No text change.".to_owned();
+    }
+    let prefix = before
+        .chars()
+        .zip(fact.text.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum::<usize>();
+    let old = &before[prefix..];
+    let new = &fact.text[prefix..];
+    let suffix = old
+        .chars()
+        .rev()
+        .zip(new.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(ch, _)| ch.len_utf8())
+        .sum::<usize>();
+    format!(
+        "Changed text (common prefix/suffix omitted):\n- {}\n+ {}",
+        edit_excerpt(&old[..old.len() - suffix]),
+        edit_excerpt(&new[..new.len() - suffix]),
+    )
+}
+
+/// Escape only a bounded UTF-8 prefix, then cap its final escaped
+/// representation.
+fn edit_excerpt(text: &str) -> String {
+    let mut end = text.len().min(EDIT_EXCERPT_MAX_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let visible = visible_escape_message_body(&text[..end]);
+    let mut escaped = MESSAGE_PAYLOAD_ENVELOPE.escape_body(&visible).into_owned();
+    if end < text.len() || escaped.len() > EDIT_EXCERPT_MAX_BYTES {
+        let mut limit = escaped.len().min(EDIT_EXCERPT_MAX_BYTES);
+        while !escaped.is_char_boundary(limit) {
+            limit -= 1;
+        }
+        escaped.truncate(limit);
+        escaped.push_str(" [truncated]");
+    }
+    escaped
 }
 
 /// Render relation metadata independently of whether optional parent text fits.

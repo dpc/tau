@@ -1697,6 +1697,7 @@ fn representative_events() -> Vec<Event> {
             }),
             conversation: None,
             text: "edited".to_owned(),
+            previous_text: None,
             extension_data: MessageExtensionData::default(),
         }),
         Event::MessageDeleted(MessageDeleted {

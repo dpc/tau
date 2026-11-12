@@ -38,12 +38,25 @@ publisher-scoped message IDs; edit, delete, and reaction facts carry opaque
 references to a base fact. Generic consumers do not resolve those references or
 interpret extension data. Transport authentication, admission, deduplication,
 native routing, reply authority, and send/retry policy remain extension-local.
+Edited reports may carry optional `previous_text`, the publisher-reported
+immediate native before snapshot after existing identity/admission checks.
+Canonical `text` stays the full replacement, including an empty replacement. Each
+distinct edit projects a separate, stateless diff notification identifying the
+post. Unknown before text or a snapshot over 131,072 bytes yields an explicit
+unavailable-before notice and a bounded new-text excerpt; a known empty snapshot
+is distinct from unknown. Projection does not coalesce edits, fetch or cache
+history, mutate earlier items, or create a second delivery. The escaped edit and
+any adjacent quote fit within 8,192 bytes. Projection may omit optional provenance
+while preserving valid `mentions_self`; canonical mention spans remain relative to
+the replacement, while diff metadata omits offsets. The additive field ships in
+source SDK 0.37.0 / protocol 25.2; producer adoption is independent of existing
+0.36.0 peers.
 Message parties may independently carry optional `sender_auth` evidence and the
 explicit `sender_trust: untrusted` model qualification. Absence preserves the
 normal/default treatment; neither field grants authority or implies the other.
 
 Valid committed canonical incoming facts immediately request one payload-free
-live activation and project as escaped `<message event="…">` user context
+live activation and project as escaped `<message event="…">` external ToolData context
 when branch placement permits.
 `message.sent` projects as assistant context and never activates by itself.
 Replay reconstructs the same projection and uncovered scheduler wakes: finite
@@ -53,10 +66,11 @@ target cannot veto persistence; deterministic projection failures remain visible
 as bounded diagnostics without exposing fact text or extension data.
 
 Delivered and edited facts may carry optional descriptive `reply_context`.
-Shared projection keeps the admitted body in `message` and renders supplied
-parent text as an adjacent `quoted_message` text part in the same `MessageItem`.
+Shared projection renders the admitted body, or the edit notification for an edit,
+in `message` and supplied parent text as an adjacent `quoted_message` text part in
+the same `MessageItem`.
 The quote is not a second delivery, speaker, activation, or source of reply
-authority. Older facts without this field retain their existing projection.
+authority. Facts without this field have no adjacent quote.
 
 The tau bus mostly carries facts: components broadcast what happened, while the
 `ui.*` category carries user-intent requests from attached UIs to the harness.

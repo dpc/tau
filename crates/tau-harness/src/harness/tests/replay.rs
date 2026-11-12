@@ -856,6 +856,93 @@ fn live_message_fact_projection_activates_only_valid_incoming_facts() {
     ));
 }
 
+/// Separate edits to the same unresolved post retain separate items and wake
+/// sources even when neither may dispatch yet. They never create delivered
+/// facts.
+#[test]
+fn distinct_edits_retain_independent_notifications_and_wakes() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    h.config.selected_model = Some("test/model".into());
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = h.agent_runtime.agent_registry.agents[&cid]
+        .identity
+        .agent_id
+        .as_deref()
+        .map(crate::parse_agent_id)
+        .expect("durable agent id");
+    for (before, after) in [("one", "two"), ("two", "three")] {
+        let mut edit = tau_proto::MessageEdited::new(
+            tau_proto::MessagePublisherId::parse("bridge").expect("publisher"),
+            tau_proto::MessageAgentTarget::new(agent_id.as_str()),
+            tau_proto::MessageFactRef {
+                publisher_extension_id: tau_proto::RawMessagePublisherId::new("bridge"),
+                message_id: tau_proto::MessageFactId::new("unresolved"),
+            },
+            None,
+            None,
+            after,
+        );
+        edit.previous_text = Some(before.into());
+        edit.delivery_delay = Some(Duration::MAX);
+        h.commit_message_fact(None, Event::MessageEdited(edit));
+    }
+    let events = event_log_events(&h);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::MessageEdited(_)))
+            .count(),
+        2,
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::MessageDelivered(_)))
+            .count(),
+        0,
+        "edits must not synthesize delivered facts",
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::AgentPromptCreated(_)))
+            .count(),
+        0,
+        "pull-only edits retain wakes without dispatching",
+    );
+    let sources = h.agent_runtime.agent_registry.agents[&cid]
+        .dispatch
+        .pending_message_wakes
+        .iter()
+        .filter_map(|wake| match wake.source {
+            path_crate_agent::PendingMessageWakeSource::MessageFact {
+                durable_event_seq, ..
+            } => Some(durable_event_seq.get()),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        sources.len(),
+        2,
+        "edits must retain two independent activation sources"
+    );
+    let edit_items = h
+        .session_runtime
+        .agent_store
+        .agent(agent_id.as_str())
+        .expect("tree")
+        .nodes()
+        .iter()
+        .filter(|node| {
+            matches!(&node.entry, tau_core::AgentEntry::MessageFact { item, .. }
+                if matches!(item.content.first(), Some(tau_proto::ContentPart::Text { text })
+                    if text.contains("event=\"edited\"")))
+        })
+        .count();
+    assert_eq!(edit_items, 2, "each edit gets one distinct transcript item");
+}
+
 /// A live incoming fact committed during an open tool round stays pending until
 /// terminal placement, then produces exactly one prompt after the tool result.
 #[test]
@@ -1043,14 +1130,16 @@ fn metadata_only_offline_agent_message_fact_uses_session_journal() {
 #[test]
 fn agent_message_fact_replay_rebuilds_uncovered_wake() {
     for presentation in [None, Some(tau_proto::MessagePresentation::Notification)] {
-        assert_message_fact_replay_rebuilds_uncovered_wake(presentation);
+        assert_message_fact_replay_rebuilds_uncovered_wake(presentation, false);
     }
+    assert_message_fact_replay_rebuilds_uncovered_wake(None, true);
 }
 
 /// Exercise full and notification projections through durable live/replay
 /// paths.
 fn assert_message_fact_replay_rebuilds_uncovered_wake(
     presentation: Option<tau_proto::MessagePresentation>,
+    edited: bool,
 ) {
     let td = TempDir::new().expect("tempdir");
     let state_dir = td.path().join("state");
@@ -1095,7 +1184,24 @@ fn assert_message_fact_replay_rebuilds_uncovered_wake(
             "persisted message\nhttps://example.com/issue/1",
         );
         fact.presentation = presentation;
-        h.commit_message_fact(None, Event::MessageDelivered(fact));
+        let event = if edited {
+            let mut edit = tau_proto::MessageEdited::new(
+                fact.publisher_extension_id,
+                fact.agent_id,
+                tau_proto::MessageFactRef {
+                    publisher_extension_id: tau_proto::RawMessagePublisherId::new("bridge"),
+                    message_id: fact.message_id,
+                },
+                None,
+                None,
+                fact.text,
+            );
+            edit.previous_text = Some("native before snapshot".into());
+            Event::MessageEdited(edit)
+        } else {
+            Event::MessageDelivered(fact)
+        };
+        h.commit_message_fact(None, event);
         let projection = h
             .session_runtime
             .agent_store
@@ -1145,12 +1251,18 @@ fn assert_message_fact_replay_rebuilds_uncovered_wake(
     } else {
         ""
     };
-    assert_eq!(
-        text,
-        &format!(
-            "<message publisher=\"bridge\"{references} sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"general\" content_trust=\"external\">persisted message\nhttps://example.com/issue/1</message>"
-        )
-    );
+    if edited {
+        assert!(text.contains("event=\"edited\""));
+        assert!(text.contains("\n- native before snapshot\n+ persisted message\n"));
+        assert!(text.contains("message_ref=\"m1\""));
+    } else {
+        assert_eq!(
+            text,
+            &format!(
+                "<message publisher=\"bridge\"{references} sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"general\" content_trust=\"external\">persisted message\nhttps://example.com/issue/1</message>"
+            )
+        );
+    }
     assert!(
         event_log_events(&resumed).iter().any(|event| matches!(
             event,

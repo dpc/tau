@@ -1178,6 +1178,31 @@ fn message_projection_charge(event: &Event) -> usize {
         _ => None,
     };
     let mut charge = agent.len().saturating_add(reply_projection_charge(reply));
+    let mentions = match event {
+        Event::MessageDelivered(value) => value.mention_evidence.as_ref(),
+        Event::MessageEdited(value) => value.mention_evidence.as_ref(),
+        _ => None,
+    };
+    if let Some(mentions) = mentions {
+        // JSON values, source-token copies, serialization and chained attribute
+        // escapes are temporary allocations even when oversized metadata is
+        // ultimately omitted from the edit notification.
+        charge = charge.saturating_add(owned_value(mentions).saturating_mul(128));
+    }
+    if let Event::MessageEdited(value) = event {
+        // Before/after comparison borrows both strings, including
+        // previous_text; it never clones a native snapshot. Only
+        // bounded prefixes are escaped. Reserve both 768-byte excerpts
+        // at worst visible/control expansion, close escaping, formatted
+        // hunk and bounded final output. The generic header may be
+        // built and discarded once when optional metadata is large.
+        charge = charge.saturating_add(131_072);
+        if let Some(previous) = &value.previous_text {
+            // Canonical ownership/serialization lives outside projection. This
+            // conservative reserve also covers any future bounded prefix copy.
+            charge = charge.saturating_add(previous.len().min(768).saturating_mul(16));
+        }
+    }
     // Fixed syntax, event/auth/trust names and temporary attribute-name formats
     // are below 1 KiB together in the current render_message_fact
     // implementation.
@@ -1217,7 +1242,7 @@ fn message_projection_charge(event: &Event) -> usize {
     if let Some(reaction) = reaction {
         attribute(reaction);
     }
-    if let Some(text) = text {
+    if let Some(text) = text.filter(|_| !matches!(event, Event::MessageEdited(_))) {
         let visible = visible_bytes(text);
         let envelope = tau_proto::MESSAGE_PAYLOAD_ENVELOPE;
         // Visible escaping cannot manufacture or destroy this ASCII sentinel.

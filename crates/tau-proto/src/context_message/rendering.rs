@@ -44,7 +44,7 @@ impl ContextMessage {
         if let Some(mentions) = metadata
             .mentions
             .as_ref()
-            .and_then(|mentions| mentions.projection(&self.body))
+            .and_then(|mentions| mentions.projection(&self.body, true))
         {
             attributes.push(("mentions", mentions));
         }

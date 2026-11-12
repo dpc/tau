@@ -2197,12 +2197,14 @@ fn message_mentions_live_projection_matches_cold_replay() {
         panic!("edited fixture");
     };
     edited.text = "é <@U1> **edited**".into();
+    edited.previous_text = Some("é <@U1> **exact**".into());
     edited.mention_evidence = Some(evidence);
     edited.reply_context = Some(reply);
     let mut unknown_edit = edited.clone();
     unknown_edit.text = "now no current evidence".into();
     unknown_edit.mention_evidence = None;
     unknown_edit.reply_context = None;
+    unknown_edit.previous_text = None;
     let facts = [
         facts[0].clone(),
         facts[1].clone(),
@@ -2227,6 +2229,15 @@ fn message_mentions_live_projection_matches_cold_replay() {
         .map(|node| node.entry.clone())
         .collect::<Vec<_>>();
     assert_eq!(live.len(), 3);
+    let AgentEntry::MessageFact { item, .. } = &live[1] else {
+        panic!("edit projection");
+    };
+    let tau_proto::ContentPart::Text { text } = &item.content[0] else {
+        panic!("edit text");
+    };
+    assert!(text.contains("\n- xact\n+ dited"), "{text}");
+    assert!(!text.contains("&quot;start&quot;"));
+    assert!(!text.contains("&quot;end&quot;"));
     for (entry, expected_parts) in live.iter().zip([2, 2, 1]) {
         let AgentEntry::MessageFact { item, .. } = entry else {
             panic!("canonical message projection");

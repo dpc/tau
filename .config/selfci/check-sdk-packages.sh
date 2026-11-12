@@ -78,7 +78,7 @@ expected_internal_dependencies = {
     },
     "dpc-tau-client": {
         "dpc-tau-blocking-notify-channel": "=0.1.0",
-        "dpc-tau-proto": "=0.36.0",
+        "dpc-tau-proto": "=0.37.0",
     },
 }
 
@@ -201,8 +201,39 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(25, 1));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(25, 2));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
+}
+
+/// Published consumers can supply a native before snapshot without replacing
+/// the canonical full replacement text or changing ordinary report transport.
+#[test]
+fn packaged_sdk_exposes_native_edit_snapshots() {
+    use tau_proto::*;
+    let mut edit = MessageEdited::new(
+        RawMessagePublisherId::new("bridge"),
+        MessageAgentTarget::new("agent"),
+        MessageFactRef {
+            publisher_extension_id: RawMessagePublisherId::new("bridge"),
+            message_id: MessageFactId::new("post"),
+        },
+        None,
+        None,
+        "full replacement",
+    );
+    edit.previous_text = Some("native before".into());
+    let input = HarnessInputMessage::emit(Event::MessageEditedReported(edit));
+    let encoded = encode_message_to_vec(&input).expect("encode");
+    let HarnessInputMessage::Emit(decoded) =
+        decode_harness_input_from_slice(&encoded).expect("decode")
+    else {
+        panic!("emit");
+    };
+    let Event::MessageEditedReported(edit) = *decoded.event else {
+        panic!("edit report");
+    };
+    assert_eq!(edit.text, "full replacement");
+    assert_eq!(edit.previous_text.as_deref(), Some("native before"));
 }
 
 /// External consumers can submit canonical acceptance requests and distinguish

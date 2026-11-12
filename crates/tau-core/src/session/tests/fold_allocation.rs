@@ -7,6 +7,35 @@ use super::super::message_acceptance::{AcceptedMessage, AcceptedMessageKey};
 use super::*;
 use crate::semantic_persistence::fold_memory::{serialization_scratch, validation_scratch};
 
+/// Maximal native before/after snapshots and worst-case visible escaping must
+/// reserve bounded projection scratch and replay identically without a body
+/// cache or mutation of an earlier occurrence.
+#[test]
+fn maximal_edit_snapshots_charge_bounded_diff_scratch_and_replay() {
+    let mut trace = AllocationTrace::new();
+    let mut edit = tau_proto::MessageEdited::new(
+        tau_proto::MessagePublisherId::parse("bridge").expect("publisher"),
+        tau_proto::MessageAgentTarget::new(agent_id().as_str()),
+        tau_proto::MessageFactRef {
+            publisher_extension_id: tau_proto::RawMessagePublisherId::new("bridge"),
+            message_id: tau_proto::MessageFactId::new("unresolved"),
+        },
+        None,
+        None,
+        "\0".repeat(131_072),
+    );
+    edit.previous_text = Some("\t".repeat(131_072));
+    let candidate = trace.candidate(Event::MessageEdited(edit), AgentEventParent::InheritHead);
+    let charge = trace.tree.fold_allocation_charge(&candidate);
+    assert!(charge >= 131_072, "diff scratch/output must be reserved");
+    assert!(
+        charge < 262_144,
+        "full before/after rendering is unnecessary: {charge}"
+    );
+    trace.append(candidate);
+    trace.assert_cold_equivalent();
+}
+
 /// An otherwise identical marked message must reserve its retained dedup map
 /// and owned key before fold, including the first map-growth boundary.
 #[test]

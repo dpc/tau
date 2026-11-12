@@ -63,7 +63,10 @@ impl MessageMentionEvidence {
     /// opaque-identity mapping. Invalid optional enrichment is omitted as a
     /// whole, without suppressing delivery, activation, or the original
     /// stored evidence.
-    pub(crate) fn projection(&self, text: &str) -> Option<String> {
+    ///
+    /// Diff notifications omit offsets because their bodies are not the
+    /// canonical replacement; token observations still validate against it.
+    pub(crate) fn projection(&self, text: &str, include_offsets: bool) -> Option<String> {
         if self.people.len() > MESSAGE_MENTION_PEOPLE_MAX {
             return None;
         }
@@ -87,9 +90,13 @@ impl MessageMentionEvidence {
                     return None;
                 }
                 let source = text.get(span.start..span.end)?;
-                sources.push(serde_json::json!({
-                    "start": span.start, "end": span.end, "text": source,
-                }));
+                sources.push(if include_offsets {
+                    serde_json::json!({
+                        "start": span.start, "end": span.end, "text": source,
+                    })
+                } else {
+                    serde_json::json!({ "text": source })
+                });
             }
             if !sources.is_empty() {
                 projected["source_spans"] = serde_json::Value::Array(sources);

@@ -53,6 +53,26 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Unpublished source SDK 0.37.0: concise edit notifications
+
+`dpc-tau-proto` and `dpc-tau-client` source **0.37.0** advertise protocol **25.2**.
+The client pins proto `=0.37.0`; publish proto before client after release
+verification. Existing support dependencies remain `=0.1.0` and need no new
+publication. This source change does not publish, push, deploy or activate.
+
+Producers may populate `MessageEdited.previous_text` with the immediate native
+before snapshot after their existing identity/admission checks. `text` stays the
+full replacement, which may be empty. Updated core emits a separate stateless diff
+notification per edit. A missing snapshot or one over 131,072 bytes produces an
+explicit unavailable-before notice; a known empty snapshot is distinct from missing.
+Existing 0.36.0 consumers remain compatible and may migrate independently.
+Adopters assume new core without new feature negotiation or fallback. Slack's
+native `previous_message.text` and Zulip's `orig_content` population remain
+separate producer work; no Rostra edit events are introduced.
+
+The package consumer gate checks the new version, exact proto dependency and
+native edit snapshot round-trip as part of release readiness.
+
 ### Published SDK 0.36.0: receipt-based delivery advice
 
 `dpc-tau-proto` and `dpc-tau-client` **0.36.0** use protocol **25.1**.
