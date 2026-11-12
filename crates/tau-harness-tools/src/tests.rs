@@ -1,6 +1,54 @@
 use std::path as path_std_path;
+use std::time::Duration;
 
 use super::*;
+
+/// Every agent address accepts the same lossless duration representation; MAX
+/// must not be narrowed to milliseconds or lose precision in the tool parser.
+#[test]
+fn message_delivery_advice_parses_all_agent_routes_and_rejects_invalid_duration() {
+    for recipient in [
+        "worker",
+        "&local/@worker",
+        "&local",
+        "&remote",
+        "&remote/@worker",
+    ] {
+        for delay in [
+            None,
+            Some(Duration::ZERO),
+            Some(Duration::from_nanos(123)),
+            Some(Duration::MAX),
+        ] {
+            let mut call = message_call(recipient, "body");
+            let CborValue::Map(entries) = &mut call.arguments else {
+                unreachable!()
+            };
+            entries.push((
+                CborValue::Text("delivery_delay".into()),
+                CborValue::serialized(&delay).expect("duration"),
+            ));
+            assert_eq!(
+                parse_message_args(&call.arguments)
+                    .expect("advice")
+                    .delivery_delay,
+                delay
+            );
+        }
+    }
+    for value in [
+        CborValue::Bool(true),
+        CborValue::Integer((-1).into()),
+        tau_proto::json_to_cbor(&serde_json::json!({"secs":-1,"nanos":0})),
+    ] {
+        let mut call = message_call("worker", "body");
+        let CborValue::Map(entries) = &mut call.arguments else {
+            unreachable!()
+        };
+        entries.push((CborValue::Text("delivery_delay".into()), value));
+        assert!(parse_message_args(&call.arguments).is_err());
+    }
+}
 
 /// Native validation diagnostics share the semantic payload constructor; the
 /// shared renderer must not turn rejected arguments into model-visible headers.

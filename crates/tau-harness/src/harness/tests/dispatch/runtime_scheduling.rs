@@ -3215,6 +3215,7 @@ fn internal_ui_input_preserves_peer_endpoint_ownership() {
     configure_main_role(&mut h, "engineer");
     let received = h.handle_external_agent_message_request_without_auth_for_test(
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "peer-internal-ui".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("peer-internal-ui-message")
                 .expect("message id"),
@@ -3300,6 +3301,7 @@ fn peer_entrypoint_activating_wait_settlement_dispatches_once() {
     configure_main_role(&mut h, "engineer");
     let received = h.handle_external_agent_message_request_without_auth_for_test(
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "peer-activating-wait".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("peer-activating-wait-message")
                 .expect("message id"),
@@ -3514,6 +3516,7 @@ fn peer_entrypoint_activating_wait_restart_recovers_committed_steer_once() {
         configure_main_role(&mut h, "engineer");
         let received = h.handle_external_agent_message_request_without_auth_for_test(
             tau_proto::ExternalAgentMessageRequest {
+                delivery_delay: None,
                 request_id: "peer-activating-wait-restart".to_owned(),
                 message_id: tau_proto::AgentMessageId::parse(
                     "peer-activating-wait-restart-message",

@@ -370,6 +370,7 @@ fn assert_path_absent(path: &Path) -> io::Result<()> {
 
 fn fixture_request(sender_session: &SessionId) -> tau_proto::ExternalAgentMessageRequest {
     tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: REQUEST_ID.to_owned(),
         message_id: tau_proto::AgentMessageId::parse("fixture-message")
             .expect("test identifier must satisfy its grammar"),

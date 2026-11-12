@@ -103,10 +103,16 @@ impl Harness {
                 },
             },
         );
-        self.publish_event(
-            Some(harness_connection_id()),
-            Event::AgentMessageReceived(received),
-        );
+        let received_at = self
+            .session_runtime
+            .agent_store
+            .agent(caller.as_str())
+            .and_then(|tree| tree.peer_review_entry(&source))
+            .and_then(|entry| match entry {
+                tau_core::AgentEntry::AgentMessage { received_at, .. } => *received_at,
+                _ => None,
+            });
+        self.publish_agent_receive_with_receipt(received, received_at);
         Ok(false)
     }
 

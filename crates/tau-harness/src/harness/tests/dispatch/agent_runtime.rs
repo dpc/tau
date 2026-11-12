@@ -81,7 +81,7 @@ fn terminating_agent_route_rejects_direct_work() {
             folded_node_id: None,
             selected_head_id: None,
         }),
-        Instant::now(),
+        Some(Instant::now()),
     );
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]

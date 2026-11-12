@@ -3097,7 +3097,7 @@ impl Harness {
         event: &Event,
         persist: bool,
         append_outcome: Option<&tau_core::AgentAppendOutcome>,
-        received_at: Instant,
+        received_at: Option<Instant>,
     ) {
         if let Event::ToolCancelRequest(cancel) = event {
             self.cancel_tool_image_admission(&cancel.target_call_id);

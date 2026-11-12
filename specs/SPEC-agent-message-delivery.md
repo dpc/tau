@@ -294,12 +294,26 @@ Queued UI and configured-extension prompts also use their decoded-frame receipt.
 Visible UI input defaults to user-prompt policy; internal notices default to
 pull-only. Local agent-message and watch occurrences retain their enqueue receipt
 through interception and pending start. CLI input retains its decoded-frame
-receipt through the same publication path. Their canonical receive facts carry optional advice,
-including MAX, without changing activation classes. Pending start retains the
-receipt-based schedule. Peer authentication and retained review/release still
-lack end-to-end receipt propagation: their current publication cuts do not
-preserve the earlier socket or retained-source receipt. The unified model-visible
-message-tool option remains unexposed until every destination route supports it.
+receipt through the same publication path. Their canonical receive facts carry
+optional advice, including MAX, without changing activation classes. Pending
+start retains the receipt-based schedule. Peer input uses the receiver's decoded-frame receipt
+through callback authentication, pending start, and interception. The capability
+authenticates advice together with the original body and route; no sender clock
+crosses the network.
+
+Retained review occurrences own their live receipt independently of scheduler
+wakes, decision tools, and selected provider context. Consuming main's wake,
+materializing deferred input, compacting, or retrying a release cannot reset that
+receipt. Release preserves the original durable advice. Cold release recovers
+finite advice as immediately ready and keeps MAX pull-only, without persisting
+an `Instant` or starting a new full delay. Guidance is a distinct local occurrence
+with its own receipt. Neither due advice nor recovery authorizes release.
+
+The model-visible message tool accepts the same optional duration for local
+exact-agent, local-session, remote-session, and remote-agent destinations.
+One-shot CLI replies are socket responses, not queued agent input, and reject
+delivery advice.
+
 Admission, folding, publication, peer acknowledgement, and activation observation
 remain immediate. Only a trigger-ready selected-branch wake completes a registered
 wait, preempts an otherwise eligible queued tool, enters no-provider failure, or

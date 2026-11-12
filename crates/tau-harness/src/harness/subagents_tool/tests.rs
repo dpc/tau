@@ -113,6 +113,7 @@ fn external_message_rechecks_live_project_root_after_lookup() {
         deny_project_roots: None,
     };
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: "restart-policy".to_owned(),
         message_id: tau_proto::AgentMessageId::parse("msg-restart-policy").expect("message id"),
         capability: "restart-capability".to_owned(),

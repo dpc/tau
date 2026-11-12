@@ -40,6 +40,8 @@ impl Harness {
         sender_notice: Option<tau_proto::InterSessionNotice>,
         message: tau_proto::ContextMessage,
         completion: super::subagents_tool::ExternalMessageToolCompletion,
+        delivery_delay: Option<Duration>,
+        received_at: Instant,
     ) -> Result<(), String> {
         if message.body().trim().is_empty() || message.content_bytes() > 64 * 1024 {
             return Err("peer message must be nonempty and at most 64 KiB".to_owned());
@@ -58,7 +60,7 @@ impl Harness {
             .resolve_peer_entrypoint_recipient(&message_id, bytes)
             .map_err(|_| "local canonical main is unavailable for outbound review".to_owned())?;
         let received = tau_proto::AgentMessageReceived {
-            delivery_delay: None,
+            delivery_delay,
             message_id: message_id.clone(),
             sender_id: sender_id.clone(),
             sender_session_id: None,
@@ -98,10 +100,7 @@ impl Harness {
                 },
             },
         );
-        self.publish_event(
-            Some(harness_connection_id()),
-            Event::AgentMessageReceived(received),
-        );
+        self.publish_agent_receive_at(received, received_at);
         Ok(())
     }
 
@@ -640,6 +639,7 @@ impl Harness {
             .and_then(|tree| tree.peer_review_entry(source))
             .cloned();
         let Some(tau_core::AgentEntry::AgentMessage {
+            delivery_delay,
             message_id,
             message,
             sender_notice,
@@ -680,6 +680,7 @@ impl Harness {
             }),
             message_id,
             sender_notice,
+            delivery_delay,
         )
     }
 
@@ -747,6 +748,7 @@ impl Harness {
             return false;
         }
         let Some(tau_core::AgentEntry::AgentMessage {
+            delivery_delay,
             message_id,
             sender_id,
             sender_notice,
@@ -776,6 +778,7 @@ impl Harness {
             _ => true,
         };
         message_id == &command.auth_message_id
+            && delivery_delay == &command.delivery_delay
             && sender_id == &command.sender_id
             && sender_notice == &command.sender_notice
             && message == &command.message

@@ -3453,7 +3453,7 @@ impl Harness {
                     return Ok(ClientMessageDisposition::Continue);
                 }
                 if let Some(result) =
-                    self.start_external_agent_message_auth(client_id.clone(), request)
+                    self.start_external_agent_message_auth(client_id.clone(), request, received_at)
                 {
                     let _ = self.runtime_io.bus.send_to(
                         client_id,

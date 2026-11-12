@@ -53,6 +53,8 @@ pub(crate) const EXTERNAL_AGENT_MESSAGE_CLIENT_NAME: &str = "tau-external-agent-
 
 #[derive(Clone, Debug)]
 pub(crate) struct PendingExternalAgentMessageAuth {
+    /// Exact source advice bound to this outbound capability.
+    pub(crate) delivery_delay: Option<Duration>,
     /// Sender-minted bearer capability authorizing one outbound message.
     pub(crate) capability: String,
     /// Sender session active when the outbound message was created.
@@ -250,11 +252,27 @@ impl Harness {
         &mut self,
         message: &tau_proto::AgentMessageReceived,
         append_outcome: Option<&tau_core::AgentAppendOutcome>,
-        received_at: Instant,
+        received_at: Option<Instant>,
     ) {
         let Some(outcome) = append_outcome else {
             return;
         };
+        if let Some(received_at) = received_at {
+            self.session_runtime.agent_store.retain_peer_review_receipt(
+                &message.recipient_id,
+                outcome.seq,
+                received_at,
+            );
+        }
+        // Cold finite input retains the existing immediately-ready recovery.
+        // MAX remains passive; recovery never restarts the original duration.
+        let delivery_delay =
+            if received_at.is_none() && message.delivery_delay != Some(Duration::MAX) {
+                Some(Duration::ZERO)
+            } else {
+                message.delivery_delay
+            };
+        let received_at = received_at.unwrap_or_else(Instant::now);
         let peer_admission_bytes = self
             .peer_messaging
             .pending_external_receive_acks
@@ -307,7 +325,7 @@ impl Harness {
             let schedule = match self.agent_message_delivery_schedule(
                 activation_class,
                 received_at,
-                message.delivery_delay,
+                delivery_delay,
             ) {
                 Ok(schedule) => schedule,
                 Err(error) => {
@@ -370,7 +388,7 @@ impl Harness {
         let schedule = match self.agent_message_delivery_schedule(
             activation_class,
             received_at,
-            message.delivery_delay,
+            delivery_delay,
         ) {
             Ok(schedule) => schedule,
             Err(error) => {

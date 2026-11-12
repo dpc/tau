@@ -487,6 +487,10 @@ pub enum CliMessageResult {
 /// harness-owned external agent-message delivery.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExternalAgentMessageRequest {
+    /// Receiver-relative delivery advice; MAX is pull-only and omission uses
+    /// defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
     /// Sender-generated request correlation id.
     pub request_id: String,
     /// Stable logical message id shared by sender and recipient projections.
@@ -518,6 +522,10 @@ pub struct ExternalAgentMessageRequest {
 /// external agent-message request before the recipient records it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExternalAgentMessageAuthRequest {
+    /// Delivery advice authenticated together with the original message and
+    /// route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
     /// Recipient-generated request correlation id.
     pub request_id: String,
     /// Stable logical message id being authenticated.

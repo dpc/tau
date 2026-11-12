@@ -1696,7 +1696,7 @@ impl Harness {
             self.activate_projected_message_fact(&agent_id, outcome, &event, received_at);
         }
         self.with_derived_publish_source(source.cloned(), |harness| {
-            harness.react_to_committed_event(source, &event, true, None, received_at);
+            harness.react_to_committed_event(source, &event, true, None, Some(received_at));
         });
         true
     }
@@ -2482,10 +2482,9 @@ impl Harness {
             return;
         }
         if let Event::AgentMessageReceived(message) = &event
-            && let Err(error) = self.validate_agent_message_delivery_delay(
-                message.delivery_delay,
-                peer_context.received_at.unwrap_or_else(Instant::now),
-            )
+            && let Some(received_at) = peer_context.received_at
+            && let Err(error) =
+                self.validate_agent_message_delivery_delay(message.delivery_delay, received_at)
         {
             self.emit_harness_failure(&error);
             return;
@@ -3268,7 +3267,7 @@ impl Harness {
                 &event,
                 persist,
                 append_outcome.as_ref(),
-                peer_context.received_at.unwrap_or_else(Instant::now),
+                peer_context.received_at,
             );
         });
         if sync_head_for

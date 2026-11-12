@@ -1354,7 +1354,10 @@ impl Harness {
         tool_name: ToolName,
         tool_type: ToolType,
         display: tau_proto::ToolUseState,
+        delivery_delay: Option<Duration>,
     ) -> Result<(), String> {
+        let received_at = Instant::now();
+        self.validate_agent_message_delivery_delay(delivery_delay, received_at)?;
         let sender = self
             .ensure_agent_id_for_agent(conversation_id)
             .ok_or_else(|| "sender agent no longer exists".to_owned())?;
@@ -1377,7 +1380,7 @@ impl Harness {
             .resolve_peer_entrypoint_recipient(&message_id, message.content_bytes())
             .map_err(PeerEntrypointResolutionError::into_diagnostic)?;
         let received = AgentMessageReceived {
-            delivery_delay: None,
+            delivery_delay,
             peer_review: None,
             message_id: message_id.clone(),
             sender_id: sender_id.clone(),
@@ -1414,10 +1417,7 @@ impl Harness {
                 },
             },
         );
-        self.publish_event(
-            Some(crate::harness::harness_connection_id()),
-            Event::AgentMessageReceived(received),
-        );
+        self.publish_agent_receive_at(received, received_at);
         Ok(())
     }
 
@@ -2488,6 +2488,7 @@ impl Harness {
         message: tau_proto::ContextMessage,
         kind: tau_proto::AgentMessageKind,
         completion: Option<ExternalMessageToolCompletion>,
+        delivery_delay: Option<Duration>,
     ) -> Result<(), String> {
         self.publish_external_agent_message_inner(
             conversation_id,
@@ -2497,6 +2498,7 @@ impl Harness {
             kind,
             completion,
             None,
+            delivery_delay,
         )
     }
 
@@ -2512,6 +2514,7 @@ impl Harness {
         completion: Option<ExternalMessageToolCompletion>,
         message_id: tau_proto::AgentMessageId,
         sender_notice: Option<tau_proto::InterSessionNotice>,
+        delivery_delay: Option<Duration>,
     ) -> Result<(), String> {
         self.publish_external_agent_message_inner(
             conversation_id,
@@ -2521,6 +2524,7 @@ impl Harness {
             tau_proto::AgentMessageKind::Message,
             completion,
             Some((message_id, sender_notice)),
+            delivery_delay,
         )
     }
 
@@ -2537,7 +2541,10 @@ impl Harness {
             tau_proto::AgentMessageId,
             Option<tau_proto::InterSessionNotice>,
         )>,
+        delivery_delay: Option<Duration>,
     ) -> Result<(), String> {
+        let received_at = Instant::now();
+        self.validate_agent_message_delivery_delay(delivery_delay, received_at)?;
         let permit = PeerIoPermit::outbound()
             .ok_or_else(|| "peer message I/O is busy; retry later".to_owned())?;
         let sender_id = self
@@ -2605,11 +2612,14 @@ impl Harness {
                 sender_notice,
                 message,
                 completion,
+                delivery_delay,
+                received_at,
             );
         }
         self.peer_messaging.pending_external_message_auth.insert(
             message_id.clone(),
             PendingExternalAgentMessageAuth {
+                delivery_delay,
                 capability: capability.clone(),
                 sender_session_id: self.session_runtime.current_session_id.clone(),
                 sender_id: sender_id.clone(),
@@ -2621,6 +2631,7 @@ impl Harness {
             },
         );
         let request = tau_proto::ExternalAgentMessageRequest {
+            delivery_delay,
             request_id,
             message_id,
             capability,
@@ -2653,6 +2664,7 @@ impl Harness {
                 let _ = tx.send(HarnessEvent::Command(
                     HarnessCommand::ExternalMessageToolCompleted(Box::new(
                         ExternalMessageToolCompletedCommand {
+                            delivery_delay: request.delivery_delay,
                             _permit: Some(_permit),
                             conversation_id: completion.conversation_id,
                             session_generation: completion.session_generation,
@@ -2716,6 +2728,7 @@ impl Harness {
             || pending.kind != request.kind
             || (!legacy_notice_omission && pending.sender_notice != request.sender_notice)
             || pending.message != request.message
+            || pending.delivery_delay != request.delivery_delay
         {
             return Err("external message capability does not match request".to_owned());
         }
@@ -2733,10 +2746,20 @@ impl Harness {
         &mut self,
         client_id: tau_proto::ConnectionId,
         request: tau_proto::ExternalAgentMessageRequest,
+        received_at: Instant,
     ) -> Option<tau_proto::ExternalAgentMessageResult> {
         let request_id = request.request_id.clone();
         if let Err(failure) = self.validate_external_agent_message_syntax(&request) {
             return Some(external_agent_message_failure_result(request_id, failure));
+        }
+        if self
+            .validate_agent_message_delivery_delay(request.delivery_delay, received_at)
+            .is_err()
+        {
+            return Some(external_agent_message_failure_result(
+                request_id,
+                tau_proto::ExternalAgentMessageFailure::Rejected,
+            ));
         }
         let Some(permit) = PeerIoPermit::inbound(client_id.clone()) else {
             return Some(external_agent_message_failure_result(
@@ -2760,6 +2783,7 @@ impl Harness {
             let _ = tx.send(HarnessEvent::Command(
                 HarnessCommand::ExternalMessageAuthCompleted(Box::new(
                     crate::event::ExternalMessageAuthCompletedCommand {
+                        received_at,
                         _permit: Some(permit),
                         client_id,
                         session_generation,
@@ -2778,6 +2802,7 @@ impl Harness {
         session_generation: SessionGeneration,
         request: tau_proto::ExternalAgentMessageRequest,
         result: Result<(), String>,
+        received_at: Instant,
     ) -> Option<tau_proto::ExternalAgentMessageResult> {
         let request_id = request.request_id.clone();
         if result.is_err() {
@@ -2786,7 +2811,12 @@ impl Harness {
                 tau_proto::ExternalAgentMessageFailure::Rejected,
             ));
         }
-        match self.queue_external_agent_message_receive(client_id, session_generation, request) {
+        match self.queue_external_agent_message_receive(
+            client_id,
+            session_generation,
+            request,
+            received_at,
+        ) {
             Ok(()) => None,
             Err(failure) => Some(external_agent_message_failure_result(request_id, failure)),
         }
@@ -2797,8 +2827,11 @@ impl Harness {
         client_id: tau_proto::ConnectionId,
         session_generation: SessionGeneration,
         request: tau_proto::ExternalAgentMessageRequest,
+        received_at: Instant,
     ) -> Result<(), tau_proto::ExternalAgentMessageFailure> {
         self.validate_external_agent_message_target(&request)?;
+        self.validate_agent_message_delivery_delay(request.delivery_delay, received_at)
+            .map_err(|_| tau_proto::ExternalAgentMessageFailure::Rejected)?;
         if session_generation != self.session_runtime.current_session_generation {
             return Err(tau_proto::ExternalAgentMessageFailure::TargetSessionChanged);
         }
@@ -2862,7 +2895,7 @@ impl Harness {
                 .map_err(|error| error.failure())?,
         };
         let received = AgentMessageReceived {
-            delivery_delay: None,
+            delivery_delay: request.delivery_delay,
             peer_review: review_recipient.map(|intended_recipient| {
                 tau_proto::PeerMessageReview::Pending { intended_recipient }
             }),
@@ -2896,10 +2929,7 @@ impl Harness {
                 },
             },
         );
-        self.publish_event(
-            Some(crate::harness::harness_connection_id()),
-            Event::AgentMessageReceived(received),
-        );
+        self.publish_agent_receive_at(received, received_at);
         Ok(())
     }
 
@@ -2961,6 +2991,9 @@ impl Harness {
         &mut self,
         request: tau_proto::ExternalAgentMessageRequest,
     ) -> Result<(AgentId, bool, Option<AgentId>), tau_proto::ExternalAgentMessageFailure> {
+        let received_at = Instant::now();
+        self.validate_agent_message_delivery_delay(request.delivery_delay, received_at)
+            .map_err(|_| tau_proto::ExternalAgentMessageFailure::Rejected)?;
         self.validate_external_agent_message_target(&request)?;
         let recipient_notice = (request.kind == tau_proto::AgentMessageKind::Message)
             .then(|| {
@@ -2992,10 +3025,9 @@ impl Harness {
                 .resolve_peer_entrypoint_recipient(&request.message_id, admission_bytes)
                 .map_err(|error| error.failure())?,
         };
-        self.publish_event(
-            Some(crate::harness::harness_connection_id()),
-            Event::AgentMessageReceived(AgentMessageReceived {
-                delivery_delay: None,
+        self.publish_agent_receive_at(
+            AgentMessageReceived {
+                delivery_delay: request.delivery_delay,
                 peer_review: review_recipient.clone().map(|intended_recipient| {
                     tau_proto::PeerMessageReview::Pending { intended_recipient }
                 }),
@@ -3012,7 +3044,8 @@ impl Harness {
                 sender_notice: request.sender_notice,
                 recipient_notice,
                 message: request.message,
-            }),
+            },
+            received_at,
         );
         Ok((recipient_id, started, review_recipient))
     }
@@ -3990,6 +4023,7 @@ fn authenticate_external_agent_message_sender(
     let auth_request_id = format!("auth-{}", request.request_id);
     peer.send(&tau_proto::HarnessInputMessage::ExternalAgentMessageAuth(
         tau_proto::ExternalAgentMessageAuthRequest {
+            delivery_delay: request.delivery_delay,
             request_id: auth_request_id.clone(),
             message_id: request.message_id.clone(),
             capability: request.capability.clone(),

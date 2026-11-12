@@ -1927,6 +1927,7 @@ fn queue_intercepted_peer_receive(
         connection_id.clone(),
         h.session_runtime.current_session_generation,
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: format!("peer-request-{suffix}"),
             message_id: tau_proto::AgentMessageId::parse(format!("peer-message-{suffix}"))
                 .expect("test identifier must satisfy its grammar"),
@@ -1942,6 +1943,7 @@ fn queue_intercepted_peer_receive(
             message: "peer body".to_owned().into(),
         },
         Ok(()),
+        Instant::now(),
     );
     assert!(result.is_none(), "success must wait for receive commit");
 }
@@ -2109,6 +2111,7 @@ fn local_peer_sent_projection_waits_for_receive_commit() {
         ToolName::new("message"),
         tau_proto::ToolType::Function,
         Default::default(),
+        None,
     )
     .expect("queue local peer");
 
@@ -2155,6 +2158,7 @@ fn local_peer_oversized_message_rejects_before_auto_start() {
             ToolName::new("message"),
             tau_proto::ToolType::Function,
             Default::default(),
+            None,
         )
         .expect_err("oversized local peer message rejected");
 
@@ -2194,6 +2198,7 @@ fn local_peer_auto_start_reports_started_only_after_receive_commit() {
         ToolName::new("message"),
         tau_proto::ToolType::Function,
         Default::default(),
+        None,
     )
     .expect("queue local auto-start");
 
@@ -2266,6 +2271,7 @@ fn parked_local_and_remote_peer_sends_coalesce_on_one_auto_start() {
         ToolName::new("message"),
         tau_proto::ToolType::Function,
         Default::default(),
+        None,
     )
     .expect("queue local auto-start");
     let recipient = h
@@ -2285,6 +2291,7 @@ fn parked_local_and_remote_peer_sends_coalesce_on_one_auto_start() {
         connection_id,
         h.session_runtime.current_session_generation,
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "coalesce-remote".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("coalesce-remote-message")
                 .expect("test identifier must satisfy its grammar"),
@@ -2300,6 +2307,7 @@ fn parked_local_and_remote_peer_sends_coalesce_on_one_auto_start() {
             message: "remote second".to_owned().into(),
         },
         Ok(()),
+        Instant::now(),
     );
 
     assert!(remote.is_none());
@@ -2333,6 +2341,7 @@ fn peer_auto_start_authentication_failure_precedes_spend() {
     let mut h = echo_harness(tmp.path()).expect("harness");
     configure_main_role(&mut h, "engineer");
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: "auth-before-spend".to_owned(),
         message_id: tau_proto::AgentMessageId::parse("auth-before-spend-message")
             .expect("test identifier must satisfy its grammar"),
@@ -2354,6 +2363,7 @@ fn peer_auto_start_authentication_failure_precedes_spend() {
             h.session_runtime.current_session_generation,
             request,
             Err("external message authentication failed".to_owned()),
+            Instant::now(),
         )
         .expect("terminal authentication result");
 
@@ -2374,6 +2384,7 @@ fn stale_or_disconnected_auth_completion_cannot_auto_start() {
     configure_main_role(&mut h, "engineer");
     let target_session = h.session_runtime.current_session_id.clone();
     let request = |suffix: &str| tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: format!("stale-auth-{suffix}"),
         message_id: tau_proto::AgentMessageId::parse(format!("stale-auth-message-{suffix}"))
             .expect("test message id must satisfy its grammar"),
@@ -2398,6 +2409,7 @@ fn stale_or_disconnected_auth_completion_cannot_auto_start() {
                 .saturating_next(),
             request("generation"),
             Ok(()),
+            Instant::now(),
         )
         .expect("stale generation result");
     h.peer_messaging.external_message_peers.remove(&peer);
@@ -2407,6 +2419,7 @@ fn stale_or_disconnected_auth_completion_cannot_auto_start() {
             h.session_runtime.current_session_generation,
             request("disconnect"),
             Ok(()),
+            Instant::now(),
         )
         .expect("disconnected result");
 
@@ -2451,6 +2464,7 @@ fn peer_receive_bare_authority_revocation_before_commit_fails() {
         connection_id,
         h.session_runtime.current_session_generation,
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "bare-revoke".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("bare-revoke-message")
                 .expect("test identifier must satisfy its grammar"),
@@ -2466,6 +2480,7 @@ fn peer_receive_bare_authority_revocation_before_commit_fails() {
             message: "peer body".to_owned().into(),
         },
         Ok(()),
+        Instant::now(),
     );
     assert!(result.is_none());
 
@@ -2537,6 +2552,7 @@ fn peer_receive_bare_target_loss_never_reselects_before_commit() {
         connection_id,
         h.session_runtime.current_session_generation,
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "bare-reselect".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("bare-reselect-message")
                 .expect("test identifier must satisfy its grammar"),
@@ -2552,6 +2568,7 @@ fn peer_receive_bare_target_loss_never_reselects_before_commit() {
             message: "peer body".to_owned().into(),
         },
         Ok(()),
+        Instant::now(),
     );
     assert!(result.is_none());
     let original = h

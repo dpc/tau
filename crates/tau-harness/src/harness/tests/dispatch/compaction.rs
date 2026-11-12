@@ -8800,7 +8800,7 @@ fn model_tool_terminal_with_equal_local_id_keeps_other_agent_owner() {
         }),
         true,
         None,
-        Instant::now(),
+        Some(Instant::now()),
     );
 
     assert!(

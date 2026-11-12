@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::*;
 use crate::event::HarnessCommand;
 use crate::harness::subagents_tool::ExternalMessageToolCompletion;
@@ -46,6 +48,139 @@ fn decide_review(
         ToolName::new("message_release"),
         tau_proto::ToolType::Function,
     )
+}
+
+/// Authentication delay and main's completed inference cannot reset a held
+/// occurrence. Cold release keeps finite recovery ready and MAX passive.
+#[test]
+fn peer_delivery_advice_review_retains_receipt_after_main_consumption_and_restart() {
+    for (cold, delay) in [
+        (false, Duration::from_secs(30)),
+        (false, Duration::MAX),
+        (true, Duration::from_secs(3600)),
+        (true, Duration::MAX),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let worker_cid = ensure_test_user_agent(&mut h);
+        let worker = h.ensure_agent_id_for_agent(&worker_cid).expect("worker");
+        configure_main_role(&mut h, "engineer");
+        let mut request = review_request(
+            &h,
+            tau_proto::ExternalAgentMessageRecipient::Exact(worker.clone()),
+        );
+        request.delivery_delay = Some(delay);
+        let receipt = Instant::now() - Duration::from_secs(60);
+        let peer = crate::test_connection_id("advice-peer");
+        connect_test_client(&mut h, "advice-peer", tau_proto::ClientKind::External);
+        h.peer_messaging.external_message_peers.insert(peer.clone());
+        h.peer_messaging
+            .external_message_peer_versions
+            .insert(peer.clone(), tau_proto::PROTOCOL_VERSION);
+        assert!(
+            h.complete_external_agent_message_auth(
+                peer,
+                h.session_runtime.current_session_generation,
+                request.clone(),
+                Ok(()),
+                receipt,
+            )
+            .is_none()
+        );
+        let source = retained_review(&h, &request.message_id);
+        let main_cid = h.agent_runtime.agent_registry.agent_routes[&source.main_agent_id].clone();
+        let mut completed = HashSet::new();
+        // Finish actual main provider work, including a possible separate
+        // initial lifecycle turn, so release cannot borrow its scheduler wake.
+        loop {
+            let prompt = event_log_events(&h)
+                .into_iter()
+                .find_map(|event| match event {
+                    Event::AgentPromptCreated(prompt)
+                        if prompt.agent_id == source.main_agent_id
+                            && !completed.contains(&prompt.agent_prompt_id) =>
+                    {
+                        Some(prompt)
+                    }
+                    _ => None,
+                });
+            let Some(prompt) = prompt else { break };
+            assert!(completed.len() < 3, "main must settle");
+            completed.insert(prompt.agent_prompt_id.clone());
+            h.handle_provider_response_finished(super::dispatch::provider_text_response(
+                &prompt.agent_prompt_id,
+                source.main_agent_id.clone(),
+                "review later",
+            ))
+            .expect("finish main");
+        }
+        if !cold && delay != Duration::MAX {
+            assert!(!completed.is_empty(), "expired input must run main");
+            assert!(
+                h.agent_runtime.agent_registry.agents[&main_cid]
+                    .dispatch
+                    .pending_message_wakes
+                    .is_empty()
+            );
+        }
+        assert!(!event_log_events(&h).iter().any(|event| matches!(
+            event, Event::AgentMessageReceived(message) if message.recipient_id == worker
+        )));
+        if cold {
+            h.shutdown().expect("shutdown");
+            drop(h);
+            h = quiet_provider_harness_with_start_reason(
+                td.path(),
+                tau_proto::SessionStartReason::Resume,
+            )
+            .expect("resume");
+        }
+        let entry = h
+            .session_runtime
+            .agent_store
+            .agent(source.main_agent_id.as_str())
+            .expect("main")
+            .peer_review_entry(&source)
+            .expect("retained");
+        assert!(
+            matches!(entry, tau_core::AgentEntry::AgentMessage { delivery_delay, received_at, .. }
+            if *delivery_delay == Some(delay) && *received_at == (!cold).then_some(receipt))
+        );
+        decide_review(
+            &mut h,
+            &source,
+            "advice-release",
+            tau_proto::PeerMessageReviewAction::Approve {
+                allow: tau_proto::PeerMessageReviewAllow::Message,
+                notice: None,
+            },
+        )
+        .expect("release");
+        let delivered = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(worker.as_str())
+            .expect("worker");
+        let received = delivered
+            .iter()
+            .find_map(|record| match &record.event {
+                Event::AgentMessageReceived(message) => Some(message),
+                _ => None,
+            })
+            .expect("linked receive");
+        assert_eq!(received.delivery_delay, Some(delay));
+        assert_eq!(received.message, request.message);
+        assert_eq!(
+            received.peer_review,
+            Some(tau_proto::PeerMessageReview::Released { source })
+        );
+        assert_eq!(
+            event_log_events(&h).iter().any(|event| matches!(
+                event, Event::AgentPromptCreated(prompt) if prompt.agent_id == worker
+            )),
+            delay != Duration::MAX
+        );
+    }
 }
 
 /// Scope approvals bypass only matching future traffic. Local guidance commits
@@ -187,6 +322,7 @@ fn peer_review_outbound_hold_and_rejection_do_not_send_remote_message() {
             tool_type: tau_proto::ToolType::Function,
             details: tau_proto::CborValue::Null,
         }),
+        None,
     )
     .expect("held send");
     assert!(
@@ -302,6 +438,8 @@ fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
                 tool_type: tau_proto::ToolType::Function,
                 details: tau_proto::CborValue::Null,
             },
+            Some(Duration::MAX),
+            Instant::now(),
         )
         .expect("retained outbound");
         let source = retained_review(&h, &message_id);
@@ -311,6 +449,7 @@ fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
         };
         decide_review(&mut h, &source, "release-outbound", action.clone()).expect("release");
         let auth = h.peer_messaging.pending_external_message_auth[&message_id].clone();
+        assert_eq!(auth.delivery_delay, Some(Duration::MAX));
         assert_eq!(auth.sender_id, worker);
         assert_eq!(auth.recipient, recipient);
         assert_eq!(auth.message.body(), "Original retained body.");
@@ -326,6 +465,7 @@ fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
         // decision participates in local completion.
         let generation = h.session_runtime.current_session_generation;
         let completion = || crate::event::ExternalMessageToolCompletedCommand {
+            delivery_delay: Some(Duration::MAX),
             _permit: None,
             conversation_id: main_cid.clone(),
             session_generation: generation,
@@ -359,6 +499,7 @@ fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
             "session",
             "body",
             "content-metadata",
+            "delivery-advice",
             "notice",
         ] {
             let mut stale = completion();
@@ -381,6 +522,7 @@ fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
                         .expect("message");
                 }
                 "notice" => stale.sender_notice = None,
+                "delivery-advice" => stale.delivery_delay = Some(Duration::ZERO),
                 _ => unreachable!(),
             }
             h.handle_harness_command(HarnessCommand::ExternalMessageToolCompleted(Box::new(
@@ -648,6 +790,7 @@ fn review_request(
     recipient: tau_proto::ExternalAgentMessageRecipient,
 ) -> tau_proto::ExternalAgentMessageRequest {
     tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: "review-request".to_owned(),
         message_id: "review-message".parse().expect("message"),
         capability: "original-exact-capability".to_owned(),
@@ -725,6 +868,7 @@ fn peer_review_policy_and_authentication_fail_closed_before_main_creation() {
             } else {
                 Err("original exact capability rejected".to_owned())
             },
+            Instant::now(),
         );
         assert_eq!(result.and_then(|result| result.failure), expected_failure);
         assert!(h.main_agent_id().is_none());
@@ -777,16 +921,23 @@ fn peer_main_addresses_bypass_worker_review() {
 /// retryable.
 #[test]
 fn peer_review_parked_release_revalidates_authority_and_preserves_retry() {
-    for failure in ["drop", "rewrite", "tool-canceled", "worker-unavailable"] {
+    for failure in [
+        "drop",
+        "rewrite",
+        "advice",
+        "tool-canceled",
+        "worker-unavailable",
+    ] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
         let worker_cid = ensure_test_user_agent(&mut h);
         let worker = h.ensure_agent_id_for_agent(&worker_cid).expect("worker");
         configure_main_role(&mut h, "engineer");
-        let request = review_request(
+        let mut request = review_request(
             &h,
             tau_proto::ExternalAgentMessageRecipient::Exact(worker.clone()),
         );
+        request.delivery_delay = Some(Duration::from_secs(3600));
         let result = h.handle_external_agent_message_request_without_auth_for_test(request);
         let main = result.recipient_id.expect("main");
         let main_cid = h.agent_runtime.agent_registry.agent_routes[&main].clone();
@@ -809,6 +960,19 @@ fn peer_review_parked_release_revalidates_authority_and_preserves_retry() {
             .expect("main")
             .peer_review_source(&source)
             .expect("source");
+        let receipt = match h
+            .session_runtime
+            .agent_store
+            .agent(source.main_agent_id.as_str())
+            .expect("main")
+            .peer_review_entry(&source)
+            .expect("entry")
+        {
+            tau_core::AgentEntry::AgentMessage { received_at, .. } => {
+                received_at.expect("live receipt")
+            }
+            _ => unreachable!(),
+        };
         let _interceptor = connect_test_tool(&mut h, "release-interceptor");
         h.handle_extension_event(
             "release-interceptor",
@@ -859,6 +1023,11 @@ fn peer_review_parked_release_revalidates_authority_and_preserves_retry() {
                 changed.message = format!("{} changed", changed.message.body()).into();
                 InterceptAction::Pass(Some(Box::new(Event::AgentMessageReceived(changed))))
             }
+            "advice" => {
+                let mut changed = expected.clone();
+                changed.delivery_delay = Some(Duration::ZERO);
+                InterceptAction::Pass(Some(Box::new(Event::AgentMessageReceived(changed))))
+            }
             "tool-canceled" => {
                 h.tool_routing.tool_runtime.tool_agents.remove(&call);
                 InterceptAction::Pass(None)
@@ -874,7 +1043,7 @@ fn peer_review_parked_release_revalidates_authority_and_preserves_retry() {
             TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
         )
         .expect("reject release");
-        if failure == "rewrite" {
+        if matches!(failure, "rewrite" | "advice") {
             let display = event_log_events(&h)
                 .into_iter()
                 .find_map(|event| match event {
@@ -980,6 +1149,44 @@ fn peer_review_parked_release_revalidates_authority_and_preserves_retry() {
             })),
         )
         .expect("commit retry");
+        let worker_tree = h
+            .session_runtime
+            .agent_store
+            .agent(worker.as_str())
+            .expect("worker");
+        let seq = worker_tree
+            .nodes()
+            .iter()
+            .find_map(|node| match &node.entry {
+                tau_core::AgentEntry::AgentMessage {
+                    received_at: None,
+                    delivery_delay: Some(delay),
+                    durable_event_seq,
+                    peer_review:
+                        Some(tau_proto::PeerMessageReview::Released {
+                            source: actual_source,
+                        }),
+                    ..
+                } if *delay == Duration::from_secs(3600) && actual_source == &source => {
+                    Some(*durable_event_seq)
+                }
+                _ => None,
+            })
+            .expect("released context has advice but no retained-source clock");
+        let worker_cid = &h.agent_runtime.agent_registry.agent_routes[&worker];
+        let wake = h.agent_runtime.agent_registry.agents[worker_cid].dispatch.pending_message_wakes
+            .iter().find(|wake| matches!(wake.source,
+                crate::agent::PendingMessageWakeSource::AgentMessageReceived { durable_event_seq, .. }
+                if durable_event_seq == seq)).expect("released future wake");
+        assert_eq!(
+            wake.delivery_schedule,
+            h.agent_message_delivery_schedule(
+                crate::agent::AgentMessageActivationClass::OrdinaryAgentInput,
+                receipt,
+                Some(Duration::from_secs(3600)),
+            )
+            .expect("original receipt schedule")
+        );
         assert!(
             h.session_runtime
                 .agent_store
@@ -1035,6 +1242,7 @@ fn peer_review_release_preserves_original_facts_and_receipt_idempotency() {
         .external_message_peer_versions
         .insert(peer.clone(), tau_proto::PROTOCOL_VERSION);
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: "review-request".to_owned(),
         message_id: "review-logical-id".parse().expect("message id"),
         capability: "authenticated-original-exact".to_owned(),
@@ -1059,6 +1267,7 @@ fn peer_review_release_preserves_original_facts_and_receipt_idempotency() {
             h.session_runtime.current_session_generation,
             request.clone(),
             Ok(()),
+            Instant::now(),
         )
         .is_none()
     );

@@ -84,6 +84,8 @@ pub(crate) struct SessionDiscoveryCompletedCommand {
 
 /// Completion payload for asynchronous external message tool delivery.
 pub(crate) struct ExternalMessageToolCompletedCommand {
+    /// Source advice sent by this exact asynchronous attempt.
+    pub(crate) delivery_delay: Option<std::time::Duration>,
     /// Global outbound-I/O admission retained until event-loop consumption.
     pub(crate) _permit: Option<crate::harness::PeerIoPermit>,
     /// Conversation that owns the tool call.
@@ -173,6 +175,8 @@ impl ExternalMessageDeliveryError {
 
 /// Completion payload for receiver-side external-message authentication.
 pub(crate) struct ExternalMessageAuthCompletedCommand {
+    /// Receiver's decoded-frame cut, retained across callback authentication.
+    pub(crate) received_at: Instant,
     /// Global inbound-I/O admission retained until event-loop consumption.
     pub(crate) _permit: Option<crate::harness::PeerIoPermit>,
     /// Socket client that sent the external message RPC.

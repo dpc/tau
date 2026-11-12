@@ -302,7 +302,7 @@ pub(crate) enum ActivationDeclarationFamily {
 /// Immutable authenticated metadata carried beside one generic peer publish.
 #[derive(Clone, Default)]
 pub(crate) struct PeerPublicationContext {
-    /// Original receipt cut; synthetic publication captures this at enqueue.
+    /// Original receipt cut; None after enqueue means cold recovered input.
     pub(crate) received_at: Option<Instant>,
     /// Exact directed acceptance attempt retained through canonical
     /// publication.
@@ -315,6 +315,15 @@ pub(crate) struct PeerPublicationContext {
     pub(crate) extension: Option<AuthenticatedExtensionPublication>,
     /// Exact diagnostic sensitivity selected at original publication admission.
     pub(crate) debug_sensitivity: DebugEventSensitivity,
+}
+
+/// Explicit ingress ownership distinguishes cold release from synthetic
+/// enqueue.
+enum PublicationReceipt {
+    /// The source occurrence still owns a live monotonic receipt.
+    Live(Instant),
+    /// Durable source advice survived restart, but its monotonic clock did not.
+    Recovered,
 }
 
 impl PeerPublicationContext {
@@ -3099,6 +3108,16 @@ impl Harness {
         message: tau_proto::AgentMessageReceived,
         received_at: Instant,
     ) {
+        self.publish_agent_receive_with_receipt(message, Some(received_at));
+    }
+
+    /// Publish a retained receive without inventing a new clock on cold
+    /// release.
+    pub(super) fn publish_agent_receive_with_receipt(
+        &mut self,
+        message: tau_proto::AgentMessageReceived,
+        received_at: Option<Instant>,
+    ) {
         self.enqueue_publish_inner_with_message_acceptance(
             Some(super::harness_connection_id()),
             Event::AgentMessageReceived(message),
@@ -3113,7 +3132,7 @@ impl Harness {
                 start_owner: None,
             },
             None,
-            Some(received_at),
+            Some(received_at.map_or(PublicationReceipt::Recovered, PublicationReceipt::Live)),
         );
     }
 
@@ -3149,7 +3168,7 @@ impl Harness {
         event: Event,
         options: EnqueuePublishOptions,
         message_acceptance: Option<Box<super::message_acceptance::PendingMessageAcceptance>>,
-        received_at: Option<Instant>,
+        received_at: Option<PublicationReceipt>,
     ) {
         let EnqueuePublishOptions {
             ui_interaction,
@@ -3209,12 +3228,18 @@ impl Harness {
             None
         };
         let received_at = received_at.unwrap_or_else(|| {
-            admission
-                .as_ref()
-                .map_or_else(Instant::now, |admission| admission.received_at)
+            PublicationReceipt::Live(
+                admission
+                    .as_ref()
+                    .map_or_else(Instant::now, |admission| admission.received_at),
+            )
         });
+        let received_at = match received_at {
+            PublicationReceipt::Live(receipt) => Some(receipt),
+            PublicationReceipt::Recovered => None,
+        };
         let peer_context = PeerPublicationContext {
-            received_at: Some(received_at),
+            received_at,
             message_acceptance,
             publisher,
             suppress_debug: self.event_targets_ephemeral_agent(&event, sync_head_for.as_ref()),
@@ -3225,7 +3250,7 @@ impl Harness {
                 capabilities: entry.peer_capabilities.clone(),
                 instance_id: entry.instance_id,
                 admission: admission.unwrap_or_else(|| ExtensionFrameAdmission {
-                    received_at,
+                    received_at: received_at.unwrap_or_else(Instant::now),
                     session_id: self.session_runtime.current_session_id.clone(),
                     session_generation: self.session_runtime.current_session_generation,
                 }),

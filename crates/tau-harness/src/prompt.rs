@@ -1878,6 +1878,8 @@ fn assemble_prompt_context_window(
                 recipient_notice,
                 peer_review,
                 message,
+                delivery_delay: _,
+                received_at: _,
             } => match kind {
                 tau_proto::AgentMessageKind::Message => {
                     if *direction == tau_core::AgentMessageDirection::Outbound {

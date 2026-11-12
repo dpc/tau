@@ -1,4 +1,5 @@
 use std::io as path_std_io;
+use std::time::{Duration, Instant};
 
 use super::*;
 
@@ -13,7 +14,8 @@ mod tool_output;
 
 /// Retained review lookup is independent of provider placement: it resolves
 /// while a tool round defers input and after a compaction replaces that
-/// context.
+/// context. Advice survives cold replay, while live receipt ownership survives
+/// materialization without being persisted as a monotonic clock.
 #[test]
 fn peer_review_source_survives_deferred_tool_input_and_compaction() {
     let main = agent_id();
@@ -49,7 +51,7 @@ fn peer_review_source_survives_deferred_tool_input_and_compaction() {
     let cold = append(
         &mut live,
         Event::AgentMessageReceived(AgentMessageReceived {
-            delivery_delay: None,
+            delivery_delay: Some(Duration::MAX),
             message_id: "deferred-review".parse().expect("message"),
             sender_id: "external-sender".parse().expect("sender"),
             sender_session_id: Some("external-session".parse().expect("session")),
@@ -73,6 +75,16 @@ fn peer_review_source_survives_deferred_tool_input_and_compaction() {
             .is_none()
     );
     let expected = live.peer_review_source(&source).expect("deferred source");
+    assert_eq!(expected.delivery_delay, Some(Duration::MAX));
+    let receipt = Instant::now();
+    live.retain_peer_review_receipt(
+        PersistedAgentEventSeq::new(source.durable_event_seq),
+        receipt,
+    );
+    live.retain_peer_review_receipt(
+        PersistedAgentEventSeq::new(source.durable_event_seq),
+        receipt + Duration::from_secs(5),
+    );
     assert_eq!(cold.peer_review_source(&source), Some(expected.clone()));
     append(
         &mut live,
@@ -121,6 +133,15 @@ fn peer_review_source_survives_deferred_tool_input_and_compaction() {
     );
     assert_eq!(live.peer_review_source(&source), Some(expected.clone()));
     assert_eq!(cold.peer_review_source(&source), Some(expected));
+    assert!(matches!(live.peer_review_entry(&source),
+        Some(AgentEntry::AgentMessage { received_at: Some(actual), .. }) if *actual == receipt));
+    assert!(matches!(
+        cold.peer_review_entry(&source),
+        Some(AgentEntry::AgentMessage {
+            received_at: None,
+            ..
+        })
+    ));
 }
 
 /// Review authority follows journal occurrences rather than logical message IDs

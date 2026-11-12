@@ -1499,6 +1499,7 @@ fn peer_auto_start_handover_dispatches_tool_without_human_ui_prompt() {
     );
     let result = h.handle_external_agent_message_request_without_auth_for_test(
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "peer-tool".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("peer-tool-message")
                 .expect("test identifier must satisfy its grammar"),

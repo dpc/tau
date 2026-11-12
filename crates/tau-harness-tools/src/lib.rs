@@ -1382,13 +1382,23 @@ fn handle_message_tool_call(
     host.ensure_internal_tool_tracking(conversation_id, call, &visible_tool_name);
     let result = parse_message_args(&call.arguments).and_then(|parsed| {
         if parsed.recipient_id.starts_with("!cli-") {
+            if parsed.delivery_delay.is_some() {
+                return Err(
+                    "`delivery_delay` applies to agent input, not one-shot CLI replies".to_owned(),
+                );
+            }
             return host
                 .publish_cli_response(&parsed.recipient_id, parsed.message)
                 .map(|()| MessageToolFlow::CliResponse);
         }
         match parse_message_recipient(&parsed.recipient_id, &host.current_session_id())? {
             MessageRecipientAddress::LocalAgent(agent_id) => host
-                .publish_agent_message(conversation_id, agent_id.to_string(), parsed.message)
+                .publish_agent_message(
+                    conversation_id,
+                    agent_id.to_string(),
+                    parsed.message,
+                    parsed.delivery_delay,
+                )
                 .map(MessageToolFlow::Finished),
             MessageRecipientAddress::LocalSession => host
                 .publish_local_peer_message(
@@ -1398,6 +1408,7 @@ fn handle_message_tool_call(
                     visible_tool_name.clone(),
                     call.tool_type,
                     message_success_display(&call.arguments),
+                    parsed.delivery_delay,
                 )
                 .map(|()| MessageToolFlow::PendingPeer),
             MessageRecipientAddress::OtherSession {
@@ -1413,6 +1424,7 @@ fn handle_message_tool_call(
                     visible_tool_name.clone(),
                     call.tool_type,
                     call.arguments.clone(),
+                    parsed.delivery_delay,
                 )?;
                 Ok(MessageToolFlow::PendingExternal)
             }
@@ -1666,9 +1678,14 @@ fn cancel_display(arguments: &CborValue, status: ToolUseStatus, status_text: &st
     }
 }
 
+/// Validated message content and source delivery advice.
 struct MessageArgs {
+    /// Route resolved by the harness, independently of delivery timing.
     recipient_id: String,
+    /// Unescaped source body.
     message: String,
+    /// None uses source defaults; exact MAX is pull-only.
+    delivery_delay: Option<std::time::Duration>,
 }
 
 /// Count only the message body, using the shared text-statistics convention.
@@ -1938,6 +1955,7 @@ fn parse_message_args(arguments: &CborValue) -> Result<MessageArgs, String> {
     };
     let mut recipient_id = None;
     let mut message = None;
+    let mut delivery_delay = None;
     for (k, v) in entries {
         let CborValue::Text(name) = k else { continue };
         match name.as_str() {
@@ -1949,6 +1967,10 @@ fn parse_message_args(arguments: &CborValue) -> Result<MessageArgs, String> {
                 CborValue::Text(text) => message = Some(text.clone()),
                 _ => return Err("`message` must be a string".to_owned()),
             },
+            "delivery_delay" => {
+                delivery_delay = v.deserialized::<Option<std::time::Duration>>()
+                    .map_err(|_| "`delivery_delay` must be null or a duration object with integer secs and nanos".to_owned())?;
+            }
             _ => {}
         }
     }
@@ -1963,6 +1985,7 @@ fn parse_message_args(arguments: &CborValue) -> Result<MessageArgs, String> {
     Ok(MessageArgs {
         recipient_id,
         message,
+        delivery_delay,
     })
 }
 #[derive(Debug)]
@@ -2188,7 +2211,21 @@ fn agent_start_tool_spec() -> ToolSpec {
 }
 
 fn message_tool_spec() -> ToolSpec {
-    ToolSpec { provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send a message to another agent or another session. Use a local agent id, `&<session-id>`, `&<session-id>/@<agent-id>`, or `<session-id>/<agent-id>` as `recipient_id`. In exact session/agent addresses, `&` and `@` are independently optional. A received CLI message may instead provide a local `!cli-...` address: use it exactly once, only for the final response, never progress.".to_owned()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({"type":"object","properties":{"recipient_id":{"type":"string","description":"Recipient local agent id, another session as `&session`, or an agent in another session as `&session/@agent` or `session/agent`; in exact session/agent addresses, `&` and `@` are independently optional. Also accepts an explicitly provided local one-shot CLI reply address."},"message":{"type":"string","description":"Message body."}},"required":["recipient_id","message"],"additionalProperties":false})), format: None, tags: Vec::new(), enabled_by_default: true, background_support: Some(BackgroundSupport::Never), examples: Vec::new() }
+    ToolSpec { provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send a message to another agent or another session. Use a local agent id, `&<session-id>`, `&<session-id>/@<agent-id>`, or `<session-id>/<agent-id>` as `recipient_id`. In exact session/agent addresses, `&` and `@` are independently optional. A received CLI message may instead provide a local `!cli-...` address: use it exactly once, only for the final response, never progress.".to_owned()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({
+        "type":"object",
+        "properties":{
+            "recipient_id":{"type":"string","description":"Recipient local agent id, another session as `&session`, or an agent in another session as `&session/@agent` or `session/agent`; in exact session/agent addresses, `&` and `@` are independently optional. Also accepts an explicitly provided local one-shot CLI reply address."},
+            "message":{"type":"string","description":"Message body."},
+            "delivery_delay":{
+                "type":["object","null"],
+                "description":"Optional receiver-relative activation advice for agent input (not CLI replies). Omit or null for defaults; zero requests immediate readiness. Input may coalesce earlier with another turn. Exact {secs:18446744073709551615,nanos:999999999} is pull-only and never starts a turn. Advice does not bypass authentication or review.",
+                "properties":{"secs":{"type":"integer","minimum":0,"maximum":18446744073709551615u64},"nanos":{"type":"integer","minimum":0,"maximum":999999999}},
+                "required":["secs","nanos"],
+                "additionalProperties":false
+            }
+        },
+        "required":["recipient_id","message"],"additionalProperties":false
+    })), format: None, tags: Vec::new(), enabled_by_default: true, background_support: Some(BackgroundSupport::Never), examples: Vec::new() }
 }
 
 fn agent_watch_tool_spec() -> ToolSpec {

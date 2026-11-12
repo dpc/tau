@@ -766,6 +766,7 @@ impl Harness {
                     command.session_generation,
                     command.request,
                     command.result,
+                    command.received_at,
                 ) {
                     let _ = self.runtime_io.bus.send_to(
                         &client_id,

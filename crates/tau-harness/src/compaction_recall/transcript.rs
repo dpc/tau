@@ -170,6 +170,8 @@ impl Transcript<'_> {
             recipient_notice,
             peer_review,
             message,
+            delivery_delay: _,
+            received_at: _,
         } = entry
         else {
             return Err(ArtifactError::Invalid);

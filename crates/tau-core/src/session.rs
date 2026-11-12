@@ -213,6 +213,15 @@ pub enum AgentEntry {
     },
     /// Cross-agent message projection stored in this agent's transcript.
     AgentMessage {
+        /// Original source advice, retained even outside selected provider
+        /// context.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delivery_delay: Option<std::time::Duration>,
+        /// Live receipt owned only by a retained Pending/Outbound review
+        /// source, not its disposable wake. Cold replay has no
+        /// monotonic receipt.
+        #[serde(skip)]
+        received_at: Option<std::time::Instant>,
         /// Sequence of the canonical directional fact in the owning journal.
         durable_event_seq: PersistedAgentEventSeq,
         /// Stable logical message id shared by sender and recipient
@@ -2816,6 +2825,7 @@ impl AgentTree {
             peer_review: Some(tau_proto::PeerMessageReview::Pending { intended_recipient }),
             sender_notice,
             recipient_notice,
+            delivery_delay,
             message,
             ..
         } = entry
@@ -2823,7 +2833,7 @@ impl AgentTree {
             return None;
         };
         Some(AgentMessageReceived {
-            delivery_delay: None,
+            delivery_delay: *delivery_delay,
             message_id: message_id.clone(),
             sender_id: sender_id.clone(),
             sender_session_id: Some(sender_session_id.clone()),
@@ -2876,6 +2886,47 @@ impl AgentTree {
                     .find(|input| input.durable_event_seq == seq)
                     .map(|input| input.entry.as_ref())
             })
+    }
+
+    /// Preserve the first live receipt on a retained review source, including
+    /// inputs waiting for native tool closure or inference materialization.
+    /// Ordinary and released messages already have publication/wake ownership.
+    pub(crate) fn retain_peer_review_receipt(
+        &mut self,
+        seq: PersistedAgentEventSeq,
+        received_at: std::time::Instant,
+    ) {
+        let entry = if let Some(node) = self.node_for_durable_event_seq(seq) {
+            self.nodes
+                .get_mut(node.get() as usize)
+                .map(|node| &mut node.entry)
+        } else if let Some(input) = self
+            .pending_context_inputs
+            .iter_mut()
+            .find(|input| input.durable_event_seq == seq)
+        {
+            match &mut input.entry {
+                PendingToolContextEntry::Context(entry) => Some(entry.as_mut()),
+                PendingToolContextEntry::Output(_) => None,
+            }
+        } else {
+            self.pending_inference_inputs
+                .iter_mut()
+                .find(|input| input.durable_event_seq == seq)
+                .map(|input| input.entry.as_mut())
+        };
+        if let Some(AgentEntry::AgentMessage {
+            received_at: receipt,
+            peer_review:
+                Some(
+                    tau_proto::PeerMessageReview::Pending { .. }
+                    | tau_proto::PeerMessageReview::Outbound { .. },
+                ),
+            ..
+        }) = entry
+        {
+            receipt.get_or_insert(received_at);
+        }
     }
 
     /// Returns the first committed decision; retries cannot broaden or replace
@@ -4852,6 +4903,8 @@ impl AgentTree {
         durable_event_seq: PersistedAgentEventSeq,
     ) -> Option<AgentEntry> {
         (message.sender_id == self.agent_id).then(|| AgentEntry::AgentMessage {
+            delivery_delay: None,
+            received_at: None,
             durable_event_seq,
             message_id: message.message_id.clone(),
             direction: AgentMessageDirection::Outbound,
@@ -4877,6 +4930,8 @@ impl AgentTree {
         durable_event_seq: PersistedAgentEventSeq,
     ) -> Option<AgentEntry> {
         (message.recipient_id == self.agent_id).then(|| AgentEntry::AgentMessage {
+            delivery_delay: message.delivery_delay,
+            received_at: None,
             durable_event_seq,
             message_id: message.message_id.clone(),
             direction: AgentMessageDirection::Inbound,

@@ -44,6 +44,7 @@ fn local_peer_message_terminal_preserves_compact_metadata() {
             call.name,
             call.tool_type,
             crate::message_tool_display(&call.arguments),
+            None,
         )
         .expect("route message through production host");
         assert_eq!(h.peer_messaging.pending_external_receive_acks.len(), 1);
@@ -108,6 +109,7 @@ fn external_message_terminal_preserves_compact_metadata() {
         h.handle_harness_command(
             path_crate_event::HarnessCommand::ExternalMessageToolCompleted(Box::new(
                 crate::event::ExternalMessageToolCompletedCommand {
+                    delivery_delay: None,
                     _permit: None,
                     conversation_id: cid,
                     session_generation: h.session_runtime.current_session_generation,
@@ -339,6 +341,7 @@ fn external_agent_message_auth_binds_sender_identity_and_kind() {
     h.peer_messaging.pending_external_message_auth.insert(
         message_id.clone(),
         crate::harness::PendingExternalAgentMessageAuth {
+            delivery_delay: None,
             sender_notice: Some(
                 tau_proto::InterSessionNotice::new("sender guidance".to_owned())
                     .expect("valid notice"),
@@ -356,6 +359,7 @@ fn external_agent_message_auth_binds_sender_identity_and_kind() {
     );
 
     let valid = tau_proto::ExternalAgentMessageAuthRequest {
+        delivery_delay: None,
         request_id: "auth-valid".to_owned(),
         message_id: message_id.clone(),
         capability: "secret-capability".to_owned(),
@@ -375,6 +379,15 @@ fn external_agent_message_auth_binds_sender_identity_and_kind() {
         h.handle_external_agent_message_auth_request(valid.clone(), tau_proto::PROTOCOL_VERSION);
     assert!(result.authorized);
     assert_eq!(result.error, None);
+
+    let forged_advice = tau_proto::ExternalAgentMessageAuthRequest {
+        delivery_delay: Some(Duration::MAX),
+        ..valid.clone()
+    };
+    assert!(
+        !h.handle_external_agent_message_auth_request(forged_advice, tau_proto::PROTOCOL_VERSION,)
+            .authorized
+    );
 
     let forged_kind = tau_proto::ExternalAgentMessageAuthRequest {
         request_id: "auth-forged-kind".to_owned(),
@@ -502,6 +515,7 @@ fn external_receive_persists_sender_and_recipient_notice_snapshots() {
         tau_proto::InterSessionNotice::new("recipient guidance".to_owned()).expect("valid notice"),
     );
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: "notice-snapshot".to_owned(),
         message_id: tau_proto::AgentMessageId::parse("notice-snapshot-message")
             .expect("message id"),
@@ -543,6 +557,7 @@ fn external_agent_message_rpc_requires_external_peer_hello() {
     let cid = ensure_test_user_agent(&mut h);
     let recipient_id = h.ensure_agent_id_for_agent(&cid).expect("agent id");
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: "external-forged".to_owned(),
         message_id: tau_proto::AgentMessageId::parse("msg-external-forged")
             .expect("test identifier must satisfy its grammar"),
@@ -657,6 +672,7 @@ fn external_agent_message_rpc_rejects_unauthenticated_socket_sender() {
     .expect("send external hello");
     peer.send(&tau_proto::HarnessInputMessage::ExternalAgentMessage(
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "socket-external-ok".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("socket-message-ok")
                 .expect("test identifier must satisfy its grammar"),
@@ -757,6 +773,7 @@ fn external_agent_message_two_harness_live_success_commits_before_ack() {
         tau_proto::AgentMessageId::parse("two-harness-message")
             .expect("test identifier must satisfy its grammar");
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: Some(Duration::ZERO),
         request_id: "two-harness-request".to_owned(),
         message_id: message_id.clone(),
         capability: "two-harness-capability".to_owned(),
@@ -771,6 +788,7 @@ fn external_agent_message_two_harness_live_success_commits_before_ack() {
     sender.peer_messaging.pending_external_message_auth.insert(
         message_id,
         crate::harness::PendingExternalAgentMessageAuth {
+            delivery_delay: request.delivery_delay,
             sender_notice: None,
             capability: request.capability.clone(),
             sender_session_id: request.sender_session_id.clone(),
@@ -954,6 +972,7 @@ fn external_agent_message_authentication_starts_without_blocking_client_handler(
         &crate::test_connection_id("external"),
         tau_proto::HarnessInputMessage::ExternalAgentMessage(
             tau_proto::ExternalAgentMessageRequest {
+                delivery_delay: None,
                 request_id: "external-nonblocking-auth".to_owned(),
                 message_id: tau_proto::AgentMessageId::parse("msg-external-nonblocking-auth")
                     .expect("test message id must satisfy its grammar"),
@@ -1034,6 +1053,7 @@ fn external_message_send_failure_does_not_publish_sent_projection() {
                 .arguments,
             },
         ),
+        None,
     )
     .expect("start external send");
     assert!(session_agent_message_sent_events(&h).is_empty());
@@ -1096,6 +1116,7 @@ fn external_send_snapshots_configured_outgoing_notice_for_authentication() {
         "body".to_owned().into(),
         tau_proto::AgentMessageKind::Message,
         None,
+        None,
     )
     .expect("queue external delivery");
 
@@ -1126,6 +1147,7 @@ fn external_message_no_receiver_failure_is_actionable_to_caller() {
     h.handle_harness_command(
         path_crate_event::HarnessCommand::ExternalMessageToolCompleted(Box::new(
             crate::event::ExternalMessageToolCompletedCommand {
+                delivery_delay: None,
                 _permit: None,
                 conversation_id: cid,
                 session_generation: h.session_runtime.current_session_generation,
@@ -1184,6 +1206,7 @@ fn external_message_major_skew_warning_headers_real_failure() {
     h.handle_harness_command(
         path_crate_event::HarnessCommand::ExternalMessageToolCompleted(Box::new(
             crate::event::ExternalMessageToolCompletedCommand {
+                delivery_delay: None,
                 _permit: None,
                 conversation_id: cid,
                 session_generation: h.session_runtime.current_session_generation,
@@ -1242,6 +1265,7 @@ fn external_message_major_skew_warning_headers_success() {
     h.handle_harness_command(
         path_crate_event::HarnessCommand::ExternalMessageToolCompleted(Box::new(
             crate::event::ExternalMessageToolCompletedCommand {
+                delivery_delay: None,
                 _permit: None,
                 conversation_id: cid,
                 session_generation: h.session_runtime.current_session_generation,
@@ -1346,6 +1370,7 @@ fn external_message_success_results_hide_bare_recipient_start_state() {
         h.handle_harness_command(
             path_crate_event::HarnessCommand::ExternalMessageToolCompleted(Box::new(
                 crate::event::ExternalMessageToolCompletedCommand {
+                    delivery_delay: None,
                     _permit: None,
                     conversation_id: cid.clone(),
                     session_generation: h.session_runtime.current_session_generation,
@@ -1445,6 +1470,7 @@ fn bare_peer_route_uses_main_not_idle_matching_role_worker() {
     let idle = h.create_durable_user_agent(test_session_id("s1"), "engineer");
     let idle_id = h.ensure_agent_id_for_agent(&idle).expect("idle id");
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: "bare-select".to_owned(),
         message_id: tau_proto::AgentMessageId::parse("bare-select-message")
             .expect("test identifier must satisfy its grammar"),
@@ -1480,6 +1506,7 @@ fn bare_peer_route_rejects_endpoint_after_role_model_becomes_unavailable() {
     let main = h.ensure_main_agent().expect("main").expect("configured");
     h.provider_runtime.model_info.clear();
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: "model-revoked".to_owned(),
         message_id: tau_proto::AgentMessageId::parse("model-revoked-message")
             .expect("test identifier must satisfy its grammar"),
@@ -1513,6 +1540,7 @@ fn bare_peer_route_starts_explicit_role_without_remote_ancestry() {
     configure_main_role(&mut h, "engineer");
     let agents_before = h.agent_runtime.agent_registry.agents.len();
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: "auto-start".to_owned(),
         message_id: tau_proto::AgentMessageId::parse("auto-start-message")
             .expect("test identifier must satisfy its grammar"),
@@ -1597,6 +1625,7 @@ fn bare_peer_auto_start_uses_configured_role() {
 
     let result = h.handle_external_agent_message_request_without_auth_for_test(
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "ordered-auto-start".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("ordered-auto-start-message")
                 .expect("test identifier must satisfy its grammar"),
@@ -1643,6 +1672,7 @@ fn bare_peer_auto_start_rejects_unavailable_role_model() {
 
     let result = h.handle_external_agent_message_request_without_auth_for_test(
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "skip-unavailable-auto-start".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("skip-unavailable-auto-start-message")
                 .expect("test message id must satisfy its grammar"),
@@ -1686,6 +1716,7 @@ fn peer_auto_start_lifecycle_marker_survives_cold_resume() {
         configure_main_role(&mut h, "engineer");
         let result = h.handle_external_agent_message_request_without_auth_for_test(
             tau_proto::ExternalAgentMessageRequest {
+                delivery_delay: None,
                 request_id: "restore-peer".to_owned(),
                 message_id: tau_proto::AgentMessageId::parse("restore-peer-message")
                     .expect("test identifier must satisfy its grammar"),
@@ -1771,6 +1802,7 @@ fn bare_peer_auto_start_is_live_single_flight_and_reuses_busy_agent() {
     configure_main_role(&mut h, "engineer");
     let target_session = h.session_runtime.current_session_id.clone();
     let request = |suffix: &str| tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: format!("single-flight-{suffix}"),
         message_id: tau_proto::AgentMessageId::parse(format!("single-flight-message-{suffix}"))
             .expect("test message id must satisfy its grammar"),
@@ -1842,6 +1874,7 @@ fn peer_input_queue_limit_rejects_before_auto_start_spend() {
     }
     let agents_before = h.agent_runtime.agent_registry.agents.len();
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: "queue-full".to_owned(),
         message_id: tau_proto::AgentMessageId::parse("queue-full-message")
             .expect("test identifier must satisfy its grammar"),
@@ -1992,6 +2025,7 @@ fn external_message_auth_rejects_bare_exact_capability_substitution() {
     h.peer_messaging.pending_external_message_auth.insert(
         message_id.clone(),
         crate::harness::PendingExternalAgentMessageAuth {
+            delivery_delay: None,
             sender_notice: None,
             capability: "typed-capability".to_owned(),
             sender_session_id: h.session_runtime.current_session_id.clone(),
@@ -2004,6 +2038,7 @@ fn external_message_auth_rejects_bare_exact_capability_substitution() {
     );
     let result = h.handle_external_agent_message_auth_request(
         tau_proto::ExternalAgentMessageAuthRequest {
+            delivery_delay: None,
             request_id: "typed-auth".to_owned(),
             message_id,
             capability: "typed-capability".to_owned(),
@@ -2058,6 +2093,7 @@ fn cold_resume_reports_historically_unloaded_message_recipient_as_stopped() {
     );
     let result = resumed.handle_external_agent_message_request_without_auth_for_test(
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "external-cold-stopped".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("msg-external-cold-stopped")
                 .expect("test identifier must satisfy its grammar"),
@@ -4611,6 +4647,7 @@ fn external_agent_message_request_publishes_received_projection() {
 
     let result = h.handle_external_agent_message_request_without_auth_for_test(
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "external-ok".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("msg-external-ok")
                 .expect("test identifier must satisfy its grammar"),
@@ -4685,6 +4722,7 @@ fn external_agent_message_request_rejects_wrong_active_session() {
 
     let result = h.handle_external_agent_message_request_without_auth_for_test(
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "external-wrong-session".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("msg-external-wrong-session")
                 .expect("test identifier must satisfy its grammar"),
@@ -4721,6 +4759,7 @@ fn external_agent_message_request_rejects_unknown_recipient() {
 
     let result = h.handle_external_agent_message_request_without_auth_for_test(
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "external-unknown".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("msg-external-unknown")
                 .expect("test identifier must satisfy its grammar"),
@@ -4759,6 +4798,7 @@ fn external_agent_message_request_rejects_empty_message() {
 
     let result = h.handle_external_agent_message_request_without_auth_for_test(
         tau_proto::ExternalAgentMessageRequest {
+            delivery_delay: None,
             request_id: "external-empty".to_owned(),
             message_id: tau_proto::AgentMessageId::parse("msg-external-empty")
                 .expect("test identifier must satisfy its grammar"),
@@ -4799,6 +4839,7 @@ fn external_agent_message_auth_start_rejects_invalid_target_before_callback() {
     let client_id: tau_proto::ConnectionId = crate::test_connection_id("external");
 
     let base = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: "external-preauth".to_owned(),
         message_id: tau_proto::AgentMessageId::parse("msg-external-preauth")
             .expect("test identifier must satisfy its grammar"),
@@ -4837,7 +4878,7 @@ fn external_agent_message_auth_start_rejects_invalid_target_before_callback() {
     for (request, expected_failure) in cases {
         let request_id = request.request_id.clone();
         let result = h
-            .start_external_agent_message_auth(client_id.clone(), request)
+            .start_external_agent_message_auth(client_id.clone(), request, Instant::now())
             .expect("invalid target request should be rejected immediately");
         assert_eq!(result.request_id, request_id);
         assert_eq!(result.failure, Some(expected_failure));
@@ -4850,7 +4891,7 @@ fn external_agent_message_auth_start_rejects_invalid_target_before_callback() {
         ..base
     };
     assert!(
-        h.start_external_agent_message_auth(client_id, unknown)
+        h.start_external_agent_message_auth(client_id, unknown, Instant::now())
             .is_none(),
         "exact inventory must not be consulted before sender authentication"
     );

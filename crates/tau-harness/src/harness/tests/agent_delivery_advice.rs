@@ -5,6 +5,75 @@ use tau_proto::{AgentMessageKind, AgentMessageReceived};
 use super::dispatch::{event_log_count, provider_text_response, provider_tool_response};
 use super::*;
 
+/// The model-visible host boundary forwards advice on exact local, local
+/// entrypoint and both remote routes; network sends carry only the duration.
+#[test]
+fn peer_delivery_advice_host_routes_preserve_source_duration() {
+    let td = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let target = durable_agent_id_for_conversation(&h, &cid);
+    configure_main_role(&mut h, "engineer");
+    h.config
+        .accepted_harness_settings
+        .inter_session
+        .review_direct_messages = false;
+    let delay = Some(Duration::MAX);
+    crate::InternalToolHost::new(&mut h)
+        .publish_agent_message(&cid, target.to_string(), "exact-local".into(), delay)
+        .expect("local");
+    crate::InternalToolHost::new(&mut h)
+        .publish_local_peer_message(
+            &cid,
+            "local-entry".into(),
+            "local-call".into(),
+            ToolName::new("message"),
+            tau_proto::ToolType::Function,
+            Default::default(),
+            delay,
+        )
+        .expect("entrypoint");
+    for recipient in [
+        tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
+        tau_proto::ExternalAgentMessageRecipient::Exact("remote-worker".parse().expect("agent")),
+    ] {
+        crate::InternalToolHost::new(&mut h)
+            .publish_external_agent_message(
+                &cid,
+                "missing-remote".parse().expect("session"),
+                recipient,
+                "remote-body".into(),
+                "remote-call".into(),
+                ToolName::new("message"),
+                tau_proto::ToolType::Function,
+                tau_proto::CborValue::Null,
+                delay,
+            )
+            .expect("remote send");
+    }
+    assert_eq!(h.peer_messaging.pending_external_message_auth.len(), 2);
+    assert!(
+        h.peer_messaging
+            .pending_external_message_auth
+            .values()
+            .all(|pending| pending.delivery_delay == delay)
+    );
+    let received = event_log_events(&h)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::AgentMessageReceived(message) => Some(message),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(received.len(), 2);
+    assert!(
+        received
+            .iter()
+            .all(|message| message.delivery_delay == delay)
+    );
+    h.shutdown().expect("shutdown");
+}
+
 /// Construct one typed occurrence; payload and timing remain separate.
 fn receive(target: &AgentId, body: &str, delay: Duration) -> AgentMessageReceived {
     AgentMessageReceived {
@@ -173,7 +242,7 @@ fn agent_delivery_advice_duplicate_commit_preserves_wake_owner() {
     h.activate_received_agent_message(
         &first,
         Some(&outcome),
-        Instant::now() - Duration::from_secs(86_400),
+        Some(Instant::now() - Duration::from_secs(86_400)),
     );
     assert_eq!(event_log_events(&h).len(), event_count);
     assert_eq!(
@@ -196,73 +265,107 @@ fn agent_delivery_advice_duplicate_commit_preserves_wake_owner() {
 /// operation's independent initial-inference authority.
 #[test]
 fn agent_delivery_advice_survives_pending_start() {
-    let td = TempDir::new().expect("temp");
-    let mut h = quiet_provider_harness(td.path()).expect("harness");
-    connect_test_tool(&mut h, "start-advice-interceptor");
-    h.handle_extension_event(
-        "start-advice-interceptor",
-        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
-            selectors: vec![
-                EventSelector::Exact(tau_proto::EventName::AGENT_STARTED),
-                EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
-            ],
-            priority: InterceptionPriority::new(0),
-        })),
-    )
-    .expect("interceptor");
-    let pending_id = h
-        .enqueue_internal_start_agent_request_without_draining(StartAgentRequest {
-            trusted_internal_spans: Vec::new(),
-            query_id: "start-advised-message".to_owned(),
-            instruction: "initial-task".to_owned(),
-            role: Some("engineer".to_owned()),
-            input_stats: tau_proto::ToolUseStats::default(),
-            tool_call_id: None,
-            task_name: None,
-            parent_agent: None,
-        })
-        .expect("reserve start");
-    h.drain_pending_start_agent_requests()
-        .expect("accept start");
-    let target = crate::parse_agent_id(&pending_id);
-    let receipt = Instant::now() - Duration::from_secs(60);
-    h.handle_extension_event(
-        "start-advice-interceptor",
-        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
-            action: InterceptAction::Pass(None),
-        })),
-    )
-    .expect("commit creation");
-    h.publish_agent_receive_at(
-        receive(&target, "pending-input", Duration::from_secs(30)),
-        receipt,
-    );
-    assert_eq!(
-        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
-        0
-    );
-    h.handle_extension_event(
-        "start-advice-interceptor",
-        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
-            action: InterceptAction::Pass(None),
-        })),
-    )
-    .expect("commit membership");
-    let first = read_nth_prompt_created(&h, 0);
-    let prompt = serde_json::to_string(&first).expect("prompt");
-    assert!(prompt.contains("initial-task"));
-    // The start owner may already own its immutable cut. If receive publication
-    // follows that cut, finishing the explicit first turn must run the expired
-    // input without waiting another thirty seconds.
-    if !prompt.contains("pending-input") {
-        h.handle_provider_response_finished(provider_text_response(
-            &first.agent_prompt_id,
-            target,
-            "initial task complete",
-        ))
-        .expect("initial response");
-        let next = serde_json::to_string(&read_nth_prompt_created(&h, 1)).expect("next prompt");
-        assert!(next.contains("pending-input"));
+    for peer_input in [false, true] {
+        let td = TempDir::new().expect("temp");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        connect_test_tool(&mut h, "start-advice-interceptor");
+        h.handle_extension_event(
+            "start-advice-interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![
+                    EventSelector::Exact(tau_proto::EventName::AGENT_STARTED),
+                    EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
+                ],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("interceptor");
+        let pending_id = h
+            .enqueue_internal_start_agent_request_without_draining(StartAgentRequest {
+                trusted_internal_spans: Vec::new(),
+                query_id: "start-advised-message".to_owned(),
+                instruction: "initial-task".to_owned(),
+                role: Some("engineer".to_owned()),
+                input_stats: tau_proto::ToolUseStats::default(),
+                tool_call_id: None,
+                task_name: None,
+                parent_agent: None,
+            })
+            .expect("reserve start");
+        h.drain_pending_start_agent_requests()
+            .expect("accept start");
+        let target = crate::parse_agent_id(&pending_id);
+        let receipt = Instant::now() - Duration::from_secs(60);
+        h.handle_extension_event(
+            "start-advice-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("commit creation");
+        if peer_input {
+            h.config
+                .accepted_harness_settings
+                .inter_session
+                .review_direct_messages = false;
+            let peer = crate::test_connection_id("pending-peer");
+            h.peer_messaging.external_message_peers.insert(peer.clone());
+            assert!(
+                h.complete_external_agent_message_auth(
+                    peer,
+                    h.session_runtime.current_session_generation,
+                    tau_proto::ExternalAgentMessageRequest {
+                        delivery_delay: Some(Duration::from_secs(30)),
+                        request_id: "pending-peer".to_owned(),
+                        message_id: "pending-input".parse().expect("message"),
+                        capability: "authenticated".to_owned(),
+                        sender_session_id: "remote".parse().expect("session"),
+                        sender_id: "sender".parse().expect("sender"),
+                        recipient_session_id: h.session_runtime.current_session_id.clone(),
+                        recipient: tau_proto::ExternalAgentMessageRecipient::Exact(target.clone()),
+                        kind: AgentMessageKind::Message,
+                        sender_notice: None,
+                        message: "pending-input".into(),
+                    },
+                    Ok(()),
+                    receipt,
+                )
+                .is_none()
+            );
+        } else {
+            h.publish_agent_receive_at(
+                receive(&target, "pending-input", Duration::from_secs(30)),
+                receipt,
+            );
+        }
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            0
+        );
+        h.handle_extension_event(
+            "start-advice-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("commit membership");
+        let first = read_nth_prompt_created(&h, 0);
+        let prompt = serde_json::to_string(&first).expect("prompt");
+        assert!(prompt.contains("initial-task"));
+        // The start owner may already own its immutable cut. If receive
+        // publication follows that cut, finishing the explicit first
+        // turn must run the expired input without waiting another
+        // thirty seconds.
+        if !prompt.contains("pending-input") {
+            h.handle_provider_response_finished(provider_text_response(
+                &first.agent_prompt_id,
+                target,
+                "initial task complete",
+            ))
+            .expect("initial response");
+            let next = serde_json::to_string(&read_nth_prompt_created(&h, 1)).expect("next prompt");
+            assert!(next.contains("pending-input"));
+        }
     }
 }
 

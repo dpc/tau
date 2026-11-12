@@ -2816,6 +2816,7 @@ fn representative_input_messages() -> Vec<HarnessInputMessage> {
             },
         }),
         HarnessInputMessage::ExternalAgentMessage(ExternalAgentMessageRequest {
+            delivery_delay: Some(std::time::Duration::MAX),
             request_id: "external-1".to_owned(),
             message_id: AgentMessageId::parse("msg-external-1")
                 .expect("test identifier must satisfy its grammar"),
@@ -2831,6 +2832,7 @@ fn representative_input_messages() -> Vec<HarnessInputMessage> {
             message: "hello external".to_owned().into(),
         }),
         HarnessInputMessage::ExternalAgentMessageAuth(ExternalAgentMessageAuthRequest {
+            delivery_delay: Some(std::time::Duration::MAX),
             request_id: "external-auth-1".to_owned(),
             message_id: AgentMessageId::parse("msg-external-1")
                 .expect("test identifier must satisfy its grammar"),

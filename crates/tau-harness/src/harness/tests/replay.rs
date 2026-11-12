@@ -3891,6 +3891,7 @@ fn resumed_peer_messages_use_persisted_notice_snapshots() {
             .incoming_notice = Some(notice("persisted recipient guidance"));
         let notice_result = h.handle_external_agent_message_request_without_auth_for_test(
             tau_proto::ExternalAgentMessageRequest {
+                delivery_delay: None,
                 request_id: "persisted-notice".to_owned(),
                 message_id: tau_proto::AgentMessageId::parse("persisted-notice-message")
                     .expect("message id"),
@@ -3919,6 +3920,7 @@ fn resumed_peer_messages_use_persisted_notice_snapshots() {
             .incoming_notice = None;
         let legacy_result = h.handle_external_agent_message_request_without_auth_for_test(
             tau_proto::ExternalAgentMessageRequest {
+                delivery_delay: None,
                 request_id: "persisted-legacy".to_owned(),
                 message_id: tau_proto::AgentMessageId::parse("persisted-legacy-message")
                     .expect("message id"),

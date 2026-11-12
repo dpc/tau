@@ -1235,9 +1235,15 @@ impl<'a> InternalToolHost<'a> {
         conversation_id: &AgentId,
         recipient_id: String,
         message: String,
+        delivery_delay: Option<std::time::Duration>,
     ) -> Result<tau_proto::AgentMessageId, String> {
-        self.harness
-            .publish_agent_message_from_agent(conversation_id, recipient_id, message.into())
+        self.harness.publish_agent_delivery_with_advice(
+            conversation_id,
+            recipient_id,
+            message.into(),
+            tau_proto::AgentMessageKind::Message,
+            delivery_delay,
+        )
     }
 
     /// Send a single final response to a live local CLI endpoint.
@@ -1260,6 +1266,7 @@ impl<'a> InternalToolHost<'a> {
         tool_name: ToolName,
         tool_type: tau_proto::ToolType,
         display: tau_proto::ToolUseState,
+        delivery_delay: Option<std::time::Duration>,
     ) -> Result<(), String> {
         self.harness.publish_peer_entrypoint_message_from_agent(
             conversation_id,
@@ -1268,6 +1275,7 @@ impl<'a> InternalToolHost<'a> {
             tool_name,
             tool_type,
             display,
+            delivery_delay,
         )
     }
 
@@ -1283,6 +1291,7 @@ impl<'a> InternalToolHost<'a> {
         tool_name: ToolName,
         tool_type: tau_proto::ToolType,
         details: CborValue,
+        delivery_delay: Option<std::time::Duration>,
     ) -> Result<(), String> {
         self.harness.publish_external_agent_message_from_agent(
             conversation_id,
@@ -1298,6 +1307,7 @@ impl<'a> InternalToolHost<'a> {
                 tool_type,
                 details,
             }),
+            delivery_delay,
         )
     }
 

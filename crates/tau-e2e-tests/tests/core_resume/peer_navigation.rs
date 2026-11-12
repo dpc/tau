@@ -89,6 +89,7 @@ fn external_message_first_agent_is_immediately_navigable() -> Result<(), Box<dyn
     );
 
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: REQUEST_ID.to_owned(),
         message_id: tau_proto::AgentMessageId::parse("peer-navigation-message")
             .expect("test identifier must satisfy its grammar"),
@@ -207,6 +208,7 @@ fn external_message_auto_start_dispatches_tool_without_ui_prompt()
     target.wait_ready_for("main", deadline)?;
 
     let request = tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
         request_id: REQUEST_ID.to_owned(),
         message_id: tau_proto::AgentMessageId::parse("peer-tool-message")?,
         capability: "peer-tool-capability".to_owned(),

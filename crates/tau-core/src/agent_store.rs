@@ -1889,6 +1889,24 @@ impl AgentStore {
             .or_else(|| self.agents.get(&agent_id))
     }
 
+    /// Attach runtime receipt ownership to an already-committed review source.
+    /// This survives wake retirement but is never written to durable history.
+    pub fn retain_peer_review_receipt(
+        &mut self,
+        agent_id: &AgentId,
+        seq: crate::PersistedAgentEventSeq,
+        received_at: std::time::Instant,
+    ) {
+        let tree = self
+            .managed_projections
+            .get_mut(agent_id)
+            .map(|projection| &mut projection.tree)
+            .or_else(|| self.agents.get_mut(agent_id));
+        if let Some(tree) = tree {
+            tree.retain_peer_review_receipt(seq, received_at);
+        }
+    }
+
     /// Returns all known agents.
     #[must_use]
     pub fn agents(&self) -> Vec<&AgentTree> {
