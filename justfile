@@ -108,7 +108,7 @@ typos-fix-all:
 # lint prose with Vale
 [positional-arguments]
 vale *ARGS:
-  #!/nix/store/1mv3qz005gkbalxfghk4y3s8ayv4d2dl-bash-interactive-5.3p15/bin/bash
+  #!/nix/store/lfm00fnq66xfgbn099vqckabyl5jllz6-bash-interactive-5.3p20/bin/bash
   set -euo pipefail
   mapfile -d "" -t vale_paths < <(git ls-files -z -- '*.md')
   if [[ "${#vale_paths[@]}" -eq 0 ]]; then

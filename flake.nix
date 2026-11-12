@@ -56,6 +56,14 @@
           inherit system;
           overlays = [
             flakebox.overlays.default
+            (final: prev: {
+              # convco's git2 bindings need the experimental SHA-256 ABI.
+              convco = prev.convco.overrideAttrs (old: {
+                buildInputs = (old.buildInputs or [ ]) ++ [
+                  (final.libgit2.override { withExperimentalSha256 = true; })
+                ];
+              });
+            })
           ];
         };
 
