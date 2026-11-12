@@ -23,6 +23,40 @@ struct ReadyDelivery {
 }
 
 impl Harness {
+    /// Reject finite advice that cannot be represented on the receiver's clock.
+    /// The pull-only sentinel never participates in timestamp arithmetic.
+    pub(super) fn validate_agent_message_delivery_delay(
+        &self,
+        advice: Option<Duration>,
+        received_at: Instant,
+    ) -> Result<(), String> {
+        if let Some(delay) = advice
+            && delay != Duration::MAX
+            && received_at.checked_add(delay).is_none()
+        {
+            return Err(
+                "agent-message delivery delay exceeds the monotonic clock range".to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Resolve an authorized receive occurrence without changing its source
+    /// class.
+    pub(super) fn agent_message_delivery_schedule(
+        &self,
+        activation_class: AgentMessageActivationClass,
+        received_at: Instant,
+        advice: Option<Duration>,
+    ) -> Result<Option<DeliverySchedule>, String> {
+        let policies = self.config.accepted_harness_settings.notification_delivery;
+        let policy = match activation_class {
+            AgentMessageActivationClass::OrdinaryAgentInput => policies.agent_message,
+            AgentMessageActivationClass::IsolatedWatchNotification => policies.status,
+        };
+        DeliverySchedule::advised(received_at, advice, policy)
+    }
+
     /// Snapshot the configured delivery policy for one visible user prompt.
     pub(super) fn user_prompt_delivery_schedule(
         &self,
@@ -111,14 +145,6 @@ impl Harness {
             Err(error) => self.emit_harness_failure(&error),
         }
         (admitted_at, delayed)
-    }
-
-    /// Stamp the latest queued message wake after admission and installation.
-    pub(super) fn arm_latest_message_wake_delivery(
-        &mut self,
-        agent_id: &AgentId,
-    ) -> (Instant, bool) {
-        self.arm_latest_message_wake_delivery_with_advice(agent_id, Instant::now(), None)
     }
 
     /// Resolve one occurrence's advice against its original receipt cut.

@@ -58,6 +58,7 @@ impl Harness {
             .resolve_peer_entrypoint_recipient(&message_id, bytes)
             .map_err(|_| "local canonical main is unavailable for outbound review".to_owned())?;
         let received = tau_proto::AgentMessageReceived {
+            delivery_delay: None,
             message_id: message_id.clone(),
             sender_id: sender_id.clone(),
             sender_session_id: None,
@@ -570,6 +571,7 @@ impl Harness {
             _ => None,
         };
         let received = tau_proto::AgentMessageReceived {
+            delivery_delay: None,
             message_id: super::subagents_tool::next_agent_message_id(&source.main_agent_id),
             sender_id: source.main_agent_id.clone(),
             sender_session_id: None,

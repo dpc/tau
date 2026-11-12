@@ -2924,6 +2924,7 @@ fn draft_event(text: &str) -> Event {
 }
 
 mod action;
+mod agent_delivery_advice;
 mod agent_list;
 mod agent_unload;
 mod agent_watch_wait;

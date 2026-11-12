@@ -44,6 +44,7 @@ fn external(id: &str, publisher: &str, scope: &str, text: &str) -> Event {
 /// Build an inter-session receive whose sender notice must remain per-message.
 fn peer(id: &str, text: &str) -> Event {
     Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+        delivery_delay: None,
         peer_review: None,
         message_id: id.parse().expect("message"),
         sender_id: id.parse().expect("sender"),

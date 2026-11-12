@@ -49,6 +49,7 @@ fn peer_review_source_survives_deferred_tool_input_and_compaction() {
     let cold = append(
         &mut live,
         Event::AgentMessageReceived(AgentMessageReceived {
+            delivery_delay: None,
             message_id: "deferred-review".parse().expect("message"),
             sender_id: "external-sender".parse().expect("sender"),
             sender_session_id: Some("external-session".parse().expect("session")),
@@ -130,6 +131,7 @@ fn peer_review_occurrences_and_receipts_survive_hidden_branch_replay() {
     let main = agent_id();
     let worker = other_agent_id();
     let review = Event::AgentMessageReceived(AgentMessageReceived {
+        delivery_delay: None,
         message_id: "same-logical-id".parse().expect("message id"),
         sender_id: "peer-sender".parse().expect("sender"),
         sender_session_id: Some("peer-session".parse().expect("session")),
@@ -4018,6 +4020,7 @@ fn validate_event_enforces_watch_payload_discriminator() {
         (AgentMessageKind::Message, Some(provider_payload)),
     ] {
         let event = Event::AgentMessageReceived(AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("msg-invalid-watch-provider-status")
                 .expect("test message id must satisfy its grammar"),
@@ -4071,6 +4074,7 @@ fn validate_event_enforces_semantic_watch_payload_discriminators() {
         (AgentMessageKind::Message, None, Some(wait)),
     ] {
         let event = Event::AgentMessageReceived(AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("msg-invalid-semantic-watch")
                 .expect("valid message id"),
@@ -4098,6 +4102,7 @@ fn validate_event_enforces_semantic_watch_payload_discriminators() {
     };
     let lifecycle_event = |kind, watch_lifecycle, message| {
         Event::AgentMessageReceived(AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("msg-invalid-watch-lifecycle")
                 .expect("valid message id"),
@@ -4147,6 +4152,7 @@ fn agent_message_notices_require_bounded_external_message_facts() {
     let tree = AgentTree::from_events(id.clone(), &[]);
     let received = |sender_session_id, kind, sender_notice| {
         Event::AgentMessageReceived(AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("notice-validation").expect("message id"),
             sender_id: other_agent_id(),
@@ -4388,6 +4394,7 @@ fn provider_tool_round_waits_for_all_terminal_results() {
         &mut tree,
         AgentEventParent::InheritHead,
         Event::AgentMessageReceived(AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("agent-received-during-tool")
                 .expect("test identifier must satisfy its grammar"),
@@ -4587,6 +4594,7 @@ fn provider_tool_round_is_tree_global_and_branch_applicable() {
     assert!(error.to_string().contains("already has an open"));
 
     let sibling_message = Event::AgentMessageReceived(AgentMessageReceived {
+        delivery_delay: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("sibling-message")
             .expect("test identifier must satisfy its grammar"),
@@ -4617,6 +4625,7 @@ fn provider_tool_round_is_tree_global_and_branch_applicable() {
     );
 
     let descendant_message = Event::AgentMessageReceived(AgentMessageReceived {
+        delivery_delay: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("descendant-message")
             .expect("test identifier must satisfy its grammar"),
@@ -4739,6 +4748,7 @@ fn inference_deferred_input_v1_matches_live_append_and_cold_replay() {
             output_length_continuation: None,
         });
     let input = Event::AgentMessageReceived(AgentMessageReceived {
+        delivery_delay: None,
         peer_review: Some(tau_proto::PeerMessageReview::Pending {
             intended_recipient: other_agent_id(),
         }),
@@ -4757,6 +4767,7 @@ fn inference_deferred_input_v1_matches_live_append_and_cold_replay() {
         message: "Q".to_owned().into(),
     });
     let second_input = Event::AgentMessageReceived(AgentMessageReceived {
+        delivery_delay: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("v1-input-two").expect("test message id"),
         sender_id: other_agent_id(),

@@ -1250,6 +1250,7 @@ fn settled_empty_model_inventory_terminalizes_message_wake_and_later_recovers() 
         h.publish_event(
             Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: tau_proto::AgentMessageId::parse(message_id).expect("message id"),
                 sender_id: crate::parse_agent_id("sender"),

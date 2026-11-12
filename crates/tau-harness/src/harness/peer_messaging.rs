@@ -250,6 +250,7 @@ impl Harness {
         &mut self,
         message: &tau_proto::AgentMessageReceived,
         append_outcome: Option<&tau_core::AgentAppendOutcome>,
+        received_at: Instant,
     ) {
         let Some(outcome) = append_outcome else {
             return;
@@ -285,6 +286,36 @@ impl Harness {
             let Some(activation_class) = agent_message_activation_class(message) else {
                 return;
             };
+            if self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(&cid)
+                .is_some_and(|agent| {
+                    agent.dispatch.pending_message_wakes.iter().any(|wake| {
+                        matches!(
+                            wake.source,
+                            crate::agent::PendingMessageWakeSource::AgentMessageReceived {
+                                durable_event_seq, ..
+                            } if durable_event_seq == outcome.seq
+                        )
+                    })
+                })
+            {
+                return;
+            }
+            let schedule = match self.agent_message_delivery_schedule(
+                activation_class,
+                received_at,
+                message.delivery_delay,
+            ) {
+                Ok(schedule) => schedule,
+                Err(error) => {
+                    self.emit_harness_failure(&error);
+                    return;
+                }
+            };
+            let delayed = schedule.is_some();
             if activation_class == path_crate_agent::AgentMessageActivationClass::OrdinaryAgentInput
             {
                 self.promote_lifecycle_notification_turn(&cid);
@@ -295,17 +326,7 @@ impl Harness {
                 activation_class,
                 peer_admission_bytes,
             };
-            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
-                && !agent.dispatch.pending_message_wakes.iter().any(|wake| {
-                    matches!(
-                        wake.source,
-                        crate::agent::PendingMessageWakeSource::AgentMessageReceived {
-                            durable_event_seq,
-                            ..
-                        } if durable_event_seq == outcome.seq
-                    )
-                })
-            {
+            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                 agent
                     .dispatch
                     .pending_message_wakes
@@ -314,7 +335,7 @@ impl Harness {
                         node_id: outcome.folded_node_id,
                         activation_observation: Some(activation),
                         source_observation: Some(outcome.observation_id),
-                        delivery_schedule: None,
+                        delivery_schedule: schedule,
                     });
             }
             let kind = match activation_class {
@@ -332,9 +353,8 @@ impl Harness {
                 Some(outcome.observation_id),
                 None,
             );
-            let (admitted_at, delayed) = self.arm_latest_message_wake_delivery(&cid);
             if delayed {
-                self.process_new_notification_delivery(admitted_at);
+                self.process_new_notification_delivery(Instant::now());
             } else {
                 self.activate_waits_for(&cid, activation);
                 self.preempt_queued_tool_calls_for_message_received(&cid);
@@ -346,6 +366,17 @@ impl Harness {
         }
         let Some(activation_class) = agent_message_activation_class(message) else {
             return;
+        };
+        let schedule = match self.agent_message_delivery_schedule(
+            activation_class,
+            received_at,
+            message.delivery_delay,
+        ) {
+            Ok(schedule) => schedule,
+            Err(error) => {
+                self.emit_harness_failure(&error);
+                return;
+            }
         };
         let wake_source = path_crate_agent::PendingMessageWakeSource::AgentMessageReceived {
             durable_event_seq: outcome.seq,
@@ -390,24 +421,9 @@ impl Harness {
                     node_id: outcome.folded_node_id,
                     activation_observation: Some(tau_proto::ObservationId::random()),
                     source_observation: Some(outcome.observation_id),
-                    delivery_schedule: None,
+                    delivery_schedule: schedule,
                 },
             );
-            let admitted_at = Instant::now();
-            let schedule = self
-                .message_wake_delivery_schedule(&wake_source, admitted_at)
-                .ok()
-                .flatten();
-            if let Some(wake) = self
-                .agent_runtime
-                .agent_registry
-                .start_coordinator
-                .operations
-                .get_mut(&operation_id)
-                .and_then(|operation| operation.pending.pending_agent_message_wakes.back_mut())
-            {
-                wake.delivery_schedule = schedule;
-            }
         }
     }
 

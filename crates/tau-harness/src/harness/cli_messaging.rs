@@ -24,8 +24,9 @@ impl Harness {
         &mut self,
         client_id: &tau_proto::ConnectionId,
         request: tau_proto::CliMessageRequest,
+        received_at: Instant,
     ) {
-        if let Err(error) = self.queue_cli_message(client_id, request) {
+        if let Err(error) = self.queue_cli_message(client_id, request, received_at) {
             self.fail_cli_message(client_id, error);
         }
     }
@@ -48,6 +49,7 @@ impl Harness {
         &mut self,
         client_id: &tau_proto::ConnectionId,
         request: tau_proto::CliMessageRequest,
+        received_at: Instant,
     ) -> Result<(), String> {
         let admission = self.ui_runtime.exact_session_admissions.get(client_id);
         if !self.is_attached_socket_ui(client_id)
@@ -68,6 +70,7 @@ impl Harness {
         if self.peer_messaging.pending_external_receive_acks.len() >= 16 {
             return Err("message receive commit queue is busy".to_owned());
         }
+        self.validate_agent_message_delivery_delay(request.delivery_delay, received_at)?;
         // The label is explicitly a CLI origin, not an agent identity. The
         // separate opaque reply address cannot collide with valid agent ids.
         use rand::Rng as _;
@@ -115,6 +118,7 @@ impl Harness {
             self.session_runtime.current_session_generation,
         );
         let received = tau_proto::AgentMessageReceived {
+            delivery_delay: request.delivery_delay,
             peer_review: None,
             message_id: message_id.clone(),
             sender_id,
@@ -145,10 +149,7 @@ impl Harness {
                 },
             },
         );
-        self.publish_event(
-            Some(harness_connection_id()),
-            Event::AgentMessageReceived(received),
-        );
+        self.publish_agent_receive_at(received, received_at);
         Ok(())
     }
 

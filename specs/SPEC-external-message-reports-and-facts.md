@@ -10,8 +10,9 @@ Updating Tau alone does not deploy or activate those producer changes.
 
 Receipt-based `delivery_delay` is an unpublished source foundation for incoming
 external reports and facts, directed message acceptance, and queued UI/internal
-prompts, including timer producers. Agent-message publication advice (CLI, local,
-peer, watch, and retained-review paths), scheduler-pending reconciliation, SDK
+prompts, including timer producers, and local/CLI agent-message publication.
+Local watch publication also retains receipt timing. Peer authentication,
+retained review/release, the unified message-tool option, scheduler-pending reconciliation, SDK
 interfaces, and the additive minor protocol revision remain incomplete. New consumers assume
 the updated core; no old-core negotiation or fallback is planned. Do not publish
 or activate this interface as the complete source-advised delivery feature.
@@ -337,9 +338,9 @@ store durability policy.
 
 ## Harness prompt consumer
 
-Incoming external facts carry optional `delivery_delay` advice. Absence retains
+Incoming external facts carry optional `delivery_delay` advice. Absence selects
 the external-message policy; a finite value replaces its idle, wait-any and
-wait-tool delays; zero requests immediate readiness. `Duration::MAX` is the exact
+wait-tool delays, with zero requesting immediate readiness. `Duration::MAX` is the exact
 pull-only sentinel: canonical context remains available to another eligible turn
 but never independently becomes trigger-ready. The sentinel is recognized before
 arithmetic. Other durations that overflow the monotonic clock are rejected before

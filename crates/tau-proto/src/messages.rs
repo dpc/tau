@@ -446,6 +446,10 @@ pub enum ExternalAgentMessageRecipient {
 /// One local CLI delivery over an exact-session admitted UI connection.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct CliMessageRequest {
+    /// Receiver-relative delivery advice. Omission uses agent-message defaults;
+    /// MAX is pull-only, and other durations replace the default delay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
     /// Session pinned during admission; never implicitly retargeted.
     pub session_id: SessionId,
     /// Existing agent or configured session entrypoint.

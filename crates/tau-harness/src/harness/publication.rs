@@ -1696,7 +1696,7 @@ impl Harness {
             self.activate_projected_message_fact(&agent_id, outcome, &event, received_at);
         }
         self.with_derived_publish_source(source.cloned(), |harness| {
-            harness.react_to_committed_event(source, &event, true, None);
+            harness.react_to_committed_event(source, &event, true, None, received_at);
         });
         true
     }
@@ -2481,6 +2481,15 @@ impl Harness {
         {
             return;
         }
+        if let Event::AgentMessageReceived(message) = &event
+            && let Err(error) = self.validate_agent_message_delivery_delay(
+                message.delivery_delay,
+                peer_context.received_at.unwrap_or_else(Instant::now),
+            )
+        {
+            self.emit_harness_failure(&error);
+            return;
+        }
         if !self.synchronized_inference_checkpoint_has_live_owner(&event, sync_head_for.as_ref()) {
             self.rollback_rejected_activation_successor(&event);
             self.emit_info("dropping stale synchronized inference checkpoint after teardown");
@@ -3254,7 +3263,13 @@ impl Harness {
             self.enqueue_start_phase(event, true, false, owner);
         }
         self.with_derived_publish_source(source.cloned(), |harness| {
-            harness.react_to_committed_event(source, &event, persist, append_outcome.as_ref());
+            harness.react_to_committed_event(
+                source,
+                &event,
+                persist,
+                append_outcome.as_ref(),
+                peer_context.received_at.unwrap_or_else(Instant::now),
+            );
         });
         if sync_head_for
             .as_ref()

@@ -10,6 +10,7 @@ use super::*;
 #[test]
 fn external_message_admission_bytes_include_both_notice_snapshots() {
     let message = tau_proto::AgentMessageReceived {
+        delivery_delay: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("notice-weight").expect("message id"),
         sender_id: tau_proto::AgentId::parse("sender").expect("agent id"),

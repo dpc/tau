@@ -2331,6 +2331,11 @@ pub struct AgentMessageSent {
 /// inbound side distinctly from the sender transcript.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentMessageReceived {
+    /// Receiver-relative delivery advice: omitted uses source defaults, MAX is
+    /// pull-only, and every other duration replaces the default delay.
+    /// This never grants activation authority to passive watch snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
     /// Stable id for this logical message, shared by sender/recipient
     /// projections.
     pub message_id: AgentMessageId,
@@ -7873,6 +7878,7 @@ impl Event {
     #[must_use]
     pub fn delivery_delay(&self) -> Option<std::time::Duration> {
         match self {
+            Self::AgentMessageReceived(message) => message.delivery_delay,
             Self::MessageDelivered(fact) => fact.delivery_delay,
             Self::MessageEdited(fact) => fact.delivery_delay,
             Self::MessageDeleted(fact) => fact.delivery_delay,

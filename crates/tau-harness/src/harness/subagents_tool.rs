@@ -1377,6 +1377,7 @@ impl Harness {
             .resolve_peer_entrypoint_recipient(&message_id, message.content_bytes())
             .map_err(PeerEntrypointResolutionError::into_diagnostic)?;
         let received = AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: message_id.clone(),
             sender_id: sender_id.clone(),
@@ -1766,6 +1767,7 @@ impl Harness {
         );
         for (message_id, watcher_id) in deliveries {
             let event = Event::AgentMessageReceived(AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: message_id.clone(),
                 sender_id: sender_id.clone(),
@@ -2055,6 +2057,7 @@ impl Harness {
         self.publish_event(
             Some(crate::harness::harness_connection_id()),
             Event::AgentMessageReceived(AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: next_agent_message_id(&sender_id),
                 sender_id,
@@ -2099,6 +2102,7 @@ impl Harness {
         self.publish_event(
             Some(crate::harness::harness_connection_id()),
             Event::AgentMessageReceived(AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: next_agent_message_id(&sender_id),
                 sender_id,
@@ -2368,6 +2372,7 @@ impl Harness {
         self.publish_event(
             Some(crate::harness::harness_connection_id()),
             Event::AgentMessageReceived(AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: next_agent_message_id(&sender_id),
                 sender_id,
@@ -2393,6 +2398,21 @@ impl Harness {
         message: tau_proto::ContextMessage,
         kind: tau_proto::AgentMessageKind,
     ) -> Result<tau_proto::AgentMessageId, String> {
+        self.publish_agent_delivery_with_advice(agent_id, recipient_id, message, kind, None)
+    }
+
+    /// Create one local message or watch occurrence with source timing advice.
+    /// Receipt is captured before either projection enters publication.
+    pub(crate) fn publish_agent_delivery_with_advice(
+        &mut self,
+        agent_id: &AgentId,
+        recipient_id: String,
+        message: tau_proto::ContextMessage,
+        kind: tau_proto::AgentMessageKind,
+        delivery_delay: Option<Duration>,
+    ) -> Result<tau_proto::AgentMessageId, String> {
+        let received_at = Instant::now();
+        self.validate_agent_message_delivery_delay(delivery_delay, received_at)?;
         let sender_id = self
             .ensure_agent_id_for_agent(agent_id)
             .ok_or_else(|| "sender agent no longer exists".to_owned())?;
@@ -2433,9 +2453,9 @@ impl Harness {
                 }),
             );
         }
-        self.publish_event(
-            Some(crate::harness::harness_connection_id()),
-            Event::AgentMessageReceived(AgentMessageReceived {
+        self.publish_agent_receive_at(
+            AgentMessageReceived {
+                delivery_delay,
                 peer_review: None,
                 message_id: message_id.clone(),
                 sender_id,
@@ -2450,7 +2470,8 @@ impl Harness {
                 sender_notice: None,
                 recipient_notice: None,
                 message,
-            }),
+            },
+            received_at,
         );
         Ok(message_id)
     }
@@ -2841,6 +2862,7 @@ impl Harness {
                 .map_err(|error| error.failure())?,
         };
         let received = AgentMessageReceived {
+            delivery_delay: None,
             peer_review: review_recipient.map(|intended_recipient| {
                 tau_proto::PeerMessageReview::Pending { intended_recipient }
             }),
@@ -2973,6 +2995,7 @@ impl Harness {
         self.publish_event(
             Some(crate::harness::harness_connection_id()),
             Event::AgentMessageReceived(AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: review_recipient.clone().map(|intended_recipient| {
                     tau_proto::PeerMessageReview::Pending { intended_recipient }
                 }),

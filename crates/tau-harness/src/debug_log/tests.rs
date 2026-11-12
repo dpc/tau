@@ -15,6 +15,7 @@ use crate::event::HarnessEvent;
 #[test]
 fn cli_message_ingress_debug_projection_is_content_free() {
     let message = HarnessInputMessage::CliMessage(tau_proto::CliMessageRequest {
+        delivery_delay: None,
         session_id: "test-session".parse().expect("session"),
         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
         message: "cli-private-ingress-canary".to_owned(),

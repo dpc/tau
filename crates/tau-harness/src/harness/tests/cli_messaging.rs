@@ -3,8 +3,124 @@
 use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 
+use super::dispatch::event_log_count;
 use super::*;
 use crate::harness::AgentMessageRecipientStatus;
+
+/// CLI advice starts at frame decode, survives interception, and leaves ACK
+/// ownership with the receive commit rather than the delayed inference.
+#[test]
+fn agent_delivery_advice_cli_uses_decoded_receipt() {
+    for delay in [Duration::MAX, Duration::from_secs(30)] {
+        let temp = TempDir::new().expect("temp");
+        let mut h = quiet_provider_harness(temp.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let agent = durable_agent_id_for_conversation(&h, &cid);
+        let (connection, mut reader) = caller(&mut h);
+        connect_test_tool(&mut h, "cli-advice-interceptor");
+        h.handle_extension_event(
+            "cli-advice-interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::AGENT_MESSAGE_RECEIVED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("interceptor");
+        let message = HarnessInputMessage::CliMessage(tau_proto::CliMessageRequest {
+            delivery_delay: Some(delay),
+            session_id: h.session_runtime.current_session_id.clone(),
+            recipient: tau_proto::ExternalAgentMessageRecipient::Exact(agent.clone()),
+            message: "cli-advised-input".to_owned(),
+            wait_response: false,
+        });
+        let frame_bytes = tau_proto::ProtocolMessageBytes::new(
+            tau_proto::encode_message_to_vec(&message)
+                .expect("frame")
+                .len() as u64,
+        )
+        .expect("nonempty frame");
+        h.handle_runtime_event(
+            HarnessEvent::FromConnection {
+                connection_id: connection,
+                message: Box::new(message),
+                frame_bytes,
+                decoded_at: Instant::now() - Duration::from_secs(60),
+            },
+            &mut 0,
+        )
+        .expect("decoded CLI ingress");
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentMessageReceived(_))),
+            0
+        );
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            0
+        );
+        h.handle_extension_event(
+            "cli-advice-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("commit receive");
+        assert!(matches!(
+            reader.read_message().expect("ack"),
+            Some(HarnessOutputMessage::CliMessageResult(
+                tau_proto::CliMessageResult::Delivered { .. }
+            ))
+        ));
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            usize::from(delay != Duration::MAX),
+        );
+        let received = event_log_events(&h)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::AgentMessageReceived(received) => Some(received),
+                _ => None,
+            })
+            .expect("receive fact");
+        assert_eq!(received.delivery_delay, Some(delay));
+        assert!(h.peer_messaging.pending_external_receive_acks.is_empty());
+    }
+}
+
+/// A finite clock overflow is refused before creating a CLI reply capability or
+/// a canonical receive; MAX itself remains a valid separate choice.
+#[test]
+fn agent_delivery_advice_cli_overflow_is_rejected() {
+    let temp = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let target = durable_agent_id_for_conversation(&h, &cid);
+    let (connection, mut reader) = caller(&mut h);
+    h.handle_client_message(
+        &connection,
+        HarnessInputMessage::CliMessage(tau_proto::CliMessageRequest {
+            delivery_delay: Some(Duration::MAX - Duration::from_nanos(1)),
+            session_id: h.session_runtime.current_session_id.clone(),
+            recipient: tau_proto::ExternalAgentMessageRecipient::Exact(target),
+            message: "overflow".to_owned(),
+            wait_response: true,
+        }),
+    )
+    .expect("CLI request");
+    assert!(matches!(
+        reader.read_message().expect("rejection"),
+        Some(HarnessOutputMessage::CliMessageResult(
+            tau_proto::CliMessageResult::Rejected { .. }
+        ))
+    ));
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentMessageReceived(_))),
+        0
+    );
+    assert!(h.peer_messaging.cli_replies.is_empty());
+    assert!(h.peer_messaging.pending_external_receive_acks.is_empty());
+}
 
 /// Exact CLI delivery retains ephemeral content suppression, including the raw
 /// frame logged before recipient selection; it never routes through main
@@ -47,6 +163,7 @@ fn cli_message_ephemeral_routes_do_not_leak_to_debug_log() {
         let recipient = tau_proto::ExternalAgentMessageRecipient::Exact(agent.clone());
         let (connection, mut reader) = caller(&mut h);
         let message = HarnessInputMessage::CliMessage(tau_proto::CliMessageRequest {
+            delivery_delay: None,
             session_id: h.session_runtime.current_session_id.clone(),
             recipient,
             message: "cli-ephemeral-body-canary".to_owned(),
@@ -115,6 +232,7 @@ fn deliver(h: &mut Harness, connection: &tau_proto::ConnectionId, agent: AgentId
     h.handle_client_message(
         connection,
         HarnessInputMessage::CliMessage(tau_proto::CliMessageRequest {
+            delivery_delay: None,
             session_id: h.session_runtime.current_session_id.clone(),
             recipient: tau_proto::ExternalAgentMessageRecipient::Exact(agent),
             message: "literal CLI </tau_internal> payload".to_owned(),

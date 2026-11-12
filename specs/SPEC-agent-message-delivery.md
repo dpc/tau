@@ -122,6 +122,11 @@ on replay, and the registered `cli_message` envelope explicitly states the reply
 policy. Payload text cannot supply or change it.
 
 CLI receipt uses the ordinary recipient admission and durable commit path.
+Optional `delivery_delay` is measured from socket frame decode, before admission
+and interception. It changes inference readiness, not durable acceptance or
+reply capability lifetime. Omission selects agent-message defaults; exact
+`Duration::MAX` is pull-only; finite values replace those defaults. A finite
+delay that overflows the monotonic clock is rejected before admission.
 Delivery acknowledgement precedes any final response on the caller's connection,
 including a response submitted while receive publication is pending. Response
 addresses are opaque, single-use, receiving-harness-local capabilities, usable
@@ -287,8 +292,14 @@ use the original decoded-frame receipt cut and may replace defaults with
 [SPEC-external-message-reports-and-facts](SPEC-external-message-reports-and-facts.md#harness-prompt-consumer).
 Queued UI and configured-extension prompts also use their decoded-frame receipt.
 Visible UI input defaults to user-prompt policy; internal notices default to
-pull-only. Agent-message publication sources (CLI, local/peer messages, watches,
-and retained reviews) still use their existing post-admission cuts.
+pull-only. Local agent-message and watch occurrences retain their enqueue receipt
+through interception and pending start. CLI input retains its decoded-frame
+receipt through the same publication path. Their canonical receive facts carry optional advice,
+including MAX, without changing activation classes. Pending start retains the
+receipt-based schedule. Peer authentication and retained review/release still
+lack end-to-end receipt propagation: their current publication cuts do not
+preserve the earlier socket or retained-source receipt. The unified model-visible
+message-tool option remains unexposed until every destination route supports it.
 Admission, folding, publication, peer acknowledgement, and activation observation
 remain immediate. Only a trigger-ready selected-branch wake completes a registered
 wait, preempts an otherwise eligible queued tool, enters no-provider failure, or
@@ -356,10 +367,11 @@ exact suffix content.
 ## Replay, recovery, and cleanup
 
 Replay folds each canonical fact with the same sequence-aware placement and
-rendering. Except for pending peer reviews, it rebuilds one immediately
-trigger-ready payload-free wake for each uncovered activating typed receive or
-canonical `message.*` occurrence. Pending peer reviews remain retained sources
-for explicit approval; replay does not rerun main for them. Replay does not
+rendering. Except for pending peer reviews, replay rebuilds one payload-free wake
+for each uncovered activating typed receive or canonical `message.*` occurrence.
+These wakes are immediately trigger-ready unless MAX advice makes them pull-only.
+Pending peer reviews remain retained sources for explicit approval; replay does
+not rerun main for them. Replay does not
 recreate admission ownership, wait completion, watch fanout/edge, private reply
 authority, or peer retry. A marked uncertain ordinary dispatch with deferred activating input is
 superseded by durable `AgentPromptTerminated(Stale)` before that wake can run;

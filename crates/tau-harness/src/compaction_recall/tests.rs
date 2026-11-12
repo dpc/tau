@@ -438,6 +438,7 @@ fn oversized_ancestor_does_not_disable_current_archive() {
 /// specialized without inventing source authority from its message text.
 fn delivery(agent: &AgentId, id: &str) -> tau_proto::AgentMessageReceived {
     tau_proto::AgentMessageReceived {
+        delivery_delay: None,
         message_id: tau_proto::AgentMessageId::parse(id).expect("message id"),
         sender_id: "peer-source".parse().expect("sender"),
         sender_session_id: None,

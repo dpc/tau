@@ -1189,6 +1189,7 @@ fn received_agent_message_replay_restores_context_and_activation() {
         h.publish_event(
             Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: tau_proto::AgentMessageId::parse("replay-agent-message")
                     .expect("test identifier must satisfy its grammar"),
@@ -2150,6 +2151,7 @@ fn resume_repairs_unresolved_tool_call_before_next_prompt_context() {
             "main",
             None,
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: tau_proto::AgentMessageId::parse("during-open-tool-round")
                     .expect("message id"),

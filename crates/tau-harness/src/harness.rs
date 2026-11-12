@@ -3417,7 +3417,7 @@ impl Harness {
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::CliMessage(request) => {
-                self.handle_cli_message(client_id, request);
+                self.handle_cli_message(client_id, request, received_at);
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::ArtifactRequest(request) => {

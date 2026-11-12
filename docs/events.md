@@ -854,7 +854,14 @@ transient runtime observations and never enter semantic replay. See
   policy but never recreates its runtime endpoint. Carries the same stable
   `message_id`, the `sender_id`, optional `sender_session_id` for external
   senders, the receiving `recipient_id`, optional external `sender_notice` and
-  recipient-local `recipient_notice`, and `message`. Optional `peer_review`
+  recipient-local `recipient_notice`, and `message`. Optional `delivery_delay`
+  advises receiver-relative readiness: omitted selects source defaults, exact
+  `Duration::MAX` is pull-only, and other durations replace the defaults.
+  Local agent-message and watch publication preserves enqueue receipt through
+  interception and pending start; CLI publication preserves decoded-frame receipt.
+  Pending start retains the receipt-based schedule. Peer authentication and
+  retained review/release propagation remain incomplete.
+  Optional `peer_review`
   distinguishes inbound and outbound main reviews, separate local decision
   notices, and released worker receives linked to the main journal's durable
   source sequence. Approval
@@ -863,8 +870,9 @@ transient runtime observations and never enter semantic replay. See
   `:set show-messages`. The received projection is the sole model payload; local
   senders render in a stable-sender-labelled escaped outer `<tau_internal>`
   envelope and external senders in an authenticated peer envelope. Live
-  activation is a payload-free runtime wake; replay restores context without
-  waking. If a side/delegate agent is about to finish, teardown waits until the
+  activation is a payload-free runtime wake. Replay preserves pull-only advice
+  and recovers uncovered finite receives as immediately ready, except held
+  reviews, which remain explicit release sources. If a side/delegate agent is about to finish, teardown waits until the
   message turn has been dispatched and answered. Interceptors cannot drop or
   rewrite these
    validated projections. Agent display names are deliberately absent from these

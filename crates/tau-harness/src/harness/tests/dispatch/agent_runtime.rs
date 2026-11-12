@@ -58,6 +58,7 @@ fn terminating_agent_route_rejects_direct_work() {
     );
     h.activate_received_agent_message(
         &tau_proto::AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("msg-during-termination")
                 .expect("test identifier must satisfy its grammar"),
@@ -80,6 +81,7 @@ fn terminating_agent_route_rejects_direct_work() {
             folded_node_id: None,
             selected_head_id: None,
         }),
+        Instant::now(),
     );
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]

@@ -2085,6 +2085,7 @@ fn watch_response(
     content: &str,
 ) -> AgentMessageReceived {
     AgentMessageReceived {
+        delivery_delay: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("watch-response")
             .expect("test identifier must satisfy its grammar"),
@@ -2109,6 +2110,7 @@ fn watch_prompt(
     content: &str,
 ) -> AgentMessageReceived {
     AgentMessageReceived {
+        delivery_delay: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("watch-prompt")
             .expect("test identifier must satisfy its grammar"),

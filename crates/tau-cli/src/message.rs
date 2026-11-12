@@ -47,6 +47,7 @@ pub(crate) fn run(
     crate::ui_client::send_message(
         &mut writer,
         &HarnessInputMessage::CliMessage(tau_proto::CliMessageRequest {
+            delivery_delay: None,
             session_id,
             recipient,
             message,

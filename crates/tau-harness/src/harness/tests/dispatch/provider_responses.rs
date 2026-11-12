@@ -240,6 +240,7 @@ fn provider_loss_retries_typed_and_raw_deferred_input_after_append_failures() {
                 ))
             } else {
                 Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                    delivery_delay: None,
                     peer_review: None,
                     message_id: tau_proto::AgentMessageId::parse("loss-typed-input")
                         .expect("message id"),
@@ -2585,6 +2586,7 @@ fn resume_wakes_once_after_v1_response_or_durable_terminal_fallback() {
         append_seed_agent_event(
             &mut store,
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: tau_proto::AgentMessageId::parse("wake-after-closure")
                     .expect("message id"),

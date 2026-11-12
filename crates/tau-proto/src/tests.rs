@@ -5,6 +5,52 @@ use ciborium::value as path_ciborium_value;
 
 use super::*;
 
+/// CLI and canonical receives preserve all three advice choices in CBOR and
+/// default missing advice without narrowing the MAX sentinel to milliseconds.
+#[test]
+fn agent_delivery_advice_roundtrips() {
+    for delay in [
+        None,
+        Some(Duration::ZERO),
+        Some(Duration::from_millis(501)),
+        Some(Duration::MAX),
+    ] {
+        let request = HarnessInputMessage::CliMessage(CliMessageRequest {
+            delivery_delay: delay,
+            session_id: test_session_id("session"),
+            recipient: ExternalAgentMessageRecipient::Exact(agent_id("agent-one")),
+            message: "input".to_owned(),
+            wait_response: false,
+        });
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&request, &mut bytes).expect("encode CLI request");
+        let decoded: HarnessInputMessage = ciborium::from_reader(bytes.as_slice()).expect("decode");
+        assert_eq!(decoded, request);
+        let mut receive: AgentMessageReceived = serde_json::from_value(serde_json::json!({
+            "message_id": "message",
+            "sender_id": "sender",
+            "recipient_id": "agent-one",
+            "message": "input"
+        }))
+        .expect("omitted advice");
+        assert_eq!(receive.delivery_delay, None);
+        receive.delivery_delay = delay;
+        let event = Event::AgentMessageReceived(receive);
+        assert_eq!(event.delivery_delay(), delay);
+        let json = serde_json::to_value(&event).expect("JSON");
+        assert_eq!(
+            json["payload"].get("delivery_delay").is_some(),
+            delay.is_some()
+        );
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&event, &mut bytes).expect("encode canonical receive");
+        assert_eq!(
+            ciborium::from_reader::<Event, _>(bytes.as_slice()).expect("decode"),
+            event
+        );
+    }
+}
+
 /// Queued-prompt ingress must preserve exact finite and MAX advice in CBOR,
 /// while omitted advice remains absent and decodes to source defaults.
 #[test]
@@ -1734,6 +1780,7 @@ fn representative_events() -> Vec<Event> {
             message: "hello".to_owned().into(),
         }),
         Event::AgentMessageReceived(AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: AgentMessageId::parse("msg-2")
                 .expect("test identifier must satisfy its grammar"),
@@ -3531,6 +3578,7 @@ fn agent_message_events_have_names_and_persistence_defaults() {
     assert!(sent.defaults_to_persist());
 
     let received = Event::AgentMessageReceived(AgentMessageReceived {
+        delivery_delay: None,
         peer_review: None,
         message_id: AgentMessageId::parse("msg-2")
             .expect("test identifier must satisfy its grammar"),
@@ -3583,6 +3631,7 @@ fn agent_message_kind_defaults_and_serializes_only_when_non_default() {
     assert_eq!(legacy.cli_origin, None);
 
     let explicit_message = AgentMessageReceived {
+        delivery_delay: None,
         peer_review: None,
         message_id: AgentMessageId::parse("msg-message")
             .expect("test identifier must satisfy its grammar"),

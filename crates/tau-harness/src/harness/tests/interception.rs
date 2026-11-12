@@ -6425,6 +6425,7 @@ fn agent_message_sent_event(message: &str) -> Event {
 
 fn agent_message_received_event(sender_id: AgentId, recipient_id: AgentId) -> Event {
     Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+        delivery_delay: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("msg-intercept")
             .expect("test identifier must satisfy its grammar"),

@@ -3097,6 +3097,7 @@ impl Harness {
         event: &Event,
         persist: bool,
         append_outcome: Option<&tau_core::AgentAppendOutcome>,
+        received_at: Instant,
     ) {
         if let Event::ToolCancelRequest(cancel) = event {
             self.cancel_tool_image_admission(&cancel.target_call_id);
@@ -4489,7 +4490,7 @@ impl Harness {
             self.notify_watchers_about_start_agent_result(result);
         }
         if let Event::AgentMessageReceived(message) = event {
-            self.activate_received_agent_message(message, append_outcome);
+            self.activate_received_agent_message(message, append_outcome, received_at);
         }
         if let Event::SessionAgentLoaded(loaded) = event {
             self.enter_history_load_reaction(loaded);

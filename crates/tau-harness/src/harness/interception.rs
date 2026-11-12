@@ -3090,7 +3090,31 @@ impl Harness {
         event: Event,
         options: EnqueuePublishOptions,
     ) {
-        self.enqueue_publish_inner_with_message_acceptance(source, event, options, None);
+        self.enqueue_publish_inner_with_message_acceptance(source, event, options, None, None);
+    }
+
+    /// Publish a local receive with the receipt cut captured by its ingress.
+    pub(super) fn publish_agent_receive_at(
+        &mut self,
+        message: tau_proto::AgentMessageReceived,
+        received_at: Instant,
+    ) {
+        self.enqueue_publish_inner_with_message_acceptance(
+            Some(super::harness_connection_id()),
+            Event::AgentMessageReceived(message),
+            EnqueuePublishOptions {
+                ui_interaction: None,
+                persist: true,
+                must_pass: false,
+                sync_head_for: None,
+                admission: None,
+                prompt_acceptance: None,
+                debug_sensitivity: DebugEventSensitivity::Ordinary,
+                start_owner: None,
+            },
+            None,
+            Some(received_at),
+        );
     }
 
     /// Carry directed request ownership through the normal canonical chain.
@@ -3113,6 +3137,7 @@ impl Harness {
                 start_owner: None,
             },
             Some(Box::new(pending)),
+            None,
         );
     }
 
@@ -3124,6 +3149,7 @@ impl Harness {
         event: Event,
         options: EnqueuePublishOptions,
         message_acceptance: Option<Box<super::message_acceptance::PendingMessageAcceptance>>,
+        received_at: Option<Instant>,
     ) {
         let EnqueuePublishOptions {
             ui_interaction,
@@ -3182,9 +3208,11 @@ impl Harness {
         } else {
             None
         };
-        let received_at = admission
-            .as_ref()
-            .map_or_else(Instant::now, |admission| admission.received_at);
+        let received_at = received_at.unwrap_or_else(|| {
+            admission
+                .as_ref()
+                .map_or_else(Instant::now, |admission| admission.received_at)
+        });
         let peer_context = PeerPublicationContext {
             received_at: Some(received_at),
             message_acceptance,

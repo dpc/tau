@@ -122,6 +122,7 @@ fn semantic_items_share_global_journal_timing_and_order() {
         0,
         15,
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("message-1")
                 .expect("test identifier must satisfy its grammar"),

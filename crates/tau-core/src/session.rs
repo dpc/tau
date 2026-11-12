@@ -2823,6 +2823,7 @@ impl AgentTree {
             return None;
         };
         Some(AgentMessageReceived {
+            delivery_delay: None,
             message_id: message_id.clone(),
             sender_id: sender_id.clone(),
             sender_session_id: Some(sender_session_id.clone()),

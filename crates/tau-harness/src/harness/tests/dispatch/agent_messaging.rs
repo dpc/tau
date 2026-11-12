@@ -2869,6 +2869,7 @@ fn agent_message_wake_stays_dormant_off_branch_until_reselected() {
     h.publish_event(
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("branch-message")
                 .expect("test identifier must satisfy its grammar"),
@@ -3577,6 +3578,7 @@ fn inbound_agent_message_events_are_ignored() {
         message: "forged".to_owned().into(),
     });
     let forged_received = Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+        delivery_delay: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("test-message-received")
             .expect("test identifier must satisfy its grammar"),
@@ -4898,6 +4900,7 @@ fn readiness_deferred_activation_does_not_absorb_sibling_message_wake() {
     h.publish_for_agent(
         &cid,
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("branch-b-message")
                 .expect("test identifier must satisfy its grammar"),
@@ -5008,6 +5011,7 @@ fn render_failed_message_wake_does_not_block_other_agent() {
         h.publish_for_agent(
             cid,
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: tau_proto::AgentMessageId::parse(message_id)
                     .expect("test identifier must satisfy its grammar"),
@@ -5176,6 +5180,7 @@ fn agent_message_interrupts_recipient_active_wait() {
     h.publish_event(
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("test-message-interrupts-wait")
                 .expect("test identifier must satisfy its grammar"),
@@ -5296,6 +5301,7 @@ fn wait_start_is_interrupted_by_already_queued_agent_message() {
     h.publish_event(
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("queued-manager-message")
                 .expect("test identifier must satisfy its grammar"),
@@ -5394,6 +5400,7 @@ fn wait_start_cites_selected_branch_activation_after_off_branch_wake() {
     );
     let message = |id: &str, body: &str| {
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+            delivery_delay: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse(id).expect("message id"),
             sender_id: crate::parse_agent_id("manager"),
@@ -5504,6 +5511,7 @@ fn cold_restore_does_not_detach_worker_with_message_continuation() {
         h.publish_event(
             Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: tau_proto::AgentMessageId::parse("message-cut-delivery")
                     .expect("test identifier must satisfy its grammar"),
@@ -5849,6 +5857,7 @@ fn durable_message_wake_extends_session_retention() {
         h.publish_event(
             Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: tau_proto::AgentMessageId::parse("retention-message")
                     .expect("message id"),

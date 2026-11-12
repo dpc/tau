@@ -8018,6 +8018,7 @@ fn reactive_compaction_includes_coalesced_agent_message_wakes() {
         h.publish_event(
             Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
             Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                delivery_delay: None,
                 peer_review: None,
                 message_id: tau_proto::AgentMessageId::parse(message_id)
                     .expect("test identifier must satisfy its grammar"),
@@ -8799,6 +8800,7 @@ fn model_tool_terminal_with_equal_local_id_keeps_other_agent_owner() {
         }),
         true,
         None,
+        Instant::now(),
     );
 
     assert!(
