@@ -2351,6 +2351,50 @@ fn harness_settings_accept_agent_id_template_in_user_config() {
         Some("{{role_group}} {{task_name}}")
     );
 }
+
+/// Session ID templates follow ordinary file/drop-in/CLI precedence while
+/// leaving agent identity templates independent.
+#[test]
+fn session_id_template_follows_config_layers() {
+    let td = TempDir::new().expect("tempdir");
+    let dir = td.path();
+    let dirs = dirs_with_config(dir);
+    assert_eq!(
+        load_harness_settings_in(&dirs)
+            .expect("default")
+            .session_id_template,
+        "{{cwd_basename}}-{{random_alphanumeric 6}}"
+    );
+    std::fs::write(
+        dir.join("harness.yaml"),
+        "session_id_template: '{{cwd_basename}}-{{random_alphanumeric 4}}'\n",
+    )
+    .expect("write config");
+    let settings = load_harness_settings_in(&dirs).expect("user config");
+    assert_eq!(
+        settings.session_id_template,
+        "{{cwd_basename}}-{{random_alphanumeric 4}}"
+    );
+    assert_eq!(settings.agent_id_template, "{{random_alphanumeric 6}}");
+    std::fs::create_dir(dir.join("harness.d")).expect("drop-in dir");
+    std::fs::write(
+        dir.join("harness.d/10-session.yaml"),
+        "session_id_template: 'drop-in'\n",
+    )
+    .expect("write drop-in");
+    assert_eq!(
+        load_harness_settings_in(&dirs)
+            .expect("drop-in")
+            .session_id_template,
+        "drop-in"
+    );
+    let overrides = [
+        HarnessConfigCliOverride::from_str("session_id_template=cli-session").expect("override"),
+    ];
+    let settings =
+        load_harness_settings_with_cli_overrides_in(&dirs, &[], &overrides).expect("CLI override");
+    assert_eq!(settings.session_id_template, "cli-session");
+}
 /// Ensures CLI config overrides parse as YAML and layer after config files.
 #[test]
 fn harness_config_cli_overrides_are_applied_last_and_typed() {

@@ -335,11 +335,29 @@ pub(crate) fn build_banner(theme: &tau_themes::Theme) -> tau_cli_term::StyledTex
 }
 
 // ---------------------------------------------------------------------------
-// Short-id minting (used for both session ids and per-UI log dir ids)
+// Identity minting
 // ---------------------------------------------------------------------------
 
-/// Build an id of the form `<prefix>-<6 base36 chars>`. Used for both
-/// session and UI ids so the visual shape is consistent.
+/// Loads the effective startup configuration only when a new session needs an
+/// ID.
+fn mint_configured_session_id(
+    dirs: &tau_config::settings::TauDirs,
+    cwd: &std::path::Path,
+    profile: Option<&tau_config::settings::ProfileSelection>,
+    role_overrides: &[tau_config::settings::RoleCliOverride],
+    overrides: &[tau_config::settings::HarnessConfigCliOverride],
+) -> Result<tau_proto::SessionId, CliError> {
+    let settings = tau_config::settings::load_harness_settings_with_profile_and_cli_overrides_in(
+        dirs,
+        profile,
+        role_overrides,
+        overrides,
+    )
+    .map_err(|error| CliError::Participant(error.to_string()))?;
+    crate::daemon::mint_session_id(cwd, &settings.session_id_template)
+}
+
+/// Builds auxiliary IDs of the form `<prefix>-<6 base36 chars>`.
 pub(crate) fn mint_short_id(prefix: &str) -> String {
     use rand::distributions::Distribution;
 
@@ -1070,7 +1088,13 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                         SessionLaunchStatus::Resumed,
                     ),
                     StartupMode::New => (
-                        crate::daemon::mint_session_id(&std::env::current_dir()?),
+                        mint_configured_session_id(
+                            &path_tau_config_settings::TauDirs::default(),
+                            &std::env::current_dir()?,
+                            selected_profile.as_ref(),
+                            &role_cli_overrides,
+                            &harness_config_overrides,
+                        )?,
                         SessionLaunchStatus::New,
                     ),
                 };
@@ -1412,7 +1436,13 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 ui_logging::init_stderr_from_env("tau_harness=info,tau_cli=info,warn");
                 let session = match session {
                     Some(session) => session,
-                    None => crate::daemon::mint_session_id(&std::env::current_dir()?),
+                    None => mint_configured_session_id(
+                        &path_tau_config_settings::TauDirs::default(),
+                        &std::env::current_dir()?,
+                        selected_profile.as_ref(),
+                        &role_cli_overrides,
+                        &harness_config_overrides,
+                    )?,
                 };
                 let options = tau_harness::FixedSessionServeOptions {
                     session_id: &session,

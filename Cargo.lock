@@ -810,6 +810,7 @@ dependencies = [
  "dpc-tau-proto",
  "dpc-tau-session-inspect",
  "dpc-tau-shell-interaction",
+ "dpc-tau-template",
  "dpc-tau-term-screen",
  "dpc-tau-test-support",
  "dpc-tau-themes",

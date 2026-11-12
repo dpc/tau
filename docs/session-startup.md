@@ -17,6 +17,40 @@ a new daemon for it. An unavailable attach target suggests `tau resume
 SESSION`; a missing resume target reports that no persisted session exists.
 Invalid session IDs fail before daemon startup.
 
+## Generated session IDs
+
+Plain `tau` and `tau serve --create` without `--session` render the
+`session_id_template` setting from `harness.yaml`, including `harness.d` drop-ins
+and `--harness-config` overrides. By default, the ID uses the current directory
+basename followed by a hyphen and six random lowercase letters or digits:
+
+```yaml
+session_id_template: "{{cwd_basename}}-{{random_alphanumeric 6}}"
+```
+
+To shorten the random suffix by two characters:
+
+```yaml
+session_id_template: "{{cwd_basename}}-{{random_alphanumeric 4}}"
+```
+
+`cwd_basename` is the process working directory's basename. Sanitization keeps
+ASCII letters, digits, `_`, and `-`, and replaces other bytes with `_`. An
+unavailable or empty basename falls back to `session`. The sanitized prefix is
+capped at 121 bytes, reserving seven bytes for the default suffix. Templates use
+strict, unescaped Handlebars, like agent ID templates. `random_alphanumeric N`
+produces lowercase base36 text; its length cannot exceed the session ID byte
+limit.
+
+The rendered ID must satisfy the existing session ID grammar and 128-byte limit.
+Invalid templates, unknown variables, and invalid results produce a
+`session_id_template` error rather than a fallback. Explicit `--session` IDs,
+attach/resume targets, agent IDs, and UI log IDs do not use this template.
+Templates without randomness can collide; session creation fails rather than
+attaching to or replacing an occupied session.
+
+## Session lifetime
+
 Plain `tau` and interactive `tau resume` enable automatic shutdown when the last
 UI disconnects. Thus `:quit` (or `:q`) normally terminates the session as a
 foreground program would. `:detach` deliberately keeps it running: the harness

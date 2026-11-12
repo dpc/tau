@@ -1,5 +1,6 @@
 # Built-in HarnessSettings defaults. Harness-owned roles and prompt fragments
 # are provided as ordinary config so user partial overrides keep built-in fields.
+session_id_template: "{{cwd_basename}}-{{random_alphanumeric 6}}"
 session_retention: null
 # Disable automatic shutdown until a positive idle duration is configured.
 session_idle_shutdown: null

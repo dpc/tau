@@ -598,15 +598,63 @@ fn chat_output_opts_into_introduction_while_headless_output_does_not() {
 /// strict protocol grammar without exceeding its byte limit.
 #[test]
 fn mint_session_id_produces_store_safe_ids_from_hostile_basenames() {
+    let template = path_tau_config_settings::HarnessSettings::built_in().session_id_template;
     // Session ids are used as tau-core store directory names. Cwd basenames can
     // contain characters that are valid on Unix but forbidden by the store
     // grammar, and can be too long once the random suffix is appended.
-    let id = mint_session_id(Path::new("project\\name"));
+    let id = mint_session_id(Path::new("project\\name"), &template).expect("mint");
     assert!(id.starts_with("project_name-"));
     assert!(!id.contains('\\'));
 
     let long = format!("my project.{}", "é".repeat(100));
-    let id = mint_session_id(Path::new(&long));
+    let id = mint_session_id(Path::new(&long), &template).expect("mint");
     assert!(id.len() <= tau_proto::SESSION_SCOPED_ID_MAX_LEN);
     assert!(id.ends_with(|ch: char| ch.is_ascii_alphanumeric()));
+}
+
+/// Custom session templates can shorten the suffix without changing the default
+/// alphabet, directory sanitization, or root-directory fallback.
+#[test]
+fn mint_session_id_renders_configured_template_and_preserves_default_shape() {
+    let default = path_tau_config_settings::HarnessSettings::built_in().session_id_template;
+    for (cwd, prefix) in [("my project", "my_project"), ("/", "session")] {
+        for (template, length) in [
+            (default.as_str(), 6),
+            ("{{cwd_basename}}-{{random_alphanumeric 4}}", 4),
+        ] {
+            let id = mint_session_id(Path::new(cwd), template).expect("mint");
+            let suffix = id.strip_prefix(&format!("{prefix}-")).expect("prefix");
+            assert_eq!(suffix.len(), length);
+            assert!(
+                suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            );
+        }
+    }
+    assert_eq!(
+        mint_session_id(Path::new("."), "fixed-session").expect("literal"),
+        "fixed-session"
+    );
+}
+
+/// Invalid templates fail clearly instead of panicking or silently minting a
+/// different ID; rendered output must still satisfy the protocol grammar.
+#[test]
+fn mint_session_id_rejects_bad_templates_and_invalid_results() {
+    for template in [
+        "{{",
+        "{{missing}}",
+        "{{unknown_helper 4}}",
+        "",
+        "../unsafe",
+        "with space",
+        "{{random_alphanumeric 999999999}}",
+        &"x".repeat(tau_proto::SESSION_SCOPED_ID_MAX_LEN + 1),
+    ] {
+        let error = mint_session_id(Path::new("project"), template)
+            .expect_err("invalid template")
+            .to_string();
+        assert!(error.contains("session_id_template"), "{error}");
+    }
 }

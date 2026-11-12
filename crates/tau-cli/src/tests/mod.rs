@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::io::BufReader;
 use std::os::unix as path_std_os_unix;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use std::{ffi as path_std_ffi, sync as path_std_sync, time as path_std_time};
@@ -38,6 +39,40 @@ use super::cli::{Command as CliCommand, DevCommand};
 use super::event_renderer::{EventRenderer, WatchedAgentActivity, watched_agent_tool_display};
 use super::tool_render::format_context_token_count;
 use super::{CliError, cli as path_super_cli, transcript_markers};
+
+/// Auto-generated session IDs must honor the same role overrides as startup,
+/// including overrides that make otherwise-invalid base settings valid.
+#[test]
+fn configured_session_id_honors_role_overrides() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let dirs = path_tau_config_settings::TauDirs {
+        config_dir: Some(temp.path().to_owned()),
+        state_dir: None,
+    };
+    std::fs::write(
+        temp.path().join("harness.yaml"),
+        "session_id_template: '{{cwd_basename}}-configured'\nagents:\n  role_groups:\n    priorities:\n      roles:\n        a: { main_priority: 10 }\n        b: { main_priority: 10 }\n",
+    )
+    .expect("write config");
+    let cwd = Path::new("my project");
+    assert!(
+        super::mint_configured_session_id(&dirs, cwd, None, &[], &[])
+            .expect_err("tied priorities")
+            .to_string()
+            .contains("main_priority")
+    );
+    let id = super::mint_configured_session_id(
+        &dirs,
+        cwd,
+        None,
+        &[path_tau_config_settings::RoleCliOverride::Disable(
+            "b".to_owned(),
+        )],
+        &[],
+    )
+    .expect("CLI override resolves tie");
+    assert_eq!(id, "my_project-configured");
+}
 
 /// Returns the stable inline theme shared by CLI renderer tests.
 pub(crate) fn cli_test_theme() -> tau_themes::Theme {

@@ -59,9 +59,10 @@ choice was approved under
 
 `tau serve [--session ID] --create|--existing|--create-or-existing` is the
 supported foreground owner for one fixed session. Exactly one mode is mandatory.
-Only `--create` allows an omitted ID. It uses the ordinary project-basename plus
-six-base36-character allocator at the process workdir, then follows the same
-exclusive creation path; it never attaches to a colliding ID.
+Only `--create` allows an omitted ID. Like plain `tau`, it renders the configured
+`session_id_template` using the process workdir. The default uses the project
+basename and six base36 characters. Both follow the same exclusive creation path
+and do not attach to a colliding ID.
 
 `--create` atomically requires complete session-directory absence. It leaves
 valid state and partial, malformed, locked, or diagnostic-only directories

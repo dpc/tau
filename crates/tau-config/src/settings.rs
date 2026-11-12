@@ -1096,6 +1096,8 @@ pub struct NotificationDeliveryPolicies {
 /// test or fallback.
 #[derive(Clone, Debug)]
 pub struct HarnessSettings {
+    /// Handlebars template used by the CLI to mint new session identifiers.
+    pub session_id_template: String,
     /// Optional lifetime of inactive session state directories.
     pub session_retention: Option<RetentionDuration>,
     /// Optional inactivity period before the running session shuts down.
@@ -1190,6 +1192,8 @@ pub struct HarnessSettings {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HarnessSettingsWire {
+    /// Handlebars template for automatically generated session identifiers.
+    session_id_template: String,
     /// Optional whole-session directory retention.
     session_retention: Option<RetentionDuration>,
     /// Optional runtime inactivity period before session shutdown.
@@ -1322,6 +1326,7 @@ impl<'de> Deserialize<'de> for HarnessSettings {
         )
         .map_err(D::Error::custom)?;
         let mut settings = Self {
+            session_id_template: wire.session_id_template,
             session_retention: wire.session_retention,
             session_idle_shutdown: wire.session_idle_shutdown,
             agent_retention: wire.agent_retention,

@@ -15,6 +15,7 @@ use tau_harness::{HarnessStorageMode, SessionLaunchStatus, runtime_dir};
 use crate::{CliError, mint_short_id};
 
 const RESUME_PICKER_LIMIT: usize = 10;
+// Preserve the default basename truncation even when a custom template is used.
 const SESSION_ID_SUFFIX_BYTES: usize = 7;
 const SESSION_ID_MAX_BYTES: usize = tau_proto::SESSION_SCOPED_ID_MAX_LEN;
 const OWNED_DAEMON_EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(10);
@@ -203,13 +204,42 @@ pub(crate) fn resolve_attach_session_id(
     Ok(sessions[selection].session_id.clone())
 }
 
-pub(crate) fn mint_session_id(cwd: &Path) -> tau_proto::SessionId {
+/// Renders and validates a new session ID without altering explicit IDs.
+pub(crate) fn mint_session_id(
+    cwd: &Path,
+    template: &str,
+) -> Result<tau_proto::SessionId, CliError> {
     let basename = cwd
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("session");
-    tau_proto::SessionId::parse(mint_short_id(&sanitize_session_id_prefix(basename)))
-        .expect("sanitized session id minting must satisfy the protocol grammar")
+    let mut renderer = tau_template::renderer();
+    tau_template::register_random_alphanumeric(&mut renderer, |len, _| {
+        use rand::Rng as _;
+
+        const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+        if SESSION_ID_MAX_BYTES < len {
+            return Err(tau_template::RenderErrorReason::Other(format!(
+                "random_alphanumeric length exceeds session ID limit {SESSION_ID_MAX_BYTES}"
+            ))
+            .into());
+        }
+        let mut rng = rand::thread_rng();
+        Ok((0..len)
+            .map(|_| char::from(ALPHABET[rng.gen_range(0..ALPHABET.len())]))
+            .collect())
+    });
+    let rendered = renderer
+        .render_template(
+            template,
+            &serde_json::json!({ "cwd_basename": sanitize_session_id_prefix(basename) }),
+        )
+        .map_err(|error| {
+            CliError::Participant(format!("invalid `session_id_template`: {error}"))
+        })?;
+    tau_proto::SessionId::parse(rendered).map_err(|error| {
+        CliError::Participant(format!("invalid `session_id_template` result: {error}"))
+    })
 }
 
 fn sanitize_session_id_prefix(prefix: &str) -> String {
