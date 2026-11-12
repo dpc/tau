@@ -2650,6 +2650,7 @@ fn watched_agent_stats_keep_running_until_outer_turn_is_idle() {
             tools: Default::default(),
             context: Default::default(),
             inner_turns_total: None,
+            queued_context_items: None,
             estimated_api_cost: Default::default(),
             creator_subtree_estimated_api_cost: Default::default(),
         })
@@ -2802,6 +2803,7 @@ fn done_watched_agent_visibility_converges_with_runtime_catch_up() {
                 tools: Default::default(),
                 context: Default::default(),
                 inner_turns_total: None,
+                queued_context_items: None,
                 estimated_api_cost: Default::default(),
                 creator_subtree_estimated_api_cost: Default::default(),
             })

@@ -235,6 +235,7 @@ impl Harness {
             .dispatch
             .pending_message_wakes
             .push_back(crate::agent::PendingMessageWake {
+                ui_context_item: None,
                 source: PendingMessageWakeSource::ToolOutput {
                     call_id: update.output.call_id.clone(),
                     durable_event_seq: outcome.seq,

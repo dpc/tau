@@ -1285,6 +1285,14 @@ decoding older peers and, like every stats field, is transient rather than
   retries, and absence remains unavailable rather than a synthetic zero.
 Current snapshots are delivered during catch-up before replay completion.
 
+The optional `queued_context_items` snapshot identifies incoming external base
+messages and received inter-agent messages still owned by the scheduler, including
+future-deadline, pull-only, and dormant-branch inputs. Selection or explicit
+retirement removes ownership. The snapshot is not a provider-delivery receipt,
+and its absence means evidence is unavailable. External edits and reactions have
+no separate identity in this projection. The CLI uses the snapshot only for
+transient `(queued)` header annotations.
+
 UI clients request absolute `set_active`, `set_active_auto`, or `set_suspended`
 writes with transient `ui.set_agent_navigation_mode`. The harness validates the
 current session and loaded membership, broadcasts a fresh stats snapshot after

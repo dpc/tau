@@ -6,6 +6,125 @@ use std::time::{Duration, Instant};
 use super::super::markdown_render::markdown_block;
 use super::*;
 
+/// Scheduler snapshots annotate incoming headers, not bodies, and retire
+/// markers in hidden transcripts without changing canonical input or compact
+/// rendering.
+#[test]
+fn queued_context_headers_follow_scheduler_snapshots() {
+    for external in [true, false] {
+        for snapshot_first in [true, false] {
+            let (_term, handle, vt) = setup(160, 24);
+            let mut renderer = marker_test_renderer(handle.clone());
+            renderer
+                .agent_navigation()
+                .lock()
+                .expect("navigation")
+                .mark_live(agent_id("worker-1"));
+            renderer.switch_agent(agent_id("worker-1"));
+            let event = if external {
+                Event::MessageDelivered(tau_proto::MessageDelivered::new(
+                    tau_proto::MessagePublisherId::parse("fedi-slack").expect("publisher"),
+                    tau_proto::MessageAgentTarget::new("worker-1"),
+                    tau_proto::MessageFactId::new("queued-message"),
+                    tau_proto::MessageParty {
+                        stable_id: "sender".to_owned(),
+                        display_name: Some("dpc".to_owned()),
+                        sender_auth: None,
+                        sender_trust: None,
+                    },
+                    None,
+                    "QUEUED_BODY\nSECOND_BODY_LINE",
+                ))
+            } else {
+                Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                    delivery_delay: Some(Duration::MAX),
+                    peer_review: None,
+                    message_id: "queued-message".parse().expect("message id"),
+                    sender_id: agent_id("sender"),
+                    sender_session_id: None,
+                    cli_origin: None,
+                    recipient_id: agent_id("worker-1"),
+                    kind: tau_proto::AgentMessageKind::Message,
+                    watch_provider_status: None,
+                    watch_work_status: None,
+                    watch_long_wait: None,
+                    watch_lifecycle: None,
+                    sender_notice: None,
+                    recipient_notice: None,
+                    message: "QUEUED_BODY\nSECOND_BODY_LINE".to_owned().into(),
+                })
+            };
+            let original = event.clone();
+            let queued =
+                tau_proto::QueuedContextItem::from_event(&event).expect("incoming identity");
+            let mut stats = tau_proto::AgentStatsUpdated {
+                session_id: test_session_id("s1"),
+                agent_id: agent_id("worker-1"),
+                work_status: Default::default(),
+                navigation_mode: tau_proto::AgentNavigationMode::Active,
+                runtime_state: tau_proto::AgentRuntimeState::Idle,
+                turn_activity: tau_proto::AgentTurnActivity::Idle,
+                tools: Default::default(),
+                context: Default::default(),
+                inner_turns_total: None,
+                queued_context_items: Some(vec![queued]),
+                estimated_api_cost: Default::default(),
+                creator_subtree_estimated_api_cost: Default::default(),
+            };
+            if snapshot_first {
+                renderer.handle_recorded_at(
+                    &Event::AgentStatsUpdated(stats.clone()),
+                    tau_proto::UnixMicros::new(1),
+                );
+            }
+            renderer.handle_recorded_at(&event, tau_proto::UnixMicros::new(2));
+            if let Event::MessageDelivered(mut other_publisher) = event.clone() {
+                other_publisher.publisher_extension_id =
+                    tau_proto::MessagePublisherId::parse("other-bridge").expect("publisher");
+                renderer.handle(&Event::MessageDelivered(other_publisher));
+            }
+            if !snapshot_first {
+                sync(&handle);
+                assert!(!vt.screen_contains(160, "(queued)"));
+                renderer.handle(&Event::AgentStatsUpdated(stats.clone()));
+            }
+            sync(&handle);
+            let lines = visible_lines(&vt, 160);
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line.contains("(queued)"))
+                    .count(),
+                1,
+                "external={external} snapshot_first={snapshot_first}: {lines:?}"
+            );
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.contains("■") && line.trim_end().ends_with(" (queued)")),
+                "{lines:?}"
+            );
+            assert!(vt.screen_contains(160, "QUEUED_BODY"));
+            assert!(vt.screen_contains(160, "SECOND_BODY_LINE"));
+            renderer.toggle_verbose_mode();
+            sync(&handle);
+            assert!(vt.screen_contains(160, "(queued)"));
+            assert!(!vt.screen_contains(160, "QUEUED_BODY"));
+            renderer.switch_agent(agent_id("other"));
+            stats.queued_context_items = Some(Vec::new());
+            renderer.handle(&Event::AgentStatsUpdated(stats));
+            sync(&handle);
+            assert!(!vt.screen_contains(160, "(queued)"));
+            renderer.switch_agent(agent_id("worker-1"));
+            renderer.toggle_verbose_mode();
+            sync(&handle);
+            assert!(!vt.screen_contains(160, "(queued)"));
+            assert!(vt.screen_contains(160, "QUEUED_BODY"));
+            assert_eq!(event, original);
+        }
+    }
+}
+
 /// Intentional remote shutdown must remain visible in the terminal rather than
 /// being presented as an unexplained transport failure.
 #[test]
@@ -1118,6 +1237,7 @@ fn agent_cost_projection_tracks_renderer_session_authority() {
             tools: tau_proto::AgentToolStats::default(),
             context: tau_proto::AgentContextStats::default(),
             inner_turns_total: None,
+            queued_context_items: None,
             estimated_api_cost: cost,
             creator_subtree_estimated_api_cost: Default::default(),
             work_status: Default::default(),
@@ -4323,6 +4443,7 @@ fn prompt_and_terminal_events_do_not_replace_navigation_snapshot() {
         tools: Default::default(),
         context: Default::default(),
         inner_turns_total: None,
+        queued_context_items: None,
         estimated_api_cost: Default::default(),
         creator_subtree_estimated_api_cost: Default::default(),
         work_status: Default::default(),
@@ -4373,6 +4494,7 @@ fn prompt_and_terminal_events_do_not_replace_navigation_snapshot() {
         tools: Default::default(),
         context: Default::default(),
         inner_turns_total: None,
+        queued_context_items: None,
         estimated_api_cost: Default::default(),
         creator_subtree_estimated_api_cost: Default::default(),
         work_status: Default::default(),

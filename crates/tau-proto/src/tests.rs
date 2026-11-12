@@ -1831,6 +1831,7 @@ fn representative_events() -> Vec<Event> {
             },
             context: AgentContextStats::default(),
             inner_turns_total: None,
+            queued_context_items: None,
             estimated_api_cost: Default::default(),
             creator_subtree_estimated_api_cost: Default::default(),
             work_status: Default::default(),
@@ -5590,6 +5591,7 @@ fn agent_stats_updated_serde_round_trip() {
             percent_used: Some(21),
         },
         inner_turns_total: Some(123),
+        queued_context_items: None,
         estimated_api_cost: Default::default(),
         creator_subtree_estimated_api_cost: Default::default(),
     };

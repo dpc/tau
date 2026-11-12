@@ -2302,6 +2302,7 @@ impl Harness {
                     return None;
                 }
                 Some(crate::agent::PendingMessageWake {
+                    ui_context_item: tau_proto::QueuedContextItem::from_event(&record.event),
                     source,
                     node_id,
                     activation_observation: None,

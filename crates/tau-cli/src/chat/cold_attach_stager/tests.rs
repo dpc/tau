@@ -205,6 +205,7 @@ fn agent_stats(agent_id: &str) -> Event {
         tools: Default::default(),
         context: Default::default(),
         inner_turns_total: None,
+        queued_context_items: None,
         estimated_api_cost: Default::default(),
         creator_subtree_estimated_api_cost: Default::default(),
     })

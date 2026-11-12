@@ -1908,6 +1908,7 @@ impl Harness {
                 .dispatch
                 .pending_message_wakes
                 .push_back(crate::agent::PendingMessageWake {
+                    ui_context_item: tau_proto::QueuedContextItem::from_event(event),
                     source: wake_source,
                     node_id: outcome.folded_node_id,
                     activation_observation: Some(activation),
@@ -1927,6 +1928,7 @@ impl Harness {
             received_at,
             event.delivery_delay(),
         );
+        self.emit_agent_stats_updated(&cid);
         if delayed {
             self.process_new_notification_delivery(admitted_at);
         } else {

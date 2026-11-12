@@ -6,6 +6,63 @@ use super::*;
 use crate::agent::PendingCancel;
 use crate::harness::start_coordinator::StartPhase;
 
+/// Subscribes a real UI sink to current and future complete scheduler
+/// snapshots.
+fn ui_stats(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
+    let frames = connect_test_client(h, "queue-ui", tau_proto::ClientKind::Ui);
+    let selector = EventSelector::Exact(tau_proto::EventName::AGENT_STATS_UPDATED);
+    h.complete_subscription(
+        &crate::test_connection_id("queue-ui"),
+        vec![selector.clone()],
+        vec![selector],
+    )
+    .expect("subscribe UI stats");
+    drive_harness_until_history_complete(h);
+    frames
+}
+
+/// Checks delivered UI state against current scheduler ownership, not just an
+/// intermediate snapshot that a subscriber may never receive.
+fn assert_ui_queue(
+    h: &Harness,
+    frames: &Arc<Mutex<Vec<RoutedFrame>>>,
+    target: &AgentId,
+    expected: &[&str],
+) {
+    let cid = &h.agent_runtime.agent_registry.agent_routes[target];
+    let current = h.agent_stats_snapshot(cid).expect("loaded snapshot");
+    let delivered = frames
+        .lock()
+        .expect("UI frames")
+        .iter()
+        .rev()
+        .find_map(|frame| match peel_inner_event(&frame.frame) {
+            Some(Event::AgentStatsUpdated(stats)) if &stats.agent_id == target => {
+                Some(stats.clone())
+            }
+            _ => None,
+        })
+        .expect("delivered UI snapshot");
+    assert_eq!(delivered.queued_context_items, current.queued_context_items);
+    let mut actual = current
+        .queued_context_items
+        .expect("authoritative scheduler")
+        .into_iter()
+        .filter_map(|item| match item {
+            tau_proto::QueuedContextItem::ExternalMessage {
+                publisher,
+                message_id,
+            } => {
+                assert_eq!(publisher.as_str(), "gccp");
+                Some(message_id.as_str().to_owned())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    actual.sort();
+    assert_eq!(actual, expected);
+}
+
 /// Query through real ingress and inspect only the requester-directed result.
 fn query(
     h: &mut Harness,
@@ -44,6 +101,56 @@ fn snapshot(ids: &[&str]) -> Pending {
     }
 }
 
+/// Pull-only inter-agent input remains visibly queued until its own branch is
+/// selected; retiring it publishes an empty UI snapshot without provider work.
+#[test]
+fn queued_context_snapshot_tracks_received_agent_message() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let target = ensure_test_user_agent(&mut h);
+    let ui = ui_stats(&mut h);
+    let cid = h.agent_runtime.agent_registry.agent_routes[&target].clone();
+    let message_id = tau_proto::AgentMessageId::parse("queued-agent-message").expect("message id");
+    h.publish_for_agent(
+        &cid,
+        Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+            delivery_delay: Some(Duration::MAX),
+            message_id: message_id.clone(),
+            sender_id: crate::parse_agent_id("sender"),
+            sender_session_id: None,
+            cli_origin: None,
+            recipient_id: target.clone(),
+            kind: tau_proto::AgentMessageKind::Message,
+            watch_provider_status: None,
+            watch_work_status: None,
+            watch_long_wait: None,
+            watch_lifecycle: None,
+            sender_notice: None,
+            recipient_notice: None,
+            peer_review: None,
+            message: "passive inter-agent input".to_owned().into(),
+        }),
+    );
+    assert_eq!(
+        h.agent_stats_snapshot(&cid)
+            .expect("stats")
+            .queued_context_items,
+        Some(vec![tau_proto::QueuedContextItem::AgentMessage {
+            message_id
+        }])
+    );
+    let head = h.agent_runtime.agent_registry.agents[&cid]
+        .identity
+        .head
+        .expect("message head");
+    h.acknowledge_message_wakes_through(&cid, tau_proto::AgentHead::Node(head));
+    assert_ui_queue(&h, &ui, &target, &[]);
+    assert_eq!(
+        event_log_count(&h, |event| matches!(event, Event::AgentPromptCreated(_))),
+        0
+    );
+}
+
 /// Passive/future inputs count once, caller claims cannot choose a publisher,
 /// and selection frees ownership without deleting retained acceptance evidence.
 #[test]
@@ -51,6 +158,7 @@ fn pending_snapshot_is_scoped_unique_and_reconciles_selection() {
     let tmp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     let target = ensure_test_user_agent(&mut h);
+    let ui = ui_stats(&mut h);
     let frames = bridge(&mut h);
     let other = connect_ready_configured_extension(
         &mut h,
@@ -80,6 +188,7 @@ fn pending_snapshot_is_scoped_unique_and_reconciles_selection() {
         query(&mut h, &frames, "accept-bridge", &target),
         snapshot(&["future", "passive"])
     );
+    assert_ui_queue(&h, &ui, &target, &["future", "passive"]);
     assert!(
         !other
             .lock()
@@ -100,6 +209,7 @@ fn pending_snapshot_is_scoped_unique_and_reconciles_selection() {
         query(&mut h, &frames, "accept-bridge", &target),
         snapshot(&[])
     );
+    assert_ui_queue(&h, &ui, &target, &[]);
     let mut duplicate = request(&h, &target, "after-selection");
     duplicate.report.message_id = tau_proto::MessageFactId::new("passive");
     duplicate.report.delivery_delay = Some(Duration::MAX);
@@ -133,10 +243,12 @@ fn pending_snapshot_survives_restart_reconnect_and_hot_history_eviction() {
         quiet_provider_harness_with_start_reason(tmp.path(), tau_proto::SessionStartReason::Resume)
             .expect("resume");
     let frames = bridge(&mut h);
+    let ui = ui_stats(&mut h);
     assert_eq!(
         query(&mut h, &frames, "accept-bridge", &target),
         snapshot(&["stable-message"])
     );
+    assert_ui_queue(&h, &ui, &target, &["stable-message"]);
     h.session_runtime
         .agent_store
         .evict_agent_history(&target, None)
@@ -223,6 +335,7 @@ fn pending_snapshot_tracks_dormant_branches_without_provider_send() {
     let tmp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     let target = ensure_test_user_agent(&mut h);
+    let ui = ui_stats(&mut h);
     let frames = bridge(&mut h);
     let mut input = request(&h, &target, "branch");
     input.report.delivery_delay = Some(Duration::MAX);
@@ -254,11 +367,13 @@ fn pending_snapshot_tracks_dormant_branches_without_provider_send() {
         .head
         .expect("sibling head");
     h.acknowledge_message_wakes_through(&cid, tau_proto::AgentHead::Node(sibling));
+    assert_ui_queue(&h, &ui, &target, &["stable-message"]);
     assert_eq!(
         query(&mut h, &frames, "accept-bridge", &target),
         snapshot(&["stable-message"])
     );
     h.acknowledge_message_wakes_through(&cid, tau_proto::AgentHead::Node(branch));
+    assert_ui_queue(&h, &ui, &target, &[]);
     assert_eq!(
         query(&mut h, &frames, "accept-bridge", &target),
         snapshot(&[])
@@ -276,6 +391,7 @@ fn pending_snapshot_no_model_retirement_does_not_require_provider_send() {
     let tmp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     let target = ensure_test_user_agent(&mut h);
+    let ui = ui_stats(&mut h);
     let frames = bridge(&mut h);
     let mut input = request(&h, &target, "future");
     input.report.delivery_delay = Some(Duration::from_secs(60));
@@ -288,6 +404,7 @@ fn pending_snapshot_no_model_retirement_does_not_require_provider_send() {
     h.config.selected_model = None;
     h.process_notification_delivery_deadlines_at(Instant::now() + Duration::from_secs(120));
     h.try_advance_queue();
+    assert_ui_queue(&h, &ui, &target, &[]);
     assert_eq!(
         query(&mut h, &frames, "accept-bridge", &target),
         snapshot(&[])

@@ -349,6 +349,9 @@ impl Harness {
                     .dispatch
                     .pending_message_wakes
                     .push_back(crate::agent::PendingMessageWake {
+                        ui_context_item: Some(tau_proto::QueuedContextItem::AgentMessage {
+                            message_id: message.message_id.clone(),
+                        }),
                         source: wake_source,
                         node_id: outcome.folded_node_id,
                         activation_observation: Some(activation),
@@ -371,6 +374,7 @@ impl Harness {
                 Some(outcome.observation_id),
                 None,
             );
+            self.emit_agent_stats_updated(&cid);
             if delayed {
                 self.process_new_notification_delivery(Instant::now());
             } else {
@@ -435,6 +439,9 @@ impl Harness {
                 .expect("selected start operation remains");
             operation.pending.pending_agent_message_wakes.push_back(
                 crate::agent::PendingMessageWake {
+                    ui_context_item: Some(tau_proto::QueuedContextItem::AgentMessage {
+                        message_id: message.message_id.clone(),
+                    }),
                     source: wake_source.clone(),
                     node_id: outcome.folded_node_id,
                     activation_observation: Some(tau_proto::ObservationId::random()),
@@ -504,12 +511,19 @@ impl Harness {
                     .collect()
             })
             .unwrap_or_default();
+        let mut ui_queue_changed = false;
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.dispatch.pending_replay_activation = false;
             agent.dispatch.pending_message_wakes.retain(|wake| {
-                wake.node_id
-                    .is_none_or(|node_id| !branch.contains(&node_id))
+                let retained = wake
+                    .node_id
+                    .is_none_or(|node_id| !branch.contains(&node_id));
+                ui_queue_changed |= !retained && wake.ui_context_item.is_some();
+                retained
             });
+        }
+        if ui_queue_changed {
+            self.emit_agent_stats_updated(cid);
         }
     }
 

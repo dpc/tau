@@ -1191,6 +1191,14 @@ impl Harness {
             })
         });
         Some(AgentStatsUpdated {
+            queued_context_items: Some(
+                agent
+                    .dispatch
+                    .pending_message_wakes
+                    .iter()
+                    .filter_map(|wake| wake.ui_context_item.clone())
+                    .collect(),
+            ),
             session_id: self.session_runtime.current_session_id.clone(),
             agent_id: stable_agent_id.clone(),
             work_status: tau_proto::WorkStatusSnapshot::new(

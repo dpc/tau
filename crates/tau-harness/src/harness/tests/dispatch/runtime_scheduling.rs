@@ -2340,6 +2340,7 @@ fn randomized_streaming_runnable_selection_matches_collecting_reference() {
                 if node_id.is_some() || (wake_index == 3 && random.is_multiple_of(17)) {
                     agent.dispatch.pending_message_wakes.push_back(
                         path_crate_agent::PendingMessageWake {
+                            ui_context_item: None,
                             source: path_crate_agent::PendingMessageWakeSource::MessageFact {
                                 durable_event_seq: tau_core::PersistedAgentEventSeq::new(
                                     (case * agents.len() + index + wake_index) as u64,

@@ -22,11 +22,13 @@ mod artifact;
 mod bridge_receiver;
 mod message_acceptance;
 mod message_pending;
+mod queued_context_item;
 pub use message_acceptance::{
     MessageAcceptanceMode, MessageAcceptanceOutcome, MessageAcceptanceRequest,
     MessageAcceptanceResult,
 };
 pub use message_pending::{MessagePendingOutcome, MessagePendingRequest, MessagePendingResult};
+pub use queued_context_item::QueuedContextItem;
 mod build_identity;
 pub use build_identity::BuildIdentity;
 mod byte_count;
@@ -155,7 +157,7 @@ pub use tool_output_content::*;
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(25, 2);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(25, 3);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

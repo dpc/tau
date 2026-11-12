@@ -14,6 +14,55 @@ pub(super) const AGENT_MESSAGE_NAME_MAX_BYTES: usize = 192;
 /// Maximum bytes inspected at either end of a queued prompt.
 pub(super) const QUEUED_PROJECTION_WINDOW_BYTES: usize = 16 * 1024;
 
+/// Builds the shared synthetic queued suffix without inheriting message styles.
+pub(super) fn queued_marker(
+    theme: &tau_themes::Theme,
+    osc8_links: bool,
+) -> tau_cli_term::StyledText {
+    markdown_block_with_osc8(
+        theme,
+        tau_themes::names::USER_PROMPT_QUEUED_MARKER,
+        " (queued)",
+        osc8_links,
+    )
+    .content
+}
+
+/// Inserts a synthetic queue suffix at the end of the first logical line.
+pub(super) fn append_queued_marker(
+    text: &mut tau_cli_term::StyledText,
+    marker: tau_cli_term::StyledText,
+) {
+    let mut spans = Vec::new();
+    let mut marker = Some(marker);
+    for span in text.spans() {
+        if marker.is_some()
+            && let Some(newline) = span.text.find(['\r', '\n'])
+        {
+            let mut first = span.clone();
+            first.text.truncate(newline);
+            spans.push(first);
+            spans.extend(
+                marker
+                    .take()
+                    .expect("marker is present")
+                    .spans()
+                    .iter()
+                    .cloned(),
+            );
+            let mut rest = span.clone();
+            rest.text = rest.text[newline..].to_owned();
+            spans.push(rest);
+        } else {
+            spans.push(span.clone());
+        }
+    }
+    if let Some(marker) = marker {
+        spans.extend(marker.spans().iter().cloned());
+    }
+    *text = spans.into();
+}
+
 /// Returns the bounded first logical line of queued prompt text.
 pub(super) fn bounded_queued_line_start(text: &str) -> &str {
     let mut end = text.len().min(QUEUED_PROJECTION_WINDOW_BYTES);
@@ -65,7 +114,7 @@ pub(super) fn queued_prompt_projection(
     };
     let unabridged = (text.len() <= QUEUED_PROJECTION_WINDOW_BYTES).then(|| {
         let mut prompt = styled_prompt(text);
-        for span in styled_marker(" (queued)").spans() {
+        for span in queued_marker(theme, osc8_links).spans() {
             prompt.push(span.clone());
         }
         prompt
@@ -77,7 +126,7 @@ pub(super) fn queued_prompt_projection(
         first_omissions: vec![styled_prompt("   ┄"), styled_prompt("┄")],
         last_omissions: vec![styled_prompt("┄ "), styled_prompt("┄")],
         labels: vec![
-            styled_marker(" (queued)"),
+            queued_marker(theme, osc8_links),
             styled_marker(" (q)"),
             styled_marker("q"),
         ],

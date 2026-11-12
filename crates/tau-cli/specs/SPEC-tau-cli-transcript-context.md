@@ -72,6 +72,17 @@ display, but are never used as routing identities. Verbose mode restores the
 full existing projection. Live delivery, replay, and hidden transcripts use the
 same rule without changing provider context.
 
+The CLI appends `(queued)` to the first logical header line of incoming external
+base messages and received inter-agent messages while the complete harness
+`agent.stats_updated.queued_context_items` snapshot reports scheduler ownership.
+The annotation reuses the queued user-prompt marker style and updates in place
+in visible and hidden transcripts, including after catch-up and mode changes.
+Future-deadline, pull-only, and dormant-branch inputs remain queued until selection
+or explicit retirement. Outgoing records and external mutations without their own
+projected identity do not acquire the annotation; neither do records without
+snapshot evidence. This is UI state, not a change to message bodies or delivery
+policy.
+
 Internal prompt facts use their typed `submission_source` at the same live or
 replay position. `Extension { name }` renders once as an attributed message;
 typed `HarnessInternal` renders its plain payload in the dedicated

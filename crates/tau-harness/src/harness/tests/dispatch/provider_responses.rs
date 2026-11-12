@@ -2273,6 +2273,7 @@ fn provider_loss_keeps_standalone_checkpoint_uncertain_with_deferred_input() {
         .dispatch
         .pending_message_wakes
         .push_back(crate::agent::PendingMessageWake {
+            ui_context_item: None,
             source: path_crate_agent::PendingMessageWakeSource::MessageFact {
                 durable_event_seq: tau_core::PersistedAgentEventSeq::new(0),
                 identity: None,

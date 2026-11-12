@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 25.3 and source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.39.0 add
+optional `AgentStatsUpdated.queued_context_items` for incoming-message queue
+annotations. Older 25.x peers may omit or ignore it; ordinary message delivery
+still works without the annotation. The snapshot reports existing scheduler
+ownership without changing delivery policy, durable lifecycle, or journal
+framing. These source changes do not publish packages or activate a runtime.
+
 Source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.38.0 retain protocol 25.2.
 They change the public Rust projection API to allow a valid message fact with no
 model item: known-equal edits are suppressed without marking the canonical fact

@@ -35,6 +35,7 @@ fn wake(
     class: AgentMessageActivationClass,
 ) -> PendingMessageWake {
     PendingMessageWake {
+        ui_context_item: None,
         source: PendingMessageWakeSource::AgentMessageReceived {
             durable_event_seq: PersistedAgentEventSeq::new(sequence),
             activation_class: class,

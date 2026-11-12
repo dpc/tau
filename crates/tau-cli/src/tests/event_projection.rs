@@ -595,6 +595,7 @@ fn extension_replay_reconstructs_active_auto_without_overwriting_override() {
         tools: Default::default(),
         context: Default::default(),
         inner_turns_total: None,
+        queued_context_items: None,
         estimated_api_cost: Default::default(),
         creator_subtree_estimated_api_cost: Default::default(),
         work_status: Default::default(),

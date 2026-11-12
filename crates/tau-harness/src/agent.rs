@@ -358,6 +358,8 @@ pub(crate) enum AgentMessageActivationClass {
 /// One committed message activation and its transcript placement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PendingMessageWake {
+    /// Read-only incoming message identity retained for UI queue projection.
+    pub(crate) ui_context_item: Option<tau_proto::QueuedContextItem>,
     /// Typed durable source without cross-domain synthetic identifiers.
     pub(crate) source: PendingMessageWakeSource,
     /// Transcript node once tool-round adjacency permits materialization.

@@ -429,15 +429,7 @@ struct InternalPromptBlockEntry {
     projection: InternalPromptProjection,
 }
 
-/// An external message's two display projections retained for mode changes.
-struct ExternalMessageBlockEntry {
-    /// Position-stable block in its owning transcript.
-    block_id: tau_cli_term::BlockId,
-    /// Escaped metadata only; never includes message payload.
-    compact: String,
-    /// Original verbose projection, including the body.
-    verbose: String,
-}
+use queued_context::ExternalMessageBlockEntry;
 
 /// Typed human projection of one model-facing internal prompt.
 enum InternalPromptProjection {
@@ -2071,9 +2063,18 @@ impl EventRenderer {
                 crate::list_agents::agent_completion_status(updated),
             );
         }
+        let queue_changed = self
+            .watches
+            .agent_stats
+            .get(&updated.agent_id)
+            .and_then(|stats| stats.queued_context_items.as_ref())
+            != updated.queued_context_items.as_ref();
         self.watches
             .agent_stats
             .insert(updated.agent_id.clone(), updated.clone());
+        if queue_changed {
+            self.refresh_queued_message_blocks();
+        }
         self.watches.agent_estimated_api_costs.record(
             updated.agent_id.clone(),
             AgentCostSnapshot::new(
@@ -3244,7 +3245,11 @@ impl EventRenderer {
         for entry in &self.transcript.history.external_message_history {
             self.resources.handle.set_block(
                 entry.block_id,
-                self.external_message_block(&entry.compact, &entry.verbose),
+                self.external_message_block(
+                    &entry.compact,
+                    &entry.verbose,
+                    entry.queue_owner.as_ref(),
+                ),
             );
         }
         self.rerender_live_thinking();
@@ -5595,6 +5600,10 @@ impl EventRenderer {
     /// Removes live navigation/status without discarding retained transcript
     /// identity or taking over this attachment's explicit selection.
     fn forget_agent_runtime(&mut self, agent_id: &tau_proto::AgentId) {
+        if let Some(stats) = self.watches.agent_stats.get_mut(agent_id) {
+            stats.queued_context_items = None;
+        }
+        self.refresh_queued_message_blocks();
         if let Ok(mut navigation) = self.discovery.agent_navigation.lock() {
             navigation.unload(agent_id);
         }
@@ -6151,63 +6160,6 @@ impl EventRenderer {
         true
     }
 
-    /// Render one committed message fact in the current containing view.
-    fn handle_message_fact_event(&mut self, event: &Event) -> bool {
-        let target_context =
-            crate::message_fact_render::target_agent_id(event).is_some_and(|target| {
-                let path_crate_message_fact_render::MessageFactTarget::Valid(agent_id) = target
-                else {
-                    return false;
-                };
-                self.selection.displayed_agent_id.as_ref() == Some(&agent_id)
-            });
-        let target_context = if target_context {
-            path_crate_message_fact_render::MessageFactTargetContext::Implied
-        } else {
-            path_crate_message_fact_render::MessageFactTargetContext::Explicit
-        };
-        let Some(verbose) = crate::message_fact_render::render(event, target_context, true) else {
-            return false;
-        };
-        let compact = crate::message_fact_render::render(event, target_context, false)
-            .expect("both projections recognize the same message facts");
-        self.print_external_message("message-fact", compact, verbose);
-        true
-    }
-
-    /// Retain both human projections without changing canonical message data.
-    fn print_external_message(&mut self, label: &str, compact: String, verbose: String) {
-        let block_id = self
-            .resources
-            .handle
-            .print_output(label, self.external_message_block(&compact, &verbose));
-        self.transcript
-            .history
-            .external_message_history
-            .push(ExternalMessageBlockEntry {
-                block_id,
-                compact,
-                verbose,
-            });
-    }
-
-    /// Compact external messages occupy one width-adaptive row, including after
-    /// a terminal resize; verbose messages retain the full existing rendering.
-    fn external_message_block(&self, compact: &str, verbose: &str) -> tau_cli_term::StyledBlock {
-        if self.presentation.verbose_mode {
-            return self.submitted_message_fact_block(verbose.to_owned());
-        }
-        let block = self.submitted_message_fact_block(compact.to_owned());
-        let mut line = tau_cli_term::PriorityLine::new();
-        line.push_truncated(
-            tau_cli_term::PriorityLinePriority::new(0),
-            tau_cli_term::PriorityLineAlignment::Left,
-            block.content.clone(),
-            tau_cli_term::PriorityLineTruncation::new(1, usize::MAX),
-        );
-        block.priority_line(line)
-    }
-
     fn trace_unhandled_event(event: &Event) {
         tracing::trace!(
             target: "tau_cli::ui",
@@ -6252,6 +6204,29 @@ impl EventRenderer {
     }
 
     fn render_agent_message_block_with_local_names(
+        &self,
+        event: &Event,
+        use_local_names: bool,
+    ) -> tau_cli_term::StyledBlock {
+        let mut block = self.render_unqueued_agent_message_block(event, use_local_names);
+        if let Event::AgentMessageReceived(message) = event
+            && let Some(item) = tau_proto::QueuedContextItem::from_event(event)
+            && self.context_item_is_queued(&message.recipient_id, &item)
+            && !block.content.is_empty()
+        {
+            prompt_projection::append_queued_marker(
+                &mut block.content,
+                prompt_projection::queued_marker(
+                    &self.resources.theme,
+                    self.presentation.osc8_links,
+                ),
+            );
+        }
+        block
+    }
+
+    /// Renders message content before applying transient scheduler annotations.
+    fn render_unqueued_agent_message_block(
         &self,
         event: &Event,
         use_local_names: bool,
@@ -6874,7 +6849,7 @@ impl EventRenderer {
                     tau_proto::visible_escape_metadata(name.as_str())
                 );
                 let verbose = format!("{compact}:\n{text}");
-                self.print_external_message("extension-prompt", compact, verbose);
+                self.print_external_message("extension-prompt", compact, verbose, None);
                 true
             }
             tau_proto::PromptSubmissionSource::HarnessInternal
@@ -6911,7 +6886,7 @@ impl EventRenderer {
                     "External `{}` message",
                     tau_proto::visible_escape_metadata(name.as_str())
                 );
-                self.external_message_block(&compact, &format!("{compact}:\n{text}"))
+                self.external_message_block(&compact, &format!("{compact}:\n{text}"), None)
             }
             tau_proto::PromptSubmissionSource::HarnessInternal
             | tau_proto::PromptSubmissionSource::DelegatedTask
@@ -9974,6 +9949,7 @@ mod native_tool_activity;
 mod prepared_renderer_event;
 mod presentation_facts;
 mod prompt_projection;
+mod queued_context;
 mod queued_prompt_cancellation;
 pub(crate) mod renderer_state;
 pub(crate) mod selection_intent;

@@ -3271,6 +3271,12 @@ pub enum AgentNavigationMode {
 /// Complete operational snapshot for one loaded agent.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentStatsUpdated {
+    /// Incoming messages still owned by the scheduler, including deferred,
+    /// pull-only, and dormant-branch inputs. Absence means unavailable
+    /// evidence. Selection or explicit retirement removes an item, not
+    /// provider success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_context_items: Option<Vec<crate::QueuedContextItem>>,
     /// Session that owns this transient agent runtime state.
     pub session_id: SessionId,
     /// Agent described by this snapshot.
