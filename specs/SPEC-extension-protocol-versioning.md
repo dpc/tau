@@ -8,6 +8,14 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 25.1 and source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.36.0 add
+optional receipt-relative delivery advice and requester-directed current
+scheduler-pending reconciliation. Omission retains source defaults; exact
+`Duration::MAX` means pull-only. Only adopting bridges send the new RPC, and the response goes only to its
+requester. Unrelated 25.x extensions need no coordinated rebuild. New consumers assume the updated core, with no feature negotiation or
+old-core fallback. Core must precede adopters; source version changes do not
+publish packages or activate a runtime.
+
 Protocol 25.0 and source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.35.0
 classify model context independently of envelope presentation and provider wire
 roles. The contract requires authority on trusted spans and internal text,

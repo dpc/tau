@@ -20,7 +20,7 @@ harness to publish events with `emit`; the harness delivers events to peers with
 
 ## Message-fact publication
 
-The protocol has no special transport-message RPC family. Bridges publish
+The ordinary report path has no transport-send RPC family. Bridges publish
 transient `message.*_reported` events through ordinary `emit`. After a report
 commits and broadcasts, the harness stamps the authenticated extension's
 required configured instance name and publishes the corresponding canonical
@@ -29,9 +29,9 @@ durable `message.delivered`, `message.edited`, `message.deleted`,
 
 This keeps point-to-point protocol messages distinct from durable bus facts:
 `emit` is a request to publish the transient report; the later canonical
-`message.*` event is the persisted semantic record. There is no message-specific
-result or synchronous commit acknowledgement. Transport admission, duplicate
-suppression, native routing, replies, proactive destinations, remote-send
+`message.*` event is the persisted semantic record. Ordinary reports have no
+message-specific result or synchronous commit acknowledgement. Transport
+admission, duplicate suppression, native routing, replies, proactive destinations, remote-send
 policy, and retries remain inside the bridge extension.
 
 External parties may carry independent optional `sender_auth` evidence and an
@@ -43,6 +43,26 @@ For a successful remote send, an extension normally emits
 later derives both canonical facts. Remote acceptance, canonical fact
 persistence, and tool completion are not one transaction and the fact is not a
 generic delivery/read receipt.
+
+Configured `MessageBridge` peers can instead submit one incoming message through
+`message_acceptance_request`, receiving a requester-directed
+`message_acceptance_result`. This opt-in path stamps the configured publisher,
+publishes one canonical delivered fact, and deduplicates marked IDs against
+retained acceptance. It neither loads nor starts a recipient. Accepted means
+semantic input ownership, not filesystem durability, provider send or model
+consumption. ExistingOnly confirms retained retries without admitting new input.
+
+Protocol 25.1 adds `message_pending_request` and directed
+`message_pending_result`. The query names the current session and one recipient,
+not a publisher. Core derives publisher identity from the configured connection
+and returns its current scheduler-owned delivered-message IDs, unique and sorted,
+or an explicit Unknown/Rejected result. It does not publish an event or load
+journals.
+Snapshots cover passive/future/deferred/dormant obligations; selection or
+retirement can remove IDs without a provider send. A query cannot settle
+unresolved acceptance and must not clear acceptances received after query
+submission. See [source delivery](source-delivery.md) for the SDK, accounting
+and core-first rollout.
 
 Type definitions live in
 [`crates/tau-proto/src/messages.rs`](../crates/tau-proto/src/messages.rs). For

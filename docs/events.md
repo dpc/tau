@@ -46,10 +46,11 @@ Valid committed canonical incoming facts immediately request one payload-free
 live activation and project as escaped `<message event="…">` user context
 when branch placement permits.
 `message.sent` projects as assistant context and never activates by itself.
-Replay reconstructs the same projection without waking the agent or restoring
-extension-private authority. A malformed or unavailable target cannot veto
-persistence; deterministic projection failures remain visible as bounded
-diagnostics without exposing fact text or extension data.
+Replay reconstructs the same projection and uncovered scheduler wakes: finite
+advice becomes immediately ready, while exact `Duration::MAX` remains pull-only.
+It does not restore extension-private authority. A malformed or unavailable
+target cannot veto persistence; deterministic projection failures remain visible
+as bounded diagnostics without exposing fact text or extension data.
 
 Delivered and edited facts may carry optional descriptive `reply_context`.
 Shared projection keeps the admitted body in `message` and renders supplied
@@ -859,8 +860,10 @@ transient runtime observations and never enter semantic replay. See
   `Duration::MAX` is pull-only, and other durations replace the defaults.
   Local agent-message and watch publication preserves enqueue receipt through
   interception and pending start; CLI publication preserves decoded-frame receipt.
-  Pending start retains the receipt-based schedule. Peer authentication and
-  retained review/release propagation remain incomplete.
+  Pending start retains the receipt-based schedule. Remote callback authentication
+  binds source advice and preserves the receiver's decoded-frame receipt.
+  Retained review release keeps the original live receipt and advice. On cold
+  release, finite advice becomes ready and MAX stays pull-only.
   Optional `peer_review`
   distinguishes inbound and outbound main reviews, separate local decision
   notices, and released worker receives linked to the main journal's durable

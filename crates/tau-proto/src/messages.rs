@@ -1715,6 +1715,8 @@ pub enum HarnessInputMessage {
     /// Opt-in canonical acceptance with retained-history message ID
     /// deduplication.
     MessageAcceptanceRequest(Box<crate::MessageAcceptanceRequest>),
+    /// Inspect the authenticated publisher's current recipient scheduler state.
+    MessagePendingRequest(crate::MessagePendingRequest),
     /// Directed shared original-byte artifact transfer, never a journal event.
     ArtifactRequest(crate::ArtifactRequest),
     /// Local CLI ingress without peer callback authentication.
@@ -1755,6 +1757,8 @@ impl HarnessInputMessage {
 pub enum HarnessOutputMessage {
     /// Directed completion of an opt-in canonical message acceptance attempt.
     MessageAcceptanceResult(crate::MessageAcceptanceResult),
+    /// Requester-directed current scheduler ownership, never a bus event.
+    MessagePendingResult(crate::MessagePendingResult),
     Configure(Configure),
     SessionAccepted(SessionAccepted),
     Disconnect(Disconnect),

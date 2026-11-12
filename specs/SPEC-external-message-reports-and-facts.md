@@ -8,15 +8,6 @@ XMPP bridges. Older producer versions may still append a textual suffix; stored
 suffixes are not extracted or migrated.
 Updating Tau alone does not deploy or activate those producer changes.
 
-Receipt-based `delivery_delay` is an unpublished source foundation for incoming
-external reports and facts, directed message acceptance, and queued UI/internal
-prompts, including timer producers, and local/CLI agent-message publication.
-Local watch publication also retains receipt timing. Peer authentication,
-retained review/release, the unified message-tool option, scheduler-pending reconciliation, SDK
-interfaces, and the additive minor protocol revision remain incomplete. New consumers assume
-the updated core; no old-core negotiation or fallback is planned. Do not publish
-or activate this interface as the complete source-advised delivery feature.
-
 ## Record justification
 
 The report-to-fact contract spans shared protocol DTOs, harness authority,
@@ -105,6 +96,37 @@ requires Configure protocol 23.2 or later in major 23 before sending; unknown or
 unsupported runtimes never receive a fallback ordinary report. Both modes first
 ship together in 23.2; an older host must not receive an existing-only field it
 could ignore and thereby admit new input.
+
+### Current scheduler-pending reconciliation
+
+`MessagePendingRequest` inspects one exact recipient in the current session.
+The configured connection must hold `MessageBridge` capability; the harness
+derives publisher identity from its configured name and checks current frame
+session/generation authority. It sends `MessagePendingResult` only to the
+requester, never to event subscribers or unrelated older extensions.
+
+`Snapshot` contains unique sorted delivered-message IDs owned by that publisher's
+existing scheduler wakes. It includes future, pull-only, deferred and dormant
+branch obligations and any accepted pending-start owner. Edits, deletions and
+reactions reference base IDs but do not create new delivered-message identities.
+The snapshot derives from current runtime owners. The harness captures identity
+from canonical data during live publication and initial cold reconstruction. It does
+not scan prunable history, load recipients or maintain a separate queue or ledger.
+
+Selection on the owning branch or explicit retirement removes an ID even if
+cancellation or missing models prevents provider send. An empty snapshot is not
+proof of delivery. Retained acceptance remains independent: a duplicate may be
+accepted after its scheduler obligation has gone. Cold recovery can restore
+uncovered obligations retired only in memory. Reconnect and restart therefore
+require a fresh snapshot, not a permanent consumed marker.
+
+Unavailable, unloaded, terminating or failed-start recipients return `Unknown`,
+not an empty snapshot. Invalid scope or authority returns `Rejected`. Neither
+result settles unresolved acceptance. Producers charge unresolved submissions
+and accepted pending IDs once per identity, retain their own payload sizes, and
+must not apply an older snapshot to submissions whose acceptance was unresolved
+at that query. Correlation and connection/session ownership fence stale replies.
+See the [consumer guide](../docs/source-delivery.md) for ordering and rollout.
 
 ### Shared fact schema
 

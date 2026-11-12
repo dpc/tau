@@ -626,6 +626,7 @@ fn handle_harness_message(
         | HarnessOutputMessage::ExtensionDataResult(_)
         | HarnessOutputMessage::BridgeReceiverResult(_)
         | HarnessOutputMessage::MessageAcceptanceResult(_)
+        | HarnessOutputMessage::MessagePendingResult(_)
         | HarnessOutputMessage::ArtifactResult(_)
         | HarnessOutputMessage::CliMessageResult(_)
         | HarnessOutputMessage::ExternalAgentMessageResult(_)

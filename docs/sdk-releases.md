@@ -53,6 +53,28 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Unpublished source SDK 0.36.0: receipt-based delivery advice
+
+`dpc-tau-proto` and `dpc-tau-client` **0.36.0** use protocol **25.1**.
+The client pins proto `=0.36.0`. These versions indicate source readiness, not
+registry publication, deployment or runtime activation.
+
+Typed recipient input supports optional `delivery_delay: Option<Duration>`.
+The harness queues immediately, resolves finite advice from receipt, and coalesces
+eligible context when an authorized activation runs. Exact MAX is pull-only;
+omission keeps source defaults. Timers explicitly choose zero after firing.
+
+`MessageAcceptanceClient::start_pending_request(session_id, agent_id)` returns
+correlation for the manual loop's `MessagePendingResult`. Its publisher-scoped
+snapshot reflects current scheduler ownership, not provider delivery or retained
+acceptance. The [consumer guide](source-delivery.md) covers unresolved accounting,
+reconnects, native bridge policy and the complete core ingress boundary.
+
+Deploy updated core before adopting consumers. Publish proto then client only when
+authorized, and migrate GCCP, Slack and remaining producers separately. The
+additive minor lets unrelated 25.x extensions continue without a coordinated
+rebuild. New consumers assume the new core; no negotiation or fallback was added.
+
 ### Published SDK 0.35.0: coherent context producers and authority
 
 `dpc-tau-proto` and `dpc-tau-client` **0.35.0** use protocol **25.0**.

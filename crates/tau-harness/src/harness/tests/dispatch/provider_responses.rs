@@ -2275,6 +2275,7 @@ fn provider_loss_keeps_standalone_checkpoint_uncertain_with_deferred_input() {
         .push_back(crate::agent::PendingMessageWake {
             source: path_crate_agent::PendingMessageWakeSource::MessageFact {
                 durable_event_seq: tau_core::PersistedAgentEventSeq::new(0),
+                identity: None,
             },
             node_id: None,
             activation_observation: None,

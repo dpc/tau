@@ -3,6 +3,50 @@ use std::num::NonZeroU64;
 
 use super::*;
 
+/// The SDK reuses the ordinary writer and returns unique correlations without
+/// feature negotiation or a second receive loop.
+#[test]
+fn pending_requests_share_the_ready_writer() {
+    let (sender, receiver) = crate::writer_thread::writer_channel();
+    let handle = ClientHandle::new(sender);
+    let writer = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        crate::writer_thread::run_writer(&mut bytes, receiver).expect("writer");
+        bytes
+    });
+    handle.send_ready(None).expect("ready");
+    let client = MessageAcceptanceClient::new(handle.clone());
+    let session: SessionId = "session".parse().expect("session");
+    let agent: tau_proto::AgentId = "agent".parse().expect("agent");
+    let first = client
+        .start_pending_request(session.clone(), agent.clone())
+        .expect("query");
+    let second = client
+        .start_pending_request(session.clone(), agent.clone())
+        .expect("query");
+    assert_ne!(first, second);
+    handle.shutdown().expect("shutdown");
+    let mut reader =
+        tau_proto::HarnessInputReader::new(Cursor::new(writer.join().expect("writer")));
+    assert!(matches!(
+        reader.read_message().expect("ready"),
+        Some(HarnessInputMessage::Ready(_))
+    ));
+    for request_id in [first, second] {
+        assert_eq!(
+            reader.read_message().expect("query"),
+            Some(HarnessInputMessage::MessagePendingRequest(
+                tau_proto::MessagePendingRequest {
+                    request_id,
+                    session_id: session.clone(),
+                    agent_id: agent.clone()
+                }
+            ))
+        );
+    }
+    assert!(reader.read_message().expect("EOF").is_none());
+}
+
 /// Both entry points enforce version support before enqueueing. Supported
 /// callers share correlation and emit distinct policies through one wire API.
 #[test]

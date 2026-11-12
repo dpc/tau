@@ -253,6 +253,28 @@ impl InferenceCheckpointOwner {
     }
 }
 
+/// Compact delivered-message identity owned by an existing scheduler wake.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PendingMessageIdentity {
+    /// Harness-stamped configured publisher, not a report's claimed identity.
+    pub(crate) publisher: tau_proto::MessagePublisherId,
+    /// Publisher-local delivered-message ID.
+    pub(crate) message_id: tau_proto::MessageFactId,
+}
+
+impl PendingMessageIdentity {
+    /// Capture identity while canonical data is available, before hot pruning.
+    pub(crate) fn from_event(event: &tau_proto::Event) -> Option<Self> {
+        let tau_proto::Event::MessageDelivered(message) = event else {
+            return None;
+        };
+        Some(Self {
+            publisher: message.publisher_extension_id.clone(),
+            message_id: message.message_id.clone(),
+        })
+    }
+}
+
 /// Typed source of one committed message activation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PendingMessageWakeSource {
@@ -278,6 +300,9 @@ pub(crate) enum PendingMessageWakeSource {
     MessageFact {
         /// Sequence of the canonical raw fact in the owning agent log.
         durable_event_seq: tau_core::PersistedAgentEventSeq,
+        /// Delivered-message identity retained independently of prunable
+        /// history.
+        identity: Option<PendingMessageIdentity>,
     },
 }
 
@@ -288,7 +313,9 @@ impl PendingMessageWakeSource {
             Self::AgentMessageReceived {
                 durable_event_seq, ..
             }
-            | Self::MessageFact { durable_event_seq }
+            | Self::MessageFact {
+                durable_event_seq, ..
+            }
             | Self::ToolOutput {
                 durable_event_seq, ..
             } => *durable_event_seq,

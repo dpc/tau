@@ -13,6 +13,11 @@ Retained identity is folded from that fact and shares its asynchronous crash-los
 risk; the private
 result acknowledges semantic acceptance, not filesystem durability or execution.
 It neither provisions recipients nor changes the default report path.
+The separate pending query returns the publisher’s existing loaded scheduler
+ownership only to the requester. It does not report retained acceptance or provider
+consumption.
+Wake-owned identities survive hot-history pruning and are reconstructed at load;
+there is no second delivery ledger or journal-loading query.
 The exact shared behavior is specified by
 [SPEC-external-message-reports-and-facts](SPEC-external-message-reports-and-facts.md);
 the underlying publication contract is

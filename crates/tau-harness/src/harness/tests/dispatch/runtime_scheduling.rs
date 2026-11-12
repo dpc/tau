@@ -2344,6 +2344,7 @@ fn randomized_streaming_runnable_selection_matches_collecting_reference() {
                                 durable_event_seq: tau_core::PersistedAgentEventSeq::new(
                                     (case * agents.len() + index + wake_index) as u64,
                                 ),
+                                identity: None,
                             },
                             node_id,
                             activation_observation: None,

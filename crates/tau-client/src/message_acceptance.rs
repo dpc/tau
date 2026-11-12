@@ -28,6 +28,34 @@ impl MessageAcceptanceClient {
         Self { handle }
     }
 
+    /// Query this configured publisher's current scheduler-owned IDs after
+    /// Ready.
+    ///
+    /// Assumes protocol 25.1 core; there is no old-core fallback. The ordinary
+    /// receive loop receives `MessagePendingResult` with the returned
+    /// correlation. Keep unresolved submissions charged separately: a
+    /// snapshot cannot settle acceptance attempts still in flight. Merge
+    /// accepted pending IDs by ID, not by attempt, and retain their payload
+    /// sizes locally. Unknown, lost results and output errors are not
+    /// evidence of retirement or delivery.
+    pub fn start_pending_request(
+        &self,
+        session_id: SessionId,
+        agent_id: tau_proto::AgentId,
+    ) -> Result<String, ClientError> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let request_id = format!("message-pending-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        self.handle
+            .send_detached(HarnessInputMessage::MessagePendingRequest(
+                tau_proto::MessagePendingRequest {
+                    request_id: request_id.clone(),
+                    session_id,
+                    agent_id,
+                },
+            ))?;
+        Ok(request_id)
+    }
+
     /// Enqueue after Ready and return correlation for
     /// `MessageAcceptanceResult`.
     ///

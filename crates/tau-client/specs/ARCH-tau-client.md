@@ -8,6 +8,10 @@ its outcome unknown. Acceptance does not promise filesystem durability.
 `start_request` allows new acceptance; `start_existing_request` uses the same
 correlation and protocol guard but can only confirm retained input. This lets
 bridges decline new traffic while accepting a valid, authorized duplicate.
+`start_pending_request` uses the same writer and manual receive loop for
+requester-directed scheduler reconciliation. It assumes protocol 25.1 and does not negotiate features. The caller retains
+request scope and unresolved
+submissions; a snapshot cannot settle acceptance or prove provider delivery.
 
 `BridgeReceiverClient` shares the bounded detached writer and leaves correlated
 results in the manual receive loop. Shared opt-in config and versioned snapshot

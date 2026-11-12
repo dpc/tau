@@ -186,6 +186,14 @@ and reconstruction rather than relying on the harness to hide irrelevant facts.
 
 ## Client event boundary
 
+Configured message bridges can request a current publisher-scoped scheduler
+snapshot without publishing an event. Request scope is the exact current
+session/generation and recipient; responses go only to that configured connection.
+The read may overtake intercepted publication, so an empty snapshot cannot settle
+an unresolved acceptance attempt. The harness does not load a journal, replay, or dispatch to a model to answer it.
+The contract is
+[SPEC-external-message-reports-and-facts](../../../specs/SPEC-external-message-reports-and-facts.md#current-scheduler-pending-reconciliation).
+
 UI clients are local UI/control peers, not providers. Client `emit` intake must
 preserve provider ownership by routing provider-category events through the
 extension/provider event path, where provider-source and prompt-owner validation

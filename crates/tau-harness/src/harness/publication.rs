@@ -12,6 +12,7 @@ use super::prompt_runtime_state::{
 };
 use super::start_coordinator::StartPhase;
 use super::*;
+use crate::agent::PendingMessageIdentity;
 use crate::debug_log::DebugEventSensitivity;
 
 impl Harness {
@@ -1890,6 +1891,7 @@ impl Harness {
         let activation = tau_proto::ObservationId::random();
         let wake_source = path_crate_agent::PendingMessageWakeSource::MessageFact {
             durable_event_seq: outcome.seq,
+            identity: PendingMessageIdentity::from_event(event),
         };
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
             && !agent.dispatch.pending_message_wakes.iter().any(|wake| {
@@ -1897,6 +1899,7 @@ impl Harness {
                     wake.source,
                     crate::agent::PendingMessageWakeSource::MessageFact {
                         durable_event_seq: existing,
+                        ..
                     } if existing == outcome.seq
                 )
             })

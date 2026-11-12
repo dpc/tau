@@ -545,6 +545,9 @@ pub fn output_message_key(message: &HarnessOutputMessage) -> String {
         HarnessOutputMessage::MessageAcceptanceResult(_) => {
             "message.message_acceptance_result".to_owned()
         }
+        HarnessOutputMessage::MessagePendingResult(_) => {
+            "message.message_pending_result".to_owned()
+        }
         HarnessOutputMessage::CliMessageResult(_) => "message.cli_message_result".to_owned(),
         HarnessOutputMessage::ExternalAgentMessageResult(_) => {
             "message.external_agent_message_result".to_owned()
@@ -594,6 +597,7 @@ pub fn harness_input_message_name(message: &HarnessInputMessage) -> &'static str
         HarnessInputMessage::PeerSessionProbe(_) => "peer_session_probe",
         HarnessInputMessage::UiEnsureMainAgent => "ui_ensure_main_agent",
         HarnessInputMessage::MessageAcceptanceRequest(_) => "message_acceptance_request",
+        HarnessInputMessage::MessagePendingRequest(_) => "message_pending_request",
     }
 }
 

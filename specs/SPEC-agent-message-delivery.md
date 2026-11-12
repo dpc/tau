@@ -281,8 +281,9 @@ sequence to the typed node.
 
 The wake is payload-free. It may contain only closed runtime ownership data such
 as durable sequence, activation class, eventual node, and peer admission byte
-weight. It contains no body, display name, sender-authored instruction, route
-capability, or second authority claim.
+weight. External delivered-message wakes also retain their configured publisher
+and message ID for current scheduler reconciliation. It contains no body, display
+name, sender-authored instruction, route capability, or second authority claim.
 
 The harness queues input before applying runtime trigger readiness. Each approved
 source snapshots harness-owned idle, wait-any, and wait-tool monotonic deadlines;

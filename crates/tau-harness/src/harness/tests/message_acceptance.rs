@@ -8,6 +8,8 @@ use tau_proto::{MessageAcceptanceOutcome as Outcome, MessageAcceptanceRequest};
 use super::dispatch::event_log_count;
 use super::*;
 
+mod pending;
+
 /// Connect one authenticated publisher and retain its directed reply sink.
 fn bridge(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
     let frames =

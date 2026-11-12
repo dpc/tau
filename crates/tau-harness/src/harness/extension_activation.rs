@@ -1721,6 +1721,7 @@ impl Harness {
                         | HarnessInputMessage::ArtifactRequest(_)
                         | HarnessInputMessage::BridgeReceiverRequest(_)
                         | HarnessInputMessage::MessageAcceptanceRequest(_)
+                        | HarnessInputMessage::MessagePendingRequest(_)
                         | HarnessInputMessage::ExtensionDataRequest(_)
                         | HarnessInputMessage::UiDebugEventStatsRequest(_)
                         | HarnessInputMessage::UiShutdownRequest(_)
@@ -1745,6 +1746,10 @@ impl Harness {
                         )
                         | (
                             HarnessInputMessage::MessageAcceptanceRequest(_),
+                            ExtensionState::Ready,
+                        )
+                        | (
+                            HarnessInputMessage::MessagePendingRequest(_),
                             ExtensionState::Ready,
                         )
                         | (
@@ -2017,6 +2022,9 @@ impl Harness {
             }
             HarnessInputMessage::MessageAcceptanceRequest(request) => {
                 self.handle_message_acceptance_request(source_id, *request, admission);
+            }
+            HarnessInputMessage::MessagePendingRequest(request) => {
+                self.handle_message_pending_request(source_id, request, admission);
             }
             HarnessInputMessage::ArtifactRequest(request) => {
                 self.handle_artifact_request(source_id, request, admission);

@@ -1678,6 +1678,7 @@ mod image_admission;
 mod local_summary_continuation;
 mod main_agent;
 mod message_acceptance;
+mod message_pending;
 mod notification_delivery;
 mod operator_agent_unload;
 mod output_length_continuation_reducer;
@@ -3424,7 +3425,8 @@ impl Harness {
                 self.handle_ui_artifact_request(client_id, request);
                 Ok(ClientMessageDisposition::Continue)
             }
-            HarnessInputMessage::MessageAcceptanceRequest(_) => {
+            HarnessInputMessage::MessageAcceptanceRequest(_)
+            | HarnessInputMessage::MessagePendingRequest(_) => {
                 // Only configured extensions possess MessageBridge authority.
                 Ok(ClientMessageDisposition::Continue)
             }

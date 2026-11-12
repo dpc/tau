@@ -208,7 +208,8 @@ impl TestProtocolItem {
             HarnessOutputMessage::BridgeReceiverResult(message) => {
                 Self::Message(TestMessage::BridgeReceiverResult(message))
             }
-            HarnessOutputMessage::MessageAcceptanceResult(_) => {
+            HarnessOutputMessage::MessageAcceptanceResult(_)
+            | HarnessOutputMessage::MessagePendingResult(_) => {
                 panic!("message acceptance tests inspect directed frames")
             }
             HarnessOutputMessage::ArtifactResult(message) => {

@@ -78,6 +78,12 @@ metadata, never environment variables, files, or subprocess output.
 `dpc-tau-client` provides the shared runtime used by standalone Tau extensions and
 other harness protocol peers.
 
+For receipt-based input advice and publisher-scoped scheduler reconciliation,
+see the [source delivery consumer guide](../../docs/source-delivery.md).
+`MessageAcceptanceClient::start_pending_request` uses the existing bounded writer;
+the manual receive loop handles its correlated `MessagePendingResult`.
+The query assumes a protocol 25.1 core; it does not negotiate or fall back.
+
 Generic activity lease requests/results are available as typed event payloads.
 Subscribe to live results before sending acquire; require harness publisher
 attribution and matching session, owner, operation, and action before effects.

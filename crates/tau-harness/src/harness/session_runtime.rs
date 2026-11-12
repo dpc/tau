@@ -8,7 +8,7 @@ use super::prompt_runtime_state::{
     PendingUncertainSupersession, UncertainInferenceTerminal, UncertainSupersessionPhase,
 };
 use super::*;
-use crate::agent::DeliverySchedule;
+use crate::agent::{DeliverySchedule, PendingMessageIdentity};
 
 pub(super) const RESTORE_NOTICE_BODY_PREFIX: &str =
     "Previous session was interrupted and restored.";
@@ -2277,6 +2277,7 @@ impl Harness {
                             .filter(|projection| projection.activates_model)
                             .map(|_| PendingMessageWakeSource::MessageFact {
                                 durable_event_seq: record.seq,
+                                identity: PendingMessageIdentity::from_event(event),
                             })
                     }
                     _ => None,
