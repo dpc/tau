@@ -153,7 +153,7 @@ the fixed weekly pacing classifier from
 [SPEC-provider-quota-pacing](../../../specs/SPEC-provider-quota-pacing.md).
 It selects only an exact current/viewed `ModelId` binding, preserves provider
 timestamps during catch-up, keeps per-cycle hysteresis locally, and renders the
-single-cell glyph whose height shows remaining quota and whose color shows pacing.
+two-cell widget. Its horizontal fill shows remaining quota; its color shows pacing.
 The durable, content-free `agent.prompt_started` fact supplies the selected
 agent's model for live lifecycle tracking; the chat UI excludes it from its
 historical selectors.

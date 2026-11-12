@@ -1789,9 +1789,18 @@ ChatGPT profiles fetch the bounded full account quota snapshot from `/wham/usage
 and merge sparse in-band WebSocket `codex.rate_limits` observations. Quota
 telemetry is best-effort, starts after provider `Ready` in incremental
 background rounds, and never delays inference or consumes prompt retry budget.
-The one-cell status glyph uses height for remaining weekly quota and color for
-schedule position when the selected model's provider publishes quota current
-state. Tau uses neutral `?` when weekly state is absent, unbound, stale, expired,
+The two-cell widget fills horizontally to show remaining weekly quota and uses
+color to show schedule position when the selected model's provider publishes
+quota current state. It shows `▁▁` at zero and rounds positive values upward in
+6.25-percentage-point steps from `▏ ` to `██`. Half remaining is `█ `, and
+50.01% is `█▏`; a blank right cell still displays the widget background.
+Themes can set that background with `"status.quota": { bg: "#303030" }`.
+Built-in dark themes use `#303030`; the light theme uses `#e0e0e0`.
+The existing `status.quota.under`, `status.quota.aligned`, `status.quota.over`,
+`status.quota.danger`, and `status.quota.unknown` styles independently control
+pacing foregrounds and keep their previous defaults. For example,
+`"status.quota.aligned": { fg: "cyan" }` changes the aligned color.
+Tau uses neutral `?` when weekly state is absent, unbound, stale, expired,
 or timing-untrusted. It never guesses a colored claim from a default or sole
 account pool: colored state requires a fresh in-band binding of the exact
 `ModelId` and trustworthy weekly timing, and expires rather than locally resetting

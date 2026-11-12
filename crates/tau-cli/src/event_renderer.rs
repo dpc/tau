@@ -1046,6 +1046,25 @@ fn status_chip(
     tau_cli_term::Span::new(text, tau_cli_term::resolve::resolve(theme, style)).into()
 }
 
+/// Paints the entire quota widget, including unfilled cells, on its theme
+/// background.
+fn quota_status_chip(
+    theme: &tau_themes::Theme,
+    style: &str,
+    glyph: &str,
+) -> tau_cli_term::StyledText {
+    use tau_themes::{SpanTree, ThemedText, names};
+
+    let mut text = ThemedText::new();
+    let background = text.add_style(names::STATUS_QUOTA);
+    let foreground = text.add_style(style);
+    text.push_tree(SpanTree::span(
+        background,
+        vec![SpanTree::span(foreground, vec![SpanTree::text(glyph)])],
+    ));
+    tau_cli_term::resolve::themed_text(theme, &text)
+}
+
 pub(crate) fn unix_time_millis() -> u64 {
     path_std_time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3820,7 +3839,7 @@ impl EventRenderer {
             line.push(
                 StatusElement::WeeklyQuota.priority(),
                 right,
-                status_chip(&self.resources.theme, quota.style(), quota.glyph()),
+                quota_status_chip(&self.resources.theme, quota.style(), quota.glyph()),
             );
         }
         if let Some(timer) = &self.activity.tool_timer {

@@ -99,12 +99,16 @@ fabricates a local zero-use rollover.
 
 ## Presentation
 
-The one-cell quota glyph uses `▁▂▃▄▅▆▇█` to show remaining quota: taller means
-more remains. Round remaining quota upward into eight equal 12.5-percent bins;
-keep exhausted quota visible as `▁`. With multiple applicable weekly constraints,
-use the smallest remaining quota to determine the height. Color shows pacing: green
-for far under, blue for aligned, yellow for over, and red for danger. Untrusted
-state is neutral `?`, never a quota-height claim. Without color, height
+The two-cell quota widget fills from left to right. Exact zero uses `▁▁`;
+positive remaining quota rounds upward into sixteen equal 6.25-percentage-point
+bins, from `▏ ` to `██`. The right cell remains blank through 50% (`█ `);
+50.01% uses `█▏`. For multiple applicable weekly constraints, use the smallest
+remaining quota to determine the fill. By default, color shows pacing: green for
+far under, blue for aligned, yellow for over, and red for danger.
+The `status.quota` theme style provides a contrasting background across the whole
+widget, including unfilled cells. Existing `status.quota.under`, `.aligned`,
+`.over`, `.danger`, and `.unknown` styles control the status foregrounds.
+Untrusted state is neutral `?`, never a quota-fill claim. Without color, fill
 shows remaining quota but does not convey schedule position.
 The status bar drops this optional glyph before essential identity on
 narrow displays; its status priority is `50`, below identity, context, activity,

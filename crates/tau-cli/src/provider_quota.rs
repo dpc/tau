@@ -33,7 +33,7 @@ pub(crate) enum QuotaPacing {
     Unknown,
 }
 
-/// Weekly quota height and pacing color from the same validated snapshot.
+/// Weekly quota fill and pacing color from the same validated snapshot.
 pub(crate) struct QuotaStatus {
     /// Worst pacing among all applicable weekly constraints.
     pub(crate) pacing: QuotaPacing,
@@ -42,15 +42,19 @@ pub(crate) struct QuotaStatus {
 }
 
 impl QuotaStatus {
-    /// One-cell quota height; unknown stays distinct from exhausted quota.
+    /// Two-cell horizontal quota fill; unknown stays distinct from exhausted
+    /// quota.
     pub(crate) fn glyph(&self) -> &'static str {
         let Some(remaining) = self.remaining_basis_points else {
             return "?";
         };
-        // Eight equal bins, rounded upward so every positive remainder is
-        // visible. Zero shares the lowest glyph rather than disappearing.
-        let index = usize::from(remaining.min(10_000).div_ceil(1_250).saturating_sub(1));
-        ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][index]
+        // Sixteen positive bins, rounded upward so even one basis point
+        // remains visible. Only exact zero uses the empty baseline.
+        let index = usize::from(remaining.min(10_000).div_ceil(625));
+        [
+            "▁▁", "▏ ", "▎ ", "▍ ", "▌ ", "▋ ", "▊ ", "▉ ", "█ ", "█▏", "█▎", "█▍", "█▌", "█▋",
+            "█▊", "█▉", "██",
+        ][index]
     }
 
     /// Existing semantic theme token for the schedule position.
@@ -122,7 +126,7 @@ impl QuotaPacingState {
         self.status(model, now_unix_ms).map(|status| status.pacing)
     }
 
-    /// Returns quota height only when all schedule evidence is trustworthy.
+    /// Returns quota fill only when all schedule evidence is trustworthy.
     pub(crate) fn status(
         &mut self,
         model: &ModelId,

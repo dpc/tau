@@ -725,10 +725,11 @@ fn new_session_preserves_role_status() {
     assert!(!vt.screen_contains(80, "no role selected"));
 }
 
-/// The compact quota status shows remaining quota as height and preserves a
-/// distinct unknown marker when freshness no longer supports a quota claim.
+/// The compact quota status shows remaining quota as horizontal fill and
+/// preserves a distinct unknown marker when freshness no longer supports a
+/// quota claim.
 #[test]
-fn quota_status_renders_remaining_height_and_unknown() {
+fn quota_status_renders_remaining_fill_and_unknown() {
     let (_term, handle, vt) = setup(80, 24);
     let mut renderer = EventRenderer::new(
         handle.clone(),
@@ -745,10 +746,10 @@ fn quota_status_renders_remaining_height_and_unknown() {
     }));
     let now = unix_time_millis();
     let cases = [
-        (1, 1_000, 5_000, 0, "█"),
-        (2, 5_000, 5_000, 0, "▄"),
-        (3, 6_000, 5_000, 0, "▄"),
-        (4, 9_000, 5_000, 0, "▁"),
+        (1, 1_000, 5_000, 0, "█▉"),
+        (2, 5_000, 5_000, 0, "█ "),
+        (3, 6_000, 5_000, 0, "▉ "),
+        (4, 9_000, 5_000, 0, "▎ "),
         (5, 5_000, 5_000, 16 * 60 * 1_000, "?"),
     ];
     for (epoch, used, elapsed, age, expected) in cases {
@@ -854,8 +855,8 @@ fn quota_status_narrow_two_pool_state_uses_only_bound_default_pool() {
         .into_iter()
         .find(|row| row.contains("█"))
         .expect("narrow status row");
-    assert!(status_row.ends_with("█"));
-    assert!(!vt.screen_contains(16, "▁"));
+    assert!(status_row.ends_with("█▉"));
+    assert!(!vt.screen_contains(16, "▏"));
 }
 
 #[test]
@@ -1005,7 +1006,7 @@ fn selected_agent_status_free_text_shares_width_with_metrics() {
                 "{width}: {row:?}"
             );
             assert!(
-                row.ends_with("#22k/998k *11 $.59/$.59 ▁"),
+                row.ends_with("#22k/998k *11 $.59/$.59 ▏"),
                 "{width}: {row:?}"
             );
             assert!(row.contains('┄'), "{width}: {row:?}");
@@ -1013,7 +1014,11 @@ fn selected_agent_status_free_text_shares_width_with_metrics() {
                 !row.contains("   "),
                 "unused width while free text is truncated at {width}: {row:?}"
             );
-            assert_eq!(unicode_width::UnicodeWidthStr::width(row.as_str()), width);
+            // The text helper trims the quota's painted, unfilled right cell.
+            assert_eq!(
+                unicode_width::UnicodeWidthStr::width(row.as_str()) + 1,
+                width
+            );
         }
         let identity = "✅💤 @coordinator-c7Vw";
         let identity_width = unicode_width::UnicodeWidthStr::width(identity);
@@ -1382,7 +1387,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
         .into_iter()
         .find(|row| row.contains("+engineer"))
         .expect("status row after side response");
-    assert!(status_row.ends_with("#12k/200k ▁"));
+    assert!(status_row.ends_with("#12k/200k ▏ "), "{status_row:?}");
     assert!(!status_row.contains('%'));
 
     let mut created = agent_prompt_created("main-sp", "s1");
@@ -1416,7 +1421,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
         .find(|row| row.contains("@main"))
         .expect("status row after main response");
     assert!(
-        status_row.ends_with("%0/2 #12k/200k -/- ▁"),
+        status_row.ends_with("%0/2 #12k/200k -/- ▏ "),
         "unexpected status row: {status_row:?}"
     );
 
@@ -1456,7 +1461,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
         .into_iter()
         .find(|row| row.contains("@main"))
         .expect("status row after tool result");
-    assert!(status_row.ends_with("%1/2 #12k/200k -/- ▁"));
+    assert!(status_row.ends_with("%1/2 #12k/200k -/- ▏ "));
 
     // Regression coverage for turn visibility: once an extension/sub-agent
     // prompt becomes active, it must not steal the main transcript's tool chip;
@@ -1478,7 +1483,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
         .find(|row| row.contains("@main"))
         .expect("status row after side prompt starts");
     assert!(
-        status_row.ends_with("@1 %1/2 #12k/200k -/- ▁"),
+        status_row.ends_with("@1 %1/2 #12k/200k -/- ▏ "),
         "unexpected status row: {status_row:?}"
     );
     assert!(status_row.contains('%'));
@@ -1502,7 +1507,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
         .into_iter()
         .find(|row| row.contains("@main"))
         .expect("status row after second main tool result during side turn");
-    assert!(status_row.ends_with("@1 %2/2 #12k/200k -/- ▁"));
+    assert!(status_row.ends_with("@1 %2/2 #12k/200k -/- ▏ "));
     assert!(status_row.contains('%'));
 
     // Main tool completions that arrive while a side conversation is active
@@ -1517,7 +1522,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
         .into_iter()
         .find(|row| row.contains("@main"))
         .expect("status row after main prompt resumes");
-    assert!(status_row.ends_with("@1 %2/2 #12k/200k -/- ▁"));
+    assert!(status_row.ends_with("@1 %2/2 #12k/200k -/- ▏ "));
 
     // The main agent's final no-tool response ends the tool-using turn and
     // hides the chip while preserving context stats.
@@ -1531,7 +1536,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
         .into_iter()
         .find(|row| row.contains("@main"))
         .expect("status row after final main response");
-    assert!(status_row.ends_with("@1 #12k/200k -/- ▁"));
+    assert!(status_row.ends_with("@1 #12k/200k -/- ▏ "));
     assert!(!status_row.contains('%'));
 
     // Starting a new user task in the same session also keeps the chip hidden
@@ -1552,7 +1557,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
         .into_iter()
         .find(|row| row.contains("@main"))
         .expect("status row after next prompt");
-    assert!(status_row.ends_with("@1 #12k/200k -/- ▁"));
+    assert!(status_row.ends_with("@1 #12k/200k -/- ▏ "));
     assert!(!status_row.contains('%'));
 
     renderer.apply_setting("show-ui-io", "true");
@@ -1572,7 +1577,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
         .expect("status row with optional diagnostics");
     assert!(
         status_row.ends_with(&format!(
-            "@1 #12k/200k -/- io ↑1K ↓2K {full_render_count} ▁"
+            "@1 #12k/200k -/- io ↑1K ↓2K {full_render_count} ▏ "
         )),
         "unexpected status row: {status_row:?}"
     );

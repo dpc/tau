@@ -84,6 +84,8 @@ pub const STATUS_SESSION: &str = "status.session";
 pub const STATUS_CONTEXT: &str = "status.context";
 pub const STATUS_COST: &str = "status.cost";
 pub const STATUS_INNER_TURNS: &str = "status.inner_turns";
+/// Shared quota-widget surface, including unfilled cells.
+pub const STATUS_QUOTA: &str = "status.quota";
 pub const STATUS_QUOTA_UNDER: &str = "status.quota.under";
 pub const STATUS_QUOTA_ALIGNED: &str = "status.quota.aligned";
 pub const STATUS_QUOTA_OVER: &str = "status.quota.over";

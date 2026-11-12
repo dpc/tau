@@ -24,6 +24,58 @@ fn agent_id(value: &str) -> tau_proto::AgentId {
     tau_proto::AgentId::parse(value).expect("valid test agent id")
 }
 
+/// Quota backgrounds must cover blank capacity without leaking into neighboring
+/// status items; a status foreground remains independently themeable.
+#[test]
+fn quota_widget_styles_both_cells_and_drops_atomically() {
+    use tau_cli_term::{Color, PriorityLine, PriorityLineAlignment, PriorityLinePriority};
+    use tau_themes::{Theme, names};
+
+    let theme = Theme::parse(
+        r##"{styles: {
+            "status.quota": {bg: "#123456"},
+            "status.quota.aligned": {fg: "cyan"}
+        }}"##,
+    )
+    .expect("custom quota theme");
+    for glyph in ["▏ ", "█ ", "█▏", "██", "▁▁", "?"] {
+        let chip = super::quota_status_chip(&theme, names::STATUS_QUOTA_ALIGNED, glyph);
+        let mut line = PriorityLine::new();
+        line.push(
+            PriorityLinePriority::new(0),
+            PriorityLineAlignment::Left,
+            "A",
+        );
+        line.push(
+            PriorityLinePriority::new(50),
+            PriorityLineAlignment::Right,
+            chip,
+        );
+        let width = unicode_width::UnicodeWidthStr::width(glyph) + 2;
+        let cells = line.layout(width);
+        assert_eq!(
+            cells.iter().map(|cell| cell.ch).collect::<String>(),
+            format!("A {glyph}")
+        );
+        assert_eq!(cells[0].style.bg, None);
+        assert_eq!(cells[1].style.bg, None);
+        for cell in &cells[2..] {
+            assert_eq!(
+                cell.style.bg,
+                Some(Color::Rgb {
+                    r: 0x12,
+                    g: 0x34,
+                    b: 0x56
+                })
+            );
+            assert_eq!(cell.style.fg, Some(Color::Cyan));
+        }
+        let narrow = line.layout(width - 1);
+        assert!(narrow.iter().all(|cell| cell.style.bg.is_none()));
+        assert_eq!(narrow[0].ch, 'A');
+    }
+}
+
 /// Partial-answer text stays renderable as ordinary answer text while editor
 /// final-answer summaries omit it, including after durable decoding.
 #[test]

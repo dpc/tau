@@ -1,5 +1,67 @@
 use super::*;
 
+/// Built-ins must expose visible quota capacity and retain each existing pacing
+/// foreground rather than making the background redefine the status palette.
+#[test]
+fn builtins_keep_quota_surface_separate_from_pacing_foregrounds() {
+    use crate::names;
+
+    for builtin in BUILTIN_THEME_NAMES {
+        let theme = Theme::builtin_named(builtin).expect("registered theme");
+        let surface = theme.resolve_style(&StyleName::new(names::STATUS_QUOTA));
+        let light = *builtin == "tau-plain-light";
+        assert_eq!(
+            surface.bg,
+            Some(if light {
+                Color::Rgb {
+                    r: 0xe0,
+                    g: 0xe0,
+                    b: 0xe0,
+                }
+            } else {
+                Color::Rgb {
+                    r: 0x30,
+                    g: 0x30,
+                    b: 0x30,
+                }
+            }),
+            "{builtin}"
+        );
+        assert_eq!(surface.fg, None);
+        for (name, expected) in [
+            (names::STATUS_QUOTA_UNDER, Some(Color::Green)),
+            (
+                names::STATUS_QUOTA_ALIGNED,
+                Some(if light { Color::DarkBlue } else { Color::Blue }),
+            ),
+            (
+                names::STATUS_QUOTA_OVER,
+                Some(if light {
+                    Color::DarkYellow
+                } else {
+                    Color::Yellow
+                }),
+            ),
+            (
+                names::STATUS_QUOTA_DANGER,
+                Some(if light { Color::DarkRed } else { Color::Red }),
+            ),
+            (
+                names::STATUS_QUOTA_UNKNOWN,
+                match *builtin {
+                    "tau-dpc" => Some(Color::DarkGrey),
+                    "tau-plain-light" => Some(Color::Grey),
+                    _ => None,
+                },
+            ),
+        ] {
+            let style = theme.resolve_style(&StyleName::new(name));
+            assert_eq!(style.fg, expected, "{builtin}: {name}");
+            assert_eq!(style.bg, None, "{builtin}: {name}");
+        }
+    }
+}
+
 /// Every built-in palette must distinguish nonfatal warnings from critical
 /// notices without adding bold error emphasis.
 #[test]
@@ -383,12 +445,24 @@ fn builtin_themes_style_markdown_links_bold_red() {
 
 /// Ensures every explicitly configured style in the conservative default theme
 /// stays within the allowed foreground color set and does not set backgrounds,
-/// except for the explicitly requested blue aligned-quota indicator.
+/// except for the blue aligned-quota foreground and contrasting quota surface.
 #[test]
 fn builtin_default_theme_styles_stay_palette_safe() {
     let theme = Theme::builtin();
 
     for (name, style) in &theme.styles {
+        if name.as_str() == crate::names::STATUS_QUOTA {
+            assert_eq!(style.fg, None);
+            assert_eq!(
+                style.bg,
+                Some(Color::Rgb {
+                    r: 0x30,
+                    g: 0x30,
+                    b: 0x30
+                })
+            );
+            continue;
+        }
         if name.as_str() == crate::names::STATUS_QUOTA_ALIGNED {
             assert_eq!(style.fg, Some(Color::Blue));
             assert!(style.bg.is_none());

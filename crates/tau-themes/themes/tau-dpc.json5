@@ -75,6 +75,7 @@
     "status.context":       { fg: "dark_yellow" },
     "status.cost":          { fg: "dark_yellow" },
     "status.inner_turns":   { fg: "dark_yellow" },
+    "status.quota":         { bg: "#303030" },
     "status.quota.under":   { fg: "green", bold: true },
     "status.quota.aligned": { fg: "blue" },
     "status.quota.over":    { fg: "yellow" },
