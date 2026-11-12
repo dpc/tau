@@ -53,16 +53,33 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
-### Unpublished source SDK 0.36.0: receipt-based delivery advice
+### Published SDK 0.36.0: receipt-based delivery advice
 
 `dpc-tau-proto` and `dpc-tau-client` **0.36.0** use protocol **25.1**.
-The client pins proto `=0.36.0`. These versions indicate source readiness, not
-registry publication, deployment or runtime activation.
+The client pins proto `=0.36.0`. Both packages were published from revision
+`aecf334a3933a79b47f4aeb194e45f6d8cead972`,
+proto before client, on November 12, 2026 (UTC). The implementation source was
+reviewed and full SelfCI passed. Both official sparse-index entries are unyanked. Their downloaded archives equal
+the verified, locked
+publish dry-run archives byte-for-byte, identify that clean source in Cargo VCS
+metadata, and contain packaged source files that match that revision byte-for-byte.
+
+| Package | Registry archive SHA-256 |
+| --- | --- |
+| `dpc-tau-proto` | `82eaee6a4f288c88a0ecefa00662e869f88f221bb9b47681b39ea441591486f5` |
+| `dpc-tau-client` | `a6d99739a1324ac40bf1fbf4d7b8f286ce79933743fab2b6b178b42631564dff` |
+
+The package-archive and unpatched registry-only consumers each passed all 24 tests
+on Rust 1.91. Existing support packages `dpc-tau-actions` and
+`dpc-tau-blocking-notify-channel` remain at `=0.1.0`; neither was republished.
+The release check now expects proto `=0.36.0` and protocol `25.1` and supplies
+the new optional delay field in its existing peer-review fixture. The release-check fix and bookkeeping changes do not alter the
+published package sources.
 
 Typed recipient input supports optional `delivery_delay: Option<Duration>`.
-The harness queues immediately, resolves finite advice from receipt, and coalesces
-eligible context when an authorized activation runs. Exact MAX is pull-only;
-omission keeps source defaults. Timers explicitly choose zero after firing.
+The harness queues input immediately, resolves finite advice from receipt, and
+coalesces eligible context when an authorized activation runs. Exact MAX is
+pull-only; omission keeps source defaults. Timers explicitly choose zero after firing.
 
 `MessageAcceptanceClient::start_pending_request(session_id, agent_id)` returns
 correlation for the manual loop's `MessagePendingResult`. Its publisher-scoped
@@ -70,10 +87,15 @@ snapshot reflects current scheduler ownership, not provider delivery or retained
 acceptance. The [consumer guide](source-delivery.md) covers unresolved accounting,
 reconnects, native bridge policy and the complete core ingress boundary.
 
-Deploy updated core before adopting consumers. Publish proto then client only when
-authorized, and migrate GCCP, Slack and remaining producers separately. The
-additive minor lets unrelated 25.x extensions continue without a coordinated
-rebuild. New consumers assume the new core; no negotiation or fallback was added.
+Deploy updated core before adopting consumers, and migrate GCCP, Slack and
+remaining producers separately. The additive minor lets unrelated 25.x extensions
+continue without a coordinated rebuild. New consumers assume the new core; no
+negotiation or fallback was added.
+
+This SDK-only publication does not imply an application release, installation,
+runtime activation, restart or external consumer migration. No source/trunk or
+tag push was authorized or performed. Remote source-identifying SDK tags remain
+pending separate authorization; registry availability was verified independently.
 
 ### Published SDK 0.35.0: coherent context producers and authority
 

@@ -78,7 +78,7 @@ expected_internal_dependencies = {
     },
     "dpc-tau-client": {
         "dpc-tau-blocking-notify-channel": "=0.1.0",
-        "dpc-tau-proto": "=0.35.0",
+        "dpc-tau-proto": "=0.36.0",
     },
 }
 
@@ -201,7 +201,7 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(25, 0));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(25, 1));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
 }
 
@@ -672,6 +672,7 @@ fn packaged_sdk_preserves_peer_review_routing() {
             cli_origin: None,
             recipient_id,
             kind: AgentMessageKind::default(),
+            delivery_delay: None,
             watch_provider_status: None,
             watch_work_status: None,
             watch_long_wait: None,
