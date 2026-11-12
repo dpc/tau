@@ -2,6 +2,10 @@
   lib,
   rustPlatform,
   bbe,
+  pkg-config,
+  aws-lc,
+  libgit2,
+  zstd,
   testers,
   stdenv,
   darwin,
@@ -38,7 +42,16 @@ rustPlatform.buildRustPackage (finalAttrs: {
     "dpc-tau"
   ];
 
-  nativeBuildInputs = [ bbe ];
+  nativeBuildInputs = [
+    bbe
+    pkg-config
+  ];
+
+  buildInputs = [
+    aws-lc
+    libgit2
+    zstd
+  ];
 
   postFixup = ''
     ${lib.optionalString (buildRevision != null) ''

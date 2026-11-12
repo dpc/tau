@@ -99,6 +99,11 @@ function job_cargo() {
     selfci step fail
   fi
 
+  selfci step start "Nix package checks"
+  if ! nix flake check -L --no-update-lock-file; then
+    selfci step fail
+  fi
+
   # Source-only duplicate inventory; candidate counts are advisory, but a
   # failed analysis must fail the job rather than silently drop the report.
   selfci step start "Nix cargo-crap duplicate inventory"
