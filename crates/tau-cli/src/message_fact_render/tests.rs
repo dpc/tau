@@ -9,6 +9,25 @@ use tau_proto::{
 
 use super::*;
 
+/// Model suppression does not classify an equal-text raw fact as invalid or
+/// hide it from the canonical UI/subscriber stream.
+#[test]
+fn equal_text_edit_remains_a_valid_visible_ui_fact() {
+    let mut facts = representative_facts();
+    let Event::MessageEdited(edit) = &mut facts[1] else {
+        panic!("edit fixture");
+    };
+    edit.previous_text = Some(edit.text.clone());
+    let projection = project_message_fact(&facts[1])
+        .expect("message")
+        .expect("valid");
+    assert!(projection.item.is_none());
+    let rendered = render(&facts[1], MessageFactTargetContext::Implied, true).expect("UI fact");
+    assert!(rendered.contains("message edited"));
+    assert!(rendered.contains("edited body"));
+    assert!(!rendered.contains("Unprojectable"));
+}
+
 /// Connection hints replace opaque sender endpoints in both UI modes without
 /// changing canonical facts; human labels still win and missing hints fall
 /// back.

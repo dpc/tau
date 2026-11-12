@@ -51,6 +51,17 @@ impl AgentTree {
         }
 
         if event.name().category() == &tau_proto::EventCategory::Message {
+            if let Event::MessageEdited(edit) = event
+                && edit.has_unchanged_text()
+            {
+                // Validation parses the target and raw reference publisher
+                // before suppression. The publisher parser copies even an
+                // oversized invalid input; target parsing owns valid input.
+                // No renderer, context entry or node is allocated.
+                return charge
+                    .saturating_add(edit.agent_id.as_str().len())
+                    .saturating_add(edit.target.publisher_extension_id.as_str().len());
+            }
             if let Event::MessageDelivered(message) = event
                 && message.idempotent_acceptance
             {
@@ -1191,15 +1202,30 @@ fn message_projection_charge(event: &Event) -> usize {
     }
     if let Event::MessageEdited(value) = event {
         // Before/after comparison borrows both strings, including
-        // previous_text; it never clones a native snapshot. Only
-        // bounded prefixes are escaped. Reserve both 768-byte excerpts
-        // at worst visible/control expansion, close escaping, formatted
-        // hunk and bounded final output. The generic header may be
-        // built and discarded once when optional metadata is large.
-        charge = charge.saturating_add(131_072);
+        // previous_text; it never clones a native snapshot. Reserve bounded
+        // changed-location windows, escaping and formatted output, plus
+        // conservative per-token storage for admitted similar operations,
+        // grouped hunks and borrowed rows (at most 2,048 LF tokens). The
+        // generic header may be built and discarded once when metadata
+        // is large.
+        charge = charge.saturating_add(131_072).saturating_add(
+            value
+                .text
+                .split_inclusive('\n')
+                .count()
+                .saturating_add(
+                    value
+                        .previous_text
+                        .as_deref()
+                        .map_or(0, |text| text.split_inclusive('\n').count()),
+                )
+                .min(2_048)
+                .saturating_mul(2_048),
+        );
         if let Some(previous) = &value.previous_text {
-            // Canonical ownership/serialization lives outside projection. This
-            // conservative reserve also covers any future bounded prefix copy.
+            // Canonical ownership/serialization lives outside projection;
+            // source-window scratch remains bounded independently of snapshot
+            // size.
             charge = charge.saturating_add(previous.len().min(768).saturating_mul(16));
         }
     }

@@ -36,6 +36,72 @@ fn maximal_edit_snapshots_charge_bounded_diff_scratch_and_replay() {
     trace.assert_cold_equivalent();
 }
 
+/// Admitted line diff token/operation scratch is reserved, while successful
+/// equality reserves neither diff scratch nor a context-node allocation.
+#[test]
+fn contextual_edit_scratch_and_suppressed_allocation_match_replay() {
+    let mut trace = AllocationTrace::new();
+    let mut edit = tau_proto::MessageEdited::new(
+        tau_proto::MessagePublisherId::parse("bridge").unwrap(),
+        tau_proto::MessageAgentTarget::new(agent_id().as_str()),
+        tau_proto::MessageFactRef {
+            publisher_extension_id: tau_proto::RawMessagePublisherId::new("bridge"),
+            message_id: tau_proto::MessageFactId::new("unresolved"),
+        },
+        None,
+        None,
+        (0..300).map(|i| format!("new {i}\n")).collect::<String>(),
+    );
+    edit.previous_text = Some((0..300).map(|i| format!("old {i}\n")).collect::<String>());
+    let changed = trace.candidate(
+        Event::MessageEdited(edit.clone()),
+        AgentEventParent::InheritHead,
+    );
+    let changed_charge = trace.tree.fold_allocation_charge(&changed);
+    assert!(changed_charge >= 600 * 2_048);
+    edit.previous_text = Some(edit.text.clone());
+    let equal = trace.candidate(Event::MessageEdited(edit), AgentEventParent::InheritHead);
+    assert!(trace.tree.fold_allocation_charge(&equal) < 1_024);
+    assert!(trace.append(equal).is_none());
+    assert!(trace.tree.nodes().is_empty());
+    trace.assert_cold_equivalent();
+}
+
+/// Equal text cannot bypass invalid-reference validation or its allocation
+/// reservation: the raw publisher is copied before its length is checked.
+#[test]
+fn equal_edit_invalid_reference_reserves_validation_and_retains_raw_sequence() {
+    const RAW_BYTES: usize = 2 * 1_024 * 1_024;
+    let mut trace = AllocationTrace::new();
+    let mut edit = tau_proto::MessageEdited::new(
+        tau_proto::MessagePublisherId::parse("bridge").unwrap(),
+        tau_proto::MessageAgentTarget::new(agent_id().as_str()),
+        tau_proto::MessageFactRef {
+            publisher_extension_id: tau_proto::RawMessagePublisherId::new("x".repeat(RAW_BYTES)),
+            message_id: tau_proto::MessageFactId::new("unresolved"),
+        },
+        None,
+        None,
+        "same body",
+    );
+    edit.previous_text = Some(edit.text.clone());
+    let candidate = trace.candidate(Event::MessageEdited(edit), AgentEventParent::InheritHead);
+    assert!(trace.tree.fold_allocation_charge(&candidate) >= RAW_BYTES + agent_id().as_str().len());
+    assert_eq!(
+        tau_proto::project_message_fact(&candidate.event),
+        Some(Err(tau_proto::MessageProjectionFailure::InvalidReference)),
+        "malformed facts retain the shared invalid-fact diagnostic, not successful suppression",
+    );
+    assert!(trace.append(candidate).is_none());
+    assert_eq!(trace.tree.next_event_seq().get(), 1);
+    assert!(trace.tree.nodes().is_empty());
+    let Event::MessageEdited(raw) = &trace.records[0].event else {
+        panic!("raw edit");
+    };
+    assert_eq!(raw.target.publisher_extension_id.as_str().len(), RAW_BYTES);
+    trace.assert_cold_equivalent();
+}
+
 /// An otherwise identical marked message must reserve its retained dedup map
 /// and owned key before fold, including the first map-growth boundary.
 #[test]

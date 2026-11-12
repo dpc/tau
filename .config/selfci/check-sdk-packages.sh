@@ -78,7 +78,7 @@ expected_internal_dependencies = {
     },
     "dpc-tau-client": {
         "dpc-tau-blocking-notify-channel": "=0.1.0",
-        "dpc-tau-proto": "=0.37.0",
+        "dpc-tau-proto": "=0.38.0",
     },
 }
 
@@ -234,6 +234,13 @@ fn packaged_sdk_exposes_native_edit_snapshots() {
     };
     assert_eq!(edit.text, "full replacement");
     assert_eq!(edit.previous_text.as_deref(), Some("native before"));
+    let publisher = MessagePublisherId::parse("bridge").expect("publisher");
+    let mut equal = edit.with_publisher(publisher);
+    equal.previous_text = Some(equal.text.clone());
+    let projection = project_message_fact(&Event::MessageEdited(equal))
+        .expect("message fact").expect("valid suppression");
+    assert!(projection.item.is_none());
+    assert!(!projection.activates_model);
 }
 
 /// External consumers can submit canonical acceptance requests and distinguish
@@ -581,12 +588,12 @@ fn packaged_sdk_preserves_native_message_context() {
         };
         let projection = project_message_fact(&canonical).expect("message").expect("projection");
         assert!(projection.activates_model);
-        assert_eq!(projection.item.content.len(), 2);
-        let ContentPart::Text { text } = &projection.item.content[0] else {
+        assert_eq!(projection.item.as_ref().expect("visible item").content.len(), 2);
+        let ContentPart::Text { text } = &projection.item.as_ref().expect("visible item").content[0] else {
             panic!("message text part");
         };
         assert!(text.contains("root_id=\"root\" previous_id=\"previous\" reply_to_id=\"parent\""));
-        let ContentPart::Text { text } = &projection.item.content[1] else {
+        let ContentPart::Text { text } = &projection.item.as_ref().expect("visible item").content[1] else {
             panic!("quote text part");
         };
         assert!(QUOTED_MESSAGE_PAYLOAD_ENVELOPE.matches_whole(text));
@@ -620,7 +627,7 @@ fn packaged_sdk_preserves_sent_message_links() {
     ).expect("stamp");
     let projection = project_message_fact(&canonical).expect("message").expect("projection");
     assert!(!projection.activates_model);
-    let ContentPart::Text { text } = &projection.item.content[0] else {
+    let ContentPart::Text { text } = &projection.item.as_ref().expect("visible item").content[0] else {
         panic!("message text part");
     };
     assert!(text.contains("message_ref=\"sent\" root_id=\"root\""));

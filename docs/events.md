@@ -40,22 +40,30 @@ interpret extension data. Transport authentication, admission, deduplication,
 native routing, reply authority, and send/retry policy remain extension-local.
 Edited reports may carry optional `previous_text`, the publisher-reported
 immediate native before snapshot after existing identity/admission checks.
-Canonical `text` stays the full replacement, including an empty replacement. Each
-distinct edit projects a separate, stateless diff notification identifying the
-post. Unknown before text or a snapshot over 131,072 bytes yields an explicit
+Canonical `text` stays the full replacement, including an empty replacement. Each text-changing edit projects a separate,
+stateless contextual line-diff
+notification identifying the post. Unknown before text or a snapshot over
+131,072 bytes yields an explicit
 unavailable-before notice and a bounded new-text excerpt; a known empty snapshot
 is distinct from unknown. Projection does not coalesce edits, fetch or cache
-history, mutate earlier items, or create a second delivery. The escaped edit and
-any adjacent quote fit within 8,192 bytes. Projection may omit optional provenance
+history, mutate earlier items, or create a second delivery. The escaped edit, any adjacent quote, and current
+envelope framing fit within
+the same 8,192-byte total. Projection may omit optional provenance
 while preserving valid `mentions_self`; canonical mention spans remain relative to
-the replacement, while diff metadata omits offsets. The additive field ships in
+the replacement, while diff metadata omits offsets. After validation, known-equal text produces `item = None` and
+`activates = false`,
+suppressing the model item and inference wake, even when metadata changed, while retaining
+the raw fact, durable sequence, UI and subscriber delivery. Unknown before text
+is not equality. Deterministic work limits, rather than elapsed time, bound `similar` line hunks;
+a linear fallback marks abbreviated ranges. Long-line windows show byte offsets
+and omission markers around the first change. Line-ending changes remain observable. The additive field first shipped in
 source SDK 0.37.0 / protocol 25.2; producer adoption is independent of existing
 0.36.0 peers.
 Message parties may independently carry optional `sender_auth` evidence and the
 explicit `sender_trust: untrusted` model qualification. Absence preserves the
 normal/default treatment; neither field grants authority or implies the other.
 
-Valid committed canonical incoming facts immediately request one payload-free
+Valid non-suppressed canonical incoming facts immediately request one payload-free
 live activation and project as escaped `<message event="…">` external ToolData context
 when branch placement permits.
 `message.sent` projects as assistant context and never activates by itself.

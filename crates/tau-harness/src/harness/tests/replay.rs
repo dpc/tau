@@ -887,13 +887,32 @@ fn distinct_edits_retain_independent_notifications_and_wakes() {
         edit.delivery_delay = Some(Duration::MAX);
         h.commit_message_fact(None, Event::MessageEdited(edit));
     }
+    let mut equal = tau_proto::MessageEdited::new(
+        tau_proto::MessagePublisherId::parse("bridge").expect("publisher"),
+        tau_proto::MessageAgentTarget::new(agent_id.as_str()),
+        tau_proto::MessageFactRef {
+            publisher_extension_id: tau_proto::RawMessagePublisherId::new("bridge"),
+            message_id: tau_proto::MessageFactId::new("unresolved"),
+        },
+        None,
+        None,
+        "unchanged body",
+    );
+    equal.previous_text = Some(equal.text.clone());
+    equal.mention_evidence = Some(tau_proto::MessageMentionEvidence {
+        mentions_self: Some(true),
+        people: Vec::new(),
+    });
+    // This finite incoming edit would dispatch if suppression only hid its
+    // body.
+    h.commit_message_fact(None, Event::MessageEdited(equal));
     let events = event_log_events(&h);
     assert_eq!(
         events
             .iter()
             .filter(|event| matches!(event, Event::MessageEdited(_)))
             .count(),
-        2,
+        3,
     );
     assert_eq!(
         events
@@ -980,6 +999,27 @@ fn live_message_fact_waits_for_tool_result_placement_before_single_wake() {
             "after tool",
         )),
     );
+    let mut equal = tau_proto::MessageEdited::new(
+        tau_proto::MessagePublisherId::parse("bridge").expect("publisher"),
+        tau_proto::MessageAgentTarget::new(agent_id.as_str()),
+        tau_proto::MessageFactRef {
+            publisher_extension_id: tau_proto::RawMessagePublisherId::new("bridge"),
+            message_id: tau_proto::MessageFactId::new("m1"),
+        },
+        None,
+        None,
+        "after tool",
+    );
+    equal.previous_text = Some(equal.text.clone());
+    h.commit_message_fact(None, Event::MessageEdited(equal));
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes
+            .len(),
+        1,
+        "suppression must not add a wake while tool placement is deferred"
+    );
 
     assert!(
         h.session_runtime
@@ -1044,6 +1084,11 @@ fn live_message_fact_waits_for_tool_result_placement_before_single_wake() {
         })
         .expect("fact activation prompt");
     let items = prompt.context.flatten();
+    assert!(!items.iter().any(|item| matches!(
+        item, ContextItem::Message(message)
+            if message.content.iter().any(|part| matches!(part, tau_proto::ContentPart::Text { text }
+                if text.contains("event=\"edited\"")))
+    )), "suppression must not leave a deferred edit context item");
     let tool_index = items
         .iter()
         .rposition(|item| matches!(item, ContextItem::ToolResult(_)))
@@ -1130,16 +1175,20 @@ fn metadata_only_offline_agent_message_fact_uses_session_journal() {
 #[test]
 fn agent_message_fact_replay_rebuilds_uncovered_wake() {
     for presentation in [None, Some(tau_proto::MessagePresentation::Notification)] {
-        assert_message_fact_replay_rebuilds_uncovered_wake(presentation, false);
+        assert_message_fact_replay_rebuilds_uncovered_wake(presentation, None);
     }
-    assert_message_fact_replay_rebuilds_uncovered_wake(None, true);
+    assert_message_fact_replay_rebuilds_uncovered_wake(None, Some("native before snapshot"));
+    assert_message_fact_replay_rebuilds_uncovered_wake(
+        None,
+        Some("persisted message\nhttps://example.com/issue/1"),
+    );
 }
 
 /// Exercise full and notification projections through durable live/replay
 /// paths.
 fn assert_message_fact_replay_rebuilds_uncovered_wake(
     presentation: Option<tau_proto::MessagePresentation>,
-    edited: bool,
+    edit_before: Option<&str>,
 ) {
     let td = TempDir::new().expect("tempdir");
     let state_dir = td.path().join("state");
@@ -1184,7 +1233,7 @@ fn assert_message_fact_replay_rebuilds_uncovered_wake(
             "persisted message\nhttps://example.com/issue/1",
         );
         fact.presentation = presentation;
-        let event = if edited {
+        let event = if let Some(before) = edit_before {
             let mut edit = tau_proto::MessageEdited::new(
                 fact.publisher_extension_id,
                 fact.agent_id,
@@ -1196,7 +1245,7 @@ fn assert_message_fact_replay_rebuilds_uncovered_wake(
                 None,
                 fact.text,
             );
-            edit.previous_text = Some("native before snapshot".into());
+            edit.previous_text = Some(before.into());
             Event::MessageEdited(edit)
         } else {
             Event::MessageDelivered(fact)
@@ -1208,10 +1257,10 @@ fn assert_message_fact_replay_rebuilds_uncovered_wake(
             .agent(agent_id.as_str())
             .expect("live transcript")
             .nodes()
-            .last()
-            .expect("live fact node")
-            .entry
-            .clone();
+            .iter()
+            .rev()
+            .find(|node| matches!(node.entry, tau_core::AgentEntry::MessageFact { .. }))
+            .map(|node| node.entry.clone());
         h.shutdown().expect("shutdown");
         projection
     };
@@ -1233,10 +1282,20 @@ fn assert_message_fact_replay_rebuilds_uncovered_wake(
         .iter()
         .rev()
         .find(|node| matches!(node.entry, tau_core::AgentEntry::MessageFact { .. }))
-        .expect("replayed fact node")
-        .entry
-        .clone();
+        .map(|node| node.entry.clone());
     assert_eq!(replayed_projection, live_projection);
+    if edit_before == Some("persisted message\nhttps://example.com/issue/1") {
+        assert!(replayed_projection.is_none());
+        assert!(
+            !event_log_events(&resumed).iter().any(|event| matches!(
+                event, Event::AgentPromptCreated(prompt) if prompt.agent_id == agent_id
+            )),
+            "suppressed edit must not recreate an uncovered activation"
+        );
+        resumed.shutdown().expect("shutdown");
+        return;
+    }
+    let replayed_projection = replayed_projection.expect("visible projection");
     let tau_core::AgentEntry::MessageFact { item, .. } = &replayed_projection else {
         panic!("replayed message fact");
     };
@@ -1251,9 +1310,11 @@ fn assert_message_fact_replay_rebuilds_uncovered_wake(
     } else {
         ""
     };
-    if edited {
+    if edit_before.is_some() {
         assert!(text.contains("event=\"edited\""));
-        assert!(text.contains("\n- native before snapshot\n+ persisted message\n"));
+        assert!(
+            text.contains("\n- native before snapshot [no final newline]\n+ persisted message\n")
+        );
         assert!(text.contains("message_ref=\"m1\""));
     } else {
         assert_eq!(

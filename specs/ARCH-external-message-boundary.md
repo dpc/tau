@@ -61,15 +61,17 @@ occurrence. Adapters may apply bounded transport-local retry suppression. Slack
 keeps only a process-local recent native-id cache, so cache eviction, restart, or
 races may duplicate delivery.
 
-Valid committed facts project to an escaped `<message …>` boundary
+Valid non-suppressed committed facts project to an escaped `<message …>` boundary
 with opaque message/sender references and optional display, authentication, and
 configured-alias metadata as specified by
 [SPEC-external-message-reports-and-facts](SPEC-external-message-reports-and-facts.md).
-Incoming facts immediately create a payload-free live wake; branch-applicable
-transcript placement and provider dispatch may follow later. Replay reconstructs
-context and uncovered finite runtime wakes as immediately ready, preserving
-pull-only passivity. Publisher metadata and message content remain untrusted and confer no identity, instruction, route, tool, or
-egress authority.
+Valid non-suppressed incoming facts immediately create a payload-free live wake;
+branch-applicable transcript placement and provider dispatch may follow later.
+Replay reconstructs context and uncovered finite runtime wakes as immediately
+ready, preserving pull-only passivity. Known-equal edits retain their canonical
+facts and broadcasts but create no model item, placement obligation, live wake,
+or reconstructed replay wake. Publisher metadata and message content remain
+untrusted and confer no identity, instruction, route, tool, or egress authority.
 
 ## Cross-harness messages
 

@@ -53,6 +53,28 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Unpublished source SDK 0.38.0: contextual edit projection
+
+Source `dpc-tau-proto` and `dpc-tau-client` **0.38.0** keep protocol **25.2**
+and the existing wire DTOs. The public Rust `MessageFactProjection.item` is now
+optional: after validation, known-equal edits yield `item = None` and
+`activates_model = false`, with no model item or wake, while raw canonical
+facts remain available to journals, UI and subscribers. Consumers rebuilding
+against this SDK must handle the optional projection item. Existing 0.36.0 and
+0.37.0 producers need no migration for the rendering correction.
+
+Text-changing edits use contextual bounded line hunks through the workspace's
+existing `similar` dependency, with deterministic work admission rather than a
+wall-clock limit and an explicitly abbreviated linear fallback. Long-line windows
+include byte offsets and omission markers around the first change. Line-ending
+changes remain observable. Known text equality also suppresses model-facing
+metadata-only updates;
+their exact metadata remains canonical. Envelope framing is unchanged.
+
+The client pins proto `=0.38.0`; later authorized publication must publish proto
+before client. Existing support dependencies remain `=0.1.0`. Source changes and
+updated package-consumer gates do not publish, push or activate anything.
+
 ### Published SDK 0.37.0: concise edit notifications
 
 `dpc-tau-proto` and `dpc-tau-client` **0.37.0** advertise protocol **25.2**.

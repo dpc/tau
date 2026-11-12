@@ -385,11 +385,13 @@ future-deadline facts at the existing selected-branch materialization cut.
 The harness is an ordinary post-commit consumer:
 
 - `message.delivered`, edited, deleted, reaction added, and reaction removed
-  project as `ContextRole::User` transcript items.
+  project as `ContextRole::User` transcript items, except for suppressed
+  known-equal edits.
 - `message.sent` projects as `ContextRole::Assistant` and never activates a
   model by itself.
-- A valid live incoming fact immediately creates one payload-free activation
-  wake. Admission, publication, and acknowledgement remain immediate, while its
+- A valid live incoming fact creates one payload-free activation wake, except
+  when a known-equal edit suppresses projection after validation. Admission, publication, and acknowledgement remain
+  immediate, while its
   runtime trigger readiness follows source advice or the harness-owned default
   policy. A pull-only wake has no deadline. Its canonical transcript item folds
   exactly once when branch placement permits.
@@ -460,7 +462,7 @@ Ordinary delivered messages omit the default `event="created"` attribute.
 Edits, deletions, reactions, and sent messages retain their explicit event labels.
 An omitted `event` means ordinary delivery.
 
-Each distinct edit projects a separate `event="edited"` notification naming the
+Each text-changing edit projects a separate `event="edited"` notification naming the
 opaque target publisher and post. Canonical `text` remains the full replacement.
 Optional `previous_text` carries only a publisher-reported immediate native
 before snapshot obtained after existing identity/admission checks; it is external
@@ -469,12 +471,26 @@ while an empty snapshot means a known empty prior body. Snapshots above 131,072
 UTF-8 bytes remain canonical but are unusable for projection. An empty replacement
 is valid for edits.
 
-Projection compares the supplied versions without state and shows one common-prefix/
-suffix replacement hunk with truncated removed and added excerpts. Unknown or
-oversized before text yields “Previous text unavailable” and a bounded new-text
-excerpt, rather than treating the prior body as empty. Equal versions show
-“No text change.” The escaped notification and any adjacent parent quote fit
-within 8,192 bytes. Projection may omit optional provenance to retain the target
+Projection compares supplied versions without state and uses `similar` to show
+line hunks with source ranges, changed lines, and nearby unchanged lines.
+Deterministic line-count and line-product limits, not elapsed time, bound diff
+work; above them, a linear scan
+shows an explicitly abbreviated range replacement with changed boundary
+locations and omitted interior text. Long lines show a bounded window around the
+first differing character, with byte offsets and explicit omitted-text markers,
+rather than only their unchanged prefix. Line-ending changes remain observable.
+Unknown or oversized before text yields “Previous text unavailable” and a bounded
+new-text
+excerpt, rather than treating the prior body as empty. A usable snapshot equal to
+the replacement produces a successful projection with `item = None` and
+`activates_model = false` after validation: no model context item, placement obligation,
+or inference wake. The canonical fact still commits,
+advances its durable sequence, broadcasts and remains visible in the UI. Equality
+compares text only: changed mention, reply, sender or other metadata is retained
+in the raw fact but does not produce a model-facing update. Unknown before text
+is never treated as equal. The escaped notification, any adjacent parent quote, and current envelope
+framing fit within the same 8,192-byte total. Projection may omit optional
+provenance to retain the target
 and hunk; canonical fields stay unchanged. Edits do not coalesce, resolve history,
 cache bodies, fetch remotely, mutate another post or transcript item, or create a
 second delivered fact. Replay computes the same notification from the same

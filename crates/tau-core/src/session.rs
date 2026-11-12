@@ -3450,6 +3450,7 @@ impl AgentTree {
                     if let Event::MessageDelivered(message) = &record.event {
                         self.record_message_acceptance(message, record.seq);
                     }
+                    let item = projection.item?;
                     let incoming_notice = match &record.event {
                         Event::MessageDelivered(message) => message
                             .incoming_notice
@@ -3457,12 +3458,7 @@ impl AgentTree {
                             .map(|notice| (message.publisher_extension_id.clone(), notice)),
                         _ => None,
                     };
-                    self.record_message_fact(
-                        self.head,
-                        Box::new(projection.item),
-                        incoming_notice,
-                        record.seq,
-                    )
+                    self.record_message_fact(self.head, Box::new(item), incoming_notice, record.seq)
                 })
         } else {
             self.apply_persisted_event_at(

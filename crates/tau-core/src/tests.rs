@@ -2235,7 +2235,10 @@ fn message_mentions_live_projection_matches_cold_replay() {
     let tau_proto::ContentPart::Text { text } = &item.content[0] else {
         panic!("edit text");
     };
-    assert!(text.contains("\n- xact\n+ dited"), "{text}");
+    assert!(
+        text.contains("\n- é <@U1> **exact**\n+ é <@U1> **edited**"),
+        "{text}"
+    );
     assert!(!text.contains("&quot;start&quot;"));
     assert!(!text.contains("&quot;end&quot;"));
     for (entry, expected_parts) in live.iter().zip([2, 2, 1]) {
@@ -2257,6 +2260,60 @@ fn message_mentions_live_projection_matches_cold_replay() {
     for (index, entry) in live.iter().enumerate() {
         assert_eq!(&cold[index].entry, entry);
     }
+    let _ = std::fs::remove_dir_all(agents_dir);
+}
+
+/// A successful equal-text suppression keeps its exact canonical fact and
+/// consumes one durable sequence, but creates no node live or after restart.
+#[test]
+fn equal_edit_retains_raw_fact_without_context_and_advances_sequence() {
+    let agents_dir = temp_dir("equal-edit-replay");
+    let mut facts = all_message_facts("agent-1");
+    let Event::MessageEdited(edit) = &mut facts[1] else {
+        panic!("edit fixture");
+    };
+    edit.text = "same body".into();
+    edit.previous_text = Some(edit.text.clone());
+    edit.conversation = Some(tau_proto::MessageConversation {
+        stable_id: "changed-metadata".into(),
+        display_name: None,
+        alias: None,
+    });
+    let suppressed = facts[1].clone();
+    let mut store = AgentStore::open_fixture(&agents_dir).expect("open");
+    let outcome = store
+        .append_agent_message_fact_at(
+            "agent-1",
+            None,
+            suppressed.clone(),
+            tau_proto::UnixMicros::now(),
+        )
+        .expect("suppressed append");
+    assert_eq!(outcome.seq.get(), 0);
+    assert!(outcome.folded_node_id.is_none());
+    assert!(store.agent("agent-1").unwrap().nodes().is_empty());
+    let visible = store
+        .append_agent_message_fact_at(
+            "agent-1",
+            None,
+            facts[0].clone(),
+            tau_proto::UnixMicros::now(),
+        )
+        .expect("next append");
+    assert_eq!(visible.seq.get(), 1);
+    assert!(visible.folded_node_id.is_some());
+    let live = store.agent("agent-1").unwrap().nodes()[0].entry.clone();
+    assert_eq!(store.agent_events("agent-1").unwrap()[0].event, suppressed);
+    drop(store);
+    let mut cold = AgentStore::open_fixture(&agents_dir).expect("cold");
+    let next = cold
+        .append_agent_event("agent-1", None, agent_prompt("agent-1", "resume"))
+        .expect("load and append");
+    assert_eq!(next.seq.get(), 2);
+    let tree = cold.agent("agent-1").unwrap();
+    assert_eq!(tree.nodes().len(), 2);
+    assert_eq!(tree.nodes()[0].entry, live);
+    assert_eq!(cold.agent_events("agent-1").unwrap()[0].event, suppressed);
     let _ = std::fs::remove_dir_all(agents_dir);
 }
 

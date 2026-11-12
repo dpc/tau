@@ -8,6 +8,14 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.38.0 retain protocol 25.2.
+They change the public Rust projection API to allow a valid message fact with no
+model item: known-equal edits are suppressed without marking the canonical fact
+invalid. Callers rebuilding against the new SDK must handle the optional item.
+No wire DTO changes; existing 0.36.0 and 0.37.0 producers remain compatible and
+need no migration for this core rendering correction. This source change does
+not publish packages or activate a runtime.
+
 Protocol 25.2 and source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.37.0 add
 optional `MessageEdited.previous_text`. New core projects one concise, stateless
 before/after notification per edit, with an explicit fallback when the snapshot

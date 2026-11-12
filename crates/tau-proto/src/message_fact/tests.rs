@@ -31,9 +31,12 @@ fn edit_notification(fact: &MessageEdited) -> String {
     let projection = project_message_fact(&Event::MessageEdited(fact.clone()))
         .expect("message")
         .expect("valid edit");
-    assert_eq!(projection.item.role, ContextRole::ToolData);
+    assert_eq!(
+        projection.item.as_ref().unwrap().role,
+        ContextRole::ToolData
+    );
     assert!(projection.activates_model);
-    let ContentPart::Text { text } = &projection.item.content[0] else {
+    let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[0] else {
         panic!("text notification");
     };
     text.clone()
@@ -76,15 +79,14 @@ fn edits_project_independent_concise_hunks() {
         (
             Some("prefix old suffix"),
             "prefix new suffix",
-            "\n- old\n+ new",
+            "\n- prefix old suffix\n+ prefix new suffix",
         ),
-        (Some("ab"), "a雪b", "\n- \n+ 雪"),
-        (Some("a雪b"), "ab", "\n- 雪\n+ "),
-        (Some(""), "new", "\n- \n+ new"),
-        (Some("old"), "", "\n- old\n+ "),
-        (Some("same"), "same", "No text change."),
+        (Some("ab\n"), "a雪b\n", "\n- ab\n+ a雪b"),
+        (Some("a雪b\n"), "ab\n", "\n- a雪b\n+ ab"),
+        (Some(""), "new", "\n+ new"),
+        (Some("old"), "", "\n- old"),
         (None, "new", "Previous text unavailable.\nNew text: new"),
-        (Some("é🦀"), "é雪", "\n- 🦀\n+ 雪"),
+        (Some("é🦀\n"), "é雪\n", "\n- é🦀\n+ é雪"),
     ] {
         let fact = edit_fact(before, after);
         let rendered = edit_notification(&fact);
@@ -101,7 +103,7 @@ fn edits_project_independent_concise_hunks() {
     let second = edit_notification(&edit_fact(Some("two"), "three"));
     assert_ne!(first, second);
     assert!(first.contains("\n- one\n+ two"));
-    assert!(second.contains("\n- wo\n+ hree"));
+    assert!(second.contains("\n- two\n+ three"));
 }
 
 /// Hostile text, maximal snapshots, large optional provenance and parent quotes
@@ -124,7 +126,7 @@ fn edit_notifications_bound_escaped_output_and_preserve_raw_evidence() {
         excerpt: false,
     });
     let rendered = edit_notification(&fact);
-    assert!(rendered.contains("[truncated]"));
+    assert!(rendered.contains("[... text omitted]"));
     assert!(rendered.contains("&lt;/message&gt;"));
     assert!(rendered.contains("\\u{0009}"));
     assert_eq!(rendered.matches("</message>").count(), 1);
@@ -133,6 +135,8 @@ fn edit_notifications_bound_escaped_output_and_preserve_raw_evidence() {
         .unwrap();
     let total = projection
         .item
+        .as_ref()
+        .unwrap()
         .content
         .iter()
         .map(|part| match part {
@@ -170,6 +174,129 @@ fn edit_mentions_do_not_apply_replacement_offsets_to_diff_text() {
         fact.mention_evidence.as_ref().unwrap().people[0].source_spans[0].start,
         4,
     );
+}
+
+/// Context and line coordinates disambiguate repeated text, while distant edits
+/// remain separate hunks rather than one interval spanning unchanged material.
+#[test]
+fn contextual_edits_locate_repeated_text_and_separated_changes() {
+    let before = "We need 4 ready. Deploy at 14:00.\n";
+    let after = "We need 4 ready. Deploy at 15:00.\n";
+    let rendered = edit_notification(&edit_fact(Some(before), after));
+    assert!(rendered.contains(
+        "@@ -1,1 +1,1 @@\n- We need 4 ready. Deploy at 14:00.\n+ We need 4 ready. Deploy at 15:00."
+    ));
+    let rendered = edit_notification(&edit_fact(
+        Some("top\none\nkeep1\nkeep2\nkeep3\nkeep4\nold2\nbottom\n"),
+        "top\ntwo\nkeep1\nkeep2\nkeep3\nkeep4\nnew2\nbottom\n",
+    ));
+    assert_eq!(rendered.matches("@@ -").count(), 2, "{rendered}");
+    assert!(rendered.contains("  top\n- one\n+ two\n  keep1"));
+    assert!(rendered.contains("  keep4\n- old2\n+ new2\n  bottom"));
+    assert!(!rendered.contains("keep2"));
+}
+
+/// Long lines must show the actual late change, not spend the excerpt on an
+/// unchanged prefix. Unicode/control escaping cannot hide the changed location.
+#[test]
+fn long_edit_lines_clip_around_the_changed_location() {
+    for prefix in ["unchanged ".repeat(2_000), "雪\t".repeat(5_000)] {
+        let before = format!("{prefix}14:00{}", " unchanged".repeat(2_000));
+        let after = format!("{prefix}15:00{}", " unchanged".repeat(2_000));
+        let rendered = edit_notification(&edit_fact(Some(&before), &after));
+        assert!(rendered.contains("14:00"), "{rendered}");
+        assert!(rendered.contains("15:00"), "{rendered}");
+        assert!(rendered.contains("[... byte "));
+        assert!(rendered.contains("[... text omitted]"));
+        assert!(rendered.len() <= EDIT_NOTIFICATION_MAX_BYTES);
+    }
+}
+
+/// Many unrelated lines use a deterministic linear abbreviated range fallback.
+/// Line-ending-only changes remain real edits, including CRLF and final LF.
+#[test]
+fn edit_work_fallback_and_line_endings_remain_observable() {
+    // 600 lines trips only the product bound; 1,100 also trips token count.
+    for count in [600, 1_100] {
+        let old = (0..count).map(|n| format!("old {n}\n")).collect::<String>();
+        let new = (0..count).map(|n| format!("new {n}\n")).collect::<String>();
+        let rendered = edit_notification(&edit_fact(Some(&old), &new));
+        assert!(rendered.contains("Abbreviated line-range replacement"));
+        assert!(rendered.contains(&format!("@@ -1,{count} +1,{count} @@")));
+        assert!(rendered.contains("old 0"));
+        assert!(rendered.contains(&format!("new {}", count - 1)));
+        assert!(rendered.contains("interior lines omitted"));
+        assert!(rendered.len() <= EDIT_NOTIFICATION_MAX_BYTES);
+    }
+    for (before, after, expected) in [
+        ("same", "same\n", " [no final newline]"),
+        ("same\n", "same\r\n", "\\u{000D}"),
+    ] {
+        assert!(edit_notification(&edit_fact(Some(before), after)).contains(expected));
+    }
+}
+
+/// Escaping expansion across several distant hunks cannot exceed the final
+/// notification budget; missing locations are explicitly marked rather than
+/// hidden by blindly truncating the completed diff.
+#[test]
+fn contextual_edit_hunk_budget_marks_omitted_locations() {
+    let old = (0..10)
+        .map(|n| {
+            format!(
+                "old {n} {}\ncontext a\ncontext b\ncontext c\n",
+                "\t".repeat(700)
+            )
+        })
+        .collect::<String>();
+    let new = (0..10)
+        .map(|n| {
+            format!(
+                "new {n} {}\ncontext a\ncontext b\ncontext c\n",
+                "\t".repeat(700)
+            )
+        })
+        .collect::<String>();
+    let rendered = edit_notification(&edit_fact(Some(&old), &new));
+    assert_eq!(rendered.matches("@@ -").count(), 3);
+    assert!(rendered.contains("additional hunks omitted"));
+    assert!(rendered.contains("[... text omitted]"));
+    assert!(rendered.contains("old 0"));
+    assert!(rendered.contains("new 2"));
+    assert!(rendered.len() <= EDIT_NOTIFICATION_MAX_BYTES);
+}
+
+/// Equal usable snapshots are successful suppression, even with metadata
+/// changes. Unknown snapshots still notify; invalid facts remain invalid.
+#[test]
+fn known_equal_edits_have_no_model_item_or_activation() {
+    for text in ["", "same", "same\n", "雪"] {
+        let mut fact = edit_fact(Some(text), text);
+        fact.conversation = Some(MessageConversation {
+            stable_id: "new-room-metadata".into(),
+            display_name: Some("changed metadata".into()),
+            alias: None,
+        });
+        let projection = project_message_fact(&Event::MessageEdited(fact.clone()))
+            .expect("recognized message fact")
+            .expect("valid suppression");
+        assert!(projection.item.is_none());
+        assert!(!projection.activates_model);
+        fact.previous_text = None;
+        assert!(
+            project_message_fact(&Event::MessageEdited(fact.clone()))
+                .unwrap()
+                .unwrap()
+                .item
+                .is_some()
+        );
+        fact.previous_text = Some(text.into());
+        fact.agent_id = MessageAgentTarget::new("invalid target!");
+        assert_eq!(
+            project_message_fact(&Event::MessageEdited(fact)),
+            Some(Err(MessageProjectionFailure::InvalidTarget))
+        );
+    }
 }
 
 /// Source advice preserves exact MAX through the real CBOR ingress and
@@ -262,7 +389,7 @@ fn connection_display_is_bounded_optional_and_preserves_canonical_sender() {
             .expect("fact")
             .expect("valid");
         assert_eq!(
-            projection.item.content,
+            projection.item.as_ref().unwrap().content,
             vec![ContentPart::Text {
                 text: format!(
                     "<message publisher=\"bridge\" message_ref=\"message\" connection_id=\"{id}\" content_trust=\"external\">body</message>"
@@ -341,9 +468,12 @@ fn message_links_roundtrip_and_project_without_changing_delivery() {
                 .expect("valid")
         );
         assert_eq!(projected.activates_model, old_projection.activates_model);
-        assert_eq!(projected.item.role, old_projection.item.role);
-        assert_eq!(projected.item.content.len(), 1);
-        let ContentPart::Text { text } = &projected.item.content[0] else {
+        assert_eq!(
+            projected.item.as_ref().unwrap().role,
+            old_projection.item.as_ref().unwrap().role
+        );
+        assert_eq!(projected.item.as_ref().unwrap().content.len(), 1);
+        let ContentPart::Text { text } = &projected.item.as_ref().unwrap().content[0] else {
             panic!("text")
         };
         assert!(text.contains("root_id=\"root\" previous_id=\"before\" reply_to_id=\"parent\""));
@@ -421,10 +551,15 @@ fn discord_reply_context_renders_adjacent_envelopes() {
         .expect("message")
         .expect("valid");
     assert!(projection.activates_model);
-    assert_eq!(projection.item.role, ContextRole::ToolData);
-    assert_eq!(projection.item.content.len(), 2);
+    assert_eq!(
+        projection.item.as_ref().unwrap().role,
+        ContextRole::ToolData
+    );
+    assert_eq!(projection.item.as_ref().unwrap().content.len(), 2);
     let rendered = projection
         .item
+        .as_ref()
+        .unwrap()
         .content
         .iter()
         .map(|part| {
@@ -439,14 +574,14 @@ fn discord_reply_context_renders_adjacent_envelopes() {
         rendered,
         include_str!("fixtures/discord-reply-envelope.txt").trim_end()
     );
-    assert!(
-        MESSAGE_PAYLOAD_ENVELOPE.matches_whole(match &projection.item.content[0] {
+    assert!(MESSAGE_PAYLOAD_ENVELOPE.matches_whole(
+        match &projection.item.as_ref().unwrap().content[0] {
             ContentPart::Text { text } => text,
             _ => unreachable!(),
-        })
-    );
+        }
+    ));
     assert!(crate::QUOTED_MESSAGE_PAYLOAD_ENVELOPE.matches_whole(
-        match &projection.item.content[1] {
+        match &projection.item.as_ref().unwrap().content[1] {
             ContentPart::Text { text } => text,
             _ => unreachable!(),
         }
@@ -481,13 +616,13 @@ fn reply_context_roundtrips_and_is_explicit_on_edits() {
         let projection = project_message_fact(&replay)
             .expect("replayed message fact")
             .expect("valid projection");
-        assert_eq!(projection.item.content.len(), 2);
-        let ContentPart::Text { text } = &projection.item.content[0] else {
+        assert_eq!(projection.item.as_ref().unwrap().content.len(), 2);
+        let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[0] else {
             panic!("text")
         };
         assert!(text.contains("reply_relation=\"thread_root\" reply_to=\"thread:root\""));
         assert!(text.contains("Outer &lt;/message&gt; body"));
-        let ContentPart::Text { text } = &projection.item.content[1] else {
+        let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[1] else {
             panic!("text")
         };
         assert!(text.contains("author=\"Alice\" excerpt=\"true\""));
@@ -534,6 +669,8 @@ fn reply_context_roundtrips_and_is_explicit_on_edits() {
                         .expect("historical message fact")
                         .expect("valid projection")
                         .item
+                        .as_ref()
+                        .unwrap()
                         .content
                         .len(),
                     1
@@ -570,8 +707,8 @@ fn unavailable_and_invalid_reply_context_preserve_outer_delivery() {
                 .expect("message fact")
                 .expect("valid outer projection");
             assert!(projection.activates_model);
-            assert_eq!(projection.item.content.len(), 1);
-            let ContentPart::Text { text } = &projection.item.content[0] else {
+            assert_eq!(projection.item.as_ref().unwrap().content.len(), 1);
+            let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[0] else {
                 panic!("text")
             };
             assert!(text.ends_with("Original body</message>"));
@@ -623,8 +760,11 @@ fn mention_projection(fact: &Event) -> String {
         .expect("fact")
         .expect("projection");
     assert!(projection.activates_model);
-    assert_eq!(projection.item.role, ContextRole::ToolData);
-    let ContentPart::Text { text } = &projection.item.content[0] else {
+    assert_eq!(
+        projection.item.as_ref().unwrap().role,
+        ContextRole::ToolData
+    );
+    let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[0] else {
         panic!("text projection");
     };
     text.clone()
@@ -1106,11 +1246,12 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
             | Event::MessageReactionRemoved(_) => (ContextRole::ToolData, true),
             _ => unreachable!("fixture contains only message facts"),
         };
-        assert_eq!(projection.item.role, expected_role);
+        assert_eq!(projection.item.as_ref().unwrap().role, expected_role);
         assert_eq!(projection.activates_model, expected_activation);
         let (ContentPart::Text { text }
         | ContentPart::SyntheticCompactionSummary { text }
-        | ContentPart::HarnessInternalText { text, .. }) = &projection.item.content[0]
+        | ContentPart::HarnessInternalText { text, .. }) =
+            &projection.item.as_ref().unwrap().content[0]
         else {
             panic!("projection must contain narrative text")
         };
@@ -1224,7 +1365,7 @@ fn operation_message_projections_include_the_target_publisher() {
             let projection = project_message_fact(&event)
                 .expect("message fact")
                 .expect("valid projection");
-            let ContentPart::Text { text } = &projection.item.content[0] else {
+            let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[0] else {
                 panic!("message projection must contain ordinary text")
             };
             text.clone()
@@ -1269,7 +1410,8 @@ fn message_fact_body_uses_exact_close_framing() {
         .expect("valid projection");
     let (ContentPart::Text { text }
     | ContentPart::SyntheticCompactionSummary { text }
-    | ContentPart::HarnessInternalText { text, .. }) = &projection.item.content[0]
+    | ContentPart::HarnessInternalText { text, .. }) =
+        &projection.item.as_ref().unwrap().content[0]
     else {
         panic!("projection must contain narrative text")
     };
@@ -1330,9 +1472,12 @@ fn notification_presentation_preserves_identity_and_validation() {
         .expect("message fact")
         .expect("valid notification");
     assert!(projection.activates_model);
-    assert_eq!(projection.item.role, ContextRole::ToolData);
     assert_eq!(
-        projection.item.content,
+        projection.item.as_ref().unwrap().role,
+        ContextRole::ToolData
+    );
+    assert_eq!(
+        projection.item.as_ref().unwrap().content,
         vec![ContentPart::Text {
             text: "<message publisher=\"notice-bridge\" content_trust=\"external\">New activity.\nhttps://example.com/issue/1</message>".to_owned(),
         }]

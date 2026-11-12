@@ -9,6 +9,8 @@
 #[path = "message_fact/tests.rs"]
 mod tests;
 
+mod edit_projection;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -25,7 +27,7 @@ const REACTION_MAX_SCALARS: usize = 64;
 const MESSAGE_TEXT_MAX_BYTES: usize = 131_072;
 /// Total escaped edit notification budget, including an optional parent quote.
 const EDIT_NOTIFICATION_MAX_BYTES: usize = 8_192;
-/// Escaped changed-text budget, independent of optional provenance metadata.
+/// Escaped new-text budget when a native before snapshot is unavailable.
 const EDIT_EXCERPT_MAX_BYTES: usize = 768;
 
 /// Deterministic reason a committed message fact has no model projection.
@@ -73,9 +75,9 @@ impl MessageProjectionFailure {
 /// Successful generic model projection of one committed message fact.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MessageFactProjection {
-    /// One ordinary context message carrying the external message and optional
-    /// adjacent parent-quote text parts.
-    pub item: MessageItem,
+    /// Context message and optional parent quote, or no item for a valid
+    /// known-equal edit. Suppression retains the canonical fact.
+    pub item: Option<MessageItem>,
     /// Whether a live commit requests one agent activation.
     pub activates_model: bool,
 }
@@ -400,6 +402,17 @@ pub struct MessageEdited<Publisher = MessagePublisherId> {
 }
 
 impl<Publisher> MessageEdited<Publisher> {
+    /// Whether a usable native before snapshot proves exact text equality.
+    ///
+    /// This says nothing about metadata equality. Core retains the raw fact but
+    /// suppresses its model-facing item and wake, even if metadata changed.
+    #[must_use]
+    pub fn has_unchanged_text(&self) -> bool {
+        self.previous_text
+            .as_deref()
+            .is_some_and(|before| before.len() <= MESSAGE_TEXT_MAX_BYTES && before == self.text)
+    }
+
     /// Construct an edited-message payload with CBOR null extension data.
     pub fn new(
         publisher_extension_id: Publisher,
@@ -774,6 +787,14 @@ pub fn project_message_fact(
         }
     }
 
+    if let MessageFactView::Edited(fact) = &view
+        && fact.has_unchanged_text()
+    {
+        return Some(Ok(MessageFactProjection {
+            item: None,
+            activates_model: false,
+        }));
+    }
     let reply = view.reply_context();
     let reply_attributes = reply.map(render_reply_attributes);
     let rendered = render_message_fact(&view, reply_attributes.as_deref());
@@ -790,12 +811,12 @@ pub fn project_message_fact(
         content.push(ContentPart::Text { text: quote });
     }
     Some(Ok(MessageFactProjection {
-        item: MessageItem {
+        item: Some(MessageItem {
             role: view.role(),
             content,
             phase: None,
             responses_raw_json: None,
-        },
+        }),
         activates_model: view.activates_model(),
     }))
 }
@@ -1130,7 +1151,7 @@ fn render_message_fact(view: &MessageFactView<'_>, reply_attributes: Option<&str
         }
         push_attribute(&mut output, "content_trust", "external");
         output.push('>');
-        output.push_str(&render_edit_body(fact));
+        output.push_str(&edit_projection::render(fact));
         output.push_str(MESSAGE_PAYLOAD_ENVELOPE.exact_close);
         return output;
     }
@@ -1147,43 +1168,6 @@ fn render_message_fact(view: &MessageFactView<'_>, reply_attributes: Option<&str
         None => output.push_str("/>"),
     }
     output
-}
-
-/// Render one linear-time replacement hunk without copying either full body.
-fn render_edit_body(fact: &MessageEdited) -> String {
-    let Some(before) = fact
-        .previous_text
-        .as_deref()
-        .filter(|text| text.len() <= MESSAGE_TEXT_MAX_BYTES)
-    else {
-        return format!(
-            "Previous text unavailable.\nNew text: {}",
-            edit_excerpt(&fact.text)
-        );
-    };
-    if before == fact.text {
-        return "No text change.".to_owned();
-    }
-    let prefix = before
-        .chars()
-        .zip(fact.text.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum::<usize>();
-    let old = &before[prefix..];
-    let new = &fact.text[prefix..];
-    let suffix = old
-        .chars()
-        .rev()
-        .zip(new.chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum::<usize>();
-    format!(
-        "Changed text (common prefix/suffix omitted):\n- {}\n+ {}",
-        edit_excerpt(&old[..old.len() - suffix]),
-        edit_excerpt(&new[..new.len() - suffix]),
-    )
 }
 
 /// Escape only a bounded UTF-8 prefix, then cap its final escaped

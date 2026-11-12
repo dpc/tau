@@ -527,7 +527,7 @@ admission, ordering, deduplication, native routing, reply state, or
 send-completion protocol.
 
 The post-commit prompt consumer validates universal fields and immediately
-creates one payload-free live wake for valid incoming facts. `message.sent`
+creates one payload-free live wake for valid non-suppressed incoming facts. `message.sent`
 becomes assistant context without activation. The sole tree-global foreground
 tool round defers only branch-applicable transcript placement and provider
 dispatch; it does not defer wake creation. Root, ancestor-above-assistant, and
@@ -536,6 +536,8 @@ immediately. Source advice resolves against the original decoded-frame receipt,
 preserved through report and canonical publication; pull-only advice has no
 independent deadline. Replay reconstructs the same branch-applicable context and
 uncovered finite wakes as immediately ready while keeping pull-only wakes passive.
+Known-equal edits retain their canonical facts and broadcasts, but create no model
+item, placement obligation, live wake, or reconstructed replay wake.
 It never resends transport traffic or rebuilds extension-private authority. Invalid or unavailable targets remain
 committed and visible to subscribers even when no prompt projection is possible.
 The complete schema, persistence, and projection contract is

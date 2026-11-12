@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-client"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "blake3",
  "ciborium",
@@ -1168,7 +1168,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-proto"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "blake3",
  "ciborium",
@@ -1178,6 +1178,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_json",
+ "similar",
  "tracing",
  "url",
 ]
