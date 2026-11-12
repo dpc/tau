@@ -1962,6 +1962,7 @@ fn rejected_runtime_handshake_flushes_disconnect_before_teardown() {
         client_id.clone(),
         Box::new(message),
         frame_bytes,
+        Instant::now(),
         &mut served_clients,
     )
     .expect("handle runtime rejection");
@@ -2030,6 +2031,7 @@ fn rejected_runtime_socket_closes_asynchronously_when_writer_is_stalled() {
         client_id.clone(),
         Box::new(hello.clone()),
         lifecycle_input_frame_bytes(&hello),
+        Instant::now(),
         &mut served_clients,
     )
     .expect("admit runtime socket");
@@ -2075,6 +2077,7 @@ fn rejected_runtime_socket_closes_asynchronously_when_writer_is_stalled() {
         client_id.clone(),
         Box::new(rejection.clone()),
         lifecycle_input_frame_bytes(&rejection),
+        Instant::now(),
         &mut served_clients,
     )
     .expect("reject admitted runtime socket");
@@ -2124,6 +2127,7 @@ fn pre_hello_shutdown_request_is_rejected_without_semantic_effect() {
         client_id.clone(),
         Box::new(message),
         frame_bytes,
+        Instant::now(),
         &mut served_clients,
     )
     .expect("reject pre-Hello semantic request");
@@ -2198,6 +2202,7 @@ fn client_requested_disconnect_does_not_drain_stalled_writer() {
         client_id,
         Box::new(message),
         frame_bytes,
+        Instant::now(),
         &mut served_clients,
     )
     .expect("handle client-requested disconnect");
@@ -2239,6 +2244,7 @@ fn client_hello_major_protocol_mismatch_warns_and_continues() {
         client_id.clone(),
         Box::new(message),
         frame_bytes,
+        Instant::now(),
         &mut served_clients,
     )
     .expect("major-skew UI hello should continue best-effort");
@@ -2298,6 +2304,7 @@ fn external_message_client_major_protocol_mismatch_reaches_rpc_surface() {
         client_id.clone(),
         Box::new(hello),
         hello_bytes,
+        Instant::now(),
         &mut served_clients,
     )
     .expect("major-skew external-message admission");
@@ -2310,6 +2317,7 @@ fn external_message_client_major_protocol_mismatch_reaches_rpc_surface() {
         client_id.clone(),
         Box::new(probe),
         probe_bytes,
+        Instant::now(),
         &mut served_clients,
     )
     .expect("restricted peer RPC remains usable");
@@ -2365,6 +2373,7 @@ fn client_minor_protocol_skew_warns_and_continues() {
         client_id.clone(),
         Box::new(hello),
         frame_bytes,
+        Instant::now(),
         &mut served_clients,
     )
     .expect("minor-skew UI continues");
@@ -4014,6 +4023,7 @@ fn extension_message_report_produces_stamped_durable_fact() {
     )
     .expect("subscribe");
     let report = tau_proto::MessageDelivered {
+        delivery_delay: None,
         attributes: Default::default(),
         connection_id: None,
         incoming_notice: None,
@@ -4161,6 +4171,7 @@ fn extension_message_report_requires_exact_authenticated_publisher_claim() {
         "unicode-☃",
     ] {
         let report = tau_proto::MessageDelivered {
+            delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,
             incoming_notice: None,

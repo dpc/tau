@@ -1,7 +1,7 @@
 //! Runtime-only trigger readiness for prompt-injected notifications.
 
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tau_proto::{AgentId, AgentWorkStatusPhase, ObservationId};
 
@@ -108,7 +108,16 @@ impl Harness {
         &mut self,
         agent_id: &AgentId,
     ) -> (Instant, bool) {
-        let admitted_at = Instant::now();
+        self.arm_latest_message_wake_delivery_with_advice(agent_id, Instant::now(), None)
+    }
+
+    /// Resolve one occurrence's advice against its original receipt cut.
+    pub(super) fn arm_latest_message_wake_delivery_with_advice(
+        &mut self,
+        agent_id: &AgentId,
+        received_at: Instant,
+        advice: Option<Duration>,
+    ) -> (Instant, bool) {
         let source = self
             .agent_runtime
             .agent_registry
@@ -117,7 +126,18 @@ impl Harness {
             .and_then(|agent| agent.dispatch.pending_message_wakes.back())
             .map(|wake| wake.source.clone());
         let schedule = source.as_ref().map_or(Ok(None), |source| {
-            self.message_wake_delivery_schedule(source, admitted_at)
+            if advice.is_none() {
+                self.message_wake_delivery_schedule(source, received_at)
+            } else {
+                DeliverySchedule::advised(
+                    received_at,
+                    advice,
+                    self.config
+                        .accepted_harness_settings
+                        .notification_delivery
+                        .external_message,
+                )
+            }
         });
         let delayed = matches!(schedule, Ok(Some(_)));
         match schedule {
@@ -135,7 +155,7 @@ impl Harness {
             Ok(None) => {}
             Err(error) => self.emit_harness_failure(&error),
         }
-        (admitted_at, delayed)
+        (Instant::now(), delayed)
     }
 
     /// Return the current deadline selector for one loaded agent.

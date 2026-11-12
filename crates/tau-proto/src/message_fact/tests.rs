@@ -1,11 +1,56 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
+use std::time::Duration;
 
 use super::*;
 use crate::{
     CborValue, EXTENSION_NAME_MAX_BYTES, Event, HarnessInputMessage, MessageExtensionData,
     decode_harness_input_from_slice, encode_message_to_vec,
 };
+
+/// Source advice preserves exact MAX through the real CBOR ingress and
+/// stamping; integer-millisecond conversion would destroy this pull-only
+/// distinction.
+#[test]
+fn delivery_advice_roundtrips_through_report_and_canonical_fact() {
+    let mut report = MessageDelivered::new(
+        RawMessagePublisherId::new("bridge"),
+        MessageAgentTarget::new("agent"),
+        MessageFactId::new("message"),
+        MessageParty {
+            stable_id: "sender".to_owned(),
+            display_name: None,
+            sender_auth: None,
+            sender_trust: None,
+        },
+        None,
+        "body",
+    );
+    for delay in [
+        None,
+        Some(Duration::ZERO),
+        Some(Duration::from_millis(5001)),
+        Some(Duration::MAX),
+    ] {
+        report.delivery_delay = delay;
+        let input = HarnessInputMessage::emit(Event::MessageDeliveredReported(report.clone()));
+        let encoded = encode_message_to_vec(&input).expect("encode");
+        let HarnessInputMessage::Emit(decoded) =
+            decode_harness_input_from_slice(&encoded).expect("decode")
+        else {
+            panic!("expected Emit");
+        };
+        let canonical = decoded
+            .event
+            .into_stamped_canonical_message_fact(
+                MessagePublisherId::parse("bridge").expect("publisher"),
+            )
+            .expect("canonical");
+        assert_eq!(canonical.delivery_delay(), delay);
+        let value = serde_json::to_value(&report).expect("JSON");
+        assert_eq!(value.get("delivery_delay").is_some(), delay.is_some());
+    }
+}
 
 /// A compact connection handle replaces only presentation, survives wire
 /// stamping, and cannot hide invalid canonical identity or introduce markup.
@@ -1351,6 +1396,7 @@ fn publisher_id_grammar_is_bounded_ascii() {
 fn telegram_and_xmpp_fit_delivered_schema() {
     for fact in [
         MessageDelivered {
+            delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,
             incoming_notice: None,
@@ -1378,6 +1424,7 @@ fn telegram_and_xmpp_fit_delivered_schema() {
             extension_data: MessageExtensionData::default(),
         },
         MessageDelivered {
+            delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,
             incoming_notice: None,

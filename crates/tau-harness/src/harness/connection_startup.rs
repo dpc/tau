@@ -180,6 +180,7 @@ impl Harness {
                         &connection_id,
                         *message,
                         frame_bytes,
+                        decoded_at,
                     )? {
                         if deadline < decoded_at {
                             return Err(HarnessError::StartupTimeout);
@@ -327,7 +328,12 @@ impl Harness {
                 .len() as u64,
         )
         .expect("an encoded startup message is nonempty");
-        self.handle_startup_from_connection_with_frame_bytes(connection_id, message, frame_bytes)
+        self.handle_startup_from_connection_with_frame_bytes(
+            connection_id,
+            message,
+            frame_bytes,
+            Instant::now(),
+        )
     }
 
     pub(super) fn handle_startup_from_connection_with_frame_bytes(
@@ -335,6 +341,7 @@ impl Harness {
         connection_id: &tau_proto::ConnectionId,
         message: HarnessInputMessage,
         frame_bytes: tau_proto::ProtocolMessageBytes,
+        received_at: Instant,
     ) -> Result<bool, HarnessError> {
         if matches!(&message, HarnessInputMessage::UiDebugEventStatsRequest(_))
             && !self.extensions.entries.contains_key(connection_id)
@@ -388,6 +395,7 @@ impl Harness {
                     connection_id,
                     message,
                     frame_bytes,
+                    received_at,
                 )?;
                 false
             }

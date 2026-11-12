@@ -2647,12 +2647,13 @@ impl Harness {
                     connection_id,
                     message,
                     frame_bytes,
-                    decoded_at: _,
+                    decoded_at,
                 } => {
                     if let Err(error) = self.handle_extension_message_with_frame_bytes(
                         &connection_id,
                         *message,
                         frame_bytes,
+                        decoded_at,
                     ) {
                         break 'interaction Err(error);
                     }

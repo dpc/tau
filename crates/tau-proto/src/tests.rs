@@ -1557,6 +1557,7 @@ fn representative_events() -> Vec<Event> {
             details: None,
         }),
         Event::MessageDelivered(MessageDelivered {
+            delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,
             incoming_notice: None,
@@ -1584,6 +1585,7 @@ fn representative_events() -> Vec<Event> {
             extension_data: MessageExtensionData::default(),
         }),
         Event::MessageEdited(MessageEdited {
+            delivery_delay: None,
             links: None,
             reply_context: None,
             mention_evidence: None,
@@ -1605,6 +1607,7 @@ fn representative_events() -> Vec<Event> {
             extension_data: MessageExtensionData::default(),
         }),
         Event::MessageDeleted(MessageDeleted {
+            delivery_delay: None,
             publisher_extension_id: crate::MessagePublisherId::parse("bridge-main")
                 .expect("canonical publisher id must satisfy the identifier grammar"),
             agent_id: MessageAgentTarget::new("agent"),
@@ -1622,6 +1625,7 @@ fn representative_events() -> Vec<Event> {
             extension_data: MessageExtensionData::default(),
         }),
         Event::MessageReactionAdded(MessageReactionAdded {
+            delivery_delay: None,
             publisher_extension_id: crate::MessagePublisherId::parse("bridge-main")
                 .expect("canonical publisher id must satisfy the identifier grammar"),
             agent_id: MessageAgentTarget::new("agent"),
@@ -1635,6 +1639,7 @@ fn representative_events() -> Vec<Event> {
             extension_data: MessageExtensionData::default(),
         }),
         Event::MessageReactionRemoved(MessageReactionRemoved {
+            delivery_delay: None,
             publisher_extension_id: crate::MessagePublisherId::parse("bridge-main")
                 .expect("canonical publisher id must satisfy the identifier grammar"),
             agent_id: MessageAgentTarget::new("agent"),

@@ -1630,12 +1630,30 @@ impl Harness {
     ///
     /// The ordinary publication path has already resolved interception before
     /// calling this canonical-fact commit path.
+    #[cfg(test)]
     pub(crate) fn commit_message_fact(
         &mut self,
         source: Option<&tau_proto::ConnectionId>,
         event: Event,
     ) -> bool {
+        self.commit_message_fact_at(source, event, Instant::now())
+    }
+
+    /// Commit a fact with the receipt cut owned by its publication.
+    pub(crate) fn commit_message_fact_at(
+        &mut self,
+        source: Option<&tau_proto::ConnectionId>,
+        event: Event,
+        received_at: Instant,
+    ) -> bool {
         debug_assert_eq!(event.name().category(), &tau_proto::EventCategory::Message);
+        if let Some(delay) = event.delivery_delay()
+            && delay != Duration::MAX
+            && received_at.checked_add(delay).is_none()
+        {
+            self.emit_harness_failure("source delivery delay exceeds the monotonic clock range");
+            return false;
+        }
         let recorded_at = tau_proto::UnixMicros::now();
         let source_id = source.cloned();
         let persisted_agent = match self.persist_message_fact_record(source, &event, recorded_at) {
@@ -1675,7 +1693,7 @@ impl Harness {
             .bus
             .publish_from_excluding_kinds_without_report(source, frame, &[]);
         if let Some((agent_id, outcome)) = persisted_agent {
-            self.activate_projected_message_fact(&agent_id, outcome, &event);
+            self.activate_projected_message_fact(&agent_id, outcome, &event, received_at);
         }
         self.with_derived_publish_source(source.cloned(), |harness| {
             harness.react_to_committed_event(source, &event, true, None);
@@ -1838,6 +1856,7 @@ impl Harness {
         agent_id: &tau_proto::AgentId,
         outcome: tau_core::AgentAppendOutcome,
         event: &Event,
+        received_at: Instant,
     ) {
         let Some(Ok(projection)) = tau_proto::project_message_fact(event) else {
             return;
@@ -1900,7 +1919,11 @@ impl Harness {
             Some(outcome.observation_id),
             None,
         );
-        let (admitted_at, delayed) = self.arm_latest_message_wake_delivery(&cid);
+        let (admitted_at, delayed) = self.arm_latest_message_wake_delivery_with_advice(
+            &cid,
+            received_at,
+            event.delivery_delay(),
+        );
         if delayed {
             self.process_new_notification_delivery(admitted_at);
         } else {
@@ -2362,7 +2385,7 @@ impl Harness {
                 return;
             }
             let accepted_event = event.clone();
-            if self.commit_message_fact(source, event) {
+            if self.commit_message_fact_at(source, event, pending.admission.received_at) {
                 self.complete_message_acceptance(pending, &accepted_event);
             } else {
                 self.finish_message_acceptance(
@@ -2446,7 +2469,11 @@ impl Harness {
         if event.message_agent_target().is_some() {
             // ast-grep-ignore: debug-assert-expression-must-not-mutate
             debug_assert!(persist, "canonical message facts must be durable");
-            self.commit_message_fact(source, event);
+            self.commit_message_fact_at(
+                source,
+                event,
+                peer_context.received_at.unwrap_or_else(Instant::now),
+            );
             return;
         }
         if !self.validate_peer_review_update(&event)

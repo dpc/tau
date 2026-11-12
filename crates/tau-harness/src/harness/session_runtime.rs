@@ -2302,7 +2302,13 @@ impl Harness {
                     node_id,
                     activation_observation: None,
                     source_observation: Some(record.observation_id),
-                    delivery_schedule: Some(DeliverySchedule::replay_ready(Instant::now())),
+                    delivery_schedule: Some(
+                        if record.event.delivery_delay() == Some(Duration::MAX) {
+                            DeliverySchedule::passive(Instant::now())
+                        } else {
+                            DeliverySchedule::replay_ready(Instant::now())
+                        },
+                    ),
                 })
             })
             .collect()

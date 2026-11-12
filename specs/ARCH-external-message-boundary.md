@@ -62,8 +62,8 @@ configured-alias metadata as specified by
 [SPEC-external-message-reports-and-facts](SPEC-external-message-reports-and-facts.md).
 Incoming facts immediately create a payload-free live wake; branch-applicable
 transcript placement and provider dispatch may follow later. Replay reconstructs
-context without creating a runtime wake. Publisher metadata and message
-content remain untrusted and confer no identity, instruction, route, tool, or
+context and uncovered finite runtime wakes as immediately ready, preserving
+pull-only passivity. Publisher metadata and message content remain untrusted and confer no identity, instruction, route, tool, or
 egress authority.
 
 ## Cross-harness messages
@@ -114,8 +114,9 @@ Each accepted directional occurrence nevertheless remains its owning
 transcript's sole canonical payload authority. Ordinary outbound `Message`
 occurrences have no sender provider rendering; applicable inbound projections
 remain provider context. Live recipient activation is a runtime-only,
-sequence-keyed wake; replay reassembles the applicable provider context without
-waking. Complete placement, rendering, checkpoint, and branch behavior is specified by
+sequence-keyed wake; replay reassembles applicable provider context and uncovered
+activating occurrences without repeating held review activation. Complete
+placement, rendering, checkpoint, and branch behavior is specified by
 [SPEC-agent-message-delivery](SPEC-agent-message-delivery.md).
 
 Peer-session discovery uses a metadata-schema-versioned `peer_entrypoint` hint

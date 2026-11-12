@@ -8,6 +8,13 @@ XMPP bridges. Older producer versions may still append a textual suffix; stored
 suffixes are not extracted or migrated.
 Updating Tau alone does not deploy or activate those producer changes.
 
+Receipt-based `delivery_delay` is an unpublished source foundation for incoming
+external reports and facts and directed message acceptance. UI, internal
+prompt, and peer-message advice, scheduler-pending reconciliation, SDK interfaces,
+and the additive minor protocol revision remain incomplete. New consumers assume
+the updated core; no old-core negotiation or fallback is planned. Do not publish
+or activate this interface as the complete source-advised delivery feature.
+
 ## Record justification
 
 The report-to-fact contract spans shared protocol DTOs, harness authority,
@@ -329,6 +336,27 @@ store durability policy.
 
 ## Harness prompt consumer
 
+Incoming external facts carry optional `delivery_delay` advice. Absence retains
+the external-message policy; a finite value replaces its idle, wait-any and
+wait-tool delays; zero requests immediate readiness. `Duration::MAX` is the exact
+pull-only sentinel: canonical context remains available to another eligible turn
+but never independently becomes trigger-ready. The sentinel is recognized before
+arithmetic. Other durations that overflow the monotonic clock are rejected before
+canonical append, not converted into passive input.
+
+The live anchor is receipt of the completely decoded source frame, before
+event-loop delay. Raw-report publication, canonicalization, interception and
+directed-acceptance deferral preserve that cut. Duplicate acceptance retains the
+first canonical advice and runtime occurrence; advice is excluded from immutable
+content matching and cannot reset a deadline. Serde encodes durations as `secs`
+and `nanos`; CBOR preserves the MAX seconds integer exactly. Consumers must not
+narrow the field to integer milliseconds or a floating-point JSON number.
+
+Advice does not grant activation, change content authority, or delay publication.
+Attached notices remain part of the same semantic carrier, ordered before its
+body, with no independent wake. A due input coalesces eligible passive and
+future-deadline facts at the existing selected-branch materialization cut.
+
 The harness is an ordinary post-commit consumer:
 
 - `message.delivered`, edited, deleted, reaction added, and reaction removed
@@ -337,12 +365,14 @@ The harness is an ordinary post-commit consumer:
   model by itself.
 - A valid live incoming fact immediately creates one payload-free activation
   wake. Admission, publication, and acknowledgement remain immediate, while its
-  runtime trigger readiness follows the harness-owned external-message delivery
-  policy. Its canonical transcript item folds exactly once when branch placement
-  permits.
+  runtime trigger readiness follows source advice or the harness-owned default
+  policy. A pull-only wake has no deadline. Its canonical transcript item folds
+  exactly once when branch placement permits.
 - Replay reconstructs the same transcript projection and rebuilds each uncovered
-  canonical activation as immediately trigger-ready. A fact already covered by a
-  later selected-branch inference checkpoint remains context-only. Replay never
+  finite canonical activation as immediately trigger-ready; pull-only facts
+  remain passive. Monotonic deadlines are not persisted, and restart does not
+  start a fresh full delay. A fact already covered by a later selected-branch
+  inference checkpoint remains context-only. Replay never
   resends transport traffic, refans a notification, or emits a new durable event.
 - An unavailable/unloaded/terminating target is not a reason to reject the
   fact. A durably known target can consume it on normal restore; an

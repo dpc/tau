@@ -227,6 +227,10 @@ impl MessageAgentTarget {
 /// message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageDelivered<Publisher = MessagePublisherId> {
+    /// Receipt-relative delivery advice: absent uses defaults, MAX is
+    /// pull-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
     /// Nonstandard producer presentation metadata, never delivery authority.
     #[serde(default, skip_serializing_if = "crate::ContextAttributes::is_empty")]
     pub attributes: crate::ContextAttributes,
@@ -291,6 +295,7 @@ impl<Publisher> MessageDelivered<Publisher> {
     ) -> Self {
         Self {
             attributes: crate::ContextAttributes::default(),
+            delivery_delay: None,
             connection_id: None,
             incoming_notice: None,
             idempotent_acceptance: false,
@@ -315,6 +320,7 @@ impl<Publisher> MessageDelivered<Publisher> {
         publisher_extension_id: Canonical,
     ) -> MessageDelivered<Canonical> {
         MessageDelivered {
+            delivery_delay: self.delivery_delay,
             attributes: self.attributes,
             connection_id: self.connection_id,
             incoming_notice: self.incoming_notice,
@@ -349,6 +355,10 @@ pub enum MessagePresentation {
 /// message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageEdited<Publisher = MessagePublisherId> {
+    /// Receipt-relative delivery advice: absent uses defaults, MAX is
+    /// pull-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
     /// Untrusted in a report; harness-stamped in a canonical fact.
     pub publisher_extension_id: Publisher,
     /// Raw claimed Tau transcript target.
@@ -388,6 +398,7 @@ impl<Publisher> MessageEdited<Publisher> {
         text: impl Into<String>,
     ) -> Self {
         Self {
+            delivery_delay: None,
             publisher_extension_id,
             agent_id,
             target,
@@ -407,6 +418,7 @@ impl<Publisher> MessageEdited<Publisher> {
         publisher_extension_id: Canonical,
     ) -> MessageEdited<Canonical> {
         MessageEdited {
+            delivery_delay: self.delivery_delay,
             publisher_extension_id,
             agent_id: self.agent_id,
             target: self.target,
@@ -424,6 +436,10 @@ impl<Publisher> MessageEdited<Publisher> {
 /// Shared report/canonical payload describing deletion of a referenced message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageDeleted<Publisher = MessagePublisherId> {
+    /// Receipt-relative delivery advice: absent uses defaults, MAX is
+    /// pull-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
     /// Untrusted in a report; harness-stamped in a canonical fact.
     pub publisher_extension_id: Publisher,
     /// Raw claimed Tau transcript target.
@@ -450,6 +466,7 @@ impl<Publisher> MessageDeleted<Publisher> {
         conversation: Option<MessageConversation>,
     ) -> Self {
         Self {
+            delivery_delay: None,
             publisher_extension_id,
             agent_id,
             target,
@@ -465,6 +482,7 @@ impl<Publisher> MessageDeleted<Publisher> {
         publisher_extension_id: Canonical,
     ) -> MessageDeleted<Canonical> {
         MessageDeleted {
+            delivery_delay: self.delivery_delay,
             publisher_extension_id,
             agent_id: self.agent_id,
             target: self.target,
@@ -479,6 +497,10 @@ impl<Publisher> MessageDeleted<Publisher> {
 /// message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageReactionAdded<Publisher = MessagePublisherId> {
+    /// Receipt-relative delivery advice: absent uses defaults, MAX is
+    /// pull-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
     /// Untrusted in a report; harness-stamped in a canonical fact.
     pub publisher_extension_id: Publisher,
     /// Raw claimed Tau transcript target.
@@ -508,6 +530,7 @@ impl<Publisher> MessageReactionAdded<Publisher> {
         reaction: impl Into<String>,
     ) -> Self {
         Self {
+            delivery_delay: None,
             publisher_extension_id,
             agent_id,
             target,
@@ -524,6 +547,7 @@ impl<Publisher> MessageReactionAdded<Publisher> {
         publisher_extension_id: Canonical,
     ) -> MessageReactionAdded<Canonical> {
         MessageReactionAdded {
+            delivery_delay: self.delivery_delay,
             publisher_extension_id,
             agent_id: self.agent_id,
             target: self.target,
@@ -539,6 +563,10 @@ impl<Publisher> MessageReactionAdded<Publisher> {
 /// referenced message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageReactionRemoved<Publisher = MessagePublisherId> {
+    /// Receipt-relative delivery advice: absent uses defaults, MAX is
+    /// pull-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
     /// Untrusted in a report; harness-stamped in a canonical fact.
     pub publisher_extension_id: Publisher,
     /// Raw claimed Tau transcript target.
@@ -568,6 +596,7 @@ impl<Publisher> MessageReactionRemoved<Publisher> {
         reaction: impl Into<String>,
     ) -> Self {
         Self {
+            delivery_delay: None,
             publisher_extension_id,
             agent_id,
             target,
@@ -584,6 +613,7 @@ impl<Publisher> MessageReactionRemoved<Publisher> {
         publisher_extension_id: Canonical,
     ) -> MessageReactionRemoved<Canonical> {
         MessageReactionRemoved {
+            delivery_delay: self.delivery_delay,
             publisher_extension_id,
             agent_id: self.agent_id,
             target: self.target,

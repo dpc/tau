@@ -7858,6 +7858,19 @@ impl Event {
         )
     }
 
+    /// Return source timing advice without granting activation authority.
+    #[must_use]
+    pub fn delivery_delay(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::MessageDelivered(fact) => fact.delivery_delay,
+            Self::MessageEdited(fact) => fact.delivery_delay,
+            Self::MessageDeleted(fact) => fact.delivery_delay,
+            Self::MessageReactionAdded(fact) => fact.delivery_delay,
+            Self::MessageReactionRemoved(fact) => fact.delivery_delay,
+            _ => None,
+        }
+    }
+
     /// Return the raw claimed transcript target for a message fact.
     #[must_use]
     pub fn message_agent_target(&self) -> Option<&crate::MessageAgentTarget> {

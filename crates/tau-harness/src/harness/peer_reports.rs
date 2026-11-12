@@ -869,16 +869,18 @@ impl Harness {
             self.process_committed_agent_runtime_indicators(peer_context, declaration);
             return;
         }
-        if let Some(publisher) = peer_context.extension.as_ref().map(|extension| {
-            tau_proto::MessagePublisherId::from_extension_name(&extension.publisher)
-        }) && let Some(canonical) = event.clone().into_stamped_canonical_message_fact(publisher)
+        if let Some(extension) = peer_context.extension.as_ref()
+            && let Some(canonical) = event.clone().into_stamped_canonical_message_fact(
+                tau_proto::MessagePublisherId::from_extension_name(&extension.publisher),
+            )
         {
-            self.enqueue_publish(
+            self.enqueue_publish_with_admission(
                 Some(crate::harness::harness_connection_id()),
                 canonical,
                 true,
                 true,
                 None,
+                extension.admission.clone(),
             );
             return;
         }

@@ -20,7 +20,7 @@ pub(crate) struct PendingMessageAcceptance {
     /// authority.
     instance_id: tau_proto::ExtensionInstanceId,
     /// Exact session and generation captured on frame admission.
-    admission: ExtensionFrameAdmission,
+    pub(super) admission: ExtensionFrameAdmission,
 }
 
 impl Harness {

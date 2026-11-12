@@ -54,12 +54,13 @@ impl Harness {
                     connection_id,
                     message,
                     frame_bytes,
-                    decoded_at: _,
+                    decoded_at,
                 } => {
                     let _ = self.handle_startup_from_connection_with_frame_bytes(
                         &connection_id,
                         *message,
                         frame_bytes,
+                        decoded_at,
                     )?;
                 }
                 HarnessEvent::Disconnected { connection_id } => {
@@ -247,12 +248,13 @@ impl Harness {
                     connection_id,
                     message,
                     frame_bytes,
-                    decoded_at: _,
+                    decoded_at,
                 } => {
                     let _ = self.handle_startup_from_connection_with_frame_bytes(
                         &connection_id,
                         *message,
                         frame_bytes,
+                        decoded_at,
                     )?;
                 }
                 HarnessEvent::Disconnected { connection_id } => {
@@ -1007,11 +1009,12 @@ impl Harness {
                 connection_id,
                 message,
                 frame_bytes,
-                decoded_at: _,
+                decoded_at,
             } => self.handle_runtime_connection_message(
                 connection_id,
                 message,
                 frame_bytes,
+                decoded_at,
                 served_clients,
             )?,
             HarnessEvent::Disconnected { connection_id } => {
@@ -1049,6 +1052,7 @@ impl Harness {
         connection_id: ConnectionId,
         message: Box<HarnessInputMessage>,
         frame_bytes: tau_proto::ProtocolMessageBytes,
+        received_at: Instant,
         served_clients: &mut usize,
     ) -> Result<(), HarnessError> {
         if matches!(
@@ -1146,6 +1150,7 @@ impl Harness {
                     &connection_id,
                     *message,
                     frame_bytes,
+                    received_at,
                 )?;
             }
             None => {}

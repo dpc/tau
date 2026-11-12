@@ -5,6 +5,7 @@ use std::num::NonZeroU64;
 
 use tau_proto::{MessageAcceptanceOutcome as Outcome, MessageAcceptanceRequest};
 
+use super::dispatch::event_log_count;
 use super::*;
 
 /// Connect one authenticated publisher and retain its directed reply sink.
@@ -50,6 +51,232 @@ fn submit(h: &mut Harness, request: MessageAcceptanceRequest) {
         HarnessInputMessage::MessageAcceptanceRequest(Box::new(request)),
     )
     .expect("directed acceptance ingress");
+}
+
+/// Enter through the actual decoded-frame path with a controlled receipt cut.
+fn submit_at(h: &mut Harness, message: HarnessInputMessage, received_at: Instant) {
+    let frame_bytes = tau_proto::ProtocolMessageBytes::new(
+        tau_proto::encode_message_to_vec(&message)
+            .expect("frame")
+            .len() as u64,
+    )
+    .expect("nonempty frame");
+    h.handle_runtime_event(
+        HarnessEvent::FromConnection {
+            connection_id: crate::test_connection_id("accept-bridge"),
+            message: Box::new(message),
+            frame_bytes,
+            decoded_at: received_at,
+        },
+        &mut 0,
+    )
+    .expect("receipt ingress");
+}
+
+/// Accepted retries may change advice but cannot reset the first receipt or
+/// turn one already-owned finite occurrence into passive input.
+#[test]
+fn source_delivery_acceptance_freezes_original_receipt() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let target = ensure_test_user_agent(&mut h);
+    let frames = bridge(&mut h);
+    let received_at = Instant::now() - Duration::from_secs(30);
+    let mut input = request(&h, &target, "first");
+    input.report.delivery_delay = Some(Duration::from_secs(60));
+    submit_at(
+        &mut h,
+        HarnessInputMessage::MessageAcceptanceRequest(Box::new(input.clone())),
+        received_at,
+    );
+    assert_eq!(
+        outcome(&frames, "first"),
+        Some(Outcome::Accepted { duplicate: false })
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    let cid = h.agent_runtime.agent_registry.agent_routes[&target].clone();
+    let deadline = |h: &Harness| {
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes
+            .front()
+            .expect("pending wake")
+            .delivery_schedule
+            .as_ref()
+            .expect("schedule")
+            .deadline(DeliveryDeadlineKind::Idle)
+    };
+    assert_eq!(deadline(&h), Some(received_at + Duration::from_secs(60)));
+    input.request_id = "duplicate".to_owned();
+    input.report.delivery_delay = Some(Duration::MAX);
+    submit(&mut h, input);
+    assert_eq!(
+        outcome(&frames, "duplicate"),
+        Some(Outcome::Accepted { duplicate: true })
+    );
+    assert_eq!(canonical_count(&h), 1);
+    assert_eq!(deadline(&h), Some(received_at + Duration::from_secs(60)));
+}
+
+/// A report's original frame receipt survives raw publication and held
+/// canonical interception; an already-expired budget starts work as soon as it
+/// is admitted.
+#[test]
+fn source_delivery_report_receipt_survives_canonical_interception() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let target = ensure_test_user_agent(&mut h);
+    bridge(&mut h);
+    connect_test_tool(&mut h, "accept-interceptor");
+    h.handle_extension_event(
+        "accept-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::MESSAGE_DELIVERED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept");
+    let mut input = request(&h, &target, "report");
+    input.report.publisher_extension_id = tau_proto::RawMessagePublisherId::new("gccp");
+    input.report.delivery_delay = Some(Duration::from_secs(30));
+    submit_at(
+        &mut h,
+        HarnessInputMessage::emit(Event::MessageDeliveredReported(input.report)),
+        Instant::now() - Duration::from_secs(60),
+    );
+    assert_eq!(canonical_count(&h), 0);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    h.handle_extension_event(
+        "accept-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release canonical publication");
+    assert_eq!(canonical_count(&h), 1);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+}
+
+/// Pull-only facts and attached notices never wake alone, but a due input pulls
+/// both passive and future-deadline context into the same provider request.
+#[test]
+fn source_delivery_due_input_coalesces_passive_and_future_context() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let target = ensure_test_user_agent(&mut h);
+    bridge(&mut h);
+    for (id, delay) in [
+        ("passive-body", Duration::MAX),
+        ("future-body", Duration::from_secs(3600)),
+    ] {
+        let mut input = request(&h, &target, id);
+        input.report.message_id = tau_proto::MessageFactId::new(id);
+        input.report.text = id.to_owned();
+        input.report.delivery_delay = Some(delay);
+        input.report.incoming_notice = Some(
+            tau_proto::MessageIncomingNotice::new(
+                "endpoint".to_owned(),
+                "attached-guidance".to_owned(),
+            )
+            .expect("notice"),
+        );
+        submit(&mut h, input);
+    }
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    assert_eq!(canonical_count(&h), 2);
+    let mut trigger = request(&h, &target, "trigger");
+    trigger.report.message_id = tau_proto::MessageFactId::new("trigger");
+    trigger.report.text = "due-body".to_owned();
+    trigger.report.delivery_delay = Some(Duration::ZERO);
+    submit(&mut h, trigger);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    let prompt = serde_json::to_string(&read_nth_prompt_created(&h, 0)).expect("prompt");
+    for text in [
+        "passive-body",
+        "future-body",
+        "due-body",
+        "attached-guidance",
+    ] {
+        assert!(prompt.contains(text), "missing {text}");
+    }
+    assert!(prompt.find("attached-guidance") < prompt.find("passive-body"));
+    assert!(h.derive_replay_message_wakes(target.as_str()).is_empty());
+}
+
+/// Cold restart cannot promote a surviving pull-only fact into a wake.
+#[test]
+fn source_delivery_pull_only_survives_cold_restart() {
+    let tmp = TempDir::new().expect("tempdir");
+    let target;
+    {
+        let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        target = ensure_test_user_agent(&mut h);
+        bridge(&mut h);
+        let mut input = request(&h, &target, "passive");
+        input.report.delivery_delay = Some(Duration::MAX);
+        submit(&mut h, input);
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            0
+        );
+        h.shutdown().expect("flush");
+    }
+    let mut h =
+        quiet_provider_harness_with_start_reason(tmp.path(), tau_proto::SessionStartReason::Resume)
+            .expect("cold resume");
+    h.process_notification_delivery_deadlines_at(Instant::now() + Duration::from_secs(86_400));
+    h.try_advance_queue();
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    bridge(&mut h);
+    let mut trigger = request(&h, &target, "trigger");
+    trigger.report.message_id = tau_proto::MessageFactId::new("trigger");
+    trigger.report.text = "post-restart-trigger".to_owned();
+    trigger.report.delivery_delay = Some(Duration::ZERO);
+    submit(&mut h, trigger);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    let prompt = serde_json::to_string(&read_nth_prompt_created(&h, 0)).expect("prompt");
+    assert!(prompt.contains("immutable incoming body"));
+    assert!(prompt.contains("post-restart-trigger"));
+}
+
+/// Overflowing finite advice is a refusal, never an implicit pull-only fact.
+#[test]
+fn source_delivery_finite_overflow_is_rejected() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let target = ensure_test_user_agent(&mut h);
+    let frames = bridge(&mut h);
+    let mut input = request(&h, &target, "overflow");
+    input.report.delivery_delay = Some(Duration::MAX - Duration::from_nanos(1));
+    submit(&mut h, input);
+    assert!(matches!(
+        outcome(&frames, "overflow"),
+        Some(Outcome::Rejected { .. })
+    ));
+    assert_eq!(canonical_count(&h), 0);
 }
 
 /// Extract one exact private attempt outcome without treating events as ACKs.

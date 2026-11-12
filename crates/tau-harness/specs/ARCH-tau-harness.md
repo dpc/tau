@@ -532,9 +532,11 @@ becomes assistant context without activation. The sole tree-global foreground
 tool round defers only branch-applicable transcript placement and provider
 dispatch; it does not defer wake creation. Root, ancestor-above-assistant, and
 sibling facts materialize immediately. The fact itself always broadcasts
-immediately. Replay reconstructs the same branch-applicable context but never
-creates a runtime wake, resends transport traffic, or rebuilds
-extension-private authority. Invalid or unavailable targets remain
+immediately. Source advice resolves against the original decoded-frame receipt,
+preserved through report and canonical publication; pull-only advice has no
+independent deadline. Replay reconstructs the same branch-applicable context and
+uncovered finite wakes as immediately ready while keeping pull-only wakes passive.
+It never resends transport traffic or rebuilds extension-private authority. Invalid or unavailable targets remain
 committed and visible to subscribers even when no prompt projection is possible.
 The complete schema, persistence, and projection contract is
 [SPEC-external-message-reports-and-facts](../../../specs/SPEC-external-message-reports-and-facts.md).

@@ -22,6 +22,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Arc;
+use std::time::Instant;
 
 use tau_proto::{
     AgentId, Event, EventName, EventSelector, ExtensionName, HarnessOutputMessage, InterceptAction,
@@ -301,6 +302,8 @@ pub(crate) enum ActivationDeclarationFamily {
 /// Immutable authenticated metadata carried beside one generic peer publish.
 #[derive(Clone, Default)]
 pub(crate) struct PeerPublicationContext {
+    /// Original receipt cut; synthetic publication captures this at enqueue.
+    pub(crate) received_at: Option<Instant>,
     /// Exact directed acceptance attempt retained through canonical
     /// publication.
     pub(crate) message_acceptance: Option<Box<super::message_acceptance::PendingMessageAcceptance>>,
@@ -3043,7 +3046,7 @@ impl Harness {
                 persist: true,
                 must_pass: true,
                 sync_head_for: None,
-                admission: None,
+                admission: Some(pending.admission.clone()),
                 prompt_acceptance: None,
                 debug_sensitivity: DebugEventSensitivity::Ordinary,
                 start_owner: None,
@@ -3118,7 +3121,11 @@ impl Harness {
         } else {
             None
         };
+        let received_at = admission
+            .as_ref()
+            .map_or_else(Instant::now, |admission| admission.received_at);
         let peer_context = PeerPublicationContext {
+            received_at: Some(received_at),
             message_acceptance,
             publisher,
             suppress_debug: self.event_targets_ephemeral_agent(&event, sync_head_for.as_ref()),
@@ -3129,6 +3136,7 @@ impl Harness {
                 capabilities: entry.peer_capabilities.clone(),
                 instance_id: entry.instance_id,
                 admission: admission.unwrap_or_else(|| ExtensionFrameAdmission {
+                    received_at,
                     session_id: self.session_runtime.current_session_id.clone(),
                     session_generation: self.session_runtime.current_session_generation,
                 }),

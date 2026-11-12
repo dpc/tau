@@ -1655,7 +1655,12 @@ impl Harness {
                 .len() as u64,
         )
         .expect("an encoded extension message is nonempty");
-        self.handle_extension_message_with_frame_bytes(source_id, message, frame_bytes)
+        self.handle_extension_message_with_frame_bytes(
+            source_id,
+            message,
+            frame_bytes,
+            Instant::now(),
+        )
     }
 
     pub(super) fn handle_extension_message_with_frame_bytes(
@@ -1663,6 +1668,7 @@ impl Harness {
         source_id: &tau_proto::ConnectionId,
         message: impl Into<HarnessInputMessage>,
         frame_bytes: tau_proto::ProtocolMessageBytes,
+        received_at: Instant,
     ) -> Result<(), HarnessError> {
         let message = message.into();
         if let Some(entry) = self.extensions.entries.get(source_id) {
@@ -1670,12 +1676,14 @@ impl Harness {
                 .protocol_io
                 .record_uplink_frame_bytes(&message, frame_bytes);
         }
-        let admission = self.current_extension_frame_admission();
+        let mut admission = self.current_extension_frame_admission();
+        admission.received_at = received_at;
         self.handle_extension_message_with_admission(source_id, message, admission)
     }
 
     pub(super) fn current_extension_frame_admission(&self) -> ExtensionFrameAdmission {
         ExtensionFrameAdmission {
+            received_at: Instant::now(),
             session_id: self.session_runtime.current_session_id.clone(),
             session_generation: self.session_runtime.current_session_generation,
         }

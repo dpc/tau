@@ -280,8 +280,12 @@ weight. It contains no body, display name, sender-authored instruction, route
 capability, or second authority claim.
 
 The harness queues input before applying runtime trigger readiness. Each approved
-source snapshots harness-owned idle, wait-any, and wait-tool monotonic deadlines
-from one post-admission cut; later input and state changes never reset them.
+source snapshots harness-owned idle, wait-any, and wait-tool monotonic deadlines;
+later input and state changes never reset them. Incoming external message facts
+use the original decoded-frame receipt cut and may replace defaults with
+`delivery_delay`, including the pull-only MAX sentinel, as specified by
+[SPEC-external-message-reports-and-facts](SPEC-external-message-reports-and-facts.md#harness-prompt-consumer).
+Other source classes still use their existing post-admission cuts.
 Admission, folding, publication, peer acknowledgement, and activation observation
 remain immediate. Only a trigger-ready selected-branch wake completes a registered
 wait, preempts an otherwise eligible queued tool, enters no-provider failure, or
@@ -296,8 +300,9 @@ Activation classes are:
 
 Ordinary `Message`, `WatchResponse`, and `WatchPrompt` use the agent-message
 policy; noninitial provider/work/long-wait/lifecycle notifications use status;
-canonical external message facts use external-message. Unclassified and control
-sources retain immediate behavior.
+canonical external message facts use external-message unless source advice
+replaces it. Pull-only facts never independently become ready. Unclassified and
+control sources retain immediate behavior.
 
 Explicit message intake never becomes watch-prompt fanout. Isolated current
 provider/work-status watch turns retain cascade suppression.

@@ -359,6 +359,7 @@ fn artifact_admission_preserves_peer_session_and_frame_boundaries() {
     let mut mismatch = request(&h, ArtifactOp::Available);
     mismatch.expected_session_id = "other-session".parse().expect("session identifier");
     let admission = ExtensionFrameAdmission {
+        received_at: Instant::now(),
         session_id: h.session_runtime.current_session_id.clone(),
         session_generation: h.session_runtime.current_session_generation,
     };
@@ -400,6 +401,7 @@ fn artifact_stale_admission_generation_cannot_reenter_same_session() {
         tau_proto::ClientKind::Tool,
     );
     let admission = ExtensionFrameAdmission {
+        received_at: Instant::now(),
         session_id: h.session_runtime.current_session_id.clone(),
         session_generation: h.session_runtime.current_session_generation,
     };

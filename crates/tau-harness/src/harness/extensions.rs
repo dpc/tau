@@ -49,6 +49,8 @@ pub(super) struct DeferredExtensionMessage {
 /// Immutable session binding captured when an extension frame arrives.
 #[derive(Clone, Debug)]
 pub(super) struct ExtensionFrameAdmission {
+    /// Receipt of the complete decoded frame, retained through deferred work.
+    pub(super) received_at: Instant,
     /// Session id active at frame admission.
     pub(super) session_id: tau_proto::SessionId,
     /// In-process generation of that session binding.
