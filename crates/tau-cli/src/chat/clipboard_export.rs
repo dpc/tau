@@ -88,8 +88,11 @@ impl ClipboardExport {
     pub(super) fn completer(&self, term: TermHandle, supported: bool) -> ArgCompleter {
         let this = self.clone();
         Arc::new(move |args| {
-            let [prefix] = args else { return vec![] };
-            if !supported || !tau_proto::artifact_prefix_valid(prefix) {
+            let [input] = args else { return vec![] };
+            let Some(prefix) = completion_prefix(input) else {
+                return vec![];
+            };
+            if !supported {
                 return vec![];
             }
             let generation = term.completion_refresh_generation();
@@ -100,7 +103,7 @@ impl ClipboardExport {
             {
                 return rows.clone();
             }
-            state.wanted = Some(((*prefix).to_owned(), generation, term.clone()));
+            state.wanted = Some((prefix.to_owned(), generation, term.clone()));
             drop(state);
             let _ = this.wake.try_send(());
             vec![]
@@ -242,6 +245,24 @@ impl ClipboardExport {
             export.term.fail_clipboard_export(export.token, error);
         }
     }
+}
+
+/// Converts editable reference spellings to a store prefix. A closing bracket
+/// requires a complete valid reference, not a shortened key.
+fn completion_prefix(input: &str) -> Option<&str> {
+    if input.ends_with('>') {
+        tau_proto::parse_artifact_reference(input).ok()?;
+        return input.strip_prefix("<tau-artifact:")?.strip_suffix('>');
+    }
+    for scheme in ["tau-artifact:", "<tau-artifact:"] {
+        if scheme.starts_with(input) {
+            return Some("");
+        }
+        if let Some(prefix) = input.strip_prefix(scheme) {
+            return tau_proto::artifact_prefix_valid(prefix).then_some(prefix);
+        }
+    }
+    tau_proto::artifact_prefix_valid(input).then_some(input)
 }
 
 /// Checks bounded, prefix-filtered, sorted pages before caching remote

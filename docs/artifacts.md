@@ -22,13 +22,14 @@ or safety. See [SPEC-shared-artifacts](../specs/SPEC-shared-artifacts.md).
 
 ## Copy an artifact to your clipboard
 
-Use `:export-to-clipboard KEY` in the interactive UI. Completion suggests up to
-ten originals from the whole shared store, newest explicit upload first. Typing
-a key prefix searches before limiting, so older originals remain discoverable.
-Rows abbreviate the displayed key but insert the full key, with original byte
-size and recorded MIME when present; missing MIME is omitted rather than guessed.
-Plain `tau-artifact:KEY` URIs and Markdown `<tau-artifact:KEY>` references also
-work when entered directly.
+Use `:export-to-clipboard KEY` in the interactive UI. Completion searches the
+whole shared store by key prefix and suggests up to ten originals, with the
+newest explicit upload first. This makes older originals discoverable. Rows show
+an abbreviated key, original byte size, and recorded MIME when present; they omit
+missing MIME rather than guessing it. You can also enter plain `tau-artifact:KEY`
+URIs and Markdown `<tau-artifact:KEY>` references directly. Completion accepts
+prefixes of all three forms and inserts the full bare key, replacing any scheme
+and brackets.
 
 Tau downloads and verifies the complete size and BLAKE3 digest, then closes the
 read before sending any clipboard bytes. Copying/listing does not refresh

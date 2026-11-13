@@ -209,8 +209,55 @@ fn completion_rejects_old_prefix_and_keeps_full_keys() {
             .contains('…')
     );
     assert_eq!(rows[0].description, "14 bytes");
+    for input in ["tau-artifact:a", "<tau-artifact:a"] {
+        let rows = complete(&[input]);
+        assert_eq!(rows[0].value, key.as_str(), "{input}");
+    }
+    assert!(complete(&["tau-artifact:a", "--raw"]).is_empty());
     control.stop();
     worker.join().expect("completion worker exits");
+}
+
+/// Editable references normalize before store filtering, but malformed complete
+/// references must not turn into valid prefixes or broaden discovery.
+#[test]
+fn completion_normalizes_reference_prefixes() {
+    let key = "a".repeat(24);
+    for (input, expected) in [
+        ("", ""),
+        ("a", "a"),
+        ("tau-", ""),
+        ("<tau-", ""),
+        ("tau-artifact:", ""),
+        ("<tau-artifact:", ""),
+        ("tau-artifact:a", "a"),
+        ("<tau-artifact:a", "a"),
+        (key.as_str(), key.as_str()),
+    ] {
+        assert_eq!(completion_prefix(input), Some(expected), "{input}");
+    }
+    for input in [
+        format!("tau-artifact:{key}"),
+        format!("<tau-artifact:{key}"),
+        format!("<tau-artifact:{key}>"),
+    ] {
+        assert_eq!(completion_prefix(&input), Some(key.as_str()), "{input}");
+    }
+    for input in [
+        "<tau-artifact:a>",
+        "tau-artifact:a>",
+        "<a",
+        "a>",
+        "tau-artifact:A",
+        "tau-artifact:a/path",
+        "tau-artifact:a?x",
+        "<tau-artifact:a>>",
+        "tau-artifact: a",
+        "blake3:a",
+        &"a".repeat(25),
+    ] {
+        assert_eq!(completion_prefix(input), None, "{input}");
+    }
 }
 
 /// Completion pages must match the requested fixed-width hex prefix, not an old

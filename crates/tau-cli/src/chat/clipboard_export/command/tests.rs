@@ -1,5 +1,42 @@
 use super::*;
 
+/// All reference presentations preserve option intent and reject malformed
+/// identities before a clipboard reservation can be made.
+#[test]
+fn reference_spellings_preserve_command_intent() {
+    let key = "a".repeat(24);
+    for input in [
+        key.clone(),
+        format!("tau-artifact:{key}"),
+        format!("<tau-artifact:{key}>"),
+    ] {
+        for options in [
+            "",
+            "--raw",
+            "--mime text/plain",
+            "--raw --mime image/svg+xml",
+            "--file --name 'two words.txt'",
+        ] {
+            let parsed = Command::parse(&format!("{input} {options}")).expect("valid command");
+            assert_eq!(parsed.key.as_str(), key);
+        }
+    }
+    for input in [
+        format!("<tau-artifact:{key}"),
+        format!("tau-artifact:{key}>"),
+        format!("<tau-artifact:{key}>>"),
+        format!("tau-artifact:{key}/path"),
+        format!("tau-artifact:{key}?query"),
+        format!("tau-artifact:{key}#fragment"),
+        format!("tau-artifact:{}", "A".repeat(24)),
+        format!("tau-artifact:{}", "a".repeat(64)),
+        "<tau-artifact:a>".to_owned(),
+        "a".to_owned(),
+    ] {
+        assert!(Command::parse(&input).is_err(), "{input}");
+    }
+}
+
 /// Explicit file intent preserves quoted Unicode names and never accepts path
 /// authority; an omitted name is resolved only after verified byte inference.
 #[test]
