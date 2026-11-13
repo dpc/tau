@@ -6329,6 +6329,7 @@ fn shell_workdir_prompt_is_absent_when_workdir_is_hidden() {
 
     let role_name = h.config.selected_role.as_str();
     let model = crate::model::model_for_role(
+        &h.config.accepted_harness_settings.provider_aliases,
         &h.provider_runtime.model_info,
         &h.config.available_roles,
         role_name,

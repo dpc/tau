@@ -381,6 +381,8 @@ pub(super) struct RolePresentationState {
     pub(super) current_role: Option<String>,
     /// Role completion details.
     pub(super) role_defaults: HashMap<String, RoleCompletionDetails>,
+    /// Live raw-provider and alias model choices shared with role completion.
+    pub(super) model_choices: Arc<Mutex<Vec<tau_proto::ModelId>>>,
     /// Baseline model parameters.
     pub(super) baseline_params: Option<tau_proto::ModelParams>,
     /// Effective model parameters.

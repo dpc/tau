@@ -1730,11 +1730,8 @@ impl Harness {
         client_id: &tau_proto::ConnectionId,
         select: tau_proto::UiAgentModelSelect,
     ) -> Result<bool, HarnessError> {
-        if !self
-            .provider_runtime
-            .available_models
-            .contains(&select.model)
-        {
+        let resolved = self.resolve_context_model(&select.model);
+        if !self.provider_runtime.available_models.contains(&resolved) {
             self.send_ui_error_response(client_id, format!("unknown model: {}", select.model));
             return Ok(true);
         }
@@ -1786,8 +1783,8 @@ impl Harness {
                 tree,
                 conv.selected_prompt_context_head(),
                 None,
-                &select.model.provider,
-                &self.compatible_provider_replay_sources(&select.model),
+                &resolved.provider,
+                &self.compatible_provider_replay_sources(&resolved),
             )
         {
             self.send_ui_error_response(client_id, message);
@@ -1801,13 +1798,17 @@ impl Harness {
             .get_mut(&cid)
             .expect("selected agent remains loaded");
         conv.identity.model_override = Some(select.model.clone());
+        *conv.identity.context_model.get_mut() = Some(crate::agent::ContextModelSelection {
+            requested: select.model.clone(),
+            resolved: resolved.clone(),
+        });
         let agent_name = conv
             .identity
             .display_name
             .clone()
             .or_else(|| conv.identity.agent_id.as_ref().map(ToString::to_string))
             .unwrap_or_else(|| cid.to_string());
-        if previous_usage_model.as_ref() != Some(&select.model) {
+        if previous_usage_model.as_ref() != Some(&resolved) {
             self.clear_agent_context_usage(&cid);
         }
         self.send_ui_response(
@@ -1941,6 +1942,7 @@ impl Harness {
             None,
             Event::HarnessRolesAvailable(tau_proto::HarnessRolesAvailable {
                 roles: role_infos(
+                    &self.config.accepted_harness_settings.provider_aliases,
                     &self.provider_runtime.model_info,
                     &self.config.available_roles,
                     &self.provider_runtime.available_models,

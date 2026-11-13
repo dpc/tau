@@ -3388,15 +3388,20 @@ fn compaction_fold_rejects_premature_and_unknown_checkpoints() {
     );
 }
 
-/// A successful transaction accepts only the exact model, inference operation,
-/// and activation cut owned by its durable start.
+/// A successful transaction preserves model name, inference operation and cut,
+/// but may change provider at the new-context boundary. Live and cold folds
+/// retain that exact destination and still reject a second checkpoint.
 #[test]
 fn compaction_checkpoint_rejects_ownership_mismatches() {
     let started = compaction_start("ct-owned-checkpoint");
     let mut tree = AgentTree::from_events(agent_id(), &[]);
-    tree.validate_event(&Event::AgentStandaloneCompactionStarted(started.clone()))
-        .expect("start");
-    tree.apply_event(&Event::AgentStandaloneCompactionStarted(started.clone()));
+    let mut records = Vec::new();
+    append_model_event(
+        &mut tree,
+        &mut records,
+        Event::AgentStandaloneCompactionStarted(started.clone()),
+        "start",
+    );
     let compacted = tau_proto::AgentCompacted {
         effectiveness: None,
         compaction_input_bytes: None,
@@ -3418,9 +3423,12 @@ fn compaction_checkpoint_rejects_ownership_mismatches() {
         model: started.model.clone(),
         operation: started.operation,
     };
-    tree.validate_event(&Event::AgentCompacted(compacted.clone()))
-        .expect("compaction outcome");
-    tree.apply_event(&Event::AgentCompacted(compacted));
+    append_model_event(
+        &mut tree,
+        &mut records,
+        Event::AgentCompacted(compacted),
+        "compaction",
+    );
     let checkpoint = tau_proto::AgentInferenceDispatchStarted {
         agent_id: agent_id(),
         transaction_id: Some(started.transaction_id),
@@ -3458,6 +3466,27 @@ fn compaction_checkpoint_rejects_ownership_mismatches() {
         assert!(
             validation_error(&tree, Event::AgentInferenceDispatchStarted(mismatched))
                 .contains("mismatches its transaction")
+        );
+    }
+    let mut switched = checkpoint;
+    switched.model.provider = tau_proto::ProviderName::new("another-account");
+    append_model_event(
+        &mut tree,
+        &mut records,
+        Event::AgentInferenceDispatchStarted(switched.clone()),
+        "new-context destination",
+    );
+    let cold = AgentTree::from_events(agent_id(), &records);
+    for state in [&tree, &cold] {
+        assert!(matches!(state.inference_dispatch_recovery(),
+            Some(InferenceDispatchRecovery::DispatchUncertain(checkpoint))
+                if checkpoint == switched));
+        let mut duplicate = switched.clone();
+        duplicate.agent_prompt_id = "ap-duplicate-context".parse().expect("prompt");
+        assert!(
+            state
+                .validate_event(&Event::AgentInferenceDispatchStarted(duplicate))
+                .is_err()
         );
     }
 }

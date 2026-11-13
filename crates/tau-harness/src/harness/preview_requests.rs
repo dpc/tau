@@ -97,13 +97,20 @@ impl Harness {
             self.send_rendered_preview_error(request, format!("unknown role: {role}"));
             return;
         }
+        let context = match self.prepare_new_agent_context(&role, None) {
+            Ok(context) => context,
+            Err(error) => {
+                self.send_rendered_preview_error(request, error);
+                return;
+            }
+        };
         let agent = match self.try_create_user_agent_with_parent(
             self.session_runtime.current_session_id.clone(),
             &role,
             None,
             Vec::new(),
             tau_core::AgentPersistenceMode::Ephemeral,
-            None,
+            context,
         ) {
             Ok(agent) => agent,
             Err(error) => {
@@ -154,6 +161,7 @@ impl Harness {
                 | PendingRenderedPrompt::Tools { role, .. } => role.clone(),
             };
             let model = model_for_role(
+                &self.config.accepted_harness_settings.provider_aliases,
                 &self.provider_runtime.model_info,
                 &self.config.available_roles,
                 &role,

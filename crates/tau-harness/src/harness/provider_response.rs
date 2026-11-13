@@ -4715,6 +4715,7 @@ impl Harness {
             );
         if response_contains_compaction {
             self.clear_agent_context_usage(cid);
+            self.begin_new_agent_context(cid);
         } else if successful {
             self.queue_crossed_context_size_alerts_for_prompt(
                 cid,

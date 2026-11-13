@@ -3347,6 +3347,7 @@ fn available_delegate_roles_prompt_follows_agent_start_capability() {
         .expect("durable agent id");
     let role = h.config.selected_role.clone();
     let model = crate::model::model_for_role(
+        &h.config.accepted_harness_settings.provider_aliases,
         &h.provider_runtime.model_info,
         &h.config.available_roles,
         &role,
@@ -3448,6 +3449,7 @@ fn agent_start_definition_lists_visible_available_roles_without_prompt_catalog()
         .prompt_override = Some("no-fragments".to_owned());
 
     let model = crate::model::model_for_role(
+        &h.config.accepted_harness_settings.provider_aliases,
         &h.provider_runtime.model_info,
         &h.config.available_roles,
         &role,

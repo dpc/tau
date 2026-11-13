@@ -764,6 +764,7 @@ fn role_setting_value_completions(
 
 fn role_command_completions(
     role_items: &[(tau_cli_term::CompletionItem, RoleCompletionDetails)],
+    models: &[tau_proto::ModelId],
     args: &[&str],
 ) -> Vec<tau_cli_term::CompletionItem> {
     match args.len() {
@@ -780,7 +781,17 @@ fn role_command_completions(
                 .unwrap_or_else(empty_role_completion_details);
             role_setting_completions(&details, args[1])
         }
-        3 => role_setting_value_completions(args[1], args[2]),
+        3 => {
+            let mut choices = role_setting_value_completions(args[1], args[2]);
+            if args[1] == "model" {
+                choices.extend(models.iter().filter_map(|model| {
+                    let value = model.to_string();
+                    role_completion_matches(&value, args[2])
+                        .then(|| role_value_completion("model", &value))
+                }));
+            }
+            choices
+        }
         _ => Vec::new(),
     }
 }
@@ -1492,6 +1503,7 @@ impl EventRenderer {
                 last_quota_tick: None,
                 current_role: None,
                 role_defaults: HashMap::new(),
+                model_choices: Default::default(),
                 baseline_params: None,
                 model_params: tau_proto::ModelParams::default(),
                 fast_service_tier_state: Arc::new(AtomicBool::new(false)),
@@ -9763,6 +9775,9 @@ impl EventRenderer {
     }
 
     fn handle_harness_models_available(&mut self, models: &tau_proto::HarnessModelsAvailable) {
+        if let Ok(mut choices) = self.role.model_choices.lock() {
+            *choices = models.models.clone();
+        }
         let model_items: Vec<tau_cli_term::CompletionItem> = models
             .models
             .iter()
@@ -9810,8 +9825,14 @@ impl EventRenderer {
         {
             self.render_model_status();
         }
-        let completer: tau_cli_term::ArgCompleter =
-            path_std_sync::Arc::new(move |args| role_command_completions(&role_items, args));
+        let models = self.role.model_choices.clone();
+        let completer: tau_cli_term::ArgCompleter = path_std_sync::Arc::new(move |args| {
+            let models = models
+                .lock()
+                .map(|models| models.clone())
+                .unwrap_or_default();
+            role_command_completions(&role_items, &models, args)
+        });
         self.resources
             .completion_data
             .set_arg_completer(tau_cli_term::CommandName::new(":role"), completer);

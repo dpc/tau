@@ -31,6 +31,9 @@ pub(super) struct PendingMainBootstrap {
 struct ValidatedCreateAdmission {
     /// Loaded runtime parent, when the request names one.
     parent_cid: Option<AgentId>,
+    /// One validated concrete context choice, not a role-preview
+    /// representative.
+    context: crate::agent::PreparedAgentContext,
 }
 
 /// Initial-prompt data retained after target creation or bootstrap resolution.
@@ -182,8 +185,10 @@ impl Harness {
     ) -> Result<bool, HarnessError> {
         let request_id = req.request_id.clone();
         let session_id = req.session_id.clone();
-        let Ok(ValidatedCreateAdmission { parent_cid }) =
-            self.validate_ui_create_agent_admission(client_id, &req)
+        let Ok(ValidatedCreateAdmission {
+            parent_cid,
+            context,
+        }) = self.validate_ui_create_agent_admission(client_id, &req)
         else {
             return Ok(true);
         };
@@ -293,7 +298,7 @@ impl Harness {
             parent_cid,
             metadata,
             persistence,
-            req.model_override.as_ref(),
+            context,
         ) {
             Ok(cid) => cid,
             Err(error) => {
@@ -572,15 +577,16 @@ impl Harness {
                 message,
             );
         }
-        if let Err(message) =
-            self.validate_required_tools_for_new_agent(&req.role, req.model_override.as_ref())
-        {
-            return reject(
-                self,
-                tau_proto::UiCreateAgentRejection::RoleUnavailable,
-                message,
-            );
-        }
+        let context = match self.prepare_new_agent_context(&req.role, req.model_override.as_ref()) {
+            Ok(context) => context,
+            Err(message) => {
+                return reject(
+                    self,
+                    tau_proto::UiCreateAgentRejection::RoleUnavailable,
+                    message,
+                );
+            }
+        };
         if req
             .effort_override
             .is_some_and(|effort| !effort.is_nominal())
@@ -620,7 +626,10 @@ impl Harness {
         } else {
             None
         };
-        Ok(ValidatedCreateAdmission { parent_cid })
+        Ok(ValidatedCreateAdmission {
+            parent_cid,
+            context,
+        })
     }
 
     fn send_ui_create_agent_created(

@@ -171,6 +171,7 @@ pub(crate) fn fallback_role(roles: &HashMap<String, AgentRole>) -> String {
 /// without an explicit model use the model with the highest provider-published
 /// default affinity.
 pub(crate) fn model_for_role(
+    aliases: &tau_config::provider_aliases::ProviderAliases,
     provider_models: &HashMap<ModelId, ProviderModelInfo>,
     roles: &HashMap<String, AgentRole>,
     role: &str,
@@ -179,6 +180,7 @@ pub(crate) fn model_for_role(
         .get(role)
         .and_then(|r| r.model.clone())
         .or_else(|| default_model(provider_models))?;
+    let model = aliases.preview_model(&model);
     provider_models.contains_key(&model).then_some(model)
 }
 
@@ -197,11 +199,12 @@ fn default_model(provider_models: &HashMap<ModelId, ProviderModelInfo>) -> Optio
 /// Resolve the current model from the selected role and provider-published
 /// runtime model metadata.
 pub(crate) fn select_model_for_role(
+    aliases: &tau_config::provider_aliases::ProviderAliases,
     provider_models: &HashMap<ModelId, ProviderModelInfo>,
     roles: &HashMap<String, AgentRole>,
     selected_role: &str,
 ) -> Option<ModelId> {
-    model_for_role(provider_models, roles, selected_role)
+    model_for_role(aliases, provider_models, roles, selected_role)
 }
 
 /// Resolve selected prompt parameters from a role and provider metadata.
@@ -252,12 +255,13 @@ fn selected_params_for_role_with_allowed(
 }
 
 fn describe_role_inner(
+    aliases: &tau_config::provider_aliases::ProviderAliases,
     provider_models: &HashMap<ModelId, ProviderModelInfo>,
     roles: &HashMap<String, AgentRole>,
     role: &str,
     _available: &[ModelId],
 ) -> String {
-    let Some(model) = model_for_role(provider_models, roles, role) else {
+    let Some(model) = model_for_role(aliases, provider_models, roles, role) else {
         return "no model".to_owned();
     };
     let params = selected_params_for_role(provider_models, roles, role, &model);
@@ -348,6 +352,7 @@ fn describe_role_inner(
 
 /// Build UI role descriptions from harness roles and provider model metadata.
 pub(crate) fn role_infos(
+    aliases: &tau_config::provider_aliases::ProviderAliases,
     provider_models: &HashMap<ModelId, ProviderModelInfo>,
     roles: &HashMap<String, AgentRole>,
     available: &[ModelId],
@@ -356,17 +361,19 @@ pub(crate) fn role_infos(
         .keys()
         .map(|name| {
             let role = roles.get(name);
-            let model = model_for_role(provider_models, roles, name);
+            let model = model_for_role(aliases, provider_models, roles, name);
             let params = model
                 .as_ref()
                 .map(|model| selected_params_for_role(provider_models, roles, name, model))
                 .unwrap_or_default();
             tau_proto::HarnessRoleInfo {
                 name: name.clone(),
-                description: describe_role_inner(provider_models, roles, name, available),
+                description: describe_role_inner(aliases, provider_models, roles, name, available),
                 role_description: role.and_then(|role| role.description.clone()),
                 details: Some(tau_proto::HarnessRoleDetails {
-                    model,
+                    model: model.map(|resolved| {
+                        role.and_then(|role| role.model.clone()).unwrap_or(resolved)
+                    }),
                     params,
                     tools: role.and_then(|role| role.tools.clone()),
                     enable_tool_groups: role

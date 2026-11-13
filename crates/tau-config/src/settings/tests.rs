@@ -226,33 +226,33 @@ agents:
             .model
             .as_ref()
             .map(ToString::to_string),
-        Some("codex-work/vendor/qwen-fast".to_owned())
+        Some("current/vendor/qwen-fast".to_owned())
     );
     assert_eq!(
         settings.roles["exact"]
             .model
             .as_ref()
             .map(ToString::to_string),
-        Some("codex-work/vendor/qwen-fast".to_owned())
+        Some("current/vendor/qwen-fast".to_owned())
     );
     assert_eq!(
         settings.roles["case-sensitive"]
             .model
             .as_ref()
             .map(ToString::to_string),
-        Some("codex-work/Fast".to_owned())
+        Some("current/Fast".to_owned())
     );
     assert_eq!(
         settings.roles["no-prefix"]
             .model
             .as_ref()
             .map(ToString::to_string),
-        Some("codex-work/fastest".to_owned())
+        Some("current/fastest".to_owned())
     );
 }
 
-/// Lists select once across inherited and explicit roles, while later layers
-/// replace the entire target value and model suffix aliases stay independent.
+/// Roles retain alias intent, while later layers replace the entire target
+/// value and model suffix aliases stay independent.
 #[test]
 fn provider_alias_lists_share_one_choice_and_replace_across_layers() {
     let td = TempDir::new().expect("temp dir");
@@ -283,7 +283,15 @@ agents:
             .model
             .as_ref()
             .expect("inherited model");
-        assert!(["first", "second"].contains(&selected.provider.as_str()));
+        assert_eq!(selected.provider.as_str(), "current");
+        assert!(
+            ["first", "second"].contains(
+                &settings
+                    .provider_aliases
+                    .resolve(&selected.provider, |_| None)
+                    .as_str()
+            )
+        );
         assert_eq!(selected.model.as_str(), "vendor/fast");
         assert_eq!(settings.roles["explicit"].model.as_ref(), Some(selected));
     }
@@ -296,14 +304,15 @@ agents:
         let settings =
             load_harness_settings_with_profile_and_cli_overrides_in(&dirs, None, &[], &overrides)
                 .expect("load replacement alias");
-        let provider = settings.roles["inherited"]
+        let requested = &settings.roles["inherited"]
             .model
             .as_ref()
             .expect("resolved role model")
-            .provider
-            .as_str();
+            .provider;
+        assert_eq!(requested.as_str(), "current");
+        let provider = settings.provider_aliases.resolve(requested, |_| None);
         assert_eq!(
-            provider,
+            provider.as_str(),
             if replacement.starts_with('[') {
                 "singleton"
             } else {
@@ -372,7 +381,11 @@ agents:
             .roles
             .values()
             .filter_map(|role| role.model.as_ref())
-            .all(|model| model.provider.as_str() == "free")
+            .all(|model| first
+                .provider_aliases
+                .resolve(&model.provider, |_| None)
+                .as_str()
+                == "free")
     );
     write_hint("free", 0, now - 18_000_000);
     let second = load_harness_settings_in(&dirs).expect("second startup");
@@ -381,15 +394,23 @@ agents:
             .roles
             .values()
             .filter_map(|role| role.model.as_ref())
-            .all(|model| model.provider.as_str() == "busy")
+            .all(|model| second
+                .provider_aliases
+                .resolve(&model.provider, |_| None)
+                .as_str()
+                == "busy")
     );
     assert!(
         first
             .roles
             .values()
             .filter_map(|role| role.model.as_ref())
-            .all(|model| model.provider.as_str() == "free"),
-        "existing launch stays pinned"
+            .all(|model| first
+                .provider_aliases
+                .resolve(&model.provider, |_| None)
+                .as_str()
+                == "free"),
+        "startup hints remain an in-memory snapshot"
     );
 }
 
@@ -428,9 +449,9 @@ profiles:
     )
     .expect("load layered aliases");
     assert!(settings.roles.values().all(|role| {
-        role.model
-            .as_ref()
-            .is_none_or(|model| model.provider == "emergency")
+        role.model.as_ref().is_none_or(|model| {
+            settings.provider_aliases.resolve(&model.provider, |_| None) == "emergency"
+        })
     }));
 }
 
@@ -525,14 +546,16 @@ fn alias_targets_are_syntax_only_and_cold_reloads_use_current_mapping() {
     let second =
         load_harness_settings_in(&dirs_with_config(td.path())).expect("reload changed target");
     assert!(first.roles.values().all(|role| {
-        role.model
-            .as_ref()
-            .is_none_or(|model| model.provider == "not-published-one")
+        role.model.as_ref().is_none_or(|model| {
+            model.provider == "current"
+                && first.provider_aliases.resolve(&model.provider, |_| None) == "not-published-one"
+        })
     }));
     assert!(second.roles.values().all(|role| {
-        role.model
-            .as_ref()
-            .is_none_or(|model| model.provider == "not-published-two")
+        role.model.as_ref().is_none_or(|model| {
+            model.provider == "current"
+                && second.provider_aliases.resolve(&model.provider, |_| None) == "not-published-two"
+        })
     }));
 }
 

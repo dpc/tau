@@ -52,7 +52,7 @@ or `textFile`.
   lexical order above the base user file.
 - `--harness-config KEY=VALUE` overrides are the highest-precedence generic
   harness config layers and must preserve command-line order.
-- `aliases.providers` and `aliases.models` are keyed startup-only maps.
+- `aliases.providers` and `aliases.models` are keyed maps loaded at startup.
   `TAU_PROVIDER_ALIASES` and `TAU_MODEL_ALIASES` are JSON objects layered after
   file/profile/generic config, and repeatable `--provider-alias FROM=TO` /
   `--model-alias FROM=TO` operations apply last with later operations winning.
@@ -251,19 +251,24 @@ array replacement:
   the provider default.
 - Disabled roles are removed only after all file, drop-in, and CLI layers have
   been merged.
-- After role merging, provider aliases rewrite only the provider component and
-  model aliases rewrite only the exact complete model-name suffix of every
-  effective configured `ModelId`. Resolution is recursive and case-sensitive;
-  identity edges terminate, while any other cycle (including an unused cycle)
-  fails startup. The resulting `HarnessSettings` contains only canonical model
-  IDs and does not retain alias maps.
+- After role merging, model aliases rewrite only the exact complete model-name
+  suffix of every effective configured `ModelId`. Provider aliases remain in
+  role models and the validated graph remains in `HarnessSettings`; each loaded
+  agent context resolves its provider separately. Resolution is recursive and
+  case-sensitive; identity edges terminate, while any other cycle (including an unused cycle)
+  fails startup.
   Provider aliases accept scalar targets or nonempty candidate lists; model
-  aliases remain scalar. Child aliases resolve first and each alias keeps one
-  choice across all effective roles for that settings load. Duplicate resolved
-  targets do not add weight. Local advisory usage hints rank known candidates
+  aliases remain scalar. Child aliases resolve first within each selection.
+  Duplicate resolved targets do not add weight. Current accepted quota, or
+  cached startup hints when no live observation exists, ranks known candidates
   by bottleneck remaining percentage; ties and all-unknown lists choose randomly.
-  This selection neither fetches network data nor waits for provider refresh.
-  A later cold load may choose again; runtime concrete overrides are unchanged.
+  Selection neither fetches network data nor waits for provider refresh.
+  A loaded context keeps its concrete choice across ordinary turns and quota
+  changes; a successful compaction selects for its successor context. Cold load
+  may choose again, preserving the existing nonpersistent routing policy.
+  Captured recovery checkpoints retain their exact concrete destinations.
+  Runtime provider-alias references and raw providers are accepted; model suffix
+  aliases remain startup-only.
 - Role-only `main_priority` merging, selection, diagnostics, session identity, and lazy demand follow
   [SPEC-session-main-agent](../../../specs/SPEC-session-main-agent.md).
 - `inter_session.review_direct_messages` is a startup session policy, defaulting
@@ -279,7 +284,7 @@ array replacement:
 
 `profiles` is a raw configuration-only map, not part of effective
 `HarnessSettings`. A selected profile supports the session-level `inter_session`
-policy, startup-only provider/model aliases, the global `tau_state_access`
+policy, startup-loaded provider/model aliases, the global `tau_state_access`
 default, agent provider defaults, agent/global role
 metadata, role groups and roles, plus `extensions.<name>.enable` and arbitrary
 `extensions.<name>.config` for a built-in or base-configured extension.

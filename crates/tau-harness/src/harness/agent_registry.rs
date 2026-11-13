@@ -85,6 +85,8 @@ pub(super) fn default_navigation_mode(
 /// route.
 #[derive(Clone, Debug)]
 pub(super) struct PendingStartAgentRequest {
+    /// Context choice admitted when queued work starts, before identity writes.
+    pub(super) context: Option<crate::agent::PreparedAgentContext>,
     /// Connection that owns the accepted start request.
     pub(super) source_id: tau_proto::ConnectionId,
     /// Stable extension name used for lifecycle and result correlation.
@@ -337,6 +339,7 @@ impl Harness {
             .keys()
             .filter(|name| {
                 model_for_role(
+                    &self.config.accepted_harness_settings.provider_aliases,
                     &self.provider_runtime.model_info,
                     &self.config.available_roles,
                     name,
@@ -371,12 +374,14 @@ impl Harness {
         };
 
         if self.config.available_roles.contains_key(requested)
-            && model_for_role(
-                &self.provider_runtime.model_info,
-                &self.config.available_roles,
-                requested,
-            )
-            .is_some()
+            && (self.role_uses_provider_alias(requested)
+                || model_for_role(
+                    &self.config.accepted_harness_settings.provider_aliases,
+                    &self.provider_runtime.model_info,
+                    &self.config.available_roles,
+                    requested,
+                )
+                .is_some())
         {
             return Ok(requested.to_owned());
         }
@@ -798,6 +803,7 @@ impl Harness {
             .map(|agent| agent.identity.persistence)
             .unwrap_or_default();
         let pending = PendingStartAgentRequest {
+            context: None,
             source_id: source_id.to_owned(),
             extension_name,
             query,
@@ -884,9 +890,18 @@ impl Harness {
         creation_already_committed: bool,
         start_operation_id: Option<tau_proto::StartOperationId>,
     ) -> Result<(), HarnessError> {
-        self.validate_required_tools_for_role(&pending.role)
-            .map_err(HarnessError::Participant)?;
+        let context = match &pending.context {
+            Some(context) => {
+                self.validate_prepared_agent_context(&pending.role, context)
+                    .map_err(HarnessError::Participant)?;
+                context.clone()
+            }
+            None => self
+                .prepare_new_agent_context(&pending.role, None)
+                .map_err(HarnessError::Participant)?,
+        };
         let PendingStartAgentRequest {
+            context: _,
             source_id,
             extension_name,
             query,
@@ -1020,6 +1035,7 @@ impl Harness {
         conv.identity.task_name = task_name;
         conv.identity.delegate_input_stats = query.input_stats;
         conv.identity.role = conversation_role;
+        *conv.identity.context_model.get_mut() = context.selection;
         conv.identity.agent_id = Some(agent_id_proto.clone());
         conv.identity.persistence = persistence;
         conv.identity.start_operation_id = start_operation_id;
@@ -2159,13 +2175,16 @@ impl Harness {
         parent_cid: Option<AgentId>,
         metadata: Vec<tau_proto::AgentInitialMetadata>,
     ) -> Result<AgentId, HarnessError> {
+        let context = self
+            .prepare_new_agent_context(role, None)
+            .map_err(HarnessError::Participant)?;
         self.try_create_user_agent_with_parent(
             session_id,
             role,
             parent_cid,
             metadata,
             tau_core::AgentPersistenceMode::Durable,
-            None,
+            context,
         )
     }
 
@@ -2179,9 +2198,9 @@ impl Harness {
         parent_cid: Option<AgentId>,
         metadata: Vec<tau_proto::AgentInitialMetadata>,
         persistence: tau_core::AgentPersistenceMode,
-        model_override: Option<&ModelId>,
+        context: crate::agent::PreparedAgentContext,
     ) -> Result<AgentId, HarnessError> {
-        self.validate_required_tools_for_new_agent(role, model_override)
+        self.validate_prepared_agent_context(role, &context)
             .map_err(HarnessError::Participant)?;
         let agent_id = self.mint_available_agent_id_for_role(role);
         if persistence.is_ephemeral() {
@@ -2229,6 +2248,8 @@ impl Harness {
             None,
         );
         conv.identity.role = Some(role.to_owned());
+        conv.identity.model_override = context.model_override;
+        *conv.identity.context_model.get_mut() = context.selection;
         conv.identity.parent_agent_id = parent_cid;
         conv.identity.agent_id = Some(agent_id_proto.clone());
         conv.identity.display_name = display_name;

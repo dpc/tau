@@ -492,9 +492,19 @@ Inference checkpoints carry required provider-qualified model, operation, and
 activation cut alongside their prompt ID, optional standalone transaction
 owner, and transcript head. Missing ownership fields are invalid and receive
 no migration or inferred defaults. A continuation for a successful
-standalone transaction is accepted only when its model equals the start model,
-its operation is inference, and its activation cut equals the start cut. Core
-rejects incomplete or transaction-mismatched ownership correlations. The
+standalone transaction is accepted only when its model name matches the start
+model name, its operation is inference, and its activation cut matches the start
+cut. Core rejects incomplete or transaction-mismatched ownership correlations. The
+compaction request and replacement retain their producing concrete model.
+At successful compaction, a retained provider alias selects the destination for
+the new context; the successor checkpoint may therefore name a different
+provider for the same model name. The requested alias and loaded-context choice
+remain runtime-only. Ordinary turns do not rerank quota, and failed or rejected
+compactions do not replace the context's selection. Provider-owned opaque
+replacement admission still follows
+[REQ-best-effort-provider-switching](REQ-best-effort-provider-switching.md);
+selection does not authorize migration, stripping, fallback, or extra paid work.
+The
 checkpoint post-commit continuation uses that exact model for prompt
 materialization regardless of later selection changes; provider delivery still
 requires the matching admission-complete `agent.prompt_started` fact and its one-shot

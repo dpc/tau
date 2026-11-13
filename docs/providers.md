@@ -1255,10 +1255,10 @@ infers a unique source or accepts `--config`/`--state`. ChatGPT rows whose OAuth
 credential is absent or expired include the exact `tau provider login` command
 needed to repair that profile.
 
-Harness `aliases.providers` entries only rewrite the provider component of
-static configured role models. For example, `subscription: codex-work` makes
-`subscription/gpt-5.5` route as `codex-work/gpt-5.5`; it does not rename, copy,
-load, or redirect provider profile files, credentials, extension instances, or
+Harness `aliases.providers` entries resolve the provider component of
+configured role models and interactive model references. For example,
+`subscription: codex-work` routes `subscription/gpt-5.5` as
+`codex-work/gpt-5.5`; it does not rename, copy, load, or redirect provider profile files, credentials, extension instances, or
 `tau provider` command arguments. The canonical target profile must still exist,
 authenticate, and publish the selected model.
 
@@ -1270,22 +1270,34 @@ aliases:
     codex: [chatgpt, chatgpt-fedi]
 ```
 
-Tau chooses once per alias per harness launch and shares each choice across all
-effective roles. Reconnecting to the live harness keeps it; a cold resume may choose again.
-Concrete runtime model overrides remain unchanged. Model aliases stay scalar.
+Tau retains the requested alias and chooses a concrete provider for each loaded
+agent context. Ordinary turns and quota updates keep that choice, preserving
+cache continuity. New agents and successful compactions choose again. Failed or
+rejected compactions keep the old choice. Reconnecting to the live harness keeps
+it; a cold resume may choose again, as before. Neither alias intent nor the
+context choice adds a durable per-agent preference; existing recovery checkpoints
+still own their captured concrete model.
+Concrete runtime model overrides remain unchanged. Model aliases stay scalar
+and resolve only in startup configuration.
 Later config layers replace a provider alias's entire scalar or list value;
 `TAU_PROVIDER_ALIASES` accepts JSON arrays too. Dedicated `--provider-alias`
 flags continue to set scalar targets.
 
-Selection uses local, best-effort account usage hints without a startup network
-request or refresh wait. Among known candidates, Tau chooses the greatest
-remaining percentage, using the most-used account window as the bottleneck. A
-known zero beats an unknown value. Tau chooses randomly for ties and all-unknown
-lists. Nested aliases
-choose their targets first and keep those choices throughout the launch;
+Selection uses accepted live account quota, or cached startup usage hints when
+no live observation exists, without a network request or refresh wait. Among
+known candidates, Tau chooses the greatest remaining percentage, using the
+most-used account window as the bottleneck. A known zero beats an unknown value. Tau chooses randomly for ties and all-unknown
+lists. Nested aliases choose their targets first within each context's selection;
 duplicate resolved targets within a list do not add weight. Every branch is
 validated, including unused branches, and empty lists and nonidentity cycles
 fail startup.
+
+Compaction itself uses the old context's provider. Its replacement retains that
+provider's identity, while the next context selects a destination. Compatible
+private ChatGPT account routes may attempt unchanged opaque replay; incompatible
+opaque replacements fail before dispatch rather than losing history or
+automatically migrating it. See
+[best-effort provider switching](../specs/REQ-best-effort-provider-switching.md).
 
 Hints remain usable past the UI's freshness cutoff but expire at the earliest
 reported reset or one observed window duration after the usage observation.

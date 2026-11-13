@@ -345,22 +345,20 @@ impl Harness {
         {
             return false;
         }
-        let role = self
+        let agent = self
             .agent_runtime
             .agent_registry
             .agent_routes
             .get(agent_id)
-            .and_then(|cid| self.agent_runtime.agent_registry.agents.get(cid))
-            .and_then(|agent| agent.identity.role.as_deref());
-        role.is_some_and(|role| {
-            self.config.available_roles.contains_key(role)
-                && crate::model::model_for_role(
-                    &self.provider_runtime.model_info,
-                    &self.config.available_roles,
-                    role,
-                )
-                .is_some()
-                && self.validate_required_tools_for_role(role).is_ok()
+            .and_then(|cid| self.agent_runtime.agent_registry.agents.get(cid));
+        agent.is_some_and(|agent| {
+            let role = self.role_name_for_agent(agent);
+            let model = self.model_for_agent_role(agent);
+            self.config.available_roles.contains_key(&role)
+                && model.is_some()
+                && self
+                    .validate_required_tools_for_role_model(&role, model.as_ref())
+                    .is_ok()
         })
     }
 }

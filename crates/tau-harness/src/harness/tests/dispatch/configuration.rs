@@ -152,6 +152,7 @@ fn hidden_delegate_roles_are_omitted_from_catalog_but_remain_explicitly_callable
 
     let role = h.config.selected_role.clone();
     let model = crate::model::model_for_role(
+        &h.config.accepted_harness_settings.provider_aliases,
         &h.provider_runtime.model_info,
         &h.config.available_roles,
         &role,

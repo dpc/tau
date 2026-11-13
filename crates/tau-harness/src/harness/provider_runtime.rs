@@ -350,6 +350,7 @@ impl Harness {
             .cloned()
             .unwrap_or_default();
         let effective_params = model_for_role(
+            &self.config.accepted_harness_settings.provider_aliases,
             &self.provider_runtime.model_info,
             &self.config.available_roles,
             role_name,
@@ -450,6 +451,7 @@ impl Harness {
     pub(super) fn reconcile_selected_model_with_available(&mut self) {
         let previous_model = self.config.selected_model.clone();
         self.config.selected_model = select_model_for_role(
+            &self.config.accepted_harness_settings.provider_aliases,
             &self.provider_runtime.model_info,
             &self.config.available_roles,
             &self.config.selected_role,
@@ -538,13 +540,18 @@ impl Harness {
         self.publish_event(
             None,
             Event::HarnessModelsAvailable(tau_proto::HarnessModelsAvailable {
-                models: self.provider_runtime.available_models.clone(),
+                models: self
+                    .config
+                    .accepted_harness_settings
+                    .provider_aliases
+                    .model_choices(&self.provider_runtime.available_models),
             }),
         );
         self.publish_event(
             None,
             Event::HarnessRolesAvailable(tau_proto::HarnessRolesAvailable {
                 roles: role_infos(
+                    &self.config.accepted_harness_settings.provider_aliases,
                     &self.provider_runtime.model_info,
                     &self.config.available_roles,
                     &self.provider_runtime.available_models,

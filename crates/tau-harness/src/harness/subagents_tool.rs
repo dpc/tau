@@ -513,6 +513,7 @@ impl Harness {
     /// registry.
     fn visible_available_delegate_roles(&self) -> Vec<tau_proto::HarnessRoleInfo> {
         let mut roles: Vec<_> = crate::model::role_infos(
+            &self.config.accepted_harness_settings.provider_aliases,
             &self.provider_runtime.model_info,
             &self.config.available_roles,
             &self.provider_runtime.available_models,
@@ -526,6 +527,7 @@ impl Harness {
         })
         .filter(|info| {
             crate::model::model_for_role(
+                &self.config.accepted_harness_settings.provider_aliases,
                 &self.provider_runtime.model_info,
                 &self.config.available_roles,
                 &info.name,

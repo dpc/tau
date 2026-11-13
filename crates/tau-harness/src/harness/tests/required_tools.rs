@@ -425,6 +425,7 @@ fn required_tools_ui_creation_uses_effective_model_override() {
     role.required_tools = vec![ToolName::new("zulip_register")];
     h.config.available_roles.insert("bot".to_owned(), role);
     let model = crate::model::model_for_role(
+        &h.config.accepted_harness_settings.provider_aliases,
         &h.provider_runtime.model_info,
         &h.config.available_roles,
         "bot",

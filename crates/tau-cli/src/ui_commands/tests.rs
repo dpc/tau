@@ -26,10 +26,10 @@ fn tree_navigation_parser_separates_anchors_root_and_raw_nodes() {
     assert_eq!(parse_tree_navigation_target("nope"), Err(()));
 }
 
-/// Runtime role edits parse the supplied canonical model ID literally; startup
-/// alias tables are intentionally unavailable on this command path.
+/// Runtime role edits preserve the supplied model reference; the harness, not
+/// the CLI parser, resolves a provider alias at the context boundary.
 #[test]
-fn runtime_role_model_edits_remain_canonical_only() {
+fn runtime_role_model_edits_preserve_requested_reference() {
     assert_eq!(
         parse_model_action("subscription/current").expect("parse canonical model id"),
         tau_proto::UiRoleUpdateAction::SetModel {

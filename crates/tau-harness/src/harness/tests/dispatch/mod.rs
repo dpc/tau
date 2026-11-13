@@ -318,6 +318,7 @@ fn publish_shell_workdir_context(
 fn render_shell_workdir_prompt(h: &Harness, agent_id: &tau_proto::AgentId) -> String {
     let role_name = h.config.selected_role.as_str();
     let model = crate::model::model_for_role(
+        &h.config.accepted_harness_settings.provider_aliases,
         &h.provider_runtime.model_info,
         &h.config.available_roles,
         role_name,

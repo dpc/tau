@@ -12,6 +12,8 @@ use crate::model::{
 };
 use crate::{discovery as path_crate_discovery, event_log as path_crate_event_log};
 
+mod provider_alias_tests;
+
 /// Scan the harness event log for a mandatory warning `HarnessNotice`
 /// containing `needle` and return its message. The startup paths emit
 /// these synchronously before the constructor returns, so by the time
@@ -159,7 +161,12 @@ fn role_infos_include_configured_role_description() {
         },
     );
     let provider_models = provider_models([provider_model(model.clone(), 128_000)]);
-    let infos = role_infos(&provider_models, &roles, std::slice::from_ref(&model));
+    let infos = role_infos(
+        &Default::default(),
+        &provider_models,
+        &roles,
+        std::slice::from_ref(&model),
+    );
 
     assert_eq!(infos.len(), 1);
     assert!(infos[0].description.contains("model=openai/gpt-4.1"));
@@ -922,7 +929,7 @@ fn role_without_model_selects_highest_default_affinity() {
     )]);
 
     assert_eq!(
-        select_model_for_role(&provider_models, &roles, "engineer"),
+        select_model_for_role(&Default::default(), &provider_models, &roles, "engineer"),
         Some(high)
     );
 }
@@ -1982,11 +1989,10 @@ fn unavailable_explicit_role_model_does_not_stall_queued_prompt() {
     );
 }
 
-/// Startup aliases must disappear before provider routing and publications,
-/// while a later runtime role edit with the same text remains a literal
-/// canonical-only input and follows the normal unavailable-model diagnostic.
+/// Provider aliases survive role configuration and runtime edits, while model
+/// suffix aliases remain startup-only and provider publications stay concrete.
 #[test]
-fn startup_alias_routes_canonically_but_runtime_model_input_is_not_resolved() {
+fn provider_alias_routes_canonically_and_runtime_model_suffix_stays_literal() {
     let td = TempDir::new().expect("tempdir");
     let config_dir = td.path().join("config");
     let state_dir = td.path().join("state");
@@ -2013,7 +2019,7 @@ agents:
     let canonical: ModelId = "canonical/published".parse().expect("canonical model");
     assert_eq!(
         h.config.available_roles[&role].model.as_ref(),
-        Some(&canonical)
+        Some(&ModelId::from("subscription/published"))
     );
 
     clear_startup_echo_models(&mut h);
@@ -2055,18 +2061,27 @@ agents:
         Some(&literal_runtime)
     );
     assert!(h.config.selected_model.is_none());
-    assert_eq!(
-        h.submit_user_prompt(
+    let error = h
+        .submit_user_prompt(
             "s1".parse::<tau_proto::SessionId>().expect("session id"),
             "hello".to_owned(),
         )
-        .expect("submit unavailable literal runtime model"),
-        PromptSubmission::Queued,
-    );
+        .expect_err("unavailable alias destination rejects new-context admission");
     assert!(
-        find_info(&h, &format!("role `{role}` has no available model")).is_some(),
-        "runtime alias-shaped input must follow canonical unavailable-model behavior"
+        error.to_string().contains("canonical/current"),
+        "runtime model suffix aliases remain startup-only"
     );
+    h.handle_ui_role_update(
+        crate::harness::harness_connection_id(),
+        tau_proto::UiRoleUpdate {
+            role: role.clone(),
+            action: tau_proto::UiRoleUpdateAction::SetModel {
+                model: Some("subscription/published".into()),
+            },
+        },
+    )
+    .expect("accept runtime provider alias");
+    assert_eq!(h.config.selected_model.as_ref(), Some(&canonical));
 }
 
 /// Provider metadata must replace config compat data once a provider-owned
@@ -2526,10 +2541,15 @@ fn load_roles_falls_back_to_engineer_role_while_models_are_provider_owned() {
             .map(|model| provider_model(model, 8_192)),
     );
     assert_eq!(
-        select_model_for_role(&provider_models, &roles, &selected_role)
-            .as_ref()
-            .map(ToString::to_string)
-            .as_deref(),
+        select_model_for_role(
+            &Default::default(),
+            &provider_models,
+            &roles,
+            &selected_role
+        )
+        .as_ref()
+        .map(ToString::to_string)
+        .as_deref(),
         Some("local/engineer")
     );
 }
@@ -2581,8 +2601,13 @@ fn role_missing_model_uses_model_defaults_and_effort_inherits_agent_default() {
             .cloned()
             .map(|model| provider_model(model, 8_192)),
     );
-    let selected = select_model_for_role(&available_provider_models, &roles, &selected_role)
-        .expect("selected model");
+    let selected = select_model_for_role(
+        &Default::default(),
+        &available_provider_models,
+        &roles,
+        &selected_role,
+    )
+    .expect("selected model");
     assert_eq!(selected_role, "plain");
     assert_eq!(selected.to_string(), "local/aaa");
 

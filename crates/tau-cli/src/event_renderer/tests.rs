@@ -5026,6 +5026,25 @@ fn role_completion_labels_keep_only_model_and_effort() {
     );
 }
 
+/// Role model completion exposes both retained provider aliases and concrete
+/// routes without resolving either in the CLI, while preserving
+/// reset/filtering.
+#[test]
+fn role_model_completion_includes_aliases_and_raw_providers() {
+    let models = vec!["current/model".into(), "first/model".into()];
+    let choices = super::role_command_completions(&[], &models, &["assistant", "model", ""]);
+    assert_eq!(
+        choices
+            .iter()
+            .map(|choice| choice.value.as_str())
+            .collect::<Vec<_>>(),
+        ["reset", "current/model", "first/model"]
+    );
+    let filtered = super::role_command_completions(&[], &models, &["assistant", "model", "curr"]);
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].value, "current/model");
+}
+
 /// `:role <name>` completion appends free-form role descriptions after its
 /// compact model and effort summary instead of parsing that user text as
 /// settings.

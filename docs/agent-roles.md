@@ -195,9 +195,8 @@ for example `--harness-config 'agents.prompt_fragments=[{ name: "run.policy", pr
 
 ## Provider and model aliases
 
-Use startup-only aliases when roles should keep stable names while a profile,
-environment variable, or one launch selects a different provider account or
-exact model:
+Use aliases to keep stable names in roles while a profile, environment variable,
+or launch selects a different provider account or exact model:
 
 ```yaml
 aliases:
@@ -209,7 +208,8 @@ agents:
   model: subscription/current
 ```
 
-Tau resolves this to `codex-work/gpt-5.5` after all role and profile merging.
+After role and profile merging, Tau retains `subscription/gpt-5.5` and resolves
+the provider to `codex-work` for each loaded agent context.
 Aliases may chain; an identity mapping such as `subscription: subscription`
 stops resolution and restores the literal name. Other cycles fail startup.
 Model aliases match the entire suffix after the first `/`, so
@@ -239,10 +239,14 @@ profiles:
 `tau --profile work` then resolves every static `subscription/...` role model
 through the `codex-work` provider profile.
 
-Aliases affect only static role configuration at harness startup. Interactive
-`:model`, runtime `:role ... model`, protocol model overrides, persisted events,
-and an already-running attached daemon use canonical model IDs and do not
-resolve aliases.
+Provider aliases also work in `:model` and `:role ... model`; completion suggests
+both aliases and raw providers. Model suffix aliases still apply only to startup
+role configuration. The daemon's alias definitions remain fixed until restart.
+Each loaded context keeps its concrete provider until a successful compaction
+or an explicit operator selection changes it. New agents select independently,
+using the existing remaining-quota rule for multi-target aliases. Historical
+provider events and recovery checkpoints continue to record concrete models,
+not alias preferences. A cold load may select again, as before.
 
 ## Configuration profiles
 

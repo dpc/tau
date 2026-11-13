@@ -1621,7 +1621,12 @@ impl Harness {
             .iter()
             .filter_map(|(role_name, role)| {
                 let model = role.model.as_ref()?;
-                (!self.provider_runtime.model_info.contains_key(model))
+                let resolved = self
+                    .config
+                    .accepted_harness_settings
+                    .provider_aliases
+                    .preview_model(model);
+                (!self.provider_runtime.model_info.contains_key(&resolved))
                     .then(|| (role_name.clone(), model.clone()))
             })
             .collect::<Vec<_>>();

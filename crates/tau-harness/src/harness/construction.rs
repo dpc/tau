@@ -392,8 +392,12 @@ impl Harness {
                 "no roles are enabled; enable at least one role in harness.yaml or with --enable-role <role>".to_owned(),
             ));
         }
-        let selected_model =
-            select_model_for_role(&HashMap::new(), &available_roles, &selected_role);
+        let selected_model = select_model_for_role(
+            &harness_settings.provider_aliases,
+            &HashMap::new(),
+            &available_roles,
+            &selected_role,
+        );
         let mut store = store;
         let mut launch = launch;
         if storage_mode.is_durable() {
@@ -1034,8 +1038,12 @@ impl Harness {
                 "no roles are enabled; enable at least one role in harness.yaml or with --enable-role <role>".to_owned(),
             ));
         }
-        let selected_model =
-            select_model_for_role(&HashMap::new(), &available_roles, &selected_role);
+        let selected_model = select_model_for_role(
+            &harness_settings.provider_aliases,
+            &HashMap::new(),
+            &available_roles,
+            &selected_role,
+        );
         Ok(StartupRoles {
             available_roles,
             role_overrides,

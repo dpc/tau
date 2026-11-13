@@ -7220,12 +7220,12 @@ impl AgentTree {
                 "inference checkpoint requires one successful uncheckpointed transaction",
             ));
         }
-        if checkpoint.model != transaction.started.model
+        if checkpoint.model.model != transaction.started.model.model
             || checkpoint.operation != tau_proto::PromptOperation::Inference
             || checkpoint.activation_cut != transaction.started.cut
         {
             return Err(AgentEventValidationError::new(
-                "inference checkpoint model, operation, or activation cut mismatches its transaction",
+                "inference checkpoint model name, operation, or activation cut mismatches its transaction",
             ));
         }
         if !self.is_ancestor_head(transaction.started.cut, checkpoint.through) {

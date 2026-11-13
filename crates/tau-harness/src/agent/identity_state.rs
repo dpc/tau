@@ -66,6 +66,11 @@ pub(crate) struct AgentIdentityState {
     /// prompts for this loaded agent use it instead of resolving the model
     /// from the role.
     pub(crate) model_override: Option<ModelId>,
+    /// Lazily pinned alias request and concrete destination for this loaded
+    /// context. Metadata lookup may initialize it before the first dispatch.
+    /// Successful compaction clears it; quota updates and ordinary turns do
+    /// not.
+    pub(crate) context_model: std::cell::RefCell<Option<ContextModelSelection>>,
     /// Loaded-runtime reasoning effort used instead of the role's effort.
     pub(crate) effort_override: Option<ReasoningIntent>,
     /// Stable id assigned when this conversation first starts a turn.
@@ -78,4 +83,22 @@ pub(crate) struct AgentIdentityState {
     /// Durable ordinary receiving purpose assigned by configured-bridge
     /// creation.
     pub(crate) bridge_receiver_endpoint: bool,
+}
+
+/// Requested alias identity and its stable concrete route within one context.
+#[derive(Clone, Debug)]
+pub(crate) struct ContextModelSelection {
+    /// Requested provider-qualified model, retaining the configured alias.
+    pub(crate) requested: ModelId,
+    /// Concrete provider-qualified model selected for this context.
+    pub(crate) resolved: ModelId,
+}
+
+/// Model admission result carried unchanged into new-agent creation.
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedAgentContext {
+    /// Explicit request retained independently of the role's model default.
+    pub(crate) model_override: Option<ModelId>,
+    /// Validated alias destination, selected once before publishing identity.
+    pub(crate) selection: Option<ContextModelSelection>,
 }

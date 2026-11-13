@@ -26,7 +26,7 @@ pub(crate) use delivery_schedule::{DeliveryDeadlineKind, DeliverySchedule};
 pub(crate) use dispatch_state::AgentDispatchState;
 pub(crate) use execution_state::AgentExecutionState;
 pub(crate) use foreground_tool_round::ForegroundToolRound;
-pub(crate) use identity_state::AgentIdentityState;
+pub(crate) use identity_state::{AgentIdentityState, ContextModelSelection, PreparedAgentContext};
 pub(crate) use loop_guard::{LoopCycleState, LoopGuardState, LoopGuardTrigger, LoopTurnSignature};
 use tau_core::{AgentPersistenceMode, NodeId};
 use tau_proto::{
@@ -844,6 +844,7 @@ impl Agent {
                 delegate_input_stats: ToolUseStats::default(),
                 role: None,
                 model_override: None,
+                context_model: Default::default(),
                 effort_override: None,
                 agent_id: None,
                 persistence: AgentPersistenceMode::Durable,

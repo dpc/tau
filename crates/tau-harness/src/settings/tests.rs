@@ -1628,8 +1628,9 @@ fn alias_environment_follows_private_generic_daemon_transport() {
         )
         .expect("load receiver-effective settings");
     assert!(settings.roles.values().all(|role| {
-        role.model
-            .as_ref()
-            .is_none_or(|model| model.provider == "environment")
+        role.model.as_ref().is_none_or(|model| {
+            model.provider == "current"
+                && settings.provider_aliases.resolve(&model.provider, |_| None) == "environment"
+        })
     }));
 }

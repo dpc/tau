@@ -3794,6 +3794,7 @@ impl Harness {
                 .compaction_runtime
                 .remove_ui_start(compacted.agent_id.clone(), compacted.transaction_id.clone());
             self.clear_agent_context_usage(&cid);
+            self.begin_new_agent_context(&cid);
             if let Some(request) = self
                 .prompt_coordination
                 .compaction_runtime
@@ -3910,9 +3911,28 @@ impl Harness {
                 agent.dispatch.in_flight_prompt = None;
             }
             if resume.is_some() {
+                // The next inference owns the new context's route. A selected
+                // but unavailable destination must fail normally, not silently
+                // fall back to the provider that produced the replacement.
+                let model = self
+                    .agent_runtime
+                    .agent_registry
+                    .agents
+                    .get(&cid)
+                    .map(|agent| {
+                        let _ = self.model_for_agent_role(agent);
+                        agent
+                            .identity
+                            .context_model
+                            .borrow()
+                            .as_ref()
+                            .map(|selection| selection.resolved.clone())
+                            .unwrap_or_else(|| compacted.model.clone())
+                    })
+                    .unwrap_or_else(|| compacted.model.clone());
                 let completion = AgentPublishCompletion::StandaloneContinuation {
                     transaction_id: compacted.transaction_id.clone(),
-                    model: compacted.model.clone(),
+                    model,
                     activation_cut: compacted.cut,
                     batch_parent: self
                         .agent_runtime

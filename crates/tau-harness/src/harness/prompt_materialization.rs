@@ -1186,6 +1186,30 @@ impl Harness {
             ));
             return None;
         };
+        if owned_operation == tau_proto::PromptOperation::Inference
+            && let path_crate_agent::ActivationDispatchState::DispatchUncertain { .. } =
+                &conv.dispatch.activation_dispatch
+        {
+            // A resumed accepted checkpoint owns its concrete route even if
+            // startup quotas would now prefer another account. Keep subsequent
+            // turns in that same context on the checkpoint's destination.
+            let requested =
+                self.requested_agent_model(&role_name, conv.identity.model_override.as_ref());
+            if let Some(requested) = requested
+                && requested.model == model.model
+                && self
+                    .config
+                    .accepted_harness_settings
+                    .provider_aliases
+                    .contains(&requested.provider)
+            {
+                *conv.identity.context_model.borrow_mut() =
+                    Some(crate::agent::ContextModelSelection {
+                        requested: requested.clone(),
+                        resolved: model.clone(),
+                    });
+            }
+        }
         if let Some(role) = self.config.available_roles.get(&role_name)
             && let Some(message) = compaction_reserve_configuration_error(
                 &role_name,
@@ -1733,17 +1757,165 @@ impl Harness {
     }
 
     pub(super) fn model_for_agent_role(&self, conv: &Agent) -> Option<ModelId> {
+        let role_name = self.role_name_for_agent(conv);
+        let requested =
+            self.requested_agent_model(&role_name, conv.identity.model_override.as_ref());
+        let aliases = &self.config.accepted_harness_settings.provider_aliases;
+        if let Some(requested) = requested
+            && aliases.contains(&requested.provider)
+        {
+            let mut selection = conv.identity.context_model.borrow_mut();
+            if selection
+                .as_ref()
+                .is_none_or(|selection| &selection.requested != requested)
+            {
+                *selection = Some(crate::agent::ContextModelSelection {
+                    requested: requested.clone(),
+                    resolved: self.resolve_context_model(requested),
+                });
+            }
+            let model = selection
+                .as_ref()
+                .expect("context selection initialized")
+                .resolved
+                .clone();
+            return self
+                .provider_runtime
+                .model_routes
+                .contains_key(&model)
+                .then_some(model);
+        }
+        // Explicitly switching away from an alias ends its selection, even if
+        // an operator later chooses that same alias again.
+        conv.identity.context_model.borrow_mut().take();
         if let Some(model) = conv.identity.model_override.clone()
             && self.provider_runtime.model_routes.contains_key(&model)
         {
             return Some(model);
         }
-        let role_name = self.role_name_for_agent(conv);
         model_for_role(
+            &self.config.accepted_harness_settings.provider_aliases,
             &self.provider_runtime.model_info,
             &self.config.available_roles,
             &role_name,
         )
+    }
+
+    /// Selects one concrete route for a new context without mutating quota.
+    pub(super) fn resolve_context_model(&self, requested: &ModelId) -> ModelId {
+        use std::time::SystemTime;
+
+        use tau_config::provider_usage_hint::ProviderUsageHint;
+        let now_ms = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                elapsed.as_millis().try_into().unwrap_or(u64::MAX)
+            });
+        let provider = self
+            .config
+            .accepted_harness_settings
+            .provider_aliases
+            .resolve(&requested.provider, |provider| {
+                self.current_provider_quota(provider).map(|quota| {
+                    ProviderUsageHint::from_windows(provider.clone(), &quota.windows)?
+                        .remaining(now_ms)
+                })
+            });
+        ModelId::new(provider, requested.model.clone())
+    }
+
+    /// Preserves alias references while retaining unavailable raw-override
+    /// fallback to the role, as ordinary dispatch has always done.
+    fn requested_agent_model<'a>(
+        &'a self,
+        role: &str,
+        model_override: Option<&'a ModelId>,
+    ) -> Option<&'a ModelId> {
+        model_override
+            .filter(|model| {
+                self.config
+                    .accepted_harness_settings
+                    .provider_aliases
+                    .contains(&model.provider)
+                    || self.provider_runtime.model_routes.contains_key(*model)
+            })
+            .or_else(|| self.config.available_roles.get(role)?.model.as_ref())
+    }
+
+    /// Whether preliminary role checks must defer provider-specific admission
+    /// until the actual context destination is selected.
+    pub(super) fn role_uses_provider_alias(&self, role: &str) -> bool {
+        self.config
+            .available_roles
+            .get(role)
+            .and_then(|role| role.model.as_ref())
+            .is_some_and(|model| {
+                self.config
+                    .accepted_harness_settings
+                    .provider_aliases
+                    .contains(&model.provider)
+            })
+    }
+
+    /// Selects and validates one concrete destination before identity
+    /// publication. Callers carry this result unchanged through creation.
+    pub(super) fn prepare_new_agent_context(
+        &self,
+        role: &str,
+        model_override: Option<&ModelId>,
+    ) -> Result<crate::agent::PreparedAgentContext, String> {
+        let selection = self
+            .requested_agent_model(role, model_override)
+            .filter(|requested| {
+                self.config
+                    .accepted_harness_settings
+                    .provider_aliases
+                    .contains(&requested.provider)
+            })
+            .map(|requested| crate::agent::ContextModelSelection {
+                requested: requested.clone(),
+                resolved: self.resolve_context_model(requested),
+            });
+        let context = crate::agent::PreparedAgentContext {
+            model_override: model_override.cloned(),
+            selection,
+        };
+        self.validate_prepared_agent_context(role, &context)?;
+        Ok(context)
+    }
+
+    /// Rechecks an admitted destination without reranking its alias when
+    /// asynchronous startup publication resumes.
+    pub(super) fn validate_prepared_agent_context(
+        &self,
+        role: &str,
+        context: &crate::agent::PreparedAgentContext,
+    ) -> Result<(), String> {
+        if let Some(selection) = &context.selection {
+            if !self
+                .provider_runtime
+                .model_routes
+                .contains_key(&selection.resolved)
+            {
+                return Err(format!(
+                    "role `{role}` alias `{}` selects unavailable model `{}`",
+                    selection.requested, selection.resolved
+                ));
+            }
+            self.validate_required_tools_for_role_model(role, Some(&selection.resolved))
+        } else {
+            self.validate_required_tools_for_new_agent(role, context.model_override.as_ref())
+        }
+    }
+
+    /// Ends only the accepted old context and immediately pins its successor.
+    pub(super) fn begin_new_agent_context(&mut self, cid: &AgentId) {
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+            agent.identity.context_model.get_mut().take();
+        }
+        if let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) {
+            let _ = self.model_for_agent_role(agent);
+        }
     }
 
     pub(crate) fn selected_model_params(&self) -> tau_proto::ModelParams {
@@ -1794,6 +1966,7 @@ impl Harness {
     #[cfg(test)]
     pub(super) fn build_system_prompt_for_role(&self, role_name: &str) -> String {
         let model = model_for_role(
+            &self.config.accepted_harness_settings.provider_aliases,
             &self.provider_runtime.model_info,
             &self.config.available_roles,
             role_name,
@@ -1817,6 +1990,7 @@ impl Harness {
         context_agent_id: &tau_proto::AgentId,
     ) -> Result<String, handlebars::RenderError> {
         let model = model_for_role(
+            &self.config.accepted_harness_settings.provider_aliases,
             &self.provider_runtime.model_info,
             &self.config.available_roles,
             role_name,
@@ -2582,6 +2756,7 @@ impl Harness {
     #[cfg(test)]
     pub(super) fn gather_tool_definitions_for_role(&self, role_name: &str) -> Vec<ToolDefinition> {
         let model = model_for_role(
+            &self.config.accepted_harness_settings.provider_aliases,
             &self.provider_runtime.model_info,
             &self.config.available_roles,
             role_name,
@@ -2673,10 +2848,14 @@ impl Harness {
         )))
     }
 
-    /// Resolve a new agent's model before checking its role's tool
-    /// requirements.
+    /// Checks fixed role models before enqueue/startup. Alias roles defer
+    /// provider-sensitive checks to their actual context's admission.
     pub(super) fn validate_required_tools_for_role(&self, role_name: &str) -> Result<(), String> {
+        if self.role_uses_provider_alias(role_name) {
+            return Ok(());
+        }
         let model = model_for_role(
+            &self.config.accepted_harness_settings.provider_aliases,
             &self.provider_runtime.model_info,
             &self.config.available_roles,
             role_name,

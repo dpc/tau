@@ -880,13 +880,18 @@ impl Harness {
 
         // Send current model state to the new client.
         let models_event = Event::HarnessModelsAvailable(HarnessModelsAvailable {
-            models: self.provider_runtime.available_models.clone(),
+            models: self
+                .config
+                .accepted_harness_settings
+                .provider_aliases
+                .model_choices(&self.provider_runtime.available_models),
         });
         if selector_matches_event(selectors, &models_event) {
             self.send_catch_up_event(client_id, None, models_event);
         }
         let roles_event = Event::HarnessRolesAvailable(HarnessRolesAvailable {
             roles: role_infos(
+                &self.config.accepted_harness_settings.provider_aliases,
                 &self.provider_runtime.model_info,
                 &self.config.available_roles,
                 &self.provider_runtime.available_models,

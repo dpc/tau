@@ -1,0 +1,407 @@
+//! Context-boundary account selection through accepted quota and transcript
+//! events.
+
+use std::time::SystemTime;
+
+use super::*;
+
+/// Installs the same configured alias and concrete routes in live and cold
+/// harnesses.
+fn configure_alias(h: &mut Harness, config_dir: &Path) {
+    std::fs::create_dir_all(config_dir).expect("config directory");
+    std::fs::write(
+        config_dir.join("harness.yaml"),
+        "aliases:\n  providers:\n    current: [first, second]\nagents:\n  model: current/model\n",
+    )
+    .expect("alias config");
+    let settings =
+        path_tau_config_settings::load_harness_settings_in(&path_tau_config_settings::TauDirs {
+            config_dir: Some(config_dir.to_owned()),
+            state_dir: None,
+        })
+        .expect("load alias");
+    h.config.accepted_harness_settings.provider_aliases = settings.provider_aliases;
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("role")
+        .model = Some("current/model".into());
+    connect_provider_source(h, "alias-owner");
+    h.set_provider_models(
+        &crate::test_connection_id("alias-owner"),
+        vec![
+            provider_model("first/model".into(), 128_000),
+            provider_model("second/model".into(), 128_000),
+        ],
+    );
+}
+
+/// Reports fresh account quota through the normal validated owner path.
+fn quota(h: &mut Harness, provider: &str, sequence: u64, used: u16) {
+    let now = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    let window = serde_json::from_value(serde_json::json!({
+        "key": {"limit_id": "account", "window_id": "primary"},
+        "used_basis_points": used,
+        "usage_observed_at_unix_ms": now,
+        "window_seconds": 18000
+    }))
+    .expect("quota window");
+    h.handle_provider_quota_replace(
+        &crate::test_connection_id("alias-owner"),
+        tau_proto::ProviderQuotaReplace {
+            provider: tau_proto::ProviderName::new(provider),
+            profile_epoch: tau_proto::ProviderQuotaEpoch::parse("alias-test").expect("epoch"),
+            sequence: tau_proto::ProviderQuotaSequence::new(sequence),
+            establishes_new_epoch: sequence == 1,
+            windows: vec![window],
+            route_bindings: Vec::new(),
+        },
+    );
+    assert!(
+        h.current_provider_quota(&tau_proto::ProviderName::new(provider))
+            .is_some()
+    );
+}
+
+/// Reads the concrete model that prompt materialization will use.
+#[track_caller]
+fn selected(h: &Harness, cid: &AgentId) -> ModelId {
+    h.model_for_agent_role(&h.agent_runtime.agent_registry.agents[cid])
+        .expect("available context model")
+}
+
+/// Quota changes affect new agents and committed compaction successors, never
+/// existing turns. Rejected boundaries cannot repick, and cold load retains the
+/// existing nonpersistent routing policy rather than restoring an alias choice.
+#[test]
+fn provider_alias_context_stability_compaction_and_cold_load() {
+    assert_context_boundary(false);
+}
+
+/// The owed inference after compaction checkpoints and dispatches the newly
+/// selected destination rather than reusing the producing provider.
+#[test]
+fn provider_alias_compaction_continuation_uses_new_destination() {
+    assert_context_boundary(true);
+}
+
+/// Startup previews are advisory: UI and queued delegation admit the one live
+/// quota-selected model, including when only that model supports required tools
+/// or when the old preview route disappears.
+#[test]
+fn provider_alias_admission_uses_selected_model_not_startup_preview() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness_memory_only(td.path()).expect("harness");
+    configure_alias(&mut h, &td.path().join("config"));
+    let alias: ModelId = "current/model".into();
+    let preview = h
+        .config
+        .accepted_harness_settings
+        .provider_aliases
+        .preview_model(&alias);
+    let capable: ModelId = if preview.provider.as_str() == "first" {
+        "second/model".into()
+    } else {
+        "first/model".into()
+    };
+    let mut incapable_info = provider_model(preview.clone(), 128_000);
+    incapable_info.supported_tool_types.clear();
+    h.set_provider_models(
+        &crate::test_connection_id("alias-owner"),
+        vec![incapable_info, provider_model(capable.clone(), 128_000)],
+    );
+    quota(&mut h, preview.provider.as_str(), 1, 9000);
+    quota(&mut h, capable.provider.as_str(), 1, 1000);
+    let role = h.config.selected_role.clone();
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("role")
+        .required_tools = vec![ToolName::new("self_info")];
+    assert!(
+        h.validate_required_tools_for_role_model(&role, Some(&preview))
+            .is_err()
+    );
+    h.validate_required_tools_for_role_model(&role, Some(&capable))
+        .expect("capable model");
+    h.validate_startup_required_tools()
+        .expect("startup does not gate on preview");
+    let source = crate::test_connection_id("alias-requester");
+    let sink = connect_ready_configured_extension(
+        &mut h,
+        "alias-requester",
+        "alias-requester",
+        tau_proto::ClientKind::Action,
+    );
+    let admitted = h
+        .prepare_new_agent_context(&role, Some(&alias))
+        .expect("admit capable model");
+    quota(&mut h, preview.provider.as_str(), 2, 0);
+    quota(&mut h, capable.provider.as_str(), 2, 9500);
+    let pinned = h
+        .try_create_user_agent_with_parent(
+            "s1".parse().expect("session"),
+            &role,
+            None,
+            Vec::new(),
+            tau_core::AgentPersistenceMode::Ephemeral,
+            admitted,
+        )
+        .expect("creation keeps the admitted destination");
+    assert_eq!(selected(&h, &pinned), capable);
+    quota(&mut h, preview.provider.as_str(), 3, 9000);
+    quota(&mut h, capable.provider.as_str(), 3, 1000);
+
+    for (index, model_override) in [None, Some(alias.clone())].into_iter().enumerate() {
+        let request_id = format!("alias-ui-{index}");
+        h.handle_ui_create_agent_from(
+            &source,
+            tau_proto::UiCreateAgent {
+                request_id: request_id.clone(),
+                literal: false,
+                parent_agent: None,
+                session_id: "s1".parse().expect("session"),
+                role: role.clone(),
+                model_override,
+                effort_override: None,
+                metadata: Vec::new(),
+                initial_prompt: None,
+                message_class: tau_proto::PromptMessageClass::User,
+                originator: tau_proto::PromptOriginator::User,
+                ctx_id: None,
+                ephemeral: false,
+            },
+        )
+        .expect("UI admission");
+        let created = sink
+            .lock()
+            .expect("sink")
+            .iter()
+            .find_map(|frame| match peel_inner_event(&frame.frame) {
+                Some(Event::UiCreateAgentResult(result)) if result.request_id == request_id => {
+                    match &result.outcome {
+                        tau_proto::UiCreateAgentOutcome::Created { agent_id, .. } => {
+                            Some(agent_id.clone())
+                        }
+                        other => panic!("alias request rejected: {other:?}"),
+                    }
+                }
+                _ => None,
+            })
+            .expect("created result");
+        assert_eq!(selected(&h, &created), capable);
+    }
+
+    // The preview remains fixed, but losing that route cannot veto a live
+    // winner.
+    h.set_provider_models(
+        &crate::test_connection_id("alias-owner"),
+        vec![provider_model(capable.clone(), 128_000)],
+    );
+    quota(&mut h, capable.provider.as_str(), 4, 1000);
+    let request = StartAgentRequest {
+        trusted_internal_spans: Vec::new(),
+        query_id: "alias-delegate".to_owned(),
+        instruction: "continue".to_owned(),
+        role: Some(role.clone()),
+        input_stats: Default::default(),
+        tool_call_id: None,
+        task_name: None,
+        parent_agent: None,
+    };
+    let pending = h
+        .prepare_start_agent_request(&source, request)
+        .expect("preliminary admission ignores missing preview")
+        .expect("new request");
+    let cid = pending.cid.clone();
+    h.begin_start_operation(pending);
+    assert_eq!(selected(&h, &cid), capable);
+    h.validate_startup_required_tools()
+        .expect("loaded contexts retain their chosen route");
+
+    // An unavailable selected destination fails before a new identity is
+    // accepted.
+    h.set_provider_models(&crate::test_connection_id("alias-owner"), Vec::new());
+    let before = event_log_events(&h)
+        .iter()
+        .filter(|event| matches!(event, Event::AgentStarted(_)))
+        .count();
+    assert!(
+        h.try_create_durable_user_agent("s1".parse().expect("session"), &role)
+            .is_err()
+    );
+    assert_eq!(
+        event_log_events(&h)
+            .iter()
+            .filter(|event| matches!(event, Event::AgentStarted(_)))
+            .count(),
+        before
+    );
+}
+
+/// Exercises both idle completion and the owned post-compaction inference.
+fn assert_context_boundary(resume: bool) {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    let config = td.path().join("config");
+    let mut h = quiet_provider_harness(&state).expect("harness");
+    configure_alias(&mut h, &config);
+    quota(&mut h, "first", 1, 9000);
+    quota(&mut h, "second", 1, 1000);
+    let cid = ensure_test_user_agent(&mut h);
+    assert_eq!(selected(&h, &cid), ModelId::from("second/model"));
+
+    quota(&mut h, "first", 2, 0);
+    quota(&mut h, "second", 2, 9500);
+    h.refresh_provider_models_and_publish_state();
+    assert_eq!(selected(&h, &cid), ModelId::from("second/model"));
+    let role = h.config.selected_role.clone();
+    let other = h.create_durable_user_agent("s1".parse().expect("session"), &role);
+    assert_eq!(selected(&h, &other), ModelId::from("first/model"));
+    assert_eq!(selected(&h, &cid), ModelId::from("second/model"));
+
+    let agent_id = h.agent_runtime.agent_registry.agents[&cid]
+        .identity
+        .agent_id
+        .clone()
+        .expect("id");
+    h.publish_for_agent(
+        &cid,
+        Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            delayed: false,
+            inference_activation: false,
+            agent_id: agent_id.clone(),
+            text: "continue this conversation".to_owned(),
+            trusted_internal_spans: Vec::new(),
+            message_class: tau_proto::PromptMessageClass::User,
+            internal_kind: None,
+            originator: tau_proto::PromptOriginator::User,
+            submission_source: tau_proto::PromptSubmissionSource::HumanUi,
+            display_name: None,
+            ctx_id: None,
+        }),
+    );
+    let cut = h.agent_runtime.agent_registry.agents[&cid]
+        .identity
+        .head
+        .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node);
+    let transaction_id =
+        tau_proto::CompactionTransactionId::parse("ct-alias-context").expect("transaction");
+    let compact_prompt_id = tau_proto::AgentPromptId::parse("ap-alias-context").expect("prompt id");
+    h.publish_for_agent(
+        &cid,
+        Event::AgentStandaloneCompactionStarted(tau_proto::AgentStandaloneCompactionStarted {
+            agent_id: agent_id.clone(),
+            transaction_id: transaction_id.clone(),
+            compact_prompt_id: compact_prompt_id.clone(),
+            cut,
+            resume_through: resume.then_some(cut),
+            model: "second/model".into(),
+            operation: tau_proto::PromptOperation::StandaloneCompaction,
+            originator: tau_proto::PromptOriginator::User,
+            supersedes: None,
+            trigger: tau_proto::StandaloneCompactionTrigger::Manual,
+        }),
+    );
+    let boundary = tau_proto::AgentCompacted {
+        effectiveness: None,
+        compaction_input_bytes: None,
+        original_input_tokens: None,
+        compaction_output_tokens: None,
+        agent_id: agent_id.clone(),
+        transaction_id,
+        cut,
+        suffix_end: cut,
+        compact_prompt_id,
+        model: "second/model".into(),
+        operation: tau_proto::PromptOperation::StandaloneCompaction,
+        replacement_window: vec![ContextItem::Message(MessageItem {
+            role: ContextRole::Assistant,
+            content: vec![ContentPart::Text {
+                text: "portable summary".to_owned(),
+            }],
+            phase: None,
+            responses_raw_json: None,
+        })],
+    };
+    let mut rejected = boundary.clone();
+    rejected.model = "first/model".into();
+    h.publish_for_agent(&cid, Event::AgentCompacted(rejected));
+    assert_eq!(selected(&h, &cid), ModelId::from("second/model"));
+    h.publish_for_agent(&cid, Event::AgentCompacted(boundary));
+    assert_eq!(selected(&h, &cid), ModelId::from("first/model"));
+    assert!(
+        event_log_events(&h)
+            .iter()
+            .any(|event| matches!(event, Event::AgentCompacted(result)
+            if result.model == ModelId::from("second/model")))
+    );
+    if resume {
+        let checkpoints: Vec<_> = event_log_events(&h)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::AgentInferenceDispatchStarted(checkpoint)
+                    if checkpoint.agent_id == agent_id =>
+                {
+                    Some(checkpoint)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checkpoints.len(), 1);
+        assert_eq!(checkpoints[0].model, ModelId::from("first/model"));
+    }
+
+    quota(&mut h, "first", 3, 9500);
+    quota(&mut h, "second", 3, 0);
+    assert_eq!(selected(&h, &cid), ModelId::from("first/model"));
+    assert_eq!(selected(&h, &other), ModelId::from("first/model"));
+    if resume {
+        assert!(event_log_events(&h).iter().any(|event| {
+            matches!(event, Event::AgentPromptCreated(prompt)
+                if prompt.agent_id == agent_id
+                    && prompt.operation == tau_proto::PromptOperation::Inference
+                    && prompt.model == ModelId::from("first/model"))
+        }));
+    } else {
+        let prompt = h
+            .prepare_agent_prompt_for_dispatch(&cid)
+            .expect("materialize successor");
+        assert_eq!(prompt.model, ModelId::from("first/model"));
+    }
+    h.shutdown().expect("shutdown");
+    drop(h);
+    wait_for_session_unlock(&state, "s1");
+
+    let mut restored =
+        quiet_provider_harness_with_start_reason(&state, tau_proto::SessionStartReason::Resume)
+            .expect("cold load");
+    configure_alias(&mut restored, &config);
+    quota(&mut restored, "first", 1, 9500);
+    quota(&mut restored, "second", 1, 0);
+    assert!(
+        restored
+            .agent_runtime
+            .agent_registry
+            .agents
+            .contains_key(&cid),
+        "restore notices: {:?}",
+        event_log_events(&restored)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::HarnessNotice(notice) => Some(notice.message),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(selected(&restored, &cid), ModelId::from("second/model"));
+    assert!(
+        restored.agent_runtime.agent_registry.agents[&cid]
+            .identity
+            .model_override
+            .is_none()
+    );
+}

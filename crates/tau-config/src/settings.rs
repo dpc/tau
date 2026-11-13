@@ -1096,6 +1096,8 @@ pub struct NotificationDeliveryPolicies {
 /// test or fallback.
 #[derive(Clone, Debug)]
 pub struct HarnessSettings {
+    /// Validated provider aliases retained for loaded-context selection.
+    pub provider_aliases: crate::provider_aliases::ProviderAliases,
     /// Handlebars template used by the CLI to mint new session identifiers.
     pub session_id_template: String,
     /// Optional lifetime of inactive session state directories.
@@ -1236,8 +1238,8 @@ struct HarnessSettingsWire {
     tool_policy: ToolPolicy,
     /// Agent defaults and role groups.
     agents: AgentsSettings,
-    /// Startup-only provider/model reference aliases. The loader resolves these
-    /// after role replay and does not retain them in [`HarnessSettings`].
+    /// Startup-loaded reference aliases. The loader retains provider aliases
+    /// for context selection and resolves model suffixes after role replay.
     #[serde(default, rename = "aliases")]
     _aliases: ModelReferenceAliases,
     /// Named, opt-in patches. The loader consumes these before returning the
@@ -1326,6 +1328,7 @@ impl<'de> Deserialize<'de> for HarnessSettings {
         )
         .map_err(D::Error::custom)?;
         let mut settings = Self {
+            provider_aliases: Default::default(),
             session_id_template: wire.session_id_template,
             session_retention: wire.session_retention,
             session_idle_shutdown: wire.session_idle_shutdown,
@@ -4522,27 +4525,8 @@ fn resolve_model_references(
     aliases: &ModelReferenceAliases,
     state_dir: Option<&Path>,
 ) -> Result<(), SettingsError> {
-    use std::time::SystemTime;
-
-    use rand::Rng;
-
-    use crate::provider_usage_hint::ProviderUsageHint;
-
-    let now_ms = SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            elapsed.as_millis().try_into().unwrap_or(u64::MAX)
-        });
-    let mut scores = BTreeMap::new();
-    let providers = crate::provider_aliases::select(
-        &aliases.providers,
-        |provider| {
-            *scores
-                .entry(provider.clone())
-                .or_insert_with(|| ProviderUsageHint::read(state_dir?, provider)?.remaining(now_ms))
-        },
-        |count| rand::thread_rng().gen_range(0..count),
-    )?;
+    use crate::provider_aliases::ProviderAliases;
+    settings.provider_aliases = ProviderAliases::load(aliases.providers.clone(), state_dir)?;
     validate_alias_graph(&aliases.models)
         .map_err(|path| SettingsError::ModelAliasCycle { path })?;
     for role in settings.roles.values_mut() {
@@ -4550,10 +4534,7 @@ fn resolve_model_references(
             continue;
         };
         role.model = Some(ModelId::new(
-            providers
-                .get(&model.provider)
-                .cloned()
-                .unwrap_or(model.provider),
+            model.provider,
             resolve_alias(&aliases.models, &model.model),
         ));
     }

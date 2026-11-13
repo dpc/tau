@@ -1795,6 +1795,7 @@ impl Harness {
             None,
             Event::HarnessRolesAvailable(tau_proto::HarnessRolesAvailable {
                 roles: role_infos(
+                    &self.config.accepted_harness_settings.provider_aliases,
                     &self.provider_runtime.model_info,
                     &self.config.available_roles,
                     &self.provider_runtime.available_models,

@@ -225,13 +225,17 @@ impl Harness {
 
     /// Reserve one bounded operation and enqueue its sole acceptance
     /// occurrence.
-    pub(super) fn begin_start_operation(&mut self, pending: PendingStartAgentRequest) {
+    pub(super) fn begin_start_operation(&mut self, mut pending: PendingStartAgentRequest) {
         let query_id = pending.query.query_id.clone();
         let source_id = pending.source_id.clone();
-        if let Err(error) = self.validate_required_tools_for_role(&pending.role) {
-            self.fail_start_agent_request(&source_id, query_id, error);
-            return;
-        }
+        let context = match self.prepare_new_agent_context(&pending.role, None) {
+            Ok(context) => context,
+            Err(error) => {
+                self.fail_start_agent_request(&source_id, query_id, error);
+                return;
+            }
+        };
+        pending.context = Some(context);
         if query_id.len() > MAX_START_QUERY_ID_BYTES {
             self.fail_start_agent_request(
                 &source_id,
