@@ -1063,7 +1063,7 @@ fn complete_only_filters_queued_and_live_updates_in_each_wait_mode() {
 
 /// Excess declarations produce bounded admission controls, not additional
 /// capture buffers or effects. These controls are declaration-sized overhead,
-/// separate from the eight captured-source context slots.
+/// separate from the 32 captured-source context slots.
 #[test]
 fn excess_stream_declarations_reject_before_effects_with_tiny_controls() {
     let td = TempDir::new().expect("tempdir");
@@ -1077,8 +1077,8 @@ fn excess_stream_declarations_reject_before_effects_with_tiny_controls() {
         &cid,
         ids.iter().map(|id| (id.as_str(), "streaming")).collect(),
     );
-    assert_eq!(h.tool_routing.tool_runtime.output_lanes.len(), 8);
-    assert_eq!(h.tool_routing.tool_runtime.output_residencies.len(), 8);
+    assert_eq!(h.tool_routing.tool_runtime.output_lanes.len(), 32);
+    assert_eq!(h.tool_routing.tool_runtime.output_residencies.len(), 32);
     let records = h
         .session_runtime
         .agent_store
@@ -1091,7 +1091,8 @@ fn excess_stream_declarations_reject_before_effects_with_tiny_controls() {
             _ => None,
         })
         .collect();
-    assert_eq!(rejected.len(), 120);
+    assert_eq!(rejected.len(), 96);
+    assert_eq!(rejected[0].call_id, "stream-32");
     for error in &rejected {
         assert_eq!(
             error.message,

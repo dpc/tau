@@ -164,7 +164,7 @@ payload beside it. Small coherent process-outcome metadata remains available to
 trace consumers; oversized display metadata is replaced with a bounded generic
 text display. Wait custody retains completion metadata, not source captures.
 
-The harness admits at most eight captured invocations per agent and 64 globally
+The harness admits at most 32 captured invocations per agent and 64 globally
 before execution effects. A slot remains occupied until completion and all
 accepted source occurrences materialize, even if another foreground sibling
 keeps their context deferred. Absorbed native occurrences resolve to their shared

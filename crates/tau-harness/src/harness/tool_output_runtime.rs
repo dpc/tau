@@ -7,7 +7,7 @@ use super::*;
 use crate::agent::PendingMessageWakeSource;
 
 /// Each slot bounds live text, metadata, pending publication and final context.
-const MAX_OUTPUT_STREAMS_PER_AGENT: usize = 8;
+const MAX_OUTPUT_STREAMS_PER_AGENT: usize = 32;
 const MAX_OUTPUT_STREAMS_TOTAL: usize = 64;
 
 /// One opted-in invocation's immutable output publication lane.
