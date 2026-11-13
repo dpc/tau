@@ -18,6 +18,114 @@ use tempfile::TempDir;
 use super::*;
 use crate::harness::Harness;
 
+/// Actual signal receipt must log its identity and preserve component default
+/// termination as well as foreground first-graceful/second-default behavior.
+/// Each case runs in a private subprocess so no live harness receives a signal.
+#[test]
+fn termination_signal_receipt_logs_and_preserves_exit_behavior() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    for foreground in [false, true] {
+        for signal in [SIGINT, SIGTERM] {
+            let output =
+                path_std_process_Command::new(std::env::current_exe().expect("test executable"))
+                    .args([
+                        "--ignored",
+                        "--exact",
+                        "--nocapture",
+                        "daemon::tests::termination_signal_receipt_child",
+                    ])
+                    .env("TAU_SIGNAL_TEST_FOREGROUND", foreground.to_string())
+                    .env("TAU_SIGNAL_TEST_NUMBER", signal.to_string())
+                    .output()
+                    .expect("run isolated signal child");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let final_signal = if foreground {
+                if signal == SIGINT { SIGTERM } else { SIGINT }
+            } else {
+                signal
+            };
+            assert_eq!(
+                output.status.signal(),
+                Some(final_signal),
+                "foreground={foreground}, first={signal}: {stderr}",
+            );
+            let receipts: Vec<_> = stderr
+                .lines()
+                .filter(|line| line.contains("harness received termination signal"))
+                .collect();
+            assert_eq!(receipts.len(), if foreground { 2 } else { 1 }, "{stderr}");
+            for (index, receipt) in receipts.iter().enumerate() {
+                let expected_signal = if index == 0 { signal } else { final_signal };
+                assert!(
+                    receipt.contains(&format!("signal={expected_signal} ")),
+                    "{stderr}"
+                );
+                assert!(
+                    receipt.contains(
+                        signal_hook::low_level::signal_name(expected_signal)
+                            .expect("known termination signal")
+                    ),
+                    "{stderr}",
+                );
+                assert!(receipt.contains("pid="), "{stderr}");
+                let expected_action = if foreground && index == 0 {
+                    "shutdown"
+                } else {
+                    "default_termination"
+                };
+                assert!(
+                    receipt.contains(&format!("action=\"{expected_action}\"")),
+                    "{stderr}"
+                );
+            }
+        }
+    }
+}
+
+/// Isolates process-global handlers and real signal termination from the test
+/// runner; a watchdog makes a broken relay fail instead of hanging the parent.
+#[test]
+#[ignore = "run only through the isolated parent regression"]
+fn termination_signal_receipt_child() {
+    let foreground =
+        std::env::var("TAU_SIGNAL_TEST_FOREGROUND").expect("foreground mode") == "true";
+    let signal: i32 = std::env::var("TAU_SIGNAL_TEST_NUMBER")
+        .expect("signal number")
+        .parse()
+        .expect("numeric signal");
+    thread::spawn(|| {
+        thread::sleep(Duration::from_secs(10));
+        std::process::exit(88);
+    });
+    tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .init();
+    let (tx, rx) = mpsc::channel();
+    spawn_termination_signal_forwarder(
+        prepare_termination_signals().expect("install signal relay"),
+        foreground.then_some(tx),
+    )
+    .expect("start signal relay");
+    signal_hook::low_level::raise(signal).expect("signal this isolated child");
+    if foreground {
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5))
+                .expect("graceful shutdown request"),
+            HarnessEvent::Command(HarnessCommand::Shutdown(ShutdownCause::ExternalSignal)),
+        ));
+        // Waiting for the command above ensures the first signal was consumed
+        // before the second, rather than depending on scheduling or sleeps.
+        signal_hook::low_level::raise(if signal == SIGINT { SIGTERM } else { SIGINT })
+            .expect("force this isolated child's default termination");
+    }
+    loop {
+        thread::park();
+    }
+}
+
 /// Endpoint setup must return a still-held session claim, so listener lifetime
 /// never opens a window for a second daemon to acquire the same session.
 #[test]

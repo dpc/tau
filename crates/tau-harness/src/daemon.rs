@@ -97,31 +97,54 @@ use crate::{daemon as path_crate_daemon, runtime_dir};
 /// the long-running daemon paths block indefinitely on their event loop.
 const SEND_DAEMON_MESSAGE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Installs SIGINT/SIGTERM handlers before foreground startup begins.
+/// Installs SIGINT/SIGTERM handlers before harness startup begins.
 fn prepare_termination_signals() -> Result<Signals, HarnessError> {
     Signals::new([SIGINT, SIGTERM]).map_err(HarnessError::Io)
 }
 
-/// Starts one detached Unix signal waiter that wakes the central event loop.
+/// Logs signals on a dedicated thread, never in an async-signal handler.
+///
+/// Foreground services coordinate shutdown on the first signal and retain
+/// default termination on the second. Ordinary components retain default
+/// termination on the first signal, without depending on the harness event loop
+/// being responsive. Diagnostics are best effort and follow
+/// ARCH-logging-io-analysis's sink model.
 fn spawn_termination_signal_forwarder(
     mut signals: Signals,
-    tx: mpsc::Sender<HarnessEvent>,
+    shutdown_tx: Option<mpsc::Sender<HarnessEvent>>,
 ) -> Result<(), HarnessError> {
     thread::Builder::new()
         .name("tau-termination-signal".to_owned())
         .spawn(move || {
             let mut received = signals.forever();
-            if received.next().is_some() {
+            if let Some(tx) = shutdown_tx
+                && let Some(signal) = received.next()
+            {
+                log_termination_signal(signal, "shutdown");
                 let _ = tx.send(HarnessEvent::Command(HarnessCommand::Shutdown(
                     ShutdownCause::ExternalSignal,
                 )));
             }
             if let Some(signal) = received.next() {
+                log_termination_signal(signal, "default_termination");
                 let _ = signal_hook::low_level::emulate_default_handler(signal);
             }
         })
         .map_err(HarnessError::Io)?;
     Ok(())
+}
+
+/// Emits receipt and intended action before dispatch, not a shutdown-complete
+/// claim.
+fn log_termination_signal(signal: i32, action: &'static str) {
+    tracing::warn!(
+        target: "tau_harness::signal",
+        pid = std::process::id(),
+        signal,
+        signal_name = signal_hook::low_level::signal_name(signal).unwrap_or("unknown"),
+        action,
+        "harness received termination signal",
+    );
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1776,7 +1799,7 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
     )?;
     harness.session_runtime.exact_socket_session_required = true;
     if let Some(signals) = termination_signals {
-        spawn_termination_signal_forwarder(signals, harness.runtime_io.tx.clone())?;
+        spawn_termination_signal_forwarder(signals, Some(harness.runtime_io.tx.clone()))?;
     }
     tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup_started_at.elapsed().as_millis(), "harness constructed");
 
@@ -2116,6 +2139,10 @@ fn run_component_with_internal_tools_and_initial_client(
         }
     });
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        // Components historically terminate on their first SIGINT/SIGTERM.
+        // Relay solely for diagnostics; do not turn this into graceful
+        // shutdown.
+        spawn_termination_signal_forwarder(prepare_termination_signals()?, None)?;
         let startup_started_at = Instant::now();
         let current_exe = std::env::current_exe()
             .map(|p| p.display().to_string())
