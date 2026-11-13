@@ -1096,6 +1096,19 @@ text-first profile intentionally does not advertise image input:
 }
 ```
 
+For local servers with long queue or prefill waits, set
+`"application_idle_timeout_secs": 600` at the top level of the
+`chat_completions` profile JSON to allow ten minutes without semantic output.
+The default is 300 seconds; accepted values are positive integers up to
+4294967295. The clock starts at backend dispatch and includes the wait for
+response headers. Only accepted nonempty assistant text, reasoning, tool names,
+or tool
+arguments renew it; SSE comments, usage, and other metadata do not. This applies
+to ordinary inference and local-summary requests. The thirty-minute absolute
+request cap, cancellation polling, and transport connection limits stay
+unchanged. Longer idle limits delay recovery from a stalled server. This is not
+a `harness.yaml` key or a model-level override.
+
 Select a numeric role intensity whose published mapping resolves to `xhigh` for
 Qwen's recommended/default thinking mode. The adapter sends literal `low`,
 `medium`, or `xhigh` only when the profile publishes them. Some local servers,

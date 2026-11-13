@@ -10,6 +10,46 @@ use std::{io as path_std_io, time as path_std_time};
 use super::sampling::{RESPONSE_UPDATE_INTERVAL, ResponseSampler};
 use super::*;
 
+/// Existing profiles keep five minutes and explicit idle settings accept only
+/// positive integer seconds, consistently with the ChatGPT profile setting.
+#[test]
+fn application_idle_timeout_profile_validation() {
+    let default: ChatCompletionsProvider = serde_json::from_str("{}").expect("default");
+    assert_eq!(default.application_idle_timeout_secs.get(), 300);
+    assert!(
+        serde_json::to_value(default)
+            .expect("serialize")
+            .get("application_idle_timeout_secs")
+            .is_none()
+    );
+    for seconds in [1, 600, u32::MAX] {
+        let profile: ChatCompletionsProvider = serde_json::from_value(serde_json::json!({
+            "application_idle_timeout_secs": seconds
+        }))
+        .expect("positive seconds");
+        assert_eq!(profile.application_idle_timeout_secs.get(), seconds);
+        assert_eq!(
+            serde_json::to_value(profile).expect("serialize")["application_idle_timeout_secs"],
+            seconds
+        );
+    }
+    for value in [
+        serde_json::json!(0),
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+        serde_json::json!("600"),
+        serde_json::json!(null),
+        serde_json::json!(u64::from(u32::MAX) + 1),
+    ] {
+        assert!(
+            serde_json::from_value::<ChatCompletionsProvider>(serde_json::json!({
+                "application_idle_timeout_secs": value
+            }))
+            .is_err()
+        );
+    }
+}
+
 /// Metadata defaults on independently of exact captures, and both compatible
 /// profile kinds preserve a closed startup opt-out through route lowering.
 #[test]

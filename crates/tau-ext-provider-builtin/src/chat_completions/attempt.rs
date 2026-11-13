@@ -190,6 +190,7 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
         };
     }
     let config = tau_provider_chat_completions::AttemptConfig {
+        application_idle_timeout_secs: provider.application_idle_timeout_secs,
         canonical_prefix_admission,
         base_url: provider.base_url.clone(),
         api_key: provider.api_key.clone(),

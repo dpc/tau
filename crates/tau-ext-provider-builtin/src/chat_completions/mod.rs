@@ -17,6 +17,14 @@ const DEFAULT_CONTEXT_WINDOW: TokenCount = TokenCount::new(128_000);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatCompletionsProvider {
+    /// Positive semantic-output idle seconds from dispatch, including headers.
+    /// Defaults to 300; accepted assistant output renews this limit, but never
+    /// the independent thirty-minute absolute request deadline.
+    #[serde(
+        default = "default_application_idle_timeout_secs",
+        skip_serializing_if = "is_default_application_idle_timeout"
+    )]
+    pub application_idle_timeout_secs: NonZeroU32,
     /// Startup-frozen private scalar diagnostics, independent of exact
     /// captures.
     #[serde(
@@ -341,6 +349,7 @@ impl CacheUsageCompat {
 impl Default for ChatCompletionsProvider {
     fn default() -> Self {
         Self {
+            application_idle_timeout_secs: default_application_idle_timeout_secs(),
             cache_diagnostics: Default::default(),
             base_url: String::new(),
             api_key: String::new(),
@@ -504,6 +513,14 @@ fn is_function_tool_types(tool_types: &Vec<tau_proto::ToolType>) -> bool {
 }
 const fn default_max_output_tokens() -> u32 {
     tau_provider_chat_completions::DEFAULT_MAX_OUTPUT_TOKENS
+}
+/// Preserve the backend's historical five-minute semantic idle limit.
+const fn default_application_idle_timeout_secs() -> NonZeroU32 {
+    tau_provider_chat_completions::DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS
+}
+/// Omit the default so existing profiles retain their serialized shape.
+fn is_default_application_idle_timeout(seconds: &NonZeroU32) -> bool {
+    *seconds == default_application_idle_timeout_secs()
 }
 const fn default_true() -> bool {
     true

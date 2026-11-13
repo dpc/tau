@@ -1436,6 +1436,8 @@ fn cmd_add_chat_completions(
         .interact_text()?;
     let models = parse_chat_model_list(&models_input)?;
     let profile = ChatCompletionsProvider {
+        application_idle_timeout_secs:
+            tau_provider_chat_completions::DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS,
         cache_diagnostics: Default::default(),
         base_url,
         api_key,

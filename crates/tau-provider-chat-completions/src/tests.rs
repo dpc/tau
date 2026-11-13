@@ -32,11 +32,102 @@ impl path_std_io::Write for TraceWriter {
     }
 }
 
+/// A longer profile limit permits local queue/prefill latency without weakening
+/// semantic renewal, the absolute cap, or cancellation polling.
+#[test]
+fn configured_idle_timeout_preserves_semantic_deadline_bounds() {
+    let dispatched_at = Instant::now();
+    let mut deadlines = RequestDeadlines::new(
+        dispatched_at,
+        NonZeroU32::new(600).expect("positive idle limit"),
+    );
+    assert!(!deadlines.expired(dispatched_at + Duration::from_secs(599)));
+    assert!(deadlines.expired(dispatched_at + Duration::from_secs(600)));
+    assert_eq!(
+        deadlines.poll_timeout(dispatched_at + Duration::from_secs(301)),
+        Duration::from_secs(1)
+    );
+    let mut state = StreamState::new();
+    state.append_assistant_text_delta("accepted").expect("text");
+    state.semantic_progress_at = Some(dispatched_at + Duration::from_secs(599));
+    deadlines.observe(&state);
+    assert!(!deadlines.expired(dispatched_at + Duration::from_secs(1198)));
+    assert!(deadlines.expired(dispatched_at + Duration::from_secs(1199)));
+
+    state.append_reasoning_delta("later").expect("reasoning");
+    state.semantic_progress_at = Some(dispatched_at + Duration::from_secs(1799));
+    deadlines.observe(&state);
+    assert!(deadlines.expired(dispatched_at + STREAM_ABSOLUTE_TIMEOUT));
+
+    TEST_REQUEST_NOW.with(|clock| {
+        assert!(
+            clock
+                .replace(Some(dispatched_at + STREAM_ABSOLUTE_TIMEOUT))
+                .is_none()
+        );
+    });
+    let canceled = ensure_request_active(
+        &deadlines,
+        &mut || true,
+        &tau_provider::OutboundNetworkPolicy::from_environment(BTreeMap::new(), None),
+        "http://localhost/v1/chat/completions",
+        tau_provider::OutboundPhase::Body,
+    );
+    TEST_REQUEST_NOW.with(|clock| clock.set(None));
+    assert!(matches!(canceled, Err(LlmError::Canceled)));
+}
+
+/// Production HTTP dispatch honors configured idle seconds while waiting for
+/// headers; advancing only the test clock avoids a ten-minute regression test.
+#[test]
+fn configured_idle_timeout_reaches_http_dispatch() {
+    let server = ScriptedTcpServer::spawn(move |mut socket| {
+        let mut request = [0_u8; 16 * 1024];
+        let _ = path_std_io::Read::read(&mut socket, &mut request).expect("request");
+        let events = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ready\"}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{events}",
+            events.len()
+        )
+        .expect("response");
+    });
+    let mut configured = provider();
+    configured.base_url = format!("http://{}/v1", server.address());
+    let model = configured.models[0].clone();
+    let mut resolved = resolved_provider(&configured);
+    resolved.application_idle_timeout_secs = NonZeroU32::new(600).expect("positive");
+    let initial_now = Instant::now();
+    TEST_REQUEST_NOW.with(|clock| assert!(clock.replace(Some(initial_now)).is_none()));
+    let outcome = run_attempt(
+        &prompt(),
+        &resolved,
+        &model,
+        false,
+        &mut |update| {
+            if matches!(update, AttemptUpdate::Dispatched(_)) {
+                set_test_request_now(initial_now + Duration::from_secs(599));
+            }
+        },
+        &mut || false,
+        &tau_provider::OutboundNetworkPolicy::from_environment(BTreeMap::new(), None),
+    );
+    TEST_REQUEST_NOW.with(|clock| clock.set(None));
+    server.finish();
+    assert!(
+        matches!(outcome, AttemptOutcome::Completed(_)),
+        "{outcome:?}"
+    );
+}
+
 /// Semantic assistant output renews the idle deadline from its accepted time.
 #[test]
 fn semantic_progress_renews_request_idle_deadline() {
     let dispatched_at = Instant::now();
-    let mut deadlines = RequestDeadlines::new(dispatched_at);
+    let mut deadlines = RequestDeadlines::new(dispatched_at, DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS);
     let mut state = StreamState::new();
 
     state
@@ -56,7 +147,7 @@ fn semantic_progress_renews_request_idle_deadline() {
 #[test]
 fn request_absolute_deadline_never_renews() {
     let dispatched_at = Instant::now();
-    let mut deadlines = RequestDeadlines::new(dispatched_at);
+    let mut deadlines = RequestDeadlines::new(dispatched_at, DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS);
     let mut state = StreamState::new();
     state
         .append_reasoning_delta("later")
@@ -72,7 +163,7 @@ fn request_absolute_deadline_never_renews() {
 #[test]
 fn content_free_stream_chatter_does_not_renew_request_idle_deadline() {
     let dispatched_at = Instant::now();
-    let mut deadlines = RequestDeadlines::new(dispatched_at);
+    let mut deadlines = RequestDeadlines::new(dispatched_at, DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS);
     let mut state = StreamState::new();
     for event in [
         serde_json::json!({}),
@@ -101,7 +192,7 @@ fn content_free_stream_chatter_does_not_renew_request_idle_deadline() {
 #[test]
 fn ordinary_stream_semantics_drive_request_idle_progress() {
     let dispatched_at = Instant::now();
-    let mut deadlines = RequestDeadlines::new(dispatched_at);
+    let mut deadlines = RequestDeadlines::new(dispatched_at, DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS);
     let mut state = StreamState::new();
     let mut raw_events = DebugEventCapture::new(false);
     let event = concat!(
@@ -132,7 +223,7 @@ fn ordinary_stream_semantics_drive_request_idle_progress() {
 #[test]
 fn local_summary_stream_semantics_drive_request_idle_progress() {
     let dispatched_at = Instant::now();
-    let mut deadlines = RequestDeadlines::new(dispatched_at);
+    let mut deadlines = RequestDeadlines::new(dispatched_at, DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS);
     let mut state = StreamState::new_for_attempt(
         CacheUsageCompat::None,
         Some(tau_proto::ByteCount::new(1024)),
@@ -368,6 +459,7 @@ struct TestProvider {
 
 fn resolved_provider(provider: &TestProvider) -> AttemptConfig {
     AttemptConfig {
+        application_idle_timeout_secs: DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS,
         canonical_prefix_admission: None,
         base_url: provider.base_url.clone(),
         api_key: provider.api_key.clone(),
@@ -536,7 +628,8 @@ fn assert_reqwest_stall_is_canceled(after_headers: bool) {
         configured.base_url = format!("http://{address}/v1");
         let model = configured.models[0].clone();
         let prompt = prompt();
-        let resolved = resolved_provider(&configured);
+        let mut resolved = resolved_provider(&configured);
+        resolved.application_idle_timeout_secs = NonZeroU32::new(600).expect("positive");
         let outcome = run_attempt_numbered(
             tau_proto::ProviderAttempt::new(3).expect("attempt"),
             &prompt,

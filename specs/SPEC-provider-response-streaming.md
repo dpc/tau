@@ -59,10 +59,12 @@ encoded-body byte count. The rate-limited emitter, not the parser's chunk
 cadence, decides when to publish an update.
 
 Chat Completions ordinary inference and standalone local-summary requests have
-two transport-lifetime bounds measured from backend dispatch: a five-minute idle
-deadline and a non-renewable thirty-minute absolute deadline. Only newly accepted
-nonempty assistant text, reasoning text, tool name, or tool arguments renews the
-idle deadline. Comments, empty JSON or semantic fields, usage, status,
+two transport-lifetime bounds measured from backend dispatch, including the wait
+for response headers: a semantic-idle deadline (five minutes by default,
+configurable per Chat Completions profile) and a non-renewable thirty-minute
+absolute deadline. Only newly accepted nonempty assistant text, reasoning text,
+tool names, or tool arguments renew the idle deadline. Comments, empty JSON or
+semantic fields, usage, status,
 identifiers, and other content-free transport activity do not renew it. These
 bounds do not change cancellation precedence or timeout/retry classification and
 do not apply to other provider transports.

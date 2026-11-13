@@ -207,6 +207,16 @@ free/unlimited, entitlement, extra-usage, or quota-safety promise exists; consul
 
 ## Compatible and public API models
 
+For a local Chat Completions server with long queue/prefill waits, set top-level
+`application_idle_timeout_secs: 600` in the `chat_completions` profile JSON.
+Default: 300 seconds; accepted range: 1–4294967295. The limit starts at backend
+dispatch and includes the wait for response headers.
+It applies to inference and local summaries.
+Only accepted nonempty assistant text, reasoning, tool names, or arguments renew
+it; comments, usage, and metadata do not. The thirty-minute absolute cap,
+cancellation polling, and connection limits remain unchanged. Longer limits
+delay stall recovery. This is neither a model override nor a `harness.yaml` key.
+
 Configure actual context limits and route capabilities. Generic Chat Completions
 accepts `supported_tool_types: []` or `["function"]`; parallel support requires
 Function support. OpenRouter discovery independently checks `tools`,

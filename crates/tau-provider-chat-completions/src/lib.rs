@@ -12,6 +12,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 #[cfg(test)]
 use std::io::Read;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use std::{cell as path_std_cell, io as path_std_io};
@@ -76,7 +77,12 @@ fn submit_provider_capture(capture: path_tau_provider_debug_capture_writer::Prov
 /// provider-specific override is set.
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 8192;
 const STREAM_READ_POLL_TIMEOUT: Duration = Duration::from_secs(1);
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Default semantic-output idle limit in positive seconds.
+pub const DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS: NonZeroU32 =
+    NonZeroU32::new(300).expect("positive default timeout");
+#[cfg(test)]
+const STREAM_IDLE_TIMEOUT: Duration =
+    Duration::from_secs(DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS.get() as u64);
 const STREAM_ABSOLUTE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
 const MAX_DEBUG_EVENTS: usize = 4096;
@@ -111,13 +117,14 @@ struct RequestDeadlines {
 
 impl RequestDeadlines {
     /// Start both request clocks at backend dispatch.
-    fn new(dispatched_at: Instant) -> Self {
+    fn new(dispatched_at: Instant, idle_timeout_secs: NonZeroU32) -> Self {
+        let idle_timeout = Duration::from_secs(u64::from(idle_timeout_secs.get()));
         #[cfg(test)]
         let (idle_timeout, absolute_timeout) = TEST_REQUEST_DEADLINE_LIMITS
             .with(Cell::get)
-            .unwrap_or((STREAM_IDLE_TIMEOUT, STREAM_ABSOLUTE_TIMEOUT));
+            .unwrap_or((idle_timeout, STREAM_ABSOLUTE_TIMEOUT));
         #[cfg(not(test))]
-        let (idle_timeout, absolute_timeout) = (STREAM_IDLE_TIMEOUT, STREAM_ABSOLUTE_TIMEOUT);
+        let absolute_timeout = STREAM_ABSOLUTE_TIMEOUT;
         Self {
             dispatched_at,
             semantic_progress_at: dispatched_at,
@@ -352,6 +359,9 @@ std::thread_local! {
 /// Resolved wire configuration for one finite Chat Completions attempt.
 #[derive(Clone)]
 pub struct AttemptConfig {
+    /// Semantic-output idle limit from dispatch, including response headers.
+    /// Accepted assistant output renews it; the absolute limit stays unchanged.
+    pub application_idle_timeout_secs: NonZeroU32,
     /// Base URL without `/chat/completions`.
     pub base_url: String,
     /// Optional bearer token.
@@ -1586,7 +1596,7 @@ fn read_chat_stream_body(
 ) -> Result<(), LlmError> {
     let mut buffer = [0; 8192];
     let mut pending = Vec::new();
-    let mut deadlines = RequestDeadlines::new(request_now());
+    let mut deadlines = RequestDeadlines::new(request_now(), DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS);
     loop {
         if is_canceled() {
             return Err(LlmError::Canceled);
@@ -1925,7 +1935,10 @@ async fn chat_completions_stream_async(
         trace.record_dispatch();
     }
     on_dispatched(dispatched_at);
-    let mut request_deadlines = RequestDeadlines::new(dispatched_at);
+    let mut request_deadlines = RequestDeadlines::new(
+        dispatched_at,
+        context.provider.application_idle_timeout_secs,
+    );
     let mut response = loop {
         let now = request_now();
         let polled = tokio::time::timeout(request_deadlines.poll_timeout(now), &mut send).await;

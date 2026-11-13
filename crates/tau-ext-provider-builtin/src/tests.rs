@@ -928,6 +928,8 @@ fn chatgpt_setup_keeps_oauth_credential_publication() {
 fn keyless_setup_requires_no_secret_publication() {
     let provider = ProviderName::new("local");
     let profile = BuiltinProviderProfile::ChatCompletions(ChatCompletionsProvider {
+        application_idle_timeout_secs:
+            tau_provider_chat_completions::DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS,
         cache_diagnostics: Default::default(),
         base_url: "http://localhost:8080/v1".to_owned(),
         api_key: String::new(),
@@ -958,6 +960,8 @@ fn keyless_setup_requires_no_secret_publication() {
 fn deferred_named_setup_writes_only_credential_free_binding() {
     let provider = ProviderName::new("future");
     let profile = BuiltinProviderProfile::ChatCompletions(ChatCompletionsProvider {
+        application_idle_timeout_secs:
+            tau_provider_chat_completions::DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS,
         cache_diagnostics: Default::default(),
         base_url: "https://example.invalid/v1".to_owned(),
         api_key: String::new(),
@@ -3876,6 +3880,8 @@ fn chat_completions_profiles_publish_and_route_only_configured_models() {
     let provider_name = ProviderName::new("local");
     let configured = test_chat_model("llama");
     let provider = ChatCompletionsProvider {
+        application_idle_timeout_secs:
+            tau_provider_chat_completions::DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS,
         cache_diagnostics: Default::default(),
         base_url: "http://127.0.0.1:8080/v1".to_owned(),
         api_key: String::new(),
