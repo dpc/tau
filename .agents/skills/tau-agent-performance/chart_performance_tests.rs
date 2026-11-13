@@ -190,7 +190,14 @@ fn discovery_failure_timeout_and_private_artifacts() {
     fs::write(root.join("trace.jsonl"), trace(&[prompt(0)])).unwrap();
     // Never write an executable while parallel tests spawn: their children can
     // inherit its writer until exec, causing ETXTBSY even after our close.
-    let executable = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/trace-command.sh");
+    // Script test binaries share a cache across disposable SelfCI checkouts.
+    // Cargo supplies the current script directory at execution time; embedding
+    // it at compilation would retain the path of an already-deleted checkout.
+    let executable = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("Cargo supplies the current script directory"),
+    )
+    .join("fixtures/trace-command.sh");
     let args = Args {
         agents_dir: root,
         tau: executable,
