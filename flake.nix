@@ -667,11 +667,12 @@
             touch "$out"
           '';
           tau-dirty-provenance =
-            pkgs.runCommand "tau-package-dirty-provenance" { nativeBuildInputs = [ tauDirtyPackage ]; }
-              ''
-                tau --version | grep -qF 'tau ${tauDirtyPackage.version} (0123456-modified, 1970-01-01 00:00)'
-                touch "$out"
-              '';
+            # Metadata-only variants must never trigger another Rust build.
+            assert tauPackage.unstamped.drvPath == tauDirtyPackage.unstamped.drvPath;
+            pkgs.runCommand "tau-package-dirty-provenance" { nativeBuildInputs = [ tauDirtyPackage ]; } ''
+              tau --version | grep -qF 'tau ${tauDirtyPackage.version} (0123456-modified, 1970-01-01 00:00)'
+              touch "$out"
+            '';
         };
 
         legacyPackages = multiBuild;

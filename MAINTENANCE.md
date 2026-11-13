@@ -66,7 +66,7 @@ summary trial was run.
 ## Weekly: selfci runtime review
 
 Frequency: Weekly  
-Last completed: 2026-11-08
+Last completed: 2026-11-13
 
 Run or inspect a representative `selfci check`, review its total and stage runtimes, and look for obvious regressions or optimization opportunities. Record or create follow-ups for worthwhile work, then replace `Never` (or the prior date) with the completion date.
 
@@ -80,6 +80,10 @@ entries; keep detailed logs outside the repository.
 | 2026-08-26 | Routine (`TAU_CI_FULL` unset), `sqvoquny`; workspace, Clippy, and site cached; `ci.tests` cold | Ryzen 9 7950X3D, 32 threads, 61 GiB, Nix 2.35.1 | Expected `tau-session-inspect` checkpoint-oracle failure | 58.5s | Critical cargo 51.6s: test compile 22.5s, tests 18.1s; concurrent/off-path lint 22.4s and site 0.1s |
 | 2026-09-26 | `selfci check --candidate rxtqrxqn` (checked `ea6734f9`, description-only change to `b9d6a33f`); full flag at invocation and derivation cache state not captured | Run host not captured; current local host: Ryzen 9 7950X3D, 32 threads, 61 GiB, Nix 2.35.2 | Passed (operator-reported) | SelfCI 169.7s (shell call ~177s) | Critical cargo 169.7s, Nix checks 169.2s; concurrent lint 38.6s (treefmt 16.6s, ast-grep scan 5.8s), site 0.8s |
 | 2026-11-08 | Default `selfci check --candidate qsknyltl`, `TAU_CI_FULL` unset; changed Rust artifacts rebuilt, dependencies cached; measured candidate precedes final comments-only `861b8446` (AST unchanged) | Ryzen 9 7950X3D, 32 threads, 61 GiB | Passed: 8271 workspace tests, 29 configured skips; normal postchecks passed | SelfCI 182.323s / 189.22s wall | Metadata 22.507s; lint 33.901s; Nix cargo checks 135.880s; duplicate inventory 23.474s; workspace tests 29.372s at 32 threads |
+| 2026-11-13 | Routine `selfci check --candidate smonkonl` (`09180a0f`), `TAU_CI_FULL` unset; workspace gates and unstamped release output cached, candidate metadata wrappers rebuilt | Ryzen 9 7950X3D, 32 threads, 61 GiB; Nix `cores=0`, `max-jobs=32` | Passed | SelfCI 36.788s / 44.55s wall | Metadata 22.538s; cargo checks 1.159s; package checks 11.920s; duplicate inventory 0.606s; concurrent lint 36.224s |
+| 2026-11-13 | Focused `nix flake check -L --no-update-lock-file`, same implementation before snapshot; cold unstamped release compile, vendor/native inputs cached | Same host; Cargo hook confirmed `-j 32` | Passed version and both provenance checks | 214.61s wall | One release Cargo build 3m17s, then two lightweight metadata wrappers |
+| 2026-11-13 | Full `TAU_CI_FULL=true selfci check --candidate smonkonl` (`09180a0f`); all Nix outputs cached, including coverage/CRAP | Same host and normal budget | Passed | SelfCI 34.833s / 42.56s wall | Coverage/CRAP cache lookup 0.989s; concurrent lint 34.722s |
+| 2026-11-13 | Fresh `ci.testsCcov` execution from `09180a0f`, measurement-only `TAU_CI_RUNTIME_MEASUREMENT=zyey-normal-parallelism` derivation attribute; unchanged compiled coverage artifacts reused | Same host; Nextest confirmed 32 threads | 8456 passed, 29 skipped; LCOV generated | 68.07s wall | Tests 37.946s; build phase including LCOV 53s |
 
 November review removed a redundant metadata-fixture compilation and repaired
 two process-lifetime races without changing timeouts or resource defaults.
@@ -92,3 +96,27 @@ including treefmt 10.516s). Metadata remains uncached outside Nix. Moving it
 into a correctly keyed derivation is a possible follow-up, not a cache shortcut.
 Keep caller timeouts generous rather than weakening gates, and preserve useful
 parallelism rather than applying blanket serialization or resource caps.
+
+The November 13 investigation found that the unconditional package gate added
+after the November 8 baseline built the exported release package twice, once per
+provenance variant. The two derivations differed only in output path and metadata
+patching. The package now compiles once; each variant stamps a writable copy. An evaluation
+assertion prevents clean/dirty variants from acquiring separate compile inputs.
+The actual exported package's native dependencies, version and provenance checks,
+and final Darwin signing remain in place. Linux runtime references were unchanged;
+Darwin evaluation passed, but Darwin execution was unavailable.
+
+The reported 40-minute delay was a measured 2475.427s package stage, not a measured
+coverage stage. That earlier run inherited `cores=1`; its workspace gates also
+took 1014.369s. These timings are not a controlled before/after speedup: both the
+build graph and parallelism changed, and the routine after-run used warm artifacts.
+The cold package measurement above establishes the remaining release cost.
+The previously cached coverage log separately records the same 8456 tests passing
+in 463.490s at concurrency 1, with a 7m58s build phase including LCOV. The fresh
+32-thread run above required no timeout or resource-policy changes; it does not
+include rebuilding instrumented binaries. The unchanged absolute CRAP gate and
+debt report also passed against that fresh LCOV in 4.15s combined wall time.
+Potential follow-ups include caching metadata fixtures with correct keys, sharing
+compiled release dependencies across source changes, and measuring full coverage
+separately. Keep the exported-package gates unconditional; Crane workspace tests
+do not replace them.

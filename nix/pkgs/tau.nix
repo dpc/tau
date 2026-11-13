@@ -18,40 +18,59 @@ assert buildRevision == null || builtins.stringLength buildRevision == 40;
 assert buildDate == null || builtins.stringLength buildDate == 16;
 assert buildDirty == null || builtins.isBool buildDirty;
 
-rustPlatform.buildRustPackage (finalAttrs: {
-  pname = "tau";
-  version = (builtins.fromTOML (builtins.readFile ../../crates/tau/Cargo.toml)).package.version;
+let
+  # Provenance is patched after compilation. Keep it out of this derivation so
+  # the exported package and dirty-provenance fixture share the release build.
+  unstamped = rustPlatform.buildRustPackage {
+    pname = "tau";
+    version = (builtins.fromTOML (builtins.readFile ../../crates/tau/Cargo.toml)).package.version;
 
-  src = lib.fileset.toSource {
-    root = ../..;
-    fileset = lib.fileset.unions [
-      ../../.agents/skills
-      ../../config
-      ../../crates
-      ../../Cargo.lock
-      ../../Cargo.toml
+    src = lib.fileset.toSource {
+      root = ../..;
+      fileset = lib.fileset.unions [
+        ../../.agents/skills
+        ../../config
+        ../../crates
+        ../../Cargo.lock
+        ../../Cargo.toml
+      ];
+    };
+
+    cargoLock = {
+      lockFile = ../../Cargo.lock;
+    };
+
+    cargoBuildFlags = [
+      "--package"
+      "dpc-tau"
     ];
+
+    nativeBuildInputs = [
+      bbe
+      pkg-config
+    ];
+
+    buildInputs = [
+      aws-lc
+      libgit2
+      zstd
+    ];
+
+    doCheck = false;
   };
+in
+stdenv.mkDerivation (finalAttrs: {
+  inherit (unstamped) pname version;
+  dontUnpack = true;
+  dontStrip = true;
+  nativeBuildInputs = [ bbe ];
 
-  cargoLock = {
-    lockFile = ../../Cargo.lock;
-  };
-
-  cargoBuildFlags = [
-    "--package"
-    "dpc-tau"
-  ];
-
-  nativeBuildInputs = [
-    bbe
-    pkg-config
-  ];
-
-  buildInputs = [
-    aws-lc
-    libgit2
-    zstd
-  ];
+  installPhase = ''
+    runHook preInstall
+    cp -a ${unstamped}/. "$out"
+    chmod -R u+w "$out"
+    runHook postInstall
+  '';
 
   postFixup = ''
     ${lib.optionalString (buildRevision != null) ''
@@ -111,8 +130,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     ''}
   '';
 
-  doCheck = false;
-
+  passthru.unstamped = unstamped;
   passthru.tests.version = testers.testVersion { package = finalAttrs.finalPackage; };
 
   meta = {
