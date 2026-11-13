@@ -1864,6 +1864,18 @@ impl Harness {
         role: &str,
         model_override: Option<&ModelId>,
     ) -> Result<crate::agent::PreparedAgentContext, String> {
+        let context = self.select_new_agent_context(role, model_override);
+        self.validate_prepared_agent_context(role, &context)?;
+        Ok(context)
+    }
+
+    /// Pins a context's alias choice without requiring an inference route.
+    /// Admission must separately validate real agents or provisional previews.
+    pub(super) fn select_new_agent_context(
+        &self,
+        role: &str,
+        model_override: Option<&ModelId>,
+    ) -> crate::agent::PreparedAgentContext {
         let selection = self
             .requested_agent_model(role, model_override)
             .filter(|requested| {
@@ -1876,12 +1888,10 @@ impl Harness {
                 requested: requested.clone(),
                 resolved: self.resolve_context_model(requested),
             });
-        let context = crate::agent::PreparedAgentContext {
+        crate::agent::PreparedAgentContext {
             model_override: model_override.cloned(),
             selection,
-        };
-        self.validate_prepared_agent_context(role, &context)?;
-        Ok(context)
+        }
     }
 
     /// Rechecks an admitted destination without reranking its alias when

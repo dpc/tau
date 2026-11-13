@@ -4,6 +4,7 @@
 use std::time::SystemTime;
 
 use super::*;
+use crate::harness::{PendingRenderedPreview, PendingRenderedPrompt};
 
 /// Installs the same configured alias and concrete routes in live and cold
 /// harnesses.
@@ -71,6 +72,142 @@ fn quota(h: &mut Harness, provider: &str, sequence: u64, used: u16) {
 fn selected(h: &Harness, cid: &AgentId) -> ModelId {
     h.model_for_agent_role(&h.agent_runtime.agent_registry.agents[cid])
         .expect("available context model")
+}
+
+/// Provider-free tool inspection must still render ordinary tools and warnings,
+/// without weakening inference admission or the preview's required-tool checks.
+#[test]
+fn provider_alias_preview_without_routes_remains_provisional() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
+    configure_alias(&mut h, &td.path().join("config"));
+    h.provider_runtime.model_routes.clear();
+    h.provider_runtime.model_info.clear();
+    let role = h.config.selected_role.clone();
+    let requester = crate::test_connection_id("alias-preview");
+    let frames = connect_test_client(&mut h, requester.as_str(), tau_proto::ClientKind::Ui);
+
+    h.send_rendered_tool_definitions_result(
+        &requester,
+        tau_proto::GetRenderedToolDefinitions {
+            request_id: "alias-preview".to_owned(),
+            role: Some(role.clone()),
+        },
+    );
+    {
+        let frames = frames.lock().expect("frames");
+        let result = frames
+            .iter()
+            .find_map(|routed| match &routed.frame {
+                HarnessOutputMessage::RenderedToolDefinitionsResult(result) => Some(result),
+                _ => None,
+            })
+            .expect("preview result");
+        assert_eq!(result.error, None);
+        assert!(result.hosted_tools.is_empty());
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].contains("ordinary tool entries are provisional"));
+        assert!(
+            result
+                .tools
+                .as_ref()
+                .expect("ordinary tools")
+                .iter()
+                .any(|tool| tool.name.as_str() == "self_info")
+        );
+    }
+    let count = h.agent_runtime.agent_registry.agents.len();
+    assert!(
+        h.try_create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role)
+            .expect_err("real agents still require their route")
+            .to_string()
+            .contains("selects unavailable model")
+    );
+    assert_eq!(h.agent_runtime.agent_registry.agents.len(), count);
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("role")
+        .required_tools = vec![ToolName::new("missing_preview_tool")];
+    assert!(
+        h.try_create_preview_agent(&role)
+            .expect_err("preview still checks required tools")
+            .to_string()
+            .contains("missing_preview_tool")
+    );
+    assert_eq!(h.agent_runtime.agent_registry.agents.len(), count);
+    h.shutdown().expect("shutdown");
+}
+
+/// Delayed preview rendering uses its pinned context, not the startup alias
+/// representative or a fresh choice after quota changes.
+#[test]
+fn provider_alias_preview_uses_pinned_context_model() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
+    configure_alias(&mut h, &td.path().join("config"));
+    let role = h.config.selected_role.clone();
+    let advisory = h
+        .config
+        .accepted_harness_settings
+        .provider_aliases
+        .preview_model(&"current/model".into());
+    let chosen: ModelId = if advisory.provider.as_str() == "first" {
+        "second/model".into()
+    } else {
+        "first/model".into()
+    };
+    h.provider_runtime
+        .model_info
+        .get_mut(&advisory)
+        .expect("advisory metadata")
+        .supported_tool_types
+        .clear();
+    quota(&mut h, advisory.provider.as_str(), 1, 9000);
+    quota(&mut h, chosen.provider.as_str(), 1, 1000);
+    let cid = h.try_create_preview_agent(&role).expect("preview");
+    assert_eq!(selected(&h, &cid), chosen);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    quota(&mut h, advisory.provider.as_str(), 2, 0);
+    quota(&mut h, chosen.provider.as_str(), 2, 9000);
+    let requester = crate::test_connection_id("pinned-alias-preview");
+    let frames = connect_test_client(&mut h, requester.as_str(), tau_proto::ClientKind::Ui);
+    h.prompt_coordination
+        .context_discovery
+        .pending_rendered_prompts
+        .insert(
+            agent_id.clone(),
+            PendingRenderedPreview {
+                requests: vec![PendingRenderedPrompt::Tools {
+                    connection_id: requester,
+                    request_id: "pinned-alias-preview".to_owned(),
+                    role,
+                }],
+                deadline: Instant::now() + Duration::from_secs(30),
+            },
+        );
+    h.complete_rendered_previews(&agent_id);
+    {
+        let frames = frames.lock().expect("frames");
+        let result = frames
+            .iter()
+            .find_map(|routed| match &routed.frame {
+                HarnessOutputMessage::RenderedToolDefinitionsResult(result) => Some(result),
+                _ => None,
+            })
+            .expect("preview result");
+        assert_eq!(result.error, None);
+        assert!(result.warnings.is_empty());
+        assert!(
+            result
+                .tools
+                .as_ref()
+                .expect("exact tools")
+                .iter()
+                .any(|tool| tool.name.as_str() == "self_info")
+        );
+    }
+    h.shutdown().expect("shutdown");
 }
 
 /// Quota changes affect new agents and committed compaction successors, never

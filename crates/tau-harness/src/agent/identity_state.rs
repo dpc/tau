@@ -99,6 +99,8 @@ pub(crate) struct ContextModelSelection {
 pub(crate) struct PreparedAgentContext {
     /// Explicit request retained independently of the role's model default.
     pub(crate) model_override: Option<ModelId>,
-    /// Validated alias destination, selected once before publishing identity.
+    /// Alias destination, selected once before publishing identity. Developer
+    /// previews may retain a destination whose provider metadata is
+    /// unavailable.
     pub(crate) selection: Option<ContextModelSelection>,
 }

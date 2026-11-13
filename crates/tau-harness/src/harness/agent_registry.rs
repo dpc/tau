@@ -2188,7 +2188,7 @@ impl Harness {
         )
     }
 
-    /// Create a user or preview agent only after its effective role/model tools
+    /// Create a user agent only after its effective role/model tools
     /// satisfy opt-in prerequisites, before reserving identity or writing
     /// history.
     pub(super) fn try_create_user_agent_with_parent(
@@ -2202,6 +2202,56 @@ impl Harness {
     ) -> Result<AgentId, HarnessError> {
         self.validate_prepared_agent_context(role, &context)
             .map_err(HarnessError::Participant)?;
+        self.create_user_agent_with_admitted_context(
+            session_id,
+            role,
+            parent_cid,
+            metadata,
+            persistence,
+            context,
+        )
+    }
+
+    /// Creates a non-inferencing developer preview, allowing provisional tool
+    /// inspection without provider metadata while preserving required tools.
+    pub(super) fn try_create_preview_agent(&mut self, role: &str) -> Result<AgentId, HarnessError> {
+        let context = self.select_new_agent_context(role, None);
+        let model = if let Some(selection) = &context.selection {
+            self.provider_runtime
+                .model_routes
+                .contains_key(&selection.resolved)
+                .then_some(selection.resolved.clone())
+        } else {
+            model_for_role(
+                &self.config.accepted_harness_settings.provider_aliases,
+                &self.provider_runtime.model_info,
+                &self.config.available_roles,
+                role,
+            )
+        };
+        self.validate_required_tools_for_role_model(role, model.as_ref())
+            .map_err(HarnessError::Participant)?;
+        self.create_user_agent_with_admitted_context(
+            self.session_runtime.current_session_id.clone(),
+            role,
+            None,
+            Vec::new(),
+            tau_core::AgentPersistenceMode::Ephemeral,
+            context,
+        )
+    }
+
+    /// Publishes an identity after the caller applies its admission policy.
+    /// Both inference and preview paths retain ordinary context initialization.
+    fn create_user_agent_with_admitted_context(
+        &mut self,
+        session_id: SessionId,
+        role: &str,
+        parent_cid: Option<AgentId>,
+        metadata: Vec<tau_proto::AgentInitialMetadata>,
+        persistence: tau_core::AgentPersistenceMode,
+        context: crate::agent::PreparedAgentContext,
+    ) -> Result<AgentId, HarnessError> {
         let agent_id = self.mint_available_agent_id_for_role(role);
         if persistence.is_ephemeral() {
             self.session_runtime
