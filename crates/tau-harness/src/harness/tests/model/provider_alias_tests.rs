@@ -3,12 +3,19 @@
 
 use std::time::SystemTime;
 
+use tau_config::provider_usage_hint::ProviderUsageHint;
+
 use super::*;
 use crate::harness::{PendingRenderedPreview, PendingRenderedPrompt};
 
 /// Installs the same configured alias and concrete routes in live and cold
 /// harnesses.
 fn configure_alias(h: &mut Harness, config_dir: &Path) {
+    configure_alias_with_hints(h, config_dir, None);
+}
+
+/// Loads optional recorded usage through the production startup config path.
+fn configure_alias_with_hints(h: &mut Harness, config_dir: &Path, state_dir: Option<&Path>) {
     std::fs::create_dir_all(config_dir).expect("config directory");
     std::fs::write(
         config_dir.join("harness.yaml"),
@@ -18,7 +25,7 @@ fn configure_alias(h: &mut Harness, config_dir: &Path) {
     let settings =
         path_tau_config_settings::load_harness_settings_in(&path_tau_config_settings::TauDirs {
             config_dir: Some(config_dir.to_owned()),
-            state_dir: None,
+            state_dir: state_dir.map(Path::to_owned),
         })
         .expect("load alias");
     h.config.accepted_harness_settings.provider_aliases = settings.provider_aliases;
@@ -37,19 +44,23 @@ fn configure_alias(h: &mut Harness, config_dir: &Path) {
     );
 }
 
-/// Reports fresh account quota through the normal validated owner path.
-fn quota(h: &mut Harness, provider: &str, sequence: u64, used: u16) {
+/// Builds a fresh account constraint shared by live reports and recorded hints.
+fn quota_window(used: u16) -> tau_proto::ProviderQuotaWindow {
     let now = SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_millis() as u64;
-    let window = serde_json::from_value(serde_json::json!({
+    serde_json::from_value(serde_json::json!({
         "key": {"limit_id": "account", "window_id": "primary"},
         "used_basis_points": used,
         "usage_observed_at_unix_ms": now,
         "window_seconds": 18000
     }))
-    .expect("quota window");
+    .expect("quota window")
+}
+
+/// Reports fresh account quota through the normal validated owner path.
+fn quota(h: &mut Harness, provider: &str, sequence: u64, used: u16) {
     h.handle_provider_quota_replace(
         &crate::test_connection_id("alias-owner"),
         tau_proto::ProviderQuotaReplace {
@@ -57,7 +68,7 @@ fn quota(h: &mut Harness, provider: &str, sequence: u64, used: u16) {
             profile_epoch: tau_proto::ProviderQuotaEpoch::parse("alias-test").expect("epoch"),
             sequence: tau_proto::ProviderQuotaSequence::new(sequence),
             establishes_new_epoch: sequence == 1,
-            windows: vec![window],
+            windows: vec![quota_window(used)],
             route_bindings: Vec::new(),
         },
     );
@@ -65,6 +76,116 @@ fn quota(h: &mut Harness, provider: &str, sequence: u64, used: u16) {
         h.current_provider_quota(&tau_proto::ProviderName::new(provider))
             .is_some()
     );
+}
+
+/// Announces capability or a later empty state through the validated provider
+/// path.
+fn empty_quota(h: &mut Harness, provider: &str, epoch: &str, sequence: u64, new_epoch: bool) {
+    h.handle_provider_quota_replace(
+        &crate::test_connection_id("alias-owner"),
+        tau_proto::ProviderQuotaReplace {
+            provider: tau_proto::ProviderName::new(provider),
+            profile_epoch: tau_proto::ProviderQuotaEpoch::parse(epoch).expect("epoch"),
+            sequence: tau_proto::ProviderQuotaSequence::new(sequence),
+            establishes_new_epoch: new_epoch,
+            windows: Vec::new(),
+            route_bindings: Vec::new(),
+        },
+    );
+}
+
+/// Records unequal advisory headroom before loading aliases, as on real
+/// startup.
+fn configure_recorded_alias(h: &mut Harness, root: &Path) {
+    let state = root.join("hints");
+    for (provider, used) in [("first", 9000), ("second", 1000)] {
+        ProviderUsageHint::from_windows(
+            tau_proto::ProviderName::new(provider),
+            &[quota_window(used)],
+        )
+        .expect("nonempty hint")
+        .write(&state)
+        .expect("record hint");
+    }
+    configure_alias_with_hints(h, &root.join("config"), Some(&state));
+}
+
+/// Empty startup announcements must not hide recorded headroom; live changes
+/// affect new contexts but cannot move the context already selected from hints.
+#[test]
+fn provider_alias_initial_empty_quota_uses_recorded_hints_and_pins_context() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
+    configure_recorded_alias(&mut h, td.path());
+    for provider in ["first", "second"] {
+        empty_quota(&mut h, provider, "alias-test", 1, true);
+    }
+    assert_eq!(
+        h.resolve_context_model(&"current/model".into()),
+        ModelId::from("second/model")
+    );
+    // A known low-headroom candidate makes this regression decisive:
+    // suppressing the other candidate's startup hint would always select
+    // the wrong provider.
+    quota(&mut h, "first", 2, 9000);
+    let cid = ensure_test_user_agent(&mut h);
+    assert_eq!(selected(&h, &cid), ModelId::from("second/model"));
+    quota(&mut h, "first", 3, 0);
+    quota(&mut h, "second", 2, 9500);
+    assert_eq!(selected(&h, &cid), ModelId::from("second/model"));
+    assert_eq!(
+        h.resolve_context_model(&"current/model".into()),
+        ModelId::from("first/model")
+    );
+}
+
+/// Live unknown state after an observation, clear, or profile replacement must
+/// not resurrect the old account's recorded high-headroom hint.
+#[test]
+fn provider_alias_live_unknown_does_not_reuse_startup_hint() {
+    for transition in ["empty", "clear", "profile", "expired"] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
+        configure_recorded_alias(&mut h, td.path());
+        quota(&mut h, "first", 1, 9000);
+        quota(&mut h, "second", 1, 1000);
+        match transition {
+            "empty" => empty_quota(&mut h, "second", "alias-test", 2, false),
+            "profile" => empty_quota(&mut h, "second", "new-profile", 1, true),
+            "clear" => h.handle_provider_quota_clear(
+                &crate::test_connection_id("alias-owner"),
+                tau_proto::ProviderQuotaClear {
+                    provider: tau_proto::ProviderName::new("second"),
+                    profile_epoch: tau_proto::ProviderQuotaEpoch::parse("alias-test")
+                        .expect("epoch"),
+                    sequence: tau_proto::ProviderQuotaSequence::new(2),
+                },
+            ),
+            "expired" => {
+                let mut window = quota_window(0);
+                window.usage_observed_at_unix_ms =
+                    serde_json::from_value(serde_json::json!(1)).expect("old timestamp");
+                h.handle_provider_quota_replace(
+                    &crate::test_connection_id("alias-owner"),
+                    tau_proto::ProviderQuotaReplace {
+                        provider: tau_proto::ProviderName::new("second"),
+                        profile_epoch: tau_proto::ProviderQuotaEpoch::parse("alias-test")
+                            .expect("epoch"),
+                        sequence: tau_proto::ProviderQuotaSequence::new(2),
+                        establishes_new_epoch: false,
+                        windows: vec![window],
+                        route_bindings: Vec::new(),
+                    },
+                );
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            h.resolve_context_model(&"current/model".into()),
+            ModelId::from("first/model"),
+            "{transition}"
+        );
+    }
 }
 
 /// Reads the concrete model that prompt materialization will use.

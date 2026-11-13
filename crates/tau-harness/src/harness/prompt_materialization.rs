@@ -1816,6 +1816,14 @@ impl Harness {
             .accepted_harness_settings
             .provider_aliases
             .resolve(&requested.provider, |provider| {
+                if self
+                    .provider_runtime
+                    .quota
+                    .get(provider)
+                    .is_some_and(|current| current.startup_hint_eligible)
+                {
+                    return None;
+                }
                 self.current_provider_quota(provider).map(|quota| {
                     ProviderUsageHint::from_windows(provider.clone(), &quota.windows)?
                         .remaining(now_ms)

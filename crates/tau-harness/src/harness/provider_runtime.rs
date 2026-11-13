@@ -13,6 +13,10 @@ pub(crate) struct CurrentProviderQuota {
     pub(super) source_id: tau_proto::ConnectionId,
     /// Latest full provider-neutral snapshot.
     pub(crate) snapshot: tau_proto::HarnessProviderQuotaChanged,
+    /// First empty epoch announcement, before any live observation or
+    /// invalidation. Alias selection may still use the startup advisory
+    /// hint in this state.
+    pub(super) startup_hint_eligible: bool,
 }
 #[derive(Clone)]
 pub(super) struct ProviderQuotaTombstone {
@@ -789,6 +793,18 @@ impl Harness {
         if !accepted {
             return;
         }
+        let startup_hint_eligible = replace.establishes_new_epoch
+            && replace.windows.is_empty()
+            && replace.route_bindings.is_empty()
+            && current.is_none()
+            && !self
+                .provider_runtime
+                .quota_capabilities
+                .contains_key(&replace.provider)
+            && !self
+                .provider_runtime
+                .quota_retired_epochs
+                .contains_key(&replace.provider);
         if let Some(previous) = current.cloned()
             && previous.snapshot.profile_epoch != replace.profile_epoch
         {
@@ -812,6 +828,7 @@ impl Harness {
             CurrentProviderQuota {
                 source_id: source_id.clone(),
                 snapshot: changed.clone(),
+                startup_hint_eligible,
             },
         );
         if let Some(writer) = &self.provider_runtime.usage_writer {
@@ -903,6 +920,7 @@ impl Harness {
             CurrentProviderQuota {
                 source_id: source_id.clone(),
                 snapshot: changed.clone(),
+                startup_hint_eligible: false,
             },
         );
         if let Some(writer) = &self.provider_runtime.usage_writer {
