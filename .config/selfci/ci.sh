@@ -7,13 +7,16 @@ function ci_nix() {
 }
 export -f ci_nix
 
+# Keep one diagnostic threshold per scope: CLI thresholds add to YAML limits,
+# so job/step defaults live here rather than in ci.yaml. New starts need a
+# warning too; these are not hard limits inferred from warm-cache timings.
 function job_lint() {
-  selfci step start "ast-grep rule tests"
+  selfci step start "ast-grep rule tests" --deadline-warn 1m
   if ! ast-grep test --config sgconfig.yml; then
     selfci step fail
   fi
 
-  selfci step start "ast-grep scan"
+  selfci step start "ast-grep scan" --deadline-warn 1m
   if ! ast-grep scan --error --off=limit-rust-struct-fields --config sgconfig.yml; then
     selfci step fail
   fi
@@ -29,7 +32,7 @@ function job_lint() {
   if ! .config/ast-grep/test-path-filters.sh; then
     selfci step fail
   fi
-  selfci step start "Rust physical line limit"
+  selfci step start "Rust physical line limit" --deadline-warn 1m
   if ! .config/selfci/test-rust-physical-line-limit.sh; then
     selfci step fail
   fi
@@ -37,38 +40,38 @@ function job_lint() {
     selfci step fail
   fi
 
-  selfci step start "crates.io package metadata"
+  selfci step start "crates.io package metadata" --deadline-warn 1m
   if ! .config/selfci/check-crates-io-packages.py; then
     selfci step fail
   fi
 
-  selfci step start "treefmt"
+  selfci step start "treefmt" --deadline-warn 30s
   if ! treefmt --ci ; then
     selfci step fail
   fi
 
-  selfci step start "Linked Specs project skills"
+  selfci step start "Linked Specs project skills" --deadline-warn 1m
   if ! ci_nix build -L --no-link .#linked-specs-skills-check; then
     selfci step fail
   fi
 
-  selfci step start "quota extractor fixtures"
+  selfci step start "quota extractor fixtures" --deadline-warn 1m
   if ! ci_nix shell .#diagnostics -c tau-diagnostics-cargo test --profile dev --manifest-path .agents/skills/tau-qodq/extract_quota.rs; then
     selfci step fail
   fi
 
-  selfci step start "agent performance chart fixtures"
+  selfci step start "agent performance chart fixtures" --deadline-warn 1m
   if ! ci_nix shell .#diagnostics -c tau-diagnostics-cargo test --profile dev --manifest-path .agents/skills/tau-agent-performance/chart_performance.rs; then
     selfci step fail
   fi
 
-  selfci step start "context distribution fixtures and rendering"
+  selfci step start "context distribution fixtures and rendering" --deadline-warn 1m
   if ! ci_nix shell .#context-diagnostics -c tau-context-diagnostics \
     -m unittest discover -s .agents/skills/tau-context-distributions -p 'test_*.py'; then
     selfci step fail
   fi
 
-  selfci step start "native packaging unit tests"
+  selfci step start "native packaging unit tests" --deadline-warn 1m
   if ! python3 packaging/test_native.py; then
     selfci step fail
   fi
@@ -84,23 +87,23 @@ function job_lint() {
 }
 
 function job_cargo() {
-  selfci step start "SelfCI release-build gate regression"
+  selfci step start "SelfCI release-build gate regression" --deadline-warn 1m
   if ! python3 .config/selfci/test-no-release.py; then
     selfci step fail
   fi
 
-  selfci step start "Cargo.lock up-to-date"
+  selfci step start "Cargo.lock up-to-date" --deadline-warn 1m
   if ! cargo update --workspace --locked -q; then
     selfci step fail
   fi
 
-  selfci step start "package build metadata regression"
+  selfci step start "package build metadata regression" --deadline-warn 45s
   if ! python3 .config/selfci/check-build-metadata.py; then
     selfci step fail
   fi
 
   # Submit the independent workspace gates together.
-  selfci step start "Nix cargo checks"
+  selfci step start "Nix cargo checks" --deadline-warn 2m
   if ! ci_nix build -L --no-link \
     .#ci.workspace \
     .#ci.workspaceDocs \
@@ -110,14 +113,14 @@ function job_cargo() {
     selfci step fail
   fi
 
-  selfci step start "Nix package checks"
+  selfci step start "Nix package checks" --deadline-warn 1m
   if ! ci_nix flake check -L --no-update-lock-file; then
     selfci step fail
   fi
 
   # Source-only duplicate inventory; candidate counts are advisory, but a
   # failed analysis must fail the job rather than silently drop the report.
-  selfci step start "Nix cargo-crap duplicate inventory"
+  selfci step start "Nix cargo-crap duplicate inventory" --deadline-warn 1m
   if ! ci_nix build -L --no-link .#ci.crapDuplicates; then
     selfci step fail
   fi
@@ -125,7 +128,7 @@ function job_cargo() {
   if [[ "${TAU_CI_FULL:-false}" == "true" ]]; then
     # The report inventories current debt while the aggregate applies the
     # blocking absolute CRAP gate.
-    selfci step start "Nix cargo-crap checks"
+    selfci step start "Nix cargo-crap checks" --deadline-warn 1m
     if ! ci_nix build -L --no-link \
       .#ci.crapReport \
       .#ci.crap
@@ -136,15 +139,15 @@ function job_cargo() {
 }
 
 function job_site() {
-  selfci step start "site"
+  selfci step start "site" --deadline-warn 1m
   ci_nix build -L .#site
 }
 
 case "$SELFCI_JOB_NAME" in
   main)
-    selfci job start "lint"
-    selfci job start "cargo"
-    selfci job start "site"
+    selfci job start "lint" --deadline-warn 90s
+    selfci job start "cargo" --deadline-warn 2m
+    selfci job start "site" --deadline-warn 2m
     ;;
   cargo)
     job_cargo

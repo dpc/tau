@@ -84,6 +84,26 @@ entries; keep detailed logs outside the repository.
 | 2026-11-13 | Focused `nix flake check -L --no-update-lock-file`, same implementation before snapshot; cold unstamped release compile, vendor/native inputs cached | Same host; Cargo hook confirmed `-j 32` | Passed version and both provenance checks | 214.61s wall | One release Cargo build 3m17s, then two lightweight metadata wrappers |
 | 2026-11-13 | Full `TAU_CI_FULL=true selfci check --candidate smonkonl` (`09180a0f`); all Nix outputs cached, including coverage/CRAP | Same host and normal budget | Passed | SelfCI 34.833s / 42.56s wall | Coverage/CRAP cache lookup 0.989s; concurrent lint 34.722s |
 | 2026-11-13 | Fresh `ci.testsCcov` execution from `09180a0f`, measurement-only `TAU_CI_RUNTIME_MEASUREMENT=zyey-normal-parallelism` derivation attribute; unchanged compiled coverage artifacts reused | Same host; Nextest confirmed 32 threads | 8456 passed, 29 skipped; LCOV generated | 68.07s wall | Tests 37.946s; build phase including LCOV 53s |
+| 2026-11-13 | Routine `selfci check --candidate kpvrlunu` (`ee528110`), `TAU_CI_FULL` unset; workspace gates cached; package realization log not captured; metadata and lint executed | Same host, normal parallelism | Passed | SelfCI 63.663s / 71.70s wall | Cargo 63.573s: metadata 22.776s, workspace gates 1.026s, package checks 33.447s; concurrent lint 51.685s: treefmt 11.573s, native packaging tests 15.387s |
+
+CI warns at three minutes and fails at five minutes total. Diagnostic warnings
+identify slow jobs and steps: jobs warn at two minutes (lint at 90 seconds),
+and steps at one minute, except metadata at 45 seconds, treefmt at 30 seconds,
+and Nix cargo checks at two minutes. These are explicit per-instance thresholds
+in `ci.sh`, not YAML defaults: SelfCI adds CLI thresholds to configured limits,
+so combining both would produce redundant warnings rather than replace a default.
+Give new jobs and steps warning thresholds too.
+
+The metadata and lint timings above, from stages that always execute, support the
+tighter diagnostic warnings. The November 8 source-rebuild baseline (135.880s
+for Nix cargo checks) informs the two-minute cargo-step warning; it is a regression signal, not a hard
+guarantee that every rebuild finishes sooner. Cached workspace gates do not
+measure fresh Rust tests or compilation, and the historical release-package rows
+predate the no-release-build gate. Cold workspace and instrumented rebuild costs
+remain unmeasured here. Keep the five-minute total as the only failure threshold
+until representative rebuild evidence justifies individual hard limits.
+Investigate warnings for machine overload and new-test slowdowns, and consider
+follow-up CI improvements before raising limits.
 
 November review removed a redundant metadata-fixture compilation and repaired
 two process-lifetime races without changing timeouts or resource defaults.

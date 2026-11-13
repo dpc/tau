@@ -1,10 +1,13 @@
 deadlines:
   run:
-    - after: 4m
+    - after: 3m
       action: warn
       notice: >-
-        SelfCI is approaching its five-minute total deadline. Investigate slow
-        or stuck work; do not increase or remove the deadline mindlessly.
+        Typical CI runs should finish in less than three minutes. The machine
+        may be overloaded or have other issues; check that new tests are not
+        causing a slowdown and investigate CI performance as a follow-up.
+        The five-minute total deadline still applies; do not increase or remove
+        it mindlessly.
     - after: 5m
       action: fail
   notice: >-
