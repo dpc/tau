@@ -52,6 +52,26 @@ a release.
 under `legacyPackages` and supplies CI and cross-built release archives. The
 development shell and that specialized graph retain the Flakebox toolchain.
 
+## SelfCI is non-release
+
+[GATE-selfci-no-rust-release-builds](../specs/GATE-selfci-no-rust-release-builds.md)
+excludes release compilation of repository Rust from every SelfCI lane,
+including `TAU_CI_FULL=true` and transitive helper builds. This does not ban
+release-built external dependencies or toolchains.
+
+The flake's package checks use the same Nixpkgs packaging and provenance
+stamping recipe with a debug build. The normal and dirty variants share that
+compilation. They do not validate the exported release executable.
+SelfCI preflights each Nix realization's transitive derivations and evaluates
+both normal and full graphs in its regression check. Direct diagnostic and
+metadata fixtures use the dev profile; workspace and coverage builds use the
+dev-derived CI profile.
+
+The public `packages.tau`/`packages.default`, legacy release packages, and
+release archives remain release builds. Their build and execution validation
+belongs to separately requested manual or publication work, never SelfCI.
+Use the package and archive commands below for that work, not as SelfCI steps.
+
 ## Reference measurement
 
 The Crane-graph reference is revision `e2b061229d74` on a 32-thread Ryzen 9

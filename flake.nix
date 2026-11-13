@@ -216,7 +216,11 @@
           buildDate = tauBuildDate;
           buildDirty = tauBuildDirty;
         };
+        # GATE-selfci-no-rust-release-builds: package checks must not depend on
+        # the exported release package, even in the optional full SelfCI lane.
+        tauCheckPackage = tauPackage.override { buildType = "debug"; };
         tauDirtyPackage = nixpkgsPkgs.callPackage ./nix/pkgs/tau.nix {
+          buildType = "debug";
           buildRevision = "0123456789abcdef0123456789abcdef01234567";
           buildDate = "1970-01-01 00:00";
           buildDirty = true;
@@ -661,14 +665,16 @@
 
         checks = {
           linked-specs-skills = projectSkills.check;
-          tau-version = tauPackage.passthru.tests.version;
-          tau-provenance = pkgs.runCommand "tau-package-provenance" { nativeBuildInputs = [ tauPackage ]; } ''
-            tau --version | grep -qF '(${tauBuildRevisionDisplay},'
-            touch "$out"
-          '';
+          tau-version = tauCheckPackage.passthru.tests.version;
+          tau-provenance =
+            pkgs.runCommand "tau-package-provenance" { nativeBuildInputs = [ tauCheckPackage ]; }
+              ''
+                tau --version | grep -qF '(${tauBuildRevisionDisplay},'
+                touch "$out"
+              '';
           tau-dirty-provenance =
             # Metadata-only variants must never trigger another Rust build.
-            assert tauPackage.unstamped.drvPath == tauDirtyPackage.unstamped.drvPath;
+            assert tauCheckPackage.unstamped.drvPath == tauDirtyPackage.unstamped.drvPath;
             pkgs.runCommand "tau-package-dirty-provenance" { nativeBuildInputs = [ tauDirtyPackage ]; } ''
               tau --version | grep -qF 'tau ${tauDirtyPackage.version} (0123456-modified, 1970-01-01 00:00)'
               touch "$out"

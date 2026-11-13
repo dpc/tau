@@ -12,6 +12,8 @@
   buildRevision ? null,
   buildDate ? null,
   buildDirty ? null,
+  # SelfCI exercises the same packaging/stamping recipe without release builds.
+  buildType ? "release",
 }:
 
 assert buildRevision == null || builtins.stringLength buildRevision == 40;
@@ -20,8 +22,9 @@ assert buildDirty == null || builtins.isBool buildDirty;
 
 let
   # Provenance is patched after compilation. Keep it out of this derivation so
-  # the exported package and dirty-provenance fixture share the release build.
+  # metadata variants share one compilation for each requested profile.
   unstamped = rustPlatform.buildRustPackage {
+    inherit buildType;
     pname = "tau";
     version = (builtins.fromTOML (builtins.readFile ../../crates/tau/Cargo.toml)).package.version;
 

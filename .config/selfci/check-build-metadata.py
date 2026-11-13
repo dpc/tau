@@ -85,7 +85,7 @@ def fixture(directory, root=None):
 
 def check(directory, revision, dirty=False):
     """Assert the compiled identity and return a build-script invocation counter."""
-    output = run(directory, "cargo", "run", "--locked", "--offline", "--quiet")
+    output = run(directory, "cargo", "run", "--profile", "dev", "--locked", "--offline", "--quiet")
     release, observed, count = output.split("|")
     expected = "unknown" if revision is None else revision[:7] + ("-modified" if dirty else "")
     assert (release, observed) == ("9.8.7", expected), (directory, output, expected)
