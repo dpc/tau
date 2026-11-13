@@ -113,10 +113,15 @@ There is no admission handshake, alias, or raw-write fallback. Only an exact
 file-family reply can acknowledge this operation.
 
 Only one clipboard transfer runs at a time. Ctrl-C cancels export before agent
-prompt cancellation; focus changes, foreground handoff and disconnect revoke
-pending work. The operation has a fixed 60-second budget. Cancellation stops
-future packet admission, but cannot undo an already admitted commit; a lost
-acknowledgment can therefore leave the native outcome unknown. The sole terminal
+prompt cancellation; foreground handoff and disconnect revoke pending work.
+An explicit export survives window focus loss and gain during download, terminal
+output, and the acknowledgment wait. Focus changes leave clipboard capability
+and delivery of an authorized paste intact. They neither authorize a clipboard
+operation nor release terminal ownership.
+The terminal may reject a write under its own policy. The operation has a fixed
+60-second budget. Cancellation stops future packet admission, but cannot undo
+an already admitted commit; a lost acknowledgment can therefore leave the native
+outcome unknown. The sole terminal
 writer emits bounded packets asynchronously. Existing foreground handoff still
 waits for admitted output before releasing terminal ownership; a blocked output
 syscall is not forcibly interrupted by that budget.
@@ -540,11 +545,11 @@ and leave the draft untouched. Paste again to retry acquisition. Only a complete
 source enters the upload retry flow above; Enter never rereads the clipboard.
 
 The probe, MIME offer, and requested read have fixed total deadlines of 1, 10,
-and 15 seconds respectively. Traffic does not extend them; a very slow SSH
-transfer can therefore fail explicitly even while receiving data. Tau disables
-clipboard mode on focus loss. Focus gain and successful terminal resume reprobe.
-Cancellation and focus changes do not erase the obligation to drain already
-admitted native replies.
+and 15 seconds, respectively. Traffic does not extend them, so a slow SSH transfer
+can fail even while receiving data. Window focus changes leave the probe and any
+authorized paste intact. Actual terminal release disables clipboard mode, and
+successful terminal resume reprobes. Cancellation does not erase the obligation
+to drain already admitted native replies.
 
 Before an editor, picker, or normal interactive quit releases terminal input,
 Tau retires its sole input helper and, if native mode was admitted, requires a

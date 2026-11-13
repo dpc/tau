@@ -7214,7 +7214,7 @@ fn completion_refresh_reuses_an_outstanding_real_reader() {
     assert!(!in_flight.load(path_std_sync_atomic::Ordering::Acquire));
 }
 
-/// Cancel/focus/probe resets cannot forgive input already admitted from native
+/// Cancellation/probe resets cannot forgive input already admitted from native
 /// mode. Failure keeps mode disabled; only a complete fence permits re-enable.
 #[test]
 fn clipboard_handoff_obligation_survives_all_local_resets() {

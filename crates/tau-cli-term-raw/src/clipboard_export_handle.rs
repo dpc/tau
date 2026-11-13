@@ -10,8 +10,8 @@ impl TermHandle {
     /// Reserves one export before download, bound to this live terminal owner.
     ///
     /// Capability is not permission: only a correlated terminal ACK confirms
-    /// publication. Ctrl-C, focus/handoff and attachment shutdown revoke this
-    /// ID.
+    /// publication. Ctrl-C, foreground handoff and attachment shutdown revoke
+    /// this ID.
     pub fn reserve_clipboard_export(&self) -> Result<u64, &'static str> {
         let mut st = self.lock();
         if st.terminal.external_paused

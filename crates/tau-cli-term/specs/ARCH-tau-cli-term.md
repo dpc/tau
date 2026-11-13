@@ -7,9 +7,12 @@ suppression, and pause/resume of terminal mode. `tau-cli-picker` is the small
 standalone picker UI used by configured commands.
 
 Native clipboard export reserves attachment authority before asynchronous
-download. The sole raw redraw owner admits one bounded packet after ordinary
-frame/control flush, outside captured redraw passes. Cancellation and packet
-admission share the state lock, never held during I/O; an admitted packet must
+download. Ordinary window focus changes leave PTY ownership, clipboard capability,
+authorized paste, and an explicit export's reservation and acknowledgment
+ownership intact. The sole raw redraw owner admits one bounded packet after the
+ordinary frame/control flush, outside
+captured redraw passes. Cancellation and packet admission share the state lock,
+never held during I/O; an admitted packet must
 finish intact. A commit already admitted when cancellation wins has an unknown
 outcome until a matching native acknowledgment. Handoff retains the existing
 output drain and input fence; its decision budget does not interrupt a blocked

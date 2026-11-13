@@ -2406,8 +2406,6 @@ pub enum RawEvent {
     ClipboardModeReport(bool),
     /// Wakeup for bounded clipboard acquisition/probe deadlines.
     ClipboardDeadline,
-    /// Focus change interrupted an incomplete user-gesture clipboard read.
-    ClipboardInterrupted,
     /// Directed local upload completion; contains reference or diagnostic only.
     PasteUploadFinished {
         /// Exact attempt identity.
@@ -2868,9 +2866,6 @@ impl Term {
                         return Ok(event);
                     }
                 }
-                RawEvent::ClipboardInterrupted => {
-                    return Ok(Event::Notice("Clipboard paste interrupted by focus change; draft unchanged. Paste again.".into()));
-                }
                 RawEvent::Key(key) => {
                     if key.code == KeyCode::Char('c')
                         && key.modifiers.contains(KeyModifiers::CONTROL)
@@ -2952,38 +2947,8 @@ impl Term {
                     });
                 }
                 RawEvent::FocusChanged { focused } => {
-                    let export_notice = {
-                        let mut st = self.handle.lock();
-                        if st.editor.clipboard.busy() {
-                            let _ = self
-                                .handle
-                                .input_tx
-                                .send(InputMessage::Raw(RawEvent::ClipboardInterrupted));
-                        }
-                        let notice = st
-                            .terminal
-                            .clipboard_export
-                            .take()
-                            .map(|export| export.cancelled_notice());
-                        st.editor.clipboard.reset();
-                        notice
-                    };
-                    if let Some(notice) = export_notice {
-                        self.handle.export_notice(notice);
-                    }
-                    if self.owns_raw_mode {
-                        if focused {
-                            self.handle
-                                .lock()
-                                .editor
-                                .clipboard
-                                .probe(path_std_time::Instant::now());
-                            self.handle
-                                .queue_clipboard_control(b"\x1b[?5522l\x1b[?5522$p");
-                        } else {
-                            self.handle.queue_clipboard_control(b"\x1b[?5522l");
-                        }
-                    }
+                    // Window focus does not transfer ownership of this PTY or
+                    // cancel an explicit copy/paste operation.
                     return Ok(Event::FocusChanged { focused });
                 }
                 RawEvent::Paste(text) => {
@@ -3691,9 +3656,7 @@ impl Term {
             RawEvent::Osc(body) => fence
                 .map_or(Ok(false), |fence| fence.receive(&body))
                 .map_err(io::Error::other),
-            RawEvent::ClipboardModeReport(_)
-            | RawEvent::ClipboardDeadline
-            | RawEvent::ClipboardInterrupted => Ok(false),
+            RawEvent::ClipboardModeReport(_) | RawEvent::ClipboardDeadline => Ok(false),
             raw => {
                 let mut staged = self.staged_input.borrow_mut();
                 staged.push_back(raw);

@@ -594,10 +594,11 @@ fn native_text_keeps_legacy_threshold_and_newline_semantics() {
     }
 }
 
-/// Cancel/focus loss retire partial bytes; late DONE cannot append or upload
-/// them.
+/// Focus loss/gain preserves an authorized partial read; explicit cancellation
+/// still discards partial bytes and ignores late DONE without touching the
+/// draft.
 #[test]
-fn acquisition_cancel_and_focus_loss_retire_incomplete_bytes() {
+fn acquisition_survives_focus_but_cancel_retires_incomplete_bytes() {
     use crate::{CursorShape, Event, KeyCode, KeyEvent, KeyModifiers, RawEvent, Term};
     for focus_loss in [false, true] {
         let (term, handle, input) =
@@ -616,13 +617,16 @@ fn acquisition_cancel_and_focus_loss_retire_incomplete_bytes() {
             )))
             .expect("inject partial DATA");
         if focus_loss {
-            input
-                .send(RawEvent::FocusChanged { focused: false })
-                .expect("inject focus loss");
-            assert!(matches!(
-                term.get_next_event().expect("focus event"),
-                Event::FocusChanged { focused: false }
-            ));
+            for focused in [false, false, true, true] {
+                input
+                    .send(RawEvent::FocusChanged { focused })
+                    .expect("inject focus");
+                assert!(matches!(
+                    term.get_next_event().expect("focus event"),
+                    Event::FocusChanged { focused: actual } if actual == focused
+                ));
+                assert_eq!(read_id(&handle.lock().editor.clipboard), id);
+            }
         } else {
             input
                 .send(RawEvent::Key(KeyEvent::new(
@@ -631,13 +635,26 @@ fn acquisition_cancel_and_focus_loss_retire_incomplete_bytes() {
                 )))
                 .expect("inject acquisition cancellation");
         }
-        assert!(matches!(
-            term.get_next_event().expect("acquisition discard notice"),
-            Event::Notice(_)
-        ));
+        if !focus_loss {
+            assert!(matches!(
+                term.get_next_event().expect("acquisition discard notice"),
+                Event::Notice(_)
+            ));
+        }
         input
             .send(RawEvent::Osc(packet("DONE", Some(&id), None, b"")))
-            .expect("inject stale DONE");
+            .expect("inject read DONE");
+        if focus_loss {
+            let Event::PastePngUpload { bytes, .. } =
+                term.get_next_event().expect("authorized read completes")
+            else {
+                panic!("focus must not discard the authorized read");
+            };
+            assert_eq!(&*bytes, b"partial");
+        }
+        input
+            .send(RawEvent::Osc(packet("DONE", Some(&id), None, b"")))
+            .expect("inject duplicate or canceled DONE");
         input
             .send(RawEvent::Resize(80, 24))
             .expect("inject pump marker");

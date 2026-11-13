@@ -352,7 +352,7 @@ fn cancel_inflight(file: bool) {
     let bytes = Arc::new(Mutex::new(Vec::new()));
     let (started, entered) = mpsc::sync_channel(1);
     let (release, gate) = mpsc::sync_channel(1);
-    let (_term, handle, _input) = Term::new_virtual(
+    let (term, handle, input) = Term::new_virtual(
         80,
         24,
         "> ",
@@ -384,6 +384,15 @@ fn cancel_inflight(file: bool) {
         .recv_timeout(Duration::from_secs(2))
         .expect("data admitted");
     assert!(handle.lock().terminal.clipboard_export_inflight);
+    for focused in [false, true] {
+        input
+            .send(RawEvent::FocusChanged { focused })
+            .expect("focus during admitted data");
+        assert!(
+            matches!(next(&term), Event::FocusChanged { focused: actual } if actual == focused)
+        );
+        assert!(handle.clipboard_export_live(token));
+    }
     assert!(handle.cancel_clipboard_export());
     assert!(!handle.clipboard_export_live(token));
     native(&handle);
@@ -410,28 +419,65 @@ fn cancel_inflight(file: bool) {
     assert!(data.contains("\x1b\\"));
 }
 
-/// Focus, foreground pause and disconnect revoke slow source publication before
+/// Ordinary and duplicate focus reports neither emit clipboard controls nor
+/// revoke a pending probe, admitted capability, or the real-handoff drain duty.
+#[test]
+fn focus_preserves_probe_and_capability_without_terminal_controls() {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let (mut term, handle, input) = Term::new_virtual(
+        80,
+        24,
+        "> ",
+        Box::new(Capture(bytes.clone())),
+        CursorShape::Bar,
+    );
+    handle.lock().editor.clipboard.probe(Instant::now());
+    let deadline = handle.lock().editor.clipboard.deadline();
+    for admitted in [false, true] {
+        if admitted {
+            input
+                .send(RawEvent::ClipboardModeReport(true))
+                .expect("supported probe reply");
+            input
+                .send(RawEvent::Resize(80, 24))
+                .expect("pump probe reply");
+            assert!(matches!(next(&term), Event::Resize { .. }));
+        }
+        for focused in [false, false, true, true] {
+            // A staged event is consumed before the real reader can start.
+            // Exercise the real-mode focus path using only the isolated writer,
+            // then restore virtual ownership before assertions or cleanup.
+            term.staged_input
+                .borrow_mut()
+                .push_back(RawEvent::FocusChanged { focused });
+            term.owns_raw_mode = true;
+            let event = term.get_next_event();
+            term.owns_raw_mode = false;
+            assert!(
+                matches!(event.expect("focus report"), Event::FocusChanged { focused: actual } if actual == focused)
+            );
+            let st = handle.lock();
+            assert_eq!(st.editor.clipboard.native_available(), admitted);
+            assert_eq!(st.editor.clipboard.needs_fence(), admitted);
+            if !admitted {
+                assert_eq!(st.editor.clipboard.deadline(), deadline);
+            }
+        }
+    }
+    handle.redraw_sync();
+    let output = String::from_utf8(bytes.lock().expect("captured output mutex").clone())
+        .expect("ASCII output");
+    assert!(!output.contains("\x1b[?5522l"));
+    assert!(!output.contains("\x1b[?5522$p"));
+    assert_eq!(output.matches("\x1b[?5522h").count(), 1);
+}
+
+/// Foreground pause and disconnect revoke slow source publication before
 /// terminal output begins; none can resurrect the reserved download.
 #[test]
 fn lifecycle_revokes_reserved_downloads() {
-    let (term, handle, input) =
+    let (term, handle, _input) =
         Term::new_virtual(80, 24, "> ", Box::new(io::sink()), CursorShape::Bar);
-    native(&handle);
-    let token = handle
-        .reserve_clipboard_export()
-        .expect("native reservation");
-    input
-        .send(RawEvent::FocusChanged { focused: false })
-        .expect("inject focus loss");
-    assert!(matches!(
-        next(&term),
-        Event::FocusChanged { focused: false }
-    ));
-    assert!(
-        handle
-            .supply_clipboard_export(token, vec![], "application/octet-stream", false)
-            .is_err()
-    );
     native(&handle);
     let token = handle
         .reserve_clipboard_export()
@@ -447,6 +493,107 @@ fn lifecycle_revokes_reserved_downloads() {
         .expect("native reservation");
     handle.request_input_shutdown();
     assert!(!handle.clipboard_export_live(token));
+}
+
+/// Focus loss/gain preserves an explicit download and its correlated ACK, even
+/// without resetting read capability; no fresh reservation or observer wake
+/// may replace the active transfer.
+#[test]
+fn focus_changes_preserve_download_and_ack_ownership() {
+    for file in [false, true] {
+        let (term, handle, input) =
+            Term::new_virtual(80, 24, "> ", Box::new(io::sink()), CursorShape::Bar);
+        native(&handle);
+        let token = handle.reserve_clipboard_export().expect("reservation");
+        let (wake, retired) = mpsc::sync_channel(1);
+        handle
+            .watch_clipboard_export(token, wake)
+            .expect("register retirement");
+        let id = handle
+            .lock()
+            .terminal
+            .clipboard_export
+            .as_ref()
+            .expect("reservation")
+            .id
+            .clone();
+        // Exercise both focus edges before download completion, then again
+        // after output has reached the terminal commit/ACK phase.
+        for supplied in [false, true] {
+            if supplied {
+                if file {
+                    handle
+                        .supply_clipboard_file_export(
+                            token,
+                            b"exact".to_vec(),
+                            &crate::ClipboardFileName::new("file".into()).expect("safe basename"),
+                        )
+                        .expect("verified original after focus changes");
+                } else {
+                    handle
+                        .supply_clipboard_export(
+                            token,
+                            b"exact".to_vec(),
+                            "application/octet-stream",
+                            false,
+                        )
+                        .expect("verified original after focus changes");
+                }
+                for _ in 0..3 {
+                    handle.redraw_sync();
+                }
+                assert!(matches!(
+                    handle
+                        .lock()
+                        .terminal
+                        .clipboard_export
+                        .as_ref()
+                        .expect("live export")
+                        .phase,
+                    Phase::Acknowledgment
+                ));
+            }
+            for focused in [false, false, true, true] {
+                input
+                    .send(RawEvent::FocusChanged { focused })
+                    .expect("inject focus");
+                assert!(
+                    matches!(next(&term), Event::FocusChanged { focused: actual } if actual == focused)
+                );
+                assert!(handle.clipboard_export_live(token));
+                assert!(handle.lock().editor.clipboard.native_available());
+                assert!(handle.reserve_clipboard_export().is_err());
+                assert!(matches!(retired.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            }
+        }
+        let family = if file { "write-file" } else { "write" };
+        input
+            .send(RawEvent::Osc(
+                format!("5522;type={family}:id=wrong-id:status=DONE").into_bytes(),
+            ))
+            .expect("unrelated ACK");
+        input
+            .send(RawEvent::FocusChanged { focused: false })
+            .expect("focus after unrelated ACK");
+        assert!(matches!(
+            next(&term),
+            Event::FocusChanged { focused: false }
+        ));
+        assert!(handle.clipboard_export_live(token));
+        input
+            .send(RawEvent::Osc(
+                format!("5522;type={family}:id={id}:status=DONE").into_bytes(),
+            ))
+            .expect("matching ACK");
+        let expected = if file {
+            "offered a copied file"
+        } else {
+            "acknowledged"
+        };
+        assert!(matches!(next(&term), Event::Notice(notice) if notice.contains(expected)));
+        assert!(!handle.clipboard_export_live(token));
+        retired.try_recv().expect("ACK retires reservation");
+    }
 }
 
 /// A native denial retires the write immediately and does not enter paste
@@ -587,6 +734,16 @@ fn done_before_flush(file: bool) {
     started
         .recv_timeout(Duration::from_secs(2))
         .expect("commit flush entered");
+    for focused in [false, false, true, true] {
+        input
+            .send(RawEvent::FocusChanged { focused })
+            .expect("focus during admitted commit");
+        assert!(
+            matches!(next(&term), Event::FocusChanged { focused: actual } if actual == focused)
+        );
+        assert!(handle.clipboard_export_live(token));
+        assert!(handle.reserve_clipboard_export().is_err());
+    }
     let family = if file { "write-file" } else { "write" };
     input
         .send(RawEvent::Osc(
