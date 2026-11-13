@@ -1025,7 +1025,10 @@ fn project_keyed_facts(
                     observation_is_selected_local(fact, id, &by_id)
                         && e.source_call.is_none_or(|call| {
                             call_is_selected_local(fact, call, &calls)
-                                && terminal_ref_is_resolved(fact, call, id, &by_id, &calls)
+                                && match &by_id[&id].event {
+                                    Event::ToolOutputUpdated(update) => update.call == call,
+                                    _ => terminal_ref_is_resolved(fact, call, id, &by_id, &calls),
+                                }
                         })
                 });
                 let mut completion_to_activation_queue_us = None;
@@ -1243,12 +1246,18 @@ fn validate_observation_integrity(
                     .get(&source_call)
                     .expect("selected-local activation call exists")
                     .2;
-                if canonical_terminal_call_id(&source.event) != Some(&declared.call_id) {
+                let owns_call = match &source.event {
+                    Event::ToolOutputUpdated(update) => update.call == source_call,
+                    _ => canonical_terminal_call_id(&source.event) == Some(&declared.call_id),
+                };
+                if !owns_call {
                     return projection_error(format!(
                         "activation source `{source_id}` does not own call {source_call:?}"
                     ));
                 }
-                validate_terminal_generation_ref(fact, source_call, source_id, by_id, calls)?;
+                if !matches!(source.event, Event::ToolOutputUpdated(_)) {
+                    validate_terminal_generation_ref(fact, source_call, source_id, by_id, calls)?;
+                }
             }
             Event::AgentToolDispatchObserved(e)
                 if call_is_selected_local(fact, e.call, calls) && !dispatches.insert(e.call) =>

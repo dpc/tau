@@ -1,5 +1,7 @@
 //! Focused helpers for compact explicit-observation projection.
 
+mod update_activation;
+
 use base64::engine as path_base64_engine;
 use tau_proto::{AgentMessageKind, AgentMessageRecipient, ContentPart, ContextRole};
 
