@@ -1,3 +1,16 @@
+deadlines:
+  run:
+    - after: 4m
+      action: warn
+      notice: >-
+        SelfCI is approaching its five-minute total deadline. Investigate slow
+        or stuck work; do not increase or remove the deadline mindlessly.
+    - after: 5m
+      action: fail
+  notice: >-
+    SelfCI must finish within its five-minute total deadline. Investigate slow
+    or stuck work; do not increase or remove the deadline mindlessly to pass CI.
+
 job:
   clone-mode: partial
   command: ./.config/selfci/ci.sh

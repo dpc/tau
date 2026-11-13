@@ -4097,11 +4097,11 @@
         "nixpkgs-unstable": "nixpkgs-unstable"
       },
       "locked": {
-        "lastModified": 1793166451,
-        "narHash": "sha256-npruhx5RSAjecsMouOD+uJu/GOcqMzsUJifnQOCNNmI=",
+        "lastModified": 1794548036,
+        "narHash": "sha256-ryOK8UQLzrgYOo1Zoiuy90CyJk+e+dVYpSkam8U5ooQ=",
         "ref": "refs/heads/master",
-        "rev": "754ba6fb4ab9c694f2327846061e7da048aa8e1f",
-        "revCount": 141,
+        "rev": "f58676686a2cba07ead79015d061a5e4a9bc7ce1",
+        "revCount": 142,
         "type": "git",
         "url": "https://radicle.dpc.pw/z2tDzYbAXxTQEKTGFVwiJPajkbeDU.git"
       },
