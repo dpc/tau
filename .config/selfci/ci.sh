@@ -113,11 +113,6 @@ function job_cargo() {
     selfci step fail
   fi
 
-  selfci step start "Nix package checks" --deadline-warn 1m
-  if ! ci_nix flake check -L --no-update-lock-file; then
-    selfci step fail
-  fi
-
   # Source-only duplicate inventory; candidate counts are advisory, but a
   # failed analysis must fail the job rather than silently drop the report.
   selfci step start "Nix cargo-crap duplicate inventory" --deadline-warn 1m
@@ -138,6 +133,13 @@ function job_cargo() {
   fi
 }
 
+function job_package() {
+  selfci step start "Nix package checks" --deadline-warn 1m
+  if ! ci_nix flake check -L --no-update-lock-file; then
+    selfci step fail
+  fi
+}
+
 function job_site() {
   selfci step start "site" --deadline-warn 1m
   ci_nix build -L .#site
@@ -147,10 +149,14 @@ case "$SELFCI_JOB_NAME" in
   main)
     selfci job start "lint" --deadline-warn 90s
     selfci job start "cargo" --deadline-warn 2m
+    selfci job start "package" --deadline-warn 2m
     selfci job start "site" --deadline-warn 2m
     ;;
   cargo)
     job_cargo
+    ;;
+  package)
+    job_package
     ;;
   lint)
     export -f job_lint
