@@ -442,6 +442,7 @@ impl Harness {
         call_id: &ToolCallId,
         cause: tau_proto::ToolTerminalCause,
     ) -> Option<tau_proto::ObservationId> {
+        self.clear_tool_runtime_reminders(call_id);
         // A real terminal supersedes pending verification, without waiting for
         // its I/O or permitting its late completion to become another terminal.
         self.tool_routing.tool_runtime.images.cancel(call_id);
@@ -880,6 +881,7 @@ impl Harness {
             notify_watchers,
             None,
             None,
+            None,
         );
     }
 
@@ -891,6 +893,7 @@ impl Harness {
         completion: Option<AgentPublishCompletion>,
         notify_watchers: bool,
         baseline: Option<u64>,
+        tool_runtime_reminder: Option<crate::agent::ToolRuntimeReminderId>,
     ) {
         self.publish_event_for_agent_inner(
             cid,
@@ -900,6 +903,7 @@ impl Harness {
             notify_watchers,
             None,
             baseline,
+            tool_runtime_reminder,
         );
     }
 
@@ -915,6 +919,7 @@ impl Harness {
         let persist = event.defaults_to_persist();
         let agent_id = self.agent_id_for_event(&event);
         let sync = Some(ConversationHeadSync {
+            tool_runtime_reminder: None,
             user_response_baseline: None,
             cid: cid.clone(),
             agent_id,
@@ -945,6 +950,7 @@ impl Harness {
             notify_watchers,
             Some(prompt_acceptance),
             user_response_baseline,
+            None,
         );
     }
 
@@ -958,6 +964,7 @@ impl Harness {
         notify_watchers: bool,
         prompt_acceptance: Option<PromptAcceptanceTiming>,
         user_response_baseline: Option<u64>,
+        tool_runtime_reminder: Option<crate::agent::ToolRuntimeReminderId>,
     ) {
         if let Event::ProviderResponseFinished(finished) = &event
             && (matches!(
@@ -1084,6 +1091,7 @@ impl Harness {
             })
             .unwrap_or_default();
         let sync = Some(ConversationHeadSync {
+            tool_runtime_reminder,
             user_response_baseline,
             cid: cid.clone(),
             agent_id,
@@ -2551,6 +2559,9 @@ impl Harness {
             }
             return;
         }
+        if self.discard_stale_tool_runtime_reminder(sync_head_for.as_ref()) {
+            return;
+        }
         if let Some(sync) = sync_head_for.as_ref()
             && let Some(batch_parent) = sync.completion().and_then(|completion| match completion {
                 AgentPublishCompletion::GatedFinal { batch_parent, .. }
@@ -3377,6 +3388,7 @@ impl Harness {
                 false,
                 true,
                 Some(ConversationHeadSync {
+                    tool_runtime_reminder: None,
                     user_response_baseline: None,
                     cid: sync.cid.clone(),
                     agent_id: sync.agent_id.clone(),

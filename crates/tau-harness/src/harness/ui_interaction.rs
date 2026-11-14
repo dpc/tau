@@ -81,6 +81,7 @@ impl Harness {
         self.enqueue_publish_with_ui_interaction(
             event,
             ConversationHeadSync {
+                tool_runtime_reminder: None,
                 user_response_baseline: None,
                 cid,
                 agent_id: Some(agent_id),

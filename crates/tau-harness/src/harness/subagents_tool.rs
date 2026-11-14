@@ -1805,6 +1805,7 @@ impl Harness {
                 .cloned()
                 .expect("live watcher route checked while installing retirement barrier");
             let sync = ConversationHeadSync {
+                tool_runtime_reminder: None,
                 user_response_baseline: None,
                 cid: watcher_cid,
                 agent_id: Some(watcher_id.clone()),

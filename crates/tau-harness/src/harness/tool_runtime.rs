@@ -149,6 +149,8 @@ struct BackgroundCompletionPromptSource {
 /// semantic settlement.
 #[derive(Default)]
 pub(crate) struct ToolRuntimeState {
+    /// Monotonic reminder progress for live, agent-owned invocations only.
+    pub(super) reminders: HashMap<ToolCallId, super::tool_runtime_reminders::ToolRuntimeReminder>,
     /// Synchronous admission errors complete calls while the dispatch loop is
     /// on-stack. Let that loop continue rather than recursively draining a
     /// round.
@@ -1246,6 +1248,7 @@ impl Harness {
     }
 
     pub(super) fn finish_tool_call_runtime_state(&mut self, call_id: &str) -> Option<AgentId> {
+        self.clear_tool_runtime_reminders(call_id);
         let owned: ToolCallId = call_id.to_owned().into();
         self.tool_routing
             .tool_runtime
@@ -1545,6 +1548,7 @@ impl Harness {
                     })
                 });
             let user_response_baseline = prompt.user_response_baseline;
+            let tool_runtime_reminder = prompt.tool_runtime_reminder_id();
             let event = Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
                 delayed: false,
                 inference_activation,
@@ -1563,6 +1567,7 @@ impl Harness {
                 event_completion,
                 notify_watchers,
                 user_response_baseline,
+                tool_runtime_reminder,
             );
             if self
                 .prompt_coordination
@@ -2180,6 +2185,7 @@ impl Harness {
             );
             self.bump_tools_started_for(cid);
             self.record_wait_tool_request(&call_id);
+            self.start_tool_runtime_reminders(&call_id, Instant::now());
             let request = ToolRequest {
                 call_id: call_id.clone(),
                 tool_name: tool_name.clone(),
@@ -2303,6 +2309,7 @@ impl Harness {
         );
         self.bump_tools_started_for(cid);
         self.record_wait_tool_request(&call_id);
+        self.start_tool_runtime_reminders(&call_id, Instant::now());
         let published_request = ToolRequest {
             call_id: call_id.clone(),
             tool_name: visible_tool_name.clone(),

@@ -305,6 +305,15 @@ notification that becomes ready during active inference or ordinary foreground
 tool work never starts concurrent inference; it waits for the next safe
 continuation. Provider-unavailable failure applies only after trigger readiness.
 
+Runtime tool reminders remain retractable through prompt publication, unlike
+background-completion receipts. Terminal observation removes queued reminders,
+and each uncommitted reminder rechecks its exact live invocation immediately
+before prompt-fact admission, including after interception or publication retry.
+A stale reminder adds no transcript fact or inference activation. Its batch
+continuation preserves unrelated inputs. Committed reminder history remains
+immutable. Monotonic thresholds and undelivered reminders are
+process-local and are not reconstructed by cold replay.
+
 ## Prompt dispatch lifecycle split
 
 Prompt dispatch first completes bounded persistence admission and the in-memory

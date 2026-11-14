@@ -2959,6 +2959,7 @@ mod status_reporting;
 mod tool_delivery_receipts;
 mod tool_execution;
 mod tool_output;
+mod tool_runtime_reminders;
 mod ui_admission;
 
 /// Rewrites one test agent journal to an exact complete-record crash prefix.

@@ -1844,6 +1844,7 @@ impl Harness {
             true,
             true,
             Some(ConversationHeadSync {
+                tool_runtime_reminder: None,
                 user_response_baseline: None,
                 cid: cid.clone(),
                 agent_id: Some(agent_id),

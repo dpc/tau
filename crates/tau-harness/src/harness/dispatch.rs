@@ -168,6 +168,7 @@ impl Harness {
         let defers_notification = completion.is_some();
         let start_operation_id = prompt.start_operation_id;
         let user_response_baseline = prompt.user_response_baseline;
+        let tool_runtime_reminder = prompt.tool_runtime_reminder_id();
         let notification_text = (start_operation_id.is_none()
             && notify_watchers
             && !defers_notification
@@ -213,6 +214,7 @@ impl Harness {
                 completion,
                 defers_notification && notify_watchers,
                 user_response_baseline,
+                tool_runtime_reminder,
             );
         }
         if !defers_notification && let Some(text) = notification_text {

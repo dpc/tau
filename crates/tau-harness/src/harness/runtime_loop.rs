@@ -776,6 +776,7 @@ impl Harness {
             // cohort's deadline, rather than `now`, preserves deterministic
             // ordering when the event loop wakes after several classes are due.
             let background = self.next_provisional_background_deadline();
+            let reminder = self.next_tool_runtime_reminder_deadline();
             let input = self.next_input_wait_deadline();
             let notification = self.next_notification_delivery_deadline();
             let work_wait = self.next_work_wait_threshold_deadline();
@@ -794,6 +795,7 @@ impl Harness {
                 notification,
                 input,
                 background,
+                reminder,
                 work_wait,
                 extension,
                 cache,
@@ -819,16 +821,20 @@ impl Harness {
                     .agent_watch
                     .long_wait_materialization_budget
                     .unwrap_or_default();
-                let next_non_work = [input, background, extension, cache, discovery, recall]
-                    .into_iter()
-                    .flatten()
-                    .min()
-                    .unwrap_or(now);
+                let next_non_work = [
+                    input, background, reminder, extension, cache, discovery, recall,
+                ]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(now);
                 self.process_work_wait_threshold_deadlines(now.min(next_non_work), budget);
             } else if input == Some(deadline) {
                 self.process_input_wait_deadlines(deadline);
             } else if background == Some(deadline) {
                 self.process_background_deadlines_at(deadline);
+            } else if reminder == Some(deadline) {
+                self.process_tool_runtime_reminders_at(deadline);
             } else if cache == Some(deadline) {
                 self.process_cache_refresh_deadline();
             } else if preview == Some(deadline) {
@@ -849,6 +855,7 @@ impl Harness {
     pub(super) fn next_runtime_deadline(&self) -> Option<Instant> {
         [
             self.next_provisional_background_deadline(),
+            self.next_tool_runtime_reminder_deadline(),
             self.next_input_wait_deadline(),
             self.next_notification_delivery_deadline(),
             self.next_work_wait_threshold_deadline(),

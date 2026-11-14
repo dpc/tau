@@ -1969,6 +1969,7 @@ impl Harness {
         {
             return;
         }
+        self.clear_tool_runtime_reminders(call_id);
         self.tool_routing
             .tool_runtime
             .terminal_report_receipts

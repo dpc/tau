@@ -423,6 +423,16 @@ pub(crate) struct Agent {
     pub(crate) execution: AgentExecutionState,
 }
 
+/// Process-local invocation identity guarding retractable advisory publication.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ToolRuntimeReminderId {
+    /// Invocation's display identity.
+    pub(crate) call_id: tau_proto::ToolCallId,
+    /// Fresh runtime generation, so reused display IDs cannot revive old
+    /// advice.
+    pub(crate) generation: tau_proto::ObservationId,
+}
+
 /// Where a queued prompt came from.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum PendingPromptSource {
@@ -437,6 +447,9 @@ pub(crate) enum PendingPromptSource {
     ContextSizeAlert,
     /// Internal prompt emitted by a configured timer extension.
     Timer,
+    /// Runtime advisory tied to one live invocation, retractable until
+    /// delivery.
+    ToolRuntimeReminder(ToolRuntimeReminderId),
     /// An activating notice for an unsuppressed background completion.
     ActivatingBackgroundCompletion,
     /// A passive background-completion notice that should be folded into the
@@ -748,6 +761,7 @@ impl PendingPrompt {
             | PendingPromptSource::WatchNotifiedUser
             | PendingPromptSource::LoopGuard
             | PendingPromptSource::Timer
+            | PendingPromptSource::ToolRuntimeReminder(_)
             | PendingPromptSource::ActivatingBackgroundCompletion
             | PendingPromptSource::PassiveRestoreNotice => None,
         }
@@ -795,7 +809,9 @@ impl PendingPrompt {
             {
                 tau_proto::ActivationKind::VisibleUser
             }
-            PendingPromptSource::General | PendingPromptSource::ContextSizeAlert => {
+            PendingPromptSource::General
+            | PendingPromptSource::ContextSizeAlert
+            | PendingPromptSource::ToolRuntimeReminder(_) => {
                 tau_proto::ActivationKind::InternalPrompt
             }
             PendingPromptSource::OutputLengthContinuation => {
@@ -803,6 +819,14 @@ impl PendingPrompt {
             }
             PendingPromptSource::PassiveBackgroundCompletion
             | PendingPromptSource::PassiveRestoreNotice => tau_proto::ActivationKind::Other,
+        }
+    }
+
+    /// Retain the exact live invocation guard through publication and retries.
+    pub(crate) fn tool_runtime_reminder_id(&self) -> Option<ToolRuntimeReminderId> {
+        match &self.source {
+            PendingPromptSource::ToolRuntimeReminder(id) => Some(id.clone()),
+            _ => None,
         }
     }
 }

@@ -446,6 +446,8 @@ impl DeferredPublish {
 /// breaks when an interceptor parks the publish.
 #[derive(Clone)]
 pub(crate) struct ConversationHeadSync {
+    /// Exact live invocation required by a retractable, uncommitted reminder.
+    pub(crate) tool_runtime_reminder: Option<crate::agent::ToolRuntimeReminderId>,
     /// Authenticated UI submission baseline retained until semantic admission.
     pub(crate) user_response_baseline: Option<u64>,
     /// Runtime conversation whose durable branch advances on commit.
@@ -2102,6 +2104,7 @@ impl Harness {
             event,
             true,
             Some(ConversationHeadSync {
+                tool_runtime_reminder: None,
                 user_response_baseline: None,
                 cid: cid.clone(),
                 agent_id,
@@ -2197,6 +2200,15 @@ impl Harness {
             event.clone(),
             persist,
             Some(ConversationHeadSync {
+                tool_runtime_reminder: match &completion {
+                    AgentPublishCompletion::OrdinarySteer { retry_prompts, .. }
+                    | AgentPublishCompletion::StandaloneContinuation { retry_prompts, .. } => {
+                        retry_prompts
+                            .first()
+                            .and_then(path_crate_agent::PendingPrompt::tool_runtime_reminder_id)
+                    }
+                    _ => None,
+                },
                 user_response_baseline,
                 cid: cid.clone(),
                 agent_id,

@@ -932,6 +932,7 @@ fn sync_head_classifies_ephemeral_terminal_tool_events() {
         .cloned()
         .expect("ephemeral route");
     let sync = path_crate_harness::interception::ConversationHeadSync {
+        tool_runtime_reminder: None,
         user_response_baseline: None,
         cid,
         agent_id: Some(agent_id),

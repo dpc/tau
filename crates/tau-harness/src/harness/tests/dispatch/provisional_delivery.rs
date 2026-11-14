@@ -8,7 +8,7 @@ use tau_proto::{AgentMessageKind, BackgroundSupport, ToolResultKind};
 use super::*;
 
 /// Declare and dispatch a real provider round with independently chosen minima.
-fn start_round(h: &mut Harness, cid: &AgentId, policies: &[BackgroundSupport]) {
+pub(super) fn start_round(h: &mut Harness, cid: &AgentId, policies: &[BackgroundSupport]) {
     let connection = crate::test_connection_id("provisional-worker");
     connect_ready_configured_extension(
         h,
@@ -56,7 +56,7 @@ fn start_round(h: &mut Harness, cid: &AgentId, policies: &[BackgroundSupport]) {
 }
 
 /// Complete a producer through the authenticated report path.
-fn finish(h: &mut Harness, i: usize) {
+pub(super) fn finish(h: &mut Harness, i: usize) {
     h.handle_extension_event_inner(
         &crate::test_connection_id("provisional-worker"),
         Event::ToolResultReported(final_tool_result(
