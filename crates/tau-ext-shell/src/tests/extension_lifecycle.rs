@@ -2,6 +2,37 @@
 
 use super::*;
 
+/// Keeps both shell surfaces focused on the active locking rule without
+/// exposing configuration choices, while preserving directory-lock registration
+/// defaults.
+#[test]
+fn shell_descriptions_only_include_active_directory_lock_guidance() {
+    let rule = "Commands are inferred read-write only while the agent holds a matching `dir_lock`; otherwise they are read-only.";
+    for enabled in [false, true] {
+        let tools = registered_tool_specs(enabled);
+        for name in [SHELL_TOOL_NAME, GPT_SHELL_TOOL_NAME] {
+            let tool = tools
+                .iter()
+                .find(|tool| tool.name.as_str() == name)
+                .expect("shell tool remains registered");
+            let description = tool.description.as_deref().expect("shell description");
+            assert_eq!(description.contains(rule), enabled);
+            assert!(!description.contains("directory locking"));
+            if !enabled {
+                assert!(!description.contains("dir_lock"));
+                assert!(!description.contains("read-only"));
+                assert!(!description.contains("read-write"));
+            }
+            assert_eq!(tool.enabled_by_default, name == SHELL_TOOL_NAME);
+        }
+        let lock = tools
+            .iter()
+            .find(|tool| tool.name.as_str() == DIR_LOCK_TOOL_NAME)
+            .expect("directory-lock tool remains registered");
+        assert_eq!(lock.enabled_by_default, enabled);
+    }
+}
+
 /// Keeps default artifact transfers independent of shell-read filtering while
 /// preserving artifact direction and turn data-fetch classification.
 #[test]

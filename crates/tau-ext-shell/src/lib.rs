@@ -480,6 +480,11 @@ where
 }
 
 fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
+    let dir_lock_guidance = if dir_lock_enabled {
+        "Commands are inferred read-write only while the agent holds a matching `dir_lock`; otherwise they are read-only. "
+    } else {
+        ""
+    };
     #[cfg(any(test, feature = "echo-agent"))]
     let echo_tool = Some(ToolSpec {
         provider_scope: None,
@@ -983,11 +988,9 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         provider_scope: None,
         name: tau_proto::ToolName::new(SHELL_TOOL_NAME),
         model_visible_name: None,
-        description: Some(
+        description: Some(format!(
             "Execute a shell command via `sh -c`. \
-             When directory locking is enabled, commands \
-             are inferred read-write only while the agent holds a matching `dir_lock`; otherwise \
-             they are read-only. When directory locking is disabled, shell commands run read-write. \
+             {dir_lock_guidance}\
              Non-zero exits and timeouts are returned as structured command results with output details. \
              The native `output` body is capped at 2000 lines / 15 KiB; small result \
              metadata is deliberately outside that budget, which does not cap fully \
@@ -1004,8 +1007,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
              Stdin is closed and commands cannot receive interactive input. Stdout and stderr may be TTY-backed even though no controlling terminal exists. Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors. \
              Commands taking longer than 5 seconds include duration metadata. Prefer dedicated \
              tools like `read`, `grep`, and `find` when they fit."
-                .to_owned(),
-        ),
+        )),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
@@ -1056,8 +1058,9 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         provider_scope: None,
         name: tau_proto::ToolName::new(GPT_SHELL_TOOL_NAME),
         model_visible_name: Some(tau_proto::ToolName::new("shell_command")),
-        description: Some(
+        description: Some(format!(
             "Run a shell command. \
+             {dir_lock_guidance}\
              The native `output` body is capped. \
              If truncated, results are saved to a temporary file when possible. \
              Output lines are prefixed with `out ` for stdout or `err ` for stderr; missing \
@@ -1065,8 +1068,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
              line segments: `(no_nl)` means no source newline at that boundary, not process EOF; \
              later same-pipe output can continue it across updates or intervening stderr/stdout. \
              CRLF and CR endings use `(crlf)` and `(cr)`. Stdin is closed and commands cannot receive interactive input. Stdout and stderr may be TTY-backed even though no controlling terminal exists. Use explicit noninteractive flags/messages; do not launch prompts, pagers, or editors."
-                .to_owned(),
-        ),
+        )),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
@@ -1440,10 +1442,7 @@ fn dir_lock_tool_spec(enabled_by_default: bool) -> ToolSpec {
                     example_field("command", example_text("update")),
                     example_field("directory", example_text(".")),
                 ]),
-                note: Some(
-                    "Acquire before making file changes when directory locking is enabled."
-                        .to_owned(),
-                ),
+                note: Some("Acquire before making file changes.".to_owned()),
                 subcommand: Some(ToolExampleSelector {
                     path: vec!["command".to_owned()],
                     value: example_text("update"),
