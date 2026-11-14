@@ -2187,6 +2187,22 @@ fn startup_registers_echo_disabled_by_default_and_gpt_shell_visible_name() {
             );
             found_echo_disabled = true;
         }
+        if matches!(
+            register.tool.name.as_str(),
+            SHELL_TOOL_NAME | GPT_SHELL_TOOL_NAME
+        ) {
+            let parameters = register.tool.parameters.as_ref().expect("shell schema");
+            assert_eq!(parameters["properties"]["stream"]["type"], "boolean");
+            assert_eq!(parameters["properties"]["stream"]["default"], true);
+            assert!(
+                !parameters["required"]
+                    .as_array()
+                    .expect("required parameters")
+                    .iter()
+                    .any(|name| name == "stream"),
+                "stream must remain optional"
+            );
+        }
         if register.tool.name == GPT_SHELL_TOOL_NAME {
             assert_eq!(
                 register.tool.model_visible_name,

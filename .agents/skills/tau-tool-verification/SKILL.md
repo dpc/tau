@@ -265,6 +265,8 @@ at its boundary; later output from the same pipe can continue it, even across
 updates or intervening output from the other pipe. It does not mean process EOF.
 Use `tau-tool-verification-file-shell` for streaming UTF-8 and retention probes,
 and `tau-tool-verification-background-cancel` for source ordering and receipts.
+For both shell surfaces, verify that `stream` defaults to true and `stream: false`
+suppresses intermediate output while preserving terminal capture.
 
 Lines containing invalid UTF-8 bytes should show Unicode replacement characters and an `invalid-utf8` flag,
 so useful surrounding content remains visible while the agent knows the bytes were not exact.

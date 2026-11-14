@@ -184,6 +184,13 @@ any partial-change fields/UI diffs from earlier successful hunks.
 
 #### Streaming segments and saved output
 
+Both `shell` and `shell_command` accept optional `stream: bool` (default true).
+With false, check that no intermediate output arrives after the normal update
+deadlines and that exit, timeout, and cancellation retain available final
+diagnostics. Oversized completed output must still expose its saved file.
+Reject malformed values before command execution. Compare record and replay.
+UI lifecycle progress remains enabled.
+
 Source records use `out`/`err` and `(no_nl)` for segments. Saved captures and delivered tails retain the same observed pipe-segment order; cross-pipe observation does not establish process write chronology.
 
 Probe a command that writes partial stdout and stderr, pauses across an update,

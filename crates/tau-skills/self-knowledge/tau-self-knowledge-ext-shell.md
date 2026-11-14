@@ -90,6 +90,11 @@ Commands may queue; exhausted queue budgets return backpressure errors.
 
 ## Output limits
 
+Both model shell tools accept `stream` (boolean, default true). Set it to false
+to suppress intermediate command-output updates while retaining bounded final
+capture, available cancellation diagnostics, and saved-output files for
+completed commands. UI lifecycle progress remains enabled.
+
 Model shell output is an ordered source stream, separate from completion
 receipts. Pending output flushes after 15 seconds of inactivity or 30 seconds
 from its first pending bytes, whichever comes first; silence sends no update and size

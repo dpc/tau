@@ -1815,13 +1815,13 @@ fn built_in_prompts_place_payload_envelope_provenance_notice_between_tools_and_s
             BUILT_IN_SYSTEM_TEMPLATE_NAME,
             "## Tool calling",
             "## Skills and skill system",
-            "70ae624e94e10b0dd8a1f227a4b22eb922e928a2898bee9f6038f8618233ccc1",
+            "52615b03446ca0a94447024cb9518d302ca3b6ca099c0e7705cece9e48dd843a",
         ),
         (
             BIG_SYSTEM_TEMPLATE_NAME,
             "## Tool Use",
             "## Skills",
-            "ba0b8396cd473eaac6c3e910f9d450f67ce1c20b173244d7dd071ce6c5a599cd",
+            "f0377bbeb3ee4cf3c17c0ab73eaf07deb5144df33beb2daf96631f77e64920d6",
         ),
     ] {
         let prompt = build_system_prompt_with_tool_template_context(

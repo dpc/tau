@@ -25,6 +25,22 @@ fn receive(rx: &mpsc::Receiver<HarnessInputMessage>) -> ToolOutputReport {
     }
 }
 
+/// Disabling intermediate delivery must keep both pipes' final diagnostics,
+/// even after the ordinary idle and absolute publication deadlines.
+#[test]
+fn disabled_updates_retain_final_output_past_publication_deadlines() {
+    let (mut capture, rx) = capture();
+    capture.disable_updates();
+    let start = Instant::now();
+    capture.push(OutputStream::Stdout, b"stdout\n", start);
+    capture.push(OutputStream::Stderr, b"stderr\n", start);
+    capture.poll(start + Duration::from_secs(60));
+    assert!(capture.deadline().is_none());
+    assert!(!capture.emitted());
+    assert_eq!(capture.finish(), "out stdout\nerr stderr");
+    assert!(rx.try_recv().is_err());
+}
+
 /// Only the terminal label's framing LF is removed; source blank lines and live
 /// batch framing remain intact, and canonical headers supply one separator.
 #[test]

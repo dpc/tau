@@ -199,7 +199,13 @@ background-terminal-before-completion-notice crash gap or add fsync guarantees.
 
 ## Shell cadence
 
-`shell` and `shell_command` flush pending text after 15 seconds without new
+`shell` and `shell_command` enable streaming by default. Per-call `stream: false`
+suppresses intermediate source and its cadence deadlines while preserving
+bounded capture, terminal source, and available cancellation diagnostics.
+This suppresses source in both model context and UI output; separate UI
+lifecycle progress remains enabled.
+
+With streaming enabled, pending text flushes after 15 seconds without new
 output or 30 seconds since the oldest pending output, whichever comes first.
 Each batch resets those clocks. Silence produces no nonterminal update; reaching
 a size limit never causes an early flush. Partial lines and split UTF-8 are

@@ -984,7 +984,8 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         name: tau_proto::ToolName::new(SHELL_TOOL_NAME),
         model_visible_name: None,
         description: Some(
-            "Execute a shell command via `sh -c`. When directory locking is enabled, commands \
+            "Execute a shell command via `sh -c`. \
+             When directory locking is enabled, commands \
              are inferred read-write only while the agent holds a matching `dir_lock`; otherwise \
              they are read-only. When directory locking is disabled, shell commands run read-write. \
              Non-zero exits and timeouts are returned as structured command results with output details. \
@@ -1017,6 +1018,11 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
                     "type": "integer",
                     "minimum": 0,
                     "description": "Timeout in seconds. The command is killed if it exceeds this. Default: 300"
+                },
+                "stream": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Stream command output updates (default: true). Set false for final output only; filter relevant output to reduce noise."
                 },
                 "cwd": {
                     "type": "string",
@@ -1051,7 +1057,8 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         name: tau_proto::ToolName::new(GPT_SHELL_TOOL_NAME),
         model_visible_name: Some(tau_proto::ToolName::new("shell_command")),
         description: Some(
-            "Run a shell command. The native `output` body is capped. \
+            "Run a shell command. \
+             The native `output` body is capped. \
              If truncated, results are saved to a temporary file when possible. \
              Output lines are prefixed with `out ` for stdout or `err ` for stderr; missing \
              trailing newlines are marked with `(no_nl)`. Streamed source labels bounded \
@@ -1071,6 +1078,11 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
                 "timeout": {
                     "type": "integer",
                     "description": "Timeout in seconds. The command is killed if it exceeds this. Default: 300"
+                },
+                "stream": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Stream command output updates (default: true). Set false for final output only; filter relevant output to reduce noise."
                 },
                 "workdir": {
                     "type": "string",
@@ -1392,7 +1404,7 @@ fn dir_lock_tool_spec(enabled_by_default: bool) -> ToolSpec {
         model_visible_name: None,
         description: Some(
             "Lock or unlock a directory and its contents for updates. Waits for the lock when \
-             necessary."
+             necessary and may send one update naming a blocking agent."
                 .to_owned(),
         ),
         tool_type: tau_proto::ToolType::Function,

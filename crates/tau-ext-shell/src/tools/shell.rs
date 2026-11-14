@@ -5,6 +5,8 @@ use std::{io as path_std_io, os as path_std_os, sync as path_std_sync, time as p
 use crate::tools as path_crate_tools;
 
 mod output_stream;
+#[cfg(all(test, unix))]
+mod streaming_control_tests;
 #[cfg(test)]
 mod tests;
 use std::path::{Path, PathBuf};
@@ -19,7 +21,9 @@ use tau_proto::{
 use tracing::{debug, trace};
 
 use crate::Output;
-use crate::argument::{argument_text, optional_argument_int_strict, optional_argument_text};
+use crate::argument::{
+    argument_text, optional_argument_bool, optional_argument_int_strict, optional_argument_text,
+};
 use crate::config::ShellConfig;
 use crate::display::{ToolFailure, ToolOutput, ok_display, text_stats};
 use crate::shell_output_spool::{MAX_SAVED_OUTPUT_BYTES, SavedArtifact};
@@ -243,6 +247,13 @@ pub(crate) fn run_command_cancellable_for_tool(
         mut output_stream,
     } = invocation;
     validate_surface_arguments(surface, arguments)?;
+    if !optional_argument_bool(arguments, "stream")
+        .map_err(ToolFailure::from)?
+        .unwrap_or(true)
+        && let Some(stream) = output_stream.as_mut()
+    {
+        stream.disable_updates();
+    }
     let updates = world.replay_shell_updates();
     if let Some(outcome) = world.replay_shell_outcome()? {
         return replay_shell_outcome(
@@ -569,6 +580,7 @@ fn validate_surface_arguments(
         ));
     }
     optional_argument_text(arguments, surface.directory_argument()).map_err(ToolFailure::from)?;
+    optional_argument_bool(arguments, "stream").map_err(ToolFailure::from)?;
     Ok(())
 }
 

@@ -95,7 +95,17 @@ arguments, so an already-applied effect remains truthfully reportable.
 
 Model `shell` and `shell_command` opt into
 [SPEC-streamed-tool-output](../../../specs/SPEC-streamed-tool-output.md).
-Their worker-local capture forms immutable ordered batches after 15 seconds idle
+Streaming defaults on; per-call `stream: false` suppresses intermediate source
+and its deadlines, while retaining bounded capture, final output, and spooling.
+This suppresses source in both model context and UI; UI lifecycle progress
+remains enabled. The optional `stream` parameter is a deliberate Tau-only
+extension: verified Codex revision `81b995a6c9a4c978f399775cfa5ce50702368749`
+has no matching control, and Tau needs per-call suppression of unwanted
+intermediate context without adopting Codex's session/polling interface.
+This is the documented divergence under
+[REQ-model-trained-tool-compatibility](../../../specs/REQ-model-trained-tool-compatibility.md).
+
+When enabled, worker-local capture forms immutable ordered batches after 15 seconds idle
 or 30 seconds from the first pending output, never on size alone. Bounded rolling
 buffers retain recent diagnostics, report omissions, and keep draining both
 streams without cancelling execution on overflow. A checked final flush follows

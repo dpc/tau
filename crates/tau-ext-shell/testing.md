@@ -40,6 +40,12 @@ examples with `tau_core::validate_tool_examples`; custom/freeform examples recei
 separate semantic coverage. Runtime tests lock startup subscriptions and
 publications before `Ready`. UI tests assert `ToolUseState` progress and terminal
 projection, including inferred directory-lock modes.
+`disabled_updates_retain_final_output_past_publication_deadlines` checks that
+disabled publication preserves terminal diagnostics from both pipes.
+`disabled_streaming_retains_terminal_output_and_replay` covers both shell
+surfaces on exit, timeout, cancellation, and saved-output truncation, including
+record/replay. `malformed_stream_control_prevents_shell_execution` rejects
+non-boolean controls before spawning.
 The real extension's nonzero-exit result retains `Error / 7` display metadata;
 signal and timeout producers likewise retain their distinct error labels while
 returning captured output as results. CLI terminal projection tests cover these

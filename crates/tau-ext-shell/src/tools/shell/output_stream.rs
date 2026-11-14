@@ -212,6 +212,8 @@ impl PendingOutput {
 
 /// Per-invocation capture, independent of the aggregate/spool renderer.
 pub(crate) struct OutputStreamCapture {
+    /// Whether pending text may be published before the terminal result.
+    updates_enabled: bool,
     /// Ordered publisher with bounded detached admission.
     output: Output,
     /// Immutable invocation identity echoed on every update.
@@ -286,6 +288,7 @@ impl OutputStreamCapture {
             token.set_waker(Waker::from(Arc::clone(&capacity_wake)));
         }
         Ok(Self {
+            updates_enabled: true,
             output,
             call_id,
             tool_name,
@@ -303,6 +306,11 @@ impl OutputStreamCapture {
             #[cfg(unix)]
             capacity_pipe,
         })
+    }
+
+    /// Keep capturing final diagnostics without publishing intermediate output.
+    pub(super) fn disable_updates(&mut self) {
+        self.updates_enabled = false;
     }
 
     /// Connect capacity availability to the non-Unix command coordinator.
@@ -417,7 +425,7 @@ impl OutputStreamCapture {
 
     /// The first of idle and absolute deadlines for the pending batch.
     pub(super) fn deadline(&self) -> Option<Instant> {
-        if self.sealed.is_some() {
+        if !self.updates_enabled || self.sealed.is_some() {
             return None;
         }
         if self.published_bytes >= tau_proto::MAX_TOOL_OUTPUT_LIVE_BYTES
@@ -430,6 +438,9 @@ impl OutputStreamCapture {
 
     /// Offer due output without blocking pipe draining on protocol I/O.
     pub(super) fn poll(&mut self, now: Instant) {
+        if !self.updates_enabled {
+            return;
+        }
         if let Some(report) = self.sealed.as_ref() {
             if !self.capacity_wake.ready.swap(false, Ordering::AcqRel) {
                 return;
