@@ -2196,10 +2196,23 @@ impl AgentTree {
     /// Whether this original transcript node carries authenticated discovery.
     #[must_use]
     pub fn node_has_discovery_context(&self, node: NodeId) -> bool {
+        self.node_discovery_context(node).is_some()
+    }
+
+    /// Typed discovery attached to this exact original context occurrence.
+    /// Summaries and tag-shaped ordinary text cannot supply a receipt.
+    #[must_use]
+    pub fn node_discovery_context(
+        &self,
+        node: NodeId,
+    ) -> Option<&tau_proto::DiscoveryContextDelivery> {
         self.indexes
             .discovery_by_event_seq
-            .keys()
-            .any(|seq| self.indexes.context_nodes_by_event_seq.get(seq) == Some(&node))
+            .iter()
+            .find_map(|(seq, delivery)| {
+                (self.indexes.context_nodes_by_event_seq.get(seq) == Some(&node))
+                    .then_some(delivery)
+            })
     }
 
     /// Returns latest committed durable metadata entries for this agent.

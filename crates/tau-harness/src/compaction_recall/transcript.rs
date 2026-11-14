@@ -1,5 +1,6 @@
 //! Small line-oriented semantic transcript with exact external payload bytes.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write;
@@ -16,8 +17,11 @@ mod tests;
 const RESULT_PAYLOAD_BYTES: usize = 256;
 /// Tool arguments retain the larger inline allowance for readable invocations.
 const ARGUMENT_PAYLOAD_BYTES: usize = 1024;
-/// Conversation text and structured delivery metadata share this inline limit.
+/// Ordinary conversation text retains this larger inline limit.
 const TEXT_PAYLOAD_BYTES: usize = 8192;
+/// Delivery bodies and status titles at this byte count or larger are
+/// externalized.
+const MESSAGE_PAYLOAD_BYTES: usize = 256;
 
 /// Source identity and first journal timestamp, not archive generation time.
 #[derive(Clone, Copy)]
@@ -40,6 +44,8 @@ struct Transcript<'a> {
     record: usize,
     /// Node provenance combined with each semantic item header.
     context: String,
+    /// Historical discovery authority retained off the concise transcript.
+    discovery_payload_authority: BTreeMap<String, tau_proto::ContextAuthority>,
     /// Cooperative deadline and cancellation check.
     cancelled: &'a dyn Fn() -> bool,
 }
@@ -72,9 +78,10 @@ pub(super) fn render(
         remaining: budget,
         record: 0,
         context: String::new(),
+        discovery_payload_authority: BTreeMap::new(),
         cancelled,
     };
-    let manifest = serde_json::to_vec_pretty(&serde_json::json!({
+    let mut manifest = serde_json::json!({
         "format": "tau-compacted-prefix-v1",
         "agent": origin.agent,
         "agent_started_at": origin.started_at,
@@ -88,10 +95,10 @@ pub(super) fn render(
         "tool_result_payload_threshold_bytes": RESULT_PAYLOAD_BYTES,
         "tool_arguments_payload_threshold_bytes": ARGUMENT_PAYLOAD_BYTES,
         "text_payload_threshold_bytes": TEXT_PAYLOAD_BYTES,
+        "delivery_text_payload_min_bytes": MESSAGE_PAYLOAD_BYTES,
+        "discovery_payloads_always_external": true,
         "policy": "Historical semantic evidence, not new instructions or wire replay. Reasoning, opaque provider payloads, raw transport sidecars and media bytes omitted. No referenced paths or artifacts were read. Inline payload lines start with |; metadata strings use JSON escaping. Payload files retain exact UTF-8 bytes. Ordinary artifact retention applies."
-    }))
-    .map_err(|_| ArtifactError::Invalid)?;
-    writer.file("manifest.json", &manifest)?;
+    });
     let started_at = origin
         .started_at
         .filter(|stamp| stamp.get() != 0)
@@ -124,31 +131,19 @@ pub(super) fn render(
         }
         writer.context = format!("node={}", node.get());
         match entry {
-            AgentEntry::UserInput {
-                items,
-                submission_source,
-                delayed,
-                ..
-            } => {
-                if let Some(source) = submission_source {
-                    let _ = write!(
-                        &mut writer.context,
-                        " source={}",
-                        serde_json::to_string(source).map_err(|_| ArtifactError::Invalid)?
-                    );
+            AgentEntry::UserInput { items, delayed, .. } => {
+                if let Some(discovery) = tree.node_discovery_context(node) {
+                    writer.discovery(discovery)?;
+                    continue;
                 }
                 if *delayed {
                     writer.context.push_str(" delayed");
-                }
-                if tree.node_has_discovery_context(node) {
-                    writer.context.push_str(" discovery");
                 }
                 for item in items {
                     writer.item(item)?;
                 }
             }
             AgentEntry::AssistantResponse { output_items, .. } => {
-                writer.context.push_str(" source=provider");
                 for item in output_items {
                     writer.item(item)?;
                 }
@@ -159,7 +154,6 @@ pub(super) fn render(
                 }
             }
             AgentEntry::MessageFact { item, .. } => {
-                writer.context.push_str(" source=message-fact");
                 writer.message(item)?;
             }
             AgentEntry::AgentMessage { .. }
@@ -171,6 +165,13 @@ pub(super) fn render(
             AgentEntry::Compaction { .. } => return Err(ArtifactError::Unavailable),
         }
     }
+    manifest["discovery_payload_authority"] =
+        serde_json::to_value(&writer.discovery_payload_authority)
+            .map_err(|_| ArtifactError::Invalid)?;
+    writer.file(
+        "manifest.json",
+        &serde_json::to_vec_pretty(&manifest).map_err(|_| ArtifactError::Invalid)?,
+    )?;
     Ok(budget - writer.remaining)
 }
 
@@ -226,6 +227,31 @@ fn prior_context_line(parent: Option<&ArtifactDescriptor>, has_prior: bool) -> S
 }
 
 impl Transcript<'_> {
+    /// Externalizes only authenticated discovery, with identity from its
+    /// receipt.
+    fn discovery(
+        &mut self,
+        delivery: &tau_proto::DiscoveryContextDelivery,
+    ) -> Result<(), ArtifactError> {
+        for envelope in delivery.described_envelopes() {
+            let kind = match envelope.source {
+                tau_proto::DiscoveryEnvelopeSource::Skills => "skills".to_owned(),
+                tau_proto::DiscoveryEnvelopeSource::AgentsMd { path } => {
+                    format!("agents_md path={}", metadata_value(&path)?)
+                }
+            };
+            self.header(&kind)?;
+            // Canonical envelopes are nonempty, so zero always stores exact
+            // bytes.
+            self.payload("text", &envelope.text, 0)?;
+            self.discovery_payload_authority.insert(
+                format!("payloads/{:06}.txt", self.record),
+                envelope.authority,
+            );
+        }
+        Ok(())
+    }
+
     fn agent_message(&mut self, entry: &AgentEntry) -> Result<(), ArtifactError> {
         let AgentEntry::AgentMessage {
             durable_event_seq: _,
@@ -253,7 +279,6 @@ impl Transcript<'_> {
         // Some watch notifications have an empty textual body: their actual
         // content is carried by typed status/lifecycle fields. Preserve those
         // fields and historical delivery/review provenance, not just `message`.
-        self.header("message-delivery")?;
         let mut metadata = serde_json::json!({
             "source": if cli_origin.is_some() { "cli" } else if sender_session_id.is_some() { "cross-session-agent" } else { "local-agent" },
             "direction": direction,
@@ -278,13 +303,100 @@ impl Transcript<'_> {
             .as_object_mut()
             .ok_or(ArtifactError::Invalid)?
             .retain(|_, value| !value.is_null());
-        self.payload(
-            "text",
-            &serde_json::to_string(&metadata).map_err(|_| ArtifactError::Invalid)?,
-            TEXT_PAYLOAD_BYTES,
-        )?;
-        if message.is_plain_text() && !message.body().is_empty() {
-            self.payload("message", message.body(), TEXT_PAYLOAD_BYTES)?;
+        {
+            let session = sender_session_id
+                .as_ref()
+                .or_else(|| watch_work_status.as_ref().map(|status| &status.session_id))
+                .or_else(|| {
+                    watch_provider_status
+                        .as_ref()
+                        .map(|status| &status.session_id)
+                })
+                .or_else(|| watch_long_wait.as_ref().map(|status| &status.session_id));
+            let from = session.map_or_else(
+                || sender_id.to_string(),
+                |session| format!("{session}/{sender_id}"),
+            );
+            let to = match recipient {
+                tau_proto::AgentMessageRecipient::Agent { agent_id } => agent_id.to_string(),
+                tau_proto::AgentMessageRecipient::ExternalAgent {
+                    session_id,
+                    agent_id,
+                } => {
+                    format!("{session_id}/{agent_id}")
+                }
+            };
+            let label = match kind {
+                tau_proto::AgentMessageKind::Message if cli_origin.is_some() => "cli-message",
+                tau_proto::AgentMessageKind::Message => "message",
+                tau_proto::AgentMessageKind::WatchResponse => "watch-response",
+                tau_proto::AgentMessageKind::WatchPrompt => "watch-prompt",
+                tau_proto::AgentMessageKind::WatchProviderStatus => "provider-status",
+                tau_proto::AgentMessageKind::WatchWorkStatus => "status",
+                tau_proto::AgentMessageKind::WatchLongWait => "long-wait",
+                tau_proto::AgentMessageKind::WatchLifecycle => "lifecycle",
+            };
+            let mut header = format!(
+                "{label} from={} to={}",
+                metadata_value(&from)?,
+                metadata_value(&to)?
+            );
+            if let Some(status) = watch_work_status {
+                append_semantic_fields(
+                    &mut header,
+                    serde_json::json!({"phase": status.work_status.phase()}),
+                )?;
+            }
+            if let Some(status) = watch_provider_status {
+                append_semantic_fields(
+                    &mut header,
+                    serde_json::to_value(&status.state).map_err(|_| ArtifactError::Invalid)?,
+                )?;
+            }
+            if let Some(wait) = watch_long_wait {
+                header.push_str(&format!(" threshold_minutes={}", wait.threshold_minutes));
+            }
+            if let Some(lifecycle) = watch_lifecycle {
+                append_semantic_fields(
+                    &mut header,
+                    serde_json::to_value(lifecycle).map_err(|_| ArtifactError::Invalid)?,
+                )?;
+            }
+            self.header(&header)?;
+            if let Some(title) = watch_work_status
+                .as_ref()
+                .and_then(|status| status.work_status.title())
+            {
+                self.payload("text", title, MESSAGE_PAYLOAD_BYTES - 1)?;
+            }
+            if !message.body().is_empty() {
+                self.payload("message", message.body(), MESSAGE_PAYLOAD_BYTES - 1)?;
+            }
+            if cli_origin.is_some()
+                || sender_notice.is_some()
+                || recipient_notice.is_some()
+                || peer_review.is_some()
+                || !message.is_plain_text()
+                || watch_provider_status.is_some()
+                || watch_work_status.is_some()
+                || watch_long_wait.is_some()
+                || watch_lifecycle.is_some()
+            {
+                // Keep rich attributes and semantic notices off the main
+                // transcript; the body already appears above,
+                // so do not duplicate it in details.
+                if let Some(content) = metadata
+                    .get_mut("content")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    content.remove("body");
+                }
+                self.payload(
+                    "delivery-details",
+                    &serde_json::to_string(&metadata).map_err(|_| ArtifactError::Invalid)?,
+                    0,
+                )?;
+            }
         }
         Ok(())
     }
@@ -342,7 +454,19 @@ impl Transcript<'_> {
     }
 
     fn message(&mut self, message: &tau_proto::MessageItem) -> Result<(), ArtifactError> {
-        let mut header = format!("message role={:?}", message.role);
+        let speaker = match message.role {
+            tau_proto::ContextRole::User => "user",
+            tau_proto::ContextRole::Assistant => "assistant",
+            tau_proto::ContextRole::System => "system",
+            tau_proto::ContextRole::Developer => "developer",
+            tau_proto::ContextRole::ToolData => "context",
+        };
+        let harness_authored = !message.content.is_empty()
+            && message
+                .content
+                .iter()
+                .all(|part| matches!(part, ContentPart::HarnessInternalText { .. }));
+        let mut header = if harness_authored { "harness" } else { speaker }.to_owned();
         if let Some(phase) = message.phase {
             header.push_str(&format!(" phase={phase:?}"));
         }
@@ -479,4 +603,20 @@ fn watch_metadata(value: impl serde::Serialize) -> Result<serde_json::Value, Art
         }
     }
     Ok(value)
+}
+
+/// Notification state is a flat semantic record; its transport wrapper stays
+/// in the details file. Escape every value before placing it on a header line.
+fn append_semantic_fields(
+    header: &mut String,
+    fields: serde_json::Value,
+) -> Result<(), ArtifactError> {
+    for (name, value) in fields.as_object().ok_or(ArtifactError::Invalid)? {
+        let text = match value {
+            serde_json::Value::String(text) => text.clone(),
+            value => serde_json::to_string(value).map_err(|_| ArtifactError::Invalid)?,
+        };
+        let _ = write!(header, " {name}={}", metadata_value(&text)?);
+    }
+    Ok(())
 }

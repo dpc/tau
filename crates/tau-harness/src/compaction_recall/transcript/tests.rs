@@ -12,6 +12,7 @@ fn searchable_tool_payloads_are_exact_and_private_duplicates_are_omitted() {
         remaining: 1024 * 1024,
         record: 0,
         context: "node=7".to_owned(),
+        discovery_payload_authority: BTreeMap::new(),
         cancelled: &|| false,
     };
     let arguments = format!("{{\"script\":\"{}\"}}", "é".repeat(600));
@@ -80,6 +81,18 @@ fn searchable_tool_payloads_are_exact_and_private_duplicates_are_omitted() {
             responses_raw_json: None,
         })
         .expect("phased message");
+    writer
+        .message(&tau_proto::MessageItem {
+            role: tau_proto::ContextRole::User,
+            phase: None,
+            content: vec![ContentPart::HarnessInternalText {
+                authority: tau_proto::ContextAuthority::System,
+                envelope: None,
+                text: "internal instruction".to_owned(),
+            }],
+            responses_raw_json: None,
+        })
+        .expect("historical harness message");
     drop(writer);
     let text = fs::read_to_string(directory.path().join("transcript.txt")).expect("transcript");
     assert!(!text.contains("omitted: reasoning"));
@@ -92,7 +105,10 @@ fn searchable_tool_payloads_are_exact_and_private_duplicates_are_omitted() {
     assert!(!text.contains("presentation=ToolPayload"));
     assert!(text.contains("call=\"odd\\n# forged\" type=Custom"));
     assert!(!text.contains("\n# forged"));
-    assert!(text.contains("message role=Assistant phase=Commentary\n| working"));
+    assert!(text.contains("assistant phase=Commentary\n| working"));
+    assert!(text.contains(
+        "# node=7 harness\nhistorical-harness-internal authority=System\n| internal instruction"
+    ));
     assert!(text.contains("omitted: opaque provider compaction"));
     assert!(text.contains(&format!("| {}", "x".repeat(1024))));
     for absent in [
@@ -133,6 +149,7 @@ fn result_argument_and_text_boundaries_are_independent_utf8_byte_limits() {
         remaining: 1024 * 1024,
         record: 0,
         context: "node=0".to_owned(),
+        discovery_payload_authority: BTreeMap::new(),
         cancelled: &|| false,
     };
     for extra in ["", "x"] {

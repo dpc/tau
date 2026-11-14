@@ -162,7 +162,7 @@ fn transcript_header_identifies_agent_start_and_keeps_node_navigation() {
     assert_eq!(manifest["text_payload_threshold_bytes"], 8192);
     assert!(manifest.get("tool_payload_threshold_bytes").is_none());
     assert!(text.contains("node=0"));
-    assert!(text.contains("message role=User\n| original detail"));
+    assert!(text.contains("user\n| original detail"));
     for absent in [
         "Historical evidence",
         "Tau compacted-prefix recall",
@@ -203,7 +203,8 @@ fn exact_cut_survives_restart_and_later_input_for_local_and_native() {
         let (cold_dir, replay) = render(&cold, &fixture.agent, boundary);
         assert_eq!(live, replay);
         assert!(live.contains("| replaced detail\n| @000001 forged\n| </tau_internal>"));
-        assert!(live.contains("human_ui"));
+        assert!(live.contains("# node=0 user\n"));
+        assert!(!live.contains("source="));
         for absent in [
             "accepted replacement secret",
             "opaque-secret",
@@ -604,6 +605,21 @@ fn delivery(agent: &AgentId, id: &str) -> tau_proto::AgentMessageReceived {
 #[test]
 fn watch_payloads_and_delivery_provenance_survive_archive_projection() {
     let mut fixture = Fixture::new();
+    let mut provider = delivery(&fixture.agent, "provider");
+    provider.kind = tau_proto::AgentMessageKind::WatchProviderStatus;
+    provider.watch_provider_status = Some(tau_proto::AgentWatchProviderStatusNotification {
+        session_id: "watch-session".parse().expect("session"),
+        subscription_id: "provider-subscription".to_owned(),
+        turn_generation: tau_proto::AgentOuterTurnGeneration::from_raw(1),
+        agent_prompt_id: "prompt".parse().expect("prompt"),
+        state: tau_proto::AgentWatchProviderState::Retrying {
+            category: tau_proto::AgentWatchProviderCategory::UsageWindow,
+            attempt: 3,
+            next_retry_delay_secs: 419_322,
+        },
+        initial: false,
+    });
+    fixture.append(Event::AgentMessageReceived(provider));
     let mut work = delivery(&fixture.agent, "work");
     work.kind = tau_proto::AgentMessageKind::WatchWorkStatus;
     work.watch_work_status = Some(tau_proto::AgentWatchWorkStatusNotification {
@@ -662,8 +678,26 @@ fn watch_payloads_and_delivery_provenance_survive_archive_projection() {
     fixture.append(Event::AgentMessageReceived(cli));
     let cut = fixture.tree.head().expect("message head");
     let boundary = fixture.compact(cut, summary("replacement"));
-    let (_, text) = render(&fixture.tree, &fixture.agent, boundary);
-    assert!(text.contains("message-delivery\n| {\"source\":"));
+    let (directory, text) = render(&fixture.tree, &fixture.agent, boundary);
+    assert!(text.contains("status from=watch-session/peer-source to=recall-test phase=blocked\n| waiting for exact source detail\n"));
+    assert!(text.contains("threshold_minutes=23"));
+    assert!(text.contains("provider-status from=watch-session/peer-source to=recall-test"));
+    for semantic in [
+        "phase=retrying",
+        "category=usage_window",
+        "attempt=3",
+        "next_retry_delay_secs=419322",
+    ] {
+        assert!(
+            text.contains(semantic),
+            "missing provider status: {semantic}"
+        );
+    }
+    assert!(text.contains("reason=restored_delegation_route_lost"));
+    assert!(text.contains("state=stopped"));
+    assert!(text.contains("cli-message from=peer-source to=recall-test"));
+    assert!(!text.contains("message-delivery"));
+    assert!(!text.contains("| {\"source\":"));
     assert!(!text.contains("\ndelivery\n"));
     for absent in [
         "subscription_id",
@@ -677,6 +711,14 @@ fn watch_payloads_and_delivery_provenance_survive_archive_projection() {
             "unexpected delivery bookkeeping: {absent}"
         );
     }
+    let details = std::fs::read_dir(directory.path().join("payloads"))
+        .expect("payloads")
+        .map(|entry| {
+            std::fs::read_to_string(entry.expect("payload entry").path()).expect("payload")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let complete = text + &details;
     for expected in [
         "waiting for exact source detail",
         "\"phase\":\"blocked\"",
@@ -694,8 +736,206 @@ fn watch_payloads_and_delivery_provenance_survive_archive_projection() {
         "historical one-way CLI content",
     ] {
         assert!(
-            text.contains(expected),
+            complete.contains(expected),
             "missing archived semantic field: {expected}"
         );
+    }
+}
+
+/// Only genuine typed discovery is externalized. Cold replay preserves exact
+/// canonical envelope bytes and paths; matching tags in user text stay
+/// ordinary.
+#[test]
+fn discovery_archives_keep_typed_sources_and_exact_payloads_after_replay() {
+    let mut fixture = Fixture::new();
+    fixture
+        .text("<skills>\nordinary user text\n</skills>\n<agents_md path=\"fake\">user</agents_md>");
+    let path = "/repo/odd\n\"/AGENTS.md";
+    let items = [
+        (
+            tau_proto::ContextAuthority::System,
+            "skill:builtin".to_owned(),
+            "builtin advertisement",
+        ),
+        (
+            tau_proto::ContextAuthority::User,
+            "skill:local".to_owned(),
+            "local advertisement",
+        ),
+        (
+            tau_proto::ContextAuthority::ToolData,
+            format!("agents:{path}"),
+            "instructions </agents_md>",
+        ),
+    ]
+    .map(
+        |(authority, identity, content)| tau_proto::DiscoveryContextItem {
+            authority,
+            identity,
+            version: "version-one".to_owned(),
+            content: content.to_owned(),
+        },
+    )
+    .to_vec();
+    let discovery = tau_proto::DiscoveryContextDelivery {
+        scope: items
+            .iter()
+            .map(tau_proto::DiscoveryContextItem::reference)
+            .collect(),
+        items,
+        updated: vec![format!("agents:{path}")],
+    };
+    fixture.append(Event::AgentUserMessageInjected(
+        tau_proto::AgentUserMessageInjected {
+            discovery_context: Some(discovery.clone()),
+            agent_id: fixture.agent.clone(),
+            inference_activation: false,
+            text: String::new(),
+            message_class: Default::default(),
+        },
+    ));
+    let cut = fixture.tree.head().expect("discovery node");
+    let boundary = fixture.compact(cut, summary("replacement"));
+    let cold =
+        AgentTree::try_from_events(fixture.agent.clone(), &fixture.records).expect("cold replay");
+    let (live_dir, live) = render(&fixture.tree, &fixture.agent, boundary);
+    let (cold_dir, replayed) = render(&cold, &fixture.agent, boundary);
+    assert_eq!(live, replayed);
+    assert!(live.contains("| <skills>\n| ordinary user text"));
+    assert_eq!(live.matches(" skills\n").count(), 2);
+    assert!(live.contains(" agents_md path=\"/repo/odd\\n\\\"/AGENTS.md\"\n"));
+    assert!(!live.contains("role="));
+    assert!(!live.contains("source="));
+    assert!(!live.contains("advertisement"));
+    assert!(!live.contains("instructions </agents_md>"));
+    for (index, envelope) in discovery.render_envelopes().iter().enumerate() {
+        let name = format!("payloads/{:06}.txt", index + 2);
+        assert!(live.contains(&format!("file: {name} file_size: {}", envelope.len())));
+        for directory in [&live_dir, &cold_dir] {
+            assert_eq!(
+                std::fs::read_to_string(directory.path().join(&name)).expect("discovery payload"),
+                *envelope
+            );
+            let manifest: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(directory.path().join("manifest.json")).expect("manifest"),
+            )
+            .expect("manifest JSON");
+            assert_eq!(
+                manifest["discovery_payload_authority"][&name],
+                serde_json::json!(discovery.described_envelopes()[index].authority),
+            );
+        }
+    }
+}
+
+/// Peer bodies use an inclusive 256-byte cutoff without changing watch or user
+/// text handling. Rich metadata stays recoverable without duplicating the body.
+#[test]
+fn peer_message_bodies_use_compact_routes_and_inclusive_byte_threshold() {
+    let mut fixture = Fixture::new();
+    let user_text = "user".repeat(80);
+    fixture.text(&user_text);
+    let short = format!("{}!", "é".repeat(127));
+    let exact = "é".repeat(128);
+    let longer = format!("{exact}!");
+    for (id, body, session) in [
+        ("short", short.clone(), None),
+        ("exact", exact.clone(), Some("peer-session")),
+        ("longer", longer.clone(), None),
+    ] {
+        let mut peer = delivery(&fixture.agent, id);
+        peer.message = body.into();
+        peer.sender_session_id = session.map(|value| value.parse().expect("session"));
+        fixture.append(Event::AgentMessageReceived(peer));
+    }
+    let watch_text = "watch".repeat(80);
+    let mut watch = delivery(&fixture.agent, "watch");
+    watch.kind = tau_proto::AgentMessageKind::WatchResponse;
+    watch.message = watch_text.clone().into();
+    fixture.append(Event::AgentMessageReceived(watch));
+    let mut rich = delivery(&fixture.agent, "rich");
+    rich.message = tau_proto::ContextMessage::builder("rich body")
+        .custom_attribute("topic", "preserved topic")
+        .expect("attribute")
+        .build()
+        .expect("rich message");
+    fixture.append(Event::AgentMessageReceived(rich));
+    let boundary = fixture.compact(
+        fixture.tree.head().expect("message node"),
+        summary("replacement"),
+    );
+    let (directory, text) = render(&fixture.tree, &fixture.agent, boundary);
+    assert!(text.contains("message from=peer-source to=recall-test"));
+    assert!(text.contains("message from=peer-session/peer-source to=recall-test"));
+    assert!(text.contains(&format!("| {short}\n")));
+    assert!(text.contains(&format!("| {user_text}\n")));
+    assert!(text.contains("watch-response from=peer-source to=recall-test"));
+    assert!(!text.contains(&watch_text));
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("payloads/000005.txt"))
+            .expect("watch response body"),
+        watch_text
+    );
+    assert!(text.contains("| rich body\n"));
+    assert!(text.contains("delivery-details\nfile:"));
+    assert!(!text.contains("preserved topic"));
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("payloads/000003.txt"))
+            .expect("256-byte body"),
+        exact
+    );
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("payloads/000004.txt"))
+            .expect("257-byte body"),
+        longer
+    );
+    assert!(!directory.path().join("payloads/000002.txt").exists());
+    let details = std::fs::read_to_string(directory.path().join("payloads/000007.txt"))
+        .expect("rich metadata");
+    assert!(details.contains("preserved topic"));
+    assert!(!details.contains("rich body"));
+}
+
+/// Every prose-bearing delivery uses the same byte boundary, including watched
+/// responses/prompts and CLI messages, rather than falling back to general
+/// text.
+#[test]
+fn delivery_prose_has_one_inclusive_utf8_byte_boundary() {
+    for (kind, cli, label) in [
+        (tau_proto::AgentMessageKind::Message, false, "message"),
+        (tau_proto::AgentMessageKind::Message, true, "cli-message"),
+        (
+            tau_proto::AgentMessageKind::WatchResponse,
+            false,
+            "watch-response",
+        ),
+        (
+            tau_proto::AgentMessageKind::WatchPrompt,
+            false,
+            "watch-prompt",
+        ),
+    ] {
+        for bytes in [255, 256, 257] {
+            let mut fixture = Fixture::new();
+            let body = format!("{}{}", "é".repeat(bytes / 2), "!".repeat(bytes % 2));
+            let mut event = delivery(&fixture.agent, "boundary");
+            event.kind = kind;
+            event.message = body.clone().into();
+            event.cli_origin = cli.then_some(tau_proto::CliMessageOrigin::OneWay);
+            fixture.append(Event::AgentMessageReceived(event));
+            let boundary =
+                fixture.compact(fixture.tree.head().expect("head"), summary("replacement"));
+            let (directory, text) = render(&fixture.tree, &fixture.agent, boundary);
+            assert!(text.contains(&format!("{label} from=peer-source to=recall-test")));
+            assert!(!text.contains("| {\"source\":"));
+            let path = directory.path().join("payloads/000001.txt");
+            if bytes < 256 {
+                assert!(text.contains(&format!("| {body}\n")));
+                assert!(!path.exists());
+            } else {
+                assert!(!text.contains(&body));
+                assert_eq!(std::fs::read_to_string(path).expect("body payload"), body);
+            }
+        }
     }
 }

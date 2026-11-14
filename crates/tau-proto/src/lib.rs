@@ -47,6 +47,7 @@ mod events;
 mod image_reference;
 mod inter_session_notice;
 mod internal_prompt_content;
+mod rendered_discovery_envelope;
 pub use image_reference::ImageReference;
 mod interception;
 mod local_summary_continuation;
@@ -140,6 +141,7 @@ pub use provider_quota_clock::{
 };
 pub use provider_quota_sequence::ProviderQuotaSequence;
 pub use reasoning_effort::*;
+pub use rendered_discovery_envelope::*;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 pub use shell_process_facts::*;

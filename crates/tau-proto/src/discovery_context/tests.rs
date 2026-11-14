@@ -38,6 +38,16 @@ fn discovery_envelopes_are_compact_separate_and_escaped() {
         ]
     );
     assert_eq!(delivery.render(), delivery.render_envelopes().join("\n"),);
+    let described = delivery.described_envelopes();
+    assert_eq!(described[0].source, crate::DiscoveryEnvelopeSource::Skills);
+    assert_eq!(
+        described[1].source,
+        crate::DiscoveryEnvelopeSource::AgentsMd {
+            path: "/repo/a\"&<>\n/AGENTS.md".to_owned()
+        }
+    );
+    assert_eq!(described[1].authority, crate::ContextAuthority::ToolData);
+    assert_eq!(described[1].text, delivery.render_envelopes()[1]);
     assert_eq!(
         DiscoveryContextDelivery {
             scope: delivery.scope,

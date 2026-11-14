@@ -69,7 +69,19 @@ impl DiscoveryContextDelivery {
     /// Render separate envelopes for each authority without merging origins.
     #[must_use]
     pub fn classified_envelopes(&self) -> Vec<(crate::ContextAuthority, String)> {
+        self.described_envelopes()
+            .into_iter()
+            .map(|envelope| (envelope.authority, envelope.text))
+            .collect()
+    }
+
+    /// Render canonical envelopes while retaining their typed kind and path.
+    /// The metadata is for inspection; it does not change payload authority.
+    #[must_use]
+    pub fn described_envelopes(&self) -> Vec<crate::RenderedDiscoveryEnvelope> {
         use std::fmt::Write as _;
+
+        use crate::{DiscoveryEnvelopeSource, RenderedDiscoveryEnvelope};
 
         let mut envelopes = Vec::new();
         for authority in [
@@ -86,7 +98,11 @@ impl DiscoveryContextDelivery {
                 }
             }
             if skills.len() > 1 {
-                envelopes.push((authority, crate::SKILLS_PAYLOAD_ENVELOPE.render(&skills)));
+                envelopes.push(RenderedDiscoveryEnvelope {
+                    authority,
+                    source: DiscoveryEnvelopeSource::Skills,
+                    text: crate::SKILLS_PAYLOAD_ENVELOPE.render(&skills),
+                });
             }
         }
         for item in &self.items {
@@ -99,12 +115,15 @@ impl DiscoveryContextDelivery {
                 if !body.ends_with('\n') {
                     body.push('\n');
                 }
-                envelopes.push((
-                    item.authority,
-                    crate::AGENTS_MD_PAYLOAD_ENVELOPE
+                envelopes.push(RenderedDiscoveryEnvelope {
+                    authority: item.authority,
+                    source: DiscoveryEnvelopeSource::AgentsMd {
+                        path: path.to_owned(),
+                    },
+                    text: crate::AGENTS_MD_PAYLOAD_ENVELOPE
                         .render_attributed(&attributes, &body)
                         .expect("discovery attributes follow the shared registry"),
-                ));
+                });
             }
         }
         envelopes
