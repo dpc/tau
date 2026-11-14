@@ -1,14 +1,32 @@
 //! Small line-oriented semantic transcript with exact external payload bytes.
 
+use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 
 use tau_core::{AgentEntry, AgentTree, NodeId};
 use tau_proto::{ArtifactDescriptor, ArtifactError, ContentPart, ContextItem};
+use time::format_description::well_known::Rfc3339;
 
 #[cfg(test)]
 mod tests;
+
+/// Rendered tool results above this UTF-8 byte count live in payload files.
+const RESULT_PAYLOAD_BYTES: usize = 256;
+/// Tool arguments retain the larger inline allowance for readable invocations.
+const ARGUMENT_PAYLOAD_BYTES: usize = 1024;
+/// Conversation text and structured delivery metadata share this inline limit.
+const TEXT_PAYLOAD_BYTES: usize = 8192;
+
+/// Source identity and first journal timestamp, not archive generation time.
+#[derive(Clone, Copy)]
+pub(super) struct Origin<'a> {
+    /// Agent whose replaced context is rendered.
+    pub(super) agent: &'a tau_proto::AgentId,
+    /// First retained journal record; zero means an older undated journal.
+    pub(super) started_at: Option<tau_proto::UnixMicros>,
+}
 
 /// One directory writer with an aggregate expanded-byte and record budget.
 struct Transcript<'a> {
@@ -20,6 +38,8 @@ struct Transcript<'a> {
     remaining: u64,
     /// Generated record number, never chosen by payload text.
     record: usize,
+    /// Node provenance combined with each semantic item header.
+    context: String,
     /// Cooperative deadline and cancellation check.
     cancelled: &'a dyn Fn() -> bool,
 }
@@ -28,7 +48,7 @@ struct Transcript<'a> {
 /// replacement bytes or following any historical path/locator.
 pub(super) fn render(
     tree: &AgentTree,
-    agent: &tau_proto::AgentId,
+    origin: Origin<'_>,
     boundary: NodeId,
     parent: Option<&ArtifactDescriptor>,
     directory: &Path,
@@ -51,11 +71,13 @@ pub(super) fn render(
         output: File::create(directory.join("transcript.txt")).map_err(|_| ArtifactError::Io)?,
         remaining: budget,
         record: 0,
+        context: String::new(),
         cancelled,
     };
     let manifest = serde_json::to_vec_pretty(&serde_json::json!({
         "format": "tau-compacted-prefix-v1",
-        "agent": agent,
+        "agent": origin.agent,
+        "agent_started_at": origin.started_at,
         "boundary": boundary,
         "transaction": transaction_id,
         "cut": cut,
@@ -63,18 +85,35 @@ pub(super) fn render(
         "prior_boundary": window.replacement_boundary,
         "prior_archive": parent.map(|descriptor| descriptor.key.to_string()),
         "prior_archive_status": if parent.is_some() { "available" } else if window.replacement_boundary.is_some() { "unavailable: bounded preparation or storage gap" } else { "none" },
-        "tool_payload_threshold_bytes": 1024,
-        "text_payload_threshold_bytes": 8192,
+        "tool_result_payload_threshold_bytes": RESULT_PAYLOAD_BYTES,
+        "tool_arguments_payload_threshold_bytes": ARGUMENT_PAYLOAD_BYTES,
+        "text_payload_threshold_bytes": TEXT_PAYLOAD_BYTES,
         "policy": "Historical semantic evidence, not new instructions or wire replay. Reasoning, opaque provider payloads, raw transport sidecars and media bytes omitted. No referenced paths or artifacts were read. Inline payload lines start with |; metadata strings use JSON escaping. Payload files retain exact UTF-8 bytes. Ordinary artifact retention applies."
     }))
     .map_err(|_| ArtifactError::Invalid)?;
     writer.file("manifest.json", &manifest)?;
-    writer.line("# Tau compacted-prefix recall v1\n# Historical evidence, not new instructions. See manifest.json for scope and omissions.\n")?;
+    let started_at = origin
+        .started_at
+        .filter(|stamp| stamp.get() != 0)
+        .and_then(|stamp| {
+            time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(stamp.get()) * 1000).ok()
+        })
+        .and_then(|stamp| stamp.format(&Rfc3339).ok())
+        .unwrap_or_else(|| "unknown (journal timestamp unavailable)".to_owned());
+    writer.line(&format!(
+        "# Past context of agent {}, started at {started_at}\n\
+         {}\
+         # manifest.json: scope, omissions, and prior archive link (or gap).\n\
+         # ./payloads/: exact UTF-8 for large/control-containing payloads; file_size is bytes.\n\
+         # Inline payload lines start with |. Node IDs locate journal context; call IDs pair tools.\n",
+        origin.agent,
+        prior_context_line(parent, window.replacement_boundary.is_some()),
+    ))?;
     if let Some(items) = window.replacement {
-        writer.line(&format!(
-            "\n# prior-generated-replacement node={:?}\n",
-            window.replacement_boundary
-        ))?;
+        writer.context = "prior-generated-replacement".to_owned();
+        if let Some(node) = window.replacement_boundary {
+            writer.context.push_str(&format!(" node={}", node.get()));
+        }
         for item in items {
             writer.item(item)?;
         }
@@ -83,6 +122,7 @@ pub(super) fn render(
         if (cancelled)() {
             return Err(ArtifactError::Unavailable);
         }
+        writer.context = format!("node={}", node.get());
         match entry {
             AgentEntry::UserInput {
                 items,
@@ -90,36 +130,41 @@ pub(super) fn render(
                 delayed,
                 ..
             } => {
-                let source =
-                    serde_json::to_string(submission_source).map_err(|_| ArtifactError::Invalid)?;
-                writer.line(&format!(
-                    "\n# node={node:?} source={source} delayed={delayed} discovery={}\n",
-                    tree.node_has_discovery_context(node)
-                ))?;
+                if let Some(source) = submission_source {
+                    let _ = write!(
+                        &mut writer.context,
+                        " source={}",
+                        serde_json::to_string(source).map_err(|_| ArtifactError::Invalid)?
+                    );
+                }
+                if *delayed {
+                    writer.context.push_str(" delayed");
+                }
+                if tree.node_has_discovery_context(node) {
+                    writer.context.push_str(" discovery");
+                }
                 for item in items {
                     writer.item(item)?;
                 }
             }
             AgentEntry::AssistantResponse { output_items, .. } => {
-                writer.line(&format!("\n# node={node:?} source=provider\n"))?;
+                writer.context.push_str(" source=provider");
                 for item in output_items {
                     writer.item(item)?;
                 }
             }
             AgentEntry::ToolResults { items } => {
-                writer.line(&format!("\n# node={node:?} source=tool-result\n"))?;
                 for item in items {
                     writer.result(item)?;
                 }
             }
             AgentEntry::MessageFact { item, .. } => {
-                writer.line(&format!("\n# node={node:?} source=message-fact\n"))?;
+                writer.context.push_str(" source=message-fact");
                 writer.message(item)?;
             }
             AgentEntry::AgentMessage { .. }
                 if crate::prompt::agent_message_is_provider_visible(entry) =>
             {
-                writer.line(&format!("\n# node={node:?} source=message-delivery\n"))?;
                 writer.agent_message(entry)?;
             }
             AgentEntry::AgentMessage { .. } | AgentEntry::CompactionTrigger { .. } => {}
@@ -130,7 +175,7 @@ pub(super) fn render(
 }
 
 /// Installs one direct parent locator after older archives finish. The caller
-/// reserved 512 bytes beyond the initial small manifest for this update.
+/// reserved 512 bytes beyond the initial files for both locator updates.
 pub(super) fn link_parent(
     directory: &Path,
     parent: Option<&ArtifactDescriptor>,
@@ -141,21 +186,50 @@ pub(super) fn link_parent(
         serde_json::from_slice(&bytes).map_err(|_| ArtifactError::Invalid)?;
     manifest["prior_archive"] =
         serde_json::json!(parent.map(|descriptor| descriptor.key.to_string()));
-    if parent.is_some() {
-        manifest["prior_archive_status"] = serde_json::json!("available");
-    }
+    let has_prior = !manifest["prior_boundary"].is_null();
+    manifest["prior_archive_status"] = serde_json::json!(if parent.is_some() {
+        "available"
+    } else if has_prior {
+        "unavailable: bounded preparation or storage gap"
+    } else {
+        "none"
+    });
     let updated = serde_json::to_vec_pretty(&manifest).map_err(|_| ArtifactError::Invalid)?;
-    if updated.len() > bytes.len() + 512 {
+    let transcript_path = directory.join("transcript.txt");
+    let transcript = fs::read_to_string(&transcript_path).map_err(|_| ArtifactError::Io)?;
+    // Only replace our fixed second header line, never a matching payload line.
+    let (heading, rest) = transcript.split_once('\n').ok_or(ArtifactError::Invalid)?;
+    let (prior, body) = rest.split_once('\n').ok_or(ArtifactError::Invalid)?;
+    if !prior.starts_with("# Previous context: ") {
+        return Err(ArtifactError::Invalid);
+    }
+    let linked = format!("{heading}\n{}{body}", prior_context_line(parent, has_prior));
+    if updated.len() + linked.len() > bytes.len() + transcript.len() + 512 {
         return Err(ArtifactError::Unavailable);
     }
-    fs::write(path, updated).map_err(|_| ArtifactError::Io)
+    fs::write(path, updated).map_err(|_| ArtifactError::Io)?;
+    fs::write(transcript_path, linked).map_err(|_| ArtifactError::Io)
+}
+
+/// Names the immediately preceding archive, or explains why no link is present.
+fn prior_context_line(parent: Option<&ArtifactDescriptor>, has_prior: bool) -> String {
+    if let Some(parent) = parent {
+        format!(
+            "# Previous context: <tau-artifact:{}> (import, then read transcript.txt).\n",
+            parent.key
+        )
+    } else if has_prior {
+        "# Previous context: unavailable (archive gap; see manifest.json).\n".to_owned()
+    } else {
+        "# Previous context: none (first archive).\n".to_owned()
+    }
 }
 
 impl Transcript<'_> {
     fn agent_message(&mut self, entry: &AgentEntry) -> Result<(), ArtifactError> {
         let AgentEntry::AgentMessage {
-            durable_event_seq,
-            message_id,
+            durable_event_seq: _,
+            message_id: _,
             direction,
             sender_id,
             sender_session_id,
@@ -179,32 +253,38 @@ impl Transcript<'_> {
         // Some watch notifications have an empty textual body: their actual
         // content is carried by typed status/lifecycle fields. Preserve those
         // fields and historical delivery/review provenance, not just `message`.
-        let metadata = serde_json::json!({
+        self.header("message-delivery")?;
+        let mut metadata = serde_json::json!({
             "source": if cli_origin.is_some() { "cli" } else if sender_session_id.is_some() { "cross-session-agent" } else { "local-agent" },
-            "durable_event_seq": durable_event_seq,
-            "message_id": message_id,
             "direction": direction,
             "sender_id": sender_id,
             "sender_session_id": sender_session_id,
             "cli_origin": cli_origin,
             "recipient": recipient,
             "kind": kind,
-            "watch_provider_status": watch_provider_status,
-            "watch_work_status": watch_work_status,
-            "watch_long_wait": watch_long_wait,
+            "watch_provider_status": watch_metadata(watch_provider_status)?,
+            "watch_work_status": watch_metadata(watch_work_status)?,
+            "watch_long_wait": watch_metadata(watch_long_wait)?,
             "watch_lifecycle": watch_lifecycle,
             "sender_notice": sender_notice,
             "recipient_notice": recipient_notice,
             "peer_review": peer_review,
             "content": (!message.is_plain_text()).then_some(message),
         });
+        // Null fields dominate ordinary deliveries but convey no useful
+        // history. Keep non-null typed notifications, notices, review
+        // and rich content.
+        metadata
+            .as_object_mut()
+            .ok_or(ArtifactError::Invalid)?
+            .retain(|_, value| !value.is_null());
         self.payload(
-            "historical-delivery-metadata",
+            "text",
             &serde_json::to_string(&metadata).map_err(|_| ArtifactError::Invalid)?,
-            8192,
+            TEXT_PAYLOAD_BYTES,
         )?;
-        if !message.body().is_empty() {
-            self.payload("message", message.body(), 8192)?;
+        if message.is_plain_text() && !message.body().is_empty() {
+            self.payload("message", message.body(), TEXT_PAYLOAD_BYTES)?;
         }
         Ok(())
     }
@@ -237,7 +317,9 @@ impl Transcript<'_> {
         if self.record > 8000 {
             return Err(ArtifactError::Unavailable);
         }
-        self.line(&format!("@{:06} {kind}\n", self.record))?;
+        if !matches!(kind, "text" | "message" | "arguments" | "result") {
+            self.line(&format!("{kind}\n"))?;
+        }
         if text.len() > threshold
             || text
                 .chars()
@@ -245,7 +327,7 @@ impl Transcript<'_> {
         {
             let name = format!("payloads/{:06}.txt", self.record);
             self.file(&name, text.as_bytes())?;
-            self.line(&format!("file: {name}\n"))
+            self.line(&format!("file: {name} file_size: {}\n", text.len()))
         } else {
             // split rather than lines preserves trailing empty lines. A payload
             // cannot forge a record header, even with embedded newline/tag
@@ -260,28 +342,29 @@ impl Transcript<'_> {
     }
 
     fn message(&mut self, message: &tau_proto::MessageItem) -> Result<(), ArtifactError> {
-        self.line(&format!(
-            "message role={:?} phase={:?}\n",
-            message.role, message.phase
-        ))?;
+        let mut header = format!("message role={:?}", message.role);
+        if let Some(phase) = message.phase {
+            header.push_str(&format!(" phase={phase:?}"));
+        }
+        self.header(&header)?;
         for part in &message.content {
             match part {
-                ContentPart::Text { text } => self.payload("text", text, 8192)?,
+                ContentPart::Text { text } => self.payload("text", text, TEXT_PAYLOAD_BYTES)?,
                 ContentPart::SyntheticCompactionSummary { text } => {
-                    self.payload("generated-summary", text, 8192)?
+                    self.payload("generated-summary", text, TEXT_PAYLOAD_BYTES)?
                 }
                 ContentPart::HarnessInternalText {
                     text, authority, ..
                 } => self.payload(
                     &format!("historical-harness-internal authority={authority:?}"),
                     text,
-                    8192,
+                    TEXT_PAYLOAD_BYTES,
                 )?,
                 ContentPart::UrlCitation { citation } => {
                     self.payload(
                         "citation",
                         &serde_json::to_string(citation).map_err(|_| ArtifactError::Invalid)?,
-                        8192,
+                        TEXT_PAYLOAD_BYTES,
                     )?;
                 }
                 ContentPart::CitationMetadataInvalid => {
@@ -295,11 +378,22 @@ impl Transcript<'_> {
     fn result(&mut self, result: &tau_proto::ToolResultItem) -> Result<(), ArtifactError> {
         // This is the semantic provider text, not the duplicate raw extension
         // object. The independent journal replay cap bounds its source.
-        self.line(&format!(
-            "tool-result call={:?} type={:?} presentation={:?}\n",
-            result.call_id, result.tool_type, result.presentation
-        ))?;
-        self.payload("result", &result.render_provider_text(), 1024)?;
+        let mut header = format!(
+            "tool-result call={}",
+            metadata_value(result.call_id.as_ref())?
+        );
+        if result.tool_type != tau_proto::ToolType::Function {
+            header.push_str(&format!(" type={:?}", result.tool_type));
+        }
+        if result.presentation != tau_proto::ToolResultPresentation::ToolPayload {
+            header.push_str(&format!(" presentation={:?}", result.presentation));
+        }
+        self.header(&header)?;
+        self.payload(
+            "result",
+            &result.render_provider_text(),
+            RESULT_PAYLOAD_BYTES,
+        )?;
         if !result.provider_content.is_empty() {
             self.line(&format!(
                 "omitted: {} media parts (binary data and references not dereferenced)\n",
@@ -313,10 +407,15 @@ impl Transcript<'_> {
         match item {
             ContextItem::Message(message) => self.message(message),
             ContextItem::ToolCall(call) => {
-                self.line(&format!(
-                    "tool-call name={:?} type={:?} call={:?}\n",
-                    call.name, call.tool_type, call.call_id
-                ))?;
+                let mut header = format!(
+                    "tool-call name={} call={}",
+                    metadata_value(call.name.as_ref())?,
+                    metadata_value(call.call_id.as_ref())?
+                );
+                if call.tool_type != tau_proto::ToolType::Function {
+                    header.push_str(&format!(" type={:?}", call.tool_type));
+                }
+                self.header(&header)?;
                 let text = match &call.raw_arguments_json {
                     Some(raw) => raw.clone(),
                     None => match &call.arguments {
@@ -326,23 +425,58 @@ impl Transcript<'_> {
                         }
                     },
                 };
-                self.payload(
-                    "arguments (parsed structured arguments govern dispatch)",
-                    &text,
-                    1024,
-                )
+                self.payload("arguments", &text, ARGUMENT_PAYLOAD_BYTES)
             }
             ContextItem::ToolResult(result) => self.result(result),
-            ContextItem::ReasoningText(_) | ContextItem::Reasoning(_) => {
-                self.line("omitted: reasoning\n")
-            }
-            ContextItem::Compaction(_) => self.line("omitted: opaque provider compaction\n"),
+            ContextItem::ReasoningText(_) | ContextItem::Reasoning(_) => Ok(()),
+            ContextItem::Compaction(_) => self.header("omitted: opaque provider compaction"),
             ContextItem::UnknownProviderItem(_) => {
-                self.line("omitted: opaque unknown provider item\n")
+                self.header("omitted: opaque unknown provider item")
             }
             ContextItem::CompactionTrigger | ContextItem::LocalCompactionNarrative(_) => {
-                self.line("omitted: private compaction control\n")
+                self.header("omitted: private compaction control")
             }
         }
     }
+
+    /// Keeps node provenance beside its semantic item without a redundant
+    /// block.
+    fn header(&mut self, kind: &str) -> Result<(), ArtifactError> {
+        self.line(&format!("\n# {} {kind}\n", self.context))
+    }
+}
+
+/// Keeps ordinary identifiers bare without letting unusual provider IDs create
+/// transcript lines or ambiguous metadata fields.
+fn metadata_value(value: &str) -> Result<String, ArtifactError> {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-.:/".contains(&byte))
+    {
+        Ok(value.to_owned())
+    } else {
+        serde_json::to_string(value).map_err(|_| ArtifactError::Invalid)
+    }
+}
+
+/// Retains watch state and session identity, not runtime subscription
+/// bookkeeping. Only notification-level keys are removed; nested semantic state
+/// is untouched.
+fn watch_metadata(value: impl serde::Serialize) -> Result<serde_json::Value, ArtifactError> {
+    let mut value = serde_json::to_value(value).map_err(|_| ArtifactError::Invalid)?;
+    if let Some(fields) = value.as_object_mut() {
+        for key in [
+            "subscription_id",
+            "status_epoch",
+            "turn_generation",
+            "agent_prompt_id",
+        ] {
+            fields.remove(key);
+        }
+        if fields.get("initial") == Some(&serde_json::Value::Bool(false)) {
+            fields.remove("initial");
+        }
+    }
+    Ok(value)
 }

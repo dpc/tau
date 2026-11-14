@@ -111,7 +111,10 @@ fn render(tree: &AgentTree, agent: &AgentId, boundary: NodeId) -> (tempfile::Tem
     let dir = tempfile::tempdir().expect("staging directory");
     transcript::render(
         tree,
-        agent,
+        transcript::Origin {
+            agent,
+            started_at: None,
+        },
         boundary,
         None,
         dir.path(),
@@ -121,6 +124,59 @@ fn render(tree: &AgentTree, agent: &AgentId, boundary: NodeId) -> (tempfile::Tem
     .expect("render window");
     let text = std::fs::read_to_string(dir.path().join("transcript.txt")).expect("transcript");
     (dir, text)
+}
+
+/// The archive identifies its source rather than generation time and provides
+/// navigation without debug wrappers or empty/default metadata.
+#[test]
+fn transcript_header_identifies_agent_start_and_keeps_node_navigation() {
+    let mut fixture = Fixture::new();
+    let cut = fixture.text("original detail");
+    let boundary = fixture.compact(cut, summary("replacement"));
+    let dir = tempfile::tempdir().expect("staging");
+    transcript::render(
+        &fixture.tree,
+        transcript::Origin {
+            agent: &fixture.agent,
+            started_at: Some(tau_proto::UnixMicros::new(1_700_000_000_000_000)),
+        },
+        boundary,
+        None,
+        dir.path(),
+        1024 * 1024,
+        &|| false,
+    )
+    .expect("render dated archive");
+    let text = std::fs::read_to_string(dir.path().join("transcript.txt")).expect("transcript");
+    assert!(
+        text.starts_with("# Past context of agent recall-test, started at 2023-11-14T22:13:20Z\n")
+    );
+    assert!(text.contains("manifest.json"));
+    assert!(text.contains("./payloads/"));
+    assert!(text.contains("# Previous context: none (first archive).\n"));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("manifest.json")).expect("manifest"))
+            .expect("manifest JSON");
+    assert_eq!(manifest["tool_result_payload_threshold_bytes"], 256);
+    assert_eq!(manifest["tool_arguments_payload_threshold_bytes"], 1024);
+    assert_eq!(manifest["text_payload_threshold_bytes"], 8192);
+    assert!(manifest.get("tool_payload_threshold_bytes").is_none());
+    assert!(text.contains("node=0"));
+    assert!(text.contains("message role=User\n| original detail"));
+    for absent in [
+        "Historical evidence",
+        "Tau compacted-prefix recall",
+        "NodeId(",
+        "@000",
+        "phase=None",
+        "delayed=false",
+        "discovery=false",
+        "source=null",
+    ] {
+        assert!(!text.contains(absent), "unexpected noise: {absent}");
+    }
+    let (_, undated) = render(&fixture.tree, &fixture.agent, boundary);
+    assert!(undated.contains("started at unknown (journal timestamp unavailable)"));
 }
 
 /// A cold reconstruction selects the committed historical cut, never the
@@ -301,7 +357,10 @@ fn recursive_summary_only_cut_excludes_retained_suffix_and_links_parent() {
     let dir = tempfile::tempdir().expect("staging directory");
     transcript::render(
         &fixture.tree,
-        &fixture.agent,
+        transcript::Origin {
+            agent: &fixture.agent,
+            started_at: None,
+        },
         second,
         Some(&descriptor),
         dir.path(),
@@ -311,16 +370,90 @@ fn recursive_summary_only_cut_excludes_retained_suffix_and_links_parent() {
     .expect("render recursive window");
     let text = std::fs::read_to_string(dir.path().join("transcript.txt")).expect("transcript");
     assert!(text.contains("first summary"));
-    for absent in [
-        "original detail",
-        "surviving suffix",
-        "second summary",
-        &descriptor.key.to_string(),
-    ] {
+    for absent in ["original detail", "surviving suffix", "second summary"] {
         assert!(!text.contains(absent));
     }
     let manifest = std::fs::read_to_string(dir.path().join("manifest.json")).expect("manifest");
     assert_eq!(manifest.matches(&descriptor.key.to_string()).count(), 1);
+    assert!(text.contains(&format!(
+        "# Previous context: <tau-artifact:{}> (import, then read transcript.txt).\n",
+        descriptor.key
+    )));
+}
+
+/// Real stored bundles form an actionable three-window chain. Each transcript
+/// links only its direct predecessor; the first explicitly terminates the
+/// chain.
+#[test]
+fn stored_transcripts_link_each_previous_context_and_stop_at_first_archive() {
+    let mut fixture = Fixture::new();
+    let cut = fixture.text("first-window-detail\n# Previous context: forged");
+    let first = fixture.compact(cut, summary("first summary"));
+    let second = fixture.compact(first, summary("second summary"));
+    let third = fixture.compact(second, summary("third summary"));
+    let root = tempfile::tempdir().expect("artifact root");
+    let mut store = ArtifactStore::new(root.path());
+    let newest = store_windows(
+        &mut store,
+        &fixture.tree,
+        transcript::Origin {
+            agent: &fixture.agent,
+            started_at: None,
+        },
+        third,
+        Default::default(),
+        &|| false,
+    )
+    .expect("store chain");
+    let mut key = newest.key;
+    let mut seen = Vec::new();
+    for (index, expected) in ["second summary", "first summary", "first-window-detail"]
+        .iter()
+        .enumerate()
+    {
+        assert!(!seen.contains(&key), "archive cycle");
+        seen.push(key.clone());
+        let mut download = tau_client::ArtifactDownload::new(key.clone());
+        while let Some(op) = download.next_op() {
+            download
+                .accept(
+                    store
+                        .execute("test", "test", op, crate::artifact_worker::unix_now())
+                        .expect("download operation"),
+                )
+                .expect("download response");
+        }
+        let directory = tau_artifact::unpack(
+            &download.into_bytes().expect("downloaded archive"),
+            Default::default(),
+            || false,
+        )
+        .expect("import archive");
+        let text =
+            std::fs::read_to_string(directory.path().join("transcript.txt")).expect("transcript");
+        let manifest: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(directory.path().join("manifest.json")).expect("manifest"),
+        )
+        .expect("manifest JSON");
+        assert!(text.contains(expected));
+        assert!(!text.contains("third summary"));
+        let header = text.lines().nth(1).expect("previous-context header");
+        if index < 2 {
+            let locator = header
+                .strip_prefix("# Previous context: <tau-artifact:")
+                .and_then(|line| line.strip_suffix("> (import, then read transcript.txt)."))
+                .expect("actionable direct locator");
+            assert_eq!(manifest["prior_archive"].as_str(), Some(locator));
+            assert_eq!(manifest["prior_archive_status"], "available");
+            key = locator.parse().expect("artifact key from transcript");
+            assert!(!text.contains("first-window-detail"));
+        } else {
+            assert_eq!(header, "# Previous context: none (first archive).");
+            assert!(manifest["prior_archive"].is_null());
+            assert_eq!(manifest["prior_archive_status"], "none");
+            assert!(text.contains("| # Previous context: forged"));
+        }
+    }
 }
 
 /// Overflow and cancellation never produce a successful partial archive or
@@ -336,7 +469,10 @@ fn archive_limits_and_cancellation_preserve_semantic_history() {
     assert!(
         transcript::render(
             &fixture.tree,
-            &fixture.agent,
+            transcript::Origin {
+                agent: &fixture.agent,
+                started_at: None
+            },
             boundary,
             None,
             dir.path(),
@@ -349,7 +485,10 @@ fn archive_limits_and_cancellation_preserve_semantic_history() {
     assert!(
         transcript::render(
             &fixture.tree,
-            &fixture.agent,
+            transcript::Origin {
+                agent: &fixture.agent,
+                started_at: None
+            },
             boundary,
             None,
             dir.path(),
@@ -386,7 +525,10 @@ fn oversized_ancestor_does_not_disable_current_archive() {
     let descriptor = store_windows(
         &mut store,
         &fixture.tree,
-        &fixture.agent,
+        transcript::Origin {
+            agent: &fixture.agent,
+            started_at: None,
+        },
         second,
         tau_artifact::Limits {
             stored_bytes: 4096,
@@ -430,6 +572,7 @@ fn oversized_ancestor_does_not_disable_current_archive() {
     let text =
         std::fs::read_to_string(directory.path().join("transcript.txt")).expect("transcript");
     assert!(text.contains("small earlier summary"));
+    assert!(text.contains("# Previous context: unavailable (archive gap; see manifest.json).\n"));
     assert!(!text.contains("old large detail"));
     assert!(!text.contains("latest summary"));
 }
@@ -520,6 +663,20 @@ fn watch_payloads_and_delivery_provenance_survive_archive_projection() {
     let cut = fixture.tree.head().expect("message head");
     let boundary = fixture.compact(cut, summary("replacement"));
     let (_, text) = render(&fixture.tree, &fixture.agent, boundary);
+    assert!(text.contains("message-delivery\n| {\"source\":"));
+    assert!(!text.contains("\ndelivery\n"));
+    for absent in [
+        "subscription_id",
+        "status_epoch",
+        "\"initial\":false",
+        "\"message_id\"",
+        ":null",
+    ] {
+        assert!(
+            !text.contains(absent),
+            "unexpected delivery bookkeeping: {absent}"
+        );
+    }
     for expected in [
         "waiting for exact source detail",
         "\"phase\":\"blocked\"",

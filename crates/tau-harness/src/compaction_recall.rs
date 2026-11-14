@@ -84,13 +84,17 @@ impl RecallRequest {
                     return Err(RecallFailure::ReplayLimit);
                 }
                 let records = self.prefix.read().map_err(|_| RecallFailure::Unavailable)?;
+                let started_at = records.first().map(|record| record.recorded_at);
                 let tree = AgentTree::try_from_events(agent_id.clone(), &records)
                     .map_err(|_| RecallFailure::Unavailable)?;
                 drop(records);
                 store_windows(
                     store,
                     &tree,
-                    &self.agent_id,
+                    transcript::Origin {
+                        agent: &self.agent_id,
+                        started_at,
+                    },
                     self.boundary,
                     self.limits,
                     &cancelled,
@@ -106,7 +110,7 @@ impl RecallRequest {
 fn store_windows(
     store: &mut ArtifactStore,
     tree: &AgentTree,
-    agent_id: &AgentId,
+    origin: transcript::Origin<'_>,
     boundary: NodeId,
     limits: tau_artifact::Limits,
     cancelled: &impl Fn() -> bool,
@@ -127,7 +131,7 @@ fn store_windows(
         // Reserve small fixed space for adding one parent descriptor later.
         let render = transcript::render(
             tree,
-            agent_id,
+            origin,
             boundary,
             None,
             directory.path(),
