@@ -84,7 +84,7 @@ fn quota_status_fill_color_unknown_and_narrow_layout() {
         let unknown = state
             .status(&model, UnixMillis::new(NOW + SOFT_STALE_MS + 1))
             .expect("capability");
-        assert_eq!(unknown.glyph(), "?");
+        assert_eq!(unknown.glyph(), glyph);
         assert_eq!(unknown.style(), names::STATUS_QUOTA_UNKNOWN);
     }
 }
@@ -274,6 +274,130 @@ fn binding_and_window_staleness_remain_neutral() {
     assert_eq!(
         state.classify(&model, tau_proto::UnixMillis::new(NOW + HARD_STALE_MS + 1)),
         Some(QuotaPacing::Unknown)
+    );
+}
+
+/// Failed refreshes leave the current snapshot alone; missing replacements must
+/// likewise keep the last displayed fill without extending its real evidence
+/// age.
+#[test]
+fn last_known_fill_survives_missing_updates_and_expires_after_twelve_hours() {
+    let (mut state, model) = make_state(window(5_000, 5_000));
+    let initial = state.status(&model, UnixMillis::new(NOW)).expect("quota");
+    assert_eq!(initial.glyph(), "█ ");
+    assert_eq!(initial.pacing, QuotaPacing::Aligned);
+
+    let stale = state
+        .status(&model, UnixMillis::new(NOW + SOFT_STALE_MS + 1))
+        .expect("quota");
+    assert_eq!(stale.glyph(), "█ ");
+    assert_eq!(stale.style(), tau_themes::names::STATUS_QUOTA_UNKNOWN);
+
+    state.update(&HarnessProviderQuotaChanged {
+        provider: model.provider.clone(),
+        profile_epoch: state.current[&model.provider].profile_epoch.clone(),
+        sequence: tau_proto::ProviderQuotaSequence::new(3),
+        windows: Vec::new(),
+        route_bindings: Vec::new(),
+    });
+    let retention_ms = 12 * 60 * 60 * 1_000;
+    for elapsed in [HARD_STALE_MS + 1, retention_ms] {
+        let stale = state
+            .status(&model, UnixMillis::new(NOW + elapsed))
+            .expect("quota");
+        assert_eq!(stale.glyph(), "█ ");
+        assert_eq!(stale.pacing, QuotaPacing::Unknown);
+    }
+    assert_eq!(
+        state
+            .status(&model, UnixMillis::new(NOW + retention_ms + 1))
+            .expect("quota")
+            .glyph(),
+        "?"
+    );
+}
+
+/// Repaints cannot renew evidence; a real newer observation replaces the fill
+/// and a profile epoch change must not leak the previous account's display.
+#[test]
+fn retained_fill_tracks_real_observations_and_exact_identity() {
+    let (mut state, model) = make_state(window(5_000, 5_000));
+    state.status(&model, UnixMillis::new(NOW)).expect("quota");
+    let later = NOW + 60_000;
+    let mut sample = window(7_500, 5_000);
+    sample.usage_observed_at_unix_ms = UnixMillis::new(later);
+    let mut changed = HarnessProviderQuotaChanged {
+        provider: model.provider.clone(),
+        profile_epoch: state.current[&model.provider].profile_epoch.clone(),
+        sequence: tau_proto::ProviderQuotaSequence::new(3),
+        windows: vec![sample],
+        route_bindings: state.current[&model.provider].bindings.clone(),
+    };
+    changed.route_bindings[0].observed_at_unix_ms = UnixMillis::new(later);
+    state.update(&changed);
+    assert_eq!(
+        state
+            .status(&model, UnixMillis::new(later))
+            .expect("quota")
+            .glyph(),
+        "▌ "
+    );
+    let end = later + 12 * 60 * 60 * 1_000;
+    assert_eq!(
+        state
+            .status(&model, UnixMillis::new(end))
+            .expect("quota")
+            .glyph(),
+        "▌ "
+    );
+    assert_eq!(
+        state
+            .status(&ModelId::from("chatgpt/other"), UnixMillis::new(later))
+            .expect("capability")
+            .glyph(),
+        "?"
+    );
+    assert!(
+        state
+            .status(&ModelId::from("other/gpt-5.6-sol"), UnixMillis::new(later))
+            .is_none()
+    );
+
+    changed.profile_epoch = ProviderQuotaEpoch::parse("epoch-2").expect("epoch");
+    changed.windows.clear();
+    changed.route_bindings.clear();
+    state.update(&changed);
+    assert_eq!(
+        state
+            .status(&model, UnixMillis::new(later))
+            .expect("quota")
+            .glyph(),
+        "?"
+    );
+}
+
+/// A new explicit pool binding cannot reuse a fill from an incompatible pool,
+/// even if the provider, model, and account epoch have not changed.
+#[test]
+fn changed_pool_binding_discards_retained_fill() {
+    let (mut state, model) = make_state(window(5_000, 5_000));
+    state.status(&model, UnixMillis::new(NOW)).expect("quota");
+    let current = &state.current[&model.provider];
+    let mut bindings = current.bindings.clone();
+    bindings[0].limit_ids = vec![ProviderQuotaLimitId::parse("different").expect("pool")];
+    state.update(&HarnessProviderQuotaChanged {
+        provider: model.provider.clone(),
+        profile_epoch: current.profile_epoch.clone(),
+        sequence: tau_proto::ProviderQuotaSequence::new(3),
+        windows: current.windows.clone(),
+        route_bindings: bindings,
+    });
+    assert_eq!(
+        state
+            .status(&model, UnixMillis::new(NOW))
+            .expect("quota")
+            .glyph(),
+        "?"
     );
 }
 

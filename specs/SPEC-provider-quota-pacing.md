@@ -2,10 +2,9 @@
 
 ## Record justification
 
-Quota behavior spans provider acquisition/reconciliation, protocol DTOs,
-harness-owned current-state validation and replay, and CLI pacing presentation.
-No one implementation area can state the complete ownership, ordering,
-freshness, and applicability contract coherently.
+Quota behavior spans provider acquisition and reconciliation, protocol DTOs,
+harness-owned current-state validation and replay, and CLI presentation, so no
+one area can coherently own the complete contract.
 
 Provider quota is ephemeral bounded current state, not per-response token usage,
 retry policy, credits, spend control, or transcript state. Provider adapters
@@ -21,8 +20,8 @@ The governing choice is
 ## Acquisition and ownership
 
 ChatGPT acquires a full account snapshot from authenticated `/wham/usage` and
-reconciles sparse in-band WebSocket `codex.rate_limits` events. The provider adapter owns upstream parsing and
-normalization. The built-in provider extension owns credentials, profile epochs,
+reconciles sparse in-band WebSocket `codex.rate_limits` events. The provider
+adapter owns upstream parsing and normalization. The built-in provider extension owns credentials, profile epochs,
 full-fetch coalescing, and sparse/full merging. It submits explicitly transient
 `provider.quota_replace_reported`, `provider.quota_patch_reported`, and
 `provider.quota_clear_reported` events through ordinary generic `Emit`
@@ -38,8 +37,7 @@ Unowned, invalid, dropped, or stale-generation reports produce no state change
 or canonical snapshot. Session lifecycle does not stale a still-current
 process-global provider connection: a deferred report commits and may update
 current state after exact connection/instance revalidation. Reports and canonical
-snapshots stay out of semantic
-journals and cold replay; runtime debug records retain committed events. Late
+snapshots stay out of semantic journals and cold replay; runtime debug records retain committed events. Late
 subscribers receive only harness-sourced canonical current state, including an
 empty capability snapshot after clear or route loss. This flow implements
 [SPEC-peer-event-publication](SPEC-peer-event-publication.md).
@@ -67,9 +65,9 @@ an explicitly reported set means all listed pools apply.
 Every bound pool must be present. Only windows within five percent of 604,800
 seconds participate. When several applicable weekly constraints exist, the
 worst state wins and far-under is possible only when all are far-under. Missing,
-stale, or timing-untrusted members make the result unknown. Once the selected
+stale, or timing-untrusted members make pacing unknown. Once the selected
 model's provider has published quota current state, an absent binding or bound
-weekly window is likewise neutral unknown; it never becomes a colored claim.
+weekly window likewise prevents colored pacing.
 Providers with no quota current-state capability do not gain a quota chip.
 Once observed, provider quota capability lasts for the running harness.
 Clearing an account snapshot removes its windows and bindings but retains and
@@ -93,8 +91,8 @@ either `d > +22` or `u >= 87%`. A verified new reset cycle clears hysteresis.
 Relative server remaining time is preferred. Absolute reset time requires a
 fresh server-offset calibration; absolute/relative disagreement beyond five
 minutes is untrusted. Usage, timing, and applicability are colored only through
-15 minutes. After that, Tau shows neutral `?`, including after hard staleness.
-At or past reset, Tau shows neutral unknown and requests reconciliation; it never
+15 minutes. After that, pacing is neutral, including after hard staleness.
+At or past reset, Tau shows neutral pacing and requests reconciliation; it never
 fabricates a local zero-use rollover.
 
 ## Presentation
@@ -108,8 +106,15 @@ far under, blue for aligned, yellow for over, and red for danger.
 The `status.quota` theme style provides a contrasting background across the whole
 widget, including unfilled cells. Existing `status.quota.under`, `.aligned`,
 `.over`, `.danger`, and `.unknown` styles control the status foregrounds.
-Untrusted state is neutral `?`, never a quota-fill claim. Without color, fill
-shows remaining quota but does not convey schedule position.
+When fresh pacing is unavailable, the widget retains its last validated fill in
+the neutral unknown style for up to twelve hours from the oldest supporting
+usage or applicability observation. Missing replacements and failed refreshes
+do not erase it or renew its age. A newer validated display replaces it; a
+provider profile epoch change discards it. Retention is keyed by exact provider,
+model, and provider profile epoch and is display-only: it never supplies
+current-state, timing, pacing, or enforcement authority. Without such retained evidence, the widget shows `?`.
+Without color, fill shows last-known remaining quota but does not convey schedule
+position or freshness.
 The status bar drops this optional glyph before essential identity on
 narrow displays; its status priority is `50`, below identity, context, activity,
 description, and watcher elements and above optional debug elements. No playful

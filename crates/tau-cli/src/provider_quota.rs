@@ -7,8 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use tau_proto::{
-    HarnessProviderQuotaChanged, ModelId, ProviderName, ProviderQuotaEpoch, ProviderQuotaWindow,
-    ProviderQuotaWindowKey, QuotaWindowSeconds, SignedSeconds, UnixMillis, UnixSeconds,
+    HarnessProviderQuotaChanged, ModelId, ProviderName, ProviderQuotaEpoch, ProviderQuotaLimitId,
+    ProviderQuotaWindow, ProviderQuotaWindowKey, QuotaWindowSeconds, SignedSeconds, UnixMillis,
+    UnixSeconds,
 };
 
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -16,6 +17,7 @@ const WEEK_TOLERANCE: Duration = Duration::from_secs(7 * 24 * 60 * 60 * 5 / 100)
 const CLOCK_TOLERANCE: Duration = Duration::from_secs(5 * 60);
 const SOFT_STALE: Duration = Duration::from_secs(15 * 60);
 const HARD_STALE: Duration = Duration::from_secs(60 * 60);
+const DISPLAY_RETENTION: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// User-visible quota pacing classification.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -33,12 +35,22 @@ pub(crate) enum QuotaPacing {
     Unknown,
 }
 
-/// Weekly quota fill and pacing color from the same validated snapshot.
+/// Weekly quota fill with fresh pacing or a neutral last-known display.
 pub(crate) struct QuotaStatus {
     /// Worst pacing among all applicable weekly constraints.
     pub(crate) pacing: QuotaPacing,
     /// Smallest remaining quota across those constraints, or untrusted.
     remaining_basis_points: Option<u16>,
+}
+
+/// A previously validated fill, aged by its evidence rather than repaint time.
+struct RetainedFill {
+    /// Smallest remaining quota across the validated weekly constraints.
+    remaining_basis_points: u16,
+    /// Oldest usage or applicability observation supporting the fill.
+    observed_at: UnixMillis,
+    /// Exact applicable pools; a newly bound pool cannot inherit another fill.
+    limit_ids: Vec<ProviderQuotaLimitId>,
 }
 
 impl QuotaStatus {
@@ -91,6 +103,9 @@ struct HysteresisKey {
 pub(crate) struct QuotaPacingState {
     current: HashMap<ProviderName, CurrentQuota>,
     hysteresis: HashMap<HysteresisKey, QuotaPacing>,
+    /// Display-only evidence; never supplies pacing or provider quota
+    /// authority.
+    retained: HashMap<ModelId, RetainedFill>,
 }
 
 impl QuotaPacingState {
@@ -105,7 +120,22 @@ impl QuotaPacingState {
             .is_some_and(|current| current.profile_epoch != new_epoch)
         {
             self.hysteresis.retain(|key, _| key.provider != provider);
+            self.retained.retain(|model, _| model.provider != provider);
         }
+        self.retained.retain(|model, retained| {
+            model.provider != provider
+                || changed
+                    .route_bindings
+                    .iter()
+                    .find(|binding| binding.model == *model)
+                    .is_none_or(|binding| {
+                        binding.limit_ids.len() == retained.limit_ids.len()
+                            && binding
+                                .limit_ids
+                                .iter()
+                                .all(|limit| retained.limit_ids.contains(limit))
+                    })
+        });
         self.current.insert(
             provider,
             CurrentQuota {
@@ -126,17 +156,48 @@ impl QuotaPacingState {
         self.status(model, now_unix_ms).map(|status| status.pacing)
     }
 
-    /// Returns quota fill only when all schedule evidence is trustworthy.
+    /// Returns fresh pacing, or neutral last-known fill for up to twelve hours.
     pub(crate) fn status(
         &mut self,
         model: &ModelId,
         now_unix_ms: UnixMillis,
     ) -> Option<QuotaStatus> {
-        self.validated_status(model, now_unix_ms)
-            .map(|(pacing, remaining_basis_points)| QuotaStatus {
-                pacing,
-                remaining_basis_points,
-            })
+        let (pacing, mut remaining_basis_points) = self.validated_status(model, now_unix_ms)?;
+        if let Some(remaining) = remaining_basis_points {
+            let current = &self.current[&model.provider];
+            let binding = current
+                .bindings
+                .iter()
+                .find(|binding| binding.model == *model)?;
+            let observed_at = current
+                .windows
+                .iter()
+                .filter(|window| {
+                    binding.limit_ids.contains(&window.key.limit_id)
+                        && is_weekly(window.window_seconds)
+                })
+                .map(|window| window.usage_observed_at_unix_ms)
+                .chain(std::iter::once(binding.observed_at_unix_ms))
+                .min_by_key(|observed| observed.get())?;
+            self.retained.insert(
+                model.clone(),
+                RetainedFill {
+                    remaining_basis_points: remaining,
+                    observed_at,
+                    limit_ids: binding.limit_ids.clone(),
+                },
+            );
+        } else if let Some(retained) = self.retained.get(model) {
+            if age(retained.observed_at, now_unix_ms).is_some_and(|age| age <= DISPLAY_RETENTION) {
+                remaining_basis_points = Some(retained.remaining_basis_points);
+            } else {
+                self.retained.remove(model);
+            }
+        }
+        Some(QuotaStatus {
+            pacing,
+            remaining_basis_points,
+        })
     }
 
     fn validated_status(
