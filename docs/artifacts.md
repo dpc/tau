@@ -36,6 +36,22 @@ read before sending any clipboard bytes. Copying/listing does not refresh
 artifact retention. Bytes remain unchanged: no newline conversion, text
 normalization, transcoding or base64-as-text substitute.
 
+The export limit defaults to 16 MiB of original bytes for both raw MIME and
+copied-file exports. Change it in `cli.yaml` or a `cli.d/*.yaml` layer:
+
+```yaml
+clipboard_export_max_bytes: 134217728 # 128 MiB
+```
+
+The setting accepts integer byte counts from 0 through 536870912 (512 MiB); zero
+admits only empty originals. The limit excludes copied-file framing, does not
+change packet sizes, and applies to new CLI attachments. For oversized originals,
+Tau reports the actual size and configured limit before sending bytes to the
+terminal. Terminal and multiplexer limits are independent of Tau's limit.
+Exports buffer the entire original in memory and have a fixed 60-second lifetime
+covering download, transmission, and acknowledgment. Larger exports can need
+more memory or time out. The separate clipboard paste limits do not change.
+
 No options or filename are needed:
 
 - PNG/JPEG/GIF/WebP signatures select native image MIME writes, not files.
@@ -522,10 +538,10 @@ metadata are rejected. There is no discretionary sixteen-file limit: framing
 and the existing aggregate acquisition bound constrain admission.
 
 The existing 16 MiB acquisition cap includes **all bundle framing and bodies**;
-clipboard consumers retain a separate 16 MiB original limit even though general
-artifact storage supports larger originals. Neither cap is an
-OSC5522 requirement. Existing fixed acquisition/upload deadlines still apply,
-so slow SSH transfers can fail explicitly. Terminal file snapshots are ordinary
+clipboard export has a separate 16 MiB default limit on original bytes,
+configurable with `clipboard_export_max_bytes`. General artifact storage supports
+larger originals. Neither cap is an OSC5522 requirement. Existing fixed
+acquisition/upload deadlines still apply, so slow SSH transfers can fail explicitly. Terminal file snapshots are ordinary
 bounded filesystem reads, not atomic snapshots or a promise to interrupt a
 blocking filesystem syscall.
 

@@ -97,7 +97,12 @@ fn verified_download_waits_for_close_and_rejects_corrupt_originals() {
         let worker_rpc = rpc.clone();
         let (done, result) = mpsc::sync_channel(1);
         let worker = std::thread::spawn(move || {
-            let bytes = worker_rpc.download(key, Instant::now() + Duration::from_secs(3), || true);
+            let bytes = worker_rpc.download(
+                key,
+                tau_proto::ArtifactSize::new(16 * 1024 * 1024).expect("default clipboard limit"),
+                Instant::now() + Duration::from_secs(3),
+                || true,
+            );
             done.send(bytes).expect("test receiver remains alive");
         });
         let open = request(&mut reader);
@@ -128,11 +133,12 @@ fn verified_download_waits_for_close_and_rejects_corrupt_originals() {
         let close = request(&mut reader);
         assert!(matches!(close.op, ArtifactOp::Close { .. }));
         if corrupt {
-            assert!(
+            assert_eq!(
                 result
                     .recv_timeout(Duration::from_secs(1))
                     .expect("download completes")
-                    .is_err()
+                    .expect_err("corruption rejected"),
+                "Artifact download failed integrity verification"
             );
         } else {
             assert!(result.try_recv().is_err());
@@ -150,6 +156,81 @@ fn verified_download_waits_for_close_and_rejects_corrupt_originals() {
     }
 }
 
+/// An oversized original reports actual and allowed bytes before any Read,
+/// closes its pinned handle, and is readable unchanged under a larger budget.
+#[test]
+fn clipboard_download_reports_size_limit_and_honors_larger_budget() {
+    let bytes = vec![7; 16 * 1024 * 1024 + 1];
+    let descriptor =
+        ArtifactDescriptor::from_bytes(&bytes, tau_proto::ArtifactIdentity::LegacyPayload)
+            .expect("descriptor");
+    for limit in [16 * 1024 * 1024, bytes.len()] {
+        let (rpc, mut reader) = bridge();
+        let key = descriptor.key.clone();
+        let worker_rpc = rpc.clone();
+        let (done, result) = mpsc::sync_channel(1);
+        let worker = std::thread::spawn(move || {
+            done.send(worker_rpc.download(
+                key,
+                tau_proto::ArtifactSize::new(limit as u64).expect("limit"),
+                Instant::now() + Duration::from_secs(10),
+                || true,
+            ))
+            .expect("receiver");
+        });
+        let open = request(&mut reader);
+        reply(
+            &rpc,
+            open,
+            ArtifactValue::Opened {
+                read: "read".parse().expect("read ID"),
+                descriptor: descriptor.clone(),
+            },
+        );
+        if limit < bytes.len() {
+            let close = request(&mut reader);
+            assert!(
+                matches!(close.op, ArtifactOp::Close { .. }),
+                "no chunks read"
+            );
+            assert_eq!(
+                result
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("result")
+                    .expect_err("limit"),
+                "Clipboard export size 16777217 bytes exceeds clipboard_export_max_bytes limit of 16777216 bytes"
+            );
+        } else {
+            for (index, chunk) in bytes.chunks(tau_proto::ARTIFACT_CHUNK_BYTES).enumerate() {
+                let read = request(&mut reader);
+                let offset = index * tau_proto::ARTIFACT_CHUNK_BYTES;
+                assert!(
+                    matches!(read.op, ArtifactOp::Read { offset: n, .. } if n == offset as u64)
+                );
+                reply(
+                    &rpc,
+                    read,
+                    ArtifactValue::Chunk {
+                        offset: offset as u64,
+                        bytes: chunk.to_vec(),
+                        eof: offset + chunk.len() == bytes.len(),
+                    },
+                );
+            }
+            let close = request(&mut reader);
+            assert!(matches!(close.op, ArtifactOp::Close { .. }));
+            assert!(result.try_recv().is_err(), "Close precedes exposure");
+            reply(&rpc, close, ArtifactValue::Done);
+            let (downloaded, _) = result
+                .recv_timeout(Duration::from_secs(2))
+                .expect("result")
+                .expect("larger budget accepts original");
+            assert_eq!(downloaded, bytes);
+        }
+        worker.join().expect("download worker");
+    }
+}
+
 /// Completion retains only the current prefix's complete bounded page and never
 /// accepts a stale response merely because its correlation was valid.
 #[test]
@@ -158,8 +239,11 @@ fn completion_rejects_old_prefix_and_keeps_full_keys() {
     peer.set_read_timeout(Some(Duration::from_secs(2)))
         .expect("bounded test read");
     let writer = Arc::new(Mutex::new(UiWriter::new(ui, UiIoMeter::default())));
-    let (control, worker) =
-        ClipboardExport::spawn(writer, "session".parse().expect("valid session"));
+    let (control, worker) = ClipboardExport::spawn(
+        writer,
+        "session".parse().expect("valid session"),
+        tau_proto::ArtifactSize::new(16 * 1024 * 1024).expect("default clipboard limit"),
+    );
     let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(peer));
     let (_term, handle, _input) = tau_cli_term_raw::Term::new_virtual(
         80,

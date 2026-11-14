@@ -1416,9 +1416,16 @@ fn run_chat_session(
         tracing::enabled!(target: "tau_cli::delivery_memory", tracing::Level::TRACE)
             .then(|| Arc::new(DeliveryMemoryTracker::new()));
     let socket_delivery_memory = delivery_memory.clone();
+    // Fail fast on malformed UI configuration before starting workers that
+    // consume it. Silently falling back would hide broken bindings or colors.
+    let dirs = path_tau_config_settings::TauDirs::default();
+    let (settings, theme) = load_terminal_configuration(&dirs)?;
     let (paste_upload, paste_worker) = paste_upload::PasteUpload::spawn(writer.clone());
-    let (clipboard_export, clipboard_worker) =
-        clipboard_export::ClipboardExport::spawn(writer.clone(), session_id.clone());
+    let (clipboard_export, clipboard_worker) = clipboard_export::ClipboardExport::spawn(
+        writer.clone(),
+        session_id.clone(),
+        settings.clipboard_export_max_bytes,
+    );
     let socket_reader = spawn_socket_reader(
         socket_reader_input,
         attach,
@@ -1450,13 +1457,6 @@ fn run_chat_session(
             .map(|(name, _)| *name)
             .chain(std::iter::once(EFFORT_COMMAND.0)),
     );
-    // Fail fast on a malformed `cli.yaml`. The fields here drive
-    // keybindings, prompt symbol, cursor shape, and theme — silently
-    // falling back to defaults would leave the user with broken
-    // keybindings or unreadable colors and no clue why. Refuse to
-    // start the TUI instead.
-    let dirs = path_tau_config_settings::TauDirs::default();
-    let (settings, theme) = load_terminal_configuration(&dirs)?;
     let prompt = crate::theme::active_prompt_marker(&theme, &settings.prompt_symbol, None);
     let cwd = std::env::current_dir()?;
     let home_dir = dirs::home_dir();

@@ -4,15 +4,19 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use crate::clipboard_export::ClipboardExport;
-use crate::{InputMessage, RawEvent, TermHandle};
+use crate::{ClipboardExportLimit, InputMessage, RawEvent, TermHandle};
 
 impl TermHandle {
     /// Reserves one export before download, bound to this live terminal owner.
     ///
     /// Capability is not permission: only a correlated terminal ACK confirms
     /// publication. Ctrl-C, foreground handoff and attachment shutdown revoke
-    /// this ID.
-    pub fn reserve_clipboard_export(&self) -> Result<u64, &'static str> {
+    /// this ID. `max_bytes` bounds original bytes, excluding copied-file
+    /// framing, and is fixed until this reservation retires.
+    pub fn reserve_clipboard_export(
+        &self,
+        max_bytes: ClipboardExportLimit,
+    ) -> Result<u64, &'static str> {
         let mut st = self.lock();
         if st.terminal.external_paused
             || st.terminal.input_shutdown
@@ -31,7 +35,7 @@ impl TermHandle {
         {
             return Err("Clipboard busy; wait or press Ctrl-C before exporting");
         }
-        let export = ClipboardExport::new(Instant::now());
+        let export = ClipboardExport::new(Instant::now(), max_bytes);
         let token = export.token;
         st.terminal.clipboard_export = Some(export);
         drop(st);
@@ -121,7 +125,7 @@ impl TermHandle {
     }
 
     /// Retires a failed download only if it still owns the reservation.
-    pub fn fail_clipboard_export(&self, token: u64, notice: &'static str) {
+    pub fn fail_clipboard_export(&self, token: u64, notice: impl Into<String>) {
         let mut st = self.lock();
         if !st
             .terminal
@@ -172,10 +176,12 @@ impl TermHandle {
 
     /// Surfaces a fixed, content-free clipboard diagnostic through the input
     /// owner.
-    pub fn export_notice(&self, notice: &'static str) {
+    pub fn export_notice(&self, notice: impl Into<String>) {
         let _ = self
             .input_tx
-            .send(InputMessage::Raw(RawEvent::ClipboardExportNotice(notice)));
+            .send(InputMessage::Raw(RawEvent::ClipboardExportNotice(
+                notice.into(),
+            )));
     }
 
     /// Queues tiny lifecycle controls without blocking cancellation behind bulk

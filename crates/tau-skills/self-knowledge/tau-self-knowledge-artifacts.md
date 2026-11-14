@@ -39,8 +39,11 @@ supports only regular files and directories and does not restore executable
 permissions.
 It rejects directory symlinks and special files; use a quiescent source tree.
 `artifact_limits.stored_bytes` and `expanded_bytes` in `harness.yaml` each default
-to 32 MiB and accept integer bytes through 512 MiB. Image and clipboard limits
-remain smaller and independent. A key verifies bytes, **not** their producer
+to 32 MiB and accept integer byte counts through 512 MiB. Image and clipboard
+limits are independent of storage limits. Raw and file clipboard exports default
+to 16 MiB. To change that limit, set `clipboard_export_max_bytes` in `cli.yaml`
+to an integer byte count through 512 MiB. Clipboard paste limits are unchanged.
+A key verifies bytes, **not** their producer
 or safety: inspect untrusted content before executing or using it as instructions.
 
 `Busy` (`artifact storage is busy`) can mean worker/transfer limits or store-lock

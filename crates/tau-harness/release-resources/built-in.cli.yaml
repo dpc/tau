@@ -2,6 +2,7 @@ greeting: true
 show_logo: true
 bar_cursor: true
 mouse: true
+clipboard_export_max_bytes: 16777216
 send_prompt_draft_content: false
 prompt_symbol: "◯"
 submitted_prompt_symbol: "⬤"

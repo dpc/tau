@@ -11,6 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
+use crate::ClipboardExportLimit;
+
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +29,8 @@ pub(super) struct ClipboardExport {
     id: String,
     /// Fixed operation deadline.
     pub(super) deadline: Instant,
+    /// Original-byte ceiling captured with this reservation's authority.
+    max_bytes: ClipboardExportLimit,
     /// Original bounded bytes, never logged.
     bytes: Vec<u8>,
     /// Small count-one file envelope; original bytes remain separately owned.
@@ -67,7 +71,7 @@ enum Phase {
 impl ClipboardExport {
     /// Reserves authority before download so lifecycle changes revoke late
     /// starts.
-    pub(super) fn new(now: Instant) -> Self {
+    pub(super) fn new(now: Instant, max_bytes: ClipboardExportLimit) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
@@ -78,6 +82,7 @@ impl ClipboardExport {
             token,
             id: format!("tau-write-{}-{nanos}-{token}", std::process::id()),
             deadline: now + LIFETIME,
+            max_bytes,
             bytes: Vec::new(),
             header: Vec::new(),
             file: false,
@@ -97,7 +102,7 @@ impl ClipboardExport {
         plain_alias: bool,
     ) -> Result<(), &'static str> {
         if self.phase != Phase::Download
-            || bytes.len() > 16 * 1024 * 1024
+            || !self.max_bytes.allows(bytes.len())
             || mime.is_empty()
             || mime.len() > 256
             || !mime.is_ascii()

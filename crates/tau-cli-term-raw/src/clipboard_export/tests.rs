@@ -8,10 +8,17 @@ use crate::{CursorShape, Event, RawEvent, Term, TermHandle};
 /// original beyond the raw cap once framing is added, without aliases.
 #[test]
 fn file_packets_preserve_bundle_and_never_use_raw_family() {
-    for size in [0, 1, 4095, 4096, 16 * 1024 * 1024] {
+    for (size, limit) in [
+        (0, 16 * 1024 * 1024),
+        (1, 16 * 1024 * 1024),
+        (4095, 16 * 1024 * 1024),
+        (4096, 16 * 1024 * 1024),
+        (16 * 1024 * 1024, 16 * 1024 * 1024),
+        (16 * 1024 * 1024 + 1, 32 * 1024 * 1024),
+    ] {
         let body: Vec<_> = (0..size).map(|n| (n % 251) as u8).collect();
         let name = crate::ClipboardFileName::new("x".repeat(255)).expect("maximum basename");
-        let mut export = ClipboardExport::new(Instant::now());
+        let mut export = ClipboardExport::new(Instant::now(), ClipboardExportLimit::new(limit));
         assert!(
             export
                 .id
@@ -61,7 +68,7 @@ fn file_packets_preserve_bundle_and_never_use_raw_family() {
         assert_eq!(decoded, expected);
         assert!(export.bytes.is_empty() && export.header.is_empty());
     }
-    let mut export = ClipboardExport::new(Instant::now());
+    let mut export = ClipboardExport::new(Instant::now(), ClipboardExportLimit::default());
     let name = crate::ClipboardFileName::new("file".into()).expect("safe basename");
     assert!(
         export
@@ -71,11 +78,44 @@ fn file_packets_preserve_bundle_and_never_use_raw_family() {
     assert!(!export.ready());
 }
 
+/// A reservation captures the caller's byte budget for both raw and file
+/// writes; a new reservation can use a different budget without leaking one.
+#[test]
+fn reservation_budget_controls_file_and_raw_admission() {
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let (_term, handle, _input) =
+        Term::new_virtual(80, 24, "> ", Box::new(Capture(output)), CursorShape::Bar);
+    native(&handle);
+    let name = crate::ClipboardFileName::new("file".into()).expect("basename");
+    let token = handle
+        .reserve_clipboard_export(ClipboardExportLimit::new(8))
+        .expect("reservation");
+    assert!(
+        handle
+            .supply_clipboard_file_export(token, vec![0; 9], &name)
+            .is_err()
+    );
+    assert!(
+        handle
+            .supply_clipboard_export(token, vec![0; 9], "text/plain", false)
+            .is_err()
+    );
+    assert!(handle.cancel_clipboard_export());
+    native(&handle);
+    let token = handle
+        .reserve_clipboard_export(ClipboardExportLimit::new(9))
+        .expect("new reservation");
+    handle
+        .supply_clipboard_file_export(token, vec![0; 9], &name)
+        .expect("exact budget");
+    assert!(handle.cancel_clipboard_export());
+}
+
 /// File completion requires exactly its own schema, correlation and commit;
 /// raw/private MIME traffic cannot acknowledge or turn into a file offer.
 #[test]
 fn file_replies_are_strict_and_raw_private_mime_stays_raw() {
-    let mut export = ClipboardExport::new(Instant::now());
+    let mut export = ClipboardExport::new(Instant::now(), ClipboardExportLimit::default());
     let name = crate::ClipboardFileName::new("file".into()).expect("safe basename");
     export.supply_file(vec![], &name).expect("empty original");
     let done = format!("5522;type=write-file:id={}:status=DONE", export.id);
@@ -112,7 +152,7 @@ fn file_replies_are_strict_and_raw_private_mime_stays_raw() {
     export.deadline = Instant::now();
     assert!(export.receive(done.as_bytes()).is_none());
 
-    let mut raw = ClipboardExport::new(Instant::now());
+    let mut raw = ClipboardExport::new(Instant::now(), ClipboardExportLimit::default());
     raw.supply(
         b"TAUFILES\0".to_vec(),
         "application/vnd.tau.file-export-v1",
@@ -153,7 +193,7 @@ fn file_reservations_cancel_and_expire_without_raw_fallback() {
     native(&handle);
     let name = crate::ClipboardFileName::new("file".into()).expect("safe basename");
     let token = handle
-        .reserve_clipboard_export()
+        .reserve_clipboard_export(ClipboardExportLimit::default())
         .expect("native reservation");
     assert!(handle.cancel_clipboard_export());
     assert!(
@@ -163,7 +203,7 @@ fn file_reservations_cancel_and_expire_without_raw_fallback() {
     );
     native(&handle);
     let token = handle
-        .reserve_clipboard_export()
+        .reserve_clipboard_export(ClipboardExportLimit::default())
         .expect("native reservation");
     handle
         .supply_clipboard_file_export(token, vec![1, 2, 3], &name)
@@ -232,7 +272,7 @@ fn next(term: &Term) -> Event {
 fn packets_preserve_originals_and_bound_each_write() {
     for size in [0, 1, 2, 4095, 4096, 8191, 16 * 1024 * 1024] {
         let bytes: Vec<_> = (0..size).map(|n| (n % 251) as u8).collect();
-        let mut export = ClipboardExport::new(Instant::now());
+        let mut export = ClipboardExport::new(Instant::now(), ClipboardExportLimit::default());
         export
             .supply(bytes.clone(), "application/octet-stream", false)
             .expect("bounded original");
@@ -265,7 +305,7 @@ fn packets_preserve_originals_and_bound_each_write() {
 /// return).
 #[test]
 fn acknowledgments_require_writer_identity_and_commit_admission() {
-    let mut export = ClipboardExport::new(Instant::now());
+    let mut export = ClipboardExport::new(Instant::now(), ClipboardExportLimit::default());
     export
         .supply(b"hello".to_vec(), "text/plain;charset=utf-8", true)
         .expect("bounded text");
@@ -365,7 +405,7 @@ fn cancel_inflight(file: bool) {
     );
     native(&handle);
     let token = handle
-        .reserve_clipboard_export()
+        .reserve_clipboard_export(ClipboardExportLimit::default())
         .expect("native reservation");
     if file {
         handle
@@ -396,7 +436,11 @@ fn cancel_inflight(file: bool) {
     assert!(handle.cancel_clipboard_export());
     assert!(!handle.clipboard_export_live(token));
     native(&handle);
-    assert!(handle.reserve_clipboard_export().is_err());
+    assert!(
+        handle
+            .reserve_clipboard_export(ClipboardExportLimit::default())
+            .is_err()
+    );
     release.send(()).expect("release blocked writer");
     handle.redraw_sync();
     assert!(!handle.lock().terminal.clipboard_export_inflight);
@@ -480,16 +524,20 @@ fn lifecycle_revokes_reserved_downloads() {
         Term::new_virtual(80, 24, "> ", Box::new(io::sink()), CursorShape::Bar);
     native(&handle);
     let token = handle
-        .reserve_clipboard_export()
+        .reserve_clipboard_export(ClipboardExportLimit::default())
         .expect("native reservation");
     term.pause_for_external_with_release(|| Ok(()))
         .expect("synthetic handoff");
     assert!(!handle.clipboard_export_live(token));
-    assert!(handle.reserve_clipboard_export().is_err());
+    assert!(
+        handle
+            .reserve_clipboard_export(ClipboardExportLimit::default())
+            .is_err()
+    );
     handle.lock().terminal.external_paused = false;
     native(&handle);
     let token = handle
-        .reserve_clipboard_export()
+        .reserve_clipboard_export(ClipboardExportLimit::default())
         .expect("native reservation");
     handle.request_input_shutdown();
     assert!(!handle.clipboard_export_live(token));
@@ -504,7 +552,9 @@ fn focus_changes_preserve_download_and_ack_ownership() {
         let (term, handle, input) =
             Term::new_virtual(80, 24, "> ", Box::new(io::sink()), CursorShape::Bar);
         native(&handle);
-        let token = handle.reserve_clipboard_export().expect("reservation");
+        let token = handle
+            .reserve_clipboard_export(ClipboardExportLimit::default())
+            .expect("reservation");
         let (wake, retired) = mpsc::sync_channel(1);
         handle
             .watch_clipboard_export(token, wake)
@@ -562,7 +612,11 @@ fn focus_changes_preserve_download_and_ack_ownership() {
                 );
                 assert!(handle.clipboard_export_live(token));
                 assert!(handle.lock().editor.clipboard.native_available());
-                assert!(handle.reserve_clipboard_export().is_err());
+                assert!(
+                    handle
+                        .reserve_clipboard_export(ClipboardExportLimit::default())
+                        .is_err()
+                );
                 assert!(matches!(retired.try_recv(), Err(mpsc::TryRecvError::Empty)));
             }
         }
@@ -604,7 +658,7 @@ fn native_denial_is_a_directed_notice_without_fallback() {
         Term::new_virtual(80, 24, "> ", Box::new(io::sink()), CursorShape::Bar);
     native(&handle);
     let token = handle
-        .reserve_clipboard_export()
+        .reserve_clipboard_export(ClipboardExportLimit::default())
         .expect("native reservation");
     let id = handle
         .lock()
@@ -634,7 +688,7 @@ fn retirement_registration_is_atomic_with_cancellation() {
         Term::new_virtual(80, 24, "> ", Box::new(io::sink()), CursorShape::Bar);
     native(&handle);
     let token = handle
-        .reserve_clipboard_export()
+        .reserve_clipboard_export(ClipboardExportLimit::default())
         .expect("native reservation");
     let (wake, receiver) = mpsc::sync_channel(1);
     handle
@@ -647,7 +701,9 @@ fn retirement_registration_is_atomic_with_cancellation() {
         .expect("retirement wakes observer");
     assert!(handle.watch_clipboard_export(token, wake.clone()).is_err());
     native(&handle);
-    let next = handle.reserve_clipboard_export().expect("next reservation");
+    let next = handle
+        .reserve_clipboard_export(ClipboardExportLimit::default())
+        .expect("next reservation");
     assert!(handle.cancel_clipboard_export());
     assert!(handle.watch_clipboard_export(next, wake).is_err());
 }
@@ -708,7 +764,7 @@ fn done_before_flush(file: bool) {
     );
     native(&handle);
     let token = handle
-        .reserve_clipboard_export()
+        .reserve_clipboard_export(ClipboardExportLimit::default())
         .expect("native reservation");
     let id = handle
         .lock()
@@ -742,7 +798,11 @@ fn done_before_flush(file: bool) {
             matches!(next(&term), Event::FocusChanged { focused: actual } if actual == focused)
         );
         assert!(handle.clipboard_export_live(token));
-        assert!(handle.reserve_clipboard_export().is_err());
+        assert!(
+            handle
+                .reserve_clipboard_export(ClipboardExportLimit::default())
+                .is_err()
+        );
     }
     let family = if file { "write-file" } else { "write" };
     input
@@ -757,8 +817,16 @@ fn done_before_flush(file: bool) {
     };
     assert!(matches!(next(&term), Event::Notice(notice) if notice.contains(expected)));
     assert!(!handle.clipboard_export_live(token));
-    assert!(handle.reserve_clipboard_export().is_err());
+    assert!(
+        handle
+            .reserve_clipboard_export(ClipboardExportLimit::default())
+            .is_err()
+    );
     release.send(()).expect("release commit flush");
     handle.redraw_sync();
-    assert!(handle.reserve_clipboard_export().is_ok());
+    assert!(
+        handle
+            .reserve_clipboard_export(ClipboardExportLimit::default())
+            .is_ok()
+    );
 }

@@ -132,18 +132,43 @@ impl Rpc {
     pub(super) fn download(
         &self,
         key: tau_proto::ArtifactKey,
+        max_bytes: tau_proto::ArtifactSize,
         deadline: Instant,
         live: impl Fn() -> bool,
-    ) -> Result<(Vec<u8>, tau_proto::ArtifactIdentity), &'static str> {
-        let mut download = tau_client::ArtifactDownload::new(key);
+    ) -> Result<(Vec<u8>, tau_proto::ArtifactIdentity), String> {
+        let mut download = tau_client::ArtifactDownload::with_max_bytes(key.clone(), max_bytes);
         let result = (|| {
             while let Some(op) = download.next_op() {
                 let value = self.request(op, deadline, &live)?;
-                download
-                    .accept(value)
-                    .map_err(|_| "Artifact download failed verification")?;
+                // Still pass the response to the verifier so it retains Close
+                // authority even when the original exceeds this consumer's cap.
+                let exceeded = match &value {
+                    ArtifactValue::Opened { read, descriptor }
+                        if tau_proto::artifact_identifier(read)
+                            && descriptor.key == key
+                            && descriptor.size.get() > max_bytes.get() =>
+                    {
+                        Some(descriptor.size.get())
+                    }
+                    _ => None,
+                };
+                if let Err(error) = download.accept(value) {
+                    if let Some(size) = exceeded {
+                        return Err(format!(
+                            "Clipboard export size {size} bytes exceeds clipboard_export_max_bytes limit of {} bytes",
+                            max_bytes.get()
+                        ));
+                    }
+                    return Err(match error {
+                        tau_proto::ArtifactError::Integrity => {
+                            "Artifact download failed integrity verification"
+                        }
+                        _ => "Artifact download returned an invalid response",
+                    }
+                    .to_owned());
+                }
             }
-            Ok::<_, &'static str>(())
+            Ok::<_, String>(())
         })();
         if let Err(error) = result {
             if let Some(close) = download.close_op() {
@@ -159,7 +184,7 @@ impl Rpc {
         download
             .into_bytes()
             .map(|bytes| (bytes, identity))
-            .map_err(|_| "Artifact download was not verified and closed")
+            .map_err(|_| "Artifact download was not verified and closed".to_owned())
     }
 
     /// Best-effort close on cancellation; the harness also expires/disconnects

@@ -53,11 +53,17 @@ pub(super) struct ClipboardExport {
     rpc: Arc<Rpc>,
     /// Prevents queued exports from multiplying while a download unwinds.
     exporting: Arc<AtomicBool>,
+    /// Validated startup budget shared by download and terminal admission.
+    max_bytes: tau_proto::ArtifactSize,
 }
 
 impl ClipboardExport {
     /// Starts one worker; all RPC writes and waits remain off the UI loop.
-    pub(super) fn spawn(writer: WriterHandle, session: SessionId) -> (Self, JoinHandle<()>) {
+    pub(super) fn spawn(
+        writer: WriterHandle,
+        session: SessionId,
+        max_bytes: tau_proto::ArtifactSize,
+    ) -> (Self, JoinHandle<()>) {
         let (wake, receiver) = mpsc::sync_channel(1);
         let state = Arc::new(Mutex::new(State::default()));
         let rpc = Arc::new(Rpc::new(writer, session));
@@ -67,6 +73,7 @@ impl ClipboardExport {
             state,
             rpc,
             exporting,
+            max_bytes,
         };
         let worker = handle.clone();
         let join = std::thread::spawn(move || worker.run(receiver));
@@ -121,7 +128,9 @@ impl ClipboardExport {
         {
             return Err("Clipboard export worker busy; retry after the previous request settles");
         }
-        let token = match term.reserve_clipboard_export() {
+        let token = match term.reserve_clipboard_export(tau_cli_term::ClipboardExportLimit::new(
+            self.max_bytes.get(),
+        )) {
             Ok(token) => token,
             Err(error) => {
                 self.exporting.store(false, Ordering::Release);
@@ -222,25 +231,28 @@ impl ClipboardExport {
             return;
         }
         let deadline = Instant::now() + Duration::from_secs(50);
-        let result =
-            self.rpc
-                .download(export.key.clone(), deadline, || {
-                    export.term.clipboard_export_live(export.token)
-                })
-                .and_then(|(bytes, identity)| {
-                    match selection::Selection::select(&export.key, export.mode, &bytes, &identity)?
-                    {
-                        selection::Selection::File(name) => export
-                            .term
-                            .supply_clipboard_file_export(export.token, bytes, &name),
-                        selection::Selection::Raw(media) => export.term.supply_clipboard_export(
+        let result = self
+            .rpc
+            .download(export.key.clone(), self.max_bytes, deadline, || {
+                export.term.clipboard_export_live(export.token)
+            })
+            .and_then(|(bytes, identity)| {
+                match selection::Selection::select(&export.key, export.mode, &bytes, &identity)? {
+                    selection::Selection::File(name) => export
+                        .term
+                        .supply_clipboard_file_export(export.token, bytes, &name)
+                        .map_err(str::to_owned),
+                    selection::Selection::Raw(media) => export
+                        .term
+                        .supply_clipboard_export(
                             export.token,
                             bytes,
                             &media.mime,
                             media.plain_alias,
-                        ),
-                    }
-                });
+                        )
+                        .map_err(str::to_owned),
+                }
+            });
         if let Err(error) = result {
             export.term.fail_clipboard_export(export.token, error);
         }

@@ -1935,6 +1935,40 @@ fn cli_settings_mouse_defaults_true() {
     assert!(CliSettings::built_in().mouse);
 }
 
+/// Clipboard exports keep their 16 MiB default, accept a layered 128 MiB
+/// override, and reject values outside the artifact protocol object range.
+#[test]
+fn cli_settings_clipboard_export_limit_defaults_layers_and_bounds() {
+    assert_eq!(
+        CliSettings::built_in().clipboard_export_max_bytes.get(),
+        16 * 1024 * 1024
+    );
+    let td = TempDir::new().expect("tempdir");
+    let dir = td.path();
+    std::fs::create_dir_all(dir.join("cli.d")).expect("create layers");
+    std::fs::write(
+        dir.join("cli.d/10-clipboard.yaml"),
+        "clipboard_export_max_bytes: 134217728\n",
+    )
+    .expect("write layer");
+    let dirs = dirs_with_config(dir);
+    assert_eq!(
+        load_cli_settings_in(&dirs)
+            .expect("valid override")
+            .clipboard_export_max_bytes
+            .get(),
+        128 * 1024 * 1024
+    );
+    for value in ["-1", "536870913", "1.5", "null"] {
+        std::fs::write(
+            dir.join("cli.d/10-clipboard.yaml"),
+            format!("clipboard_export_max_bytes: {value}\n"),
+        )
+        .expect("write invalid layer");
+        assert!(load_cli_settings_in(&dirs).is_err(), "{value}");
+    }
+}
+
 /// Ensures prompt-draft content stays disabled by default and that a normal
 /// cli.d layer can explicitly enable it for one CLI process.
 #[test]

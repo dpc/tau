@@ -416,6 +416,11 @@ pub struct CliSettings {
     /// not a runtime `:set` option because terminal feature ownership is
     /// acquired when the CLI starts.
     pub mouse: bool,
+    /// Maximum original bytes exported to the clipboard, for raw and
+    /// copied-file writes. Defaults to 16 MiB and cannot exceed the
+    /// artifact object ceiling.
+    #[serde(deserialize_with = "deserialize_clipboard_export_max_bytes")]
+    pub clipboard_export_max_bytes: tau_proto::ArtifactSize,
     /// Whether prompt-draft liveness events include the current prompt buffer.
     ///
     /// This static `cli.yaml` setting defaults to false. It is intentionally
@@ -469,6 +474,26 @@ pub struct CliSettings {
     /// `built-in.cli-bindings.yaml` underneath the user's bindings.
     #[serde(default)]
     pub bind: HashMap<String, CliBindingAction>,
+}
+
+/// Rejects fractional and coerced scalar values before applying the artifact
+/// object bound; the config deserializer otherwise truncates floats to u64.
+fn deserialize_clipboard_export_max_bytes<'de, D>(
+    deserializer: D,
+) -> Result<tau_proto::ArtifactSize, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let bytes = value.as_u64().ok_or_else(|| {
+        D::Error::custom("clipboard_export_max_bytes must be an integer byte count")
+    })?;
+    tau_proto::ArtifactSize::new(bytes).map_err(|_| {
+        D::Error::custom(format!(
+            "clipboard_export_max_bytes must not exceed {} bytes",
+            tau_proto::ARTIFACT_MAX_BYTES
+        ))
+    })
 }
 
 impl CliSettings {

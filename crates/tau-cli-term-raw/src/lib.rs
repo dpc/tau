@@ -16,11 +16,13 @@
 mod block_layout_state;
 mod clipboard_export;
 mod clipboard_export_handle;
+mod clipboard_export_limit;
 mod clipboard_fence;
 mod clipboard_file_name;
 mod clipboard_files;
 mod clipboard_paste;
 mod pending_paste;
+pub use clipboard_export_limit::ClipboardExportLimit;
 pub use clipboard_file_name::ClipboardFileName;
 pub use clipboard_files::{ClipboardFiles, PasteArtifact};
 pub use clipboard_paste::PasteContent;
@@ -2399,7 +2401,7 @@ fn validate_osc1337_name(name: &str) -> Result<(), &'static str> {
 /// Raw terminal events from crossterm or a virtual test input channel.
 pub enum RawEvent {
     /// Payload-free export outcome from the bounded writer transaction.
-    ClipboardExportNotice(&'static str),
+    ClipboardExportNotice(String),
     /// Raw OSC body from the sole terminal reader; never logged.
     Osc(Vec<u8>),
     /// Private mode 5522 capability report mapped by the reader.
@@ -2813,7 +2815,7 @@ impl Term {
             };
 
             match raw {
-                RawEvent::ClipboardExportNotice(notice) => return Ok(Event::Notice(notice.into())),
+                RawEvent::ClipboardExportNotice(notice) => return Ok(Event::Notice(notice)),
                 RawEvent::Osc(body) => {
                     let notice = {
                         let mut st = self.handle.lock();
