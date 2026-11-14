@@ -2085,7 +2085,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
                             error.details.as_ref().expect("diagnostic"),
                             "body"
                         )
-                        .unwrap()
+                        .expect("oversized inspection diagnostic contains body")
                         .contains("inspection limit")
                     );
                     saw_oversized_error = true;
@@ -2711,16 +2711,16 @@ fn papercut_history_archive_binds_returned_read() {
     }));
     let read = rt
         .run_papercut_history(PapercutHistoryAction::List, &cbor_map(vec![]))
-        .unwrap();
+        .expect("list active papercut history");
     let args = archive_read_arguments(&read);
     active
         .borrow_mut()
         .as_mut()
-        .unwrap()
+        .expect("active papercut history exists before concurrent append")
         .extend_from_slice(line);
     assert!(
         rt.run_papercut_history(PapercutHistoryAction::Archive, &args)
-            .unwrap_err()
+            .expect_err("archive rejects stale generation")
             .contains("changed since")
     );
     assert_eq!(
@@ -2728,15 +2728,21 @@ fn papercut_history_archive_binds_returned_read() {
         2,
         "stale input must not issue archive RPC"
     );
-    assert_eq!(active.borrow().as_ref().unwrap(), &line.repeat(2));
+    assert_eq!(
+        active
+            .borrow()
+            .as_ref()
+            .expect("stale archive preserves active history"),
+        &line.repeat(2)
+    );
     let read = rt
         .run_papercut_history(PapercutHistoryAction::List, &cbor_map(vec![]))
-        .unwrap();
+        .expect("list updated papercut history");
     rt.run_papercut_history(
         PapercutHistoryAction::Archive,
         &archive_read_arguments(&read),
     )
-    .unwrap();
+    .expect("archive matching papercut history generation");
     assert!(active.borrow().is_none());
 }
 
@@ -2760,7 +2766,7 @@ fn papercut_history_archive_preserves_cas_after_validation() {
                 .active
                 .borrow_mut()
                 .as_mut()
-                .unwrap()
+                .expect("active history exists at injected archive race")
                 .extend_from_slice(&self.appended);
             self.inner.archive(expected_generation)
         }
@@ -2779,16 +2785,22 @@ fn papercut_history_archive_preserves_cas_after_validation() {
     }));
     let read = rt
         .run_papercut_history(PapercutHistoryAction::List, &cbor_map(vec![]))
-        .unwrap();
+        .expect("list papercut history before archive race");
     assert!(
         rt.run_papercut_history(
             PapercutHistoryAction::Archive,
             &archive_read_arguments(&read)
         )
-        .unwrap_err()
+        .expect_err("archive CAS rejects concurrent append")
         .contains("changed since")
     );
-    assert_eq!(active.borrow().as_ref().unwrap(), &line.repeat(2));
+    assert_eq!(
+        active
+            .borrow()
+            .as_ref()
+            .expect("failed CAS preserves appended history"),
+        &line.repeat(2)
+    );
 }
 
 /// Missing, malformed, duplicate and extra archive arguments fail before any
@@ -2852,7 +2864,7 @@ fn papercut_history_empty_read_and_archive() {
         }));
         let read = rt
             .run_papercut_history(PapercutHistoryAction::List, &cbor_map(vec![]))
-            .unwrap();
+            .expect("list empty papercut history");
         assert_eq!(
             rendered(&read),
             format!(
@@ -2865,7 +2877,7 @@ fn papercut_history_empty_read_and_archive() {
                 PapercutHistoryAction::Archive,
                 &archive_read_arguments(&read),
             )
-            .unwrap();
+            .expect("archive empty papercut history");
         assert_eq!(
             rendered(&result),
             if existed {
@@ -2899,7 +2911,13 @@ fn papercut_history_tools_separate_metadata_full_read_and_archive() {
         rendered(&list),
         format!(
             "generation: {}\ncount: 1\nformat: index: timestamp agent [session]\n\n1: 1970-01-01T00:00:01Z agent-one [session-one]\n",
-            blake3::hash(active.borrow().as_ref().unwrap()).to_hex()
+            blake3::hash(
+                active
+                    .borrow()
+                    .as_ref()
+                    .expect("listed papercut history remains active")
+            )
+            .to_hex()
         )
     );
     let CborValue::Map(mut arguments) = archive_read_arguments(&list) else {
@@ -2916,9 +2934,15 @@ fn papercut_history_tools_separate_metadata_full_read_and_archive() {
         read,
         text_result(
             papercut_history::format_markdown(
-                &papercut_history::parse_records(active.borrow().as_ref().unwrap()).unwrap()
+                &papercut_history::parse_records(
+                    active
+                        .borrow()
+                        .as_ref()
+                        .expect("read fixture history remains active")
+                )
+                .expect("parse valid papercut records")
             )
-            .unwrap()
+            .expect("format papercut records as markdown")
         )
     );
     assert_eq!(
@@ -2957,9 +2981,14 @@ fn papercut_history_archive_fails_closed_on_malformed_snapshot() {
         rt.run_papercut_history(
             PapercutHistoryAction::Archive,
             &archive_generation_arguments(
-                blake3::hash(active.borrow().as_ref().unwrap())
-                    .to_hex()
-                    .as_str()
+                blake3::hash(
+                    active
+                        .borrow()
+                        .as_ref()
+                        .expect("malformed history fixture exists")
+                )
+                .to_hex()
+                .as_str()
             )
         )
         .expect_err("malformed record"),
@@ -2976,9 +3005,14 @@ fn papercut_history_archive_fails_closed_on_malformed_snapshot() {
         rt.run_papercut_history(
             PapercutHistoryAction::Archive,
             &archive_generation_arguments(
-                blake3::hash(active.borrow().as_ref().unwrap())
-                    .to_hex()
-                    .as_str()
+                blake3::hash(
+                    active
+                        .borrow()
+                        .as_ref()
+                        .expect("unsupported schema fixture exists")
+                )
+                .to_hex()
+                .as_str()
             )
         )
         .expect_err("unsupported schema"),
@@ -3109,7 +3143,7 @@ fn papercut_read_selects_one_report_and_rejects_stale_or_invalid_indices() {
         .push(b'\n');
     assert!(
         rt.run_papercut_history(PapercutHistoryAction::Read, &CborValue::Map(args))
-            .unwrap_err()
+            .expect_err("read rejects stale generation")
             .contains("changed since")
     );
 }

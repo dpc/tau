@@ -112,7 +112,7 @@ impl HistoryReader {
         prefixes: Vec<AgentHistoryPrefix>,
     ) -> Result<Arc<AtomicBool>, ()> {
         self.outstanding
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < REQUEST_LIMIT).then_some(count + 1)
             })
             .map_err(|_| ())?;

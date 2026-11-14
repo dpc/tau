@@ -42,7 +42,7 @@ fn maximal_edit_snapshots_charge_bounded_diff_scratch_and_replay() {
 fn contextual_edit_scratch_and_suppressed_allocation_match_replay() {
     let mut trace = AllocationTrace::new();
     let mut edit = tau_proto::MessageEdited::new(
-        tau_proto::MessagePublisherId::parse("bridge").unwrap(),
+        tau_proto::MessagePublisherId::parse("bridge").expect("valid bridge publisher id"),
         tau_proto::MessageAgentTarget::new(agent_id().as_str()),
         tau_proto::MessageFactRef {
             publisher_extension_id: tau_proto::RawMessagePublisherId::new("bridge"),
@@ -74,7 +74,7 @@ fn equal_edit_invalid_reference_reserves_validation_and_retains_raw_sequence() {
     const RAW_BYTES: usize = 2 * 1_024 * 1_024;
     let mut trace = AllocationTrace::new();
     let mut edit = tau_proto::MessageEdited::new(
-        tau_proto::MessagePublisherId::parse("bridge").unwrap(),
+        tau_proto::MessagePublisherId::parse("bridge").expect("valid bridge publisher id"),
         tau_proto::MessageAgentTarget::new(agent_id().as_str()),
         tau_proto::MessageFactRef {
             publisher_extension_id: tau_proto::RawMessagePublisherId::new("x".repeat(RAW_BYTES)),

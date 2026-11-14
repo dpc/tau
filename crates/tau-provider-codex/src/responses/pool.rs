@@ -643,8 +643,9 @@ enum CachedSharedTurn {
 
 struct SharedTurnContext<'a, 'request> {
     // Owns the reserved key for the duration of one cached or fresh attempt.
-    // After `RetryFresh`, constructing the fresh context with the same key keeps
-    // the original reservation alive until `run_fresh` releases or abandons it.
+    // After `RetryFresh`, constructing the fresh context with the same key
+    // keeps the original reservation alive until `run_fresh` releases or
+    // abandons it.
     pool: &'a SharedWsPool,
     key: PoolKey,
     config: &'a ResponsesConfig,

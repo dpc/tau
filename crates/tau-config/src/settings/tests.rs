@@ -2803,27 +2803,30 @@ profiles:
     let expected_tags = serde_json::json!(["base:*", "shared:*", "group:*", "role:*", "profile:*"]);
     let expected_groups = serde_json::json!(["base", "shared", "group", "role", "profile"]);
     assert_eq!(
-        serde_json::to_value(&worker.disable_tool_tags).unwrap(),
+        serde_json::to_value(&worker.disable_tool_tags)
+            .expect("serialize merged disabled tool tags"),
         expected_tags
     );
     assert_eq!(
-        serde_json::to_value(&worker.enable_tool_tags).unwrap(),
+        serde_json::to_value(&worker.enable_tool_tags).expect("serialize merged enabled tool tags"),
         expected_tags
     );
     assert_eq!(
-        serde_json::to_value(&worker.disable_tool_groups).unwrap(),
+        serde_json::to_value(&worker.disable_tool_groups)
+            .expect("serialize merged disabled tool groups"),
         expected_groups
     );
     assert_eq!(
-        serde_json::to_value(&worker.enable_tool_groups).unwrap(),
+        serde_json::to_value(&worker.enable_tool_groups)
+            .expect("serialize merged enabled tool groups"),
         expected_groups
     );
     assert_eq!(
-        serde_json::to_value(&worker.disable_tools).unwrap(),
+        serde_json::to_value(&worker.disable_tools).expect("serialize merged disabled tools"),
         expected_groups
     );
     assert_eq!(
-        serde_json::to_value(&worker.enable_tools).unwrap(),
+        serde_json::to_value(&worker.enable_tools).expect("serialize merged enabled tools"),
         serde_json::json!([
             "base",
             "shared",

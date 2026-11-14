@@ -130,7 +130,8 @@ fn completion_notice_projection_tracks_source_window_and_generation() {
 #[test]
 fn compact_continuation_without_source_remains_visible_after_replay() {
     let agent = crate::parse_agent_id("compact-fallback");
-    let request_id = tau_proto::CompactionRequestId::parse("cr-fallback").unwrap();
+    let request_id = tau_proto::CompactionRequestId::parse("cr-fallback")
+        .expect("valid fallback compaction request id");
     let call_id = tau_proto::ToolCallId::new("compact-call");
     let terminal = tau_proto::SelfCompactionTerminal {
         request_id: request_id.clone(),
@@ -152,7 +153,7 @@ fn compact_continuation_without_source_remains_visible_after_replay() {
                         initiating_agent_prompt_id: tau_proto::AgentPromptId::parse(
                             "source-prompt",
                         )
-                        .unwrap(),
+                        .expect("valid source agent prompt id"),
                         initiating_tool_call_id: call_id,
                         initiating_tool_name: tau_proto::ManualCompactionTool::Compact,
                         visible_tool_name: tau_proto::ToolName::new("compact"),
@@ -210,7 +211,7 @@ fn compact_continuation_without_source_remains_visible_after_replay() {
     let cold = tau_core::AgentTree::try_from_events(agent, &records).expect("cold fallback");
     let live_context = assemble_conversation_from(&live, live.head());
     assert_eq!(live_context, assemble_conversation_from(&cold, cold.head()));
-    let context = serde_json::to_string(&live_context).unwrap();
+    let context = serde_json::to_string(&live_context).expect("serialize live fallback context");
     assert_eq!(context.matches("<compaction_result>").count(), 1);
     assert_eq!(context.matches("compaction_cancelled").count(), 1);
     assert!(!context.contains("<tool_output "));

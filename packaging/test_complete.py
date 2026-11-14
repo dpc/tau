@@ -203,7 +203,7 @@ class PublicationTests(SourceFixture, unittest.TestCase):
                 "distribution_sha256": native.sha256(distribution.INVENTORY.read_bytes()),
             })
             native.write_json(output / f"{prefix}-toolchain.json", {
-                "rustc": "rustc 1.97.0 (fixture)", "cargo": "cargo 1.97.0 (fixture)",
+                "rustc": "rustc 1.100.0 (fixture)", "cargo": "cargo 1.100.0 (fixture)",
                 "cc": "fixture", "readelf": "fixture", "nfpm": NFPM_OUTPUT,
                 "cargo_about": "cargo-about 0.9.0",
             })

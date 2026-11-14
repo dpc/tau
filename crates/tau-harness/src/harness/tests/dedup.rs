@@ -116,7 +116,7 @@ fn typed_image_result_intake_fails_closed_before_success_and_retains_authorized_
                 tau_proto::ImageReference {
                     blob: tau_proto::ArtifactDescriptor::new(
                         tau_proto::ArtifactKey::from_digest(
-                            &(blake3::hash(&image.data).to_hex()).to_string(),
+                            blake3::hash(&image.data).to_hex().as_ref(),
                         )
                         .expect("key"),
                         image.data.len() as u64,

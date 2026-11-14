@@ -1331,12 +1331,11 @@ fn peer_review_release_preserves_original_facts_and_receipt_idempotency() {
         "retained pending review must not wake main after restart"
     );
     assert!(
-        h.session_runtime
+        !h.session_runtime
             .agent_store
             .agent(worker.as_str())
             .expect("worker")
             .has_peer_review_receipt(&source)
-            == false
     );
     assert!(
         event_log_events(&h)

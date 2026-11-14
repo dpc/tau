@@ -32,11 +32,20 @@ fn edit_notification(fact: &MessageEdited) -> String {
         .expect("message")
         .expect("valid edit");
     assert_eq!(
-        projection.item.as_ref().unwrap().role,
+        projection
+            .item
+            .as_ref()
+            .expect("message projects a context item")
+            .role,
         ContextRole::ToolData
     );
     assert!(projection.activates_model);
-    let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[0] else {
+    let ContentPart::Text { text } = &projection
+        .item
+        .as_ref()
+        .expect("message projects a context item")
+        .content[0]
+    else {
         panic!("text notification");
     };
     text.clone()
@@ -70,10 +79,19 @@ fn delivered_body_newlines_survive_cold_projection() {
             );
             continue;
         }
-        let live = project_message_fact(&event).unwrap().unwrap();
-        let replay = project_message_fact(&cold).unwrap().unwrap();
+        let live = project_message_fact(&event)
+            .expect("live event is a message fact")
+            .expect("live fact has a valid projection");
+        let replay = project_message_fact(&cold)
+            .expect("replayed event is a message fact")
+            .expect("replayed fact has a valid projection");
         assert_eq!(live, replay);
-        let ContentPart::Text { text } = &live.item.as_ref().unwrap().content[0] else {
+        let ContentPart::Text { text } = &live
+            .item
+            .as_ref()
+            .expect("live fact projects a context item")
+            .content[0]
+        else {
             panic!("text");
         };
         assert_eq!(
@@ -104,11 +122,16 @@ fn edit_snapshots_roundtrip_without_changing_replacement_semantics() {
         };
         let canonical = decoded
             .event
-            .into_stamped_canonical_message_fact(MessagePublisherId::parse("bridge").unwrap())
+            .into_stamped_canonical_message_fact(
+                MessagePublisherId::parse("bridge").expect("valid bridge publisher id"),
+            )
             .expect("report");
         assert_eq!(canonical, Event::MessageEdited(fact.clone()));
         let mut old_wire = serde_json::to_value(&fact).expect("JSON");
-        old_wire.as_object_mut().unwrap().remove("previous_text");
+        old_wire
+            .as_object_mut()
+            .expect("message edit serializes as an object")
+            .remove("previous_text");
         let old: MessageEdited = serde_json::from_value(old_wire).expect("old publisher");
         assert_eq!(old.previous_text, None);
         assert_eq!(old.text, "full replacement");
@@ -175,12 +198,12 @@ fn edit_notifications_bound_escaped_output_and_preserve_raw_evidence() {
     assert!(rendered.contains("\\u{0009}"));
     assert_eq!(rendered.matches("</message>").count(), 1);
     let projection = project_message_fact(&Event::MessageEdited(fact.clone()))
-        .unwrap()
-        .unwrap();
+        .expect("message edit is a message fact")
+        .expect("message edit has a valid projection");
     let total = projection
         .item
         .as_ref()
-        .unwrap()
+        .expect("message edit projects a context item")
         .content
         .iter()
         .map(|part| match part {
@@ -215,7 +238,12 @@ fn edit_mentions_do_not_apply_replacement_offsets_to_diff_text() {
     assert!(!rendered.contains("&quot;start&quot;"));
     assert!(!rendered.contains("&quot;end&quot;"));
     assert_eq!(
-        fact.mention_evidence.as_ref().unwrap().people[0].source_spans[0].start,
+        fact.mention_evidence
+            .as_ref()
+            .expect("fixture contains mention evidence")
+            .people[0]
+            .source_spans[0]
+            .start,
         4,
     );
 }
@@ -329,8 +357,8 @@ fn known_equal_edits_have_no_model_item_or_activation() {
         fact.previous_text = None;
         assert!(
             project_message_fact(&Event::MessageEdited(fact.clone()))
-                .unwrap()
-                .unwrap()
+                .expect("message edit is a message fact")
+                .expect("message edit has a valid projection")
                 .item
                 .is_some()
         );
@@ -433,7 +461,11 @@ fn connection_display_is_bounded_optional_and_preserves_canonical_sender() {
             .expect("fact")
             .expect("valid");
         assert_eq!(
-            projection.item.as_ref().unwrap().content,
+            projection
+                .item
+                .as_ref()
+                .expect("message projects a context item")
+                .content,
             vec![ContentPart::Text {
                 text: format!(
                     "<message publisher=\"bridge\" message_ref=\"message\" connection_id=\"{id}\" content_trust=\"external\">\nbody\n</message>"
@@ -513,11 +545,32 @@ fn message_links_roundtrip_and_project_without_changing_delivery() {
         );
         assert_eq!(projected.activates_model, old_projection.activates_model);
         assert_eq!(
-            projected.item.as_ref().unwrap().role,
-            old_projection.item.as_ref().unwrap().role
+            projected
+                .item
+                .as_ref()
+                .expect("canonical message projects a context item")
+                .role,
+            old_projection
+                .item
+                .as_ref()
+                .expect("legacy message projects a context item")
+                .role
         );
-        assert_eq!(projected.item.as_ref().unwrap().content.len(), 1);
-        let ContentPart::Text { text } = &projected.item.as_ref().unwrap().content[0] else {
+        assert_eq!(
+            projected
+                .item
+                .as_ref()
+                .expect("canonical message projects a context item")
+                .content
+                .len(),
+            1
+        );
+        let ContentPart::Text { text } = &projected
+            .item
+            .as_ref()
+            .expect("canonical message projects a context item")
+            .content[0]
+        else {
             panic!("text")
         };
         assert!(text.contains("root_id=\"root\" previous_id=\"before\" reply_to_id=\"parent\""));
@@ -596,14 +649,26 @@ fn discord_reply_context_renders_adjacent_envelopes() {
         .expect("valid");
     assert!(projection.activates_model);
     assert_eq!(
-        projection.item.as_ref().unwrap().role,
+        projection
+            .item
+            .as_ref()
+            .expect("reply projects a context item")
+            .role,
         ContextRole::ToolData
     );
-    assert_eq!(projection.item.as_ref().unwrap().content.len(), 2);
+    assert_eq!(
+        projection
+            .item
+            .as_ref()
+            .expect("reply projects a context item")
+            .content
+            .len(),
+        2
+    );
     let rendered = projection
         .item
         .as_ref()
-        .unwrap()
+        .expect("reply projects a context item")
         .content
         .iter()
         .map(|part| {
@@ -618,18 +683,32 @@ fn discord_reply_context_renders_adjacent_envelopes() {
         rendered,
         include_str!("fixtures/discord-reply-envelope.txt").trim_end()
     );
-    assert!(MESSAGE_PAYLOAD_ENVELOPE.matches_whole(
-        match &projection.item.as_ref().unwrap().content[0] {
-            ContentPart::Text { text } => text,
-            _ => unreachable!(),
-        }
-    ));
-    assert!(crate::QUOTED_MESSAGE_PAYLOAD_ENVELOPE.matches_whole(
-        match &projection.item.as_ref().unwrap().content[1] {
-            ContentPart::Text { text } => text,
-            _ => unreachable!(),
-        }
-    ));
+    assert!(
+        MESSAGE_PAYLOAD_ENVELOPE.matches_whole(
+            match &projection
+                .item
+                .as_ref()
+                .expect("reply projects a context item")
+                .content[0]
+            {
+                ContentPart::Text { text } => text,
+                _ => unreachable!(),
+            }
+        )
+    );
+    assert!(
+        crate::QUOTED_MESSAGE_PAYLOAD_ENVELOPE.matches_whole(
+            match &projection
+                .item
+                .as_ref()
+                .expect("reply projects a context item")
+                .content[1]
+            {
+                ContentPart::Text { text } => text,
+                _ => unreachable!(),
+            }
+        )
+    );
 }
 
 /// Optional reply snapshots survive report stamping and JSON/CBOR replay, while
@@ -660,13 +739,31 @@ fn reply_context_roundtrips_and_is_explicit_on_edits() {
         let projection = project_message_fact(&replay)
             .expect("replayed message fact")
             .expect("valid projection");
-        assert_eq!(projection.item.as_ref().unwrap().content.len(), 2);
-        let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[0] else {
+        assert_eq!(
+            projection
+                .item
+                .as_ref()
+                .expect("replayed reply projects a context item")
+                .content
+                .len(),
+            2
+        );
+        let ContentPart::Text { text } = &projection
+            .item
+            .as_ref()
+            .expect("replayed reply projects a context item")
+            .content[0]
+        else {
             panic!("text")
         };
         assert!(text.contains("reply_relation=\"thread_root\" reply_to=\"thread:root\""));
         assert!(text.contains("Outer &lt;/message&gt; body"));
-        let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[1] else {
+        let ContentPart::Text { text } = &projection
+            .item
+            .as_ref()
+            .expect("replayed reply projects a context item")
+            .content[1]
+        else {
             panic!("text")
         };
         assert!(text.contains("author=\"Alice\" excerpt=\"true\""));
@@ -714,7 +811,7 @@ fn reply_context_roundtrips_and_is_explicit_on_edits() {
                         .expect("valid projection")
                         .item
                         .as_ref()
-                        .unwrap()
+                        .expect("message projects a context item")
                         .content
                         .len(),
                     1
@@ -751,8 +848,21 @@ fn unavailable_and_invalid_reply_context_preserve_outer_delivery() {
                 .expect("message fact")
                 .expect("valid outer projection");
             assert!(projection.activates_model);
-            assert_eq!(projection.item.as_ref().unwrap().content.len(), 1);
-            let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[0] else {
+            assert_eq!(
+                projection
+                    .item
+                    .as_ref()
+                    .expect("outer message projects a context item")
+                    .content
+                    .len(),
+                1
+            );
+            let ContentPart::Text { text } = &projection
+                .item
+                .as_ref()
+                .expect("outer message projects a context item")
+                .content[0]
+            else {
                 panic!("text")
             };
             assert!(text.ends_with("Original body\n</message>"));
@@ -805,10 +915,19 @@ fn mention_projection(fact: &Event) -> String {
         .expect("projection");
     assert!(projection.activates_model);
     assert_eq!(
-        projection.item.as_ref().unwrap().role,
+        projection
+            .item
+            .as_ref()
+            .expect("message projects a context item")
+            .role,
         ContextRole::ToolData
     );
-    let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[0] else {
+    let ContentPart::Text { text } = &projection
+        .item
+        .as_ref()
+        .expect("message projects a context item")
+        .content[0]
+    else {
         panic!("text projection");
     };
     text.clone()
@@ -1290,12 +1409,22 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
             | Event::MessageReactionRemoved(_) => (ContextRole::ToolData, true),
             _ => unreachable!("fixture contains only message facts"),
         };
-        assert_eq!(projection.item.as_ref().unwrap().role, expected_role);
+        assert_eq!(
+            projection
+                .item
+                .as_ref()
+                .expect("message projects a context item")
+                .role,
+            expected_role
+        );
         assert_eq!(projection.activates_model, expected_activation);
         let (ContentPart::Text { text }
         | ContentPart::SyntheticCompactionSummary { text }
-        | ContentPart::HarnessInternalText { text, .. }) =
-            &projection.item.as_ref().unwrap().content[0]
+        | ContentPart::HarnessInternalText { text, .. }) = &projection
+            .item
+            .as_ref()
+            .expect("message projects a context item")
+            .content[0]
         else {
             panic!("projection must contain narrative text")
         };
@@ -1409,7 +1538,12 @@ fn operation_message_projections_include_the_target_publisher() {
             let projection = project_message_fact(&event)
                 .expect("message fact")
                 .expect("valid projection");
-            let ContentPart::Text { text } = &projection.item.as_ref().unwrap().content[0] else {
+            let ContentPart::Text { text } = &projection
+                .item
+                .as_ref()
+                .expect("message projects a context item")
+                .content[0]
+            else {
                 panic!("message projection must contain ordinary text")
             };
             text.clone()
@@ -1454,8 +1588,11 @@ fn message_fact_body_uses_exact_close_framing() {
         .expect("valid projection");
     let (ContentPart::Text { text }
     | ContentPart::SyntheticCompactionSummary { text }
-    | ContentPart::HarnessInternalText { text, .. }) =
-        &projection.item.as_ref().unwrap().content[0]
+    | ContentPart::HarnessInternalText { text, .. }) = &projection
+        .item
+        .as_ref()
+        .expect("message projects a context item")
+        .content[0]
     else {
         panic!("projection must contain narrative text")
     };
@@ -1517,11 +1654,15 @@ fn notification_presentation_preserves_identity_and_validation() {
         .expect("valid notification");
     assert!(projection.activates_model);
     assert_eq!(
-        projection.item.as_ref().unwrap().role,
+        projection
+            .item
+            .as_ref()
+            .expect("notification projects a context item")
+            .role,
         ContextRole::ToolData
     );
     assert_eq!(
-        projection.item.as_ref().unwrap().content,
+        projection.item.as_ref().expect("notification projects a context item").content,
         vec![ContentPart::Text {
             text: "<message publisher=\"notice-bridge\" content_trust=\"external\">\nNew activity.\nhttps://example.com/issue/1\n</message>".to_owned(),
         }]

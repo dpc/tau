@@ -776,7 +776,8 @@ fn interrupted_post_tool_fixture_with_compaction(
     seed_main_agent_loaded(state);
     let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("store");
     if compacted {
-        let transaction_id = tau_proto::CompactionTransactionId::parse("ct-interrupted").unwrap();
+        let transaction_id = tau_proto::CompactionTransactionId::parse("ct-interrupted")
+            .expect("valid interrupted-compaction transaction id");
         let compact_prompt_id = test_agent_prompt_id("ap-interrupted-compact");
         append_seed_agent_event(
             &mut store,

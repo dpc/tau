@@ -4078,7 +4078,7 @@ fn manual_self_compaction_background_terminal_prefix_checkpoints_once() {
     );
     assert_eq!(
         serde_json::to_string(&live_inference_prompts[0].context)
-            .unwrap()
+            .expect("serialize live inference context")
             .matches("status: compacted")
             .count(),
         1,

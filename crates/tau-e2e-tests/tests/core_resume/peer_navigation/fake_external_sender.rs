@@ -66,8 +66,9 @@ impl FakeExternalSender {
                         deadline,
                     }));
                     match reader.read_message()? {
-                        // Targeted discovery first opens a payload-free liveness
-                        // connection. Ignore only that clean empty connection.
+                        // Targeted discovery first opens a payload-free
+                        // liveness connection. Ignore only that clean empty
+                        // connection.
                         None => continue,
                         Some(HarnessInputMessage::Hello(hello))
                             if hello.client_name.as_str() == "tau-runtime-probe" =>

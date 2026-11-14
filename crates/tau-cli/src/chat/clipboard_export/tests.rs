@@ -14,9 +14,9 @@ fn completion_displays_recorded_mime_only() {
     let descriptor = ArtifactDescriptor::from_bytes(
         b"not an archive",
         tau_proto::ArtifactIdentity::metadata(None, Some("application/vnd.tau.directory".into()))
-            .unwrap(),
+            .expect("valid directory archive MIME identity"),
     )
-    .unwrap();
+    .expect("describe invalid archive fixture");
     let item = row(ArtifactListEntry {
         descriptor,
         last_put_at: 1,
@@ -26,7 +26,7 @@ fn completion_displays_recorded_mime_only() {
         b"\x89PNG\r\n\x1a\n",
         tau_proto::ArtifactIdentity::LegacyPayload,
     )
-    .unwrap();
+    .expect("describe legacy PNG fixture");
     let item = row(ArtifactListEntry {
         descriptor,
         last_put_at: 1,

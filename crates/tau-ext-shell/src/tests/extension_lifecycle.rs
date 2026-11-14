@@ -304,12 +304,15 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
         descriptor.identity.mime_type()
     );
     if !directory {
-        assert_eq!(path.file_name().unwrap(), basename);
+        assert_eq!(
+            path.file_name().expect("imported artifact has a filename"),
+            basename
+        );
         assert!(
             path.parent()
-                .unwrap()
+                .expect("imported artifact has a parent directory")
                 .file_name()
-                .unwrap()
+                .expect("imported artifact parent has a directory name")
                 .to_string_lossy()
                 .starts_with("tau-artifact-")
         );
@@ -349,7 +352,11 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
     if directory {
         fs::remove_dir_all(path).expect("remove imported tree");
     } else {
-        fs::remove_dir_all(path.parent().unwrap()).expect("remove imported parent");
+        fs::remove_dir_all(
+            path.parent()
+                .expect("imported artifact has a parent directory"),
+        )
+        .expect("remove imported parent");
     }
     writer
         .write_frame(&disconnect_frame(None))

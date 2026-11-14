@@ -500,7 +500,7 @@ fn corrupt_prepared_object_notice_omits_digest_and_path() {
             .push(path.to_owned())),
         Err(ArtifactError::Integrity)
     );
-    assert_eq!(paths, [path.clone()]);
+    assert_eq!(paths.as_slice(), std::slice::from_ref(&path));
     fixture
         .h
         .handle_harness_command(HarnessCommand::ArtifactCleanupCorruption(paths))
@@ -930,10 +930,8 @@ fn image_admission_nondurable_modes_never_start_artifact_io() {
         result.provider_content = vec![ToolResultContentPart::ImageReference(
             tau_proto::ImageReference {
                 blob: ArtifactDescriptor::new(
-                    tau_proto::ArtifactKey::from_digest(
-                        &(blake3::hash(&bytes).to_hex()).to_string(),
-                    )
-                    .expect("key"),
+                    tau_proto::ArtifactKey::from_digest(blake3::hash(&bytes).to_hex().as_ref())
+                        .expect("key"),
                     bytes.len() as u64,
                 )
                 .expect("descriptor"),

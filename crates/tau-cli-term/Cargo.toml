@@ -23,7 +23,6 @@ nix = { version = "0.29", default-features = false, features = [
   "signal",
   "term",
 ] }
-nucleo-matcher.workspace = true
 tau-cli-term-raw.workspace = true
 tau-term-screen.workspace = true
 tau-themes.workspace = true

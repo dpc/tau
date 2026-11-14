@@ -46,8 +46,6 @@ fn lock_existing_session_rejects_deleted_target_without_recreation() {
     assert!(!session_dir.exists());
 }
 
-/// Resume admission must retain the existing session lock so a cooperative
-
 /// Builds one fold-changing durable membership fact.
 fn loaded_event(session_id: &str, agent_id: &str) -> Event {
     Event::SessionAgentLoaded(SessionAgentLoaded {
@@ -168,8 +166,6 @@ fn append_legacy_source_frame(path: &Path, record: PersistedSessionEvent) {
     file.write_all(&encoded).expect("write complete frame");
 }
 
-/// A locked ordinary-session writer rejects a complete old source shape and
-
 /// A locked restore writer applies the same fail-closed rule to complete old
 /// source shapes.
 #[test]
@@ -209,8 +205,6 @@ fn locked_restore_writer_preserves_complete_invalid_source_frame() {
 
     assert_eq!(fs::read(&path).expect("read unchanged journal"), before);
 }
-
-/// A later writable lifetime re-covers the complete session-store ancestor
 
 /// Builds one valid fallback message fact.
 fn delivered_message(body: &str) -> Event {
@@ -336,10 +330,6 @@ fn restore_started(call_id: &str) -> Event {
     })
 }
 
-/// A durable session append failure leaves the fold, sequence, and metadata
-
-/// An uncertain ordinary-journal rollback poisons only that journal; later
-
 /// Strict session replay rejects a partial frame even when a complete valid
 /// frame follows it.
 #[test]
@@ -374,8 +364,6 @@ fn strict_replay_rejects_partial_frame_before_valid_suffix() {
         SessionStoreError::Read { .. } | SessionStoreError::Persistence(_)
     ));
 }
-
-/// Crash-tail journal repair preserves the canonical creation timestamp instead
 
 /// A deterministic failure after writing the replacement temporary file leaves
 /// the preceding valid manifest byte-for-byte intact.
@@ -456,10 +444,6 @@ fn missing_manifest_is_not_listed_or_resumable() {
         SessionStoreError::SessionNotFound { .. }
     ));
 }
-
-/// A restore-stream write failure leaves bytes and sequence unchanged and
-
-/// An uncertain restore rollback poisons only the restore journal while the
 
 /// Strict restore replay rejects a partial frame before a valid suffix.
 #[test]

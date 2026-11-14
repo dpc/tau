@@ -37,7 +37,7 @@ fn latest_prompt(h: &Harness) -> tau_proto::AgentPromptCreated {
             Event::AgentPromptCreated(prompt) => Some(prompt),
             _ => None,
         })
-        .last()
+        .next_back()
         .expect("prompt")
 }
 

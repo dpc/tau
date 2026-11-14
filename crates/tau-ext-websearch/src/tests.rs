@@ -2852,7 +2852,7 @@ fn worker_terminals_survive_production_fifo_saturation() {
                 assert_eq!(result.tool_name.as_str(), EXA_TOOL_NAME);
             }
             Event::ToolErrorReported(error) => {
-                assert_eq!(error_body(&error), "saturated error");
+                assert_eq!(error_body(error), "saturated error");
                 assert_eq!(error.tool_name.as_str(), EXA_TOOL_NAME);
             }
             _ => unreachable!("only correlated tool terminals are collected"),

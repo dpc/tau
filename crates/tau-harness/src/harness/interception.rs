@@ -1030,7 +1030,8 @@ const MUST_PASS_BY_DEFAULT: &[EventName] = &[
     EventName::AGENT_PROMPT_TERMINATED,
     EventName::AGENT_COMPACTED,
     // Session lifecycle facts drive extension/context-provider setup and
-    // teardown. Dropping one can wedge startup or leave stale per-session state.
+    // teardown. Dropping one can wedge startup or leave stale per-session
+    // state.
     EventName::SESSION_STARTED,
     EventName::SESSION_SHUTDOWN,
     // Durable session membership facts anchor resume state. Dropping one leaves
@@ -1052,8 +1053,9 @@ const MUST_PASS_BY_DEFAULT: &[EventName] = &[
     EventName::MESSAGE_REACTION_ADDED,
     EventName::MESSAGE_REACTION_REMOVED,
     EventName::MESSAGE_SENT,
-    // Canonical provider model state is harness-owned current state. Declarations
-    // remain mutable and interceptable before this protected projection.
+    // Canonical provider model state is harness-owned current state.
+    // Declarations remain mutable and interceptable before this protected
+    // projection.
     EventName::PROVIDER_MODELS_UPDATED,
     EventName::PROVIDER_MODEL_DECLARATION_DIAGNOSTIC,
     EventName::AGENT_INITIALIZATION_CONTEXT_SET,

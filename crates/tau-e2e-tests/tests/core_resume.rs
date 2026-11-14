@@ -629,10 +629,9 @@ fn assert_live_attach_semantics(
     frame: &str,
     agent_id: &AgentId,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    for needle in [format!("@{}", agent_id.as_str())] {
-        if !frame.lines().any(|row| row.contains(&needle)) {
-            return Err(format!("missing semantic row `{needle}` in:\n{frame}").into());
-        }
+    let needle = format!("@{}", agent_id.as_str());
+    if !frame.lines().any(|row| row.contains(&needle)) {
+        return Err(format!("missing semantic row `{needle}` in:\n{frame}").into());
     }
     Ok(())
 }

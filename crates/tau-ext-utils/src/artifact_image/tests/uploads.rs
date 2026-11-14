@@ -116,7 +116,8 @@ fn source_bytes() -> Vec<u8> {
 fn descriptor(bytes: &[u8]) -> ArtifactDescriptor {
     ArtifactDescriptor::from_bytes(
         bytes,
-        tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into())).unwrap(),
+        tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into()))
+            .expect("valid PNG artifact identity"),
     )
     .expect("descriptor")
 }

@@ -391,7 +391,8 @@ fn png_paste_uses_existing_original_byte_artifact_flow() {
     );
     let finalize = read_request(&mut reader);
     assert!(matches!(finalize.op, ArtifactOp::Finalize { .. }));
-    let identity = tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into())).unwrap();
+    let identity = tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into()))
+        .expect("valid PNG artifact identity");
     let key = identity.digest(&source).to_hex()[..24]
         .to_owned()
         .parse()
@@ -551,7 +552,7 @@ fn paste_upload_retry_preserves_identity_and_inserts_only_verified_reference() {
     assert!(matches!(finalize.op, ArtifactOp::Finalize { .. }));
     let identity =
         tau_proto::ArtifactIdentity::metadata(None, Some("text/plain;charset=utf-8".into()))
-            .unwrap();
+            .expect("valid UTF-8 text artifact identity");
     let key = identity.digest(text.as_bytes()).to_hex()[..24]
         .to_owned()
         .parse()

@@ -205,7 +205,13 @@ fn background_terminal_source_replaces_visible_completion_notice() {
             before + 1,
             "completion retains one inference activation"
         );
-        let context = serde_json::to_string(&prompts.last().unwrap().context).unwrap();
+        let context = serde_json::to_string(
+            &prompts
+                .last()
+                .expect("inference prompt was emitted")
+                .context,
+        )
+        .expect("serialize inference context");
         assert_eq!(context.matches("source-result").count(), 1);
         assert!(!context.contains("<tool_completion"));
         assert!(context.contains("running-in-background"));
@@ -220,7 +226,7 @@ fn background_terminal_source_replaces_visible_completion_notice() {
         let live_context = crate::prompt::assemble_prompt_context_from(live, live.head()).context;
         let cold_context = crate::prompt::assemble_prompt_context_from(&cold, cold.head()).context;
         assert_eq!(live_context, cold_context);
-        let text = serde_json::to_string(&cold_context).unwrap();
+        let text = serde_json::to_string(&cold_context).expect("serialize replayed context");
         assert_eq!(text.matches("source-result").count(), 1);
         assert!(!text.contains("<tool_completion"));
         assert!(records.iter().any(|record| matches!(&record.event,

@@ -1676,7 +1676,7 @@ fn no_side_effect_terminals_survive_production_fifo_saturation() {
             }
             Event::ToolErrorReported(error) => {
                 assert_eq!(
-                    error_body(&error),
+                    error_body(error),
                     "hold_no_side_effect reached its 10 second deadline"
                 );
                 assert_eq!(error.tool_name.as_str(), RESTART_TEST_DUMMY_TOOL_NAME);

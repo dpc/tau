@@ -21,7 +21,8 @@ evidence for the current profile rather than permanent product requirements.
 
 Ordinary workspace builds require stable Rust 1.97 or newer. The Flakebox
 development shell selects its pinned stable channel and does not require a
-nightly compiler or alternate code-generation backend.
+nightly compiler or alternate code-generation backend. The updated Crane
+version requires Nix 2.31.2 or newer for Nix builds.
 
 ## GitHub tag releases
 
@@ -48,9 +49,9 @@ The manual arbitrary-SHA candidate workflow remains separate and cannot publish
 a release.
 
 `packages.tau` and `packages.default` use the pinned Nixpkgs
-`rustPlatform.buildRustPackage` toolchain. The specialized Crane graph remains
-under `legacyPackages` and supplies CI and cross-built release archives. The
-development shell and that specialized graph retain the Flakebox toolchain.
+`rustPlatform.buildRustPackage` recipe with the same locked Flakebox/Fenix stable
+compiler as the development shell and Crane CI. The specialized Crane graph
+remains under `legacyPackages` and supplies CI and cross-built release archives.
 
 ## SelfCI is non-release
 

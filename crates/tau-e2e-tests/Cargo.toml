@@ -49,4 +49,6 @@ tau-test-support.workspace = true
 tau-util-fs-err.workspace = true
 tau-vcr.workspace = true
 tempfile.workspace = true
+
+[dev-dependencies]
 vt100.workspace = true

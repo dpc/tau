@@ -2468,10 +2468,10 @@ fn compact_cached_repair_precedes_added_and_never_replays_counted_activity() {
             None,
             &mut NeverAbort,
             &mut |update| {
-                if let crate::StreamUpdate::CompactionProgress(count) = update {
-                    if activity.last() != Some(&count) {
-                        activity.push(count);
-                    }
+                if let crate::StreamUpdate::CompactionProgress(count) = update
+                    && activity.last() != Some(&count)
+                {
+                    activity.push(count);
                 }
             },
         );
@@ -2844,14 +2844,15 @@ fn respond_to_text_request(
         .expect("server state lock")
         .pooled_close
         .clone();
-    if conn_idx == 0 && *turn_counter == 1 {
-        if let Some((gate, abrupt)) = pooled_close {
-            gate.arrive_and_wait();
-            if !abrupt {
-                let _ = ws.send(Message::Close(None));
-            }
-            return ControlFlow::Break(());
+    if conn_idx == 0
+        && *turn_counter == 1
+        && let Some((gate, abrupt)) = pooled_close
+    {
+        gate.arrive_and_wait();
+        if !abrupt {
+            let _ = ws.send(Message::Close(None));
         }
+        return ControlFlow::Break(());
     }
     ControlFlow::Continue(())
 }

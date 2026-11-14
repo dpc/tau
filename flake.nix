@@ -6,7 +6,7 @@
 
     flake-utils.url = "github:numtide/flake-utils";
     flakebox = {
-      url = "github:dpc/flakebox?rev=105902c66930a9e6a874d27ea8430e8f8db864d7";
+      url = "git+https://radicle.dpc.pw/z3fAWfQ8mDt5eVELtCN9iMFKr8cYb.git?rev=a1f2c3376baf8d3930c871545e6d01e6197f6cd1";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     linked-specs-skills = {
@@ -211,7 +211,23 @@
           else
             tauBuildDatePlaceholder;
 
+        tauRustPlatform =
+          let
+            toolchain = flakebox.inputs.fenix.packages.${system}.combine (
+              with flakebox.inputs.fenix.packages.${system}.stable;
+              [
+                cargo
+                rustc
+                rust-std
+              ]
+            );
+          in
+          nixpkgsPkgs.makeRustPlatform {
+            cargo = toolchain;
+            rustc = toolchain;
+          };
         tauPackage = nixpkgsPkgs.callPackage ./nix/pkgs/tau.nix {
+          rustPlatform = tauRustPlatform;
           buildRevision = tauBuildRevision;
           buildDate = tauBuildDate;
           buildDirty = tauBuildDirty;
@@ -220,6 +236,7 @@
         # the exported release package, even in the optional full SelfCI lane.
         tauCheckPackage = tauPackage.override { buildType = "debug"; };
         tauDirtyPackage = nixpkgsPkgs.callPackage ./nix/pkgs/tau.nix {
+          rustPlatform = tauRustPlatform;
           buildType = "debug";
           buildRevision = "0123456789abcdef0123456789abcdef01234567";
           buildDate = "1970-01-01 00:00";
@@ -436,7 +453,7 @@
 
             clippy = craneLib.cargoClippy {
               cargoArtifacts = workspaceDeps;
-              cargoClippyExtraArgs = "-- -D warnings -D clippy::debug_assert_with_mut_call";
+              cargoClippyExtraArgs = "--all-targets -- -D warnings -D clippy::debug_assert_with_mut_call";
               # Clippy consumes prebuilt dependencies but is a terminal gate;
               # do not export its post-check target directory.
               doInstallCargoArtifacts = false;

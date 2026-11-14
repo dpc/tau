@@ -5334,7 +5334,7 @@ fn v1_compaction_retains_exact_suffix_without_splitting_tool_round() {
                 agent_id: agent_id.clone(),
                 transaction_id: started.transaction_id,
                 cut: started.cut,
-                suffix_end: suffix_end,
+                suffix_end,
                 compact_prompt_id: started.compact_prompt_id,
                 model: started.model,
                 operation: tau_proto::PromptOperation::StandaloneCompaction,

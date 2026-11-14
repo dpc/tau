@@ -403,7 +403,8 @@ fn attached(mut call: ToolStarted, originals: &[Vec<u8>]) -> ToolStarted {
 fn descriptor(bytes: &[u8]) -> ArtifactDescriptor {
     ArtifactDescriptor::from_bytes(
         bytes,
-        tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into())).unwrap(),
+        tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into()))
+            .expect("valid PNG artifact identity"),
     )
     .expect("descriptor")
 }
@@ -622,7 +623,7 @@ fn image_input_failures_terminalize_before_paid_work() {
             let mut runtime = input_runtime(waker);
             runtime.images.tools.executor = |_, _, _, _, _, _| panic!("no paid work");
             runtime
-                .start_image_call(attached(started(), &[bytes.clone()]), handle)
+                .start_image_call(attached(started(), std::slice::from_ref(&bytes)), handle)
                 .expect("start");
             if matches!(fault, Fault::UnavailableStorage) {
                 reply(&mut runtime, Err(ArtifactError::Unavailable), handle);
@@ -687,7 +688,7 @@ fn image_invalid_original_never_reaches_executor() {
             |_, _, _, _, _, _| panic!("invalid original reached paid work");
         let bytes = b"not image data".to_vec();
         runtime
-            .start_image_call(attached(started(), &[bytes.clone()]), handle)
+            .start_image_call(attached(started(), std::slice::from_ref(&bytes)), handle)
             .expect("start");
         for value in [
             ArtifactValue::Done,
@@ -731,7 +732,7 @@ fn image_input_cancel_and_timeout_revoke_late_replies() {
                 let mut runtime = input_runtime(waker);
                 runtime.images.tools.executor = |_, _, _, _, _, _| panic!("canceled call executed");
                 runtime
-                    .start_image_call(attached(started(), &[bytes.clone()]), handle)
+                    .start_image_call(attached(started(), std::slice::from_ref(&bytes)), handle)
                     .expect("start");
                 reply(&mut runtime, Ok(ArtifactValue::Done), handle);
                 let opened = ArtifactValue::Opened {
@@ -992,7 +993,8 @@ fn image_original_upload_returns_reference_without_path_or_inline_bytes() {
     let original = vec![0x9b; tau_proto::ARTIFACT_CHUNK_BYTES + 7];
     let descriptor = ArtifactDescriptor::from_bytes(
         &original,
-        tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into())).unwrap(),
+        tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into()))
+            .expect("valid PNG artifact identity"),
     )
     .expect("descriptor");
     let frames = with_handle(|handle| {

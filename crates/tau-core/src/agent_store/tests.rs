@@ -543,7 +543,7 @@ fn managed_history_facts_do_not_depend_on_resident_records() {
     assert_eq!(history.tool_declarations[&call_id], expected_ref);
     assert_eq!(
         AgentHistory::tool_declaration_in(&records, &call_id),
-        Some(expected_ref.clone())
+        Some(expected_ref)
     );
     let encoded = history.encoded_event_bytes;
     history.evict_before(history.accepted_count);
@@ -1244,7 +1244,12 @@ fn restored_managed_agent_retains_only_authoritative_tree() {
             accepted
         );
         let tree = &store.managed_projections[&agent_id].tree;
-        assert!(std::ptr::eq(store.agent(agent_id.as_str()).unwrap(), tree));
+        assert!(std::ptr::eq(
+            store
+                .agent(agent_id.as_str())
+                .expect("recovered agent projection exists"),
+            tree
+        ));
         assert!(std::ptr::eq(store.agents()[0], tree));
         assert_eq!(tree.display_name(), Some("before recovery"));
         assert_eq!(
@@ -1261,7 +1266,10 @@ fn restored_managed_agent_retains_only_authoritative_tree() {
             .expect("append to recovered projection");
         assert!(!store.agents.contains_key(&agent_id));
         assert_eq!(
-            store.agent(agent_id.as_str()).unwrap().display_name(),
+            store
+                .agent(agent_id.as_str())
+                .expect("recovered agent projection exists")
+                .display_name(),
             Some("after recovery")
         );
         assert!(matches!(
@@ -1292,7 +1300,7 @@ fn restored_managed_agent_retains_only_authoritative_tree() {
             store
                 .load_agent(agent_id.as_str())
                 .expect("explicit reload")
-                .unwrap()
+                .expect("explicit reload returns the persisted agent")
                 .display_name(),
             Some("after recovery")
         );
@@ -1305,7 +1313,10 @@ fn restored_managed_agent_retains_only_authoritative_tree() {
         );
         let reader = AgentStore::open(temp.path()).expect("read-only inspection");
         assert_eq!(
-            reader.agent(agent_id.as_str()).unwrap().display_name(),
+            reader
+                .agent(agent_id.as_str())
+                .expect("read-only projection exists")
+                .display_name(),
             Some("after recovery")
         );
         assert_eq!(
@@ -1401,7 +1412,7 @@ fn restored_managed_snapshot_leaves_no_stale_loaded_tree() {
     store
         .persistence_owner
         .as_ref()
-        .unwrap()
+        .expect("writable store retains persistence ownership")
         .release(&leases, Duration::from_secs(2))
         .expect("group release");
     store.finish_managed_release();
@@ -1795,8 +1806,6 @@ fn oversized_agent_append_is_atomic() {
     );
 }
 
-/// A later semantic append and fold complete while prior journal sync remains
-
 /// A first durable append creates and locks its missing branch, while later
 /// appends reuse that retained ownership and preserve the journal sequence.
 #[test]
@@ -1841,8 +1850,6 @@ fn durable_repeated_append_reuses_first_append_branch() {
         2
     );
 }
-
-/// A later writable lifetime re-covers both an existing store root and its
 
 /// The roster enrichment path reads immutable creation fields and the latest
 /// in-memory display projection without scanning transcript history.
@@ -1898,8 +1905,6 @@ fn creation_facts_read_valid_first_record() {
             && display_name == "Latest"
     ));
 }
-
-/// Cold roster enrichment accepts a journal-bound checkpoint but suppresses a
 
 /// Missing journals remain categorical rows rather than becoming I/O errors.
 #[test]
@@ -2013,16 +2018,6 @@ fn truncated_creation_records_consume_aggregate_budget() {
         }
     }
 }
-
-/// A durable agent append failure rolls back the frame, leaves its checkpoint
-
-/// An uncertain agent-journal rollback poisons only that live stream and later
-
-/// A poisoned agent journal keeps its early write rejection ahead of later
-
-/// Read-only replay rejects a partial payload at EOF, while the next locked
-
-/// A complete framed record with a malformed durable controlled identifier is
 
 /// A complete journal frame with a malformed watched-agent status fails strict
 /// replay and reports the fixed validation diagnostic without retaining a

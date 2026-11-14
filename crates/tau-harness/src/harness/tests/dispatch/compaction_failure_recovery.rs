@@ -364,7 +364,7 @@ fn transient_exhaustion_pauses_until_explicit_recovery() {
                 }
                 _ => None,
             })
-            .last()
+            .next_back()
             .expect("successor");
         h.handle_provider_response_finished(transient_exhaustion_response(&successor))
             .expect("reactive exhaustion");
@@ -411,7 +411,7 @@ fn transient_exhaustion_pauses_until_explicit_recovery() {
                 }
                 _ => None,
             })
-            .last()
+            .next_back()
             .expect("later successor");
         h.handle_provider_response_finished(provider_text_response(
             &successor.agent_prompt_id,
@@ -431,7 +431,7 @@ fn transient_exhaustion_pauses_until_explicit_recovery() {
                 }
                 _ => None,
             })
-            .last()
+            .next_back()
             .expect("continuation");
         h.handle_provider_response_finished(provider_text_response(
             &continued.agent_prompt_id,

@@ -71,7 +71,8 @@ pub(super) fn attempt(value: &Value) -> bool {
                             ("provider_request_id", nullable_string),
                             ("provider_response_id", nullable_string),
                             ("message", lengths),
-                            // This deliberately opaque structural value has no scalar meaning.
+                            // This deliberately opaque structural value has no
+                            // scalar meaning.
                             ("terminal_event_shape", |_| true),
                         ],
                     )

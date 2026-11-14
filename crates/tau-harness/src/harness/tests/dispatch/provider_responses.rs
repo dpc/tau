@@ -1377,17 +1377,16 @@ fn human_ui_supersession_crash_tail_respects_written_stale_prefix() {
             })
             .count();
         assert_eq!(stale_count, usize::from(retain_stale));
-        assert_eq!(
+        assert!(
             restored
                 .session_runtime
                 .agent_store
                 .agent(&durable_agent_id)
                 .and_then(|tree| tree.marked_inference_through(&old_prompt_id))
-                .is_some(),
-            false
+                .is_none()
         );
-        assert_eq!(
-            matches!(
+        assert!(
+            !matches!(
                 &restored.agent_runtime.agent_registry.agents[&restored_cid]
                     .dispatch
                     .activation_dispatch,
@@ -1397,7 +1396,6 @@ fn human_ui_supersession_crash_tail_respects_written_stale_prefix() {
                     ..
                 } if agent_prompt_id == &old_prompt_id
             ),
-            false,
             "a missing Stale is now closed by an interrupted Error before fresh dispatch"
         );
         if retain_stale {

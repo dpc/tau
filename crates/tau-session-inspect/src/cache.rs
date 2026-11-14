@@ -113,7 +113,8 @@ pub fn read_cache_report(options: &CacheOptions) -> Result<CacheReport, InspectE
         }
         Err(InspectError::AgentStore(error)) => match error {
             // Ciborium's semantic decode failure includes unsupported enum and
-            // field shapes. Do not turn revision skew into empty partial success.
+            // field shapes. Do not turn revision skew into empty partial
+            // success.
             tau_core::AgentStoreError::Decode {
                 source: CborDecodeError::Semantic(..),
                 ..

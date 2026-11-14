@@ -9,7 +9,7 @@ use super::encoded_size_with_limit;
 fn encoded_size_respects_exact_byte_boundary() {
     let value = "bounded record";
     let mut encoded = Vec::new();
-    tau_proto::encode_message(&mut encoded, &value).unwrap();
+    tau_proto::encode_message(&mut encoded, &value).expect("encode bounded record fixture");
     let actual = encoded.len() as u64;
     assert_eq!(encoded_size_with_limit(&value, actual), Some(actual));
     assert_eq!(encoded_size_with_limit(&value, actual - 1), None);

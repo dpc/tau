@@ -390,10 +390,11 @@ impl<R: std::io::Read> EventReader<R> {
                         {
                             continue;
                         }
-                        // Most ext-shell tests exercise tool payload semantics rather
-                        // than the peer/canonical wire split. Normalize reports back
-                        // to their canonical payload shape here; focused protocol
-                        // tests inspect `read_raw_message` instead.
+                        // Most ext-shell tests exercise tool payload semantics
+                        // rather than the peer/canonical wire split. Normalize
+                        // reports back to their canonical payload shape here;
+                        // focused protocol tests inspect `read_raw_message`
+                        // instead.
                         Event::ToolResultReported(result) => {
                             return Ok(Some(Event::ToolResult(result)));
                         }

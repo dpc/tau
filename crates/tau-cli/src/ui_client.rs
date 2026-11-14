@@ -375,7 +375,8 @@ pub(crate) fn chat_subscription_selectors() -> Vec<EventSelector> {
         EventSelector::Exact(E::ACTION_RESULT),
         EventSelector::Exact(E::ACTION_ERROR),
         // Agent and sub-agent lifecycle/rendering. The chat UI intentionally
-        // consumes `agent.prompt_started`, not the heavier `agent.prompt_created`.
+        // consumes `agent.prompt_started`, not the heavier
+        // `agent.prompt_created`.
         EventSelector::Exact(E::AGENT_START_REQUEST),
         EventSelector::Exact(E::AGENT_START_ACCEPTED),
         EventSelector::Exact(E::AGENT_START_FAILED),

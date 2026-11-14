@@ -7214,7 +7214,7 @@ fn current_role_disabled_tool_error_names_role_model_authority() {
 #[test]
 fn default_off_papercut_history_direct_call_is_rejected() {
     let td = TempDir::new().expect("tempdir");
-    let mut h = echo_harness(&td.path().join("state")).expect("start");
+    let mut h = echo_harness(td.path().join("state")).expect("start");
     h.config.selected_model = Some("test/model".into());
     h.config.selected_role = "reporter".to_owned();
     h.config.available_roles.insert(

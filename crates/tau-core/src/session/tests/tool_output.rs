@@ -128,12 +128,14 @@ fn native_foreground_source_matches_cold_cuts_and_preserves_deferred_order() {
                 assert_eq!(tree.pending_context_inputs, cold.pending_context_inputs);
                 assert!(cold.tool_output_needs_residency(call));
                 assert!(
-                    cold.node_for_durable_event_seq(*source_seqs.last().unwrap())
-                        .is_none()
+                    cold.node_for_durable_event_seq(
+                        *source_seqs.last().expect("tool output has source sequence")
+                    )
+                    .is_none()
                 );
             }
             append(&mut tree, &mut records, prompt_event(main.clone()));
-            let prompt_seq = records.last().unwrap().seq;
+            let prompt_seq = records.last().expect("prompt event was appended").seq;
             let mut sibling_update = update(sibling, 0, "sibling-partial");
             if let Event::ToolOutputUpdated(update) = &mut sibling_update {
                 update.output.call_id = "sibling".into();
@@ -173,7 +175,9 @@ fn native_foreground_source_matches_cold_cuts_and_preserves_deferred_order() {
             for seq in &source_seqs {
                 assert_eq!(tree.node_for_durable_event_seq(*seq), Some(node));
             }
-            let AgentEntry::ToolResults { items } = &tree.node(node).unwrap().entry else {
+            let AgentEntry::ToolResults { items } =
+                &tree.node(node).expect("tool result node exists").entry
+            else {
                 panic!("native source must be the result aggregate");
             };
             let output = items[0].render_provider_text();
@@ -192,9 +196,12 @@ fn native_foreground_source_matches_cold_cuts_and_preserves_deferred_order() {
                 1
             );
             assert_eq!(
-                tree.node(tree.node_for_durable_event_seq(prompt_seq).unwrap())
-                    .unwrap()
-                    .parent_id,
+                tree.node(
+                    tree.node_for_durable_event_seq(prompt_seq)
+                        .expect("prompt sequence maps to a node")
+                )
+                .expect("mapped prompt node exists")
+                .parent_id,
                 Some(node)
             );
             assert!(!tree.tool_output_needs_residency(call));
@@ -273,8 +280,12 @@ fn native_failure_source_preserves_status_and_available_empty_cancellation() {
                 originator: PromptOriginator::User,
             }),
         );
-        let node = tree.node_for_durable_event_seq(records[1].seq).unwrap();
-        let AgentEntry::ToolResults { items } = &tree.node(node).unwrap().entry else {
+        let node = tree
+            .node_for_durable_event_seq(records[1].seq)
+            .expect("tool output sequence maps to a node");
+        let AgentEntry::ToolResults { items } =
+            &tree.node(node).expect("tool result node exists").entry
+        else {
             panic!("native aggregate");
         };
         assert!(matches!(

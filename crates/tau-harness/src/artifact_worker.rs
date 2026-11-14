@@ -305,7 +305,7 @@ impl ArtifactWorker {
     /// Charges queued, active and unconsumed work uniformly.
     fn reserve(&self) -> Result<Permit, ArtifactError> {
         self.pending
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < REQUEST_LIMIT).then_some(count + 1)
             })
             .map_err(|_| ArtifactError::Busy)?;

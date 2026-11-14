@@ -2769,11 +2769,11 @@ fn locked_apply_patch_reports_uncovered_target_and_held_manual_coverage() {
                 let details = error.details.as_ref().expect("lock coverage diagnostics");
                 assert_eq!(
                     crate::test_output::text(details, "requested_directory"),
-                    Some(root.to_str().unwrap())
+                    Some(root.to_str().expect("test root path is UTF-8"))
                 );
                 assert_eq!(
                     crate::test_output::text(details, "blocking_directory"),
-                    Some(project.to_str().unwrap())
+                    Some(project.to_str().expect("test project path is UTF-8"))
                 );
                 break;
             }

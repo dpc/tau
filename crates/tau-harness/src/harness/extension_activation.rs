@@ -1826,10 +1826,10 @@ impl Harness {
                 && !self.extensions.ready_received.contains(source_id);
         let operational_message = match &message {
             // Startup declarations are the only emitted events allowed to enter
-            // activation staging. Everything else can mutate live state, reply to
-            // an earlier request, or acknowledge work, so defer it behind the
-            // global activation barrier. Keeping this as a declaration allowlist
-            // makes new protocol events safe by default.
+            // activation staging. Everything else can mutate live state, reply
+            // to an earlier request, or acknowledge work, so defer it behind
+            // the global activation barrier. Keeping this as a declaration
+            // allowlist makes new protocol events safe by default.
             HarnessInputMessage::Emit(_) => !startup_declaration,
             HarnessInputMessage::Hello(_)
             | HarnessInputMessage::Disconnect(_)
@@ -1837,10 +1837,11 @@ impl Harness {
             | HarnessInputMessage::ConfigError(_)
             | HarnessInputMessage::Subscribe(_)
             | HarnessInputMessage::Intercept(_) => false,
-            // Initial Configure handlers may need extension-owned storage before
-            // they can accept configuration and send Ready (PIM persists its
-            // initial state here). Once this peer sends Ready, the same RPC is
-            // ordinary operational traffic and retains global barrier ordering.
+            // Initial Configure handlers may need extension-owned storage
+            // before they can accept configuration and send Ready (PIM persists
+            // its initial state here). Once this peer sends Ready, the same RPC
+            // is ordinary operational traffic and retains global barrier
+            // ordering.
             HarnessInputMessage::ExtensionDataRequest(_) => !startup_extension_data_request,
             _ => true,
         };

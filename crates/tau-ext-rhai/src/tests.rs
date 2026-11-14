@@ -2199,7 +2199,7 @@ fn oversized_shell_timeout_is_rejected_without_spawning_or_duplicate_terminal() 
         .as_ref()
         .expect_err("oversized timeout must not emit ToolResult");
     assert_eq!(error.call_id, tau_proto::ToolCallId::new("call_1"));
-    assert!(error_body(&error).contains("timeout must be at most"));
+    assert!(error_body(error).contains("timeout must be at most"));
 }
 
 /// A completed job must release its admission slot before its callback spawns

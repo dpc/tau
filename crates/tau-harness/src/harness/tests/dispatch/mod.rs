@@ -846,13 +846,12 @@ fn agent_event_count(h: &Harness, matches_event: impl Fn(&Event) -> bool) -> usi
         .agent_registry
         .agent_routes
         .keys()
-        .map(|agent_id| {
+        .flat_map(|agent_id| {
             h.session_runtime
                 .agent_store
                 .snapshot_agent_events_for_test(agent_id)
                 .expect("complete accepted history")
         })
-        .flatten()
         .filter(|entry| matches_event(&entry.event))
         .count()
 }

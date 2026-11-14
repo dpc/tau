@@ -41,26 +41,49 @@ fn named_imports_restore_metadata_and_clean_private_parents() {
         Some("example.txt".into()),
         Some("text/plain".into()),
     )
-    .unwrap();
+    .expect("valid named text artifact identity");
     let cancel = AtomicBool::new(false);
     let limits = tau_artifact::Limits::default();
-    let first = write_import(b"same", &cancel, limits, &identity).unwrap();
-    let second = write_import(b"same", &cancel, limits, &identity).unwrap();
-    let parent = first.path().parent().unwrap().to_owned();
+    let first =
+        write_import(b"same", &cancel, limits, &identity).expect("write first named import");
+    let second =
+        write_import(b"same", &cancel, limits, &identity).expect("write second named import");
+    let parent = first
+        .path()
+        .parent()
+        .expect("named import has a parent directory")
+        .to_owned();
     assert_ne!(first.path(), second.path());
-    assert_eq!(first.path().file_name().unwrap(), "example.txt");
+    assert_eq!(
+        first
+            .path()
+            .file_name()
+            .expect("named import has a filename"),
+        "example.txt"
+    );
     assert!(!first.directory);
     assert_eq!(first.mime_type.as_deref(), Some("text/plain"));
-    assert_eq!(fs::read(first.path()).unwrap(), b"same");
+    assert_eq!(
+        fs::read(first.path()).expect("read imported payload"),
+        b"same"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
-            fs::metadata(&parent).unwrap().permissions().mode() & 0o777,
+            fs::metadata(&parent)
+                .expect("read import directory metadata")
+                .permissions()
+                .mode()
+                & 0o777,
             0o700
         );
         assert_eq!(
-            fs::metadata(first.path()).unwrap().permissions().mode() & 0o777,
+            fs::metadata(first.path())
+                .expect("read imported file metadata")
+                .permissions()
+                .mode()
+                & 0o777,
             0o600
         );
     }
@@ -78,7 +101,11 @@ fn named_imports_restore_metadata_and_clean_private_parents() {
     manager.shutdown();
     drop(manager);
     assert!(!parent.exists());
-    let second_parent = second.path().parent().unwrap().to_owned();
+    let second_parent = second
+        .path()
+        .parent()
+        .expect("second import has a parent directory")
+        .to_owned();
     drop(second);
     assert!(!second_parent.exists());
     cancel.store(true, Ordering::Release);
@@ -95,8 +122,10 @@ fn named_imports_restore_metadata_and_clean_private_parents() {
         "a\nb",
         "C:drive",
     ] {
-        let identity = tau_proto::ArtifactIdentity::metadata(Some(name.into()), None).unwrap();
-        let temp = write_import(b"same", &cancel, limits, &identity).unwrap();
+        let identity = tau_proto::ArtifactIdentity::metadata(Some(name.into()), None)
+            .expect("unsafe path component remains valid identity metadata");
+        let temp = write_import(b"same", &cancel, limits, &identity)
+            .expect("import unsafe filename using anonymous path");
         assert!(temp.cleanup_parent.is_none(), "{name:?}");
         assert_eq!(temp.mime_type, None);
     }

@@ -1468,7 +1468,9 @@ fn interrupted_wait_receipt_preserves_actual_cause() {
             assert!(replies.is_empty());
             replies = tracker.rollback_manual_compaction_claim(&owner, &"wait".into());
         }
-        let reply = replies.pop().unwrap();
+        let reply = replies
+            .pop()
+            .expect("manual compaction rollback releases a wait reply");
         assert_eq!(
             reply_result(reply),
             CborValue::Text("interrupted: partial_tool_output\ncause: unrelated-source".into())
@@ -1498,7 +1500,7 @@ fn interrupted_wait_cause_is_one_safe_provider_header() {
     let reply = tracker
         .activate_waits_for(&owner, activation)
         .pop()
-        .unwrap();
+        .expect("wait activation produces a reply");
     let result = reply_result(reply);
     let projected = crate::prompt::project_tool_result_items(&[tau_proto::ToolResultItem {
         presentation: Default::default(),

@@ -39,14 +39,17 @@ fn rooted_fixture_with_identity(
     fs::create_dir_all(temp.path().join("agents/history")).expect("agent");
     let descriptor = if identity == tau_proto::ArtifactIdentity::LegacyPayload {
         let bytes = b"prepared pixels";
-        let descriptor = ArtifactDescriptor::from_bytes(bytes, identity.clone()).unwrap();
-        let _lock = store.lock(true).unwrap();
+        let descriptor = ArtifactDescriptor::from_bytes(bytes, identity.clone())
+            .expect("describe legacy artifact fixture");
+        let _lock = store
+            .lock(true)
+            .expect("lock artifact store for fixture preparation");
         let path = store
             .root
             .join("blake3")
             .join(identity.digest(bytes).to_hex().as_str());
-        private_dir(&path).unwrap();
-        write_synced(&path.join("data"), bytes).unwrap();
+        private_dir(&path).expect("create private artifact directory");
+        write_synced(&path.join("data"), bytes).expect("write durable artifact bytes");
         write_json(
             &path.join("meta.json"),
             &Metadata {
@@ -56,7 +59,7 @@ fn rooted_fixture_with_identity(
                 identity,
             },
         )
-        .unwrap();
+        .expect("write legacy artifact metadata");
         descriptor
     } else {
         put(&mut store, "tool", "connection", b"prepared pixels", 1).1
@@ -154,10 +157,12 @@ fn duplicate_put_and_receipt_retry_never_mutate_backing() {
     )
     .expect("immutable");
     {
-        let _lock = store.lock(true).unwrap();
+        let _lock = store
+            .lock(true)
+            .expect("lock artifact store for detachment");
         store
             .detach(&store.root.join("blake3").join(digest.as_hex()))
-            .unwrap();
+            .expect("detach original artifact storage");
     }
     let (_, restored) = put(&mut store, "tool", "connection", b"prepared pixels", 110);
     assert_eq!(restored, descriptor);
@@ -357,10 +362,12 @@ fn incomplete_receipt_recovery_preserves_protected_inode() {
     replace_json(&operation.join("receipt.json"), &receipt).expect("interrupted intent");
     fs::write(operation.join("data"), b"prepared pixels").expect("recoverable bytes");
     {
-        let _lock = store.lock(true).unwrap();
+        let _lock = store
+            .lock(true)
+            .expect("lock artifact store for detachment");
         store
             .detach(&store.root.join("blake3").join(digest.as_hex()))
-            .unwrap();
+            .expect("detach original artifact storage");
     }
     store
         .execute("tool", "connection", ArtifactOp::Finalize { upload }, 200)

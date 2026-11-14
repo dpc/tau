@@ -46,7 +46,7 @@ fn fixed_recipe_and_suffix_preserve_the_same_reduction() {
 /// Opaque replay uses audited normalization, not ciphertext/JSON tokenization.
 #[test]
 fn opaque_replacement_uses_versioned_normalization() {
-    let opaque = tau_proto::OpaqueProviderItem::from_raw_json(&format!(
+    let opaque = tau_proto::OpaqueProviderItem::from_raw_json(format!(
         r#"{{"type":"compaction","encrypted_content":"{}"}}"#,
         "x".repeat(1200)
     ))
@@ -60,7 +60,7 @@ fn opaque_replacement_uses_versioned_normalization() {
     assert_eq!(result.estimator, ESTIMATOR);
     assert_eq!(result.replacement_after, Some(TokenCount::new(104)));
     assert_eq!(result.total_after, Some(TokenCount::new(114)));
-    let reasoning = tau_proto::OpaqueProviderItem::from_raw_json(&format!(
+    let reasoning = tau_proto::OpaqueProviderItem::from_raw_json(format!(
         r#"{{"type":"reasoning","encrypted_content":"{}"}}"#,
         "x".repeat(1200)
     ))

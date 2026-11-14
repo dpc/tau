@@ -31,7 +31,7 @@ tooling; arbitrary source cannot quietly redefine the required product set.
 ## Pinned inputs and sequential builds
 
 `build-inputs.json` pins architecture-specific PyPA `manylinux_2_28` images,
-Rust **1.97.0** archives, and nFPM **2.46.3** archives.
+Rust **1.100.0** archives, and nFPM **2.46.3** archives.
 The Dockerfile also verifies the cargo-about **0.9.0** registry archive against
 its registry checksum and compiles it natively using its own locked dependency
 checksums. It does not copy a Nix-linked generator into a manylinux image.

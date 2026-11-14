@@ -1567,8 +1567,6 @@ fn managed_durable_tool_call_index_tracks_append_and_projection_removal() {
     let _ = std::fs::remove_dir_all(agents_dir);
 }
 
-/// Legacy recovery removes, rebuilds, and reloads one resident tree without
-
 /// Manual scaling benchmark contrasts equivalent owned collision-set builds
 /// from the index and the previous full loaded-tree scan without a threshold.
 #[test]
@@ -2291,7 +2289,13 @@ fn equal_edit_retains_raw_fact_without_context_and_advances_sequence() {
         .expect("suppressed append");
     assert_eq!(outcome.seq.get(), 0);
     assert!(outcome.folded_node_id.is_none());
-    assert!(store.agent("agent-1").unwrap().nodes().is_empty());
+    assert!(
+        store
+            .agent("agent-1")
+            .expect("live agent is loaded")
+            .nodes()
+            .is_empty()
+    );
     let visible = store
         .append_agent_message_fact_at(
             "agent-1",
@@ -2302,18 +2306,34 @@ fn equal_edit_retains_raw_fact_without_context_and_advances_sequence() {
         .expect("next append");
     assert_eq!(visible.seq.get(), 1);
     assert!(visible.folded_node_id.is_some());
-    let live = store.agent("agent-1").unwrap().nodes()[0].entry.clone();
-    assert_eq!(store.agent_events("agent-1").unwrap()[0].event, suppressed);
+    let live = store
+        .agent("agent-1")
+        .expect("live agent is loaded")
+        .nodes()[0]
+        .entry
+        .clone();
+    assert_eq!(
+        store
+            .agent_events("agent-1")
+            .expect("read live agent events")[0]
+            .event,
+        suppressed
+    );
     drop(store);
     let mut cold = AgentStore::open_fixture(&agents_dir).expect("cold");
     let next = cold
         .append_agent_event("agent-1", None, agent_prompt("agent-1", "resume"))
         .expect("load and append");
     assert_eq!(next.seq.get(), 2);
-    let tree = cold.agent("agent-1").unwrap();
+    let tree = cold.agent("agent-1").expect("cold agent is reloaded");
     assert_eq!(tree.nodes().len(), 2);
     assert_eq!(tree.nodes()[0].entry, live);
-    assert_eq!(cold.agent_events("agent-1").unwrap()[0].event, suppressed);
+    assert_eq!(
+        cold.agent_events("agent-1")
+            .expect("read cold agent events")[0]
+            .event,
+        suppressed
+    );
     let _ = std::fs::remove_dir_all(agents_dir);
 }
 
@@ -2612,12 +2632,6 @@ fn ephemeral_session_restore_log_replays_from_memory_only() {
     assert_eq!(events[0].event, started);
 }
 
-/// Restore logs reject a complete invalid sequence without changing journal
-
-/// Restore-log append recovery removes a torn suffix before appending sequence
-
-/// Restore-log append rejects a complete semantically invalid record without
-
 /// Per-agent ephemerality uses memory-only session membership facts: the live
 /// daemon must know the agent is loaded, but session resume must not learn that
 /// agent id from disk.
@@ -2900,10 +2914,8 @@ fn session_store_rejects_non_sequential_persisted_sequence_on_load() {
     let _ = std::fs::remove_dir_all(sessions_dir);
 }
 
-/// A lock-time reload rejects a complete invalid sequence without reusing an
-
-/// Lock-time recovery preserves and composes the existing process-local
-
+/// Loading rejects a torn persisted record header rather than accepting partial
+/// membership history.
 #[test]
 fn session_store_rejects_partial_persisted_record_header_on_load() {
     // A partial length header means the durable membership log was torn. Resume

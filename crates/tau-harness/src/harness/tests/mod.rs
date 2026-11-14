@@ -1526,13 +1526,12 @@ fn loaded_agent_events(h: &Harness, session_id: &str) -> Vec<Event> {
     session
         .loaded_agents()
         .into_iter()
-        .map(|agent_id| {
+        .flat_map(|agent_id| {
             h.session_runtime
                 .agent_store
                 .snapshot_agent_events_for_test(agent_id.as_str())
                 .expect("complete accepted history for loaded agent")
         })
-        .flatten()
         .map(|entry| entry.event)
         .collect()
 }

@@ -28,7 +28,6 @@ echo-agent = []
 tau-client = { workspace = true, features = ["build"] }
 
 [dependencies]
-base64.workspace = true
 blake3.workspace = true
 ciborium.workspace = true
 dirs.workspace = true

@@ -68,19 +68,15 @@ fn native_validation_explanations_render_without_argument_echoes() {
         ),
     ]);
     let diagnostics = [
-        parse_delegate_args(&arguments)
-            .err()
-            .expect("delegate error"),
+        parse_delegate_args(&arguments).expect_err("delegate error"),
         parse_discovery_args(&arguments, false)
             .err()
             .expect("session list error"),
         parse_discovery_args(&arguments, true)
             .err()
             .expect("agent list error"),
-        parse_cancel_args(&arguments).err().expect("cancel error"),
-        parse_compaction_args(AGENT_COMPACT_TOOL_NAME, &arguments)
-            .err()
-            .expect("compact error"),
+        parse_cancel_args(&arguments).expect_err("cancel error"),
+        parse_compaction_args(AGENT_COMPACT_TOOL_NAME, &arguments).expect_err("compact error"),
     ];
     for diagnostic in diagnostics {
         let details = error_output(diagnostic.clone()).expect("explanation");

@@ -327,7 +327,7 @@ fn resolver_validates_each_cached_occurrence_metadata() {
                             Some("substituted.png".into()),
                             Some("image/png".into()),
                         )
-                        .unwrap()
+                        .expect("valid substituted PNG identity")
                     }
                     _ => image.width += 1,
                 }

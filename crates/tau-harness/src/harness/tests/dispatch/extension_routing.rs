@@ -7,7 +7,7 @@ use super::*;
 #[test]
 fn passive_context_append_is_attributed_idempotent_and_nonactivating() {
     let td = TempDir::new().expect("tempdir");
-    let mut h = echo_harness(&td.path().join("state")).expect("harness");
+    let mut h = echo_harness(td.path().join("state")).expect("harness");
     connect_ready_configured_extension(
         &mut h,
         "output-ext",

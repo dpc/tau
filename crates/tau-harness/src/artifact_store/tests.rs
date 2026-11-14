@@ -629,7 +629,7 @@ fn durable_intent_recovery_and_completed_receipt_expiry() {
     let mut historical = serde_json::to_value(&receipt).expect("receipt JSON");
     historical["descriptor"]
         .as_object_mut()
-        .unwrap()
+        .expect("serialized historical descriptor is an object")
         .remove("identity");
     write_json(&path.join("receipt.json"), &historical).expect("historical intent metadata");
     sync_dir(&path).expect("sync intent");

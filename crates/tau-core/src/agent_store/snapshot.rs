@@ -337,7 +337,6 @@ impl AgentJournalSnapshot {
     }
 
     /// Returns included agent identities in lexical order.
-    #[must_use]
     pub fn agent_ids(&self) -> impl ExactSizeIterator<Item = &AgentId> {
         self.journals.keys()
     }

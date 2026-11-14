@@ -73,7 +73,7 @@ class PolicyTests(unittest.TestCase):
             pins, selected, digest = build.inputs(arch)
             self.assertEqual(selected["machine"], machine)
             self.assertEqual(selected["rust_target"], f"{machine}-unknown-linux-gnu")
-            self.assertEqual(pins["rust_version"], "1.97.0")
+            self.assertEqual(pins["rust_version"], "1.100.0")
             self.assertEqual(pins["nfpm_version"], "2.46.3")
             self.assertEqual(len(digest), 64)
             command = build.image_command(pins, selected, Path("/tmp/per-run/builder.iid"))

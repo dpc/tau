@@ -832,15 +832,18 @@ impl Harness {
     /// publication boundary.
     pub(super) fn start_terminal_live_admission_available(&mut self) -> bool {
         #[cfg(test)]
-        if std::mem::take(
-            &mut self
-                .runtime_io
-                .publication
-                .reject_next_start_terminal_live_admission_for_test,
-        ) {
-            return false;
+        {
+            !std::mem::take(
+                &mut self
+                    .runtime_io
+                    .publication
+                    .reject_next_start_terminal_live_admission_for_test,
+            )
         }
-        true
+        #[cfg(not(test))]
+        {
+            true
+        }
     }
 
     /// Retry compact startup terminals retained by temporary live publication

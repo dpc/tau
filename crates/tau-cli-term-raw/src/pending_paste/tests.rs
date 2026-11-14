@@ -30,25 +30,34 @@ fn upload_notice_tracks_success_failure_retry_and_cancel() {
         true
     };
     assert!(!status_visible());
-    input.send(RawEvent::Paste("long paste".into())).unwrap();
-    let Event::PasteUpload { id, .. } = term.get_next_event().unwrap() else {
+    input
+        .send(RawEvent::Paste("long paste".into()))
+        .expect("send upload paste input");
+    let Event::PasteUpload { id, .. } = term.get_next_event().expect("receive paste upload event")
+    else {
         panic!("upload expected");
     };
     assert!(status_visible());
     handle.finish_paste_upload(id, Ok("<tau-artifact:key>".into()));
     assert!(matches!(
-        term.get_next_event().unwrap(),
+        term.get_next_event()
+            .expect("receive successful upload buffer change"),
         Event::BufferChanged
     ));
     assert!(!status_visible());
-    input.send(RawEvent::Paste("long paste".into())).unwrap();
-    let Event::PasteUpload { id, .. } = term.get_next_event().unwrap() else {
+    input
+        .send(RawEvent::Paste("long paste".into()))
+        .expect("send failing upload paste input");
+    let Event::PasteUpload { id, .. } = term
+        .get_next_event()
+        .expect("receive second paste upload event")
+    else {
         panic!("upload expected");
     };
     assert!(status_visible());
     handle.finish_paste_upload(id, Err("unavailable".into()));
     assert!(
-        matches!(term.get_next_event().unwrap(), Event::Notice(message) if message.contains("unavailable"))
+        matches!(term.get_next_event().expect("receive upload failure notice"), Event::Notice(message) if message.contains("unavailable"))
     );
     assert!(!status_visible());
     input
@@ -56,8 +65,11 @@ fn upload_notice_tracks_success_failure_retry_and_cancel() {
             KeyCode::Enter,
             KeyModifiers::NONE,
         )))
-        .unwrap();
-    let Event::PasteUpload { id, .. } = term.get_next_event().unwrap() else {
+        .expect("send Enter to retry upload");
+    let Event::PasteUpload { id, .. } = term
+        .get_next_event()
+        .expect("receive retried paste upload event")
+    else {
         panic!("retry expected");
     };
     assert!(status_visible());
@@ -66,16 +78,20 @@ fn upload_notice_tracks_success_failure_retry_and_cancel() {
             KeyCode::Char('c'),
             KeyModifiers::CONTROL,
         )))
-        .unwrap();
+        .expect("send Ctrl-C to cancel upload");
     assert!(matches!(
-        term.get_next_event().unwrap(),
+        term.get_next_event()
+            .expect("receive paste cancellation event"),
         Event::PasteCancelled { .. }
     ));
     assert!(!status_visible());
     handle.finish_paste_upload(id, Ok("WRONG".into()));
-    input.send(RawEvent::Paste("ok".into())).unwrap();
+    input
+        .send(RawEvent::Paste("ok".into()))
+        .expect("send short paste input");
     assert!(matches!(
-        term.get_next_event().unwrap(),
+        term.get_next_event()
+            .expect("receive short paste buffer change"),
         Event::BufferChanged
     ));
     assert!(!status_visible());

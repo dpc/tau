@@ -46,7 +46,7 @@ fn workdir_refresh_discards_canceled_ordinary_fold() {
             crate::harness::tool_runtime::PromptFoldDisposition::Deferred
         );
         h.handle_cancel_prompt(
-            &crate::harness::harness_connection_id(),
+            crate::harness::harness_connection_id(),
             &tau_proto::UiCancelPrompt {
                 session_id: h.session_runtime.current_session_id.clone(),
                 target_agent_id: Some(agent.clone()),
@@ -375,7 +375,7 @@ fn workdir_refresh_defers_mixed_steers_without_losing_output_length_owner() {
         ));
         if cancel {
             h.handle_cancel_prompt(
-                &crate::harness::harness_connection_id(),
+                crate::harness::harness_connection_id(),
                 &tau_proto::UiCancelPrompt {
                     session_id: h.session_runtime.current_session_id.clone(),
                     target_agent_id: Some(agent.clone()),

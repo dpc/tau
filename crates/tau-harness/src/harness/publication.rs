@@ -2629,8 +2629,9 @@ impl Harness {
         let recorded_at = tau_proto::UnixMicros::now();
         let persistence_source = match &event {
             // A configured peer's durable request must not retain its run-local
-            // connection id. The stable configured publisher is the only identity
-            // that remains meaningful when the restore fact is replayed.
+            // connection id. The stable configured publisher is the only
+            // identity that remains meaningful when the restore fact is
+            // replayed.
             Event::ToolRequest(_) => peer_context
                 .extension
                 .as_ref()

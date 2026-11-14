@@ -48,7 +48,7 @@ resolver = "2"
 categories = ["command-line-utilities", "development-tools"]
 description = "A minimal Unix-first coding agent."
 edition = "2024"
-homepage = "https://github.com/dpc/tau"
+homepage = "https://tau-agent.dev"
 keywords = ["agent", "cli", "coding-agent", "llm"]
 license = "MPL-2.0"
 readme = "README.md"
@@ -102,8 +102,6 @@ tau-provider-responses = { package = "dpc-tau-provider-responses", path = "crate
 tau-session-inspect = { package = "dpc-tau-session-inspect", path = "crates/tau-session-inspect", version = "=0.3.0" }
 tau-skills = { package = "dpc-tau-skills", path = "crates/tau-skills", version = "=0.3.0" }
 tau-socket = { package = "dpc-tau-socket", path = "crates/tau-socket", version = "=0.3.0" }
-tau-summary-eval = { package = "dpc-tau-summary-eval", path = "crates/tau-summary-eval", version = "=0.1.0" }
-tau-supervisor = { package = "dpc-tau-supervisor", path = "crates/tau-supervisor", version = "=0.1.0" }
 tau-term-screen = { package = "dpc-tau-term-screen", path = "crates/tau-term-screen", version = "=0.3.0" }
 tau-test-support = { package = "dpc-tau-test-support", path = "crates/tau-test-support", version = "=0.3.0" }
 tau-themes = { package = "dpc-tau-themes", path = "crates/tau-themes", version = "=0.3.0" }
@@ -111,10 +109,6 @@ tau-util-fs-err = { package = "dpc-tau-util-fs-err", path = "crates/tau-util-fs-
 tau-vcr = { package = "dpc-tau-vcr", path = "crates/tau-vcr", version = "=0.2.0" }
 
 # External crates
-backon = { version = "1", default-features = false, features = [
-  "std",
-  "std-blocking-sleep",
-] }
 base64 = { version = "0.22", default-features = false, features = ["std"] }
 blake3 = { version = "1", default-features = false, features = ["std"] }
 bon = { version = "3", default-features = false }
@@ -129,7 +123,6 @@ clap = { version = "4", default-features = false, features = [
   "suggestions",
   "usage",
 ] }
-comfy-table = { version = "7", default-features = false }
 config = { version = "0.15", default-features = false, features = ["yaml"] }
 crossterm = { package = "dpc-tau-crossterm", version = "=0.28.2", default-features = false, features = [
   "bracketed-paste",
@@ -166,10 +159,6 @@ jsonwebtoken = { version = "11.1", default-features = false, features = [
 libc = { version = "0.2", default-features = false }
 listenfd = { version = "1.0.2", default-features = false }
 lru = { version = "0.18", default-features = false }
-nucleo-matcher = { version = "0.3.1", default-features = false, features = [
-  "unicode-casefold",
-  "unicode-normalization",
-] }
 opentelemetry-proto = { version = "0.32", default-features = false, features = [
   "gen-tonic-messages",
   "trace",
@@ -202,7 +191,6 @@ rustls = { version = "0.23", default-features = false, features = [
   "std",
   "tls12",
 ] }
-rustls-native-certs = { version = "0.8", default-features = false }
 rustls-pemfile = { version = "2", default-features = false, features = ["std"] }
 rustls-platform-verifier = { version = "0.7", default-features = false }
 serde = { version = "1", default-features = false, features = [
@@ -222,7 +210,6 @@ signal-hook = { version = "0.3", default-features = false, features = [
 ] }
 similar = { version = "2", default-features = false, features = ["text"] }
 socket2 = { version = "0.6", default-features = false }
-subtle = { version = "2.6", default-features = false }
 tar = { version = "0.4", default-features = false }
 tau-artifact = { package = "dpc-tau-artifact", path = "crates/tau-artifact", version = "=0.1.0" }
 tempfile = { version = "3", default-features = false }
@@ -244,11 +231,6 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = [
   "connect",
   "handshake",
   "rustls-tls-native-roots",
-] }
-toml = { version = "0.9", default-features = false, features = [
-  "display",
-  "parse",
-  "serde",
 ] }
 tracing = { version = "0.1", default-features = false, features = [
   "attributes",

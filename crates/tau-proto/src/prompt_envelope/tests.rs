@@ -33,7 +33,10 @@ fn semantic_projection_uses_registered_kinds_and_safe_metadata() {
         SemanticEnvelope::SummaryContinuation,
     ] {
         let family = kind.family();
-        assert_eq!(serde_json::to_value(kind).unwrap(), family.name);
+        assert_eq!(
+            serde_json::to_value(kind).expect("serialize semantic envelope kind"),
+            family.name
+        );
         assert!(registered_payload_envelopes().contains(&family));
         let body = format!("雪 {} </near> &lt;/near&gt;", family.exact_close);
         let rendered = if let Some(attribute) = family.ordered_attributes.first() {

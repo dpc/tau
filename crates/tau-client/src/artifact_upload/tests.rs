@@ -9,28 +9,29 @@ fn upload_rejects_valid_server_selected_metadata() {
         Some("example.txt".into()),
         Some("text/plain".into()),
     )
-    .unwrap();
+    .expect("create named text artifact upload");
     upload
         .accept(ArtifactValue::Upload {
-            upload: "id".parse().unwrap(),
+            upload: "id".parse().expect("valid fixture upload id"),
         })
-        .unwrap();
+        .expect("accept upload begin response");
     upload
         .accept(ArtifactValue::Written { next_offset: 5 })
-        .unwrap();
+        .expect("accept complete upload chunk response");
     let requested = upload.identity.clone();
     for identity in [
         tau_proto::ArtifactIdentity::LegacyPayload,
         tau_proto::ArtifactIdentity::anonymous(),
         tau_proto::ArtifactIdentity::metadata(Some("other.txt".into()), Some("text/plain".into()))
-            .unwrap(),
+            .expect("valid alternate filename identity"),
         tau_proto::ArtifactIdentity::metadata(
             Some("example.txt".into()),
             Some("application/x-test".into()),
         )
-        .unwrap(),
+        .expect("valid alternate MIME identity"),
     ] {
-        let descriptor = ArtifactDescriptor::from_bytes(b"bytes", identity).unwrap();
+        let descriptor = ArtifactDescriptor::from_bytes(b"bytes", identity)
+            .expect("construct descriptor with mismatched identity");
         assert_eq!(
             upload.accept(ArtifactValue::Descriptor(descriptor)),
             Err(ArtifactError::Integrity)
@@ -42,9 +43,10 @@ fn upload_rejects_valid_server_selected_metadata() {
     }
     upload
         .accept(ArtifactValue::Descriptor(
-            ArtifactDescriptor::from_bytes(b"bytes", requested).unwrap(),
+            ArtifactDescriptor::from_bytes(b"bytes", requested)
+                .expect("construct descriptor with requested identity"),
         ))
-        .unwrap();
+        .expect("accept descriptor with requested identity");
     assert!(upload.next_op().is_none());
 }
 

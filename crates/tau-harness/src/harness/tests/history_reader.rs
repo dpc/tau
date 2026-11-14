@@ -794,7 +794,7 @@ fn cold_history_busy_and_duplicate_admission_preserve_first_request() {
     assert!(notices(&sinks[0], "history request already pending"));
     // Cancel queued requests so this deterministic reader only enters once.
     for index in 1..8 {
-        h.cancel_connection_history(&crate::test_connection_id(&format!("history-{index}")));
+        h.cancel_connection_history(&crate::test_connection_id(format!("history-{index}")));
     }
     cut.finish(&mut h);
     assert!(!metadata_deliveries(&sinks[0]).is_empty());
@@ -1637,7 +1637,7 @@ fn cold_history_busy_load_releases_initialization_without_dispatch() {
             .contains_key(&agent)
     );
     for index in 0..8 {
-        h.cancel_connection_history(&crate::test_connection_id(&format!(
+        h.cancel_connection_history(&crate::test_connection_id(format!(
             "occupied-reader-{index}"
         )));
     }

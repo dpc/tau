@@ -61,7 +61,12 @@ fn rich_message_roundtrips_and_preserves_external_identity() {
     let projected = crate::project_message_fact(&crate::Event::MessageDelivered(canonical))
         .expect("fact")
         .expect("projection");
-    let crate::ContentPart::Text { text } = &projected.item.as_ref().unwrap().content[0] else {
+    let crate::ContentPart::Text { text } = &projected
+        .item
+        .as_ref()
+        .expect("message projects a context item")
+        .content[0]
+    else {
         panic!("message text");
     };
     assert!(text.contains("publisher=\"actual\""));

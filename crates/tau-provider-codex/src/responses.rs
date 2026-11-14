@@ -2536,9 +2536,10 @@ fn bounded_remote_text(value: &str, max_chars: usize) -> String {
 
 #[derive(Serialize)]
 struct ResponsesRequest {
-    // Serde emits declaration order, including when flattened into response.create.
-    // Keep routing fields ahead of potentially multi-megabyte instructions/input
-    // so incremental gateways need not buffer the prompt before routing.
+    // Serde emits declaration order, including when flattened into
+    // response.create. Keep routing fields ahead of potentially multi-megabyte
+    // instructions/input so incremental gateways need not buffer the prompt
+    // before routing.
     model: String,
     /// Optional upstream service tier (`fast` for Fast mode, `flex` for
     /// lower-priority service).
