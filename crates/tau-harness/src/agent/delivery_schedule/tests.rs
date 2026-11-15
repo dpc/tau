@@ -83,7 +83,7 @@ fn pull_only_is_not_an_overflowed_finite_deadline() {
         assert_eq!(passive.deadline(kind), None);
         assert!(!passive.mark_ready_at(kind, receipt + Duration::from_secs(86_400)));
         assert!(!passive.is_ready_at(kind, receipt + Duration::from_secs(86_400)));
-        assert!(!passive.take_ready_activation());
+        assert!(!passive.take_ready_activation(kind));
     }
     assert!(
         DeliverySchedule::advised(

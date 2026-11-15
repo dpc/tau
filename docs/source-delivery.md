@@ -8,7 +8,7 @@ the packages have been published or any running harness has been upgraded.
 
 ## Advice and receipt
 
-Set `delivery_delay: Option<std::time::Duration>` on the typed input:
+Most inputs use `delivery_delay: Option<std::time::Duration>`:
 
 | Value | Meaning |
 | --- | --- |
@@ -36,6 +36,29 @@ future and pull-only input. Native tool/lifecycle continuations keep their own
 authority. Other branches, held reviews, unresolved tool adjacency and frozen
 paid-work cuts remain excluded. Advice never grants content or activation
 authority.
+
+### Interactive UI prompts
+
+Protocol 25.5 extends `UiPromptSubmitted.delivery_delay` to
+`Option<UiPromptDelivery>`. The untagged `UiPromptDelivery` uses `Delay(duration)` to preserve the duration wire shape and all meanings above. The UI-only
+`UiPromptDelivery::Policy(UiPromptActivationPolicy::WhenQuiescent)` serializes as
+`"when_quiescent"` rather than a duration sentinel.
+
+The interactive CLI sends this policy for `queue-prompt` (Enter by default), and
+explicit zero delay for `submit-prompt` (Ctrl-Enter by default). Shift-Enter still
+inserts a newline; configured bindings keep their actions.
+Queued input can independently wake an idle agent or its sole input-only wait
+when no other calls are active. A bare `wait()` is not that exception. An
+independently authorized same-turn continuation can ingest queued text while
+unrelated background calls run. This changes neither canonical replay nor the
+existing crash-durability boundary for accepted-but-not-ingested prompts.
+
+Omitted UI advice still uses existing source defaults. In particular, explicit
+zero submission replaces the default five-second exact-tool-wait grace; it does
+not cancel active inference.
+Other input types and the one-shot CLI message RPC keep duration advice.
+Older harnesses cannot decode `"when_quiescent"`; there is no fallback that
+silently turns queueing into an interrupting submission.
 
 ## Scheduler accounting for bridges
 
@@ -102,7 +125,8 @@ only its delivery-delay queue.
 | --- | --- |
 | Incoming external reports and facts | Delivered, edited, deleted, reaction-added and reaction-removed carry advice through canonicalization; sent facts remain passive assistant context |
 | Directed bridge acceptance | Same delivered-message advice; retries cannot reset the original occurrence; pending query is separate from dedup |
-| UI and CLI | Typed UI submissions and CLI message RPC carry advice from decode; existing executables continue using None, with no new CLI flag |
+| Interactive UI | Typed submissions carry advice from decode; `queue-prompt` uses `WhenQuiescent`, and `submit-prompt` uses explicit zero |
+| One-shot CLI messages | Message RPC retains duration advice; the executable uses None, with no new CLI flag |
 | Configured internal prompts | `ExtInternalPromptSubmitRequest` carries advice through deferral/interception; default internal notices are pull-only |
 | Utils timers | Explicit zero after firing; timer scheduling still owns the pre-fire delay |
 | Local/peer messages and message tool | Local exact/bare and authenticated remote routes carry advice; remote callback authenticates it; one-shot CLI replies reject advice because they are socket responses |

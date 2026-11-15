@@ -8,6 +8,16 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 25.5 adds the UI-only `"when_quiescent"` delivery policy to
+`UiPromptSubmitted`. Its existing optional duration wire shape and omitted-advice
+defaults remain valid. New interactive UIs queue with this policy or submit with
+explicit zero delay. Older harnesses cannot decode the new policy, but duration
+submissions and other existing UI requests remain usable, so this is a minor
+revision under best-effort UI admission. There is no silent fallback from queued
+to interrupting input. Rebuilding Rust consumers wrap UI duration advice in
+`UiPromptDelivery::Delay`; other producers retain `Option<Duration>`.
+This change neither publishes packages nor activates a runtime.
+
 Protocol 25.4 and source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.40.0 add
 optional original internal content to submitted and steered prompt facts for UI
 display. Older peers may ignore it; newer readers use the existing text fallback

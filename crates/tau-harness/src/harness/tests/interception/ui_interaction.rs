@@ -17,7 +17,7 @@ fn source_delivery_ui_interaction_retains_receipt() {
     h.handle_authenticated_ui_prompt_submitted_at(
         &crate::test_connection_id("interaction-ui"),
         tau_proto::UiPromptSubmitted {
-            delivery_delay: Some(Duration::from_secs(30)),
+            delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::from_secs(30))),
             literal: true,
             session_id: h.session_runtime.current_session_id.clone(),
             text: "held-advised-input".to_owned(),

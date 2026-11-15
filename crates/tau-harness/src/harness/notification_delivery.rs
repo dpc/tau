@@ -208,6 +208,67 @@ impl Harness {
         &self,
         agent_id: &AgentId,
     ) -> DeliveryDeadlineKind {
+        let kind = self.timed_notification_deadline_kind_for(agent_id);
+        let input_wait = self.input_wait_call_for(agent_id);
+        if !self.queue_prompt_can_activate(agent_id, input_wait) {
+            return kind;
+        }
+        match kind {
+            DeliveryDeadlineKind::Idle => DeliveryDeadlineKind::QuiescentIdle,
+            DeliveryDeadlineKind::WaitAny if input_wait.is_some() => {
+                DeliveryDeadlineKind::QuiescentWaitAny
+            }
+            DeliveryDeadlineKind::WaitAny => DeliveryDeadlineKind::QuiescentWaiting,
+            _ => kind,
+        }
+    }
+
+    /// Queue prompts can independently activate only where no owned work would
+    /// be interrupted. A sole, unclaimed input wait is the explicit exception.
+    pub(super) fn queue_prompt_can_activate(
+        &self,
+        agent_id: &AgentId,
+        input_wait: Option<&tau_proto::ToolCallId>,
+    ) -> bool {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(agent_id) else {
+            return false;
+        };
+        if agent.dispatch.terminating
+            || agent.dispatch.pending_cancel.is_some()
+            || agent.dispatch.in_flight_prompt.is_some()
+            || !matches!(
+                agent.dispatch.activation_dispatch,
+                crate::agent::ActivationDispatchState::None
+            )
+            || self.has_deferred_prompt_dispatch_for(agent_id)
+            || self.provisional_tool_round(agent_id).is_some()
+            || self.has_active_wait_tracked_calls_for(agent_id)
+            || agent.turn.automatic_compaction.transaction_id().is_some()
+            || matches!(
+                agent.turn.outer_turn,
+                crate::agent::OuterTurnRuntimeState::FinishInFlight(_)
+                    | crate::agent::OuterTurnRuntimeState::FinishRetry(_)
+            )
+        {
+            return false;
+        }
+        match (&agent.turn.turn_state, input_wait) {
+            (AgentTurnState::Idle, None) => !self.agent_has_open_foreground_tool_round(agent_id),
+            (AgentTurnState::ToolsRunning { remaining_calls }, Some(call_id)) => {
+                remaining_calls.sole_remaining() == Some(call_id)
+                    && !self
+                        .tool_routing
+                        .tool_runtime
+                        .pending_terminal_observations
+                        .contains_key(call_id)
+            }
+            _ => false,
+        }
+    }
+
+    /// Preserve the existing deadline classes independently of queue
+    /// eligibility.
+    fn timed_notification_deadline_kind_for(&self, agent_id: &AgentId) -> DeliveryDeadlineKind {
         match self.installed_notification_wait_kind(agent_id) {
             Some(InstalledWaitKind::ExactTool) => return DeliveryDeadlineKind::WaitTool,
             Some(InstalledWaitKind::Any) => return DeliveryDeadlineKind::WaitAny,
@@ -303,7 +364,7 @@ impl Harness {
                 if let Some(schedule) = prompt.delivery_schedule.as_mut() {
                     let newly_ready = schedule.mark_ready_at(kind, now);
                     if (newly_ready || schedule.is_ready_at(kind, now))
-                        && schedule.take_ready_activation()
+                        && schedule.take_ready_activation(kind)
                     {
                         remaining -= 1;
                         activations.push(ReadyDelivery {
@@ -331,7 +392,7 @@ impl Harness {
                                 ..
                             }
                         );
-                    if applies && !suppressed && schedule.take_ready_activation() {
+                    if applies && !suppressed && schedule.take_ready_activation(kind) {
                         remaining -= 1;
                         activations.push(ReadyDelivery {
                             agent_id: agent_id.clone(),

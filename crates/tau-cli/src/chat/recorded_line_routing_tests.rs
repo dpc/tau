@@ -147,7 +147,11 @@ impl RecordedLineHandlers for TestRecordedLineHandlers {
         }
     }
 
-    fn submit_prompt(&mut self, text: &str) -> Option<InputLoopExit> {
+    fn submit_prompt(
+        &mut self,
+        text: &str,
+        _: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
         self.outputs.push(format!("prompt:{text}"));
         None
     }
@@ -159,7 +163,8 @@ impl RecordedLineHandlers for TestRecordedLineHandlers {
 
 fn route_line(line: &str, dynamic_consumes: bool) -> Vec<String> {
     let mut handlers = TestRecordedLineHandlers::new(dynamic_consumes);
-    handle_recorded_line_with_handlers(line, &mut handlers).expect("line routes");
+    handle_recorded_line_with_handlers(line, tau_cli_term::PromptSubmission::Submit, &mut handlers)
+        .expect("line routes");
     handlers.outputs
 }
 
@@ -230,7 +235,11 @@ impl RecordedLineHandlers for SensitiveSubmissionHandlers {
         }
     }
 
-    fn submit_prompt(&mut self, text: &str) -> Option<InputLoopExit> {
+    fn submit_prompt(
+        &mut self,
+        text: &str,
+        _: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
         self.presentation.push(format!("prompt:{text}"));
         None
     }
@@ -265,7 +274,11 @@ impl SubmittedLineHandlers for SensitiveSubmissionHandlers {
         self.presentation.push(text.to_owned());
     }
 
-    fn submit_literal_prompt(&mut self, text: &str) -> Option<InputLoopExit> {
+    fn submit_literal_prompt(
+        &mut self,
+        text: &str,
+        _: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
         self.presentation.push(format!("literal:{text}"));
         None
     }
@@ -279,7 +292,12 @@ fn whitespace_submission_finalizes_terminal_history() {
         SensitiveSubmissionHandlers::new(SensitiveDynamicOutcome::StaleSchema, false);
 
     assert_eq!(
-        handle_submitted_line_with_handlers("   ", &mut handlers).expect("handle whitespace"),
+        handle_submitted_line_with_handlers(
+            "   ",
+            tau_cli_term::PromptSubmission::Submit,
+            &mut handlers
+        )
+        .expect("handle whitespace"),
         None
     );
     assert_eq!(handlers.history_finalizations, 1);
@@ -303,7 +321,12 @@ fn sensitive_submission_orchestration_separates_action_authority_from_presentati
         (SensitiveDynamicOutcome::StaleSchema, false),
     ] {
         let mut handlers = SensitiveSubmissionHandlers::new(outcome, ephemeral);
-        handle_submitted_line_with_handlers(&raw, &mut handlers).expect("submission handled");
+        handle_submitted_line_with_handlers(
+            &raw,
+            tau_cli_term::PromptSubmission::Submit,
+            &mut handlers,
+        )
+        .expect("submission handled");
 
         assert_eq!(handlers.replacements, [REDACTED]);
         assert_eq!(handlers.editor_context.as_deref(), Some(REDACTED));
@@ -333,8 +356,12 @@ fn sensitive_submission_orchestration_separates_action_authority_from_presentati
     }
 
     let mut escaped = SensitiveSubmissionHandlers::new(SensitiveDynamicOutcome::StaleSchema, false);
-    handle_submitted_line_with_handlers(&format!(":{raw}"), &mut escaped)
-        .expect("escaped literal handled");
+    handle_submitted_line_with_handlers(
+        &format!(":{raw}"),
+        tau_cli_term::PromptSubmission::Submit,
+        &mut escaped,
+    )
+    .expect("escaped literal handled");
     assert!(escaped.invokes.is_empty());
     assert_eq!(escaped.editor_context.as_deref(), Some(REDACTED));
     assert_eq!(escaped.presentation, [format!("literal:{REDACTED}")]);
@@ -686,7 +713,11 @@ impl RecordedLineHandlers for TestTreeCommandHandlers {
         CommandOutcome::NotHandled
     }
 
-    fn submit_prompt(&mut self, text: &str) -> Option<InputLoopExit> {
+    fn submit_prompt(
+        &mut self,
+        text: &str,
+        _: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
         self.outputs.push(format!("prompt:{text}"));
         None
     }
@@ -709,7 +740,8 @@ fn format_tree_message(message: &HarnessInputMessage) -> String {
 
 fn route_tree_line(line: &str) -> Vec<String> {
     let mut handlers = TestTreeCommandHandlers::new();
-    handle_recorded_line_with_handlers(line, &mut handlers).expect("line routes");
+    handle_recorded_line_with_handlers(line, tau_cli_term::PromptSubmission::Submit, &mut handlers)
+        .expect("line routes");
     handlers.outputs
 }
 
@@ -753,7 +785,11 @@ impl RecordedLineHandlers for TestEphemeralCommandHandlers {
         CommandOutcome::NotHandled
     }
 
-    fn submit_prompt(&mut self, text: &str) -> Option<InputLoopExit> {
+    fn submit_prompt(
+        &mut self,
+        text: &str,
+        _: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
         let model_override = self.pending.take_model();
         let effort_override = self.pending.take_effort();
         let ephemeral = self.pending.take_ephemeral();
@@ -791,7 +827,12 @@ fn route_ephemeral_lines(
     let mut handlers = TestEphemeralCommandHandlers::new(has_selected_agent);
     setup(&mut handlers.pending);
     for line in lines {
-        handle_recorded_line_with_handlers(line, &mut handlers).expect("line routes");
+        handle_recorded_line_with_handlers(
+            line,
+            tau_cli_term::PromptSubmission::Submit,
+            &mut handlers,
+        )
+        .expect("line routes");
     }
     handlers.outputs
 }
@@ -870,7 +911,11 @@ impl RecordedLineHandlers for TestNewRoleCommandHandlers {
         CommandOutcome::NotHandled
     }
 
-    fn submit_prompt(&mut self, text: &str) -> Option<InputLoopExit> {
+    fn submit_prompt(
+        &mut self,
+        text: &str,
+        _: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
         if let Some(agent_id) = &self.selected_agent {
             self.outputs.push(format!("prompt:{agent_id}:{text}"));
             return None;
@@ -912,7 +957,12 @@ fn route_new_role_lines(
     let mut handlers = TestNewRoleCommandHandlers::new();
     setup(&mut handlers);
     for line in lines {
-        handle_recorded_line_with_handlers(line, &mut handlers).expect("line routes");
+        handle_recorded_line_with_handlers(
+            line,
+            tau_cli_term::PromptSubmission::Submit,
+            &mut handlers,
+        )
+        .expect("line routes");
     }
     handlers
 }

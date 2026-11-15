@@ -6,7 +6,7 @@
 # `prompt-previous`, and `prompt-next` don't shell out, so they omit
 # it entirely.
 Enter:
-  action: submit-prompt
+  action: queue-prompt
 C-Enter:
   action: submit-prompt
 C-c:

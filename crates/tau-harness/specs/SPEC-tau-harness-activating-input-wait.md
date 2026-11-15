@@ -63,9 +63,19 @@ prompt to wake an input waiter.
 
 Delivery readiness wins equality with an activating-input timeout. Exact tool
 waits select wait-tool delay; bare background and activating-input waits select
-wait-any delay. An authenticated visible user prompt uses a five-second
-wait-tool delay, so completion before that cut coalesces the prompt and expiry
-interrupts the wait once with the typed activating-input result.
+wait-any delay. An authenticated visible user prompt with omitted delivery
+advice uses a five-second wait-tool delay. Completion before that cut coalesces
+the prompt; expiry interrupts the wait once with the typed activating-input result.
+
+UI `queue-prompt` input uses `when_quiescent` activation rather than a deadline.
+It can independently activate an idle agent or interrupt its sole input-only
+wait, but not while another owned call, inference, provisional round, retained
+publication, or compaction owns work. Bare background waits are not input-only
+waits. Eligibility follows current ownership, not readiness retained from an
+earlier idle cut. Independently authorized same-turn continuations can ingest this input
+even while unrelated background calls run. Queueing does not create a second
+queue or a new crash-durable acceptance guarantee. UI `submit-prompt` instead
+uses explicit zero delay, including for exact tool waits.
 
 An interrupted background wait remains a successful scheduling result with
 LF-separated `interrupted` and `cause` headers and no payload.

@@ -2085,6 +2085,24 @@ fn built_in_bindings_distinguish_ctrl_o_and_ctrl_shift_o() {
     );
 }
 
+/// New defaults distinguish queue and submit without rewriting an explicit
+/// user Enter override.
+#[test]
+fn built_in_prompt_submission_bindings_preserve_overrides() {
+    let bindings = super::default_cli_bindings();
+    assert_eq!(bindings["Enter"].action, "queue-prompt");
+    assert_eq!(bindings["C-Enter"].action, "submit-prompt");
+    let td = TempDir::new().expect("tempdir");
+    std::fs::write(
+        td.path().join("cli.yaml"),
+        r#"{ bind: { Enter: { action: "submit-prompt" } } }"#,
+    )
+    .expect("write");
+    let settings = load_cli_settings_in(&dirs_with_config(td.path())).expect("load");
+    assert_eq!(settings.bind["Enter"].action, "submit-prompt");
+    assert_eq!(settings.bind["C-Enter"].action, "submit-prompt");
+}
+
 /// The default navigation chords separate agent switching from prompt history
 /// so an attachment without user CLI config retains both controls.
 #[test]

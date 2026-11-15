@@ -1,5 +1,13 @@
 # ARCH-tau-proto: tau-proto architecture
 
+Protocol 25.5 extends only UI prompt advice with a typed `WhenQuiescent` policy,
+encoded as `"when_quiescent"` alongside the unchanged untagged duration wire shape.
+The harness owns current scheduling eligibility; the protocol does not persist
+another queue or a busy counter. Older duration-based producers retain their
+behavior. Older harnesses cannot decode the new policy, while existing requests
+remain usable under best-effort UI skew admission.
+See [SPEC-extension-protocol-versioning](../../../specs/SPEC-extension-protocol-versioning.md).
+
 `ContextMessage` and `ContextNotice` are separate producer-owned content types.
 Messages carry participant metadata, native relationships, frozen reply context and mentions. Notices carry a descriptive,
 open-ended `NoticeRole`. Both own validated custom presentation attributes.

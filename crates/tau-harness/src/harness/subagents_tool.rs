@@ -1279,6 +1279,24 @@ impl Harness {
             .input_wait_pending_for(owner)
     }
 
+    /// Identify the sole interruptible input waiter for queue-prompt
+    /// scheduling.
+    pub(super) fn input_wait_call_for(&self, owner: &AgentId) -> Option<&ToolCallId> {
+        self.agent_runtime
+            .subagents
+            .wait_tracker
+            .input_wait_call_for(owner)
+    }
+
+    /// Check existing tool lifecycle ownership rather than maintaining a busy
+    /// counter.
+    pub(super) fn has_active_wait_tracked_calls_for(&self, owner: &AgentId) -> bool {
+        self.agent_runtime
+            .subagents
+            .wait_tracker
+            .has_active_calls_for_owner(owner)
+    }
+
     #[cfg(test)]
     /// Report whether a placeholder has moved this call into waitable
     /// background state.
@@ -3372,6 +3390,11 @@ impl Harness {
         };
         let prospective_kind = match &parsed {
             Ok(WaitTarget::Exact(_) | WaitTarget::ExactAll(_)) => DeliveryDeadlineKind::WaitTool,
+            Ok(WaitTarget::AnyInput(_))
+                if self.queue_prompt_can_activate(agent_id, Some(&call.id)) =>
+            {
+                DeliveryDeadlineKind::QuiescentWaitAny
+            }
             Ok(WaitTarget::AnyBackground | WaitTarget::AnyInput(_)) => {
                 DeliveryDeadlineKind::WaitAny
             }

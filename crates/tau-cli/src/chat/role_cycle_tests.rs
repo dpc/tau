@@ -435,7 +435,7 @@ fn staged_create_revision_reaches_both_recovery_paths() {
             .expect("submit raw line");
         assert!(matches!(
             term.get_next_event().expect("submitted line"),
-            tau_cli_term_raw::Event::Line(_)
+            tau_cli_term_raw::Event::Line(..)
         ));
     };
     let route_first_and_repeat = |routing: &InputRoutingState, first: &str| {

@@ -63,7 +63,7 @@ fn queued_prompt_delivery_advice_roundtrips() {
     ] {
         for event in [
             Event::UiPromptSubmitted(UiPromptSubmitted {
-                delivery_delay: delay,
+                delivery_delay: delay.map(UiPromptDelivery::Delay),
                 session_id: test_session_id("session"),
                 agent_id: agent_id("agent-one"),
                 text: "input".to_owned(),
@@ -93,6 +93,41 @@ fn queued_prompt_delivery_advice_roundtrips() {
             );
         }
     }
+}
+
+/// The UI-only queue policy roundtrips alongside the unchanged legacy duration
+/// shape, rather than encoding quiescence as a magic duration.
+#[test]
+fn queued_prompt_quiescent_policy_roundtrips() {
+    let prompt = UiPromptSubmitted {
+        delivery_delay: Some(UiPromptDelivery::Policy(
+            UiPromptActivationPolicy::WhenQuiescent,
+        )),
+        session_id: test_session_id("session"),
+        agent_id: agent_id("agent-one"),
+        text: "queue this".into(),
+        literal: true,
+        message_class: PromptMessageClass::User,
+        originator: PromptOriginator::User,
+        ctx_id: None,
+    };
+    let json = serde_json::to_value(&prompt).expect("JSON");
+    assert_eq!(json["delivery_delay"], "when_quiescent");
+    assert_eq!(
+        serde_json::from_value::<UiPromptSubmitted>(json).expect("decode"),
+        prompt
+    );
+    let mut cbor = Vec::new();
+    ciborium::into_writer(&prompt, &mut cbor).expect("CBOR");
+    assert_eq!(
+        ciborium::from_reader::<UiPromptSubmitted, _>(cbor.as_slice()).expect("decode"),
+        prompt
+    );
+    assert_eq!(
+        serde_json::to_value(UiPromptDelivery::Delay(Duration::from_millis(501)))
+            .expect("duration"),
+        serde_json::to_value(Duration::from_millis(501)).expect("legacy duration"),
+    );
 }
 
 /// Optional CLI origin survives CBOR while an older derived receive schema

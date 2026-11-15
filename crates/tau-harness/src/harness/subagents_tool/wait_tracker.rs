@@ -734,6 +734,23 @@ impl WaitTracker {
         self.input_waiters.contains_key(owner)
     }
 
+    /// Return an interruptible input waiter, excluding compaction-claimed
+    /// waits.
+    pub(super) fn input_wait_call_for(&self, owner: &AgentId) -> Option<&ToolCallId> {
+        self.input_waiters
+            .get(owner)
+            .map(|wait| &wait.request.call_id)
+    }
+
+    /// Whether this owner still has a non-wait call without a committed
+    /// terminal.
+    pub(super) fn has_active_calls_for_owner(&self, owner: &AgentId) -> bool {
+        self.calls.iter().any(|(call_id, state)| {
+            matches!(state, WaitCallState::Pending | WaitCallState::Backgrounded)
+                && self.call_owners.get(call_id) == Some(owner)
+        })
+    }
+
     /// Return the retained source tool name for wait interruption display.
     pub(super) fn call_tool_name(&self, call_id: &ToolCallId) -> Option<ToolName> {
         self.call_tool_names.get(call_id).cloned()

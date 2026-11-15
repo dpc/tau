@@ -808,7 +808,7 @@ fn input_history_navigates_submitted_and_draft_entries() {
         .expect("send enter");
     assert!(matches!(
         term.get_next_event().expect("event"),
-        Event::Line(line) if line == "one"
+        Event::Line(line, _) if line == "one"
     ));
 
     handle.set_buffer("two".to_owned(), 3);
@@ -820,7 +820,7 @@ fn input_history_navigates_submitted_and_draft_entries() {
         .expect("send enter");
     assert!(matches!(
         term.get_next_event().expect("event"),
-        Event::Line(line) if line == "two"
+        Event::Line(line, _) if line == "two"
     ));
 
     handle.set_buffer("draft".to_owned(), 5);
@@ -938,8 +938,8 @@ fn input_history_retention_keeps_exact_bytes_and_routes_oversize_prompt() {
         state.editor.cursor = oversize.len();
     }
     assert!(matches!(
-        term.submit_or_accept_completion(),
-        Event::Line(line) if line == oversize
+        term.submit_or_accept_completion(PromptSubmission::Submit),
+        Event::Line(line, _) if line == oversize
     ));
     assert_eq!(
         handle
@@ -1062,7 +1062,10 @@ fn recalled_aggregate_overflow_is_redacted_before_retention() {
         state.editor.cursor = state.editor.buffer.len();
         state.sync_buffer_to_history_nav();
     }
-    assert!(matches!(term.submit_or_accept_completion(), Event::Line(_)));
+    assert!(matches!(
+        term.submit_or_accept_completion(PromptSubmission::Submit),
+        Event::Line(..)
+    ));
 
     term.replace_last_submitted_input(REDACTED.to_owned());
     term.finalize_submitted_input_history();
@@ -1237,7 +1240,10 @@ fn queued_recall_preserves_source_identity_for_final_redaction() {
         state.editor.cursor = state.editor.buffer.len();
         state.sync_buffer_to_history_nav();
     }
-    assert!(matches!(term.submit_or_accept_completion(), Event::Line(_)));
+    assert!(matches!(
+        term.submit_or_accept_completion(PromptSubmission::Submit),
+        Event::Line(..)
+    ));
 
     term.replace_last_submitted_input(REDACTED.to_owned());
     let state = handle.lock();
@@ -1334,7 +1340,7 @@ fn submission_moves_large_undo_and_redo_stacks_without_materializing_copies() {
         .expect("submit prompt");
     assert!(matches!(
         term.get_next_event().expect("submitted line"),
-        Event::Line(line) if line == "submitted"
+        Event::Line(line, _) if line == "submitted"
     ));
 
     {
@@ -1474,7 +1480,7 @@ fn editor_revision_covers_raw_and_external_mutations() {
         .expect("submit line");
     assert!(matches!(
         term.get_next_event().expect("submitted line"),
-        Event::Line(_)
+        Event::Line(..)
     ));
     revision = revision.wrapping_add(1);
     assert_eq!(handle.last_submitted_buffer_revision(), Some(revision));
@@ -2871,7 +2877,7 @@ fn down_from_empty_prompt_does_not_create_history_entry() {
         .expect("send enter");
     assert!(matches!(
         term.get_next_event().expect("event"),
-        Event::Line(line) if line.is_empty()
+        Event::Line(line, _) if line.is_empty()
     ));
     assert_eq!(handle.get_buffer(), "");
     assert_eq!(handle.get_cursor(), 0);
@@ -6676,7 +6682,7 @@ fn enter_variants_insert_newline_and_ctrl_enter_submits() {
         .expect("send ctrl+enter");
     assert!(matches!(
         term.get_next_event().expect("event"),
-        Event::Line(line) if line == "line one\nline two"
+        Event::Line(line, _) if line == "line one\nline two"
     ));
 }
 

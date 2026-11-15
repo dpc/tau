@@ -1051,9 +1051,9 @@ pub enum Event {
         /// Attempt whose late completion must no longer edit the draft.
         id: u64,
     },
-    /// The user submitted a line with Ctrl-Enter or `submit-prompt`
-    /// outside the completion menu, or with no candidate selected.
-    Line(String),
+    /// The user queued or submitted a line without a selected completion
+    /// preview.
+    Line(String, PromptSubmission),
     /// The user signalled EOF (Ctrl-D on empty line).
     Eof,
     /// The user requested prompt cancellation with a second consecutive Ctrl-C.
@@ -1089,6 +1089,15 @@ pub enum Event {
     /// Caller is expected to call [`Term::pause_for_external`], spawn
     /// `$VISUAL`/`$EDITOR`, and call [`Term::resume_after_external`].
     ExternalEditor,
+}
+
+/// User-selected permission for a prompt to activate its recipient.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PromptSubmission {
+    /// Accept input without independently interrupting existing work.
+    Queue,
+    /// Make input immediately ready at the next legal scheduling cut.
+    Submit,
 }
 
 /// References removed from one ordered render zone.
@@ -3752,7 +3761,13 @@ impl Term {
     /// completion candidate is previewed, it is accepted without
     /// submitting; otherwise the current prompt is submitted.
     pub fn trigger_submit_or_accept_completion(&self) -> Event {
-        self.submit_or_accept_completion()
+        self.submit_or_accept_completion(PromptSubmission::Submit)
+    }
+
+    /// Queue the prompt without interrupting work, or accept a completion
+    /// preview.
+    pub fn trigger_queue_or_accept_completion(&self) -> Event {
+        self.submit_or_accept_completion(PromptSubmission::Queue)
     }
 
     /// Programmatically closes any open completion menu.
@@ -4150,7 +4165,7 @@ impl Term {
         Event::BufferChanged
     }
 
-    fn submit_or_accept_completion(&self) -> Event {
+    fn submit_or_accept_completion(&self, submission: PromptSubmission) -> Event {
         // If a candidate is previewed, accept it but stay on the line.
         // Acceptance can replace preview text, so surface a distinct event.
         if self.accept_completion_event().is_some() {
@@ -4184,7 +4199,7 @@ impl Term {
             stage_us = started.elapsed().as_micros(),
             "content-free prompt submission stage"
         );
-        Event::Line(line)
+        Event::Line(line, submission)
     }
 
     fn handle_enter_key(&self, ctrl: bool, shift: bool, alt: bool) -> Event {
@@ -4204,7 +4219,7 @@ impl Term {
         }
 
         if ctrl {
-            self.submit_or_accept_completion()
+            self.submit_or_accept_completion(PromptSubmission::Submit)
         } else {
             self.insert_newline()
         }

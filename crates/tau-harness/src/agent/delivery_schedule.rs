@@ -12,28 +12,48 @@ mod tests;
 pub(crate) enum DeliveryDeadlineKind {
     /// Target is dispatchable and idle.
     Idle,
+    /// Idle with no owned work that queued UI input could interrupt.
+    QuiescentIdle,
+    /// Idle with a self-reported waiting status and no owned work.
+    QuiescentWaiting,
     /// Target waits for any input or self-reports `Waiting`.
     WaitAny,
+    /// Sole input-only wait with no other owned work.
+    QuiescentWaitAny,
     /// Target waits for one or more exact tool calls.
     WaitTool,
     /// Target is busy with work that notification delivery cannot preempt.
     Unavailable,
 }
 
-/// Three immutable monotonic deadlines and sticky trigger readiness.
+/// Whether an occurrence uses deadlines, only accompanies work, or waits for
+/// the absence of work it could interrupt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DeliveryActivation {
+    /// Existing immutable deadlines with sticky readiness.
+    Scheduled,
+    /// Context that cannot independently activate an agent.
+    PullOnly,
+    /// Recheck current ownership at every scheduling cut.
+    WhenQuiescent,
+}
+
+/// One occurrence's activation advice and scheduling hints. Timed advice has
+/// sticky readiness; queued input always rechecks current ownership.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DeliverySchedule {
-    /// Passive context cannot independently make an agent runnable.
-    pull_only: bool,
+    /// Select timed, pull-only, or current-quiescence activation.
+    activation: DeliveryActivation,
     /// Deadline selected while the target is idle.
     idle_deadline: Instant,
     /// Deadline selected for input, bare, or self-reported waiting.
     wait_any_deadline: Instant,
     /// Deadline selected for exact tool waiting.
     wait_tool_deadline: Instant,
-    /// Whether any applicable deadline has already elapsed.
+    /// Whether a deadline elapsed or the first quiescent scheduling hint ran.
     ready: bool,
-    /// Whether readiness side effects have been applied on the owning branch.
+    /// Whether the initial readiness hint was applied on the owning branch.
+    /// Queue input-wait activation remains level-triggered independently.
     activation_applied: bool,
 }
 
@@ -41,7 +61,7 @@ impl DeliverySchedule {
     /// Whether this occurrence may only accompany independently authorized
     /// work.
     pub(crate) fn is_pull_only(&self) -> bool {
-        self.pull_only
+        self.activation == DeliveryActivation::PullOnly
     }
 
     /// Anchor all default-policy deadlines to one immutable monotonic cut.
@@ -50,7 +70,7 @@ impl DeliverySchedule {
         policy: NotificationDeliveryPolicy,
     ) -> Result<Self, String> {
         Ok(Self {
-            pull_only: false,
+            activation: DeliveryActivation::Scheduled,
             idle_deadline: admitted_at.checked_add(policy.idle()).ok_or_else(|| {
                 "notification idle delay exceeds the monotonic clock range".to_owned()
             })?,
@@ -81,7 +101,7 @@ impl DeliverySchedule {
                     "source delivery delay exceeds the monotonic clock range".to_owned()
                 })?;
                 Ok(Some(Self {
-                    pull_only: false,
+                    activation: DeliveryActivation::Scheduled,
                     idle_deadline: deadline,
                     wait_any_deadline: deadline,
                     wait_tool_deadline: deadline,
@@ -97,7 +117,7 @@ impl DeliverySchedule {
     /// Keep context eligible for coalescing without an independent deadline.
     pub(crate) fn passive(now: Instant) -> Self {
         Self {
-            pull_only: true,
+            activation: DeliveryActivation::PullOnly,
             idle_deadline: now,
             wait_any_deadline: now,
             wait_tool_deadline: now,
@@ -109,7 +129,7 @@ impl DeliverySchedule {
     /// Construct a cold-replay obligation that is immediately trigger-ready.
     pub(crate) fn replay_ready(now: Instant) -> Self {
         Self {
-            pull_only: false,
+            activation: DeliveryActivation::Scheduled,
             idle_deadline: now,
             wait_any_deadline: now,
             wait_tool_deadline: now,
@@ -118,21 +138,50 @@ impl DeliverySchedule {
         }
     }
 
+    /// Queue visible input without granting permission to interrupt owned work.
+    pub(crate) fn when_quiescent(now: Instant) -> Self {
+        Self {
+            activation: DeliveryActivation::WhenQuiescent,
+            idle_deadline: now,
+            wait_any_deadline: now,
+            wait_tool_deadline: now,
+            ready: false,
+            activation_applied: false,
+        }
+    }
+
     /// Return whether the selected deadline is already due without mutating
     /// state.
     pub(crate) fn is_ready_at(&self, kind: DeliveryDeadlineKind, now: Instant) -> bool {
-        !self.pull_only
+        if self.activation == DeliveryActivation::WhenQuiescent {
+            return matches!(
+                kind,
+                DeliveryDeadlineKind::QuiescentIdle
+                    | DeliveryDeadlineKind::QuiescentWaiting
+                    | DeliveryDeadlineKind::QuiescentWaitAny
+            );
+        }
+        !self.is_pull_only()
             && (self.ready || self.deadline(kind).is_some_and(|deadline| deadline <= now))
     }
 
     /// Return the currently applicable immutable deadline.
     pub(crate) fn deadline(&self, kind: DeliveryDeadlineKind) -> Option<Instant> {
-        if self.pull_only || self.ready {
+        if self.activation == DeliveryActivation::WhenQuiescent {
+            return ((!self.activation_applied || kind == DeliveryDeadlineKind::QuiescentWaitAny)
+                && self.is_ready_at(kind, self.idle_deadline))
+            .then_some(self.idle_deadline);
+        }
+        if self.is_pull_only() || self.ready {
             return None;
         }
         match kind {
-            DeliveryDeadlineKind::Idle => Some(self.idle_deadline),
-            DeliveryDeadlineKind::WaitAny => Some(self.wait_any_deadline),
+            DeliveryDeadlineKind::Idle | DeliveryDeadlineKind::QuiescentIdle => {
+                Some(self.idle_deadline)
+            }
+            DeliveryDeadlineKind::WaitAny
+            | DeliveryDeadlineKind::QuiescentWaiting
+            | DeliveryDeadlineKind::QuiescentWaitAny => Some(self.wait_any_deadline),
             DeliveryDeadlineKind::WaitTool => Some(self.wait_tool_deadline),
             DeliveryDeadlineKind::Unavailable => None,
         }
@@ -147,8 +196,16 @@ impl DeliverySchedule {
         true
     }
 
-    /// Claim readiness side effects exactly once after branch applicability.
-    pub(crate) fn take_ready_activation(&mut self) -> bool {
+    /// Claim a deadline hint once, or wake a currently eligible input waiter.
+    pub(crate) fn take_ready_activation(&mut self, kind: DeliveryDeadlineKind) -> bool {
+        // An eligible input waiter may have been installed after an earlier
+        // idle cut. Removing that waiter owns the one-shot side effect; an
+        // earlier scheduling hint must not suppress it.
+        if self.activation == DeliveryActivation::WhenQuiescent
+            && kind == DeliveryDeadlineKind::QuiescentWaitAny
+        {
+            return true;
+        }
         if !self.ready || self.activation_applied {
             return false;
         }

@@ -1,0 +1,467 @@
+//! Scheduling oracles for noninterrupting UI input.
+
+use super::*;
+
+/// Admit text through the authenticated UI path with explicit activation
+/// advice.
+fn submit_with_delivery(
+    h: &mut Harness,
+    id: &tau_proto::AgentId,
+    text: &str,
+    delivery: tau_proto::UiPromptDelivery,
+) {
+    h.handle_authenticated_ui_prompt_submitted_at(
+        crate::harness::harness_connection_id(),
+        UiPromptSubmitted {
+            delivery_delay: Some(delivery),
+            session_id: h.session_runtime.current_session_id.clone(),
+            agent_id: id.clone(),
+            text: text.to_owned(),
+            literal: true,
+            message_class: tau_proto::PromptMessageClass::User,
+            originator: tau_proto::PromptOriginator::User,
+            ctx_id: None,
+        },
+        Instant::now(),
+    )
+    .expect("admit UI input");
+}
+
+/// Queue input without granting permission to interrupt existing work.
+fn queue(h: &mut Harness, id: &tau_proto::AgentId, text: &str) {
+    submit_with_delivery(
+        h,
+        id,
+        text,
+        tau_proto::UiPromptDelivery::Policy(tau_proto::UiPromptActivationPolicy::WhenQuiescent),
+    );
+}
+
+/// An idle queue starts work, but a second queue cannot interrupt inference.
+/// Its text joins a native tool continuation exactly once, without a new turn.
+#[test]
+fn queue_prompt_idle_and_inference_continuation() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    queue(&mut h, &id, "first queued input");
+    let first = read_nth_prompt_created(&h, 0);
+    queue(&mut h, &id, "queued during inference");
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptTerminated(_))),
+        0
+    );
+    h.handle_provider_response_finished(provider_tool_response(
+        &first,
+        "queue-tool",
+        "unregistered_queue_tool",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("native continuation");
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        2
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e,
+        Event::AgentPromptSteered(p) if p.text == "queued during inference")),
+        1
+    );
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_prompts
+            .is_empty()
+    );
+    let second = read_nth_prompt_created(&h, 1);
+    assert!(
+        serde_json::to_string(&second)
+            .expect("prompt")
+            .contains("queued during inference")
+    );
+    h.handle_provider_response_finished(provider_text_response(
+        &second.agent_prompt_id,
+        id,
+        "done",
+    ))
+    .expect("finish");
+    h.process_notification_delivery_deadlines_at(Instant::now());
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        2
+    );
+}
+
+/// Both queue/register orders wake a sole input-only wait once. A foreground
+/// sibling prevents the exception, even when input arrived before registration.
+#[test]
+fn queue_prompt_input_wait_orders_and_siblings() {
+    for queued_first in [false, true] {
+        for sibling in [false, true] {
+            let td = TempDir::new().expect("tempdir");
+            let mut h = quiet_provider_harness(td.path()).expect("harness");
+            let cid = ensure_test_user_agent(&mut h);
+            let id = durable_agent_id_for_conversation(&h, &cid);
+            let call = wait_input_call("queue-input-wait");
+            let mut remaining = vec![call.id.clone()];
+            if sibling {
+                remaining.push("queue-sibling".into());
+            }
+            seed_tools_running(&mut h, &cid, remaining);
+            if queued_first {
+                queue(&mut h, &id, "queued wait input");
+            }
+            h.handle_wait_tool_call(&cid, &call, ToolName::new("wait"))
+                .expect("wait");
+            if !queued_first {
+                queue(&mut h, &id, "queued wait input");
+            }
+            h.process_notification_delivery_deadlines_at(Instant::now() + Duration::from_secs(60));
+            assert_eq!(
+                tool_result_count(&h, call.id.as_str()),
+                usize::from(!sibling),
+                "queued_first={queued_first}, sibling={sibling}"
+            );
+            if sibling {
+                assert!(h.input_wait_pending_for(&cid));
+                assert_eq!(h.next_notification_delivery_deadline(), None);
+            } else {
+                assert!(!h.input_wait_pending_for(&cid));
+                assert_eq!(
+                    event_log_count(&h, |e| matches!(e,
+                    Event::AgentPromptSteered(p) if p.text == "queued wait input")),
+                    1
+                );
+            }
+        }
+    }
+}
+
+/// Install a real background owner and close its independently authorized
+/// placeholder continuation before testing independent queued activation.
+fn background_owner(h: &mut Harness, cid: &AgentId) {
+    let _events = connect_ready_configured_extension(
+        h,
+        "queued-background-provider",
+        "queued-background-provider",
+        tau_proto::ClientKind::Tool,
+    );
+    h.tool_routing.registry.register(
+        &crate::test_connection_id("queued-background-provider"),
+        instant_background_test_tool_spec("queued_background_tool"),
+    );
+    start_background_tool_and_finish_placeholder_turn(
+        h,
+        cid,
+        "queued-background",
+        "queued_background_tool",
+    );
+}
+
+/// Running background work blocks idle queue activation and all wait modes,
+/// including input-only waits. Explicit submit overrides that condition without
+/// waiting for the default exact-wait five-second grace.
+#[test]
+fn queue_prompt_background_waits_require_explicit_submit() {
+    for mode in ["idle", "input", "bare", "exact", "plural"] {
+        for queued_first in [false, true] {
+            let td = TempDir::new().expect("tempdir");
+            let mut h = quiet_provider_harness(td.path()).expect("harness");
+            let cid = ensure_test_user_agent(&mut h);
+            let id = durable_agent_id_for_conversation(&h, &cid);
+            background_owner(&mut h, &cid);
+            let before = event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_)));
+            let mut call = wait_input_call("queue-background-wait");
+            call.arguments = match mode {
+                "bare" => CborValue::Map(Vec::new()),
+                "exact" => CborValue::Map(vec![(
+                    CborValue::Text("tool_call_id".into()),
+                    CborValue::Text("queued-background".into()),
+                )]),
+                "plural" => CborValue::Map(vec![(
+                    CborValue::Text("tool_call_ids".into()),
+                    CborValue::Array(vec![CborValue::Text("queued-background".into())]),
+                )]),
+                _ => call.arguments,
+            };
+            if mode != "idle" {
+                seed_tools_running(&mut h, &cid, vec![call.id.clone()]);
+            }
+            if queued_first {
+                queue(&mut h, &id, "background queued input");
+            }
+            if mode != "idle" {
+                h.handle_wait_tool_call(&cid, &call, ToolName::new("wait"))
+                    .expect("wait");
+            }
+            if !queued_first {
+                queue(&mut h, &id, "background queued input");
+            }
+            h.process_notification_delivery_deadlines_at(Instant::now() + Duration::from_secs(60));
+            assert_eq!(tool_result_count(&h, call.id.as_str()), 0, "{mode}");
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+                before,
+                "{mode}"
+            );
+            assert_eq!(h.next_notification_delivery_deadline(), None, "{mode}");
+            submit_with_delivery(
+                &mut h,
+                &id,
+                "immediate input",
+                tau_proto::UiPromptDelivery::Delay(Duration::ZERO),
+            );
+            if mode != "idle" {
+                assert_eq!(tool_result_count(&h, call.id.as_str()), 1, "{mode}");
+            }
+            assert_eq!(
+                event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+                before + 1,
+                "{mode}"
+            );
+            assert!(h.wait_call_is_backgrounded_for_test(&"queued-background".into()));
+            assert!(
+                h.agent_runtime.agent_registry.agents[&cid]
+                    .dispatch
+                    .pending_prompts
+                    .is_empty()
+            );
+        }
+    }
+}
+
+/// Queued input remains visible to an independently authorized continuation
+/// while an unrelated background call is still running.
+#[test]
+fn queue_prompt_steers_with_unrelated_background_work() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    background_owner(&mut h, &cid);
+    let before = event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_)));
+    submit_with_delivery(
+        &mut h,
+        &id,
+        "start independent work",
+        tau_proto::UiPromptDelivery::Delay(Duration::ZERO),
+    );
+    let first = read_nth_prompt_created(&h, before);
+    queue(&mut h, &id, "safe background steering");
+    h.handle_provider_response_finished(provider_tool_response(
+        &first,
+        "queue-steering-tool",
+        "unregistered_queue_tool",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("continuation");
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e,
+        Event::AgentPromptSteered(p) if p.text == "safe background steering")),
+        1
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        before + 2
+    );
+    assert!(h.wait_call_is_backgrounded_for_test(&"queued-background".into()));
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_prompts
+            .is_empty()
+    );
+}
+
+/// An eligible idle hint cannot become permission to interrupt later work.
+/// The pending prompt must still wake an input wait once its last sibling
+/// commits a terminal, without another input submission or a polling timer.
+#[test]
+fn queue_prompt_rechecks_idle_hint_and_last_background_terminal() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    background_owner(&mut h, &cid);
+    let before = event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_)));
+    let call = wait_input_call("queue-terminal-wait");
+    seed_tools_running(&mut h, &cid, vec![call.id.clone()]);
+    h.handle_wait_tool_call(&cid, &call, ToolName::new("wait"))
+        .expect("input wait");
+    queue(&mut h, &id, "retained queued input");
+    // Model an earlier idle scheduling hint that was followed by owned work
+    // before publication could dispatch this occurrence.
+    let schedule = h
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .dispatch
+        .pending_prompts
+        .back_mut()
+        .expect("prompt")
+        .delivery_schedule
+        .as_mut()
+        .expect("schedule");
+    schedule.mark_ready_at(DeliveryDeadlineKind::QuiescentIdle, Instant::now());
+    assert!(schedule.take_ready_activation(DeliveryDeadlineKind::QuiescentIdle));
+    h.process_runtime_deadlines_at(Instant::now());
+    assert_eq!(tool_result_count(&h, call.id.as_str()), 0);
+    assert_eq!(h.next_notification_delivery_deadline(), None);
+    connect_test_tool(&mut h, "queue-terminal-interceptor");
+    h.handle_extension_event(
+        "queue-terminal-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::TOOL_BACKGROUND_RESULT,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept canonical terminal");
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("queued-background-provider"),
+        Event::ToolResultReported(final_tool_result(
+            "queued-background",
+            "queued_background_tool",
+            "finished",
+        )),
+    )
+    .expect("background terminal");
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    reject_next_semantic_admission(&h);
+    h.handle_extension_event(
+        "queue-terminal-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release canonical terminal");
+    assert!(
+        h.tool_routing
+            .tool_runtime
+            .retained_terminals
+            .contains_key("queued-background")
+    );
+    h.process_runtime_deadlines_at(Instant::now());
+    assert_eq!(tool_result_count(&h, call.id.as_str()), 0);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        before
+    );
+    h.retry_retained_tool_terminals(&cid);
+    h.process_runtime_deadlines_at(Instant::now());
+    assert_eq!(tool_result_count(&h, call.id.as_str()), 1);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        before + 1
+    );
+    assert!(h.tool_routing.tool_runtime.retained_terminals.is_empty());
+}
+
+/// Queued input cannot seal a provisional tool round to manufacture a safe cut;
+/// ordinary committed results still pull it into their native continuation.
+#[test]
+fn queue_prompt_preserves_provisional_round_ownership() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    super::provisional_delivery::start_round(
+        &mut h,
+        &cid,
+        &[tau_proto::BackgroundSupport::MinForegroundSeconds(2)],
+    );
+    queue(&mut h, &id, "queued provisional input");
+    h.process_notification_delivery_deadlines_at(Instant::now() + Duration::from_secs(60));
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e,
+        Event::ProviderToolResult(r) if r.kind == tau_proto::ToolResultKind::BackgroundPlaceholder)),
+        0
+    );
+    super::provisional_delivery::finish(&mut h, 0);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e,
+        Event::AgentPromptSteered(p) if p.text == "queued provisional input")),
+        1
+    );
+}
+
+/// Explicit user cancellation clears queued input rather than retaining a
+/// separate wake that could restart the canceled agent.
+#[test]
+fn queue_prompt_cancel_does_not_restart() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    queue(&mut h, &id, "start");
+    queue(&mut h, &id, "cancel this queued input");
+    h.handle_cancel_prompt(
+        crate::harness::harness_connection_id(),
+        &tau_proto::UiCancelPrompt {
+            session_id: h.session_runtime.current_session_id.clone(),
+            target_agent_id: Some(id),
+            agent_prompt_id: None,
+        },
+    );
+    h.process_runtime_deadlines_at(Instant::now() + Duration::from_secs(60));
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_prompts
+            .is_empty()
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+}
+
+/// Consuming a queued prompt does not leave a second replay activation after
+/// the canonical inference and outer-turn terminal have committed.
+#[test]
+fn queue_prompt_consumed_input_does_not_reactivate_on_restart() {
+    let td = TempDir::new().expect("tempdir");
+    {
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        queue(&mut h, &id, "consume before restart");
+        let prompt = read_nth_prompt_created(&h, 0);
+        h.handle_provider_response_finished(provider_text_response(
+            &prompt.agent_prompt_id,
+            id,
+            "done",
+        ))
+        .expect("canonical finish");
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentOuterTurnFinished(_))),
+            1
+        );
+        h.shutdown().expect("flush");
+    }
+    let mut restored =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    restored.process_runtime_deadlines_at(Instant::now());
+    restored.try_advance_queue();
+    assert_eq!(
+        event_log_count(&restored, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+}

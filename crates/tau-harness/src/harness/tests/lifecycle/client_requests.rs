@@ -308,7 +308,7 @@ fn source_delivery_ui_socket_receipt_survives_startup_and_runtime() {
         let (ui_id, _ui) = connect_socket_ui(&mut h);
         let message =
             HarnessInputMessage::emit(Event::UiPromptSubmitted(tau_proto::UiPromptSubmitted {
-                delivery_delay: Some(Duration::from_secs(30)),
+                delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::from_secs(30))),
                 literal: true,
                 session_id: h.session_runtime.current_session_id.clone(),
                 text: "socket-receipt-input".to_owned(),

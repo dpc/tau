@@ -3833,11 +3833,12 @@ impl PromptMessageClass {
 pub struct UiPromptSubmitted {
     /// Delivery advice measured from frame receipt: omitted uses source
     /// defaults, exact `Duration::MAX` is pull-only, and other values
-    /// replace the default.
+    /// replace the default. The `when_quiescent` policy queues input without
+    /// independently interrupting owned work.
     /// Visible authenticated UI input defaults to user-prompt policy; internal
     /// input defaults to pull-only. Advice does not grant user authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery_delay: Option<std::time::Duration>,
+    pub delivery_delay: Option<UiPromptDelivery>,
     pub session_id: SessionId,
     pub text: String,
     /// Whether the canonical text came from a doubled-colon literal escape and
@@ -3860,6 +3861,25 @@ pub struct UiPromptSubmitted {
     /// re-using a long-lived connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ctx_id: Option<String>,
+}
+
+/// UI-specific advice: preserve the existing duration wire shape while allowing
+/// queued input to express an ownership condition rather than a deadline.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UiPromptDelivery {
+    /// Existing delay advice, including zero and the pull-only MAX sentinel.
+    Delay(std::time::Duration),
+    /// A typed activation condition rather than elapsed time.
+    Policy(UiPromptActivationPolicy),
+}
+
+/// Conditions under which a UI prompt may independently activate its recipient.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiPromptActivationPolicy {
+    /// Activate only when idle or solely waiting for input, with no other work.
+    WhenQuiescent,
 }
 
 /// A prompt-draft liveness snapshot emitted immediately on the first edit and

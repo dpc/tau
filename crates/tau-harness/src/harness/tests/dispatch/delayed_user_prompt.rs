@@ -13,7 +13,7 @@ fn submit_advised_ui(
     h.handle_authenticated_ui_prompt_submitted_at(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
-            delivery_delay: Some(delay),
+            delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(delay)),
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id: agent_id.clone(),
             text: text.to_owned(),

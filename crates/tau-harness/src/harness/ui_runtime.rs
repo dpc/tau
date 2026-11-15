@@ -2038,12 +2038,22 @@ impl Harness {
         );
         pending.expand_user_skill_on_dispatch = defer_skill;
         pending.trusted_internal_spans = trusted_internal_spans;
-        let advice = if is_user_interaction {
-            prompt.delivery_delay
-        } else {
-            prompt.delivery_delay.or(Some(Duration::MAX))
+        let advice = match prompt.delivery_delay {
+            Some(tau_proto::UiPromptDelivery::Delay(delay)) => Some(delay),
+            _ if !is_user_interaction => Some(Duration::MAX),
+            _ => None,
         };
-        pending.delivery_schedule =
+        pending.delivery_schedule = if is_user_interaction
+            && matches!(
+                prompt.delivery_delay,
+                Some(tau_proto::UiPromptDelivery::Policy(
+                    tau_proto::UiPromptActivationPolicy::WhenQuiescent
+                ))
+            ) {
+            Some(path_crate_agent::DeliverySchedule::when_quiescent(
+                received_at,
+            ))
+        } else {
             match path_crate_agent::DeliverySchedule::advised(
                 received_at,
                 advice,
@@ -2059,7 +2069,8 @@ impl Harness {
                     self.send_ui_error_response(client_id, reason);
                     return Ok(true);
                 }
-            };
+            }
+        };
         let will_accept = prompt.session_id == self.session_runtime.current_session_id
             && self
                 .agent_runtime

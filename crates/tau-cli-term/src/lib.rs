@@ -38,9 +38,9 @@ pub use tau_cli_term_raw::{
     Align, BlockId, Candidate, Cell, ClipboardExportLimit, ClipboardFileName, ClipboardFiles,
     Color, CursorShape, OpaquePresentationFact, OutputSnapshot, PasteContent,
     PresentationInvalidation, PresentationObservationKey, PriorityLine, PriorityLineAlignment,
-    PriorityLinePriority, PriorityLineTruncation, RedrawSuppressionGuard, RendererDeliveryId, Span,
-    Style, StyledBlock, StyledText, TermHandle, TerminalOptions, TwoLineElision, is_output_failure,
-    sanitize_hyperlink_target,
+    PriorityLinePriority, PriorityLineTruncation, PromptSubmission, RedrawSuppressionGuard,
+    RendererDeliveryId, Span, Style, StyledBlock, StyledText, TermHandle, TerminalOptions,
+    TwoLineElision, is_output_failure, sanitize_hyperlink_target,
 };
 use tau_term_screen::{display_width, truncate_to_width};
 use tau_themes::Theme;
@@ -221,9 +221,8 @@ pub enum Event {
         /// Attempt canceled without changing the original draft.
         id: u64,
     },
-    /// The user submitted a line (pressed Enter by default, Ctrl-Enter,
-    /// or ran `submit-prompt` with no completion preview).
-    Line(String),
+    /// The user queued or submitted a line without a completion preview.
+    Line(String, PromptSubmission),
     /// The user signalled EOF (Ctrl-D on empty line).
     Eof,
     /// The user requested prompt cancellation with a second consecutive Ctrl-C.
@@ -829,7 +828,7 @@ impl HighTerm {
             RawEvent::CompletionAccept => self.handle_completion_accept_event(),
             RawEvent::BackTab => NextEventStep::Return(Event::BackTab),
             RawEvent::Escape => NextEventStep::Return(Event::Escape),
-            RawEvent::Line(line) => self.handle_line_event(line),
+            RawEvent::Line(line, submission) => self.handle_line_event(line, submission),
             RawEvent::Eof => {
                 self.sync_menu_block();
                 NextEventStep::Return(Event::Eof)
@@ -877,7 +876,7 @@ impl HighTerm {
         NextEventStep::Continue
     }
 
-    fn handle_line_event(&mut self, line: String) -> NextEventStep {
+    fn handle_line_event(&mut self, line: String, submission: PromptSubmission) -> NextEventStep {
         let started = path_std_time::Instant::now();
         self.record_submitted_prompt(&line);
         let history_finished = path_std_time::Instant::now();
@@ -897,7 +896,7 @@ impl HighTerm {
             stage_us = started.elapsed().as_micros(),
             "content-free prompt submission stage"
         );
-        NextEventStep::Return(Event::Line(line))
+        NextEventStep::Return(Event::Line(line, submission))
     }
 
     fn handle_notice_event(&mut self, message: &str) -> NextEventStep {
@@ -1072,7 +1071,7 @@ impl HighTerm {
                 self.sync_menu_block();
                 PromptActionOutcome::Continue
             }
-            RawEvent::Line(line) => {
+            RawEvent::Line(line, submission) => {
                 let started = path_std_time::Instant::now();
                 self.record_submitted_prompt(&line);
                 let history_finished = path_std_time::Instant::now();
@@ -1088,7 +1087,7 @@ impl HighTerm {
                     stage_us = started.elapsed().as_micros(),
                     "content-free prompt submission stage"
                 );
-                PromptActionOutcome::Return(Event::Line(line))
+                PromptActionOutcome::Return(Event::Line(line, submission))
             }
             RawEvent::Eof => PromptActionOutcome::Return(Event::Eof),
             RawEvent::CancelPrompt => PromptActionOutcome::Return(Event::CancelPrompt),
@@ -1501,6 +1500,7 @@ enum PromptShellAction {
     PromptUndo,
     PromptRedo,
     SubmitPrompt,
+    QueuePrompt,
     InsertNewline,
 }
 
@@ -1616,6 +1616,7 @@ impl PromptShellAction {
             "prompt-undo" => return Some(Self::PromptUndo),
             "prompt-redo" => return Some(Self::PromptRedo),
             "submit-prompt" => return Some(Self::SubmitPrompt),
+            "queue-prompt" => return Some(Self::QueuePrompt),
             "insert-newline" => return Some(Self::InsertNewline),
             _ => {}
         }
@@ -1661,6 +1662,9 @@ fn prompt_shell_dispatch(
         }
         PromptShellAction::SubmitPrompt => PromptShellDispatch::Immediate(
             PromptShellResult::RawEvent(term.trigger_submit_or_accept_completion()),
+        ),
+        PromptShellAction::QueuePrompt => PromptShellDispatch::Immediate(
+            PromptShellResult::RawEvent(term.trigger_queue_or_accept_completion()),
         ),
         PromptShellAction::InsertNewline => PromptShellDispatch::Immediate(
             PromptShellResult::RawEvent(term.trigger_insert_newline()),

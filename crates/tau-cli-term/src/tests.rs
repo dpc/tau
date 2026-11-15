@@ -291,7 +291,7 @@ fn submitted_prompt_replacement_rewrites_every_terminal_history_view() {
     ));
     send_submit(&input_tx);
     let submitted = match term.get_next_event().expect("submitted line") {
-        Event::Line(submitted) => submitted,
+        Event::Line(submitted, _) => submitted,
         _ => panic!("expected submitted line"),
     };
     assert!(submitted.contains(CODE));
@@ -392,7 +392,7 @@ fn prompt_history_retention_keeps_exact_bytes_and_omits_oversize_prompt() {
     send_submit(&input_tx);
     assert!(matches!(
         term.get_next_event().expect("route oversize prompt"),
-        Event::Line(line) if line == oversize
+        Event::Line(line, _) if line == oversize
     ));
     term.finalize_last_submitted_prompt_history();
     assert_eq!(
@@ -442,7 +442,7 @@ fn prompt_history_retention_uses_redacted_final_form() {
     send_submit(&input_tx);
     assert!(matches!(
         term.get_next_event().expect("route sensitive prompt"),
-        Event::Line(line) if line == sensitive
+        Event::Line(line, _) if line == sensitive
     ));
     term.replace_last_submitted_prompt(REDACTED.to_owned());
     term.finalize_last_submitted_prompt_history();
@@ -496,7 +496,7 @@ fn recalled_aggregate_overflow_is_redacted_before_highterm_retention() {
     send_submit(&input_tx);
     assert!(matches!(
         term.get_next_event().expect("route recalled draft"),
-        Event::Line(_)
+        Event::Line(..)
     ));
 
     term.replace_last_submitted_prompt(REDACTED.to_owned());
@@ -530,7 +530,7 @@ fn submit(
     send_submit(input_tx);
     assert!(matches!(
         term.get_next_event().expect("submit line"),
-        Event::Line(submitted) if submitted == line
+        Event::Line(submitted, _) if submitted == line
     ));
 }
 
@@ -557,7 +557,7 @@ fn submit_typed(
     send_submit(input_tx);
     assert!(matches!(
         term.get_next_event().expect("submit typed line"),
-        Event::Line(submitted) if submitted == line
+        Event::Line(submitted, _) if submitted == line
     ));
 }
 
@@ -573,7 +573,7 @@ fn plain_submission_does_not_request_a_second_redraw() {
 
     assert!(matches!(
         term.get_next_event().expect("submit plain prompt"),
-        Event::Line(line) if line == "plain prompt"
+        Event::Line(line, _) if line == "plain prompt"
     ));
     assert_eq!(handle.redraw_request_count(), before + 1);
 }
@@ -619,7 +619,7 @@ fn submission_with_visible_menu_requests_menu_removal_redraw() {
 
     assert!(matches!(
         term.get_next_event().expect("submit completion prefix"),
-        Event::Line(line) if line == ":"
+        Event::Line(line, _) if line == ":"
     ));
     assert!(handle.output_snapshot().suggestion_ids().is_empty());
     assert_eq!(handle.redraw_request_count(), before + 2);
@@ -647,7 +647,7 @@ fn completion_accept_then_submit_keeps_exact_redraw_requests() {
 
     assert!(matches!(
         term.get_next_event().expect("accept then submit completion"),
-        Event::Line(line) if line == ":model"
+        Event::Line(line, _) if line == ":model"
     ));
     assert_eq!(handle.get_buffer(), "");
     assert!(handle.output_snapshot().suggestion_ids().is_empty());
@@ -690,7 +690,7 @@ fn recalled_submission_preserves_source_replacement_and_clears_undo_state() {
         .get_next_event()
         .expect("submit edited recalled prompt")
     {
-        Event::Line(line) => line,
+        Event::Line(line, _) => line,
         _ => panic!("expected submitted line"),
     };
     assert_eq!(submitted, "recalled edit");
@@ -970,7 +970,7 @@ fn history_after_accepting_argument_completion_needs_one_up_per_item() {
     send_submit(&input_tx);
     assert!(matches!(
         term.get_next_event().expect("accept and submit completion"),
-        Event::Line(line) if line == ":model openai/gpt-5"
+        Event::Line(line, _) if line == ":model openai/gpt-5"
     ));
 
     send_key(&input_tx, KeyCode::Up);
@@ -1157,6 +1157,8 @@ fn editing_after_preview_commits_it_as_the_new_original_buffer() {
     assert_eq!(handle.get_buffer(), ":mode");
 }
 
+/// Explicit submission retains immediate intent through the configurable
+/// action.
 #[test]
 fn submit_prompt_binding_submits_line() {
     // The built-in C-Enter binding routes through the configurable
@@ -1171,9 +1173,62 @@ fn submit_prompt_binding_submits_line() {
 
     assert!(matches!(
         term.get_next_event().expect("submit prompt action"),
-        Event::Line(line) if line == "hello"
+        Event::Line(line, PromptSubmission::Submit) if line == "hello"
     ));
     assert_eq!(handle.get_buffer(), "");
+}
+
+/// Queue and submit remain distinct configurable actions, and Shift-Enter still
+/// edits the same draft rather than sending it.
+#[test]
+fn queue_prompt_binding_preserves_intent_and_shift_newline() {
+    let (mut term, handle, _data, input_tx) = new_test_term_with_data_and_bindings(
+        Vec::new(),
+        vec![
+            ("Enter".to_owned(), "queue-prompt".to_owned()),
+            ("C-Enter".to_owned(), "submit-prompt".to_owned()),
+        ],
+    );
+    handle.set_buffer("queued".to_owned(), 6);
+    input_tx
+        .send(TestRawEvent::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::SHIFT,
+        )))
+        .expect("shift enter");
+    assert!(matches!(
+        term.get_next_event().expect("newline"),
+        Event::BufferChanged
+    ));
+    assert_eq!(handle.get_buffer(), "queued\n");
+    send_key(&input_tx, KeyCode::Enter);
+    assert!(matches!(term.get_next_event().expect("queue"),
+        Event::Line(line, PromptSubmission::Queue) if line == "queued\n"));
+    handle.set_buffer("urgent".to_owned(), 6);
+    send_submit(&input_tx);
+    assert!(matches!(term.get_next_event().expect("submit"),
+        Event::Line(line, PromptSubmission::Submit) if line == "urgent"));
+}
+
+/// Queueing accepts a completion first without losing its eventual queue
+/// intent.
+#[test]
+fn queue_prompt_binding_accepts_completion_before_queue() {
+    let (mut term, handle, _data, input_tx) = new_test_term_with_data_and_bindings(
+        vec![CommandCompletion::new(":model", "Switch model")],
+        vec![("Enter".to_owned(), "queue-prompt".to_owned())],
+    );
+    type_text(&mut term, &input_tx, ":");
+    send_key(&input_tx, KeyCode::Down);
+    assert!(matches!(
+        term.get_next_event().expect("preview"),
+        Event::BufferChanged
+    ));
+    assert_eq!(handle.get_buffer(), ":model");
+    send_key(&input_tx, KeyCode::Enter);
+    send_key(&input_tx, KeyCode::Enter);
+    assert!(matches!(term.get_next_event().expect("accept then queue"),
+        Event::Line(line, PromptSubmission::Queue) if line == ":model"));
 }
 
 /// Ctrl-V reaches the application toggle without consuming bracketed paste as
@@ -1227,7 +1282,7 @@ fn submit_prompt_binding_accepts_completion_before_submit() {
     send_submit(&input_tx);
     assert!(matches!(
         term.get_next_event().expect("accept then submit"),
-        Event::Line(line) if line == ":model"
+        Event::Line(line, _) if line == ":model"
     ));
 }
 

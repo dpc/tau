@@ -937,6 +937,13 @@ intent.
   dispatches the prompt. The required id is the target; textual mentions do not
   route. Other accepted requests do not mutate navigation. The harness translates
   accepted requests into durable `agent.prompt_submitted` facts.
+  Optional `delivery_delay` retains its duration shape (zero means immediate,
+  exact `Duration::MAX` means pull-only); omission uses existing source defaults.
+  Authenticated visible UI input also accepts `"when_quiescent"` to queue without
+  independently interrupting work. It may activate an idle agent or its sole
+  input-only wait, but not while other owned calls run. Independently authorized
+  continuations can still ingest queued input, including while unrelated background
+  calls run. This adds no crash-durable acceptance guarantee.
 - **`ui.prompt_draft`** — A first snapshot is emitted immediately, then later
   edits are coalesced to at most one snapshot per second. The event defaults to
   transient and is used for "user is alive" signals (e.g. notification idle

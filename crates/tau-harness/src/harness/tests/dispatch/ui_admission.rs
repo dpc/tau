@@ -1330,7 +1330,7 @@ fn assert_ui_prompt_auto_resume_rejected_cases(cases: &[RejectedAutoResumeCase])
         };
 
         let prompt_event = Event::UiPromptSubmitted(UiPromptSubmitted {
-            delivery_delay: Some(Duration::ZERO),
+            delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::ZERO)),
             literal: false,
             session_id,
             text,

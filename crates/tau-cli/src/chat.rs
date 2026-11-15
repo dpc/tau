@@ -3066,7 +3066,11 @@ enum NewAliasCommandEffect<'a> {
 trait RecordedLineHandlers {
     fn handle_known_command(&mut self, text: &str) -> Result<CommandOutcome, CliError>;
     fn handle_dynamic_action(&mut self, text: &str) -> CommandOutcome;
-    fn submit_prompt(&mut self, text: &str) -> Option<InputLoopExit>;
+    fn submit_prompt(
+        &mut self,
+        text: &str,
+        submission: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit>;
     fn command_feedback(&mut self, message: &str);
 }
 
@@ -3081,7 +3085,11 @@ trait SubmittedLineHandlers: RecordedLineHandlers {
     fn record_prompt_line(&mut self, record: SubmittedLineRecord<'_>);
     fn is_known_command_or_action(&self, text: &str) -> bool;
     fn command_echo(&mut self, text: &str);
-    fn submit_literal_prompt(&mut self, text: &str) -> Option<InputLoopExit>;
+    fn submit_literal_prompt(
+        &mut self,
+        text: &str,
+        submission: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit>;
 }
 
 /// Named text views passed to submitted history and editor recording.
@@ -3528,7 +3536,7 @@ impl<'a> TerminalInputSession<'a> {
                 self.ctx.paste_upload.cancel(id);
                 Ok(None)
             }
-            TermEvent::Line(line) => self.handle_line(&line),
+            TermEvent::Line(line, submission) => self.handle_line(&line, submission),
             TermEvent::Eof => Ok(self.handle_eof()),
             TermEvent::CancelPrompt => {
                 self.send_cancel_prompt();
@@ -3564,7 +3572,7 @@ impl<'a> TerminalInputSession<'a> {
                     self.recall_queued_prompt();
                 }
             }
-            TermEvent::Line(_)
+            TermEvent::Line(..)
             | TermEvent::Eof
             | TermEvent::CancelPrompt
             | TermEvent::PasteUpload { .. }
@@ -3640,7 +3648,11 @@ impl<'a> TerminalInputSession<'a> {
         true
     }
 
-    fn handle_line(&mut self, line: &str) -> Result<Option<InputLoopExit>, CliError> {
+    fn handle_line(
+        &mut self,
+        line: &str,
+        submission: tau_cli_term::PromptSubmission,
+    ) -> Result<Option<InputLoopExit>, CliError> {
         // Keep editing, cancellation and explicit exit usable while admission
         // is pending or failed. Other commands can depend on missing
         // live results.
@@ -3654,7 +3666,7 @@ impl<'a> TerminalInputSession<'a> {
         let started = Instant::now();
         let diagnostic_seq = NEXT_PROMPT_SUBMISSION_DIAGNOSTIC_SEQ.fetch_add(1, Ordering::Relaxed);
         self.prompt_diagnostic_seq = Some(diagnostic_seq);
-        let result = handle_submitted_line_with_handlers(line, self);
+        let result = handle_submitted_line_with_handlers(line, submission, self);
         self.prompt_diagnostic_seq = None;
         tracing::trace!(
             target: "tau_cli::prompt_submission",
@@ -4566,18 +4578,31 @@ impl<'a> TerminalInputSession<'a> {
         true
     }
 
-    fn submit_prompt(&mut self, text: &str) -> Option<InputLoopExit> {
-        self.submit_prompt_with_command_handling(text, PromptCommandHandling::Interpret)
+    fn submit_prompt(
+        &mut self,
+        text: &str,
+        submission: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
+        self.submit_prompt_with_command_handling(text, PromptCommandHandling::Interpret, submission)
     }
 
-    fn submit_literal_prompt(&mut self, text: &str) -> Option<InputLoopExit> {
-        self.submit_prompt_with_command_handling(text, PromptCommandHandling::LiteralEscape)
+    fn submit_literal_prompt(
+        &mut self,
+        text: &str,
+        submission: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
+        self.submit_prompt_with_command_handling(
+            text,
+            PromptCommandHandling::LiteralEscape,
+            submission,
+        )
     }
 
     fn submit_prompt_with_command_handling(
         &mut self,
         text: &str,
         command_handling: PromptCommandHandling,
+        submission: tau_cli_term::PromptSubmission,
     ) -> Option<InputLoopExit> {
         if self.restore_input_if_subscription_blocked(text) {
             return None;
@@ -4592,7 +4617,14 @@ impl<'a> TerminalInputSession<'a> {
         }
         let event = if let UiTarget::Viewing(target_agent_id) = target {
             Event::UiPromptSubmitted(UiPromptSubmitted {
-                delivery_delay: None,
+                delivery_delay: Some(match submission {
+                    tau_cli_term::PromptSubmission::Queue => tau_proto::UiPromptDelivery::Policy(
+                        tau_proto::UiPromptActivationPolicy::WhenQuiescent,
+                    ),
+                    tau_cli_term::PromptSubmission::Submit => {
+                        tau_proto::UiPromptDelivery::Delay(Duration::ZERO)
+                    }
+                }),
                 literal: matches!(command_handling, PromptCommandHandling::LiteralEscape),
                 session_id: self.session_id.clone(),
                 text: text.to_owned(),
@@ -5088,8 +5120,12 @@ impl RecordedLineHandlers for TerminalInputSession<'_> {
         TerminalInputSession::handle_dynamic_action(self, text)
     }
 
-    fn submit_prompt(&mut self, text: &str) -> Option<InputLoopExit> {
-        TerminalInputSession::submit_prompt(self, text)
+    fn submit_prompt(
+        &mut self,
+        text: &str,
+        submission: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
+        TerminalInputSession::submit_prompt(self, text, submission)
     }
 
     fn command_feedback(&mut self, message: &str) {
@@ -5122,8 +5158,12 @@ impl SubmittedLineHandlers for TerminalInputSession<'_> {
         self.output.command_echo(text);
     }
 
-    fn submit_literal_prompt(&mut self, text: &str) -> Option<InputLoopExit> {
-        TerminalInputSession::submit_literal_prompt(self, text)
+    fn submit_literal_prompt(
+        &mut self,
+        text: &str,
+        submission: tau_cli_term::PromptSubmission,
+    ) -> Option<InputLoopExit> {
+        TerminalInputSession::submit_literal_prompt(self, text, submission)
     }
 }
 
@@ -5623,6 +5663,7 @@ fn is_harness_prompt_command(action: &str) -> bool {
 
 fn handle_recorded_line_with_handlers(
     text: &str,
+    submission: tau_cli_term::PromptSubmission,
     handlers: &mut impl RecordedLineHandlers,
 ) -> Result<Option<InputLoopExit>, CliError> {
     match handlers.handle_known_command(text)? {
@@ -5639,7 +5680,7 @@ fn handle_recorded_line_with_handlers(
                     handlers.command_feedback(&format!("unknown command `{action}`"));
                     Ok(None)
                 } else {
-                    Ok(handlers.submit_prompt(text))
+                    Ok(handlers.submit_prompt(text, submission))
                 }
             }
             CommandOutcome::Continue => Ok(None),
@@ -5652,6 +5693,7 @@ fn handle_recorded_line_with_handlers(
 
 fn handle_submitted_line_with_handlers(
     line: &str,
+    submission: tau_cli_term::PromptSubmission,
     handlers: &mut impl SubmittedLineHandlers,
 ) -> Result<Option<InputLoopExit>, CliError> {
     let text = line.trim();
@@ -5676,7 +5718,7 @@ fn handle_submitted_line_with_handlers(
             presentation_text: &submitted_text,
             routing_text: text,
         });
-        let result = handlers.submit_literal_prompt(&submitted_text);
+        let result = handlers.submit_literal_prompt(&submitted_text, submission);
         handlers.finalize_last_submitted_prompt_history();
         return Ok(result);
     }
@@ -5693,7 +5735,7 @@ fn handle_submitted_line_with_handlers(
     if handlers.is_known_command_or_action(text) {
         handlers.command_echo(&presentation_text);
     }
-    let result = handle_recorded_line_with_handlers(text, handlers);
+    let result = handle_recorded_line_with_handlers(text, submission, handlers);
     handlers.finalize_last_submitted_prompt_history();
     result
 }

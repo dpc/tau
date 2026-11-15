@@ -13,7 +13,8 @@ sample `config/cli.yaml`.
 
 | Key | Action | Description |
 | --- | --- | --- |
-| `Enter`, `C-Enter` | `submit-prompt` | Submit the prompt, or accept a previewed completion without submitting. |
+| `Enter` | `queue-prompt` | Queue the prompt without interrupting existing work, or accept a previewed completion. |
+| `C-Enter` | `submit-prompt` | Submit the prompt with zero delay, or accept a previewed completion. |
 | `C-c` | `clear-or-cancel-prompt` | Clear a non-empty prompt, or request prompt cancellation on a second press when empty. |
 | `C-d` | `prompt-eof` | Signal EOF when the prompt is empty. |
 | `C-a`, `Home` | `cursor-start` | Move to the beginning of the prompt. |
@@ -69,11 +70,19 @@ does not add routing behavior or a trailing space.
 
 ## Built-in editing keys
 
-These keys are handled by named actions in the default binding file, with raw fallback behavior when no configurable binding matches. The built-in `Enter` binding makes plain Enter submit by default; bind `Enter` to `insert-newline` to restore the raw editing fallback.
+The default binding file maps these keys to named actions. When no configurable binding matches, raw fallback behavior applies. The built-in `Enter` binding queues the prompt; bind `Enter` to `submit-prompt` for immediate readiness or `insert-newline` for the raw editing fallback. Existing custom mappings keep their configured actions.
+
+Queued prompts can start an idle agent or wake its sole input-only `wait`, but
+cannot independently interrupt inference, foreground tools, or running background
+calls. Bare `wait()` waits for background work and is not input-only. An
+independently authorized continuation may still ingest queued text while other
+background calls run. `submit-prompt` requests zero delay at the next legal cut;
+it does not cancel an active inference. Unlike omitted delivery advice, it does
+not wait through the default five-second grace for an exact tool wait.
 
 | Key | Behavior |
 | --- | --- |
-| `Enter` | Insert a newline when not bound; submits by default via the built-in binding. |
+| `Enter` | Insert a newline when not bound; queues by default via the built-in binding. |
 | `C-Enter` | Submit the prompt. |
 | `Shift-Enter`, `Alt-Enter` | Insert a newline. |
 | `C-d` on an empty prompt | Exit this UI when no agent/session work is in progress; otherwise print a notice to use `:quit-session` to terminate the session. |
@@ -107,7 +116,8 @@ nor the bracketed-paste path. The built-in `C-v` binding now toggles verbose
 mode. Terminal bracketed paste remains a distinct paste event and is unchanged;
 users may override `C-v` like any other built-in binding.
 
-- `submit-prompt` — submit the current prompt, or accept a previewed completion without submitting.
+- `queue-prompt` — queue the current prompt without independently interrupting existing work, or accept a previewed completion without queueing.
+- `submit-prompt` — submit the current prompt with zero delay at the next legal scheduling cut, or accept a previewed completion without submitting.
 - `insert-newline` — insert a newline at the cursor.
 - `prompt-eof` — signal EOF when the prompt is empty.
 - `clear-prompt` — clear a non-empty prompt.
