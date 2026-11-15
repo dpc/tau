@@ -53,7 +53,7 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
-### Unpublished source SDK 0.42.0: harness-owned provider retries
+### Published SDK 0.42.0: harness-owned provider retries
 
 Protocol **27.0** introduces the provider-attempt admission capability and the
 content-free Prepare/Prepared/Ready exchange, followed by a single-use
@@ -64,13 +64,34 @@ Providers keep their finite backend classification, credentials and bounded
 transport repair.
 
 Configured extensions must rebuild together; the major-version gate rejects
-26.x before Configure. Source packages `dpc-tau-proto` and `dpc-tau-client` are
-**0.42.0**; the client's exact internal proto dependency is updated with them.
-This entry records source state only: these versions are **unpublished**, and
-the change does not activate or replace any running runtime. The prior source
-and published release records below remain historical evidence.
+26.x before Configure. `dpc-tau-proto` and `dpc-tau-client` **0.42.0** were
+published, proto before client, from clean reviewed source
+`93b294539d4dd4190e2e52121ad6ba7595b18bda` on November 15, 2026 (UTC).
+The client pins proto `=0.42.0`. The source passed full SelfCI before publication.
+Both locked, verified publish dry-runs passed, and each official sparse-index
+entry is unyanked. Downloaded registry archives equal the dry-run archives
+byte-for-byte, carry that exact clean Cargo VCS identity, and contain packaged
+source files matching that revision byte-for-byte.
 
-### Unpublished source SDK 0.41.0: envelope admission times
+| Package | Registry archive SHA-256 |
+| --- | --- |
+| `dpc-tau-proto` | `967381f8d5e8eee3e838105de1dc1eee36367a2edfc210f42d7f509778ef4787` |
+| `dpc-tau-client` | `9acc3f35c2125dbf216a95493715d3718921e376917fb732209d7ed1c2649871` |
+
+The package-archive consumer and an unpatched registry-only consumer with an
+initially empty `CARGO_HOME` each passed all 25 tests on Rust 1.91. The release
+check now expects proto `=0.42.0` and protocol `27.0`; this bookkeeping does not
+change the published package sources. Existing support packages remain at
+`=0.1.0` and were not republished.
+
+Extensions rebuilding for the updated core must use this SDK. Publication does
+not deploy the updated core or migrate external extensions. No application
+publication, source/trunk push, tag push,
+installation, runtime activation, or restart occurred. Source-identifying SDK
+tags remain pending separate authorization, so registry publication is verified
+but the usual tag-complete release workflow remains incomplete.
+
+### Published SDK 0.41.0: envelope admission times
 
 Protocol 26.0 requires continuation admission time on the wire. Providers use
 these clocks to render stable UTC envelope attributes across retries. Older
@@ -83,9 +104,10 @@ transaction clock. Explicit zero continuation time preserves unknown history
 without migrating or retimestamping it.
 Rust consumers must initialize `AgentPromptCreated.summary_time` and
 `LocalSummaryContinuationStep.recorded_at` when rebuilt. Rendered envelopes omit
-unknown clocks. The source versions of `dpc-tau-proto` and `dpc-tau-client` are
-0.41.0, with an exact internal proto dependency. This source change does not
-publish packages or activate a runtime.
+unknown clocks. `dpc-tau-proto` and `dpc-tau-client` 0.41.0 were published earlier
+on November 15, 2026 (UTC), with an exact internal proto dependency. Their
+official sparse-index entries are unyanked. That publication did not activate a
+runtime.
 
 ### Published SDK 0.38.0: contextual edit projection
 
