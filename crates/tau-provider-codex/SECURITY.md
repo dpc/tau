@@ -33,12 +33,13 @@ ignored or reinterpreted as that default. JSON null is treated as absence.
 ## WebSocket liveness and cancellation
 
 OAuth, quota, compact, and WebSocket upgrade traffic uses the shared immutable
-outbound policy in `tau-provider`. Reqwest does not rediscover environment
-proxies or follow redirects. A selected proxy route cannot fall back direct;
-platform verification plus the optional startup custom CA applies to target
-and HTTPS-proxy TLS. Upgrade and transport errors retain only bounded status
-and route/phase facts, never endpoints, credentials, CA material, or raw
-failure bodies.
+outbound policy in `tau-provider`. Reqwest neither rediscovers environment
+proxies nor follows redirects. A selected proxy route cannot fall back to a
+direct connection. Platform verification and the optional startup custom CA
+apply to target and HTTPS-proxy TLS. Upgrade and transport errors retain only
+bounded status and closed route, phase, category, and typed source facts, as
+defined by the [shared outbound boundary](../tau-provider/SECURITY.md). They do
+not retain endpoints, credentials, CA material, or raw failure bodies.
 
 Fresh DNS/TCP/TLS/WebSocket upgrades race the prompt abort registry and a
 30-second deadline. Cancellation is rechecked after waker registration and after

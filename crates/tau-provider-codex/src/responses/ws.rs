@@ -1573,7 +1573,7 @@ fn map_connect_wait_error(
     network: &tau_provider::OutboundNetworkPolicy,
     target: &str,
 ) -> LlmError {
-    match error {
+    let mapped = match error {
         ConnectWaitError::Canceled => LlmError::Canceled,
         ConnectWaitError::Timeout => {
             LlmError::Outbound(network.deadline_error(target, tau_provider::OutboundPhase::Connect))
@@ -1586,7 +1586,18 @@ fn map_connect_wait_error(
                 )
         }
         ConnectWaitError::Connect(error) => map_ws_connect_error(error),
+    };
+    if let LlmError::Outbound(outbound) = mapped.root_error() {
+        tracing::warn!(
+            target: crate::LOG_TARGET,
+            route = ?outbound.route(),
+            phase = ?outbound.phase(),
+            kind = ?outbound.kind(),
+            source_kind = ?outbound.source_kind(),
+            "WebSocket connection failed",
+        );
     }
+    mapped
 }
 
 fn wait_for_connect<F, T, E>(

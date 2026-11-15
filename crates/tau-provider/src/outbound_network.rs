@@ -1,5 +1,7 @@
 //! Immutable proxy and TLS policy shared by built-in provider transports.
 
+mod failure_source;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -7,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::{fmt, fs as path_std_fs};
 
+pub use failure_source::OutboundFailureSource;
 use reqwest::redirect as path_reqwest_redirect;
 use rustls::crypto as path_rustls_crypto;
 use url::{Host, Url};
@@ -68,6 +71,8 @@ pub struct OutboundError {
     kind: OutboundErrorKind,
     /// Fixed credential- and endpoint-free diagnostic.
     reason: &'static str,
+    /// Bounded typed source classification, without retaining library errors.
+    source_kind: Option<OutboundFailureSource>,
 }
 
 impl OutboundError {
@@ -82,6 +87,7 @@ impl OutboundError {
             phase,
             kind,
             reason,
+            source_kind: None,
         }
     }
 
@@ -101,6 +107,14 @@ impl OutboundError {
     #[must_use]
     pub fn kind(&self) -> OutboundErrorKind {
         self.kind
+    }
+
+    /// Return diagnostic-only source facts exposed by typed library APIs.
+    ///
+    /// Absence means the failure did not originate from a reqwest error.
+    #[must_use]
+    pub fn source_kind(&self) -> Option<OutboundFailureSource> {
+        self.source_kind
     }
 }
 
@@ -364,7 +378,9 @@ impl OutboundNetworkPolicy {
         } else {
             (OutboundErrorKind::Transport, "network request failed")
         };
-        OutboundError::new(route, phase, kind, reason)
+        let mut classified = OutboundError::new(route, phase, kind, reason);
+        classified.source_kind = Some(OutboundFailureSource::classify(error));
+        classified
     }
 
     /// Classify an unambiguous status authored by the selected proxy.

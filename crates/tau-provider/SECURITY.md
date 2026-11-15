@@ -52,9 +52,14 @@ Only HTTP and HTTPS proxies are accepted. Credentials are percent-decoded
 exactly once, rejected when ambiguous or control-bearing, removed from stored
 endpoint URLs, and supplied to reqwest through its sensitive proxy-auth
 configuration. The policy's `Debug`, errors, and status projections contain
-only closed route/phase facts. They never contain target/proxy URLs,
-credentials, bearer tokens, account ids, CA paths/material, response bodies, or
-library diagnostics.
+closed route, phase, and category facts, with optional typed source facts.
+Source classification uses reqwest predicates and examines at most eight error
+sources, including an I/O error's inner `get_ref` source. It retains only closed
+reqwest predicate categories, a TLS marker, or a standard I/O error kind, without
+formatting or parsing source messages or using string heuristics. These facts
+are diagnostic only; they do not change routing or retry decisions. Projections contain no target or proxy
+URLs, headers, credentials, bearer tokens, account ids, CA paths or material,
+response bodies, or raw library diagnostics.
 
 TLS uses rustls with `rustls-platform-verifier` and its additive-extra-roots
 API. `TAU_PROVIDER_CA_BUNDLE` may name one startup-read PEM bundle. It is

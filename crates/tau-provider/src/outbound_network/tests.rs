@@ -523,10 +523,42 @@ fn untrusted_direct_target_tls_is_redacted() {
     assert_eq!(error.route(), OutboundRouteKind::Direct);
     assert_eq!(error.phase(), OutboundPhase::Tls);
     assert_eq!(error.kind(), OutboundErrorKind::Transport);
+    assert_eq!(error.source_kind(), Some(OutboundFailureSource::Tls));
     let projection = format!("{error:?} {error}");
     assert!(!projection.contains("target-tls-canary"));
     assert!(!projection.contains(&address.to_string()));
     server.finish();
+}
+
+/// Local request construction failures must retain a useful closed source class
+/// without storing the URL, credentials, header value, or raw reqwest error.
+#[test]
+fn request_builder_failure_source_is_redacted() {
+    let policy = policy(&[]);
+    let url = "https://canary-user:canary-password@canary-target.invalid/private-path";
+    let raw = policy
+        .client_for(url)
+        .expect("client")
+        .get(url)
+        .header("x-private", "canary-header\ninvalid")
+        .build()
+        .expect_err("invalid header");
+    let error = policy.reqwest_error(url, OutboundPhase::Request, &raw);
+    assert_eq!(error.source_kind(), Some(OutboundFailureSource::Builder));
+    assert_eq!(error.kind(), OutboundErrorKind::Transport);
+    let projection = format!("{error:?} {error}");
+    for canary in [
+        "canary-user",
+        "canary-password",
+        "canary-target",
+        "private-path",
+        "canary-header",
+    ] {
+        assert!(
+            !projection.contains(canary),
+            "leaked {canary}: {projection}"
+        );
+    }
 }
 
 /// Ensures CA bundles reject non-certificate PEM material atomically.

@@ -18,7 +18,8 @@ pub mod retry_policy;
 pub mod unknown_diagnostics;
 
 pub use outbound_network::{
-    OutboundError, OutboundErrorKind, OutboundNetworkPolicy, OutboundPhase, OutboundRouteKind,
+    OutboundError, OutboundErrorKind, OutboundFailureSource, OutboundNetworkPolicy, OutboundPhase,
+    OutboundRouteKind,
 };
 pub use repetition_guard::{
     RepetitionMode, StreamRepetition, StreamRepetitionGuard, StreamRepetitionKey,

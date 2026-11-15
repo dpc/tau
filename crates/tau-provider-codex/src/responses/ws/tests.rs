@@ -9,6 +9,7 @@ use crate::attempt_failure as path_crate_attempt_failure;
 use crate::cache_diagnostic::{CacheAttempt, tests as cache_capture_tests};
 use crate::common::OutputItemAccumulator;
 
+mod connection_diagnostics;
 mod direct_target_canary;
 mod owner_timing;
 mod response_capture;
