@@ -6,7 +6,7 @@
   description: "Light built-in theme for terminals with light backgrounds.",
   styles: {
     // -- User input --
-    "user.prompt":          { bold: true },
+    "user.prompt":          { },
     "user.prompt.queued":   { fg: "grey" },
     "user.prompt.queued.marker": { fg: "yellow" },
 
@@ -17,7 +17,7 @@
 
     // -- Markdown-lite transcript formatting --
     "markdown.strong":      { bold: true },
-    "markdown.emphasis":    { bold: true, italic: true },
+    "markdown.emphasis":    { italic: true },
     "markdown.strikethrough": { fg: "dark_grey", strikethrough: true },
     "markdown.heading":     { bold: true },
     "markdown.list.marker": { bold: true },

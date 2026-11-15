@@ -907,12 +907,12 @@ fn final_render_preserves_non_table_source_text() {
     let block = markdown_block(
         &theme,
         names::USER_PROMPT,
-        "# Title\n- *bold* and _italics_ and ~~deleted~~\n",
+        "# Title\n- **bold** and _italics_ and ~~deleted~~\n",
     );
 
     assert_eq!(
         rendered_text(&block),
-        "# Title\n- *bold* and _italics_ and ~~deleted~~\n"
+        "# Title\n- **bold** and _italics_ and ~~deleted~~\n"
     );
 }
 
@@ -924,7 +924,7 @@ fn final_render_applies_markdown_styles() {
     let block = markdown_block(
         &theme,
         names::SHELL_OUTPUT,
-        "# Title\n- *bold* and _italics_ and ~~deleted~~",
+        "# Title\n- **bold** and _italics_ and ~~deleted~~",
     );
     let spans = block.content.spans();
 
@@ -942,7 +942,7 @@ fn final_render_applies_markdown_styles() {
 
     let strong = spans
         .iter()
-        .find(|span| span.text == "*bold*")
+        .find(|span| span.text == "**bold**")
         .expect("expected styled markdown span");
     assert!(strong.style.bold);
 
@@ -1000,7 +1000,7 @@ fn response_prefix_preserves_first_column_markdown_structure() {
 #[test]
 fn final_render_styles_italic_and_bold_italic_emphasis() {
     let theme = markdown_test_theme();
-    let source = "You can write text in **bold**, _italic_, or ***bold italic***.";
+    let source = "You can write text in **bold**, *italic*, _italic_, or ***bold italic***.";
     let block = markdown_block(&theme, names::SHELL_OUTPUT, source);
     let spans = block.content.spans();
 
@@ -1013,12 +1013,14 @@ fn final_render_styles_italic_and_bold_italic_emphasis() {
     assert!(bold.style.bold);
     assert!(!bold.style.italic);
 
-    let italic = spans
-        .iter()
-        .find(|span| span.text == "_italic_")
-        .expect("expected styled markdown span");
-    assert!(!italic.style.bold);
-    assert!(italic.style.italic);
+    for text in ["*italic*", "_italic_"] {
+        let italic = spans
+            .iter()
+            .find(|span| span.text == text)
+            .expect("expected styled markdown span");
+        assert!(!italic.style.bold);
+        assert!(italic.style.italic);
+    }
 
     let bold_italic = spans
         .iter()
@@ -1026,6 +1028,39 @@ fn final_render_styles_italic_and_bold_italic_emphasis() {
         .expect("expected styled markdown span");
     assert!(bold_italic.style.bold);
     assert!(bold_italic.style.italic);
+}
+
+/// Prevents built-in theme overrides from turning ordinary emphasis into bold,
+/// while ensuring strong emphasis still composes both modifiers in live output.
+#[test]
+fn builtin_themes_render_standard_emphasis_in_static_and_streaming_text() {
+    let source = "plain *italic* _italic_ **bold** ***both***\n\n";
+    for name in tau_themes::theme::BUILTIN_THEME_NAMES {
+        let theme = tau_themes::Theme::builtin_named(name).expect("built-in theme");
+        let mut cache = MarkdownStreamCache::default();
+        for block in [
+            markdown_block(&theme, names::USER_PROMPT, source),
+            markdown_streaming_block(&theme, names::USER_PROMPT, source, &mut cache),
+        ] {
+            assert!(rendered_text(&block).starts_with(source));
+            for (text, bold, italic) in [
+                ("plain ", false, false),
+                ("*italic*", false, true),
+                ("_italic_", false, true),
+                ("**bold**", true, false),
+                ("***both***", true, true),
+            ] {
+                let span = block
+                    .content
+                    .spans()
+                    .iter()
+                    .find(|span| span.text == text)
+                    .expect("delimiter-preserving emphasis span");
+                assert_eq!(span.style.bold, bold, "{name}: {text}");
+                assert_eq!(span.style.italic, italic, "{name}: {text}");
+            }
+        }
+    }
 }
 
 /// Ensures nested ordered list markers are list markers instead of indented
@@ -1698,21 +1733,21 @@ fn live_stream_formats_complete_lines_and_leaves_current_line_plain() {
     let theme = markdown_test_theme();
     let mut cache = MarkdownStreamCache::default();
 
-    let block = markdown_streaming_block(&theme, names::SHELL_OUTPUT, "*bold*", &mut cache);
+    let block = markdown_streaming_block(&theme, names::SHELL_OUTPUT, "**bold**", &mut cache);
     let bold = block
         .content
         .spans()
         .iter()
-        .find(|span| span.text == "*bold*")
+        .find(|span| span.text == "**bold**")
         .expect("expected styled markdown span");
     assert!(!bold.style.bold);
 
-    let block = markdown_streaming_block(&theme, names::SHELL_OUTPUT, "*bold*\nnext", &mut cache);
+    let block = markdown_streaming_block(&theme, names::SHELL_OUTPUT, "**bold**\nnext", &mut cache);
     let bold = block
         .content
         .spans()
         .iter()
-        .find(|span| span.text == "*bold*")
+        .find(|span| span.text == "**bold**")
         .expect("expected styled markdown span");
     assert!(bold.style.bold);
     let next = block
@@ -1723,12 +1758,13 @@ fn live_stream_formats_complete_lines_and_leaves_current_line_plain() {
         .expect("expected styled markdown span");
     assert!(!next.style.bold);
 
-    let block = markdown_streaming_block(&theme, names::SHELL_OUTPUT, "*bold*\n\nnext", &mut cache);
+    let block =
+        markdown_streaming_block(&theme, names::SHELL_OUTPUT, "**bold**\n\nnext", &mut cache);
     let bold = block
         .content
         .spans()
         .iter()
-        .find(|span| span.text == "*bold*")
+        .find(|span| span.text == "**bold**")
         .expect("expected styled markdown span");
     assert!(bold.style.bold);
     let next = block
@@ -1766,7 +1802,7 @@ fn live_stream_formats_complete_lines_before_blank_line() {
     let block = markdown_streaming_block(
         &theme,
         names::SHELL_OUTPUT,
-        "# Heading\n- *bold*\nplain",
+        "# Heading\n- **bold**\nplain",
         &mut cache,
     );
     let spans = block.content.spans();
@@ -1783,7 +1819,7 @@ fn live_stream_formats_complete_lines_before_blank_line() {
     assert_eq!(marker.style.fg, None);
     let bold = spans
         .iter()
-        .find(|span| span.text == "*bold*")
+        .find(|span| span.text == "**bold**")
         .expect("bold span");
     assert!(bold.style.bold);
     let plain = spans
@@ -1979,7 +2015,7 @@ fn live_stream_preserves_fence_state_across_blank_lines() {
     let block = markdown_streaming_block(
         &theme,
         names::SHELL_OUTPUT,
-        "```\n\n*not bold*\n\n```\n\n*bold*\n\n",
+        "```\n\n*not bold*\n\n```\n\n**bold**\n\n",
         &mut cache,
     );
 
@@ -1995,7 +2031,7 @@ fn live_stream_preserves_fence_state_across_blank_lines() {
         .content
         .spans()
         .iter()
-        .find(|span| span.text == "*bold*")
+        .find(|span| span.text == "**bold**")
         .expect("post-fence bold span");
     assert!(bold.style.bold);
 }

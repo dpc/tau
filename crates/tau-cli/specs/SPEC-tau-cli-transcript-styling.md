@@ -8,14 +8,14 @@ Tau applies Markdown-lite formatting in the terminal UI only. The harness,
 protocol events, durable agent logs, prompt previews, model context, and other
 clients continue to see the original plain text.
 
-The formatter is deliberately small. It recognizes headings, unordered and
-ordered list markers, `*strong*` / `**strong**`, `_emphasis_`, combined
+The formatter recognizes headings, unordered and ordered list markers,
+`**strong**`, `*emphasis*` / `_emphasis_`, combined
 `***strong emphasis***`, `~~strikethrough~~`, basic backslash escapes, and
 leading-pipe tables. Triple-asterisk runs compose strong and emphasis styles,
 while strikethrough uses its own semantic style; this does not introduce a
-general CommonMark parser. Most
-constructs are style-only and preserve exact source characters rather than
-stripping delimiters or rewriting list/header prefixes. Tables are the exception:
+general CommonMark parser. Most constructs are style-only and preserve exact
+source characters rather than stripping delimiters or rewriting list/header
+prefixes. Tables are the exception:
 the UI may add bounded display-only padding and wrap individual cells, including
 headers, to fit the containing pane's content width. Visible wrapped rows need
 not remain pasteable Markdown; raw-source copy/export paths retain the original
@@ -87,6 +87,9 @@ prompt use `◯`; configured submitted and prompt symbols replace those respecti
 defaults. Completed agent responses use `◆`, while responses still streaming
 use `◇`.
 
+Built-in themes use normal weight for submitted user prompt text so Markdown
+strong text remains distinguishable. The submitted prompt marker retains its own
+style.
 The default dark theme's named `white` foreground renders submitted user prompt
 text with ANSI palette index 15 (bright white), not ordinary-white index 7 or
 bold promotion. Custom themes retain control of the `user.prompt` style,

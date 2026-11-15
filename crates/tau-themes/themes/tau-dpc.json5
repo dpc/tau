@@ -6,7 +6,7 @@
   description: "dpc's personal theme/design to work with. Generated from rad:z66La5YXmV5jbW77ByXvoeTs1c5n.",
   styles: {
     // -- User input --
-    "user.prompt":          { fg: "white", bold: true },
+    "user.prompt":          { fg: "white" },
     "user.prompt.queued":   { fg: "white" },
     "user.prompt.queued.marker": { fg: "yellow" },
 
@@ -17,7 +17,7 @@
 
     // -- Markdown-lite transcript formatting --
     "markdown.strong":      { bold: true },
-    "markdown.emphasis":    { bold: true, italic: true },
+    "markdown.emphasis":    { italic: true },
     "markdown.strikethrough": { fg: "dark_grey", strikethrough: true },
     "markdown.heading":     { bold: true },
     "markdown.list.marker": { bold: true },

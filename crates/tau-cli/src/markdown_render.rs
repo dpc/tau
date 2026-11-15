@@ -7,7 +7,7 @@
 //!
 //! Supported syntax is intentionally small: ATX headings (`# Heading`),
 //! unordered (`-`, `*`, `+`) and ordered (`1.`/`1)`) list markers,
-//! `*strong*`/`**strong**`, `_emphasis_`, combined `***strong emphasis***`,
+//! `**strong**`, `*emphasis*`/`_emphasis_`, combined `***strong emphasis***`,
 //! `~~strikethrough~~`, links, HTTP(S) autolinks and bare URLs, backslash
 //! escapes, and leading-pipe tables.
 //! Triple-asterisk runs compose strong and emphasis styles, while
@@ -1421,12 +1421,15 @@ fn parse_inline_range(
             && let Some(end) =
                 scanner.closing_sequence(index, if ch == '*' { "*" } else { "_" }, work)
         {
-            let style = if ch == '*' {
-                MarkdownStyle::Strong
-            } else {
-                MarkdownStyle::Emphasis
-            };
-            push_styled_inline(scanner, runs, index, end, style, ch.len_utf8(), work);
+            push_styled_inline(
+                scanner,
+                runs,
+                index,
+                end,
+                MarkdownStyle::Emphasis,
+                ch.len_utf8(),
+                work,
+            );
             index = end;
             continue;
         }

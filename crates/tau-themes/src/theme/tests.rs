@@ -486,21 +486,21 @@ fn builtin_default_theme_styles_stay_palette_safe() {
 }
 
 /// Ensures the personalized `tau-dpc` theme explicitly renders submitted user
-/// prompts bright white instead of inheriting the terminal-default foreground.
+/// prompts bright white at normal weight, keeping Markdown strong
+/// distinguishable.
 #[test]
 fn builtin_dpc_theme_resolves_submitted_user_prompts_as_bright_white() {
     let theme = Theme::builtin_dpc();
     let prompt = theme.resolve_style(&StyleName::new("user.prompt"));
 
-    assert!(prompt.bold);
+    assert!(!prompt.bold);
     assert_eq!(prompt.fg, Some(Color::White));
     assert!(prompt.bg.is_none());
 }
 
-/// Ensures queued user prompts remain bright white but use normal weight, so
-/// they remain distinct from the already-submitted prompt style.
+/// Ensures queued user prompts retain bright white text at normal weight.
 #[test]
-fn builtin_dpc_theme_distinguishes_queued_user_prompts() {
+fn builtin_dpc_theme_keeps_queued_user_prompts_normal_weight() {
     let theme = Theme::builtin_dpc();
     let prompt = theme.resolve_style(&StyleName::new("user.prompt.queued"));
 

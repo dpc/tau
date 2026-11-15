@@ -9,7 +9,7 @@
   description: "Conservative dark built-in theme using broadly safe terminal colors.",
   styles: {
     // -- User input --
-    "user.prompt":          { fg: "white", bold: true },
+    "user.prompt":          { fg: "white" },
     "user.prompt.queued.marker": { fg: "yellow" },
 
     // -- Agent responses --
@@ -18,7 +18,7 @@
 
     // -- Markdown-lite transcript formatting --
     "markdown.strong":      { bold: true },
-    "markdown.emphasis":    { bold: true, italic: true },
+    "markdown.emphasis":    { italic: true },
     "markdown.strikethrough": { strikethrough: true },
     "markdown.heading":     { bold: true },
     "markdown.list.marker": { bold: true },
