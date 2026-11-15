@@ -84,10 +84,11 @@ fn cold_retry_requires_fresh_admission_for_reserved_successor() {
     restored.h.shutdown().expect("shutdown");
 }
 
-/// A successful standalone retry preserves its transaction while consuming
-/// distinct grants for the retry and the resumed ordinary inference.
+/// A successful standalone retry must not resume inference until its retained
+/// boundary commits. Retrying publication and restoring that committed cut must
+/// preserve one transaction and require fresh ordinary admission.
 #[test]
-fn standalone_retry_and_resumed_inference_use_distinct_grants() {
+fn retained_standalone_retry_boundary_gates_resumed_admission() {
     let temp = TempDir::new().expect("temp");
     let mut f = PolicyHarness::new(temp.path());
     enable_remote_compaction_for_test_model(&mut f.h);
@@ -146,7 +147,53 @@ fn standalone_retry_and_resumed_inference_use_distinct_grants() {
         ActivationDispatchState::Running { id: current, cut: current_cut, compact_prompt_id: current_prompt, active_attempt_id, .. }
             if current == &id && current_cut == &cut && current_prompt == &compact_prompt_id && active_attempt_id == &retry.agent_prompt_id
     ));
+    connect_test_tool(&mut f.h, "compaction-interceptor");
+    f.h.handle_extension_event(
+        "compaction-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(tau_proto::EventName::AGENT_COMPACTED)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept boundary");
     f.succeed(&cid);
+    reject_next_semantic_admission(&f.h);
+    f.h.handle_extension_event(
+        "compaction-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("reject boundary publication");
+    assert!(
+        f.h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(&cid)
+    );
+    assert_eq!(
+        event_log_count(&f.h, |e| matches!(e, Event::AgentCompacted(_))),
+        0
+    );
+    assert_eq!(preparations(&f, &cid).len(), 3);
+    assert_eq!(f.executions(&cid).len(), 3);
+    assert_eq!(
+        event_log_count(&f.h, |e| matches!(
+            e,
+            Event::AgentPromptStarted(started)
+                if started.operation == tau_proto::PromptOperation::Inference
+        )),
+        1,
+        "retained compaction cannot create a resumed checkpoint"
+    );
+    f.h.retry_pending_agent_publish_completion(&cid);
+    f.h.retry_pending_agent_publish_completion(&cid);
+    assert!(
+        !f.h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(&cid)
+    );
     assert!(f.released(&retry));
     assert_eq!(
         event_log_count(&f.h, |e| matches!(e, Event::AgentCompacted(_))),
@@ -167,15 +214,73 @@ fn standalone_retry_and_resumed_inference_use_distinct_grants() {
         2
     );
     let ordinary = f.request(&cid);
+    assert_eq!(preparations(&f, &cid).len(), 4);
     assert_eq!(ordinary.operation, tau_proto::PromptOperation::Inference);
     assert_ne!(ordinary.admission_id, retry.admission_id);
     assert_ne!(ordinary.agent_prompt_id, retry.agent_prompt_id);
     assert_eq!(f.executions(&cid).len(), 3);
     f.admit(&ordinary);
     assert_execution(&f, &cid, &ordinary, 4);
+    let records = snapshot(&f, &agent_id);
+    let boundary = records
+        .iter()
+        .position(|record| matches!(record.event, Event::AgentCompacted(_)))
+        .expect("committed boundary");
+    // Crash after the boundary commits but before the resumed checkpoint. The
+    // fresh harness must derive the obligation from durable compaction alone.
+    let committed_cut = records[..=boundary].to_vec();
+    tau_core::AgentTree::try_from_events(agent_id.clone(), &committed_cut)
+        .expect("boundary cold replay");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| matches!(
+                &record.event,
+                Event::AgentPromptStarted(started)
+                    if started.operation == tau_proto::PromptOperation::Inference
+            ))
+            .count(),
+        2,
+        "one initial and one resumed checkpoint"
+    );
     f.succeed(&cid);
     assert_settled(&f, &cid, &agent_id, &[&ordinary.agent_prompt_id]);
     f.h.shutdown().expect("shutdown");
+    interrupted_inference::install_agent_crash_cut(temp.path(), agent_id.as_str(), &committed_cut);
+    let mut restored = resume_with_fresh_provider(temp.path());
+    let cid = restored
+        .h
+        .runtime_agent_id_for_target_agent(Some(agent_id.as_str()))
+        .expect("agent");
+    restored.h.drain_publish_idle_dispatches();
+    let recovered = restored.request(&cid);
+    assert_ne!(restored.source, f.source);
+    assert_eq!(recovered.operation, tau_proto::PromptOperation::Inference);
+    assert_eq!(recovered.model, ordinary.model);
+    assert_eq!(preparations(&restored, &cid).len(), 1);
+    assert!(restored.executions(&cid).is_empty());
+    restored.admit(&recovered);
+    restored.admit(&recovered);
+    assert_execution(&restored, &cid, &recovered, 1);
+    restored.succeed(&cid);
+    assert_settled(&restored, &cid, &agent_id, &[&recovered.agent_prompt_id]);
+    let replay = snapshot(&restored, &agent_id);
+    assert_eq!(&replay[..committed_cut.len()], committed_cut.as_slice());
+    assert_eq!(
+        replay
+            .iter()
+            .filter(|record| matches!(record.event, Event::AgentCompacted(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        replay
+            .iter()
+            .filter(|record| matches!(record.event, Event::AgentStandaloneCompactionStarted(_)))
+            .count(),
+        1
+    );
+    restored.h.shutdown().expect("shutdown");
 }
 
 /// Synchronous internal-tool completion must obtain fresh admission before its
