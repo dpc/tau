@@ -3827,6 +3827,25 @@ impl Harness {
             && let Some(cid) =
                 self.runtime_agent_id_for_target_agent(Some(compacted.agent_id.as_str()))
         {
+            // A retry executes under a distinct prompt ID, while AgentCompacted
+            // names the transaction's original compact prompt. Retire the
+            // completed episode's grant before synchronous resumed inference
+            // asks for its own admission.
+            let completed_attempt = self
+                .prompt_coordination
+                .provider_admission
+                .pending
+                .get(&cid)
+                .filter(|pending| {
+                    pending.request.agent_id == compacted.agent_id
+                        && pending.request.episode_id == compacted.compact_prompt_id
+                        && pending.request.operation
+                            == tau_proto::PromptOperation::StandaloneCompaction
+                })
+                .map(|pending| pending.request.agent_prompt_id.clone());
+            if let Some(prompt_id) = completed_attempt {
+                self.release_provider_attempt_tracking(&prompt_id);
+            }
             self.retire_retained_compaction_outcome(
                 &cid,
                 &compacted.agent_id,

@@ -193,7 +193,10 @@ fn assert_terminal_continuation_admission(status_challenge: bool, delayed: bool)
 }
 
 /// Observe actual content-free provider traffic, not private scheduling state.
-fn preparations(f: &PolicyHarness, cid: &AgentId) -> Vec<tau_proto::ProviderAttemptPreparation> {
+pub(super) fn preparations(
+    f: &PolicyHarness,
+    cid: &AgentId,
+) -> Vec<tau_proto::ProviderAttemptPreparation> {
     let agent_id = durable_agent_id_for_conversation(&f.h, cid);
     f.frames
         .lock()

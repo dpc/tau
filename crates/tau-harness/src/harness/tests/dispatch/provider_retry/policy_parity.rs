@@ -1,6 +1,7 @@
 //! Real harness scheduling boundaries formerly owned by the provider runtime.
 
 mod model_selection;
+mod recovery_boundaries;
 mod terminal_continuations;
 
 use std::collections::HashSet;
@@ -397,19 +398,38 @@ struct PolicyHarness {
     source: tau_proto::ConnectionId,
     /// Actual directed provider traffic, including Release and Execute.
     frames: Arc<Mutex<Vec<RoutedFrame>>>,
+    /// Current provider-process profile generation used by authenticated
+    /// reports.
+    epoch: u64,
 }
 
 impl PolicyHarness {
     /// Starts a capable provider with one current, opaque profile epoch.
     fn new(root: &std::path::Path) -> Self {
-        let mut h = quiet_provider_harness(root).expect("harness");
-        let frames = connect_ready_configured_extension(
-            &mut h,
+        Self::connect(
+            quiet_provider_harness(root).expect("harness"),
             "retry-provider",
-            "retry-provider",
-            tau_proto::ClientKind::Provider,
-        );
-        let source = crate::test_connection_id("retry-provider");
+            1,
+        )
+    }
+
+    /// Attaches a fresh capable provider to an existing, possibly restored
+    /// harness.
+    fn connect(mut h: Harness, name: &str, epoch: u64) -> Self {
+        let frames = Self::configure_provider(&mut h, name, epoch);
+        Self {
+            h,
+            source: crate::test_connection_id(name),
+            frames,
+            epoch,
+        }
+    }
+
+    /// Installs admission before startup can dispatch restored work.
+    fn configure_provider(h: &mut Harness, name: &str, epoch: u64) -> Arc<Mutex<Vec<RoutedFrame>>> {
+        let frames =
+            connect_ready_configured_extension(h, name, name, tau_proto::ClientKind::Provider);
+        let source = crate::test_connection_id(name);
         h.extensions
             .entries
             .get_mut(&source)
@@ -423,11 +443,11 @@ impl PolicyHarness {
             &source,
             Event::ProviderProfileEpochReported(tau_proto::ProviderProfileEpochReport {
                 provider: tau_proto::ProviderName::new("test"),
-                profile_epoch: 1,
+                profile_epoch: epoch,
             }),
         )
         .expect("profile");
-        Self { h, source, frames }
+        frames
     }
 
     /// Creates a distinct ordinary owner, initially waiting for preparation.
@@ -455,7 +475,7 @@ impl PolicyHarness {
         request: &tau_proto::ProviderAttemptPreparation,
         stage: tau_proto::ProviderAttemptAdmissionStage,
     ) {
-        report_admission(&mut self.h, &self.source, request, 1, stage);
+        report_admission(&mut self.h, &self.source, request, self.epoch, stage);
     }
 
     /// Completes the real handshake; callers assert whether Execute is allowed.

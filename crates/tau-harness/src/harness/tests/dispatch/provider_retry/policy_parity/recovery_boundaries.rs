@@ -1,0 +1,425 @@
+//! Admission-aware counterparts to the legacy retry and publication cut
+//! oracles.
+
+use super::super::super::{interrupted_inference, provider_responses};
+use super::terminal_continuations::preparations;
+use super::*;
+
+/// Cold retry debt must reserve its durable successor on a new connection and
+/// profile, not inherit the failed process's consumed grant or current UI
+/// model.
+#[test]
+fn cold_retry_requires_fresh_admission_for_reserved_successor() {
+    let temp = TempDir::new().expect("temp");
+    let mut f = PolicyHarness::new(temp.path());
+    let cid = f.ordinary();
+    let first = f.request(&cid);
+    f.admit(&first);
+    f.fail(&first, tau_proto::ProviderRetryCategory::Transport, None);
+    let failed = f.h.prompt_coordination.provider_admission.retries[&cid]
+        .failed
+        .clone();
+    append_user_message_via_event(&mut f.h, "s1", "input during backoff");
+    let records = snapshot(&f, &first.agent_id);
+    f.h.shutdown().expect("shutdown");
+    interrupted_inference::install_agent_crash_cut(temp.path(), first.agent_id.as_str(), &records);
+    let mut restored = resume_with_fresh_provider(temp.path());
+    let cid = restored
+        .h
+        .runtime_agent_id_for_target_agent(Some(first.agent_id.as_str()))
+        .expect("agent");
+    make_retry_due(&mut restored.h, &cid);
+    let successor = restored.request(&cid);
+    // Admission IDs are process-local; freshness comes from the new connection
+    // and profile, not global uniqueness of their counter.
+    assert_ne!(restored.source, f.source);
+    assert_eq!(preparations(&restored, &cid).len(), 1);
+    assert_eq!(
+        successor.agent_prompt_id,
+        failed.retry.successor_agent_prompt_id
+    );
+    assert_eq!(successor.episode_id, failed.retry.episode_id);
+    assert_eq!(successor.model, first.model);
+    assert!(restored.executions(&cid).is_empty());
+    restored.stage(
+        &successor,
+        tau_proto::ProviderAttemptAdmissionStage::Prepared,
+    );
+    // Neither stale source nor stale profile can authorize this new
+    // reservation.
+    report_admission(
+        &mut restored.h,
+        &f.source,
+        &first,
+        1,
+        tau_proto::ProviderAttemptAdmissionStage::Ready,
+    );
+    report_admission(
+        &mut restored.h,
+        &restored.source,
+        &successor,
+        1,
+        tau_proto::ProviderAttemptAdmissionStage::Ready,
+    );
+    assert!(restored.executions(&cid).is_empty());
+    restored.admit(&successor);
+    restored.admit(&successor);
+    restored
+        .h
+        .process_provider_retry_deadlines(Instant::now() + Duration::from_secs(3600));
+    assert_execution(&restored, &cid, &successor, 1);
+    let prompt = restored.executions(&cid).pop().expect("successor");
+    assert!(
+        serde_json::to_string(&prompt)
+            .expect("prompt")
+            .contains("input during backoff")
+    );
+    restored.succeed(&cid);
+    assert_settled(
+        &restored,
+        &cid,
+        &first.agent_id,
+        &[&successor.agent_prompt_id],
+    );
+    restored.h.shutdown().expect("shutdown");
+}
+
+/// A successful standalone retry preserves its transaction while consuming
+/// distinct grants for the retry and the resumed ordinary inference.
+#[test]
+fn standalone_retry_and_resumed_inference_use_distinct_grants() {
+    let temp = TempDir::new().expect("temp");
+    let mut f = PolicyHarness::new(temp.path());
+    enable_remote_compaction_for_test_model(&mut f.h);
+    let model =
+        f.h.provider_runtime
+            .model_info
+            .get_mut(&"test/model".into())
+            .expect("model");
+    model.supports_compaction = false;
+    model.supports_standalone_compaction = true;
+    model.standalone_compaction_threshold = Some(tau_proto::TokenCount::new(900));
+    let cid = f.ordinary();
+    let agent_id = durable_agent_id_for_conversation(&f.h, &cid);
+    let initial = f.request(&cid);
+    f.admit(&initial);
+    let prompt = f.executions(&cid).pop().expect("ordinary attempt");
+    f.h.handle_extension_event_inner(
+        &f.source,
+        Event::ProviderResponseFinishedReported(context_overflow_response(&prompt).into()),
+    )
+    .expect("reactive compaction");
+    let first = f.request(&cid);
+    assert_eq!(
+        first.operation,
+        tau_proto::PromptOperation::StandaloneCompaction
+    );
+    f.admit(&first);
+    let transaction = f.h.agent_runtime.agent_registry.agents[&cid]
+        .dispatch
+        .activation_dispatch
+        .clone();
+    f.fail(&first, tau_proto::ProviderRetryCategory::Transport, None);
+    make_retry_due(&mut f.h, &cid);
+    let retry = f.request(&cid);
+    assert_eq!(
+        retry.operation,
+        tau_proto::PromptOperation::StandaloneCompaction
+    );
+    assert_eq!(retry.episode_id, first.episode_id);
+    assert_ne!(retry.admission_id, first.admission_id);
+    assert_ne!(retry.agent_prompt_id, first.agent_prompt_id);
+    assert_eq!(f.executions(&cid).len(), 2);
+    f.admit(&retry);
+    assert_execution(&f, &cid, &retry, 3);
+    let ActivationDispatchState::Running {
+        id,
+        cut,
+        compact_prompt_id,
+        ..
+    } = transaction
+    else {
+        panic!("running transaction");
+    };
+    assert!(matches!(
+        &f.h.agent_runtime.agent_registry.agents[&cid].dispatch.activation_dispatch,
+        ActivationDispatchState::Running { id: current, cut: current_cut, compact_prompt_id: current_prompt, active_attempt_id, .. }
+            if current == &id && current_cut == &cut && current_prompt == &compact_prompt_id && active_attempt_id == &retry.agent_prompt_id
+    ));
+    f.succeed(&cid);
+    assert!(f.released(&retry));
+    assert_eq!(
+        event_log_count(&f.h, |e| matches!(e, Event::AgentCompacted(_))),
+        1
+    );
+    assert_eq!(
+        event_log_count(&f.h, |e| matches!(
+            e,
+            Event::AgentStandaloneCompactionStarted(_)
+        )),
+        1
+    );
+    assert_eq!(
+        event_log_count(&f.h, |e| matches!(
+            e,
+            Event::ProviderStandaloneExecutionAccounted(_)
+        )),
+        2
+    );
+    let ordinary = f.request(&cid);
+    assert_eq!(ordinary.operation, tau_proto::PromptOperation::Inference);
+    assert_ne!(ordinary.admission_id, retry.admission_id);
+    assert_ne!(ordinary.agent_prompt_id, retry.agent_prompt_id);
+    assert_eq!(f.executions(&cid).len(), 3);
+    f.admit(&ordinary);
+    assert_execution(&f, &cid, &ordinary, 4);
+    f.succeed(&cid);
+    assert_settled(&f, &cid, &agent_id, &[&ordinary.agent_prompt_id]);
+    f.h.shutdown().expect("shutdown");
+}
+
+/// Synchronous internal-tool completion must obtain fresh admission before its
+/// caller returns. A crash at that exact wait must replay the result, not rerun
+/// the tool or inherit the live successor's provider reservation.
+#[test]
+fn immediate_internal_tool_continuation_reacquires_admission_after_restart() {
+    let temp = TempDir::new().expect("temp");
+    let mut f = PolicyHarness::new(temp.path());
+    let cid = f.ordinary();
+    let first = f.request(&cid);
+    f.admit(&first);
+    let prompt = f.executions(&cid).pop().expect("initial");
+    f.h.handle_extension_event_inner(
+        &f.source,
+        Event::ProviderResponseFinishedReported(
+            provider_tool_response(
+                &prompt,
+                "immediate-self-info",
+                "self_info",
+                CborValue::Map(Vec::new()),
+            )
+            .into(),
+        ),
+    )
+    .expect("tool terminal");
+    let successor = f.request(&cid);
+    assert!(f.released(&first));
+    assert_ne!(successor.admission_id, first.admission_id);
+    assert_eq!(f.executions(&cid).len(), 1);
+    let records = snapshot(&f, &first.agent_id);
+    assert_eq!(records.iter().filter(|r| matches!(&r.event, Event::ProviderToolResult(result) if result.call_id.as_str() == "immediate-self-info")).count(), 1);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(&r.event, Event::AgentInferenceDispatchStarted(_)))
+            .count(),
+        1
+    );
+    // Prove the immediate live path executes the exact successor too.
+    f.admit(&successor);
+    assert_execution(&f, &cid, &successor, 2);
+    f.succeed(&cid);
+    assert_settled(
+        &f,
+        &cid,
+        &first.agent_id,
+        &[&first.agent_prompt_id, &successor.agent_prompt_id],
+    );
+    f.h.shutdown().expect("shutdown");
+    interrupted_inference::install_agent_crash_cut(temp.path(), first.agent_id.as_str(), &records);
+    let mut restored = resume_with_fresh_provider(temp.path());
+    let cid = restored
+        .h
+        .runtime_agent_id_for_target_agent(Some(first.agent_id.as_str()))
+        .expect("agent");
+    restored.h.drain_publish_idle_dispatches();
+    let recovered = restored.request(&cid);
+    assert_ne!(restored.source, f.source);
+    assert_eq!(preparations(&restored, &cid).len(), 1);
+    assert!(restored.executions(&cid).is_empty());
+    restored.admit(&recovered);
+    assert_execution(&restored, &cid, &recovered, 1);
+    restored.succeed(&cid);
+    assert_settled(
+        &restored,
+        &cid,
+        &first.agent_id,
+        &[&first.agent_prompt_id, &recovered.agent_prompt_id],
+    );
+    let replay = snapshot(&restored, &first.agent_id);
+    assert_eq!(&replay[..records.len()], records.as_slice());
+    assert_eq!(replay.iter().filter(|r| matches!(&r.event, Event::ProviderToolResult(result) if result.call_id.as_str() == "immediate-self-info")).count(), 1);
+    restored.h.shutdown().expect("shutdown");
+}
+
+/// Semantic publication rejection must retain the terminal without consuming
+/// successor capacity. The consumed old grant is retired exactly once.
+#[test]
+fn retained_terminal_does_not_prepare_successor_before_commit() {
+    let temp = TempDir::new().expect("temp");
+    let mut f = PolicyHarness::new(temp.path());
+    let cid = f.ordinary();
+    let first = f.request(&cid);
+    f.admit(&first);
+    connect_test_tool(&mut f.h, "terminal-interceptor");
+    f.h.handle_extension_event(
+        "terminal-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept");
+    let prompt = f.executions(&cid).pop().expect("initial");
+    let mut response = standalone_compaction_success_response(&prompt, "continue");
+    response.stop_reason = tau_proto::ProviderStopReason::Continue;
+    f.h.handle_extension_event_inner(
+        &f.source,
+        Event::ProviderResponseFinishedReported(response.into()),
+    )
+    .expect("terminal");
+    reject_next_semantic_admission(&f.h);
+    f.h.handle_extension_event(
+        "terminal-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("reject publication");
+    assert!(
+        f.h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(&cid)
+    );
+    assert_eq!(
+        event_log_count(&f.h, |e| matches!(e, Event::ProviderResponseFinished(_))),
+        0
+    );
+    assert_eq!(preparations(&f, &cid).len(), 1);
+    assert_eq!(f.executions(&cid).len(), 1);
+    f.h.retry_pending_agent_publish_completion(&cid);
+    f.h.retry_pending_agent_publish_completion(&cid);
+    assert!(f.released(&first));
+    assert_eq!(f.frames.lock().expect("frames").iter().filter(|frame| matches!(
+        peel_inner_event(&frame.frame), Some(Event::AgentProviderAttemptReleaseRequested(release)) if release.admission_id == first.admission_id
+    )).count(), 1);
+    assert_eq!(preparations(&f, &cid).len(), 2);
+    let successor = f.request(&cid);
+    assert_ne!(successor.admission_id, first.admission_id);
+    f.admit(&successor);
+    assert_execution(&f, &cid, &successor, 2);
+    f.succeed(&cid);
+    f.h.handle_extension_event(
+        "terminal-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("successor terminal");
+    assert_settled(
+        &f,
+        &cid,
+        &first.agent_id,
+        &[&first.agent_prompt_id, &successor.agent_prompt_id],
+    );
+    f.h.shutdown().expect("shutdown");
+}
+
+/// Check actual directed Execute correlation, not just checkpoint creation.
+fn assert_execution(
+    f: &PolicyHarness,
+    cid: &AgentId,
+    request: &tau_proto::ProviderAttemptPreparation,
+    total: usize,
+) {
+    assert_eq!(f.executions(cid).len(), total);
+    assert_eq!(f.frames.lock().expect("frames").iter().filter(|frame| matches!(
+        peel_inner_event(&frame.frame),
+        Some(Event::AgentProviderAttemptExecuteRequested(execute))
+            if execute.admission_id == request.admission_id && execute.prompt.agent_prompt_id == request.agent_prompt_id
+    )).count(), 1);
+}
+
+/// Capture the durable cut used by both live/replay checks and cold
+/// restoration.
+fn snapshot(
+    f: &PolicyHarness,
+    agent_id: &tau_proto::AgentId,
+) -> Vec<tau_core::PersistedAgentEvent> {
+    f.h.session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent_id.as_str())
+        .expect("records")
+        .to_vec()
+}
+
+/// Connect admission during startup, so recovered work cannot escape over a
+/// legacy route before this test observes its first preparation.
+fn resume_with_fresh_provider(root: &std::path::Path) -> PolicyHarness {
+    let captured = Arc::new(Mutex::new(None));
+    let output = captured.clone();
+    let h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+        "s1",
+        root,
+        tau_proto::SessionStartReason::Resume,
+        crate::HarnessStorageMode::Durable,
+        Some(Box::new(move |h| {
+            provider_responses::add_routed_test_model(h, "other/model");
+            h.config.selected_model = Some("other/model".into());
+            for agent in h.agent_runtime.agent_registry.agents.values_mut() {
+                agent.identity.model_override = Some("other/model".into());
+            }
+            let frames = PolicyHarness::configure_provider(h, "restarted-provider", 2);
+            *output.lock().expect("capture") = Some(frames);
+        })),
+    )
+    .expect("resume");
+    let frames = captured.lock().expect("capture").take().expect("provider");
+    PolicyHarness {
+        h,
+        source: crate::test_connection_id("restarted-provider"),
+        frames,
+        epoch: 2,
+    }
+}
+
+/// A completed ordinary turn has one finish, single canonical terminals, no
+/// retained publication/admission, and an independently replayable journal.
+fn assert_settled(
+    f: &PolicyHarness,
+    cid: &AgentId,
+    agent_id: &tau_proto::AgentId,
+    prompts: &[&tau_proto::AgentPromptId],
+) {
+    assert!(matches!(
+        f.h.agent_runtime.agent_registry.agents[cid].turn.turn_state,
+        AgentTurnState::Idle
+    ));
+    assert!(
+        !f.h.prompt_coordination
+            .provider_admission
+            .pending
+            .contains_key(cid)
+    );
+    assert!(
+        !f.h.prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions
+            .contains_key(cid)
+    );
+    let records = snapshot(f, agent_id);
+    tau_core::AgentTree::try_from_events(agent_id.clone(), &records).expect("cold replay");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.event, Event::AgentOuterTurnFinished(_)))
+            .count(),
+        1
+    );
+    for prompt in prompts {
+        assert_eq!(records.iter().filter(|r| matches!(&r.event, Event::ProviderResponseFinished(response) if &response.agent_prompt_id == *prompt)).count(), 1);
+    }
+}
