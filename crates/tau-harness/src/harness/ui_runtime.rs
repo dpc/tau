@@ -1989,6 +1989,7 @@ impl Harness {
             }),
         );
         self.publish_delegate_roles_context();
+        self.refresh_unclaimed_provider_attempts();
         Ok(true)
     }
 

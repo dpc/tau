@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod initial_reconciliation;
 mod policy_parity;
 
 /// A real cold load restores committed debt, preserves the original model and

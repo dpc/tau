@@ -179,9 +179,25 @@ impl Harness {
         )
     }
 
-    /// Replaces obsolete initial preparation after UI model selection. Dispatch
-    /// selection retains captured model authority for durable owners; claimed
-    /// grants must remain attached to their already selected checkpoint.
+    /// Reconciles waiting admissions after shared role or provider-route
+    /// changes.
+    pub(super) fn refresh_unclaimed_provider_attempts(&mut self) {
+        let agents = self
+            .prompt_coordination
+            .provider_admission
+            .pending
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        for cid in agents {
+            self.refresh_unclaimed_provider_attempt(&cid);
+        }
+    }
+
+    /// Replaces obsolete initial preparation after model or route selection.
+    /// Dispatch selection retains captured model authority for durable owners;
+    /// claimed grants must remain attached to their already selected
+    /// checkpoint.
     pub(super) fn refresh_unclaimed_provider_attempt(&mut self, cid: &AgentId) {
         // Checkpointed owners (including standalone attempts, which do not
         // claim an ordinary prepared prompt ID) retain their original grant.
@@ -209,7 +225,9 @@ impl Harness {
         let Ok(selection) = self.select_inference_dispatch(cid, activation_cut) else {
             return;
         };
-        if selection.model == pending.request.model {
+        if selection.model == pending.request.model
+            && self.provider_runtime.model_routes.get(&selection.model) == Some(&pending.source)
+        {
             return;
         }
         self.release_provider_attempt_for_agent(cid);
