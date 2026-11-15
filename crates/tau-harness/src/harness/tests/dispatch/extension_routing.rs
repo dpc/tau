@@ -726,6 +726,135 @@ fn extension_internal_prompt_submit_request_routes_as_internal_prompt() {
     h.shutdown().expect("shutdown");
 }
 
+/// Extension semantics survive queueing, canonical publication and cold replay
+/// without changing model bytes or treating literal notice markup as authority.
+#[test]
+fn extension_internal_content_survives_publication_and_replay() {
+    let body = "  Timer `literal` fired: <notice>literal</notice> &lt;notice&gt;\nnext line  ";
+    for content in [
+        tau_proto::InternalPromptContent::Notice(
+            tau_proto::ContextNotice::builder(body)
+                .custom_attribute("detail", "producer metadata")
+                .expect("attribute"),
+        ),
+        tau_proto::InternalPromptContent::Data(tau_proto::ContextMessage::builder(body)),
+    ] {
+        for steered in [false, true] {
+            let td = TempDir::new().expect("tempdir");
+            let mut h = echo_harness(td.path()).expect("harness");
+            connect_ready_configured_extension(
+                &mut h,
+                "utils-ext",
+                "utils-ext",
+                tau_proto::ClientKind::Tool,
+            );
+            h.config.selected_model = Some("test/model".into());
+            let cid = ensure_test_user_agent(&mut h);
+            let agent_id = durable_agent_id_for_conversation(&h, &cid);
+            if steered {
+                h.set_agent_turn_state(
+                    &cid,
+                    AgentTurnState::AgentThinking {
+                        agent_prompt_id: test_agent_prompt_id("busy-prompt"),
+                    },
+                );
+            }
+            h.handle_extension_event(
+                "utils-ext",
+                TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
+                    tau_proto::ExtInternalPromptSubmitRequest {
+                        delivery_delay: Some(Duration::ZERO),
+                        agent_id: agent_id.clone(),
+                        content: content.clone(),
+                        ctx_id: Some("timer:literal:3".to_owned()),
+                        activation_kind: Some(tau_proto::InternalPromptActivationKind::Timer),
+                    },
+                )),
+            )
+            .expect("submit semantic content");
+            if steered {
+                h.fold_pending_prompts_as_steered(&cid);
+            }
+            let event = event_log_events(&h)
+                .into_iter()
+                .find(|event| match event {
+                    Event::AgentPromptSubmitted(prompt) => prompt.internal_content.is_some(),
+                    Event::AgentPromptSteered(prompt) => prompt.internal_content.is_some(),
+                    _ => false,
+                })
+                .expect("canonical prompt");
+            let (text, spans, retained, source, ctx_id) = match &event {
+                Event::AgentPromptSubmitted(prompt) => {
+                    assert!(!steered);
+                    (
+                        &prompt.text,
+                        &prompt.trusted_internal_spans,
+                        &prompt.internal_content,
+                        &prompt.submission_source,
+                        &prompt.ctx_id,
+                    )
+                }
+                Event::AgentPromptSteered(prompt) => {
+                    assert!(steered);
+                    (
+                        &prompt.text,
+                        &prompt.trusted_internal_spans,
+                        &prompt.internal_content,
+                        &prompt.submission_source,
+                        &prompt.ctx_id,
+                    )
+                }
+                _ => unreachable!("selected prompt"),
+            };
+            assert_eq!(text, &content.render());
+            assert_eq!(retained.as_ref(), Some(&content));
+            assert_eq!(
+                retained
+                    .as_ref()
+                    .expect("retained content")
+                    .ui_body()
+                    .as_str(),
+                body
+            );
+            assert_eq!(ctx_id.as_deref(), Some("timer:literal:3"));
+            assert_eq!(
+                source,
+                &tau_proto::PromptSubmissionSource::Extension {
+                    name: crate::test_extension_name("utils-ext"),
+                }
+            );
+            assert_eq!(
+                spans,
+                &[tau_proto::TrustedInternalSpan {
+                    authority: content.authority(),
+                    envelope: Some(tau_proto::SemanticEnvelope::ExtensionOutput),
+                    start: 0,
+                    end: u32::try_from(text.len()).expect("small test body"),
+                }]
+            );
+            let records = h
+                .session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(agent_id.as_str())
+                .expect("durable records");
+            let cold = tau_core::AgentTree::try_from_events(agent_id.clone(), &records)
+                .expect("cold replay");
+            assert_eq!(
+                h.session_runtime
+                    .agent_store
+                    .agent(agent_id.as_str())
+                    .expect("live agent tree"),
+                &cold
+            );
+            // Exercise the encoded fact consumed by late UI subscribers too.
+            let encoded = serde_json::to_vec(&event).expect("encode");
+            let decoded: Event = serde_json::from_slice(&encoded).expect("decode");
+            assert_eq!(decoded, event);
+            h.shutdown().expect("shutdown");
+        }
+    }
+}
+
 /// Ordinary extension-side preemption must clear a configured extension's
 /// queued internal prompt and publish the exact terminal before its targeted
 /// cancellation so renderer reconciliation can distinguish it from user cancel.
@@ -1209,6 +1338,7 @@ fn inbound_non_extension_owned_fallback_events_are_ignored() {
             corrected_cache_efficiency: 0.0,
         }),
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id: crate::parse_agent_id("forged-agent"),
@@ -1229,6 +1359,7 @@ fn inbound_non_extension_owned_fallback_events_are_ignored() {
             message_class: tau_proto::PromptMessageClass::Internal,
         }),
         Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+            internal_content: None,
             delayed: false,
             self_compaction_terminal: None,
             inference_activation: true,
@@ -1453,6 +1584,7 @@ fn cold_restore_classifies_legacy_extension_worker_without_creator_as_unavailabl
             ephemeral: false,
         }),
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id: agent_id.clone(),
@@ -1469,6 +1601,7 @@ fn cold_restore_classifies_legacy_extension_worker_without_creator_as_unavailabl
             ctx_id: None,
         }),
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id: agent_id.clone(),

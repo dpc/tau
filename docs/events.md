@@ -256,6 +256,9 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
     Validated harness-authenticated `trusted_internal_spans` select only the
     text ranges that provider projection frames as `<tau_internal>`; absent
     spans leave all bytes as ordinary payload, regardless of source or text.
+    Optional `internal_content` retains the original extension body for UI
+    display without affecting model projection or authority. Intercepted text
+    replacements clear it; older records fall back to canonical text.
 - **`agent.prompt_queued`** — A prompt arrived while the agent was busy and was
   queued instead of dispatched. Runtime UI state; not durable transcript truth.
 - **`agent.prompt_steered`** — A previously queued prompt folded into an
@@ -263,8 +266,8 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   Its immutable harness-owned `inference_activation` marker is true for
    checkpoint-governed work; missing/default-false values are passive or legacy
    and cannot independently wake replay. It carries the same optional
-   `internal_kind` delivery tag as `agent.prompt_submitted`
-    and requires the same harness-stamped `submission_source` and
+   `internal_kind` delivery tag and `internal_content` UI metadata as
+   `agent.prompt_submitted` and requires the same harness-stamped `submission_source` and
     `trusted_internal_spans`. The optional typed
    `self_compaction_terminal` is immutable one-shot delivery authority for self
    `compact`; it contains closed status plus request, call, and optional

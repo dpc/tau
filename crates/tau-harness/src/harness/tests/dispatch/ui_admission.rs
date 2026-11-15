@@ -532,6 +532,7 @@ fn bootstrap_prompt_debug_sensitivity_is_exact_through_interception() {
     h.publish_event(
         None,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id,
@@ -711,6 +712,7 @@ fn ui_tree_prompt_anchor_rewinds_before_later_prompt() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: agent_id.clone(),

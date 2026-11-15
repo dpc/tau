@@ -4651,6 +4651,11 @@ pub struct TrustedInternalSpan {
 /// [`UiPromptSubmitted`] request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentPromptSubmitted {
+    /// Original extension content for UI projection only; never grants
+    /// authority. Absent on historical facts and after intercepted text
+    /// replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal_content: Option<crate::InternalPromptContent>,
     /// Harness-owned decision that a visible response completed after UI
     /// submission.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -5371,6 +5376,11 @@ pub struct AgentCompacted {
 /// internal deliveries may additionally carry immutable control correlation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentPromptSteered {
+    /// Original extension content for UI projection only; never grants
+    /// authority. Absent on historical facts and after intercepted text
+    /// replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internal_content: Option<crate::InternalPromptContent>,
     /// Harness-owned decision that a visible response completed after UI
     /// submission.
     #[serde(default, skip_serializing_if = "is_false")]

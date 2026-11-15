@@ -755,6 +755,7 @@ fn intercepted_prompt_replacement(event: &Event) -> Option<Event> {
     match event {
         Event::AgentPromptSubmitted(prompt) => correct_tao_to_tau(&prompt.text).map(|fixed| {
             Event::AgentPromptSubmitted(AgentPromptSubmitted {
+                internal_content: None,
                 inference_activation: false,
                 text: fixed,
                 trusted_internal_spans: Vec::new(),

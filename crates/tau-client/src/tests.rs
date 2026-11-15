@@ -1554,6 +1554,7 @@ fn ui_shell_command() -> Event {
 
 fn test_prompt(text: &str) -> AgentPromptSubmitted {
     AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: tau_proto::AgentId::parse("agent-1").expect("agent id"),

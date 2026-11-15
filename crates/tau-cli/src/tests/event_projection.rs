@@ -161,6 +161,7 @@ fn authenticated_internal_notices_are_consistent_live_and_replayed() {
     )
     .into();
     let submitted = Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent.clone(),
@@ -174,6 +175,7 @@ fn authenticated_internal_notices_are_consistent_live_and_replayed() {
         ctx_id: None,
     });
     let steered = Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -323,6 +325,7 @@ fn rewritten_submitted_initial_failure_preserves_newer_queue() {
         message_class: tau_proto::PromptMessageClass::User,
     }));
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: true,
         agent_id: agent_id("main"),
@@ -560,6 +563,7 @@ fn extension_replay_reconstructs_active_auto_without_overwriting_override() {
         cli_test_theme(),
     );
     let prompt = AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("worker-1"),

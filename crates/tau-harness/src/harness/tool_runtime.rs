@@ -1550,6 +1550,7 @@ impl Harness {
             let user_response_baseline = prompt.user_response_baseline;
             let tool_runtime_reminder = prompt.tool_runtime_reminder_id();
             let event = Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+                internal_content: prompt.internal_content,
                 delayed: false,
                 inference_activation,
                 submission_source: prompt.submission_source,

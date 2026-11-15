@@ -521,6 +521,7 @@ fn durable_session_late_replay_merges_ephemeral_agent_overlay() {
         .cloned()
         .expect("ephemeral runtime route");
     let prompt = Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id.clone(),
@@ -2040,6 +2041,7 @@ fn seed_restored_tool_round(state_dir: &Path, call_ids: &[&str], completed_call_
             "main",
             None,
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: false,
                 agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
@@ -2133,6 +2135,7 @@ fn restore_rejects_membership_without_committed_agent_creation() {
                     seq: tau_core::PersistedAgentEventSeq::new(0),
                     source: None,
                     event: Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                        internal_content: None,
                         delayed: false,
                         inference_activation: false,
                         agent_id: crate::parse_agent_id("orphan"),
@@ -2247,6 +2250,7 @@ fn seed_restored_tool_round_for_agent(
             agent_id,
             None,
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: false,
                 agent_id: crate::parse_agent_id(agent_id),
@@ -3002,6 +3006,7 @@ fn live_agent_load_replays_existing_agent_history_to_subscribers() {
             agent_id.as_str(),
             None,
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: false,
                 agent_id: agent_id.clone(),

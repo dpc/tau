@@ -43,6 +43,7 @@ impl Fixture {
     fn text(&mut self, text: &str) -> NodeId {
         self.append(Event::AgentPromptSubmitted(
             tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: false,
                 agent_id: self.agent.clone(),

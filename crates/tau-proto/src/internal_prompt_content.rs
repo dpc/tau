@@ -14,6 +14,11 @@ pub enum InternalPromptContent {
 }
 
 impl InternalPromptContent {
+    /// Borrow a UI-only view of the original body, without model framing.
+    #[must_use]
+    pub fn ui_body(&self) -> InternalPromptBody<'_> {
+        InternalPromptBody(self.body())
+    }
     /// Classify the semantic content kind, never its descriptive role or body.
     #[must_use]
     pub const fn authority(&self) -> crate::ContextAuthority {
@@ -42,5 +47,20 @@ impl InternalPromptContent {
             Self::Notice(notice) => notice.body(),
             Self::Data(message) => message.body(),
         }
+    }
+}
+
+/// Original producer body for UI rendering, never reconstructed from envelopes.
+#[derive(Clone, Copy, Debug)]
+pub struct InternalPromptBody<'a>(
+    /// Borrowed semantic body, including literal markup and whitespace.
+    &'a str,
+);
+
+impl<'a> InternalPromptBody<'a> {
+    /// Expose body bytes at the final display boundary.
+    #[must_use]
+    pub fn as_str(self) -> &'a str {
+        self.0
     }
 }

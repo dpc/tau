@@ -5,6 +5,24 @@ use crate::event_renderer::TIMER_WAKEUP_CTX_PREFIX;
 use crate::markdown_render::markdown_block_with_osc8;
 
 impl EventRenderer {
+    /// Renders one typed context-size alert.
+    pub(super) fn context_size_alert_block(&self, text: &str) -> tau_cli_term::StyledBlock {
+        self.internal_notice_block(text)
+    }
+
+    /// Renders one typed timer wakeup from its semantic payload fields.
+    pub(super) fn timer_wakeup_block(
+        &self,
+        timer_id: &str,
+        text: Option<&str>,
+        content: Option<&tau_proto::InternalPromptContent>,
+    ) -> tau_cli_term::StyledBlock {
+        self.internal_notice_block(match content {
+            Some(content) => timer_body_summary(timer_id, content.ui_body()),
+            None => timer_wakeup_summary(timer_id, text),
+        })
+    }
+
     /// Retain a timer projection only for correlated harness/extension prompts.
     pub(super) fn handle_timer_wakeup_prompt(
         &mut self,
@@ -12,6 +30,7 @@ impl EventRenderer {
         submission_source: &tau_proto::PromptSubmissionSource,
         ctx_id: Option<&str>,
         text: Option<&str>,
+        content: Option<&tau_proto::InternalPromptContent>,
     ) -> bool {
         if !message_class.is_internal()
             || !matches!(
@@ -28,6 +47,7 @@ impl EventRenderer {
         let projection = InternalPromptProjection::TimerWakeup {
             timer_id: timer_id.to_owned(),
             text: text.map(str::to_owned),
+            content: content.cloned(),
         };
         let block_id = self.resources.handle.print_output(
             "timer-wakeup",
@@ -197,10 +217,25 @@ pub(super) fn timer_wakeup_summary(timer_id: &str, text: Option<&str>) -> String
         .and_then(|body| body.strip_suffix("</notice>"))
         .filter(|body| body.starts_with(&timer_prefix))
         .unwrap_or(trimmed);
-    let message = trimmed
+    timer_summary_from_body(timer_id, trimmed)
+}
+
+/// Summarize original producer bytes without interpreting literal payload
+/// markup.
+pub(super) fn timer_body_summary(
+    timer_id: &str,
+    body: tau_proto::InternalPromptBody<'_>,
+) -> String {
+    timer_summary_from_body(timer_id, body.as_str())
+}
+
+/// Apply only timer prose shortening, shared with the historical fallback.
+fn timer_summary_from_body(timer_id: &str, body: &str) -> String {
+    let timer_prefix = format!("Timer `{timer_id}` fired:");
+    let message = body
         .strip_prefix(&timer_prefix)
         .map(str::trim)
-        .unwrap_or(trimmed);
+        .unwrap_or(body);
     if message.is_empty() {
         format!("Timer `{timer_id}` woke this agent")
     } else {

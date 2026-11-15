@@ -465,6 +465,8 @@ pub(crate) enum PendingPromptSource {
 /// A queued prompt plus its user/internal classification.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PendingPrompt {
+    /// Retained extension semantics for durable UI projection, not authority.
+    pub(crate) internal_content: Option<tau_proto::InternalPromptContent>,
     /// Prompt text to fold into the conversation.
     pub(crate) text: String,
     /// Harness-authenticated byte spans in [`Self::text`].
@@ -548,6 +550,7 @@ impl PendingPrompt {
     /// Create a user-visible queued prompt.
     pub(crate) fn user(text: String) -> Self {
         Self {
+            internal_content: None,
             text,
             trusted_internal_spans: Vec::new(),
             message_class: PromptMessageClass::User,
@@ -595,6 +598,7 @@ impl PendingPrompt {
     pub(crate) fn internal(text: String) -> Self {
         let end = u32::try_from(text.len()).expect("prompt length fits u32");
         Self {
+            internal_content: None,
             text,
             trusted_internal_spans: vec![tau_proto::TrustedInternalSpan {
                 authority: tau_proto::ContextAuthority::System,
@@ -621,6 +625,21 @@ impl PendingPrompt {
     pub(crate) fn semantic(text: String, envelope: tau_proto::SemanticEnvelope) -> Self {
         let mut prompt = Self::internal(text);
         prompt.trusted_internal_spans[0].envelope = Some(envelope);
+        prompt
+    }
+
+    /// Render and retain extension content together, preserving its authority.
+    pub(crate) fn extension_content(
+        content: tau_proto::InternalPromptContent,
+        name: tau_proto::ExtensionName,
+    ) -> Self {
+        let mut prompt = Self::semantic(
+            content.render(),
+            tau_proto::SemanticEnvelope::ExtensionOutput,
+        );
+        prompt.trusted_internal_spans[0].authority = content.authority();
+        prompt.submission_source = tau_proto::PromptSubmissionSource::Extension { name };
+        prompt.internal_content = Some(content);
         prompt
     }
 

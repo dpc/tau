@@ -454,6 +454,7 @@ fn ordinary_preemption_reconciliation_clears_all_target_queue_slots() {
     ));
     renderer.handle(&tau_proto::Event::AgentPromptSubmitted(
         tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: target.clone(),
@@ -759,6 +760,7 @@ fn promoted_submitted_prompt_retains_the_queued_raw_text_allocation() {
         .as_ptr();
 
     renderer.handle_agent_prompt_submitted(&tau_proto::AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("main"),
@@ -1263,6 +1265,7 @@ fn presentation_mutation_eligibility_covers_every_canonical_fold() {
         message_class: tau_proto::PromptMessageClass::User,
     });
     let submitted = tau_proto::Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("visible"),
@@ -1276,6 +1279,7 @@ fn presentation_mutation_eligibility_covers_every_canonical_fold() {
         ctx_id: None,
     });
     let steered = tau_proto::Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -2941,6 +2945,7 @@ fn renderer_auto_select_retargets_pending_prompt_draft() {
 
     renderer.handle_recorded_at(
         &tau_proto::Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: agent_id("agent-a"),
@@ -3494,7 +3499,7 @@ fn typed_internal_notice_classifications_resolve_italic_style() {
         ),
         (
             "timer wakeup",
-            renderer.timer_wakeup_block("review", Some("Timer `review` fired.")),
+            renderer.timer_wakeup_block("review", Some("Timer `review` fired."), None),
         ),
     ];
 
@@ -4365,7 +4370,7 @@ fn verbose_notification_payload_styles_are_independent() {
             Color::Green,
         ),
         (
-            renderer.timer_wakeup_block("reminder", Some(payload)),
+            renderer.timer_wakeup_block("reminder", Some(payload), None),
             Color::Yellow,
         ),
     ] {

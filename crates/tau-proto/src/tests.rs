@@ -1862,6 +1862,7 @@ fn representative_events() -> Vec<Event> {
             error: None,
         }),
         Event::AgentPromptSubmitted(AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: agent_id("engineer_abcd1234"),
@@ -1889,6 +1890,7 @@ fn representative_events() -> Vec<Event> {
             message: "no provider models".to_owned(),
         }),
         Event::AgentPromptSteered(AgentPromptSteered {
+            internal_content: None,
             delayed: false,
             self_compaction_terminal: None,
             inference_activation: false,
@@ -3979,6 +3981,7 @@ fn visible_metadata_classifier_covers_default_ignorables_and_noncharacters() {
 #[test]
 fn canonical_inference_activation_defaults_and_round_trips() {
     let active_submitted = AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: true,
         agent_id: AgentId::parse("agent-1").expect("agent id"),
@@ -4049,6 +4052,7 @@ fn canonical_inference_activation_defaults_and_round_trips() {
     );
 
     let active_steered = AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: true,
@@ -6280,6 +6284,7 @@ fn event_defaults_to_persist_separates_live_only_and_durable_kinds() {
             reason: SessionStartReason::Initial,
         }),
         Event::AgentPromptSubmitted(AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: agent_id("worker"),
@@ -6369,6 +6374,7 @@ fn prompt_message_class_defaults_to_user_when_omitted() {
     assert_eq!(queued.message_class, PromptMessageClass::User);
 
     let internal = serde_json::to_value(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -6411,6 +6417,7 @@ fn durable_prompts_require_submission_source() {
     );
 
     let submitted = AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: true,
         agent_id: agent_id("worker"),
@@ -6424,6 +6431,7 @@ fn durable_prompts_require_submission_source() {
         ctx_id: None,
     };
     let steered = AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: true,
@@ -6471,6 +6479,7 @@ fn durable_prompts_require_submission_source() {
 #[test]
 fn internal_prompt_kinds_round_trip_on_durable_prompts() {
     let submitted = AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: true,
         agent_id: agent_id("worker"),
@@ -6496,6 +6505,7 @@ fn internal_prompt_kinds_round_trip_on_durable_prompts() {
     );
 
     let steered = AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: true,

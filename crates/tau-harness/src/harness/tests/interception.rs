@@ -3690,6 +3690,7 @@ fn rejected_compaction_completion_steer_retries_after_recovery() {
         &cid,
         None,
         Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+            internal_content: None,
             delayed: false,
             self_compaction_terminal: None,
             inference_activation: true,
@@ -3830,6 +3831,7 @@ fn completion_steer_cannot_steal_queued_activation_ownership() {
         &cid,
         None,
         Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+            internal_content: None,
             delayed: false,
             self_compaction_terminal: None,
             inference_activation: true,
@@ -3856,6 +3858,7 @@ fn completion_steer_cannot_steal_queued_activation_ownership() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id,
@@ -3968,6 +3971,7 @@ fn completion_batch_purge_is_scoped_by_agent_and_transaction() {
             cid,
             None,
             Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+                internal_content: None,
                 delayed: false,
                 self_compaction_terminal: None,
                 inference_activation: true,
@@ -4323,6 +4327,7 @@ fn interception_rejects_activation_bit_forgery_for_all_canonical_facts() {
             let original = match &event_name {
                 event if *event == tau_proto::EventName::AGENT_PROMPT_SUBMITTED => {
                     Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                        internal_content: None,
                         delayed: false,
                         inference_activation,
                         agent_id,
@@ -4347,6 +4352,7 @@ fn interception_rejects_activation_bit_forgery_for_all_canonical_facts() {
                 }
                 event if *event == tau_proto::EventName::AGENT_PROMPT_STEERED => {
                     Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+                        internal_content: None,
                         delayed: false,
                         self_compaction_terminal: None,
                         inference_activation,
@@ -4420,6 +4426,7 @@ fn interception_rejects_steered_submission_source_forgery() {
     )
     .expect("intercept registration");
     let original = Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: true,
@@ -4475,6 +4482,7 @@ fn interception_preserves_internal_prompt_kind_and_text() {
     assert_interception_preserves_internal_prompt_kind_and_text(
         tau_proto::EventName::AGENT_PROMPT_SUBMITTED,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id,
@@ -4497,6 +4505,7 @@ fn interception_preserves_internal_steered_prompt_kind_and_text() {
     assert_interception_preserves_internal_prompt_kind_and_text(
         tau_proto::EventName::AGENT_PROMPT_STEERED,
         Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+            internal_content: None,
             delayed: false,
             self_compaction_terminal: None,
             inference_activation: true,
@@ -4518,6 +4527,7 @@ fn interception_preserves_background_completion_prompt_kind_and_text() {
     assert_interception_preserves_internal_prompt_kind_and_text(
         tau_proto::EventName::AGENT_PROMPT_SUBMITTED,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
@@ -4663,6 +4673,108 @@ fn assert_interception_preserves_internal_prompt_kind_and_text(
     let events = event_log_events(&h);
     assert!(!events.contains(&untagged));
     assert!(events.contains(&rewritten_untagged));
+}
+
+/// Accepted prompt rewrites invalidate display semantics without changing the
+/// rewrite contract; metadata-only edits cannot substitute a different UI body.
+#[test]
+fn interception_keeps_internal_content_coherent_for_submitted_and_steered_prompts() {
+    for steered in [false, true] {
+        for rewrite_text in [false, true] {
+            let tmp = TempDir::new().expect("tempdir");
+            let mut h = echo_harness(tmp.path()).expect("harness");
+            let cid = ensure_test_user_agent(&mut h);
+            let agent_id = durable_agent_id_for_conversation(&h, &cid);
+            let original_content = tau_proto::InternalPromptContent::Notice(
+                tau_proto::ContextNotice::builder("original"),
+            );
+            let replacement_content = tau_proto::InternalPromptContent::Notice(
+                tau_proto::ContextNotice::builder("replaced"),
+            );
+            let pending = PendingPrompt::extension_content(
+                original_content.clone(),
+                crate::test_extension_name("utils-ext"),
+            );
+            let original = if steered {
+                Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+                    internal_content: pending.internal_content,
+                    delayed: false,
+                    inference_activation: false,
+                    agent_id,
+                    text: pending.text,
+                    trusted_internal_spans: pending.trusted_internal_spans,
+                    message_class: pending.message_class,
+                    submission_source: pending.submission_source,
+                    self_compaction_terminal: None,
+                    internal_kind: None,
+                    ctx_id: None,
+                })
+            } else {
+                Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                    internal_content: pending.internal_content,
+                    delayed: false,
+                    inference_activation: false,
+                    agent_id,
+                    text: pending.text,
+                    trusted_internal_spans: pending.trusted_internal_spans,
+                    message_class: pending.message_class,
+                    submission_source: pending.submission_source,
+                    originator: tau_proto::PromptOriginator::User,
+                    internal_kind: None,
+                    display_name: None,
+                    ctx_id: None,
+                })
+            };
+            let mut replacement = original.clone();
+            let (text, content) = match &mut replacement {
+                Event::AgentPromptSubmitted(prompt) => {
+                    (&mut prompt.text, &mut prompt.internal_content)
+                }
+                Event::AgentPromptSteered(prompt) => {
+                    (&mut prompt.text, &mut prompt.internal_content)
+                }
+                _ => unreachable!(),
+            };
+            *content = Some(replacement_content.clone());
+            if rewrite_text {
+                *text = replacement_content.render();
+            }
+            let mut expected = replacement.clone();
+            let retained = if rewrite_text {
+                None
+            } else {
+                Some(original_content)
+            };
+            match &mut expected {
+                Event::AgentPromptSubmitted(prompt) => prompt.internal_content = retained,
+                Event::AgentPromptSteered(prompt) => prompt.internal_content = retained,
+                _ => unreachable!(),
+            }
+            let _interceptor = connect_test_tool(&mut h, "body-rewriter");
+            h.handle_extension_event(
+                "body-rewriter",
+                TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                    selectors: vec![EventSelector::Exact(if steered {
+                        tau_proto::EventName::AGENT_PROMPT_STEERED
+                    } else {
+                        tau_proto::EventName::AGENT_PROMPT_SUBMITTED
+                    })],
+                    priority: InterceptionPriority::new(0),
+                })),
+            )
+            .expect("register interceptor");
+            h.publish_for_agent(&cid, original);
+            h.handle_extension_event(
+                "body-rewriter",
+                TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                    action: InterceptAction::Pass(Some(Box::new(replacement))),
+                })),
+            )
+            .expect("replace prompt");
+            assert!(event_log_events(&h).contains(&expected));
+            h.shutdown().expect("shutdown");
+        }
+    }
 }
 
 /// Binds either internal-prompt fixture shape to the harness-created agent.
@@ -5725,6 +5837,7 @@ fn interception_drop_of_must_pass_event_is_overridden() {
     let baseline_seq = h.runtime_io.event_log.next_seq();
 
     let prompt = Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: true,
         agent_id,
@@ -7189,6 +7302,7 @@ fn rejected_activating_append_leaves_no_stale_dispatch() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id: agent_id.clone(),
@@ -7275,6 +7389,7 @@ fn interception_mutating_prompt_reaches_agent() {
         .expect("prompt publish assigned an agent id")
         .clone();
     let mutated = Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: true,
         agent_id: crate::parse_agent_id(&agent_id),
@@ -7572,6 +7687,7 @@ fn intercepted_compaction_start_pins_materialized_model() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id,
@@ -7672,6 +7788,7 @@ fn intercepted_compaction_completion_steer_precedes_continuation_checkpoint() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id,
@@ -7746,6 +7863,7 @@ fn intercepted_compaction_completion_steer_precedes_continuation_checkpoint() {
     assert!(matches!(
         parked,
         Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+            internal_content: None,
             delayed: false,
             ref text, ..
         })
@@ -7782,6 +7900,7 @@ fn intercepted_compaction_completion_steer_precedes_continuation_checkpoint() {
     assert!(matches!(
         h.runtime_io.publication.pending_intercept.as_ref().map(|pending| &pending.event),
         Some(Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+            internal_content: None,
             delayed: false,
             text, ..
         }))

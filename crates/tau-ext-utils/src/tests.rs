@@ -912,6 +912,7 @@ fn replayed_daily_prompt_advances_reconstructed_schedule() {
     });
     rt.handle_prompt_replay(
         &AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: agent.clone(),
@@ -962,6 +963,7 @@ fn replayed_timer_prompt_removes_one_shot() {
     .expect("schedule");
     rt.handle_prompt_replay(
         &AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: agent.clone(),
@@ -1083,6 +1085,7 @@ fn replayed_steered_timer_prompt_removes_one_shot() {
     )
     .expect("schedule");
     let steered = AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,

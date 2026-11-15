@@ -469,6 +469,7 @@ fn seed_prior_user_message_at(state_dir: &Path, text: &str, recorded_at: tau_pro
             None,
             tau_core::AgentEventParent::InheritHead,
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: false,
                 agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
@@ -520,6 +521,7 @@ fn seed_agent_context_usage(state_dir: &Path, model: Option<&str>, input_tokens:
     append_seed_agent_event(
         &mut store,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
@@ -719,6 +721,7 @@ fn seed_background_placeholder_for_agent(
             agent_id,
             None,
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: false,
                 agent_id: parsed_agent_id.clone(),
@@ -1495,6 +1498,7 @@ fn seed_reactive_compaction_prefix(h: &mut Harness, cid: &AgentId) {
     h.publish_for_agent(
         cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id,
@@ -1715,6 +1719,7 @@ fn seed_historical_open_prefix_failure(
     h.publish_for_agent(
         cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: crate::parse_agent_id(&agent_id),
@@ -2470,6 +2475,7 @@ fn start_background_tool_and_finish_placeholder_turn(
     h.publish_for_agent(
         cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: crate::parse_agent_id(&agent_id),

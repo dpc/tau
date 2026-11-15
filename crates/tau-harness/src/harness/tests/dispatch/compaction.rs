@@ -19,6 +19,7 @@ pub(super) fn append_byte_fit_text(h: &mut Harness, cid: &AgentId, text: String)
     h.publish_for_agent(
         cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: crate::parse_agent_id(&agent_id),
@@ -501,6 +502,7 @@ fn off_branch_usage_baseline_is_ineligible_for_scheduling_and_telemetry() {
         h.publish_for_agent(
             &cid,
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: false,
                 agent_id: agent_id.clone(),
@@ -709,6 +711,7 @@ fn reactive_context_overflow_after_tool_round_uses_closed_prefix() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: crate::parse_agent_id(&agent_id),
@@ -3517,6 +3520,7 @@ fn manual_self_compaction_background_terminal_prefix_checkpoints_once() {
             None,
             tau_core::AgentEventParent::InheritHead,
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: true,
                 agent_id: agent_id.clone(),
@@ -4882,6 +4886,7 @@ fn manual_cross_compaction_successful_repeat_at_same_generation_is_not_needed() 
     h.publish_for_agent(
         &target,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: target_id.clone(),
@@ -6891,6 +6896,7 @@ fn cold_resume_restores_exact_usage_for_first_activation_compaction() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id,
@@ -7497,6 +7503,7 @@ fn reactive_context_overflow_replay_claims_and_dispatches_once() {
     append_seed_agent_event(
         &mut store,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             agent_id: agent_id.clone(),
             inference_activation: true,
@@ -7659,6 +7666,7 @@ fn reactive_context_overflow_replay_drift_allows_manual_compact() {
     append_seed_agent_event(
         &mut store,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             agent_id: agent_id.clone(),
             inference_activation: true,
@@ -7894,6 +7902,7 @@ fn reactive_context_overflow_includes_activation_and_preserves_late_suffix() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             agent_id: agent_id.clone(),
             inference_activation: false,
@@ -7940,6 +7949,7 @@ fn reactive_context_overflow_includes_activation_and_preserves_late_suffix() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             agent_id: crate::parse_agent_id(&agent_id),
             inference_activation: false,
@@ -7985,6 +7995,7 @@ fn reactive_compaction_includes_coalesced_agent_message_wakes() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: crate::parse_agent_id(&agent_id),
@@ -8051,6 +8062,7 @@ fn reactive_compaction_includes_coalesced_agent_message_wakes() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id: crate::parse_agent_id(&agent_id),
@@ -8495,6 +8507,7 @@ fn standalone_compaction_failure_does_not_retry_automatically() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id: crate::parse_agent_id(&agent_id),
@@ -9069,6 +9082,7 @@ fn rewind_discards_off_branch_usage_before_tiny_and_new_agent_activations() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: agent_id.clone(),
@@ -9193,6 +9207,7 @@ fn standalone_interrupted_inference_recovers_after_restart() {
         h.publish_for_agent(
             &cid,
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: false,
                 agent_id: crate::parse_agent_id(&agent_id),
@@ -9338,6 +9353,7 @@ fn standalone_compaction_retry_preserves_owed_and_later_activations() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: crate::parse_agent_id(&agent_id),
@@ -9382,6 +9398,7 @@ fn standalone_compaction_retry_preserves_owed_and_later_activations() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: crate::parse_agent_id(&agent_id),
@@ -9463,6 +9480,7 @@ fn standalone_auto_compaction_includes_complete_mixed_tool_round() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: crate::parse_agent_id(&agent_id),
@@ -9698,6 +9716,7 @@ fn reactive_context_overflow_compact_success_resumes_one_checkpoint() {
     append_seed_agent_event(
         &mut store,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             agent_id: agent_id.clone(),
             inference_activation: true,

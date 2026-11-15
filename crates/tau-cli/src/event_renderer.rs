@@ -35,7 +35,7 @@ use self::presentation_facts::presentation_fact_name;
 use self::presentation_facts::{HandlerProgress, presentation_fact};
 use self::prompt_projection::{
     AGENT_MESSAGE_NAME_MAX_BYTES, AGENT_MESSAGE_NAME_MAX_COLUMNS, COMPLETED_AGENT_RESPONSE_PREFIX,
-    STREAMING_AGENT_RESPONSE_PREFIX, queued_prompt_projection, timer_wakeup_summary,
+    STREAMING_AGENT_RESPONSE_PREFIX, queued_prompt_projection,
 };
 #[cfg(test)]
 use self::prompt_projection::{
@@ -451,6 +451,8 @@ enum InternalPromptProjection {
         timer_id: String,
         /// Optional canonical wakeup text.
         text: Option<String>,
+        /// Original extension content, when retained by the harness.
+        content: Option<tau_proto::InternalPromptContent>,
     },
 }
 
@@ -4389,16 +4391,6 @@ impl EventRenderer {
         block
     }
 
-    /// Renders one typed context-size alert.
-    fn context_size_alert_block(&self, text: &str) -> tau_cli_term::StyledBlock {
-        self.internal_notice_block(text)
-    }
-
-    /// Renders one typed timer wakeup from its semantic payload fields.
-    fn timer_wakeup_block(&self, timer_id: &str, text: Option<&str>) -> tau_cli_term::StyledBlock {
-        self.internal_notice_block(timer_wakeup_summary(timer_id, text))
-    }
-
     /// Render a message-fact block while styling only its authenticated
     /// publisher code span, never interpreting untrusted heading metadata
     /// or body text.
@@ -6782,6 +6774,7 @@ impl EventRenderer {
             &prompt.submission_source,
             prompt.ctx_id.as_deref(),
             Some(&prompt.text),
+            prompt.internal_content.as_ref(),
         ) {
             return;
         }
@@ -6792,6 +6785,7 @@ impl EventRenderer {
             &prompt.submission_source,
             prompt.message_class,
             &prompt.text,
+            prompt.internal_content.as_ref(),
         ) {
             return;
         }
@@ -6851,11 +6845,16 @@ impl EventRenderer {
     fn handle_source_aware_prompt_projection(
         &mut self,
         submission_source: &tau_proto::PromptSubmissionSource,
-        _message_class: tau_proto::PromptMessageClass,
+        message_class: tau_proto::PromptMessageClass,
         text: &str,
+        content: Option<&tau_proto::InternalPromptContent>,
     ) -> bool {
         match submission_source {
             tau_proto::PromptSubmissionSource::Extension { name } => {
+                let text = content
+                    .filter(|_| message_class.is_internal())
+                    .map(|content| content.ui_body().as_str())
+                    .unwrap_or(text);
                 let compact = format!(
                     "External `{}` message",
                     tau_proto::visible_escape_metadata(name.as_str())
@@ -6936,9 +6935,11 @@ impl EventRenderer {
             InternalPromptProjection::ContextSizeAlert { text } => {
                 self.context_size_alert_block(text)
             }
-            InternalPromptProjection::TimerWakeup { timer_id, text } => {
-                self.timer_wakeup_block(timer_id, text.as_deref())
-            }
+            InternalPromptProjection::TimerWakeup {
+                timer_id,
+                text,
+                content,
+            } => self.timer_wakeup_block(timer_id, text.as_deref(), content.as_ref()),
         }
     }
 
@@ -7103,6 +7104,7 @@ impl EventRenderer {
             &steered.submission_source,
             steered.ctx_id.as_deref(),
             Some(&steered.text),
+            steered.internal_content.as_ref(),
         ) {
             return;
         }
@@ -7139,6 +7141,7 @@ impl EventRenderer {
             &steered.submission_source,
             steered.message_class,
             &steered.text,
+            steered.internal_content.as_ref(),
         ) {
             self.resources.handle.redraw();
             return;

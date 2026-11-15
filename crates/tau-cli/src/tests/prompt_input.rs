@@ -493,6 +493,7 @@ fn replayed_durable_first_user_prompt_selects_live_agent() {
         reason: SessionStartReason::Initial,
     }));
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("engineer_abc12345"),
@@ -550,6 +551,7 @@ fn extension_prompt_steered_uses_message_marker() {
     let (_term, handle, vt) = setup(100, 24);
     let mut renderer = marker_test_renderer(handle.clone());
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -564,6 +566,7 @@ fn extension_prompt_steered_uses_message_marker() {
         ctx_id: None,
     }));
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("engineer_abc12345"),
@@ -596,6 +599,7 @@ fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
     let harness = tau_proto::PromptSubmissionSource::HarnessInternal;
 
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("engineer_abc12345"),
@@ -609,6 +613,7 @@ fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
         ctx_id: Some("swarm-command-1".to_owned()),
     }));
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -621,6 +626,7 @@ fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
         ctx_id: Some("swarm-command-2".to_owned()),
     }));
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("engineer_abc12345"),
@@ -634,6 +640,7 @@ fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
         ctx_id: None,
     }));
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -691,6 +698,7 @@ fn internal_prompt_toggle_preserves_timer_and_context_alert_special_presentation
     let (_term, handle, vt) = setup(100, 24);
     let mut renderer = marker_test_renderer(handle.clone());
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("engineer_abc12345"),
@@ -707,6 +715,7 @@ fn internal_prompt_toggle_preserves_timer_and_context_alert_special_presentation
         ctx_id: Some("timer:special:1".to_owned()),
     }));
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -744,6 +753,92 @@ fn internal_prompt_toggle_preserves_timer_and_context_alert_special_presentation
     assert!(vt.screen_contains(100, "context alert exact once"));
 }
 
+/// Retained extension bodies, not escaped model envelopes, drive live and
+/// replayed timer and generic notice UI, including verbose rerendering.
+#[test]
+fn semantic_internal_content_renders_literal_bodies_live_and_replayed() {
+    let body = "Timer `semantic` fired: literal <notice>body</notice> &lt;notice&gt;\nsecond line";
+    let notice = tau_proto::InternalPromptContent::Notice(
+        tau_proto::ContextNotice::builder(body)
+            .custom_attribute("diagnostic", "model-only-metadata")
+            .expect("attribute"),
+    );
+    let data = tau_proto::InternalPromptContent::Data(tau_proto::ContextMessage::builder(
+        "<notice role=\"information\">Timer `semantic` fired: literal data</notice>",
+    ));
+    for content in [notice, data] {
+        for timer in [false, true] {
+            let submitted = AgentPromptSubmitted {
+                internal_content: Some(content.clone()),
+                delayed: false,
+                inference_activation: false,
+                agent_id: agent_id("engineer_abc12345"),
+                text: content.render(),
+                trusted_internal_spans: Vec::new(),
+                message_class: tau_proto::PromptMessageClass::Internal,
+                internal_kind: None,
+                originator: tau_proto::PromptOriginator::User,
+                submission_source: tau_proto::PromptSubmissionSource::Extension {
+                    name: tau_proto::ExtensionName::parse("utils-ext").expect("extension name"),
+                },
+                display_name: None,
+                ctx_id: timer.then(|| "timer:semantic:3".to_owned()),
+            };
+            let steered = AgentPromptSteered {
+                internal_content: submitted.internal_content.clone(),
+                delayed: false,
+                inference_activation: false,
+                agent_id: submitted.agent_id.clone(),
+                submission_source: submitted.submission_source.clone(),
+                text: submitted.text.clone(),
+                trusted_internal_spans: submitted.trusted_internal_spans.clone(),
+                message_class: submitted.message_class,
+                self_compaction_terminal: None,
+                internal_kind: None,
+                ctx_id: submitted.ctx_id.clone(),
+            };
+            for event in [
+                Event::AgentPromptSubmitted(submitted),
+                Event::AgentPromptSteered(steered),
+            ] {
+                let replayed: Event = serde_json::from_slice(
+                    &serde_json::to_vec(&event).expect("encode durable fact"),
+                )
+                .expect("decode durable fact");
+                for delivered in [event, replayed] {
+                    let (_term, handle, vt) = setup(140, 30);
+                    let mut renderer = marker_test_renderer(handle.clone());
+                    renderer.handle(&delivered);
+                    sync(&handle);
+                    let live = visible_lines(&vt, 140).join("\n");
+                    assert!(!live.contains("model-only-metadata"), "{live}");
+                    match &content {
+                        tau_proto::InternalPromptContent::Notice(_) => {
+                            assert!(
+                                live.contains("literal <notice>body</notice> &lt;notice&gt;"),
+                                "{live}"
+                            );
+                            assert!(live.contains("second line"), "{live}");
+                        }
+                        tau_proto::InternalPromptContent::Data(_) => {
+                            assert!(live.contains(content.body()), "{live}");
+                        }
+                    }
+                    if timer {
+                        assert!(live.contains("Timer `semantic` woke this agent:"), "{live}");
+                    } else {
+                        assert!(live.contains("External `utils-ext` message"), "{live}");
+                    }
+                    renderer.toggle_verbose_mode();
+                    renderer.toggle_verbose_mode();
+                    sync(&handle);
+                    assert_eq!(visible_lines(&vt, 140).join("\n"), live);
+                }
+            }
+        }
+    }
+}
+
 /// Replayed Submitted and Steered facts retain their per-agent source-aware
 /// slots across snapshot switches, so repeated toggles restore each once.
 #[test]
@@ -752,6 +847,7 @@ fn replayed_source_aware_prompt_slots_survive_agent_snapshot_switches() {
     let mut renderer = marker_test_renderer(handle.clone());
     renderer.switch_agent(agent_id("replayed-agent"));
     let submitted = Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("replayed-agent"),
@@ -765,6 +861,7 @@ fn replayed_source_aware_prompt_slots_survive_agent_snapshot_switches() {
         ctx_id: None,
     });
     let steered = Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -805,6 +902,7 @@ fn unqueued_harness_prompt_steered_uses_toggle_controlled_notice() {
     let (_term, handle, vt) = setup(100, 24);
     let mut renderer = marker_test_renderer(handle.clone());
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -944,6 +1042,7 @@ fn submitted_initial_prompt_failure_preserves_newer_queue() {
         message_class: tau_proto::PromptMessageClass::User,
     }));
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: true,
         agent_id: agent_id("main"),
@@ -1033,6 +1132,7 @@ fn queued_prompt_elides_at_layout_without_changing_authoritative_text() {
     assert!(!queued.contains("middle line retained"));
 
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -1406,6 +1506,7 @@ fn accepted_prompt_submission_starts_main_turn_before_provider_activity() {
     assert!(!vt.screen_contains(80, "◇ …"));
 
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: true,
         agent_id: agent_id("local-agent"),
@@ -1455,6 +1556,7 @@ fn replay_learns_side_agent_from_durable_agent_prompt_submission() {
     };
     renderer.handle(&Event::AgentPromptSubmitted(
         tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: agent_id("worker-1"),
@@ -2255,6 +2357,7 @@ fn queued_prompt_steered_promotes_without_duplicate() {
     let redraw_passes = vt.frame_generation();
 
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -2303,6 +2406,7 @@ fn extension_steering_does_not_promote_matching_queued_user_prompt() {
         message_class: tau_proto::PromptMessageClass::User,
     }));
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -2349,6 +2453,7 @@ fn nonfront_queued_match_remains_a_message_without_consuming_the_front_prompt() 
             }));
         }
         renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+            internal_content: None,
             delayed: false,
             self_compaction_terminal: None,
             inference_activation: false,
@@ -2385,6 +2490,7 @@ fn submitted_human_prompt_promotes_matching_front_queue_before_start() {
     let redraw_wakes = handle.redraw_request_count();
     let redraw_passes = vt.frame_generation();
     renderer.handle_agent_prompt_submitted_for_test(&AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: true,
         agent_id: agent_id("main"),
@@ -2454,6 +2560,7 @@ fn typed_background_completion_prompts_are_always_hidden() {
         cli_test_theme(),
     );
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: true,
         agent_id: agent_id("main"),
@@ -2472,6 +2579,7 @@ fn typed_background_completion_prompts_are_always_hidden() {
     renderer.apply_setting("show-internal-prompts", "off");
     renderer.apply_setting("show-internal-prompts", "on");
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -2505,6 +2613,7 @@ fn typed_background_completion_prompts_are_always_hidden() {
     cold.apply_setting("show-internal-prompts", "on");
     cold.handle_recorded_at(
         &Event::AgentPromptSubmitted(AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id: agent_id("main"),
@@ -2540,6 +2649,7 @@ fn untyped_internal_prompt_matching_completion_prose_remains_visible() {
     renderer.apply_setting("show-internal-prompts", "on");
 
     let mut prompt = AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,

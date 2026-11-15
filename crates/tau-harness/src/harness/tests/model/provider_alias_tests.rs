@@ -529,6 +529,7 @@ fn assert_context_boundary(resume: bool) {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: agent_id.clone(),

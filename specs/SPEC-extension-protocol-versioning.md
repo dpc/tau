@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 25.4 and source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.40.0 add
+optional original internal content to submitted and steered prompt facts for UI
+display. Older peers may ignore it; newer readers use the existing text fallback
+when it is absent. Model bytes, provenance, authority, activation and journal
+framing remain unchanged. Source consumers that rebuild must initialize the new
+optional fields. This change does not publish packages or activate a runtime.
+
 Protocol 25.3 and source SDKs `dpc-tau-proto` and `dpc-tau-client` 0.39.0 add
 optional `AgentStatsUpdated.queued_context_items` for incoming-message queue
 annotations. Older 25.x peers may omit or ignore it; ordinary message delivery

@@ -1275,6 +1275,24 @@ pub(super) fn event_must_pass_by_default(name: &EventName) -> bool {
     MUST_PASS_BY_DEFAULT.contains(name)
 }
 
+/// Preserve UI metadata only while canonical prompt bytes remain unchanged.
+/// Interceptors may rewrite text, but cannot independently supply a stale body.
+fn preserve_internal_prompt_content(original: &Event, replacement: &mut Event) {
+    match (original, replacement) {
+        (Event::AgentPromptSubmitted(original), Event::AgentPromptSubmitted(replacement)) => {
+            replacement.internal_content = (original.text == replacement.text)
+                .then(|| original.internal_content.clone())
+                .flatten();
+        }
+        (Event::AgentPromptSteered(original), Event::AgentPromptSteered(replacement)) => {
+            replacement.internal_content = (original.text == replacement.text)
+                .then(|| original.internal_content.clone())
+                .flatten();
+        }
+        _ => {}
+    }
+}
+
 fn protected_prompt_fields_were_modified(original: &Event, replacement: &Event) -> bool {
     match (original, replacement) {
         (Event::AgentPromptSubmitted(original), Event::AgentPromptSubmitted(replacement)) => {
@@ -3748,6 +3766,7 @@ impl Harness {
                     sanitize_harness_notice_replacement(&original_event, &mut new_event);
                     preserve_agent_metadata_mutation_id(&original_event, &mut new_event);
                     preserve_prepared_image_storage(&original_event, &mut new_event);
+                    preserve_internal_prompt_content(&original_event, &mut new_event);
                     if protected_prompt_fields_were_modified(&original_event, &new_event) {
                         tracing::warn!(
                             target: "tau_harness::interception",

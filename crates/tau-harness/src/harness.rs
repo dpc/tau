@@ -2740,6 +2740,7 @@ impl Harness {
             &cid,
             None,
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: false,
                 agent_id,
@@ -3641,15 +3642,9 @@ impl Harness {
             ));
             return Ok(());
         };
-        let mut prompt = PendingPrompt::semantic(
-            request.content.render(),
-            tau_proto::SemanticEnvelope::ExtensionOutput,
-        )
-        .with_ctx_id(request.ctx_id.clone());
-        prompt.trusted_internal_spans[0].authority = request.content.authority();
-        prompt.submission_source = tau_proto::PromptSubmissionSource::Extension {
-            name: extension_name.clone(),
-        };
+        let mut prompt =
+            PendingPrompt::extension_content(request.content.clone(), extension_name.clone())
+                .with_ctx_id(request.ctx_id.clone());
         if request.activation_kind == Some(tau_proto::InternalPromptActivationKind::Timer) {
             prompt.source = path_crate_agent::PendingPromptSource::Timer;
         }

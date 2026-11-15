@@ -4175,6 +4175,7 @@ fn submitted_prompt_markdown_styles_match_live_and_replay_without_mutating_raw_t
         );
         let event = if replayed {
             Event::AgentPromptSubmitted(AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: false,
                 agent_id: agent_id("main"),
@@ -4354,6 +4355,7 @@ fn timer_wakeup_prompt_submitted_renders_visible_marker() {
         reason: SessionStartReason::Initial,
     }));
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("engineer_abc12345"),
@@ -4399,6 +4401,7 @@ fn timer_wakeup_prompt_steered_renders_visible_marker() {
         reason: SessionStartReason::Initial,
     }));
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: false,
@@ -4475,6 +4478,7 @@ fn timer_wakeup_frame_recognition_preserves_payload_and_requires_metadata() {
             cli_test_theme(),
         );
         renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: false,
             agent_id: agent_id("engineer_abc12345"),
@@ -4561,6 +4565,7 @@ fn prompt_and_terminal_events_do_not_replace_navigation_snapshot() {
         ctx_id: None,
     }));
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("worker-1"),

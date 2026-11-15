@@ -114,6 +114,7 @@ fn inbound_canonical_activation_forgery_is_ignored() {
     let agent_id = crate::parse_agent_id("forged-agent");
     let forged = [
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id: agent_id.clone(),
@@ -134,6 +135,7 @@ fn inbound_canonical_activation_forgery_is_ignored() {
             message_class: tau_proto::PromptMessageClass::Internal,
         }),
         Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+            internal_content: None,
             delayed: false,
             self_compaction_terminal: None,
             inference_activation: true,

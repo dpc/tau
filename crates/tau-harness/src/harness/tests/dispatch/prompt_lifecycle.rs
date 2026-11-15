@@ -4299,6 +4299,7 @@ fn resume_ignores_later_side_queued_or_steered_default_agent_candidates() {
                 "engineer_default",
                 None,
                 Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                    internal_content: None,
                     delayed: false,
                     inference_activation: false,
                     agent_id: tau_proto::AgentId::parse("engineer_default").expect("agent id"),
@@ -4318,6 +4319,7 @@ fn resume_ignores_later_side_queued_or_steered_default_agent_candidates() {
                 "worker_steered",
                 None,
                 Event::AgentPromptSteered(AgentPromptSteered {
+                    internal_content: None,
                     delayed: false,
                     self_compaction_terminal: None,
                     inference_activation: false,

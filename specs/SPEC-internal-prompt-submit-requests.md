@@ -53,6 +53,15 @@ the default-off `show_internal_prompts` diagnostic setting. Legacy provenance
 remains hidden. Model projection uses the registered `extension_output` frame
 with authenticated publisher metadata and preserves authority on replay.
 
+Canonical submitted and steered facts can retain the original
+`InternalPromptContent` as optional UI display metadata. It does not replace
+canonical model text, authenticated provenance, or authority spans.
+Interception preserves the metadata while canonical text is unchanged and
+clears it when text is replaced. UI consumers use the semantic body without
+parsing notice tags, including literal markup in Data. Historical facts and
+rewritten prompts without metadata use the existing text fallback. Timer
+coalescing and scheduling are unchanged.
+
 The request is operational traffic, not an extension-lifecycle activation
 declaration. Its typed provenance only classifies the harness-authored
 `agent.activation_queued` observation. Pre-Ready requests remain behind the

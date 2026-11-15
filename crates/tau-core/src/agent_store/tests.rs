@@ -82,6 +82,7 @@ fn managed_history_internal_text_facts_are_exact_and_quantified() {
         })
     };
     let submitted = Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         agent_id: agent_id.clone(),
         text: "submitted".to_owned(),
@@ -95,6 +96,7 @@ fn managed_history_internal_text_facts_are_exact_and_quantified() {
         inference_activation: false,
     });
     let steered = Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         agent_id: agent_id.clone(),
         text: "steered".to_owned(),

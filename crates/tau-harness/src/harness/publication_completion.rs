@@ -1720,6 +1720,7 @@ impl Harness {
                 let internal_kind = prompt.internal_kind();
                 (
                     Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+                        internal_content: None,
                         delayed: false,
                         agent_id: agent_id.clone(),
                         inference_activation: true,

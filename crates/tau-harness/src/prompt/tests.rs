@@ -173,6 +173,7 @@ fn compact_continuation_without_source_remains_visible_after_replay() {
             },
         ),
         tau_proto::Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+            internal_content: None,
             delayed: false,
             self_compaction_terminal: Some(terminal.clone()),
             agent_id: agent.clone(),
@@ -909,6 +910,7 @@ fn user_prompt(text: &str) -> Event {
 
 fn sourced_user_prompt(text: &str, source: tau_proto::PromptSubmissionSource) -> Event {
     Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
@@ -2642,6 +2644,7 @@ fn tool_result_projection_uses_durable_presentation_discriminator() {
 #[test]
 fn context_size_alert_projection_escapes_exact_internal_close() {
     let mut alert = Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+        internal_content: None,
         delayed: false,
         inference_activation: false,
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
@@ -2682,6 +2685,7 @@ fn context_size_alert_projection_escapes_exact_internal_close() {
 fn human_ui_steer_projects_complete_expanded_skill_prompt() {
     let expanded = "<skill name=\"example\" location=\"/tmp/雪\">\nbody & more\n</skill>\n\nargs";
     let event = Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+        internal_content: None,
         delayed: false,
         self_compaction_terminal: None,
         inference_activation: true,

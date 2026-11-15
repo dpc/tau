@@ -13,6 +13,7 @@ fn resume_dispatches_true_activation_without_first_checkpoint() {
         (
             "submitted activation",
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: true,
                 agent_id: agent_id.clone(),
@@ -39,6 +40,7 @@ fn resume_dispatches_true_activation_without_first_checkpoint() {
         (
             "steered activation",
             Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+                internal_content: None,
                 delayed: false,
                 self_compaction_terminal: None,
                 inference_activation: true,
@@ -332,6 +334,7 @@ fn resume_installs_internal_handlers_before_restored_activation_dispatch() {
                 agent_id.as_str(),
                 None,
                 Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                    internal_content: None,
                     delayed: false,
                     agent_id: agent_id.clone(),
                     text: "resume outstanding activation".to_owned(),
@@ -1630,6 +1633,7 @@ fn replay_respects_activation_checkpoint_ranges_and_uncertainty() {
         append_seed_agent_event(
             &mut store,
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                internal_content: None,
                 delayed: false,
                 inference_activation: true,
                 agent_id: agent_id.clone(),
@@ -1673,6 +1677,7 @@ fn replay_respects_activation_checkpoint_ranges_and_uncertainty() {
     append_seed_agent_event(
         &mut store,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: None,
             delayed: false,
             inference_activation: true,
             agent_id,

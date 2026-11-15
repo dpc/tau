@@ -175,6 +175,7 @@ impl Harness {
             && self.has_watchers_for_agent(target_agent_id.as_str()))
         .then(|| self.clone_prompt_text_for_watch_notification(&prompt.text));
         let event = Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+            internal_content: prompt.internal_content,
             delayed: false,
             inference_activation,
             agent_id: target_agent_id.clone(),
