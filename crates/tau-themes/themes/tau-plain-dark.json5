@@ -41,6 +41,7 @@
 
     // -- System --
     "system.internal_notice": { italic: true },
+    "system.notification.payload": {},
     "agent.message.identity": { bold: true },
     "system.info.important": { fg: "red", bold: true },
     "system.warning":       { fg: "yellow" },

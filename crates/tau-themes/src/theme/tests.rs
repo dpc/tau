@@ -1,5 +1,20 @@
 use super::*;
 
+/// Notification bodies share the message palette by default while retaining an
+/// independent theme key for customization.
+#[test]
+fn builtin_notification_payload_colors_match_messages() {
+    for builtin in BUILTIN_THEME_NAMES {
+        let theme = Theme::builtin_named(builtin).expect("registered theme");
+        let payload =
+            theme.resolve_style(&StyleName::new(crate::names::SYSTEM_NOTIFICATION_PAYLOAD));
+        let message = theme.resolve_style(&StyleName::new(crate::names::SYSTEM_INFO));
+        assert_eq!(payload.fg, message.fg, "{builtin}");
+        assert_eq!(payload.bg, message.bg, "{builtin}");
+        assert!(!payload.italic, "{builtin}");
+    }
+}
+
 /// Built-ins must expose visible quota capacity and retain each existing pacing
 /// foreground rather than making the background redefine the status palette.
 #[test]

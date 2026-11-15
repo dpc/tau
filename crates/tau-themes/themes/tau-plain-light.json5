@@ -55,6 +55,7 @@
 
     // -- System --
     "system.info":          { fg: "grey" },
+    "system.notification.payload": { fg: "grey" },
     "system.internal_notice": { fg: "grey", italic: true },
     "agent.message.identity": { bold: true },
     "system.info.important": { fg: "dark_red", bold: true },

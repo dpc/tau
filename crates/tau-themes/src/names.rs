@@ -69,6 +69,8 @@ pub const SYSTEM_INFO: &str = "system.info";
 pub const SYSTEM_WARNING: &str = "system.warning";
 /// Harness-authored internal notices shown in human-facing transcripts.
 pub const SYSTEM_INTERNAL_NOTICE: &str = "system.internal_notice";
+/// Literal bodies of verbose internal notices and external notifications.
+pub const SYSTEM_NOTIFICATION_PAYLOAD: &str = "system.notification.payload";
 /// Sender and recipient identities in agent-message routing headers.
 pub const AGENT_MESSAGE_IDENTITY: &str = "agent.message.identity";
 pub const SYSTEM_INFO_IMPORTANT: &str = "system.info.important";

@@ -3481,8 +3481,8 @@ fn block_text(block: &tau_cli_term::StyledBlock) -> String {
         .collect()
 }
 
-/// Every typed internal-notice classification must resolve through the
-/// dedicated semantic style rather than inheriting generic system-info styling.
+/// Typed notice headings retain their italic style, while timer bodies and
+/// generic internal prompt payloads use the independent nonitalic body style.
 #[test]
 fn typed_internal_notice_classifications_resolve_italic_style() {
     let mut renderer = renderer_for_agent_id_tests();
@@ -3496,21 +3496,25 @@ fn typed_internal_notice_classifications_resolve_italic_style() {
             "timer wakeup",
             renderer.timer_wakeup_block("review", Some("Timer `review` fired.")),
         ),
-        (
-            "generic harness prompt",
-            renderer.render_source_aware_prompt_block(
-                &tau_proto::PromptSubmissionSource::HarnessInternal,
-                "status reminder",
-            ),
-        ),
     ];
 
     for (classification, block) in blocks {
         assert!(
-            block.content.spans().iter().all(|span| span.style.italic),
-            "{classification} must use the dedicated internal-notice style"
+            block.content.spans()[0].style.italic,
+            "{classification} heading must use the dedicated internal-notice style"
         );
     }
+    let internal = renderer.render_source_aware_prompt_block(
+        &tau_proto::PromptSubmissionSource::HarnessInternal,
+        "status reminder",
+    );
+    assert!(
+        internal
+            .content
+            .spans()
+            .iter()
+            .all(|span| !span.style.italic)
+    );
 }
 
 /// Large hidden transcripts must fold one event without cloning the selected
@@ -4331,6 +4335,77 @@ fn external_facts_and_internal_notices_keep_literal_markdown() {
                 .all(|span| span.hyperlink.is_none())
         );
     }
+}
+
+/// Custom payload colors must affect literal notification bodies without
+/// recoloring their headings or ordinary agent-message prose.
+#[test]
+fn verbose_notification_payload_styles_are_independent() {
+    use tau_cli_term::Color;
+
+    let mut renderer = renderer_for_agent_id_tests();
+    renderer.resources.theme = tau_themes::Theme::parse(
+        r#"{styles: {
+            "system.info": {fg: "green"},
+            "system.internal_notice": {fg: "yellow", italic: true},
+            "system.notification.payload": {fg: "red"}
+        }}"#,
+    )
+    .expect("custom notification theme");
+    renderer.presentation.verbose_mode = true;
+    renderer.presentation.show_internal_prompts = true;
+    let payload = "**literal** `payload`\nlast line";
+    for (block, heading_color) in [
+        (
+            renderer.external_message_block(
+                "External `bridge` message",
+                &format!("External `bridge` message:\n{payload}"),
+                None,
+            ),
+            Color::Green,
+        ),
+        (
+            renderer.timer_wakeup_block("reminder", Some(payload)),
+            Color::Yellow,
+        ),
+    ] {
+        assert!(block_text(&block).ends_with(payload));
+        let spans = block.content.spans();
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.style.fg == Some(heading_color))
+        );
+        let body = spans.last().expect("payload span");
+        assert!(body.text.ends_with(payload));
+        assert_eq!(body.style.fg, Some(Color::Red));
+        assert!(!body.style.italic);
+    }
+    let internal = renderer.render_source_aware_prompt_block(
+        &tau_proto::PromptSubmissionSource::HarnessInternal,
+        payload,
+    );
+    assert!(
+        internal
+            .content
+            .spans()
+            .iter()
+            .filter(|span| !span.text.is_empty())
+            .any(|span| span.text == payload && span.style.fg == Some(Color::Red))
+    );
+    let message = renderer.submitted_agent_message_block(
+        &agent_message("worker", "manager", "ordinary message"),
+        false,
+        true,
+    );
+    assert!(
+        message
+            .content
+            .spans()
+            .iter()
+            .any(|span| span.text.contains("ordinary message")
+                && span.style.fg == Some(Color::Green))
+    );
 }
 
 /// External message facts use the message marker without changing their

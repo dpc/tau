@@ -4365,11 +4365,28 @@ impl EventRenderer {
     /// Renders one typed harness-internal notice through its dedicated theme
     /// classification.
     fn internal_notice_block(&self, text: impl Into<String>) -> tau_cli_term::StyledBlock {
-        self.marked_plain_block(
+        let text = text.into();
+        let (heading, payload) = text
+            .split_once('\n')
+            .map_or((text.as_str(), None), |(heading, payload)| {
+                (heading, Some(payload))
+            });
+        let mut block = self.marked_plain_block(
             tau_themes::names::SYSTEM_INTERNAL_NOTICE,
             crate::transcript_markers::NOTICE,
-            text,
-        )
+            heading,
+        );
+        if let Some(payload) = payload {
+            let body = self.marked_plain_block(
+                tau_themes::names::SYSTEM_NOTIFICATION_PAYLOAD,
+                "",
+                format!("\n{payload}"),
+            );
+            for span in body.content.spans() {
+                block.content.push(span.clone());
+            }
+        }
+        block
     }
 
     /// Renders one typed context-size alert.
@@ -4394,6 +4411,13 @@ impl EventRenderer {
         let body_style = themed.add_style(body_name);
         let marker_style = themed.add_style(names::PROMPT_MARKER_SUBMITTED);
         let code_style = themed.add_style(names::MARKDOWN_CODE);
+        let payload_style = themed.add_style(names::SYSTEM_NOTIFICATION_PAYLOAD);
+        let (heading, payload) = body_text
+            .split_once('\n')
+            .map_or((body_text.as_str(), None), |(heading, payload)| {
+                (heading, Some(payload))
+            });
+        let body_text = heading;
         let body = if let Some(code_start) = body_text.find('`')
             && let Some(relative_code_end) = body_text[code_start + 1..].find('`')
         {
@@ -4419,6 +4443,12 @@ impl EventRenderer {
                 SpanTree::span(body_style, body),
             ],
         ));
+        if let Some(payload) = payload {
+            themed.push_tree(SpanTree::span(
+                payload_style,
+                vec![SpanTree::text(format!("\n{payload}"))],
+            ));
+        }
 
         let body_theme_style = self
             .resources
@@ -6874,7 +6904,11 @@ impl EventRenderer {
             | tau_proto::PromptSubmissionSource::DelegatedTask
                 if self.presentation.verbose_mode && self.presentation.show_internal_prompts =>
             {
-                self.internal_notice_block(text)
+                self.marked_plain_block(
+                    tau_themes::names::SYSTEM_NOTIFICATION_PAYLOAD,
+                    crate::transcript_markers::NOTICE,
+                    text,
+                )
             }
             tau_proto::PromptSubmissionSource::HarnessInternal
             | tau_proto::PromptSubmissionSource::DelegatedTask

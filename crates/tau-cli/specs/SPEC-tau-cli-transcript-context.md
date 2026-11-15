@@ -85,12 +85,15 @@ policy.
 
 Internal prompt facts use their typed `submission_source` at the same live or
 replay position. `Extension { name }` renders once as an attributed message;
-typed `HarnessInternal` renders its plain payload in the dedicated
-`system.internal_notice` style only when the default-off
-`show_internal_prompts` setting is enabled in verbose mode; compact mode still
-hides it. `Legacy` stays hidden. The built-in
-themes italicize this style. Typed watch-provider notifications use the same
-compact notice presentation without a textual provenance label or the
+typed `HarnessInternal` renders its entire plain payload in the dedicated
+`system.notification.payload` style only when the default-off
+`show_internal_prompts` setting is enabled in verbose mode; compact mode hides
+it. `Legacy` stays hidden. Built-in themes give notification payloads the
+same colors as message bodies (`system.info`), using a separate style key for
+independent customization. Timer and other internal-notice headings retain the
+italic `system.internal_notice` style; their verbose bodies use
+`system.notification.payload` without inheriting italics. Typed watch-provider
+notifications retain their compact internal-notice presentation without a textual provenance label or the
 provider-only outer envelope. Live and initial-snapshot notifications use the
 same representation because typed provenance and event state retain that
 distinction. The renderer removes only an exact canonical
