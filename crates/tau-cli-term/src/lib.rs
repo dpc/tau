@@ -472,6 +472,7 @@ impl HighTerm {
     ) -> io::Result<(Self, TermHandle)> {
         let input_history: Vec<String> = input_history.into_iter().collect();
         let (mut term, handle) = tau_cli_term_raw::Term::new(left_prompt, terminal_options)?;
+        handle.set_input_background(resolve::resolve(&theme, tau_themes::names::PROMPT_INPUT).bg);
         term.defer_submitted_input_history_limit();
         term.seed_input_history(input_history.clone());
         term.set_bindings(bindings);
@@ -536,6 +537,7 @@ impl HighTerm {
         bindings: impl IntoIterator<Item = (String, String)>,
         completion_rules: CompletionRules,
     ) -> (Self, CompletionData) {
+        handle.set_input_background(resolve::resolve(&theme, tau_themes::names::PROMPT_INPUT).bg);
         term.defer_submitted_input_history_limit();
         let data = CompletionData::new();
         let data_clone = data.clone();
@@ -658,6 +660,8 @@ impl HighTerm {
 
     /// Replaces the prompt UI theme for future local rendering.
     pub fn set_theme(&mut self, theme: Theme) {
+        self.handle
+            .set_input_background(resolve::resolve(&theme, tau_themes::names::PROMPT_INPUT).bg);
         self.theme = theme;
         self.sync_menu_block();
         self.handle.redraw();

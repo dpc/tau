@@ -2332,6 +2332,13 @@ impl TermHandle {
         self.lock().editor.input_placeholder = text.into();
     }
 
+    /// Sets the full-width live input background, or restores terminal
+    /// defaults. This includes markers, placeholder, right prompt, and
+    /// hidden-row indicator.
+    pub fn set_input_background(&self, background: Option<Color>) {
+        self.lock().editor.input_background = background;
+    }
+
     /// Enables or disables the compact hidden-row indicator for capped prompt
     /// input.
     pub fn set_prompt_scroll_indicator(&self, enabled: bool) {
@@ -5190,17 +5197,20 @@ fn layout_tail(st: &SharedState, history_height: usize) -> TailLayout {
             width,
         );
         sources.push(LineSource::InputScrollIndicator);
-        lines.push(StyledText::from(indicator).to_cells().into());
+        let mut row = StyledText::from(indicator).to_cells();
+        fill_input_background(&mut row, width, st.editor.input_background);
+        lines.push(row.into());
     }
 
     let viewport_end = (viewport_start + visible_input_rows).min(input_lines.len());
-    for (wrapped_row, line) in input_lines
+    for (wrapped_row, mut line) in input_lines
         .into_iter()
         .enumerate()
         .skip(viewport_start)
         .take(viewport_end.saturating_sub(viewport_start))
     {
         sources.push(LineSource::Input { wrapped_row });
+        fill_input_background(&mut line, width, st.editor.input_background);
         lines.push(line.into());
     }
     if st
@@ -5239,6 +5249,22 @@ fn layout_tail(st: &SharedState, history_height: usize) -> TailLayout {
         cursor_row,
         cursor_col,
     }
+}
+
+/// Paints only input rows, preserving foreground and emphasis while filling
+/// gaps.
+fn fill_input_background(row: &mut Vec<Cell>, width: usize, background: Option<Color>) {
+    let Some(background) = background else {
+        return;
+    };
+    for cell in row.iter_mut() {
+        cell.style.bg = Some(background);
+    }
+    let columns: usize = row.iter().map(Cell::col_width).sum();
+    row.extend(std::iter::repeat_n(
+        Cell::new(' ', Style::default().bg(background)),
+        width.saturating_sub(columns),
+    ));
 }
 
 fn layout_all_from_cached_history(history: &HistoryLayoutCache, tail: TailLayout) -> LayoutAll {

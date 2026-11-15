@@ -786,6 +786,102 @@ fn empty_input_renders_placeholder_without_moving_cursor() {
     assert!(layout.all_lines[0][2].style.italic);
 }
 
+/// The input background covers markers, hints, wide graphemes, wrapping, blank
+/// cursor rows, right prompts, and capped-view indicators without tinting
+/// neighbors.
+#[test]
+fn input_background_covers_full_element_only() {
+    for width in [1, 2, 8, 24] {
+        for buffer in ["", "hi", "hello wrapped input", "a\n\nb\n", "界🙂"] {
+            let mut st = SharedState::new(width, 12, "◯ ".into());
+            st.editor.input_background = Some(Color::Black);
+            st.editor.input_placeholder =
+                Span::new("hint", Style::default().fg(Color::DarkGrey).italic()).into();
+            st.editor.right_prompt = Span::new("cwd", Style::default().fg(Color::Blue)).into();
+            st.editor.buffer = buffer.to_owned();
+            st.editor.cursor = buffer.len();
+            st.editor.show_prompt_scroll_indicator = true;
+            let layout = layout_all(&st);
+            for (row, source) in layout.all_lines.iter().zip(&layout.line_sources) {
+                if matches!(
+                    source,
+                    LineSource::Input { .. } | LineSource::InputScrollIndicator
+                ) {
+                    assert_eq!(row.iter().map(Cell::col_width).sum::<usize>(), width);
+                    assert!(row.iter().all(|cell| cell.style.bg == Some(Color::Black)));
+                }
+            }
+            assert_eq!(st.editor.buffer, buffer);
+        }
+    }
+}
+
+/// Real terminal output must clear old painted rows after edits and restore
+/// default backgrounds after theme changes, without leaking into adjacent
+/// output.
+#[test]
+fn input_background_redraw_clears_stale_cells_and_style() {
+    crossterm::style::force_color_output(true);
+    let buf = SharedBuffer::new();
+    let (term, handle, _input_tx) =
+        Term::new_virtual(12, 12, "◯ ", Box::new(buf.clone()), CursorShape::Bar);
+    let mut parser = vt100::Parser::new(12, 12, 0);
+    handle.set_input_background(Some(Color::Black));
+    handle.set_input_placeholder(Span::new("hint", Style::default().italic()));
+    handle.set_right_prompt("cwd");
+    handle.print_output("neighbor", plain_block("above"));
+    for text in ["", "hi", "hello wrapped input", "a\n\nb\n", "界🙂", ""] {
+        handle.set_buffer(text.to_owned(), text.len());
+        flush_redraws(&handle, &buf, &mut parser);
+        let layout = layout_all(&handle.lock());
+        let cursor_row = layout.cursor_row;
+        let physical_cursor_row = usize::from(parser.screen().cursor_position().0);
+        for y in 0..12 {
+            for x in 0..12 {
+                let cell = parser
+                    .screen()
+                    .cell(y as u16, x)
+                    .expect("cell within virtual terminal dimensions");
+                // vt100 stores wide-glyph attributes on the leading cell only.
+                if cell.is_wide_continuation() {
+                    continue;
+                }
+                let painted = (y + cursor_row)
+                    .checked_sub(physical_cursor_row)
+                    .and_then(|index| layout.all_lines.get(index))
+                    .is_some_and(|row| row.iter().any(|cell| cell.style.bg == Some(Color::Black)));
+                let expected = if painted {
+                    vt100::Color::Idx(0)
+                } else {
+                    vt100::Color::Default
+                };
+                assert_eq!(
+                    cell.bgcolor(),
+                    expected,
+                    "{text:?} at {x},{y}, rows={:?}, cursor={:?}",
+                    vt100_rows(&parser, 12),
+                    parser.screen().cursor_position()
+                );
+            }
+        }
+    }
+    handle.set_input_background(None);
+    flush_redraws(&handle, &buf, &mut parser);
+    for y in 0..12 {
+        for x in 0..12 {
+            assert_eq!(
+                parser
+                    .screen()
+                    .cell(y, x)
+                    .expect("cell within virtual terminal dimensions")
+                    .bgcolor(),
+                vt100::Color::Default
+            );
+        }
+    }
+    skip_virtual_redraw_on_drop(&term);
+}
+
 /// Documents the prompt-history contract: submitted entries are navigable while
 /// the unsent draft is restored at the end.
 #[test]

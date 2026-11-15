@@ -126,6 +126,8 @@ pub const COMPLETION_DESC: &str = "completion.desc";
 pub const COMPLETION_SELECTED: &str = "completion.selected";
 
 // -- Prompt --
+/// Background across the full editable input element, including prompt markers.
+pub const PROMPT_INPUT: &str = "prompt.input";
 pub const PROMPT_MARKER: &str = "prompt.marker";
 /// Combined `<cwd> <&session-id>` context shown in the right prompt.
 pub const PROMPT_CWD: &str = "prompt.cwd";

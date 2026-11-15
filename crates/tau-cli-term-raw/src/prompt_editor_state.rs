@@ -20,6 +20,8 @@ pub(super) struct PromptEditorState {
     pub(super) right_prompt: StyledText,
     /// Placeholder rendered while the editable input is empty.
     pub(super) input_placeholder: StyledText,
+    /// Background painted across every column of the live input element.
+    pub(super) input_background: Option<crate::Color>,
     /// Current editable input.
     pub(super) buffer: String,
     /// Monotonic revision advanced before every raw key/paste edit attempt and
@@ -77,6 +79,7 @@ impl PromptEditorState {
             left_prompt,
             right_prompt: StyledText::new(),
             input_placeholder: StyledText::new(),
+            input_background: None,
             buffer: String::new(),
             revision: 0,
             completion_generation: 0,
