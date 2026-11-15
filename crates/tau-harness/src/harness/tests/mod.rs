@@ -4,6 +4,7 @@
 //! The shared helpers and imports live here so each submodule can
 //! pull them in with `use super::*;`.
 
+use std::borrow::Cow;
 use std::io::{BufReader, BufWriter, Error, ErrorKind, Read, Write};
 use std::os::unix as path_std_os_unix;
 use std::os::unix::net::UnixStream;
@@ -716,6 +717,18 @@ fn literal_new_agent_skill_text_bypasses_skill_expansion() {
     assert_literal_provider_projection(&h, &submitted.agent_id, ":skill definitely-not-installed");
 }
 
+/// Ignore only a registered outer frame's clock in tests of unrelated content.
+/// Timestamp and cold-replay tests inspect the original bytes independently.
+fn without_context_time(text: &str) -> Cow<'_, str> {
+    for family in tau_proto::registered_payload_envelopes() {
+        let untimed = family.without_time(text);
+        if matches!(untimed, Cow::Owned(_)) {
+            return untimed;
+        }
+    }
+    Cow::Borrowed(text)
+}
+
 fn assert_literal_provider_projection(h: &Harness, agent_id: &AgentId, text: &str) {
     let provider_prompt = event_log_events(h)
         .into_iter()
@@ -732,7 +745,16 @@ fn assert_literal_provider_projection(h: &Harness, agent_id: &AgentId, text: &st
                     || tau_proto::TAU_DISCOVERY_PAYLOAD_ENVELOPE.matches_whole(text)
                     || tau_proto::SKILLS_PAYLOAD_ENVELOPE.matches_whole(text)
                     || tau_proto::AGENTS_MD_PAYLOAD_ENVELOPE.matches_whole(text))
-        )).collect::<Vec<_>>(),
+        )).map(|mut item| {
+            if let ContextItem::Message(message) = &mut item {
+                for part in &mut message.content {
+                    if let ContentPart::Text { text } = part {
+                        *text = without_context_time(text).into_owned();
+                    }
+                }
+            }
+            item
+        }).collect::<Vec<_>>(),
         vec![ContextItem::Message(MessageItem {
             role: ContextRole::User,
             content: vec![ContentPart::Text {

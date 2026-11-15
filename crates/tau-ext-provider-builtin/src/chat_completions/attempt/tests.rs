@@ -124,6 +124,7 @@ fn summary_continuation_assembles_exact_fragments_only_on_success() {
     };
     let steps = vec![
         tau_proto::LocalSummaryContinuationStep {
+            recorded_at: tau_proto::UnixMicros::default(),
             response: tau_proto::AssistantResponseBlock {
                 provider_response_id: None,
                 backend: None,
@@ -133,6 +134,7 @@ fn summary_continuation_assembles_exact_fragments_only_on_success() {
             steer: tau_proto::local_summary_continuation_steer(),
         },
         tau_proto::LocalSummaryContinuationStep {
+            recorded_at: tau_proto::UnixMicros::default(),
             response: tau_proto::AssistantResponseBlock {
                 provider_response_id: None,
                 backend: None,

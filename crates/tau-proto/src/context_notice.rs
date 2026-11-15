@@ -97,4 +97,14 @@ impl ContextNotice {
             &self.body,
         )
     }
+
+    /// Render advisory content at its owning delivery's admission time.
+    pub fn render_at(
+        &self,
+        time: crate::UnixMicros,
+        source: &[(&str, String)],
+    ) -> Result<String, crate::PayloadEnvelopeRenderError> {
+        self.render(source)
+            .map(|text| crate::NOTICE_PAYLOAD_ENVELOPE.with_time(text, time))
+    }
 }

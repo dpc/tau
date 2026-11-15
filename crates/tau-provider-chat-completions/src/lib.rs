@@ -2302,8 +2302,11 @@ fn build_request_after_prefix_admission(
 ) -> Result<ChatRequest, LlmError> {
     let mut context = prompt.context.clone();
     if summary_config.is_some() {
-        tau_provider::local_summary_compaction::replace_trailing_trigger(&mut context)
-            .map_err(|error| LlmError::InvalidCompaction(error.to_owned()))?;
+        tau_provider::local_summary_compaction::replace_trailing_trigger_at(
+            &mut context,
+            prompt.summary_time.unwrap_or_default(),
+        )
+        .map_err(|error| LlmError::InvalidCompaction(error.to_owned()))?;
     }
     if !prompt.local_summary_continuation.is_empty() {
         if summary_config.is_none() {
@@ -2312,7 +2315,7 @@ fn build_request_after_prefix_admission(
             ));
         }
         for step in &prompt.local_summary_continuation {
-            if step.steer != tau_proto::local_summary_continuation_steer() {
+            if step.steer != tau_proto::local_summary_continuation_steer_at(step.recorded_at) {
                 return Err(LlmError::InvalidCompaction(
                     "summary continuation has an invalid steer".to_owned(),
                 ));

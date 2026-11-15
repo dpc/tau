@@ -4918,6 +4918,16 @@ fn inference_deferred_input_v1_matches_live_append_and_cold_replay() {
     }
     let replay = AgentTree::try_from_events(agent_id, &records).expect("cold V1 fold");
     assert_eq!(live, replay);
+    for seq in [2, 3, 4] {
+        let node = live
+            .node_for_durable_event_seq(PersistedAgentEventSeq::new(seq))
+            .expect("deferred source materialized");
+        assert_eq!(
+            live.node(node).expect("node").recorded_at,
+            UnixMicros::new(seq),
+            "placement must retain source admission time, not terminal time"
+        );
+    }
     assert_eq!(
         live.peer_review_source(&source),
         replay.peer_review_source(&source)
@@ -8197,6 +8207,7 @@ fn persisted_full_prompt_record_is_explicitly_unsupported() {
         tools: Vec::new(),
         tools_ref: None,
         local_summary_continuation: Vec::new(),
+        summary_time: None,
         hosted_tools: Vec::new(),
         model: "provider/model".into(),
         model_params: Default::default(),

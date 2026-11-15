@@ -1609,13 +1609,16 @@ fn render_peer_agent_message(
     recipient_notice: Option<&tau_proto::ContextNotice>,
     review_annotation: &str,
     message: &tau_proto::ContextMessage,
+    time: tau_proto::UnixMicros,
 ) -> Vec<ContextItem> {
     let mut items = Vec::new();
     let headers = [
         ("sender_session", sender_session_id.to_string()),
         ("sender_agent", sender_id.to_string()),
     ];
-    let frame = |body: &str| tau_proto::SemanticEnvelope::PeerMessage.render_fields(&headers, body);
+    let frame = |body: &str| {
+        tau_proto::SemanticEnvelope::PeerMessage.render_fields_at(time, &headers, body)
+    };
     if !review_annotation.is_empty() {
         items.push(context_text_item(
             tau_proto::ContextRole::System,
@@ -1627,10 +1630,13 @@ fn render_peer_agent_message(
             tau_proto::ContextRole::System,
             frame(
                 &notice
-                    .render(&[
-                        ("origin", "sender_config".to_owned()),
-                        ("authority", "advisory".to_owned()),
-                    ])
+                    .render_at(
+                        time,
+                        &[
+                            ("origin", "sender_config".to_owned()),
+                            ("authority", "advisory".to_owned()),
+                        ],
+                    )
                     .expect("sender notice source follows the registry"),
             ),
         ));
@@ -1640,7 +1646,7 @@ fn render_peer_agent_message(
             if message.is_plain_text() && sender_notice.is_none() && recipient_notice.is_none() {
                 Cow::Borrowed(message.body())
             } else {
-                Cow::Owned(message.render())
+                Cow::Owned(message.render_at(time))
             };
         let body = tau_proto::escape_exact_sentinel_close(
             &content,
@@ -1657,7 +1663,7 @@ fn render_peer_agent_message(
             tau_proto::ContextRole::System,
             frame(
                 &notice
-                    .render(&[("authority", "advisory".to_owned())])
+                    .render_at(time, &[("authority", "advisory".to_owned())])
                     .expect("recipient notice source follows the registry"),
             ),
         ));
@@ -1745,6 +1751,10 @@ fn assemble_prompt_context_window(
         .map(|(node, _)| *node)
         .collect::<std::collections::HashSet<_>>();
     for (node_id, entry) in active_window.transcript {
+        let time = tree
+            .node(node_id)
+            .expect("selected transcript node")
+            .recorded_at;
         if matches!(entry, AgentEntry::AgentMessage { .. })
             && !agent_message_is_provider_visible(entry)
         {
@@ -1816,6 +1826,7 @@ fn assemble_prompt_context_window(
                     tau_proto::UserInputBlock {
                         items: project_user_prompt_items(
                             items,
+                            time,
                             submission_source.as_ref(),
                             background_completion_prompt,
                             *delayed,
@@ -1970,18 +1981,18 @@ fn assemble_prompt_context_window(
                         let content = if message.is_plain_text() {
                             Cow::Borrowed(message.body())
                         } else {
-                            Cow::Owned(message.render())
+                            Cow::Owned(message.render_at(time))
                         };
                         vec![
                             context_text_item(
                                 tau_proto::ContextRole::System,
                                 tau_proto::SemanticEnvelope::CliMessage
-                                    .render_fields(&headers, &policy),
+                                    .render_fields_at(time, &headers, &policy),
                             ),
                             context_text_item(
                                 tau_proto::ContextRole::User,
                                 tau_proto::SemanticEnvelope::CliMessage
-                                    .render_fields(&headers, &content),
+                                    .render_fields_at(time, &headers, &content),
                             ),
                         ]
                     } else {
@@ -2000,12 +2011,14 @@ fn assemble_prompt_context_window(
                                 ),
                                 &review_annotation,
                                 message,
+                                time,
                             ),
                             None => vec![context_text_item(
                                 tau_proto::ContextRole::ToolData,
-                                message.render_in(
+                                message.render_in_at(
                                     tau_proto::SemanticEnvelope::AgentMessage,
                                     &[("sender", sender_id.to_string())],
+                                    time,
                                 ),
                             )],
                         }
@@ -2027,12 +2040,13 @@ fn assemble_prompt_context_window(
                                     role: tau_proto::ContextRole::ToolData,
                                     content: vec![tau_proto::ContentPart::Text {
                                         text: {
-                                            message.render_in(
+                                            message.render_in_at(
                                                 tau_proto::SemanticEnvelope::AgentUpdate,
                                                 &[
                                                     ("agent", sender_label),
                                                     ("event", "response".to_owned()),
                                                 ],
+                                                time,
                                             )
                                         },
                                     }],
@@ -2056,12 +2070,13 @@ fn assemble_prompt_context_window(
                                     role: tau_proto::ContextRole::ToolData,
                                     content: vec![tau_proto::ContentPart::Text {
                                         text: {
-                                            message.render_in(
+                                            message.render_in_at(
                                                 tau_proto::SemanticEnvelope::AgentUpdate,
                                                 &[
                                                     ("agent", sender_label),
                                                     ("event", "prompt".to_owned()),
                                                 ],
+                                                time,
                                             )
                                         },
                                     }],
@@ -2086,7 +2101,12 @@ fn assemble_prompt_context_window(
                                 items: vec![ContextItem::Message(tau_proto::MessageItem {
                                     role: tau_proto::ContextRole::ToolData,
                                     content: vec![tau_proto::ContentPart::Text {
-                                        text: watch_provider_status_text(&sender_label, status),
+                                        text: tau_proto::SemanticEnvelope::AgentUpdate
+                                            .family()
+                                            .with_time(
+                                                watch_provider_status_text(&sender_label, status),
+                                                time,
+                                            ),
                                     }],
                                     phase: None,
                                     responses_raw_json: None,
@@ -2104,7 +2124,11 @@ fn assemble_prompt_context_window(
                             tau_proto::UserInputBlock {
                                 items: vec![ContextItem::Message(tau_proto::MessageItem {
                                     role: tau_proto::ContextRole::ToolData,
-                                    content: vec![tau_proto::ContentPart::Text { text }],
+                                    content: vec![tau_proto::ContentPart::Text {
+                                        text: tau_proto::SemanticEnvelope::AgentUpdate
+                                            .family()
+                                            .with_time(text, time),
+                                    }],
                                     phase: None,
                                     responses_raw_json: None,
                                 })],
@@ -2121,7 +2145,7 @@ fn assemble_prompt_context_window(
                                 items: vec![ContextItem::Message(tau_proto::MessageItem {
                                     role: tau_proto::ContextRole::ToolData,
                                     content: vec![tau_proto::ContentPart::Text {
-                                        text: tau_proto::SemanticEnvelope::AgentUpdate.render_fields(&[
+                                        text: tau_proto::SemanticEnvelope::AgentUpdate.render_fields_at(time, &[
                                             ("agent", sender_id.to_string()),
                                             ("event", "long_wait".to_owned()),
                                             ("threshold_minutes", wait.threshold_minutes.to_string()),
@@ -2152,7 +2176,8 @@ fn assemble_prompt_context_window(
                                     role: tau_proto::ContextRole::ToolData,
                                     content: vec![tau_proto::ContentPart::Text {
                                         text: tau_proto::SemanticEnvelope::AgentUpdate
-                                            .render_fields(
+                                            .render_fields_at(
+                                                time,
                                                 &[
                                                     ("agent", sender_id.to_string()),
                                                     ("status", "stopped".to_owned()),
@@ -2187,7 +2212,8 @@ fn assemble_prompt_context_window(
                 {
                     items.push(context_text_item(
                         tau_proto::ContextRole::System,
-                        notice.render(publisher),
+                        tau_proto::NOTICE_PAYLOAD_ENVELOPE
+                            .with_time(notice.render(publisher), time),
                     ));
                 }
                 items.push(ContextItem::Message(item));
@@ -2314,6 +2340,7 @@ fn measurement_block_count(blocks: &[tau_proto::ContextBlock]) -> usize {
 /// the durable source and its inference activation remain unchanged.
 fn project_user_prompt_items(
     items: &[ContextItem],
+    time: tau_proto::UnixMicros,
     submission_source: Option<&tau_proto::PromptSubmissionSource>,
     background_completion_prompt: bool,
     delayed: bool,
@@ -2376,15 +2403,20 @@ fn project_user_prompt_items(
                     tau_proto::ContentPart::HarnessInternalText { text, envelope, .. } => {
                         *part = tau_proto::ContentPart::Text {
                             text: envelope.map_or_else(
-                                || crate::internal_envelope::frame(text),
+                                || {
+                                    tau_proto::TAU_INTERNAL_PAYLOAD_ENVELOPE
+                                        .with_time(crate::internal_envelope::frame(text), time)
+                                },
                                 |kind| match (kind, submission_source) {
                                     (
                                         tau_proto::SemanticEnvelope::ExtensionOutput,
                                         Some(tau_proto::PromptSubmissionSource::Extension { name }),
-                                    ) => {
-                                        kind.render_fields(&[("publisher", name.to_string())], text)
-                                    }
-                                    _ => kind.render(text),
+                                    ) => kind.render_fields_at(
+                                        time,
+                                        &[("publisher", name.to_string())],
+                                        text,
+                                    ),
+                                    _ => kind.render_at(time, text),
                                 },
                             ),
                         };
@@ -2404,13 +2436,15 @@ fn project_user_prompt_items(
                             if delayed {
                                 attributes.push(("delayed", "true".to_owned()));
                             }
-                            *text = tau_proto::USER_PAYLOAD_ENVELOPE
+                            let rendered = tau_proto::USER_PAYLOAD_ENVELOPE
                                 .render_attributed(&attributes, &body)
                                 .expect("registered HumanUi envelope attributes");
+                            *text = tau_proto::USER_PAYLOAD_ENVELOPE.with_time(rendered, time);
                         } else if submission_source
                             == Some(&tau_proto::PromptSubmissionSource::DelegatedTask)
                         {
-                            *text = tau_proto::SemanticEnvelope::AgentContext.render(&body);
+                            *text =
+                                tau_proto::SemanticEnvelope::AgentContext.render_at(time, &body);
                         } else {
                             *text = body.into_owned();
                         }

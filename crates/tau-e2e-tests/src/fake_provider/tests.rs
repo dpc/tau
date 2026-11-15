@@ -666,6 +666,16 @@ fn output_length_scenario_requires_one_correlated_closed_pair() {
 /// decoded semantic value from the intentionally non-injective provider form.
 #[test]
 fn human_ui_fixture_projection_preserves_bytes_and_exposes_close_collision() {
+    let time = tau_proto::UnixMicros::new(11_862_000_000);
+    let raw = "<user time=\"19:00:00Z\">literal</user> Ω";
+    let framed =
+        tau_proto::USER_PAYLOAD_ENVELOPE.with_time(project_fixture_human_ui_user_prompt(raw), time);
+    assert!(framed.starts_with("<user time=\"03:17:42Z\" "));
+    assert!(fixture_user_text_matches(&framed, raw));
+    assert!(!fixture_user_text_matches(
+        &framed,
+        &raw.replace("19:00:00", "19:00:01")
+    ));
     assert_eq!(
         project_fixture_human_ui_user_prompt(" \t<x> &amp; \"q\" 'a'\n雪\u{202e}  "),
         "<user source=\"ui\"> \t<x> &amp; \"q\" 'a'\n雪\u{202e}  </user>"
@@ -1887,6 +1897,7 @@ fn v2_dummy_mismatch_leaves_cursor_and_binding_unconsumed() {
         tools: Vec::new(),
         tools_ref: None,
         local_summary_continuation: Vec::new(),
+        summary_time: None,
         hosted_tools: Vec::new(),
         model: FAKE_MODEL_ID.into(),
         model_params: tau_proto::ModelParams::default(),
@@ -2160,6 +2171,7 @@ fn prompt_for(
         tools: Vec::new(),
         tools_ref: None,
         local_summary_continuation: Vec::new(),
+        summary_time: None,
         hosted_tools: Vec::new(),
         model: FAKE_MODEL_ID.into(),
         model_params: tau_proto::ModelParams::default(),

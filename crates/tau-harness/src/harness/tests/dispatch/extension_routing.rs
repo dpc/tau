@@ -50,6 +50,34 @@ fn passive_context_append_is_attributed_idempotent_and_nonactivating() {
         facts[0].text,
         "<extension_output publisher=\"output-ext\" operation_id=\"output-1\">external &lt;/extension_output&gt; output</extension_output>"
     );
+    let journal = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(&agent_id)
+        .expect("journal");
+    let admitted = journal
+        .iter()
+        .find(|record| matches!(&record.event, Event::AgentPassiveContextAppended(_)))
+        .expect("admitted passive output");
+    assert_ne!(admitted.recorded_at.get(), 0);
+    let expected = tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE
+        .with_time(facts[0].text.clone(), admitted.recorded_at);
+    let live = h
+        .session_runtime
+        .agent_store
+        .agent(agent_id.as_str())
+        .expect("live");
+    let cold = tau_core::AgentTree::from_events(agent_id.clone(), &journal);
+    let context = crate::prompt::assemble_prompt_context_from(live, live.head()).context;
+    assert_eq!(
+        context,
+        crate::prompt::assemble_prompt_context_from(&cold, cold.head()).context
+    );
+    assert!(
+        context
+            .flatten_iter()
+            .any(|item| text_part(&item) == Some(expected.as_str()))
+    );
     assert!(!event_log_contains_any_source(&h, |event| matches!(
         event,
         Event::AgentPromptStarted(_)

@@ -1336,7 +1336,7 @@ impl Harness {
             || recall_notice.is_some();
         let history_provenance = contains_payload_envelope_provenance_projection;
         let mut context = prompt_context.context;
-        if let Some(notice) = recall_notice {
+        if let Some((notice, time)) = recall_notice {
             // A separate harness-owned part preserves native/local replacement
             // bytes and does not let archived text manufacture provenance.
             context.blocks.insert(
@@ -1345,7 +1345,8 @@ impl Harness {
                     items: vec![ContextItem::Message(tau_proto::MessageItem {
                         role: tau_proto::ContextRole::System,
                         content: vec![tau_proto::ContentPart::Text {
-                            text: tau_proto::SemanticEnvelope::CompactionRecall.render(&notice),
+                            text: tau_proto::SemanticEnvelope::CompactionRecall
+                                .render_at(time, &notice),
                         }],
                         phase: None,
                         responses_raw_json: None,
@@ -1578,16 +1579,16 @@ impl Harness {
             .session_runtime
             .agent_store
             .agent(agent_id.as_str())
-            .map(|tree| tree.local_summary_continuation_responses(&agent_prompt_id))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|response| tau_proto::LocalSummaryContinuationStep {
-                response,
-                steer: tau_proto::local_summary_continuation_steer(),
-            })
-            .collect();
+            .map(|tree| tree.local_summary_continuation_steps(&agent_prompt_id))
+            .unwrap_or_default();
+        let summary_time = self
+            .session_runtime
+            .agent_store
+            .agent(agent_id.as_str())
+            .and_then(|tree| tree.summary_request_time(&agent_prompt_id));
         Some((
             AgentPromptCreated {
+                summary_time,
                 agent_prompt_id,
                 agent_id,
                 session_id,

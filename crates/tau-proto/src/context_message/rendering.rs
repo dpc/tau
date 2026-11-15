@@ -7,6 +7,12 @@ impl ContextMessage {
     /// frame. Native relationships and quotes never supply reply capabilities.
     #[must_use]
     pub fn render(&self) -> String {
+        self.render_at(crate::UnixMicros::default())
+    }
+
+    /// Render descriptive content using the owning delivery's admission clock.
+    #[must_use]
+    pub fn render_at(&self, time: crate::UnixMicros) -> String {
         let metadata = self.metadata();
         let mut attributes = Vec::new();
         for (name, id) in [
@@ -79,10 +85,13 @@ impl ContextMessage {
             .into_iter()
             .map(|(name, value)| (name, crate::visible_escape_metadata(&value)))
             .collect::<Vec<_>>();
-        let mut output = crate::MESSAGE_PAYLOAD_ENVELOPE
+        let output = crate::MESSAGE_PAYLOAD_ENVELOPE
             .render_attributed_with_custom(&attributes, &metadata.attributes, &self.body)
             .expect("shared message fields follow the registered order");
-        if let Some(quote) = reply.and_then(crate::message_fact::render_quoted_message) {
+        let mut output = crate::MESSAGE_PAYLOAD_ENVELOPE.with_time(output, time);
+        if let Some(quote) =
+            reply.and_then(|reply| crate::message_fact::render_quoted_message_at(reply, time))
+        {
             output.push_str(&quote);
         }
         output
@@ -99,10 +108,21 @@ impl ContextMessage {
         envelope: crate::SemanticEnvelope,
         source: &[(&str, String)],
     ) -> String {
+        self.render_in_at(envelope, source, crate::UnixMicros::default())
+    }
+
+    /// Render both the source frame and rich content at one admission time.
+    #[must_use]
+    pub fn render_in_at(
+        &self,
+        envelope: crate::SemanticEnvelope,
+        source: &[(&str, String)],
+        time: crate::UnixMicros,
+    ) -> String {
         if self.is_plain_text() {
-            envelope.render_fields(source, &self.body)
+            envelope.render_fields_at(time, source, &self.body)
         } else {
-            envelope.render_fields(source, &self.render())
+            envelope.render_fields_at(time, source, &self.render_at(time))
         }
     }
 }

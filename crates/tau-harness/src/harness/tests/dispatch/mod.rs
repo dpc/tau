@@ -628,7 +628,11 @@ fn context_text_count(prompt: &AgentPromptCreated, text: &str) -> usize {
         .context
         .flatten()
         .iter()
-        .filter(|item| text_part(item) == Some(text))
+        .filter(|item| {
+            text_part(item).is_some_and(|candidate| {
+                without_context_time(candidate) == without_context_time(text)
+            })
+        })
         .count()
 }
 

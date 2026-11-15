@@ -34,6 +34,23 @@ self-identifying and do not need an additional envelope.
 
 Envelope tags should have meaningful names. Optional attributes should carry information that is not already present in tool-output headers.
 
+Registered injected envelopes carry `time="HH:MM:SSZ"` when their admission
+clock is known. The shared serializer uses UTC whole seconds without a date.
+The time marks admission of the represented context occurrence, not the payload's
+claimed origin, provider dispatch, deferred placement or replay. Separately
+rendered typed message, notice and quote frames share their owning delivery's
+clock. Already serialized nested payload content remains unchanged. Producers
+cannot override `time` through custom attributes.
+
+Transcript projections use the original journal clock for queued input,
+discovery receipts, passive extension output and non-native tool-output envelopes.
+Passive operation identity uses the original content bytes. Recall uses its
+accepted replacement boundary's clock. Summary requests retain the original
+standalone transaction clock across continuations; each continuation uses its own
+transaction clock. Unknown historical clocks, including zero, omit the attribute.
+Immutable provider-native replay bytes, stored legacy previews, payload-local
+markup and ordinary typed tool results are not retimestamped or given new wrappers.
+
 Injected notices and messages are not tool outputs. Their metadata, such as sender, agent, or task, belongs in envelope attributes rather than header-formatted body text.
 
 ### Producer content and registered envelopes

@@ -79,6 +79,15 @@ impl DiscoveryContextDelivery {
     /// The metadata is for inspection; it does not change payload authority.
     #[must_use]
     pub fn described_envelopes(&self) -> Vec<crate::RenderedDiscoveryEnvelope> {
+        self.described_envelopes_at(crate::UnixMicros::default())
+    }
+
+    /// Render one admitted discovery receipt using its immutable journal clock.
+    #[must_use]
+    pub fn described_envelopes_at(
+        &self,
+        time: crate::UnixMicros,
+    ) -> Vec<crate::RenderedDiscoveryEnvelope> {
         use std::fmt::Write as _;
 
         use crate::{DiscoveryEnvelopeSource, RenderedDiscoveryEnvelope};
@@ -101,7 +110,8 @@ impl DiscoveryContextDelivery {
                 envelopes.push(RenderedDiscoveryEnvelope {
                     authority,
                     source: DiscoveryEnvelopeSource::Skills,
-                    text: crate::SKILLS_PAYLOAD_ENVELOPE.render(&skills),
+                    text: crate::SKILLS_PAYLOAD_ENVELOPE
+                        .with_time(crate::SKILLS_PAYLOAD_ENVELOPE.render(&skills), time),
                 });
             }
         }
@@ -120,9 +130,12 @@ impl DiscoveryContextDelivery {
                     source: DiscoveryEnvelopeSource::AgentsMd {
                         path: path.to_owned(),
                     },
-                    text: crate::AGENTS_MD_PAYLOAD_ENVELOPE
-                        .render_attributed(&attributes, &body)
-                        .expect("discovery attributes follow the shared registry"),
+                    text: crate::AGENTS_MD_PAYLOAD_ENVELOPE.with_time(
+                        crate::AGENTS_MD_PAYLOAD_ENVELOPE
+                            .render_attributed(&attributes, &body)
+                            .expect("discovery attributes follow the shared registry"),
+                        time,
+                    ),
                 });
             }
         }

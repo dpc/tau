@@ -9,6 +9,48 @@ use super::{
     escape_payload_envelope_attribute, registered_payload_envelopes,
 };
 
+/// Every registered family uses one UTC formatter without touching
+/// payload-local timestamps, escaping, or whitespace; unknown history never
+/// invents midnight.
+#[test]
+fn registered_envelope_admission_times_preserve_bodies() {
+    let time = crate::UnixMicros::new((86_400 + 3 * 3_600 + 17 * 60 + 42) * 1_000_000 + 999_999);
+    for family in registered_payload_envelopes() {
+        let body = " \n<user time=\"12:00:00Z\">literal Ω</user> \n";
+        let original = family.render(body);
+        let rendered = family.with_time(original.clone(), time);
+        let prefix = format!("<{}", family.name);
+        assert_eq!(
+            rendered,
+            format!("{prefix} time=\"03:17:42Z\"{}", &original[prefix.len()..]),
+            "{}",
+            family.name,
+        );
+        assert!(family.matches_whole(&rendered), "{}", family.name);
+        assert_eq!(
+            family.with_time(original.clone(), crate::UnixMicros::default()),
+            original
+        );
+    }
+    assert_eq!(
+        super::format_envelope_time(crate::UnixMicros::new(86_400_000_000)),
+        Some("00:00:00Z".into())
+    );
+    assert_eq!(
+        super::format_envelope_time(crate::UnixMicros::new(86_399_999_999)),
+        Some("23:59:59Z".into())
+    );
+    assert_eq!(
+        super::format_envelope_time(crate::UnixMicros::default()),
+        None
+    );
+    assert!(
+        crate::ContextAttributes::default()
+            .insert("time", "forged")
+            .is_err()
+    );
+}
+
 /// Semantic kinds remain aligned with the shared registry, and hostile headers
 /// or payload closes cannot escape an authenticated source boundary.
 #[test]

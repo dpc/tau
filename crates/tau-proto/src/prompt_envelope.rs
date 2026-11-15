@@ -51,6 +51,24 @@ pub enum SemanticEnvelope {
 }
 
 impl SemanticEnvelope {
+    /// Render this authenticated family at its original admission time.
+    #[must_use]
+    pub fn render_at(self, time: crate::UnixMicros, body: &str) -> String {
+        self.family().with_time(self.render(body), time)
+    }
+
+    /// Render authenticated metadata at its original admission time.
+    #[must_use]
+    pub fn render_fields_at(
+        self,
+        time: crate::UnixMicros,
+        headers: &[(&str, String)],
+        body: &str,
+    ) -> String {
+        self.family()
+            .with_time(self.render_fields(headers, body), time)
+    }
+
     /// Select the registered family from typed harness provenance, not text.
     #[must_use]
     pub const fn family(self) -> RegisteredPayloadEnvelope {
@@ -263,6 +281,31 @@ pub struct RegisteredPayloadEnvelope {
 }
 
 impl RegisteredPayloadEnvelope {
+    /// Add a known admission time to bytes produced by this registered
+    /// serializer.
+    ///
+    /// This is not a payload classifier: callers must already own the typed
+    /// family and its serialized outer frame. Unknown historical time is
+    /// omitted.
+    #[must_use]
+    pub fn with_time(self, rendered: String, time: crate::UnixMicros) -> String {
+        let Some(time) = format_envelope_time(time) else {
+            return rendered;
+        };
+        let prefix = format!("<{}", self.name);
+        assert!(
+            rendered.starts_with(&prefix),
+            "registered serializer opening"
+        );
+        let mut output = String::with_capacity(rendered.len() + 18);
+        output.push_str(&prefix);
+        output.push_str(" time=\"");
+        output.push_str(&time);
+        output.push('"');
+        output.push_str(&rendered[prefix.len()..]);
+        output
+    }
+
     /// Frame a body using this family's registered delimiters and exact-close
     /// escaping, without attributes.
     #[must_use]
@@ -285,10 +328,35 @@ impl RegisteredPayloadEnvelope {
         escape_exact_sentinel_close(body, self.exact_close, self.visible_close)
     }
 
+    /// Remove only this family's leading, well-formed timestamp for
+    /// presentation inspection. This neither recognizes provenance nor
+    /// traverses payload text.
+    #[must_use]
+    pub fn without_time(self, text: &str) -> Cow<'_, str> {
+        let prefix = format!("<{} time=\"", self.name);
+        if let Some(rest) = text.strip_prefix(&prefix)
+            && rest.as_bytes().get(9) == Some(&b'"')
+            && rest[..9]
+                .bytes()
+                .enumerate()
+                .all(|(index, byte)| match index {
+                    2 | 5 => byte == b':',
+                    8 => byte == b'Z',
+                    _ => byte.is_ascii_digit(),
+                })
+        {
+            Cow::Owned(format!("<{}{}", self.name, &rest[10..]))
+        } else {
+            Cow::Borrowed(text)
+        }
+    }
+
     /// Return whether text is exactly one lexically closed instance of this
-    /// family.
+    /// family. Presentation matching does not establish source authority.
     #[must_use]
     pub fn matches_whole(self, text: &str) -> bool {
+        let untimed = self.without_time(text);
+        let text = untimed.as_ref();
         if let PayloadEnvelopeOpening::Attributed(prefix) = self.opening
             && let Some(attributes) = text
                 .strip_prefix(prefix)
@@ -393,6 +461,22 @@ impl RegisteredPayloadEnvelope {
         }
         output.push_str(self.exact_close);
     }
+}
+
+/// Format a known UTC admission time, discarding subsecond precision and date.
+///
+/// Zero is the journal's explicit unknown historical timestamp, not midnight.
+#[must_use]
+pub fn format_envelope_time(time: crate::UnixMicros) -> Option<String> {
+    let seconds = time.get() / 1_000_000;
+    (time.get() != 0).then(|| {
+        format!(
+            "{:02}:{:02}:{:02}Z",
+            seconds / 3_600 % 24,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    })
 }
 
 /// Why a registered attributed envelope could not be rendered.

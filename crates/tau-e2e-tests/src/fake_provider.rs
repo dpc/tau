@@ -2844,7 +2844,7 @@ impl FakeState {
                         )) || !prompt.context.flatten_iter().any(|item| {
                     matches!(item,
                         ContextItem::Message(item) if item.content.iter().any(|part| matches!(part,
-                            ContentPart::Text { text } if text.starts_with("<cli_message reply_mode=\"")
+                            ContentPart::Text { text } if crate::context_presentation::without_envelope_time(text).starts_with("<cli_message reply_mode=\"")
                                 && tau_proto::SemanticEnvelope::CliMessage.family().matches_whole(text)
                         ))
                     )
@@ -4803,7 +4803,7 @@ fn provider_texts(prompt: &tau_proto::AgentPromptCreated, roles: &[ContextRole])
                     .map(|part| match part {
                         ContentPart::Text { text }
                         | ContentPart::SyntheticCompactionSummary { text }
-                        | ContentPart::HarnessInternalText { text, .. } => text,
+                        | ContentPart::HarnessInternalText { text, .. } => crate::context_presentation::without_envelope_time(&text).into_owned(),
                         ContentPart::UrlCitation { .. } | ContentPart::CitationMetadataInvalid => {
                             String::new()
                         }
@@ -4857,12 +4857,12 @@ fn validate_output_length_continuation_context(
             item,
             ContextItem::Message(message)
                 if message.role == ContextRole::User
-                    && message.content.iter().map(|part| match part {
+                    && crate::context_presentation::without_envelope_time(&message.content.iter().map(|part| match part {
                         ContentPart::Text { text }
                         | ContentPart::SyntheticCompactionSummary { text }
                         | ContentPart::HarnessInternalText { text, .. } => text.as_str(),
                         ContentPart::UrlCitation { .. } | ContentPart::CitationMetadataInvalid => "",
-                    }).collect::<String>()
+                    }).collect::<String>())
                         == project_fixture_human_ui_user_prompt(user_text)
         )
     });
@@ -4882,12 +4882,12 @@ fn validate_output_length_continuation_context(
             item,
             ContextItem::Message(message)
                 if message.role == ContextRole::System
-                    && message.content.iter().map(|part| match part {
+                    && crate::context_presentation::without_envelope_time(&message.content.iter().map(|part| match part {
                         ContentPart::Text { text }
                         | ContentPart::SyntheticCompactionSummary { text }
                         | ContentPart::HarnessInternalText { text, .. } => text.as_str(),
                         ContentPart::UrlCitation { .. } | ContentPart::CitationMetadataInvalid => "",
-                    }).collect::<String>() == instruction_text
+                    }).collect::<String>()) == instruction_text
         )
     });
     let exact_order = matches!(
@@ -4964,6 +4964,8 @@ fn project_fixture_human_ui_user_prompt(text: &str) -> String {
 
 /// Match either raw non-HumanUi text or fixture-authored HumanUi projection.
 fn fixture_user_text_matches(actual: &str, expected: &str) -> bool {
+    let actual = crate::context_presentation::without_envelope_time(actual);
+    let actual = actual.as_ref();
     actual == expected
         || actual == tau_proto::SemanticEnvelope::AgentContext.render(expected)
         || actual == project_fixture_human_ui_user_prompt(expected)

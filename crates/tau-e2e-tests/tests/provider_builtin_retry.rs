@@ -579,7 +579,7 @@ fn assert_qwen_round_two(
             "content": "restart succeeded"
         }
     ]);
-    assert_eq!(continuation.body["messages"], expected);
+    assert_eq!(untimed_request_messages(continuation), expected);
     Ok(())
 }
 
@@ -650,7 +650,7 @@ fn assert_qwen_round_three(
             "content": "restart succeeded"
         }
     ]);
-    assert_eq!(continuation.body["messages"], expected);
+    assert_eq!(untimed_request_messages(continuation), expected);
     Ok(())
 }
 
@@ -1168,6 +1168,27 @@ fn assert_chat_request(request: &CapturedChatRequest) -> Result<(), Box<dyn std:
     Ok(())
 }
 
+/// Compare stable fixture content without erasing timestamps from the capture.
+/// Assistant and tool payloads remain byte-exact, including literal markup.
+fn untimed_request_messages(request: &CapturedChatRequest) -> serde_json::Value {
+    let mut messages = request.body["messages"].clone();
+    if let Some(messages) = messages.as_array_mut() {
+        for message in messages {
+            if matches!(
+                message["role"].as_str(),
+                Some("user" | "system" | "developer")
+            ) && let Some(text) = message["content"].as_str()
+            {
+                message["content"] =
+                    tau_e2e_tests::context_presentation::without_envelope_time(text)
+                        .into_owned()
+                        .into();
+            }
+        }
+    }
+    messages
+}
+
 /// Requires exactly the task followed by built-in discovery at the adapter's
 /// expected wire role (System normally, User for Qwen's scoped fallback).
 fn assert_one_user_turn(
@@ -1175,7 +1196,8 @@ fn assert_one_user_turn(
     expected_prompt: &str,
     discovery_wire_role: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let messages = request.body["messages"]
+    let untimed = untimed_request_messages(request);
+    let messages = untimed
         .as_array()
         .ok_or("Chat Completions request omitted messages")?;
     let expected_content = format!("<user source=\"ui\">{expected_prompt}</user>");
@@ -1195,7 +1217,8 @@ fn assert_one_user_turn(
 fn assert_completed_p1_context(
     request: &CapturedChatRequest,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let messages = request.body["messages"]
+    let untimed = untimed_request_messages(request);
+    let messages = untimed
         .as_array()
         .ok_or("Chat Completions request omitted messages")?;
     let conversational = messages

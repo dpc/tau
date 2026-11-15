@@ -5576,6 +5576,10 @@ pub struct PromptToolsRef {
 /// response path. Semantic journals must never persist this payload.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentPromptCreated {
+    /// Admission time of the original standalone transaction for summary
+    /// framing. Missing historical clocks remain unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_time: Option<crate::UnixMicros>,
     /// Provisional local-summary attempts, outside original transcript context.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_summary_continuation: Vec<crate::LocalSummaryContinuationStep>,

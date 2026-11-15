@@ -53,6 +53,17 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Unpublished source SDK 0.41.0: envelope admission times
+
+Protocol 25.6 adds optional summary-request admission time and defaulted
+continuation admission time. Providers use these clocks to render stable UTC
+envelope attributes rather than stamping retries with the current time.
+Rust consumers must initialize `AgentPromptCreated.summary_time` and
+`LocalSummaryContinuationStep.recorded_at` when rebuilt. Rendered envelopes omit
+unknown clocks. The source versions of `dpc-tau-proto` and `dpc-tau-client` are
+0.41.0, with an exact internal proto dependency. This source change does not
+publish packages or activate a runtime.
+
 ### Published SDK 0.38.0: contextual edit projection
 
 `dpc-tau-proto` and `dpc-tau-client` **0.38.0** keep protocol **25.2**

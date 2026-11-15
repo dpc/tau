@@ -406,6 +406,7 @@ fn lazy_event_broadcast_skips_payload_without_candidate() {
             tools: Vec::new(),
             tools_ref: None,
             local_summary_continuation: Vec::new(),
+            summary_time: None,
             hosted_tools: Vec::new(),
             model: "test/model".parse().expect("model"),
             model_params: Default::default(),

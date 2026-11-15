@@ -1759,6 +1759,7 @@ fn prompt() -> tau_proto::AgentPromptCreated {
         tools: Vec::new(),
         tools_ref: None,
         local_summary_continuation: Vec::new(),
+        summary_time: None,
         hosted_tools: Vec::new(),
         model: "test/model".parse().expect("model id"),
         model_params: tau_proto::ModelParams::default(),
@@ -3638,6 +3639,7 @@ fn local_summary_length_replay_preserves_attempt_boundaries() {
         created
             .local_summary_continuation
             .push(tau_proto::LocalSummaryContinuationStep {
+                recorded_at: tau_proto::UnixMicros::default(),
                 response: tau_proto::AssistantResponseBlock {
                     provider_response_id: None,
                     backend: None,

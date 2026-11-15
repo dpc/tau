@@ -1141,6 +1141,7 @@ fn clean_empty_summary_tail_completes_retained_narrative() {
         "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
         |prompt| {
             prompt.local_summary_continuation = vec![tau_proto::LocalSummaryContinuationStep {
+                recorded_at: tau_proto::UnixMicros::default(),
                 response: tau_proto::AssistantResponseBlock {
                     provider_response_id: first.provider_response_id,
                     backend: first.backend,
@@ -1246,6 +1247,7 @@ fn run_scripted_summary_attempt(
         tools: Vec::new(),
         tools_ref: None,
         local_summary_continuation: Vec::new(),
+        summary_time: None,
         hosted_tools: Vec::new(),
         model: tau_proto::ModelId::new(tau_proto::ProviderName::new("local"), model.id.clone()),
         model_params: tau_proto::ModelParams::default(),

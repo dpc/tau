@@ -2315,7 +2315,8 @@ fn nested_message_and_input_wait_drain_both_publish_idle_dispatches() {
             .iter()
             .filter(|item| {
                 text_part(item).is_some_and(|text| {
-                    text.contains(&format!("<agent_message sender=\"{sender_id}\">"))
+                    without_context_time(text)
+                        .contains(&format!("<agent_message sender=\"{sender_id}\">"))
                         && text.contains(BODY)
                 })
             })
@@ -3099,7 +3100,7 @@ fn agent_watch_response_uses_distinct_canonical_projection() {
         .filter_map(text_part)
         .find(|text| text.contains("event=\"response\""))
         .expect("canonical watch response");
-    assert!(text.contains(&format!(
+    assert!(without_context_time(text).contains(&format!(
         "<agent_update agent=\"{recipient_id}\" event=\"response\""
     )));
     assert!(text.contains(">done <response>&</response> payload ></agent_update>"));
@@ -3308,7 +3309,7 @@ fn user_prompt_to_watched_agent_notifies_watchers_with_prompt_markup() {
         .filter_map(text_part)
         .find(|text| text.contains("event=\"prompt\""))
         .expect("canonical prompt notification");
-    assert!(text.contains(&format!(
+    assert!(without_context_time(text).contains(&format!(
         "<agent_update agent=\"{watched_id}\" event=\"prompt\""
     )));
     assert!(text.contains(">please continue <now>&</now> ></agent_update>"));
@@ -4704,7 +4705,7 @@ fn external_agent_message_request_publishes_received_projection() {
     .flatten();
     assert!(context.iter().any(|item| {
         text_part(item).is_some_and(|text| {
-            text.contains(
+            without_context_time(text).contains(
                 "<peer_message sender_session=\"other-session\" sender_agent=\"sender_agent\">",
             ) && text.contains("hello from outside")
         })
@@ -5281,7 +5282,7 @@ fn agent_message_interrupts_recipient_active_wait() {
         .expect("message wake prompt");
     assert!(prompt.context.flatten().iter().any(|item| {
         text_part(item).is_some_and(|text| {
-            text.contains("<agent_message sender=\"manager\">")
+            without_context_time(text).contains("<agent_message sender=\"manager\">")
                 && text.contains("please stop waiting")
         })
     }));

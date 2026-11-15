@@ -1768,7 +1768,14 @@ fn assert_exact_text_message(
     let [tau_proto::ContentPart::Text { text: actual }] = message.content.as_slice() else {
         panic!("expected one typed text part, got {:?}", message.content);
     };
-    assert_eq!(actual, text);
+    if role == tau_proto::ContextRole::Assistant {
+        assert_eq!(actual, text);
+    } else {
+        assert_eq!(
+            tau_e2e_tests::context_presentation::without_envelope_time(actual),
+            text
+        );
+    }
 }
 
 /// Requires the cold-resume journal suffix to add exactly one correlated

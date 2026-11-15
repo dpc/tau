@@ -11,6 +11,7 @@
 
 use std::{env as path_std_env, io as path_std_io};
 
+pub mod context_presentation;
 mod deterministic_fixture;
 mod durable_session_snapshot;
 mod durable_snapshot;

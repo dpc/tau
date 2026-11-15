@@ -8,6 +8,14 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 25.6 and source SDK 0.41.0 add optional
+`AgentPromptCreated.summary_time` and defaulted
+`LocalSummaryContinuationStep.recorded_at` for stable summary-envelope clocks.
+Older providers may omit these presentation timestamps; absent historical clocks
+remain unknown. Rust consumers must initialize the added fields when rebuilt.
+Routing, retry, journal framing and authority semantics remain unchanged. This
+revision does not publish packages or activate a runtime.
+
 Protocol 25.5 adds the UI-only `"when_quiescent"` delivery policy to
 `UiPromptSubmitted`. Its existing optional duration wire shape and omitted-advice
 defaults remain valid. New interactive UIs queue with this policy or submit with

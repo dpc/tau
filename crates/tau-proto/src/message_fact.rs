@@ -727,6 +727,14 @@ impl<Publisher> MessageSent<Publisher> {
 pub fn project_message_fact(
     event: &Event,
 ) -> Option<Result<MessageFactProjection, MessageProjectionFailure>> {
+    project_message_fact_at(event, crate::UnixMicros::default())
+}
+
+/// Project a canonical fact with its journal admission time, including quotes.
+pub fn project_message_fact_at(
+    event: &Event,
+    time: crate::UnixMicros,
+) -> Option<Result<MessageFactProjection, MessageProjectionFailure>> {
     let view = MessageFactView::from_event(event)?;
     if let MessageFactView::Delivered(fact) = &view {
         let duplicate_connection = fact.connection_id.is_some()
@@ -797,9 +805,9 @@ pub fn project_message_fact(
     }
     let reply = view.reply_context();
     let reply_attributes = reply.map(render_reply_attributes);
-    let rendered = render_message_fact(&view, reply_attributes.as_deref());
+    let rendered = render_message_fact(&view, reply_attributes.as_deref(), time);
     let quote = reply
-        .and_then(render_quoted_message)
+        .and_then(|reply| render_quoted_message_at(reply, time))
         .filter(|quote| quote.len() + reply_attributes.as_ref().map_or(0, String::len) <= 4_096)
         .filter(|quote| {
             !matches!(view, MessageFactView::Edited(_))
@@ -1032,10 +1040,14 @@ pub(crate) fn valid_display(value: &str) -> bool {
 }
 
 /// Render one validated fact with centralized visible Unicode and XML escaping.
-fn render_message_fact(view: &MessageFactView<'_>, reply_attributes: Option<&str>) -> String {
+fn render_message_fact(
+    view: &MessageFactView<'_>,
+    reply_attributes: Option<&str>,
+    time: crate::UnixMicros,
+) -> String {
     // Keep this common transport-neutral projection aligned with
     // SPEC-external-message-reports-and-facts.
-    let mut output = String::from("<message");
+    let mut output = MESSAGE_PAYLOAD_ENVELOPE.with_time(String::from("<message"), time);
     if let Some(event_name) = view.event_name() {
         push_attribute(&mut output, "event", event_name);
     }
@@ -1127,7 +1139,7 @@ fn render_message_fact(view: &MessageFactView<'_>, reply_attributes: Option<&str
         // Keep the established metadata when it fits. Large optional provenance
         // must not turn a short edit into an unbounded notification.
         if output.len() > EDIT_NOTIFICATION_MAX_BYTES - 2_048 {
-            output = String::from("<message");
+            output = MESSAGE_PAYLOAD_ENVELOPE.with_time(String::from("<message"), time);
             push_attribute(&mut output, "event", "edited");
             push_attribute(&mut output, "publisher", view.publisher().as_str());
             push_attribute(
@@ -1213,7 +1225,11 @@ fn render_reply_attributes(reply: &crate::MessageReplyContext) -> String {
 
 /// Render a supplied parent body as a second text part, not a delivery or
 /// speaker.
-pub(crate) fn render_quoted_message(reply: &crate::MessageReplyContext) -> Option<String> {
+/// Include the delivery clock in the quote's complete rendered-byte budget.
+pub(crate) fn render_quoted_message_at(
+    reply: &crate::MessageReplyContext,
+    time: crate::UnixMicros,
+) -> Option<String> {
     let text = reply.text.as_deref().filter(|text| !text.is_empty())?;
     let visible = visible_escape_message_body(text);
     let envelope = crate::QUOTED_MESSAGE_PAYLOAD_ENVELOPE;
@@ -1221,7 +1237,7 @@ pub(crate) fn render_quoted_message(reply: &crate::MessageReplyContext) -> Optio
     if body.len() > 2_048 {
         return None;
     }
-    let mut output = String::from("<quoted_message");
+    let mut output = envelope.with_time(String::from("<quoted_message"), time);
     push_reply_reference(
         &mut output,
         reply.reference.as_ref(),

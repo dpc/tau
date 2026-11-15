@@ -29,6 +29,7 @@ impl CodexRuntime {
         logical_attempt: LogicalAttempt,
         config: &ResolvedConfig,
         request: &Prompt<'_>,
+        summary_time: tau_proto::UnixMicros,
         abort: &mut impl TurnAbort,
     ) -> CompactOutcome {
         let mut trace = private_trace::AttemptTrace::selected_for_capture(
@@ -52,7 +53,9 @@ impl CodexRuntime {
             return outcome;
         }
         let mut context = request.context.clone();
-        if let Err(error) = local_summary_compaction::replace_trailing_trigger(&mut context) {
+        if let Err(error) =
+            local_summary_compaction::replace_trailing_trigger_at(&mut context, summary_time)
+        {
             let outcome = invalid_output(LlmError::InvalidResponse(error.to_owned()), false);
             finish_local_timing(
                 &mut trace,

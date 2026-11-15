@@ -19,6 +19,7 @@ fn prompt() -> AgentPromptCreated {
         tools: Vec::new(),
         tools_ref: None,
         local_summary_continuation: Vec::new(),
+        summary_time: None,
         hosted_tools: Vec::new(),
         model: "grok/test-model".parse().expect("model"),
         model_params: ModelParams::default(),

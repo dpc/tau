@@ -1161,6 +1161,7 @@ fn full_prompt_debug_projection_is_fixed_shape_and_content_free() {
         }],
         tools_ref: None,
         local_summary_continuation: Vec::new(),
+        summary_time: None,
         hosted_tools: Vec::new(),
         model: "chatgpt/gpt-5.6-sol".parse().expect("model"),
         model_params: tau_proto::ModelParams::default(),

@@ -1,5 +1,10 @@
 # ARCH-tau-proto: tau-proto architecture
 
+Protocol 25.6 carries original standalone-summary admission clocks to providers.
+The registered envelope serializer formats UTC timestamps. Journal-derived
+projection supplies the clock and omits unknown historical times. See
+[SPEC-context-output-formatting](../../tau-harness/specs/SPEC-context-output-formatting.md).
+
 Protocol 25.5 extends only UI prompt advice with a typed `WhenQuiescent` policy,
 encoded as `"when_quiescent"` alongside the unchanged untagged duration wire shape.
 The harness owns current scheduling eligibility; the protocol does not persist

@@ -3280,7 +3280,7 @@ fn internal_ui_input_preserves_peer_endpoint_ownership() {
         &item,
         ContextItem::Message(message)
             if message.role == tau_proto::ContextRole::User
-                && text_part(&item) == Some("<user source=\"ui\">internal UI content</user>")
+                && text_part(&item).map(without_context_time).as_deref() == Some("<user source=\"ui\">internal UI content</user>")
     )));
     let records = h
         .session_runtime

@@ -9074,7 +9074,10 @@ where
         agent_prompt_id,
         execution.logical_attempt,
         config,
-        request,
+        tau_provider_codex::CompactPrompt {
+            request,
+            summary_time: prompt.summary_time.unwrap_or_default(),
+        },
         retry_ctx,
         &mut |count| progress.emit(count, &target, writer, Instant::now()),
     );
@@ -9087,6 +9090,7 @@ where
             execution.logical_attempt,
             config,
             request,
+            prompt.summary_time.unwrap_or_default(),
             retry_ctx,
         )
     });

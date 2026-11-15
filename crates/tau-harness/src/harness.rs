@@ -2036,6 +2036,9 @@ pub struct Harness {
 #[cfg(any(test, feature = "echo-agent"))]
 fn decode_echo_user_prompt(text: &str) -> String {
     let delegate = tau_proto::SemanticEnvelope::AgentContext.family();
+    let text = delegate.without_time(text);
+    let text = tau_proto::USER_PAYLOAD_ENVELOPE.without_time(&text);
+    let text = text.as_ref();
     if let tau_proto::PayloadEnvelopeOpening::Fixed(open) = delegate.opening
         && let Some(body) = text
             .strip_prefix(open)

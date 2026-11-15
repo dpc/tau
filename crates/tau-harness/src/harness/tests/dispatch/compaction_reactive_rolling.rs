@@ -107,6 +107,15 @@ fn local_summary_length_chain_replays_then_retreats_original_prefix() {
     }
     let continuation = read_nth_prompt_created(&h, 3);
     assert_eq!(continuation.local_summary_continuation.len(), 2);
+    assert!(original.summary_time.is_some_and(|time| time.get() != 0));
+    assert_eq!(continuation.summary_time, original.summary_time);
+    for step in &continuation.local_summary_continuation {
+        assert_ne!(step.recorded_at.get(), 0);
+        assert_eq!(
+            step.steer,
+            tau_proto::local_summary_continuation_steer_at(step.recorded_at)
+        );
+    }
     let events = event_log_events(&h);
     assert!(
         !events
@@ -137,6 +146,14 @@ fn local_summary_length_chain_replays_then_retreats_original_prefix() {
         .snapshot_agent_events_for_test(continuation.agent_id.as_str())
         .expect("records");
     let cold = tau_core::AgentTree::from_events(continuation.agent_id.clone(), &records);
+    assert_eq!(
+        cold.summary_request_time(&continuation.agent_prompt_id),
+        original.summary_time
+    );
+    assert_eq!(
+        cold.local_summary_continuation_steps(&continuation.agent_prompt_id),
+        continuation.local_summary_continuation
+    );
     assert_eq!(
         cold.local_summary_continuation_responses(&continuation.agent_prompt_id),
         tree.local_summary_continuation_responses(&continuation.agent_prompt_id),

@@ -1525,7 +1525,7 @@ fn resumed_lost_background_tool_gets_error_and_wait_returns() {
         .flatten()
         .iter()
         .position(|item| {
-            text_part(item)
+            text_part(item).map(without_context_time).as_deref()
                 == Some(
                     tau_proto::SemanticEnvelope::SessionNotice
                         .render(&notice)

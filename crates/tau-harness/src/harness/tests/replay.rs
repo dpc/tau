@@ -735,7 +735,7 @@ fn live_message_fact_projection_activates_only_valid_incoming_facts() {
                             && matches!(
                                 message.content.first(),
                                 Some(tau_proto::ContentPart::Text { text })
-                                    if text.contains("<message publisher=")
+                                    if without_context_time(text).contains("<message publisher=")
                             )
                 ))
         )
@@ -1103,7 +1103,7 @@ fn live_message_fact_waits_for_tool_result_placement_before_single_wake() {
                     if matches!(
                         message.content.first(),
                         Some(ContentPart::Text { text })
-                            if text.contains("<message publisher=")
+                            if without_context_time(text).contains("<message publisher=")
                     )
             )
         })
@@ -1319,7 +1319,7 @@ fn assert_message_fact_replay_rebuilds_uncovered_wake(
         assert!(text.contains("message_ref=\"m1\""));
     } else {
         assert_eq!(
-            text,
+            without_context_time(text).as_ref(),
             &format!(
                 "<message publisher=\"bridge\"{references} sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"general\" content_trust=\"external\">\npersisted message\nhttps://example.com/issue/1\n</message>"
             )
@@ -1452,7 +1452,7 @@ fn received_agent_message_replay_restores_context_and_activation() {
                 if matches!(
                     content.first(),
                     Some(tau_proto::ContentPart::Text { text })
-                        if text == "<agent_message sender=\"manager\">persisted <message>& body</agent_message>"
+                        if without_context_time(text) == "<agent_message sender=\"manager\">persisted <message>& body</agent_message>"
                 )
         )
     }));
@@ -3487,6 +3487,7 @@ fn ui_observer_replays_requested_durable_facts_but_not_transient_progress() {
             tools: Vec::new(),
             tools_ref: None,
             local_summary_continuation: Vec::new(),
+            summary_time: None,
             hosted_tools: Vec::new(),
             model: "test/model".parse().expect("model id"),
             model_params: Default::default(),
@@ -4160,7 +4161,9 @@ fn resumed_peer_messages_use_persisted_notice_snapshots() {
         })
         .filter_map(|part| match part {
             tau_proto::ContentPart::Text { text } if text.starts_with("<peer_message ") => {
-                Some(text.as_str())
+                let outer = without_context_time(text);
+                let (opening, body) = outer.split_once('>').expect("peer opening");
+                Some(format!("{opening}>{}", without_context_time(body)))
             }
             _ => None,
         })

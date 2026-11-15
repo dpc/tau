@@ -478,7 +478,7 @@ fn configured_notice_and_data_keep_distinct_authority() {
                 && matches!(item,
                 tau_proto::ContextItem::Message(message) if message.content.iter().any(|part| {
                     matches!(part, tau_proto::ContentPart::Text { text }
-                        if text.starts_with("<extension_output publisher=\"requester\">")
+                        if without_context_time(text).starts_with("<extension_output publisher=\"requester\">")
                             && text.contains("classification sentinel"))
                 }))
         }));

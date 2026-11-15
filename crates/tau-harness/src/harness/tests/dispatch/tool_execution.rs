@@ -983,7 +983,7 @@ fn queued_prompt_is_steered_into_next_round_after_tool_result() {
                 assert!(
                     user_texts
                         .iter()
-                        .any(|t| t == "<user source=\"ui\">redirect</user>"),
+                        .any(|t| without_context_time(t) == "<user source=\"ui\">redirect</user>"),
                     "next-round prompt should fold the steered message into messages; \
                      user texts were {user_texts:?}",
                 );
@@ -1003,7 +1003,7 @@ fn queued_prompt_is_steered_into_next_round_after_tool_result() {
                         ContextItem::Message(MessageItem {
                             role: ContextRole::User,
                             ..
-                        }) if text_part(item) == Some("<user source=\"ui\">redirect</user>")
+                        }) if text_part(item).map(without_context_time).as_deref() == Some("<user source=\"ui\">redirect</user>")
                     )
                 });
                 assert!(
@@ -1733,7 +1733,8 @@ fn message_tool_to_agent_uses_canonical_projection_and_payload_free_wake() {
         .flatten();
     assert!(context.iter().any(|item| {
         text_part(item).is_some_and(|text| {
-            text.contains(&format!("<agent_message sender=\"{recipient_id}\">"))
+            without_context_time(text)
+                .contains(&format!("<agent_message sender=\"{recipient_id}\">"))
                 && text.contains(">secret <message>&</message> payload ></agent_message>")
         })
     }));
@@ -5071,7 +5072,7 @@ fn non_tool_start_agent_request_starts_fresh_agent_branch() {
             ContextItem::Message(MessageItem {
                 role: ContextRole::User,
                 ..
-            }) if text_part(item)
+            }) if text_part(item).map(without_context_time).as_deref()
                 == Some(tau_proto::SemanticEnvelope::AgentContext.render("Summarize in one sentence.").as_str())
         )
     });

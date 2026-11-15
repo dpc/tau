@@ -12,6 +12,9 @@ pub const LOCAL_SUMMARY_CONTINUATION_INSTRUCTION: &str = "The previous summary r
 /// steer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalSummaryContinuationStep {
+    /// Admission clock of the transaction that requested this continuation.
+    #[serde(default)]
+    pub recorded_at: crate::UnixMicros,
     /// Exactly one prior attempt, retaining native reasoning/prose grouping.
     pub response: AssistantResponseBlock,
     /// Shared-envelope instruction assembled by the harness, not the adapter.
@@ -21,18 +24,20 @@ pub struct LocalSummaryContinuationStep {
 /// Assemble the fixed harness-authored steer through the registered family.
 #[must_use]
 pub fn local_summary_continuation_steer() -> UserInputBlock {
+    local_summary_continuation_steer_at(crate::UnixMicros::default())
+}
+
+/// Render a continuation at its durable transaction's admission time.
+#[must_use]
+pub fn local_summary_continuation_steer_at(time: crate::UnixMicros) -> UserInputBlock {
     let envelope = crate::SemanticEnvelope::SummaryContinuation.family();
-    let crate::PayloadEnvelopeOpening::Fixed(open) = envelope.opening else {
-        unreachable!("internal payload has a fixed opening");
-    };
     UserInputBlock {
         items: vec![crate::ContextItem::Message(crate::MessageItem {
             role: crate::ContextRole::System,
             content: vec![crate::ContentPart::Text {
-                text: format!(
-                    "{open}\n{}\n{}",
-                    envelope.escape_body(LOCAL_SUMMARY_CONTINUATION_INSTRUCTION),
-                    envelope.exact_close,
+                text: envelope.with_time(
+                    envelope.render(&format!("\n{LOCAL_SUMMARY_CONTINUATION_INSTRUCTION}\n")),
+                    time,
                 ),
             }],
             phase: None,

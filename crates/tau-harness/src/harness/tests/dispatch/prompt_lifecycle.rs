@@ -2563,7 +2563,12 @@ fn successful_wait_preemption_installs_replacement_before_queued_activation() {
         .map(str::to_owned)
         .collect();
     assert!(continuation_text.contains(&"replacement summary".to_owned()));
-    assert!(continuation_text.contains(&crate::internal_envelope::frame("queued after compact"),));
+    assert!(
+        continuation_text
+            .iter()
+            .any(|text| without_context_time(text)
+                == crate::internal_envelope::frame("queued after compact"))
+    );
     assert_no_message(&mut requesting_ui);
     assert_no_message(&mut observer);
     assert!(

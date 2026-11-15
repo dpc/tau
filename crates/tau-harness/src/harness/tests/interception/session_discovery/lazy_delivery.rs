@@ -75,7 +75,8 @@ fn discovery_initial_delivery_is_lazy_and_preserves_source_authority() {
         assert!(
         first.context.flatten().iter().any(|item| matches!(item,
             tau_proto::ContextItem::Message(message)
-                if message.role == (*authority).into() && message.content == vec![tau_proto::ContentPart::Text { text: text.clone() }]
+                if message.role == (*authority).into() && matches!(message.content.as_slice(),
+                    [tau_proto::ContentPart::Text { text: candidate }] if without_context_time(candidate) == text.as_str())
         )),
         "each discovery envelope has its own generic text carrier"
       );
@@ -97,7 +98,7 @@ fn discovery_initial_delivery_is_lazy_and_preserves_source_authority() {
     assert_eq!(prompt_created_count(&h), 2);
     let second = read_nth_prompt_created(&h, 1);
     let text = serde_json::to_string(&second.context).expect("context");
-    assert_eq!(text.matches("<skills>").count(), 2);
+    assert_eq!(text.matches("<skills ").count(), 2);
     assert_eq!(text.matches("<agents_md ").count(), 1);
     h.shutdown().expect("shutdown");
 }

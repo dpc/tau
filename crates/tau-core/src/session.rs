@@ -337,6 +337,10 @@ struct ProviderWindowIndex {
 /// Complete non-persisted query indexes rebuilt by agent-journal replay.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct AgentTreeIndexes {
+    /// Admission clocks by journal occurrence, including inputs whose
+    /// transcript placement is deferred. Synthetic and historical unknown
+    /// clocks are zero.
+    recorded_at_by_event_seq: Vec<UnixMicros>,
     /// Output cursors and recovery references, independent of provider
     /// compaction.
     tool_outputs: HashMap<tau_proto::ToolCallRef, ToolOutputState>,
@@ -469,12 +473,16 @@ impl PendingToolContextEntry {
     }
 
     /// Materialize the background/historical envelope only after placement.
-    fn into_entry(self) -> AgentEntry {
+    fn into_entry(self, time: UnixMicros) -> AgentEntry {
         match self {
             Self::Context(entry) => *entry,
-            Self::Output(update) => {
-                AgentTree::user_text_input_entry(update.render(), &[], None, false, true)
-            }
+            Self::Output(update) => AgentTree::user_text_input_entry(
+                tau_proto::TAU_TOOL_OUTPUT_PAYLOAD_ENVELOPE.with_time(update.render(), time),
+                &[],
+                None,
+                false,
+                true,
+            ),
         }
     }
 }
@@ -581,8 +589,15 @@ impl AgentEventParent {
 /// One node in the agent tree.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentNode {
+    /// Stable admission time of this occurrence, not its deferred placement
+    /// time.
+    #[serde(default)]
+    pub recorded_at: UnixMicros,
+    /// Identity in this transcript tree.
     pub id: NodeId,
+    /// Preceding node on this branch.
     pub parent_id: Option<NodeId>,
+    /// Canonical transcript content and provenance.
     pub entry: AgentEntry,
 }
 
@@ -842,6 +857,8 @@ pub struct OutputLengthTerminalIncomplete {
 /// Validated durable state for one standalone compaction transaction.
 #[derive(Clone, Debug, PartialEq)]
 struct CompactionTransactionFold {
+    /// Immutable wall clock of this transaction's admitted start.
+    recorded_at: UnixMicros,
     /// Immutable active-window head from the durable start's publication
     /// parent.
     active_head: AgentHead,
@@ -1177,6 +1194,18 @@ impl AgentTree {
         &self,
         prompt_id: &tau_proto::AgentPromptId,
     ) -> Vec<tau_proto::AssistantResponseBlock> {
+        self.local_summary_continuation_steps(prompt_id)
+            .into_iter()
+            .map(|step| step.response)
+            .collect()
+    }
+
+    /// Rebuild each continuation with its own durable request admission time.
+    #[must_use]
+    pub fn local_summary_continuation_steps(
+        &self,
+        prompt_id: &tau_proto::AgentPromptId,
+    ) -> Vec<tau_proto::LocalSummaryContinuationStep> {
         let Some(mut transaction) = self
             .compaction_transactions
             .values()
@@ -1198,16 +1227,37 @@ impl AgentTree {
             let Some(incomplete) = &failed.incomplete_response else {
                 break;
             };
-            responses.push(tau_proto::AssistantResponseBlock {
-                provider_response_id: incomplete.provider_response_id.clone(),
-                backend: Some(incomplete.backend.clone()),
-                output_items: incomplete.output_items.clone(),
-                usage: incomplete.usage.clone(),
+            responses.push(tau_proto::LocalSummaryContinuationStep {
+                recorded_at: transaction.recorded_at,
+                steer: tau_proto::local_summary_continuation_steer_at(transaction.recorded_at),
+                response: tau_proto::AssistantResponseBlock {
+                    provider_response_id: incomplete.provider_response_id.clone(),
+                    backend: Some(incomplete.backend.clone()),
+                    output_items: incomplete.output_items.clone(),
+                    usage: incomplete.usage.clone(),
+                },
             });
             transaction = previous;
         }
         responses.reverse();
         responses
+    }
+
+    /// Keep the first summary request's clock stable across output
+    /// continuations.
+    #[must_use]
+    pub fn summary_request_time(&self, prompt_id: &tau_proto::AgentPromptId) -> Option<UnixMicros> {
+        let mut transaction = self
+            .compaction_transactions
+            .values()
+            .find(|transaction| &transaction.started.compact_prompt_id == prompt_id)?;
+        while let tau_proto::StandaloneCompactionTrigger::AutomaticOutputLengthContinuation {
+            failed_transaction_id,
+        } = &transaction.started.trigger
+        {
+            transaction = self.compaction_transactions.get(failed_transaction_id)?;
+        }
+        (transaction.recorded_at.get() != 0).then_some(transaction.recorded_at)
     }
     /// Return the immutable provider window captured by a standalone start,
     /// independently of whether that request owes an inference continuation.
@@ -2752,6 +2802,7 @@ impl AgentTree {
             });
         }
         self.nodes.push(AgentNode {
+            recorded_at: self.recorded_at_for_event(self.next_event_seq),
             id,
             parent_id: parent,
             entry,
@@ -2785,6 +2836,7 @@ impl AgentTree {
         background_completion_prompt: bool,
     ) -> NodeId {
         let node = self.append_node_at(parent, entry);
+        self.nodes[node.get() as usize].recorded_at = self.recorded_at_for_event(durable_event_seq);
         assert!(
             self.indexes
                 .context_nodes_by_event_seq
@@ -2799,6 +2851,15 @@ impl AgentTree {
             );
         }
         node
+    }
+
+    /// Resolve an admission clock without inventing time for synthetic history.
+    fn recorded_at_for_event(&self, seq: PersistedAgentEventSeq) -> UnixMicros {
+        self.indexes
+            .recorded_at_by_event_seq
+            .get(seq.get() as usize)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Returns the producing model established by canonical prompt or
@@ -3454,10 +3515,14 @@ impl AgentTree {
                 record.seq.get()
             )));
         }
+        self.indexes
+            .recorded_at_by_event_seq
+            .resize(record.seq.get() as usize + 1, UnixMicros::default());
+        self.indexes.recorded_at_by_event_seq[record.seq.get() as usize] = record.recorded_at;
         let node_id = if record.event.name().category() == &tau_proto::EventCategory::Message {
             // Message facts are canonical raw journal records. Their transcript
             // projection is a post-commit consumer and cannot veto the fact.
-            tau_proto::project_message_fact(&record.event)
+            tau_proto::project_message_fact_at(&record.event, record.recorded_at)
                 .and_then(Result::ok)
                 .and_then(|projection| {
                     if let Event::MessageDelivered(message) = &record.event {
@@ -3836,9 +3901,11 @@ impl AgentTree {
                 self.compaction_transactions
                     .order
                     .push(started.transaction_id.clone());
+                let recorded_at = self.recorded_at_for_event(durable_event_seq);
                 self.compaction_transactions.insert(
                     started.transaction_id.clone(),
                     CompactionTransactionFold {
+                        recorded_at,
                         active_head: parent.map_or(AgentHead::Root, AgentHead::Node),
                         started: started.clone(),
                         outcome: None,
@@ -4175,9 +4242,27 @@ impl AgentTree {
                     (appended.publisher.clone(), appended.operation_id.clone()),
                     blake3::hash(appended.text.as_bytes()),
                 );
+                // The journal retains the original idempotency bytes. Only the
+                // admitted projection gains time, so retries compare unchanged
+                // content.
+                let family =
+                    if tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE.matches_whole(&appended.text) {
+                        tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE
+                    } else {
+                        tau_proto::TAU_EXTENSION_OUTPUT_PAYLOAD_ENVELOPE
+                    };
                 self.record_context_entry(
                     parent,
-                    Self::user_text_input_entry(appended.text.clone(), &[], None, false, false),
+                    Self::user_text_input_entry(
+                        family.with_time(
+                            appended.text.clone(),
+                            self.recorded_at_for_event(durable_event_seq),
+                        ),
+                        &[],
+                        None,
+                        false,
+                        false,
+                    ),
                     durable_event_seq,
                     false,
                 )
@@ -4215,16 +4300,24 @@ impl AgentTree {
                         },
                         |delivery| AgentEntry::UserInput {
                             items: delivery
-                                .classified_envelopes()
+                                .described_envelopes_at(
+                                    self.recorded_at_for_event(durable_event_seq),
+                                )
                                 .into_iter()
-                                .map(|(authority, text)| {
-                                    ContextItem::Message(MessageItem {
-                                        role: authority.into(),
-                                        content: vec![ContentPart::Text { text }],
-                                        phase: None,
-                                        responses_raw_json: None,
-                                    })
-                                })
+                                .map(
+                                    |tau_proto::RenderedDiscoveryEnvelope {
+                                         authority,
+                                         text,
+                                         ..
+                                     }| {
+                                        ContextItem::Message(MessageItem {
+                                            role: authority.into(),
+                                            content: vec![ContentPart::Text { text }],
+                                            phase: None,
+                                            responses_raw_json: None,
+                                        })
+                                    },
+                                )
                                 .collect(),
                             submission_source: None,
                             delayed: false,
@@ -4313,7 +4406,16 @@ impl AgentTree {
                 }
                 self.record_context_entry(
                     parent,
-                    Self::user_text_input_entry(update.render(), &[], None, false, true),
+                    Self::user_text_input_entry(
+                        tau_proto::TAU_TOOL_OUTPUT_PAYLOAD_ENVELOPE.with_time(
+                            update.render(),
+                            self.recorded_at_for_event(durable_event_seq),
+                        ),
+                        &[],
+                        None,
+                        false,
+                        true,
+                    ),
                     durable_event_seq,
                     false,
                 )
@@ -4543,14 +4645,17 @@ impl AgentTree {
         self.record_context_entry(
             parent,
             Self::user_text_input_entry(
-                tau_proto::render_output(
-                    call_id,
-                    tool_name,
-                    sequence,
-                    true,
-                    output.outcome,
-                    output.omitted_bytes,
-                    &output.text,
+                tau_proto::TAU_TOOL_OUTPUT_PAYLOAD_ENVELOPE.with_time(
+                    tau_proto::render_output(
+                        call_id,
+                        tool_name,
+                        sequence,
+                        true,
+                        output.outcome,
+                        output.omitted_bytes,
+                        &output.text,
+                    ),
+                    self.recorded_at_for_event(durable_event_seq),
                 ),
                 // Native continuation or the existing background completion
                 // disposition owns terminal activation. Payload placement must
@@ -8048,7 +8153,9 @@ impl AgentTree {
             head = self.append_context_node_at(
                 Some(head),
                 input.durable_event_seq,
-                input.entry.into_entry(),
+                input
+                    .entry
+                    .into_entry(self.recorded_at_for_event(input.durable_event_seq)),
                 input.background_completion_prompt,
             );
         }
@@ -8468,9 +8575,8 @@ pub struct PersistedAgentEvent {
     /// appended, matching the value carried by the harness event delivery and
     /// stamped in [`crate::AgentStore::append_agent_event_at`]. `UnixMicros(0)`
     /// on records written before this field existed (deserialized via
-    /// `#[serde(default)]`). Used for offline inspection — inter-turn
-    /// timing, RPM bursts, cache-miss correlation — never for replay
-    /// semantics.
+    /// `#[serde(default)]`). Used for offline inspection and stable envelope
+    /// presentation, never for replay ordering, authority or activation.
     #[serde(default)]
     pub recorded_at: UnixMicros,
 }

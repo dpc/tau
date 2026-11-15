@@ -817,7 +817,7 @@ fn startup_prompt_replacement_reaches_provider_with_canonical_text_only() {
                                 }
                                 | tau_proto::ContentPart::HarnessInternalText {
                                     text: candidate, ..
-                                } if candidate == text
+                                } if without_context_time(candidate) == text
                         ))
                 )
             })

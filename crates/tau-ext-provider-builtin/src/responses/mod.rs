@@ -836,7 +836,10 @@ fn materialize_summary_prompt(
 ) -> Result<tau_proto::AgentPromptCreated, &'static str> {
     tau_provider::local_summary_compaction::validate_historical_prefix(&prompt.context, config)?;
     let mut compact = prompt.clone();
-    tau_provider::local_summary_compaction::replace_trailing_trigger(&mut compact.context)?;
+    tau_provider::local_summary_compaction::replace_trailing_trigger_at(
+        &mut compact.context,
+        compact.summary_time.unwrap_or_default(),
+    )?;
     Ok(compact)
 }
 

@@ -34,6 +34,13 @@ pub(crate) fn escape_untrusted_close(body: &str) -> Cow<'_, str> {
 /// internal prompt; payload text alone never establishes provenance.
 #[cfg(test)]
 pub(crate) fn body(text: &str) -> Option<&str> {
+    for family in std::iter::once(tau_proto::TAU_INTERNAL_PAYLOAD_ENVELOPE)
+        .chain(tau_proto::SEMANTIC_PAYLOAD_ENVELOPES)
+    {
+        if family.matches_whole(text) {
+            return text.split_once('>')?.1.strip_suffix(family.exact_close);
+        }
+    }
     text.strip_prefix(TAU_INTERNAL_OPEN)
         .and_then(|body| body.strip_suffix(TAU_INTERNAL_CLOSE))
         .or_else(|| {

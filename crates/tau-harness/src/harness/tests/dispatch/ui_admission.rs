@@ -2394,7 +2394,8 @@ fn existing_agent_human_ui_prompt_is_wrapped_only_in_provider_context() {
         })
         .expect("provider prompt");
     assert!(prompt.context.flatten().iter().any(|item| {
-        text_part(item) == Some("<user source=\"ui\">  hello <world> & 雪\nnext  </user>")
+        text_part(item).map(without_context_time).as_deref()
+            == Some("<user source=\"ui\">  hello <world> & 雪\nnext  </user>")
     }));
     let tree = request_test_tree(&mut h, &agent_id);
     assert!(tree.contains("hello <world> & 雪"));
@@ -2456,7 +2457,8 @@ fn new_agent_initial_human_ui_prompt_is_wrapped_only_in_provider_context() {
         })
         .expect("initial provider prompt");
     assert!(prompt.context.flatten().iter().any(|item| {
-        text_part(item) == Some("<user source=\"ui\">initial <prompt> & text</user>")
+        text_part(item).map(without_context_time).as_deref()
+            == Some("<user source=\"ui\">initial <prompt> & text</user>")
     }));
     assert!(
         prompt

@@ -4842,6 +4842,7 @@ fn minimal_prompt() -> tau_proto::AgentPromptCreated {
         tools: Vec::new(),
         tools_ref: None,
         local_summary_continuation: Vec::new(),
+        summary_time: None,
         hosted_tools: Vec::new(),
         model: "test/model".parse().expect("model id"),
         model_params: tau_proto::ModelParams::default(),

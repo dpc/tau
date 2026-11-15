@@ -9024,7 +9024,7 @@ fn unregister_queues_unavailable_notice_for_next_user_prompt_only() {
         .flatten()
         .iter()
         .position(|item| {
-            context_text(item)
+            context_text(item).map(without_context_time).as_deref()
                 == Some(
                     tau_proto::SemanticEnvelope::ToolAvailability
                         .render(&notice)
@@ -9112,7 +9112,7 @@ fn reregister_after_notice_delivery_queues_available_again_notice() {
         .flatten()
         .iter()
         .position(|item| {
-            context_text(item)
+            context_text(item).map(without_context_time).as_deref()
                 == Some(
                     tau_proto::SemanticEnvelope::ToolAvailability
                         .render(&available)

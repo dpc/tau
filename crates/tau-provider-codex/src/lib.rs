@@ -63,6 +63,7 @@ mod attempt_failure;
 mod cache_diagnostic;
 mod canonical_identifier;
 pub(crate) mod common;
+mod compact_prompt;
 pub mod oauth;
 pub(crate) mod quota;
 mod request_rejection_reason;
@@ -71,6 +72,7 @@ pub(crate) mod responses;
 
 pub use attempt_failure::{LogicalAttempt, RedactedProviderDetail};
 pub use common::{ProviderTokenCounts, StreamDeltaEmitter, StreamState};
+pub use compact_prompt::CompactPrompt;
 pub use quota::{
     FullQuotaSnapshot, QuotaWindowObservation, RollingQuotaObservation, UsageFetchError,
 };
@@ -1385,7 +1387,10 @@ impl CodexRuntime {
             agent_prompt_id,
             logical_attempt,
             config,
-            request,
+            CompactPrompt {
+                request,
+                summary_time: tau_proto::UnixMicros::default(),
+            },
             abort,
             &mut |_| {},
         )
@@ -1398,16 +1403,21 @@ impl CodexRuntime {
         agent_prompt_id: &str,
         logical_attempt: LogicalAttempt,
         config: &ResolvedConfig,
-        request: &Prompt<'_>,
+        prompt: CompactPrompt<'_>,
         abort: &mut impl TurnAbort,
         on_progress: &mut impl FnMut(u64),
     ) -> CompactOutcome {
+        let CompactPrompt {
+            request,
+            summary_time,
+        } = prompt;
         if !supports_native_standalone_compaction(&config.wire().model_id) {
             return self.local_compact_numbered(
                 agent_prompt_id,
                 logical_attempt,
                 config,
                 request,
+                summary_time,
                 abort,
             );
         }

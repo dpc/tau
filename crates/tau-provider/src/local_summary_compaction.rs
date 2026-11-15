@@ -216,6 +216,16 @@ pub static REQUEST: LazyLock<String> = LazyLock::new(|| {
 pub fn replace_trailing_trigger(
     context: &mut tau_proto::PromptContext,
 ) -> Result<(), &'static str> {
+    replace_trailing_trigger_at(context, tau_proto::UnixMicros::default())
+}
+
+/// Replace the typed trigger using the original transaction admission clock.
+///
+/// Validation and the ordinary prefix remain identical to the untimed form.
+pub fn replace_trailing_trigger_at(
+    context: &mut tau_proto::PromptContext,
+    time: tau_proto::UnixMicros,
+) -> Result<(), &'static str> {
     validate_trailing_trigger(context)?;
     context.blocks.pop();
     context.blocks.push(tau_proto::ContextBlock::UserInput(
@@ -223,7 +233,9 @@ pub fn replace_trailing_trigger(
             items: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
                 role: tau_proto::ContextRole::System,
                 content: vec![tau_proto::ContentPart::Text {
-                    text: REQUEST.as_str().to_owned(),
+                    text: tau_proto::SemanticEnvelope::SummaryRequest
+                        .family()
+                        .with_time(REQUEST.as_str().to_owned(), time),
                 }],
                 phase: None,
                 responses_raw_json: None,

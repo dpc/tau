@@ -54,7 +54,8 @@ fn validate_name(name: &str) -> Result<(), String> {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
     let reserved = matches!(
         name,
-        "body"
+        "time"
+            | "body"
             | "text"
             | "role"
             | "sender"
