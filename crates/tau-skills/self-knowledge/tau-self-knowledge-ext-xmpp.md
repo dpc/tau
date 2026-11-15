@@ -11,8 +11,8 @@ advertise: false
 Tau supervises it over stdio but bundles neither executable nor source.
 Its empty Tau default config supplies no account, room or gateway settings.
 
-For Tau protocol 26.0, rebuild with registry `dpc-tau-client`/`dpc-tau-proto`
-pinned to exactly `=0.41.0`. Update the extension with the harness before
+For Tau protocol 27.0, rebuild with registry `dpc-tau-client`/`dpc-tau-proto`
+pinned to exactly `=0.42.0`. Update the extension with the harness before
 separately authorized activation. Older-protocol binaries fail before
 configuration.
 
@@ -20,6 +20,35 @@ Tau owns secret delivery, instance state, publisher identity, prefixes, role pol
 and supervision. The standalone project owns XMPP configuration and lifecycle;
 consult it rather than guessing settings. The extension is trusted local code,
 not a sandbox; external messages remain untrusted content.
+
+## Archive search
+
+Default-off `xmpp_search(text?, start?, end?, cursor?)` reads one MAM v2 page
+from the agent's active registered MUC room. It cannot select another JID;
+direct-resource mode is unsupported. The operator must separately
+enable `allow_archive_queries` (default false), acknowledging possible server
+lazy-enable effects. Search does not join rooms, change archive preferences or
+validate live archives automatically.
+
+`text` is a case-sensitive literal substring; empty text matches all admitted
+records in the page. `start` and `end` are inclusive RFC3339 archive times.
+Historical authors need archive real-JID evidence matched to `allowed_jids`,
+not today's nickname roster. Explicit `trust_muc_membership` permits hidden
+identities but never overrides a known disallowed real JID.
+
+See `tau-self-knowledge-artifacts` for the full `tau.search.v1` artifact and
+import/jq workflow. Preview caps are 20 rows, 500 text scalars and less than
+16 KiB. One producer admits at most 50 records and two remote requests within
+15 seconds including queue/publication. The 1 MiB artifact ceiling is clamped
+to startup storage policy. Oversized indivisible pages fail.
+Post-parse limits do not hard-bound raw XML allocation or network bytes.
+
+Continue with unchanged filters after the last scanned record. Cursors bind
+room, query and registration lease, expire after five minutes or restart, and
+retain at most 64 entries. Null cursor does not prove exhaustion. Retention,
+visibility, historical-author exclusions and changing archives limit coverage;
+attachments are not fetched. Server MAM support and retention remain unprobed.
+Source support does not establish publication, activation or live coverage.
 
 ## Reply context
 

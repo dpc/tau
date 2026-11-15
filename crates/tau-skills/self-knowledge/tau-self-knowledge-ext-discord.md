@@ -9,12 +9,41 @@ advertise: false
 `tau-ext-discord` is a separately maintained MessageBridge executable. Its
 `docs/setup.md` covers setup, `SECURITY.md` defines trust boundaries, and
 `docs/design.md` and `docs/runtime.md` define the full contract and limits.
-The deadline-advice producer pins registry `dpc-tau-client`/`dpc-tau-proto`
-to exactly `=0.41.0` (protocol 26.0), including the build client. Deploy the new
+The search producer pins registry `dpc-tau-client`/`dpc-tau-proto`
+to exactly `=0.42.0` (protocol 27.0), including the build client. Deploy the new
 core before adopting this producer; it has no old-core compatibility fallback.
 Update the installed extension only under separate authorization. Ready or
 registration success does not prove Discord authentication, Gateway connectivity,
 or delivery.
+
+## Historical search
+
+`discord_search_messages` requires `guild_id`, `channel_id`, and at least one
+filter: `text`, `author_id`, `pinned`, `sent_at_or_after` or `sent_before`.
+Optional `limit` defaults to 10 and has a maximum of 25. Optional `cursor`
+continues the same query. Text uses native token search, not substring or regex. Time bounds are
+RFC3339 UTC with at most millisecond precision: inclusive `sent_at_or_after`,
+exclusive `sent_before`.
+
+Search selects one exact guild channel or thread, not its children, DMs or the
+whole guild. It requires existing `discord:read`, current receiver, receive and
+include-threads policy, fresh scope/private-membership proof, configured
+message-content consent and provider entitlement. Author/body admission still
+filters candidates without backfill; this adds no grants or joins.
+
+One native page is newest-first. Opaque query-bound cursors advance by requested
+limit, not admitted count; 32 local cursor entries expire on retirement. Index
+warm-up reports `not_ready` without automatic retry. Provider totals and scanned
+counts remain unknown rather than leaking excluded-author counts. Retention,
+indexing, offset caps and concurrent edits limit coverage; no snapshot is promised.
+
+See `tau-self-knowledge-artifacts` for `tau.search.v1` and import/jq workflow.
+The artifact retains full admitted text; inline previews cap at 20 rows,
+500 text scalars each and a 12 KiB preview array. Wire and artifact ceilings are
+1 MiB; scope proof/search share 30 seconds, the full operation 90 seconds.
+Storage rejection and oversized pages fail explicitly. The standalone project's
+`docs/search.md` owns detailed search behavior. Source support does not establish
+publication, activation or live Discord coverage.
 
 ## Private maintainer channel
 
@@ -292,7 +321,7 @@ Results contain `message_id`, descriptive `author`, untrusted `text`, and availa
 - `previous_id`: the immediate predecessor in the same thread or 1:1 DM, not a
   guild-channel neighbor or a substitute preceding a denied author.
 
-Follow needed links or use scoped `discord_recent_history`; there is no search tool.
+Follow needed links, use scoped `discord_recent_history`, or use historical search.
 Missing links mean unknown. Live delivery can include proven forum-root/reply links;
 read a message by its own ID for other available links.
 
@@ -340,7 +369,7 @@ but does not choose or create a first receiver. When true, ordinary targeting ke
 an eligible saved receiver or selects the oldest eligible agent; lazy creation
 requires admitted input and an explicit `role`.
 
-`target: canonical_main` requires a protocol-26-compatible harness. It selects
+`target: canonical_main` requires a protocol-27-compatible harness. It selects
 only the committed main; admitted input can create a missing main without a role
 or bootstrap prompt. It never substitutes an ordinary agent or replaces an
 unavailable bound main. Busy receivers remain selected; same-agent registration

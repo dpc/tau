@@ -12,11 +12,36 @@ description: Use when configuring, operating, or troubleshooting Tau std-zulip, 
 owns operational, security and routing documentation.
 
 The bridge uses bot email/API-key HTTP Basic authentication, queue registration
-and long polling, not webhooks. For protocol 26.0, rebuild the linked-message
-producer with registry `dpc-tau-client`/`dpc-tau-proto` pinned to exactly `=0.41.0`.
-Update all extensions with the protocol-26 harness before separately authorized
+and long polling, not webhooks. For protocol 27.0, rebuild the search
+producer with registry `dpc-tau-client`/`dpc-tau-proto` pinned to exactly `=0.42.0`.
+Update all extensions with the protocol-27 harness before separately authorized
 activation. Older-major binaries fail admission; route changes do not fix a
 wire-version mismatch.
+
+## Historical search
+
+`zulip_search_messages` requires `channel` and `text`. It also accepts `topic`,
+`after`, `before`, `limit` (default 10, maximum 50), and `cursor`.
+Times are whole-second RFC3339: `after` inclusive, `before` exclusive.
+It requires the existing default-off `zulip:messages:read` grant, current ordinary
+receiver and configured channel or exact-topic receive scope; send-only mode
+does not expose it.
+
+One native full-text page uses fixed stream/topic/search operators, not arbitrary
+narrows, DM search or cross-channel fan-out. Author, size and time checks filter
+locally without backfill. IDs need not be timestamp-ordered. Results descend by
+message ID; continue with unchanged filters and limit strictly before the oldest
+candidate, not the oldest admitted match. Encrypted cursors bind query, receiver
+and queue; restart, handoff or queue replacement requires a new search.
+
+See `tau-self-knowledge-artifacts` for the full `tau.search.v1` artifact and
+import/jq workflow. Preview caps are 20 rows, 500 text scalars and 16 KiB.
+The provider deadline is five seconds, response ceiling 256 KiB, and producer
+artifact ceiling 1 MiB. Storage rejection and oversized pages fail explicitly.
+Empty filtered pages may still continue. Server retention, indexing, plan limits
+and concurrent changes prevent global-completeness or snapshot claims.
+The standalone project's `docs/search.md` owns details; source support does not
+establish publication, activation or live coverage.
 
 ## Configuration and routing
 
@@ -91,7 +116,7 @@ unloaded saved agents are not force-loaded.
 
 ### Opt-in canonical-main receiver
 
-`target: canonical_main` requires the SDK's compiled protocol major, currently 25,
+`target: canonical_main` requires the SDK's compiled protocol major, currently 27,
 and accepts all minors within that major. The guard rejects missing or other
 majors before submission.
 With automatic registration, admitted input can create a missing main without a
@@ -385,7 +410,7 @@ Results contain `message_id`, descriptive `author`, untrusted `text`,
 provider predecessor in the same topic/DM; denied or unproven predecessors are
 omitted, not replaced. Zulip supplies no reliable native root/reply evidence, so
 `root_id` and `reply_to_id` are absent. Use `zulip_get_history` for scoped recent
-channel/topic history; there is no search tool.
+channel/topic history or `zulip_search_messages` for historical search.
 
 Rate-limited delivery omits previous links; read the message by its own ID for
 on-demand links. Versioned opaque IDs survive restart/compaction/eviction while

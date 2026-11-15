@@ -22,7 +22,7 @@ as `disable_tools: ["fedi_slack_join_room"]` apply after group grants, but expli
 that were previously outside the group; review those grants before upgrading.
 Grouping changes no receiver, route, sender, installation or OAuth policy.
 Slack text is always untrusted external content. This source uses published Tau
-SDK 0.41.0 and protocol 26.0. It requires a protocol-26 core,
+SDK 0.42.0 and protocol 27.0. It requires a protocol-27 core,
 without negotiation or an old-core fallback. All extensions need a coordinated
 rebuild before separately authorized activation.
 Tool results present their complete public records as explicit JSON bodies, with
@@ -81,6 +81,33 @@ display changes do not alter grants, retries, delivery or activation.
 Compact rows omit redundant static labels and routine zero attachment counts;
 full summaries still distinguish zero from unknown. Initial progress omits
 argument labels because argument validation has not yet run.
+
+## Search artifacts
+
+Use default-off `slack_search` (Slack group, exact name or `slack:search` tag)
+with explicit `mode: "history_scan"` and a configured receive `destination`.
+Optional `thread_id` is an inert root locator; fixed aliases remain confined.
+`text` is a case-sensitive substring; `author_id` is an opaque author reference.
+Exclusive RFC3339 `after`/`before` bounds reach Slack. `limit` defaults to 20,
+with a maximum of 50 scanned records, not matches. Each call returns one page
+without a cursor: channel timelines run newest first without replies; selected
+threads run oldest first.
+
+See `tau-self-knowledge-artifacts` for the complete `tau.search.v1` JSON and
+import/jq workflow. Results preserve complete native text. Inline previews cap
+text at 500 Unicode scalars and stop at 20 records or 16 KiB. Check coverage,
+exhaustion and stop reason; empty matches and null cursor never prove all Slack
+history was searched. Attachments, blocks and unsupported subtypes are excluded.
+
+Search checks availability before scanning. If artifact publication fails, the call returns an
+error rather than preview-only success. Output fits a 1 MiB producer ceiling or the
+smaller configured storage limit. Reduce `limit` after an oversized-page error.
+Later author-verification failure may publish preceding verified matches with an
+explicit error stop reason. Existing receive/author/lifecycle admission applies.
+No new scopes, credentials, write grants, subscriptions or message facts arise.
+Native real-time search is unavailable because its official no-storage restriction
+blocks artifact persistence; there is no silent backend or credential fallback.
+Source support does not establish publication, activation or live Slack coverage.
 
 ## Public room discovery, join and recent history
 
@@ -268,7 +295,7 @@ immutable creation-role constraint. Defaults are automatic registration off,
 ordinary target, and no role constraint. Startup uses Select only; fully admitted
 plain input may use Ensure to create main without an explicit role or bootstrap
 prompt.
-Canonical-main targeting requires advertised protocol 26.x,
+Canonical-main targeting requires advertised protocol 27.x,
 never selects an ordinary substitute, and cannot replace an unavailable bound main.
 Configured manual registration uses exact harness caller validation with the same
 constraints. Automatic mode rejects unregister; disable it in configuration and

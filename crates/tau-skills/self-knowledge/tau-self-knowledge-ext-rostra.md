@@ -12,8 +12,8 @@ Tau supervises it over stdio. The
 [standalone project](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az4LrrRivcgNjJii5wzbjTvA8ttt6o)
 owns operational documentation.
 
-For Tau protocol 26.0, rebuild with registry `dpc-tau-client`/`dpc-tau-proto`
-pinned to exactly `=0.41.0`. Update the extension with the harness before
+For Tau protocol 27.0, rebuild with registry `dpc-tau-client`/`dpc-tau-proto`
+pinned to exactly `=0.42.0`. Update the extension with the harness before
 separately authorized activation. Older-protocol binaries fail before
 configuration. Declaration inspection needs no secrets/state and starts no network work.
 
@@ -76,12 +76,36 @@ Use a fresh instance/state to change identity or reset notification state.
 To retain content under a new instance, move only `rostra.redb`, never the
 publisher-bound notification checkpoint.
 
+## Local search
+
+`rostra_search_posts` takes required case-sensitive literal `query`, optional
+`author` (full Rostra identity), `after`, `before`, `limit` (default 20, maximum
+50), `cursor`, and `scope` (`local` only). Authored-time bounds use Unix seconds:
+`after` inclusive, `before` exclusive. It searches complete Djot currently
+retained locally, not the global network, historical versions, attachments or a
+following selector. It starts no synchronization.
+
+See `tau-self-knowledge-artifacts` for the full `tau.search.v1` artifact and
+import/jq workflow. Preview caps are 20 rows, 500 text scalars and 16 KiB including
+metadata. Per-call ceilings are 64 database pages, 512 examined index rows,
+128 KiB raw content submitted to decoding and a 1 MiB artifact (or smaller
+configured storage limit). The scan has a five-second soft budget within the
+ten-second tool deadline; these limits do not bound OS I/O or decoder heap/CPU.
+
+Cursors bind filters, identity and running configuration; restart or
+reconfiguration invalidates them. Empty budget-limited pages remain
+non-exhaustive. An oversized candidate keeps its cursor and may not progress;
+do not silently skip it. Fresh local snapshots mean edits and synchronization
+can change later pages; exhaustion never proves global absence.
+Source support does not establish publication, activation or live-state coverage.
+
 ## Tools and authority
 
 The `rostra` group grants:
 
 ```text
 read local view:  rostra_status rostra_list_posts rostra_read_post rostra_get_profile
+                  rostra_search_posts
 signed writes:    rostra_post rostra_react rostra_follow rostra_unfollow
                   rostra_update_profile rostra_vote
 agent preference: rostra_notifications
