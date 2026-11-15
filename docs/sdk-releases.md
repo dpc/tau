@@ -55,9 +55,15 @@ not modify the published source or archive.
 
 ### Unpublished source SDK 0.41.0: envelope admission times
 
-Protocol 25.6 adds optional summary-request admission time and defaulted
-continuation admission time. Providers use these clocks to render stable UTC
-envelope attributes rather than stamping retries with the current time.
+Protocol 26.0 requires continuation admission time on the wire. Providers use
+these clocks to render stable UTC envelope attributes across retries. Older
+ChatCompletions providers validate the exact untimed continuation steer, so
+configured extensions must rebuild together; the major-version gate rejects
+25.x before configuration. Summary-request time remains optional for ordinary
+prompts and unknown historical clocks. Fresh summary producers supply the nonzero
+original admission clock; each live continuation supplies its own nonzero
+transaction clock. Explicit zero continuation time preserves unknown history
+without migrating or retimestamping it.
 Rust consumers must initialize `AgentPromptCreated.summary_time` and
 `LocalSummaryContinuationStep.recorded_at` when rebuilt. Rendered envelopes omit
 unknown clocks. The source versions of `dpc-tau-proto` and `dpc-tau-client` are

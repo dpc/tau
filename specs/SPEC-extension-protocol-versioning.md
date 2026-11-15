@@ -8,13 +8,17 @@ extension-visible event behavior.
 
 ## Revision scope
 
-Protocol 25.6 and source SDK 0.41.0 add optional
-`AgentPromptCreated.summary_time` and defaulted
-`LocalSummaryContinuationStep.recorded_at` for stable summary-envelope clocks.
-Older providers may omit these presentation timestamps; absent historical clocks
-remain unknown. Rust consumers must initialize the added fields when rebuilt.
-Routing, retry, journal framing and authority semantics remain unchanged. This
-revision does not publish packages or activate a runtime.
+Protocol 26.0 and source SDK 0.41.0 carry stable summary-envelope admission
+clocks. Older ChatCompletions providers validate the exact untimed continuation
+steer and are incompatible with timed steers. Configured extensions must rebuild
+together; the major-version gate rejects 25.x before configuration.
+`LocalSummaryContinuationStep.recorded_at` is required on the wire. Fresh live
+transactions supply nonzero clocks; explicit zero preserves unknown historical
+time. `AgentPromptCreated.summary_time` remains optional for ordinary prompts
+and historical requests with unknown clocks. Fresh summary requests supply the
+nonzero original admission clock across retries and continuations. Routing,
+retry, persisted defaults, journal framing and authority semantics remain
+unchanged. This revision does not publish packages or activate a runtime.
 
 Protocol 25.5 adds the UI-only `"when_quiescent"` delivery policy to
 `UiPromptSubmitted`. Its existing optional duration wire shape and omitted-advice

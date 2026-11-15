@@ -13,7 +13,9 @@ pub const LOCAL_SUMMARY_CONTINUATION_INSTRUCTION: &str = "The previous summary r
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalSummaryContinuationStep {
     /// Admission clock of the transaction that requested this continuation.
-    #[serde(default)]
+    ///
+    /// Required on the wire. Fresh live transactions supply a nonzero clock;
+    /// explicit zero represents genuinely unknown historical time.
     pub recorded_at: crate::UnixMicros,
     /// Exactly one prior attempt, retaining native reasoning/prose grouping.
     pub response: AssistantResponseBlock,

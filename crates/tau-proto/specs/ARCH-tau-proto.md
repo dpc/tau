@@ -1,6 +1,12 @@
 # ARCH-tau-proto: tau-proto architecture
 
-Protocol 25.6 carries original standalone-summary admission clocks to providers.
+Protocol 26.0 carries original standalone-summary admission clocks to providers
+and requires each continuation's admission clock on the wire. Fresh live
+summary clocks are nonzero; explicit zero continuation clocks preserve unknown
+history. Ordinary prompts and historical summary requests may omit summary time.
+Older ChatCompletions providers validate the exact untimed continuation steer
+and reject timed steers, so configured extensions rebuild together under the
+major-version gate.
 The registered envelope serializer formats UTC timestamps. Journal-derived
 projection supplies the clock and omits unknown historical times. See
 [SPEC-context-output-formatting](../../tau-harness/specs/SPEC-context-output-formatting.md).

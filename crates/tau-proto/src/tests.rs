@@ -5,6 +5,71 @@ use ciborium::value as path_ciborium_value;
 
 use super::*;
 
+/// Ordinary prompts have no summary transaction; omission must remain semantic
+/// absence rather than forcing callers to invent an admission clock.
+#[test]
+fn ordinary_prompt_omits_summary_time() {
+    let prompt = representative_events()
+        .into_iter()
+        .find_map(|event| match event {
+            Event::AgentPromptCreated(prompt) => Some(prompt),
+            _ => None,
+        })
+        .expect("ordinary prompt");
+    let value = serde_json::to_value(&prompt).expect("JSON");
+    assert!(value.get("summary_time").is_none());
+    assert_eq!(
+        serde_json::from_value::<AgentPromptCreated>(value).expect("decode"),
+        prompt
+    );
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&prompt, &mut bytes).expect("CBOR");
+    assert_eq!(
+        ciborium::from_reader::<AgentPromptCreated, _>(bytes.as_slice()).expect("decode"),
+        prompt
+    );
+}
+
+/// Continuation clocks are a required transient wire key, while explicit zero
+/// still represents historical unknown time in JSON and CBOR.
+#[test]
+fn local_summary_continuation_requires_clock_on_wire() {
+    for recorded_at in [
+        UnixMicros::default(),
+        UnixMicros::new(1_700_000_000_000_000),
+    ] {
+        let step = LocalSummaryContinuationStep {
+            recorded_at,
+            response: AssistantResponseBlock {
+                provider_response_id: None,
+                backend: None,
+                output_items: Vec::new(),
+                usage: None,
+            },
+            steer: local_summary_continuation_steer_at(recorded_at),
+        };
+        let mut value = serde_json::to_value(&step).expect("JSON");
+        assert_eq!(
+            serde_json::from_value::<LocalSummaryContinuationStep>(value.clone()).expect("decode"),
+            step
+        );
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&step, &mut bytes).expect("CBOR");
+        assert_eq!(
+            ciborium::from_reader::<LocalSummaryContinuationStep, _>(bytes.as_slice())
+                .expect("decode"),
+            step
+        );
+        value.as_object_mut().expect("map").remove("recorded_at");
+        assert!(serde_json::from_value::<LocalSummaryContinuationStep>(value.clone()).is_err());
+        bytes.clear();
+        ciborium::into_writer(&value, &mut bytes).expect("CBOR without clock");
+        assert!(
+            ciborium::from_reader::<LocalSummaryContinuationStep, _>(bytes.as_slice()).is_err()
+        );
+    }
+}
+
 /// CLI and canonical receives preserve all three advice choices in CBOR and
 /// default missing advice without narrowing the MAX sentinel to milliseconds.
 #[test]

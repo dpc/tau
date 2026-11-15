@@ -88,6 +88,7 @@ fn local_summary_length_chain_replays_then_retreats_original_prefix() {
     for index in 1..=2 {
         let prompt = read_nth_prompt_created(&h, index);
         assert_eq!(prompt.context, original.context);
+        assert_eq!(prompt.summary_time, original.summary_time);
         assert_eq!(prompt.local_summary_continuation.len(), index - 1);
         let mut response = provider_text_response(
             &prompt.agent_prompt_id,
@@ -145,6 +146,28 @@ fn local_summary_length_chain_replays_then_retreats_original_prefix() {
         .agent_store
         .snapshot_agent_events_for_test(continuation.agent_id.as_str())
         .expect("records");
+    let continuation_clocks = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::AgentStandaloneCompactionStarted(started)
+                if matches!(
+                    started.trigger,
+                    tau_proto::StandaloneCompactionTrigger::AutomaticOutputLengthContinuation { .. }
+                ) =>
+            {
+                Some(record.recorded_at)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        continuation
+            .local_summary_continuation
+            .iter()
+            .map(|step| step.recorded_at)
+            .collect::<Vec<_>>(),
+        continuation_clocks
+    );
     let cold = tau_core::AgentTree::from_events(continuation.agent_id.clone(), &records);
     assert_eq!(
         cold.summary_request_time(&continuation.agent_prompt_id),
@@ -158,6 +181,32 @@ fn local_summary_length_chain_replays_then_retreats_original_prefix() {
         cold.local_summary_continuation_responses(&continuation.agent_prompt_id),
         tree.local_summary_continuation_responses(&continuation.agent_prompt_id),
     );
+    // Old durable records lack clocks. Decode that actual historical shape
+    // rather than stamping reconstructed continuations with the current time.
+    let historical_records = records
+        .iter()
+        .map(|record| {
+            let mut value = serde_json::to_value(record).expect("record JSON");
+            value
+                .as_object_mut()
+                .expect("record map")
+                .remove("recorded_at");
+            serde_json::from_value(value).expect("historical record without clock")
+        })
+        .collect::<Vec<_>>();
+    let historical =
+        tau_core::AgentTree::from_events(continuation.agent_id.clone(), &historical_records);
+    assert_eq!(
+        historical.summary_request_time(&continuation.agent_prompt_id),
+        None
+    );
+    let historical_steps =
+        historical.local_summary_continuation_steps(&continuation.agent_prompt_id);
+    assert_eq!(historical_steps.len(), 2);
+    for step in historical_steps {
+        assert_eq!(step.recorded_at.get(), 0);
+        assert_eq!(step.steer, tau_proto::local_summary_continuation_steer());
+    }
     h.handle_provider_response_finished(context_overflow_response(&continuation))
         .expect("retreat");
     let retreated = read_nth_prompt_created(&h, 4);

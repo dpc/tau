@@ -5577,7 +5577,10 @@ pub struct PromptToolsRef {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentPromptCreated {
     /// Admission time of the original standalone transaction for summary
-    /// framing. Missing historical clocks remain unknown.
+    /// framing. Fresh live summary requests supply the nonzero original
+    /// admission clock, including retries and continuations. Ordinary inference
+    /// has no summary transaction, and missing historical clocks remain unknown
+    /// (`None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_time: Option<crate::UnixMicros>,
     /// Provisional local-summary attempts, outside original transcript context.

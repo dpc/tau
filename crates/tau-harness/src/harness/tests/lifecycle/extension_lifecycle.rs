@@ -8411,8 +8411,9 @@ fn configured_extension_admission_rejects_previous_major_peers() {
     }
 }
 
-/// A configured extension's actual startup path must reject major skew before
-/// sending Configure or moving the extension to handshaking.
+/// A protocol 25.6 configured extension cannot consume timed continuation
+/// steers and must be rejected before Configure or handshaking under protocol
+/// 26.
 #[test]
 fn extension_major_protocol_skew_remains_blocked_before_configuration() {
     let td = TempDir::new().expect("tempdir");
@@ -8429,10 +8430,7 @@ fn extension_major_protocol_skew_remains_blocked_before_configuration() {
         TestMessage::Hello(tau_proto::Hello {
             declaration_inspection: false,
             build_identity: None,
-            protocol_version: tau_proto::ProtocolVersion::new(
-                tau_proto::PROTOCOL_VERSION.major + 1,
-                0,
-            ),
+            protocol_version: tau_proto::ProtocolVersion::new(25, 6),
             client_name: crate::test_extension_name("major-skew-peer"),
             client_kind: tau_proto::ClientKind::Tool,
             expected_session_id: None,

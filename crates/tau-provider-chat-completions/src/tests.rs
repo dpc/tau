@@ -3594,7 +3594,8 @@ fn compact_stream_requires_one_final_stop_terminal() {
 }
 
 /// Length terminals retain private reasoning and prose, including an empty
-/// output hit; request replay keeps two attempts separated by exact steers.
+/// output hit; request replay keeps two attempts separated by exact steers,
+/// accepting historical unknown clocks and validating live timed steers.
 #[test]
 fn local_summary_length_replay_preserves_attempt_boundaries() {
     let mut empty = StreamState::new_for_attempt(
@@ -3680,6 +3681,26 @@ fn local_summary_length_replay_preserves_attempt_boundaries() {
                 .contains(tau_proto::LOCAL_SUMMARY_CONTINUATION_INSTRUCTION)
         );
     }
+    for (index, step) in created.local_summary_continuation.iter_mut().enumerate() {
+        step.recorded_at = tau_proto::UnixMicros::new(1_700_000_000_000_000 + index as u64);
+        step.steer = tau_proto::local_summary_continuation_steer_at(step.recorded_at);
+    }
+    let request =
+        try_build_request(&config, &provider().models[0], &created).expect("timed continuation");
+    let suffix = &request.messages[request.messages.len() - 4..];
+    for index in [1, 3] {
+        assert!(
+            suffix[index]["content"]
+                .as_str()
+                .expect("timed steer")
+                .contains("time=\"22:13:20Z\"")
+        );
+    }
+    created.local_summary_continuation[0].recorded_at = tau_proto::UnixMicros::new(1);
+    assert!(matches!(
+        try_build_request(&config, &provider().models[0], &created),
+        Err(LlmError::InvalidCompaction(_))
+    ));
 }
 
 /// An unterminated provider stream must retain the malformed-output diagnostic
