@@ -552,8 +552,8 @@ fn builtin_dpc_theme_keeps_queued_user_prompts_normal_weight() {
     assert!(prompt.bg.is_none());
 }
 
-/// Only the personalized built-in paints the live input element; submitted
-/// and queued transcript prompts must retain their existing backgrounds.
+/// Only the personalized built-in paints the live input element with terminal
+/// palette zero, not RGB black; transcript prompts retain their backgrounds.
 #[test]
 fn builtin_input_background_is_scoped_to_dpc_composer() {
     for name in BUILTIN_THEME_NAMES {
@@ -561,10 +561,7 @@ fn builtin_input_background_is_scoped_to_dpc_composer() {
         let background = theme
             .resolve_style(&StyleName::new(crate::names::PROMPT_INPUT))
             .bg;
-        assert_eq!(
-            background,
-            (*name == "tau-dpc").then_some(Color::Rgb { r: 0, g: 0, b: 0 })
-        );
+        assert_eq!(background, (*name == "tau-dpc").then_some(Color::Black));
         for style in ["user.prompt", "user.prompt.queued", "prompt.cwd"] {
             assert!(theme.resolve_style(&StyleName::new(style)).bg.is_none());
         }

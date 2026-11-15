@@ -108,7 +108,7 @@
     "token.stats.metric.latency":   { },
 
     // -- Prompt --
-    "prompt.input":            { bg: "#000000" },
+    "prompt.input":            { bg: "black" },
     "prompt.marker":           { bold: true },
     "prompt.cwd":              { fg: "dark_grey" },
     "prompt.placeholder":      { fg: "dark_grey", italic: true },
