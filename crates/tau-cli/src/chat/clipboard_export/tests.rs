@@ -198,7 +198,7 @@ fn clipboard_download_reports_size_limit_and_honors_larger_budget() {
                     .recv_timeout(Duration::from_secs(2))
                     .expect("result")
                     .expect_err("limit"),
-                "Clipboard export size 16777217 bytes exceeds clipboard_export_max_bytes limit of 16777216 bytes"
+                "Artifact size 16777217 bytes exceeds download limit of 16777216 bytes"
             );
         } else {
             for (index, chunk) in bytes.chunks(tau_proto::ARTIFACT_CHUNK_BYTES).enumerate() {

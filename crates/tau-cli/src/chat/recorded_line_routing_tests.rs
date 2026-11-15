@@ -500,6 +500,23 @@ fn history_editor_commands_are_static_and_descriptive() {
     }
 }
 
+/// Artifact operations remain discoverable local commands under their new
+/// names, without silently retaining the replaced clipboard command.
+#[test]
+fn artifact_commands_are_static_and_descriptive() {
+    for (name, description_fragment) in [
+        (":artifact-to-clipboard", "Copy artifact"),
+        (":artifact-edit", "new artifact only when changed"),
+    ] {
+        assert!(BUILTIN_COMMANDS.iter().any(|(candidate, description)| {
+            *candidate == name && description.contains(description_fragment)
+        }));
+        assert!(is_known_static_command(name));
+        assert!(is_known_static_command(&format!("{name} unexpected")));
+    }
+    assert!(!is_known_static_command(":export-to-clipboard"));
+}
+
 /// UI-only quit and global session quit must both be discoverable with help
 /// that makes their distinct lifetimes explicit.
 #[test]

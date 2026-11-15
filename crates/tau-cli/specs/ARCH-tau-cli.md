@@ -1,6 +1,6 @@
 # ARCH-tau-cli: tau-cli architecture
 
-`:export-to-clipboard` is UI-local: one coalescing worker discovers whole-store
+`:artifact-to-clipboard` is UI-local: one coalescing worker discovers whole-store
 artifact keys and downloads selected originals over the existing exact-session
 transport. It verifies complete size/digest and Close before publishing bytes to
 a previously reserved raw-terminal export token. Completion callbacks read only
@@ -10,6 +10,13 @@ coalesced wake; the worker rechecks predicates after each wake and waits only
 against the actual deadline, never periodically polls cancellation.
 Native terminal outcomes stay local and content-free. See
 [SPEC-shared-artifacts](../../../specs/SPEC-shared-artifacts.md).
+
+`:artifact-edit` uses a separate correlation on the same admitted transport.
+The input loop owns the local copy and synchronous editor invocation, while the
+socket reader continues to deliver transfer replies. `tau-cli-term` owns editor
+selection, terminal handoff, foreground-process cleanup, and resume. Only a
+successful editor exit with changed bytes starts a metadata-preserving upload.
+Feedback contains a reference, not the artifact body.
 
 ## Declaration collector
 

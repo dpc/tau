@@ -20,9 +20,36 @@ for full64hex physical filenames. It is not a tool argument or public identity,
 and its Debug output is redacted. Neither representation establishes provenance
 or safety. See [SPEC-shared-artifacts](../specs/SPEC-shared-artifacts.md).
 
+## Edit an artifact locally
+
+Use `:artifact-edit KEY` in the interactive UI to open a private local copy in
+your editor. The command accepts the same complete key, URI, and Markdown
+reference spellings and whole-store key-prefix completion as `:artifact-to-clipboard`.
+Tau verifies and closes the download before opening the copy. It uses
+`$EDITOR`, then `$VISUAL`, then the first available `hx`, `vim`, `vi`, or `nano`,
+resolved when the UI starts, just like prompt editing. Editor arguments work
+under the same shell convention as prompt editing.
+
+After a successful editor exit, Tau compares the exact bytes. If they changed,
+Tau uploads a new immutable artifact with the original filename and MIME
+declarations, and the UI prints its `tau-artifact:KEY` reference. The original
+stays untouched. An unchanged file or a nonzero editor exit creates nothing.
+Artifact contents never enter the prompt, transcript, or command feedback. Tau
+does not decode, normalize, or unpack binary files.
+
+The private copy uses the original basename where possible, otherwise `artifact`.
+Tau removes it after success, no change, or editor cancellation. If reading or
+uploading the edited result fails after a successful editor exit, Tau retains
+the copy and prints its local path so you can recover your work; remove that
+directory when finished.
+Editing uses the 512 MiB artifact size limit, not `clipboard_export_max_bytes`.
+The editor has the same one-hour timeout and terminal ownership handling as
+prompt editing. Downloads and uploads each have a separate 50-second budget;
+time spent in the editor does not consume either budget.
+
 ## Copy an artifact to your clipboard
 
-Use `:export-to-clipboard KEY` in the interactive UI. Completion searches the
+Use `:artifact-to-clipboard KEY` in the interactive UI. Completion searches the
 whole shared store by key prefix and suggests up to ten originals, with the
 newest explicit upload first. This makes older originals discoverable. Rows show
 an abbreviated key, original byte size, and recorded MIME when present; they omit
@@ -76,7 +103,7 @@ rewritten: a directory named `data.tar.zst` exports as `data.tar.zst.tar.zst`.
 
 Use `--raw` to force a raw MIME write even for binary data, retaining inferred
 MIME or `application/octet-stream` for unknown binary. Override both mode and type
-with `:export-to-clipboard KEY --mime image/svg+xml`, for example;
+with `:artifact-to-clipboard KEY --mime image/svg+xml`, for example;
 `--raw --mime image/svg+xml` is equivalent.
 The bounded ASCII MIME parser supports `type/subtype` and one optional unquoted
 `;charset=TOKEN` parameter, up to 256 bytes; it rejects wildcards, whitespace and
@@ -93,7 +120,7 @@ target in another application.
 
 ### Copy as a local file
 
-Use `:export-to-clipboard KEY --file` to offer a real file for pasting into a
+Use `:artifact-to-clipboard KEY --file` to offer a real file for pasting into a
 local file manager, even for text or an image. Automatic binary exports use this
 same file path. The default basename is `artifact-<24-digit artifact key>.<extension>`
 (for example `.pdf`, `.png`, `.txt`, or `.bin` when unknown).

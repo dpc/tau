@@ -1,7 +1,6 @@
 //! UI-only discovery and verified download on the existing admitted transport.
 
 mod command;
-mod rpc;
 mod selection;
 #[cfg(test)]
 mod tests;
@@ -11,13 +10,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use rpc::Rpc;
 use tau_cli_term::{ArgCompleter, CompletionItem, TermHandle};
 use tau_proto::{
     ArtifactKey, ArtifactListEntry, ArtifactOp, ArtifactResult, ArtifactValue, SessionId,
 };
 
 use super::WriterHandle;
+use super::artifact_rpc::Rpc;
 
 /// One bounded cache and coalesced demand, never an all-store in-memory index.
 #[derive(Default)]

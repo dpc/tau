@@ -9,7 +9,7 @@ use tau_proto::{
     HarnessInputMessage, SessionId,
 };
 
-use super::super::{WriterHandle, send_frame};
+use super::{WriterHandle, send_frame};
 
 /// Off-loop RPC helper with at most one retained result.
 pub(super) struct Rpc {
@@ -77,7 +77,7 @@ impl Rpc {
         live: impl Fn() -> bool,
     ) -> Result<ArtifactValue, &'static str> {
         if !self.alive() || !live() {
-            return Err("Clipboard export cancelled");
+            return Err("Artifact request cancelled");
         }
         if Instant::now() >= deadline {
             return Err("Artifact request timed out");
@@ -91,7 +91,7 @@ impl Rpc {
             let receiver = self.receiver.lock().expect("clipboard RPC waiter");
             loop {
                 if !self.alive() || !live() {
-                    return Err("Clipboard export cancelled");
+                    return Err("Artifact request cancelled");
                 }
                 if Instant::now() >= deadline {
                     return Err("Artifact request timed out");
@@ -155,7 +155,7 @@ impl Rpc {
                 if let Err(error) = download.accept(value) {
                     if let Some(size) = exceeded {
                         return Err(format!(
-                            "Clipboard export size {size} bytes exceeds clipboard_export_max_bytes limit of {} bytes",
+                            "Artifact size {size} bytes exceeds download limit of {} bytes",
                             max_bytes.get()
                         ));
                     }
@@ -200,7 +200,7 @@ impl Rpc {
 
     fn frame(&self, op: ArtifactOp) -> ArtifactRequest {
         ArtifactRequest {
-            request_id: crate::ui_client::next_request_id("ui-clipboard")
+            request_id: crate::ui_client::next_request_id("ui-artifact")
                 .parse()
                 .expect("generated artifact correlation"),
             expected_session_id: self.session.clone(),

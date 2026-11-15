@@ -48,6 +48,7 @@ tau-shell-interaction.workspace = true
 tau-template.workspace = true
 tau-term-screen.workspace = true
 tau-themes.workspace = true
+tempfile.workspace = true
 time.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -64,7 +65,6 @@ crossterm.workspace = true
 proptest.workspace = true
 tau-cli-term-raw = { workspace = true, features = ["redraw-test-counter"] }
 tau-test-support.workspace = true
-tempfile.workspace = true
 vt100.workspace = true
 [[bin]]
 name = "tau-cli"

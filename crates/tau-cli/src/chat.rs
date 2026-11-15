@@ -10,6 +10,8 @@ use crate::{list_agents as path_crate_list_agents, theme as path_crate_theme};
 
 #[cfg(test)]
 mod agent_picker_tests;
+mod artifact_edit;
+mod artifact_rpc;
 mod clipboard_export;
 pub(crate) mod cold_attach_stager;
 #[cfg(test)]
@@ -722,8 +724,12 @@ pub(crate) fn parse_retry_extension_command(
 
 const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     (
-        ":export-to-clipboard",
+        ":artifact-to-clipboard",
         "Copy artifact as text, native image, or file automatically; override with --raw, --mime TYPE, or --file [--name BASENAME]",
+    ),
+    (
+        ":artifact-edit",
+        "Edit a local artifact copy in your editor; publish a new artifact only when changed",
     ),
     (":quit", "Quit this UI using the current session policy"),
     (":q", "Alias for :quit"),
@@ -1426,6 +1432,7 @@ fn run_chat_session(
         session_id.clone(),
         settings.clipboard_export_max_bytes,
     );
+    let artifact_edit = artifact_edit::ArtifactEdit::new(writer.clone(), session_id.clone());
     let socket_reader = spawn_socket_reader(
         socket_reader_input,
         attach,
@@ -1444,6 +1451,7 @@ fn run_chat_session(
         quit_result_tx,
         paste_upload.clone(),
         clipboard_export.clone(),
+        artifact_edit.clone(),
     );
 
     // Terminal setup.
@@ -1598,7 +1606,14 @@ fn run_chat_session(
     ));
     let session_completion = SessionCompletion::new(session_id.clone(), handle.clone());
     completion_data.set_arg_completer(
-        tau_cli_term::CommandName::new(":export-to-clipboard"),
+        tau_cli_term::CommandName::new(":artifact-to-clipboard"),
+        clipboard_export.completer(
+            handle.clone(),
+            clipboard_export::supported(harness_protocol_version),
+        ),
+    );
+    completion_data.set_arg_completer(
+        tau_cli_term::CommandName::new(":artifact-edit"),
         clipboard_export.completer(
             handle.clone(),
             clipboard_export::supported(harness_protocol_version),
@@ -1684,6 +1699,7 @@ fn run_chat_session(
                 shell_client,
                 paste_upload: paste_upload.clone(),
                 clipboard_export: clipboard_export.clone(),
+                artifact_edit: artifact_edit.clone(),
                 quit_results: quit_result_rx.clone(),
                 fast_service_tier_state,
                 current_role_state,
@@ -1761,6 +1777,7 @@ fn run_chat_session(
     );
     paste_upload.stop();
     clipboard_export.stop();
+    artifact_edit.stop();
     let _ = paste_worker.join();
     let _ = clipboard_worker.join();
     drop(session_completion);
@@ -2154,6 +2171,7 @@ fn spawn_socket_reader(
     quit_result_tx: mpsc::Sender<tau_proto::UiQuitResult>,
     paste_upload: paste_upload::PasteUpload,
     clipboard_export: clipboard_export::ClipboardExport,
+    artifact_edit: artifact_edit::ArtifactEdit,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut cold_attach_stager = if attach {
@@ -2165,6 +2183,7 @@ fn spawn_socket_reader(
         let allocate_delivery_id = || allocate_renderer_delivery_id(&next_delivery_id);
         let notify_disconnect =
             |reason: Option<String>, delivery_id: RendererDeliveryId, queue_bytes: usize| {
+                artifact_edit.stop();
                 socket_remote_disconnected.store(true, Ordering::Release);
                 complete_initial_quit_projection(
                     &socket_initial_quit_applied,
@@ -2290,6 +2309,7 @@ fn spawn_socket_reader(
                         HarnessOutputMessage::ArtifactResult(result) => {
                             if queue_bytes <= tau_proto::ARTIFACT_FRAME_BYTES
                                 && let Some(result) = clipboard_export.deliver(*result)
+                                && let Some(result) = artifact_edit.deliver(result)
                             {
                                 paste_upload.deliver(result);
                             }
@@ -2713,6 +2733,8 @@ struct RendererQueueFrame {
 }
 
 struct TerminalInputLoopCtx {
+    /// UI-local copy-on-edit transfers on this attachment.
+    artifact_edit: artifact_edit::ArtifactEdit,
     /// UI-only catalog and verified downloads, bound to this attachment.
     clipboard_export: clipboard_export::ClipboardExport,
     /// UI-owned authenticated extension inventory and operation correlations.
@@ -3705,6 +3727,13 @@ impl<'a> TerminalInputSession<'a> {
             self.edit_prompt_response(text)?;
             return Ok(CommandOutcome::Continue);
         }
+        if let Some(args) = text
+            .strip_prefix(":artifact-edit")
+            .filter(|args| args.is_empty() || args.starts_with(char::is_whitespace))
+        {
+            self.edit_artifact(args)?;
+            return Ok(CommandOutcome::Continue);
+        }
         if self.handle_non_session_command(text) {
             return Ok(CommandOutcome::Continue);
         }
@@ -3720,9 +3749,36 @@ impl<'a> TerminalInputSession<'a> {
             || self.handle_utility_or_shell_shortcut(text)
     }
 
+    /// Keeps artifact bytes outside prompt state and ordinary command feedback.
+    fn edit_artifact(&mut self, args: &str) -> Result<(), CliError> {
+        if !clipboard_export::supported(self.ctx.harness_protocol_version) {
+            self.output
+                .command_feedback("Artifact editing requires harness protocol 13.1 or newer.");
+            return Ok(());
+        }
+        let result = self
+            .ctx
+            .artifact_edit
+            .edit(args, |path| self.term.edit_file(path));
+        match result {
+            Ok(message) => self.output.command_feedback(&message),
+            Err(error) => {
+                if let Some(diagnostic) = error.foreground_restoration_diagnostic() {
+                    return Err(CliError::ForegroundOwnershipUnconfirmed {
+                        message: error.to_string(),
+                        diagnostic,
+                    });
+                }
+                self.output
+                    .command_feedback(&format!("Artifact edit: {error}"));
+            }
+        }
+        Ok(())
+    }
+
     fn handle_clipboard_export_command(&mut self, text: &str) -> bool {
         let Some(args) = text
-            .strip_prefix(":export-to-clipboard")
+            .strip_prefix(":artifact-to-clipboard")
             .filter(|args| args.is_empty() || args.starts_with(char::is_whitespace))
         else {
             return false;
@@ -5762,7 +5818,9 @@ pub(crate) fn is_known_static_command(text: &str) -> bool {
     }
     matches!(
         command,
-        ":quit"
+        ":artifact-edit"
+            | ":artifact-to-clipboard"
+            | ":quit"
             | ":q"
             | ":quit-session"
             | ":cancel"

@@ -14,14 +14,14 @@ fn argument_completion_display_label_preserves_full_insertion() {
     let data = CompletionData::new();
     let key = "a".repeat(24);
     data.set_arg_completions(
-        CommandName::new(":export-to-clipboard"),
+        CommandName::new(":artifact-to-clipboard"),
         vec![CompletionItem::new(&key, "format unknown 12 bytes").with_label("aaaa…aaaa")],
     );
-    let candidates = completion::build_candidates(&[], &data, ":export-to-clipboard ", 21);
+    let candidates = completion::build_candidates(&[], &data, ":artifact-to-clipboard ", 23);
     assert_eq!(candidates[0].label, "aaaa…aaaa");
     assert_eq!(
         candidates[0].replacement,
-        format!(":export-to-clipboard {key}")
+        format!(":artifact-to-clipboard {key}")
     );
 }
 

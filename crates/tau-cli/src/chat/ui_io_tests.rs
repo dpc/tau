@@ -27,7 +27,7 @@ fn socket_reader_preserves_remote_shutdown_reason_before_eof() {
         )));
         let (paste_upload, paste_worker) = paste_upload::PasteUpload::spawn(writer.clone());
         let (clipboard_export, clipboard_worker) = clipboard_export::ClipboardExport::spawn(
-            writer,
+            writer.clone(),
             tau_proto::SessionId::parse("s1").expect("session id"),
             tau_proto::ArtifactSize::new(16 * 1024 * 1024).expect("default clipboard limit"),
         );
@@ -55,6 +55,10 @@ fn socket_reader_preserves_remote_shutdown_reason_before_eof() {
             quit_tx,
             paste_upload.clone(),
             clipboard_export.clone(),
+            artifact_edit::ArtifactEdit::new(
+                writer,
+                tau_proto::SessionId::parse("s1").expect("session id"),
+            ),
         );
         let mut server = HarnessOutputWriter::new(server);
         let expected = if explicit_shutdown {

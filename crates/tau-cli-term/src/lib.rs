@@ -32,6 +32,7 @@ pub use completion::{
     CompletionRules, RemoteCompleter,
 };
 use tau_cli_term_raw::Event as RawEvent;
+mod file_editor;
 #[cfg(test)]
 pub(crate) use tau_cli_term_raw::RawEvent as TestRawEvent;
 pub use tau_cli_term_raw::{
