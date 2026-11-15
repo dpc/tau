@@ -220,6 +220,8 @@ enum MarkdownStyle {
     ListMarker,
     PromptMarker,
     Code,
+    /// Literal content inside a fenced block, excluding its delimiter lines.
+    CodeBlock,
     Escape,
 }
 
@@ -549,6 +551,16 @@ fn styled_block_from_runs(
     let list_marker = themed.add_style(names::MARKDOWN_LIST_MARKER);
     let prompt_marker = themed.add_style(names::PROMPT_MARKER_SUBMITTED);
     let code = themed.add_style(names::MARKDOWN_CODE);
+    let code_block = themed.add_style(
+        if matches!(
+            base_style_name,
+            names::USER_PROMPT | names::USER_PROMPT_QUEUED
+        ) {
+            names::MARKDOWN_CODE_BLOCK_USER
+        } else {
+            names::MARKDOWN_CODE_BLOCK
+        },
+    );
     let escape = themed.add_style(names::MARKDOWN_ESCAPE);
     let link = themed.add_style(names::MARKDOWN_LINK);
     let progress_style = themed.add_style(names::PROGRESS_INDICATOR);
@@ -562,6 +574,7 @@ fn styled_block_from_runs(
         list_marker,
         prompt_marker,
         code,
+        code_block,
         escape,
         link,
     };
@@ -648,6 +661,8 @@ struct MarkdownStyleIndexes {
     list_marker: StyleIdx,
     prompt_marker: StyleIdx,
     code: StyleIdx,
+    /// Fenced body style selected for the surrounding transcript role.
+    code_block: StyleIdx,
     escape: StyleIdx,
     link: StyleIdx,
 }
@@ -682,6 +697,7 @@ fn push_runs(
             MarkdownStyle::ListMarker => SpanTree::span(styles.list_marker, vec![leaf]),
             MarkdownStyle::PromptMarker => SpanTree::span(styles.prompt_marker, vec![leaf]),
             MarkdownStyle::Code => SpanTree::span(styles.code, vec![leaf]),
+            MarkdownStyle::CodeBlock => SpanTree::span(styles.code_block, vec![leaf]),
             MarkdownStyle::Escape => SpanTree::span(styles.escape, vec![leaf]),
         };
         children.push(node);
@@ -784,9 +800,18 @@ fn parse_markdown_with_state(text: &str, in_fence: &mut Option<FenceKind>) -> Ve
         let (body, newline) = lines[index];
         let trimmed = body.trim_start();
         if let Some(fence) = *in_fence {
-            push_run(&mut runs, body, MarkdownStyle::Code);
+            let closing = trimmed.starts_with(fence.marker());
+            push_run(
+                &mut runs,
+                body,
+                if closing {
+                    MarkdownStyle::Code
+                } else {
+                    MarkdownStyle::CodeBlock
+                },
+            );
             push_run(&mut runs, newline, MarkdownStyle::Base);
-            if trimmed.starts_with(fence.marker()) {
+            if closing {
                 *in_fence = None;
             }
             index += 1;

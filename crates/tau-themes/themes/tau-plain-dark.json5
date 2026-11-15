@@ -3,7 +3,8 @@
 // This is a conservative subset of the richer `tau-dpc` theme. It keeps semantic
 // emphasis attributes and only uses default terminal color plus bright white,
 // yellow, cyan, green, and red foregrounds, which are considered generally safe
-// terminal colors, plus dark yellow for passive watched-agent indicators. Other
+// terminal colors, plus dark yellow for passive watched-agent indicators and
+// dark cyan/grey for fenced code bodies. Other
 // `tau-dpc` colors are dropped or mapped to one of those colors.
 {
   description: "Conservative dark built-in theme using broadly safe terminal colors.",
@@ -23,6 +24,8 @@
     "markdown.heading":     { bold: true },
     "markdown.list.marker": { bold: true },
     "markdown.code":        { fg: "cyan" },
+    "markdown.code.block":  { fg: "dark_cyan" },
+    "markdown.code.block.user": { fg: "grey" },
     "markdown.link":        { fg: "red", bold: true },
 
     // -- Tool execution --

@@ -20,6 +20,7 @@ fn markdown_test_theme() -> tau_themes::Theme {
                 "markdown.heading": { bold: true, underline: true },
                 "markdown.list.marker": { bold: true },
                 "markdown.code": { bg: "#111111" },
+                "markdown.code.block": { bg: "#111111" },
                 "markdown.escape": { bg: "#222222" },
                 "markdown.link": { fg: "red", bold: true },
                 "progress.indicator": { fg: "cyan" },
@@ -27,6 +28,81 @@ fn markdown_test_theme() -> tau_themes::Theme {
         }"##,
     )
     .expect("valid markdown test theme")
+}
+
+/// Fenced bodies must have independent role-aware styles in static and streamed
+/// rendering without changing delimiters, inline code, or literal body text.
+#[test]
+fn fenced_bodies_use_role_styles_in_static_and_streaming_rendering() {
+    let theme = tau_themes::Theme::parse(
+        r#"{
+            styles: {
+                "agent.response": { fg: "cyan" },
+                "user.prompt": { fg: "white" },
+                "user.prompt.queued": { fg: "white" },
+                "markdown.code": { fg: "blue" },
+                "markdown.code.block": { fg: "dark_cyan" },
+                "markdown.code.block.user": { fg: "grey" },
+            }
+        }"#,
+    )
+    .expect("valid role-aware code theme");
+    for base in [
+        names::AGENT_RESPONSE,
+        names::USER_PROMPT,
+        names::USER_PROMPT_QUEUED,
+    ] {
+        for fence in ["```", "~~~"] {
+            let source = format!("plain `inline`\n{fence}rust\n**literal**\n{fence}\nend\n");
+            let expected = if base == names::AGENT_RESPONSE {
+                tau_cli_term::Color::DarkCyan
+            } else {
+                tau_cli_term::Color::Grey
+            };
+            let mut cache = MarkdownStreamCache::default();
+            for end in source
+                .char_indices()
+                .filter_map(|(i, c)| (c == '\n').then_some(i + 1))
+                .chain(std::iter::once(source.len()))
+            {
+                let streamed = markdown_streaming_block(&theme, base, &source[..end], &mut cache);
+                let static_block = markdown_block(&theme, base, &source[..end]);
+                let (_, body) = streamed
+                    .content
+                    .spans()
+                    .split_last()
+                    .expect("streaming progress span");
+                assert_eq!(
+                    normalized_spans(body),
+                    normalized_spans(static_block.content.spans())
+                );
+            }
+            let block = markdown_block(&theme, base, &source);
+            assert_eq!(
+                block
+                    .content
+                    .spans()
+                    .iter()
+                    .map(|s| s.text.as_str())
+                    .collect::<String>(),
+                source
+            );
+            let spans = block.content.spans();
+            let body = spans
+                .iter()
+                .find(|s| s.text == "**literal**")
+                .expect("literal fenced body");
+            assert_eq!(body.style.fg, Some(expected));
+            assert!(!body.style.bold);
+            for delimiter in [format!("{fence}rust"), fence.to_owned(), "`inline`".into()] {
+                let span = spans
+                    .iter()
+                    .find(|s| s.text == delimiter)
+                    .expect("unchanged code delimiter");
+                assert_eq!(span.style.fg, Some(tau_cli_term::Color::Blue));
+            }
+        }
+    }
 }
 
 fn arbitrary_markdown_source(max_chars: usize) -> impl Strategy<Value = String> {

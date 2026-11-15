@@ -1,5 +1,31 @@
 use super::*;
 
+/// Every built-in separates fenced bodies from delimiters and gives user code
+/// a darker neutral foreground rather than the agent's darker cyan.
+#[test]
+fn builtin_fenced_body_colors() {
+    use crate::names;
+
+    for builtin in BUILTIN_THEME_NAMES {
+        let theme = Theme::builtin_named(builtin).expect("registered built-in theme");
+        let agent = theme.resolve_style(&StyleName::new(names::MARKDOWN_CODE_BLOCK));
+        let user = theme.resolve_style(&StyleName::new(names::MARKDOWN_CODE_BLOCK_USER));
+        let delimiter = theme.resolve_style(&StyleName::new(names::MARKDOWN_CODE));
+        assert_eq!(agent.fg, Some(Color::DarkCyan), "{builtin}");
+        assert_eq!(
+            user.fg,
+            Some(if *builtin == "tau-plain-light" {
+                Color::DarkGrey
+            } else {
+                Color::Grey
+            }),
+            "{builtin}"
+        );
+        assert_ne!(agent.fg, delimiter.fg, "{builtin}");
+        assert_ne!(user.fg, delimiter.fg, "{builtin}");
+    }
+}
+
 /// Notification bodies share the message palette by default while retaining an
 /// independent theme key for customization.
 #[test]
@@ -492,6 +518,8 @@ fn builtin_default_theme_styles_stay_palette_safe() {
                     | Some(Color::Green)
                     | Some(Color::Red)
                     | Some(Color::White)
+                    | Some(Color::DarkCyan)
+                    | Some(Color::Grey)
             ),
             "{name} sets an unsafe foreground color: {:?}",
             style.fg
