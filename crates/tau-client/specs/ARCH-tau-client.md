@@ -101,6 +101,13 @@ canonical completion. See
 [SPEC-terminal-tool-reports-and-canonical-outcomes](../../../specs/SPEC-terminal-tool-reports-and-canonical-outcomes.md).
 Provider producers are authorized only for their own routed ordinary calls;
 these helpers grant no shell or generic tool-registration authority.
+The `provider_attempt_admission` capability advertises content-free preparation
+and single-use execution grants. Providers register the routed Prepare, Execute,
+and Release handlers; `Prepared` reports credential resolution without reserving
+a slot, while `Ready` reserves one. A client flush does not acknowledge harness
+acceptance of a grant or failed-attempt report. The client does not own logical retry
+timers, manual claims, or prompt rematerialization policy. See
+[SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
 `ClientHandle::request_notice` and `request_notice_detached` send the dedicated
 `extension_notice_request` message. They expose only message and level; the
 harness owns the resulting notice kind, source, visibility, transience, and

@@ -68,8 +68,6 @@ fn receipt_trace_is_fixed_cardinality_and_content_free() {
         "oauth_class=\"none\"",
         "oauth_us=0",
         "quota_us=",
-        "cooldown_queue_us=0",
-        "cooldown_depth=0",
         "slot_queue_us=",
         "slot_depth=4",
         "spawn_us=",

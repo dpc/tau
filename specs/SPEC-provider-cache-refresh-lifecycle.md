@@ -39,7 +39,8 @@ releases capacity only after that authenticated terminal, a definitive
 pre-receipt enqueue failure, authenticated disconnect, the exact stop deadline,
 or shutdown. Sending cancellation alone does not release capacity. Duplicate,
 unknown, mismatched, and stale terminals have no semantic effect. Failures never
-retry and cooldown rejection produces one terminal.
+retry. A candidate suppressed before dispatch has no provider execution or
+terminal to report.
 
 
 ## Admission and invalidation
@@ -58,6 +59,14 @@ one-second pre-stop lead; longer horizons use a uniformly selected
 horizon is immediately due while the exclusive stop remains unchanged.
 Evidence is bounded to 1,024 global and 128 per Provider with deterministic
 oldest eviction.
+
+The harness's inference cooldown authority also gates refresh dispatch by exact
+provider connection, namespace and profile epoch. Installing or extending a
+cooldown suppresses new matching refreshes and requests cancellation of matching
+active work; sending that cancellation does not reclaim its slot early.
+Providers retain finite deadlines, credential validation and exact-key supervisor
+deduplication. They do not own a second cooldown policy or retry scheduler. See
+[SPEC-provider-attempt-retries](SPEC-provider-attempt-retries.md).
 
 Refreshes currently run only while a registered foreground tool cohort remains
 unsettled, with the window deadline equal to the earliest candidate stop.

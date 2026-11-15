@@ -293,6 +293,7 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
             decision: _,
             progress,
             facts,
+            ..
         } if prompt.operation == tau_proto::PromptOperation::StandaloneCompaction
             && progress == tau_provider_chat_completions::SemanticProgress::Parsed =>
         {
@@ -316,7 +317,9 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
             decision,
             progress,
             facts,
+            accounting,
         } => PromptAttemptOutcome::Retry {
+            accounting,
             decision,
             progress,
             backend_reached: facts.backend_reached,
@@ -560,6 +563,8 @@ pub enum PromptAttemptOutcome {
     },
     /// The prompt remains pending for extension-owned scheduling.
     Retry {
+        /// Scalar evidence from this response, never a continuation anchor.
+        accounting: tau_provider_chat_completions::ResponseAccounting,
         /// Structured scheduler facts.
         decision: tau_provider::retry_policy::RetryDecision,
         /// Semantic output parsed before the retryable failure.

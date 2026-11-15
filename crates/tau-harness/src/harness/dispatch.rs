@@ -454,7 +454,7 @@ impl Harness {
             return;
         }
         self.try_publish_ready_uncertain_supersessions();
-        let mut render_failed_agents = HashSet::new();
+        let mut deferred_agents = HashSet::new();
         loop {
             let has_captured_output_length_owner = self
                 .agent_runtime
@@ -477,7 +477,7 @@ impl Harness {
             }
             let mut materialization_timing = PrecheckpointMaterializationTiming::enabled();
             let selection_started = materialization_timing.as_ref().map(|_| Instant::now());
-            let Some(selected) = self.next_runnable_agent_excluding(allowed, &render_failed_agents)
+            let Some(selected) = self.next_runnable_agent_excluding(allowed, &deferred_agents)
             else {
                 break;
             };
@@ -521,7 +521,7 @@ impl Harness {
                     }
                     // Interception or admission still owns publication. Do not
                     // retry a rejected passive append in a tight drain loop.
-                    render_failed_agents.insert(agent_id);
+                    deferred_agents.insert(agent_id);
                     continue;
                 }
                 // Capture exact pre-fold authority, not a later descendant-head
@@ -561,7 +561,7 @@ impl Harness {
                 if !output_length_owner_ready {
                     let preflight_started = materialization_timing.as_ref().map(|_| Instant::now());
                     if !self.validate_prompt_render_for_dispatch(&agent_id) {
-                        render_failed_agents.insert(agent_id);
+                        deferred_agents.insert(agent_id);
                         continue;
                     }
                     if let (Some(timing), Some(started)) =
@@ -624,6 +624,8 @@ impl Harness {
                         return;
                     }
                     Err(InferenceDispatchSelectionError::OutputLengthBranchInvalid) => {
+                        self.cancel_provider_retry(&agent_id, None);
+                        self.release_provider_attempt_for_agent(&agent_id);
                         self.fail_start_dispatch_for_agent(
                             &agent_id,
                             tau_proto::AgentStartFailure::DispatchRejected,
@@ -640,6 +642,10 @@ impl Harness {
                     }
                 };
                 self.record_durable_agent_session_activity(&agent_id, false);
+                if !self.prepare_inference_attempt(&agent_id, &selection) {
+                    deferred_agents.insert(agent_id);
+                    continue;
+                }
                 let Some(checkpoint) = self.claim_inference_checkpoint(&agent_id, selection) else {
                     self.fail_start_dispatch_for_agent(
                         &agent_id,

@@ -231,7 +231,7 @@ impl Harness {
                 matches!(
                     &agent.dispatch.activation_dispatch,
                     crate::agent::ActivationDispatchState::Running {
-                        compact_prompt_id: prompt_id,
+                        active_attempt_id: prompt_id,
                         ..
                     } if prompt_id == &response.agent_prompt_id
                 )
@@ -429,6 +429,9 @@ impl Harness {
                     | ProviderStopReason::ToolCalls
                     | ProviderStopReason::Length
             );
+        if refresh_success {
+            self.complete_provider_probe(&cid, &response.agent_prompt_id);
+        }
         let input_tokens = response
             .usage
             .as_ref()
@@ -1906,7 +1909,7 @@ impl Harness {
                 effectiveness: self.compaction_effectiveness(
                     cid,
                     response,
-                    &compact_prompt_id,
+                    &response.agent_prompt_id,
                     cut,
                     suffix_end,
                     replacement_window.items(),
@@ -2051,7 +2054,7 @@ impl Harness {
                     resume_through,
                     model,
                     branch_generation,
-                    compact_prompt_id,
+                    active_attempt_id: compact_prompt_id,
                     ..
                 } => Some((
                     *resume_through,
@@ -2216,7 +2219,7 @@ impl Harness {
                     id,
                     cut,
                     resume_through,
-                    compact_prompt_id,
+                    active_attempt_id: compact_prompt_id,
                     ..
                 } if compact_prompt_id == &response.agent_prompt_id => {
                     Some((id.clone(), *cut, *resume_through))
@@ -2534,6 +2537,7 @@ impl Harness {
         &mut self,
         agent_prompt_id: &AgentPromptId,
     ) {
+        self.release_provider_attempt_tracking(agent_prompt_id);
         self.prompt_coordination
             .compaction_runtime
             .images
@@ -2656,6 +2660,7 @@ impl Harness {
     }
 
     pub(super) fn clear_finished_response_prompt_route(&mut self, agent_prompt_id: &AgentPromptId) {
+        self.release_provider_attempt_tracking(agent_prompt_id);
         self.remember_ephemeral_provider_prompt(agent_prompt_id);
         self.prompt_coordination
             .prompt_runtime

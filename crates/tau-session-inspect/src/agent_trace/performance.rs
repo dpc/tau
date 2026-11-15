@@ -148,9 +148,31 @@ fn collect_agent(
                 let Some(prompt) = prompts.get_mut(&prompt_id) else {
                     continue;
                 };
-                let accepted =
-                    prompt.set_terminal(record.seq, record.recorded_at, clock_regressions, value);
+                let accepted = prompt.set_terminal(
+                    record.seq,
+                    record.recorded_at,
+                    clock_regressions,
+                    value.usage,
+                    value.estimated_api_cost_increment,
+                );
                 (prompt_id, accepted, "provider.response_finished")
+            }
+            Event::ProviderAttemptFailed(value) => {
+                let prompt_id = value.agent_prompt_id.clone();
+                if excluded.contains(&prompt_id) {
+                    continue;
+                }
+                let Some(prompt) = prompts.get_mut(&prompt_id) else {
+                    continue;
+                };
+                let accepted = prompt.set_terminal(
+                    record.seq,
+                    record.recorded_at,
+                    clock_regressions,
+                    value.usage,
+                    value.estimated_api_cost_increment,
+                );
+                (prompt_id, accepted, "provider.attempt_failed")
             }
             _ => continue,
         };

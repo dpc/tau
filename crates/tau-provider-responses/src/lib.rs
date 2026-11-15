@@ -377,6 +377,8 @@ impl AttemptSuccess {
 /// Progress observed while parsing an attempt.
 #[derive(Clone, Debug)]
 pub struct AttemptProgress {
+    /// Response-local accounting only; never completion or chaining authority.
+    pub accounting: Box<ResponseAccounting>,
     /// Stable provider-ordered items from the contiguous output-index prefix;
     /// later items wait until every earlier index arrives.
     pub output_items: Vec<AttemptOutputItem>,
@@ -385,6 +387,22 @@ pub struct AttemptProgress {
     /// Whether this finite attempt has accepted qualifying semantic output for
     /// timing, even if a later authoritative replacement removes that output.
     pub has_timed_semantic_output: bool,
+}
+
+/// Scalar evidence observed within one response, independent of output
+/// validity.
+#[derive(Clone, Default)]
+pub struct ResponseAccounting {
+    /// Validated token counters, absent when the response supplied none.
+    pub usage: Option<ProviderTokenUsage>,
+    /// Diagnostic response identity, never a continuation anchor.
+    pub provider_response_id: Option<String>,
+}
+
+impl std::fmt::Debug for ResponseAccounting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ResponseAccounting(<redacted>)")
+    }
 }
 
 /// Read-only accumulated progress exposed to the extension-owned sampler.
@@ -995,6 +1013,7 @@ fn run_attempt_with_capture_and_updates(
         debug_capture.enabled(),
     );
     let initial = AttemptProgress {
+        accounting: Box::default(),
         output_items: Vec::new(),
         response_bytes_received: 0,
         has_timed_semantic_output: false,
@@ -1687,6 +1706,9 @@ fn slot_repetition_text(slot: &Slot) -> (StreamRepetitionKey, String) {
 
 #[derive(Debug, Default)]
 struct State {
+    /// Scalar observations independent of validated terminal output and
+    /// identity.
+    accounting: ResponseAccounting,
     /// Sticky forbidden-output evidence for local summaries, independent of
     /// authoritative terminal slot replacement. Ordinary inference ignores
     /// this policy fact.
@@ -1795,6 +1817,7 @@ impl State {
 
     fn progress(&self) -> AttemptProgress {
         AttemptProgress {
+            accounting: Box::new(self.accounting.clone()),
             output_items: self.progress_items(),
             response_bytes_received: self.bytes,
             has_timed_semantic_output: self.semantic_progress_revision != 0,
@@ -2144,6 +2167,7 @@ impl State {
 
     fn apply_event(&mut self, data: &str) -> Result<bool, Error> {
         let decoded = decoded_event::DecodedEvent::decode(data).map_err(|_| Error::Json)?;
+        self.observe_accounting(decoded.value());
         if self
             .non_retryable_incomplete_reason(decoded.value())
             .is_none()
@@ -2152,6 +2176,31 @@ impl State {
             return Err(error);
         }
         self.apply_decoded_event(&decoded, data)
+    }
+
+    /// Retain response-local scalar evidence without accepting semantic output.
+    fn observe_accounting(&mut self, event: &Value) {
+        // Observe scalar evidence before terminal classification or output
+        // validation can reject the envelope. This grants no output authority.
+        if matches!(
+            event["type"].as_str(),
+            Some(
+                "response.created"
+                    | "response.in_progress"
+                    | "response.completed"
+                    | "response.done"
+                    | "response.failed"
+                    | "response.incomplete"
+            )
+        ) && let Some(response) = event.get("response")
+        {
+            if let Some(id) = response.get("id") {
+                self.accounting.provider_response_id = id.as_str().map(ToOwned::to_owned);
+            }
+            if let Some(usage) = response.get("usage") {
+                self.accounting.usage = parse_usage(Some(usage));
+            }
+        }
     }
 
     /// Match only exact response.incomplete reasons selected by the adapter.
@@ -2173,6 +2222,7 @@ impl State {
         data: &str,
     ) -> Result<bool, Error> {
         let event = decoded.value();
+        self.observe_accounting(event);
         // Content-part notifications are otherwise compatibility-only events.
         // Preserve known refusal evidence before a clean terminal can replace
         // the provisional output. Unknown additions remain compatible.

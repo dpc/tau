@@ -81,6 +81,22 @@ fn with_runtime(test: impl FnOnce(&mut TestRuntime)) -> Vec<HarnessInputMessage>
     decode_frames(&output.bytes())
 }
 
+/// Credential completion can pass held maintenance without taking a worker
+/// slot.
+fn assert_prompt_prepared(frames: &[HarnessInputMessage]) {
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| matches!(
+                input_event(frame), Some(Event::ProviderAttemptAdmissionReported(report))
+                if report.admission_id == "prompt-preparation"
+                    && report.stage == tau_proto::ProviderAttemptAdmissionStage::Prepared
+            ))
+            .count(),
+        1
+    );
+}
+
 /// Enters maintenance through the registered production event callback.
 fn request(runtime: &mut TestRuntime) -> (String, Instant) {
     let mut refresh = cache_refresh("pcr-admission");
@@ -316,12 +332,34 @@ fn held_refresh_secret_does_not_block_cancel_or_real_prompt() {
                 reason: tau_proto::ProviderCacheRefreshCancelReason::RealPrompt,
             }),
         ),
-        live_event(13, Event::AgentPromptCreated(prompt())),
+        live_event(
+            13,
+            Event::AgentProviderAttemptPrepareRequested(finite_attempt::initial_preparation(
+                &prompt(),
+                "prompt-preparation",
+            )),
+        ),
     ]));
     let frames = wait_for_runtime_frames(&output, |frames| secret_requests(frames).len() == 2);
     let prompt_read = secret_requests(&frames)[1].clone();
     input.push(encode_frames(&[HarnessOutputMessage::ExtensionDataResult(
         Box::new(reply(prompt_read, false)),
+    )]));
+    wait_for_runtime_frames(&output, |frames| {
+        frames.iter().any(|frame| {
+            matches!(
+                input_event(frame), Some(Event::ProviderAttemptAdmissionReported(report))
+                if report.admission_id == "prompt-preparation"
+                    && report.stage == tau_proto::ProviderAttemptAdmissionStage::Ready
+            )
+        })
+    });
+    input.push(encode_frames(&[live_event(
+        14,
+        Event::AgentProviderAttemptExecuteRequested(tau_proto::ProviderAttemptExecute {
+            admission_id: "prompt-preparation".to_owned(),
+            prompt: prompt(),
+        }),
     )]));
     wait_for_runtime_frames(&output, |frames| {
         frames.iter().any(|frame| {
@@ -370,7 +408,13 @@ fn refresh_cancellation_preserves_shared_prompt_oauth_owner() {
             .handle_extension_data_result(held_reply)
             .expect("refresh read");
         runtime
-            .dispatch_one(live_event(12, Event::AgentPromptCreated(prompt())))
+            .dispatch_one(live_event(
+                12,
+                Event::AgentProviderAttemptPrepareRequested(finite_attempt::initial_preparation(
+                    &prompt(),
+                    "prompt-preparation",
+                )),
+            ))
             .expect("prompt");
         let prompt_read = runtime
             .state()
@@ -441,10 +485,10 @@ fn refresh_cancellation_preserves_shared_prompt_oauth_owner() {
             .state_mut()
             .drain_prompt_admissions(&handle)
             .expect("prompt admits");
-        assert_eq!(runtime.state().prompt_queue.len(), 1);
         assert!(runtime.state().credential_admission.admissions.is_empty());
     });
     assert_terminal(&frames, tau_proto::ProviderCacheRefreshStatus::Cancelled);
+    assert_prompt_prepared(&frames);
 }
 
 /// Successful within-budget read/OAuth/CAS/reload must still start
@@ -551,7 +595,13 @@ fn held_maintenance_is_not_a_prompt_fifo_head() {
     let frames = with_runtime(|runtime| {
         let (held, _) = request(runtime);
         runtime
-            .dispatch_one(live_event(12, Event::AgentPromptCreated(prompt())))
+            .dispatch_one(live_event(
+                12,
+                Event::AgentProviderAttemptPrepareRequested(finite_attempt::initial_preparation(
+                    &prompt(),
+                    "prompt-preparation",
+                )),
+            ))
             .expect("prompt");
         let read = runtime
             .state()
@@ -569,7 +619,6 @@ fn held_maintenance_is_not_a_prompt_fifo_head() {
             .state_mut()
             .drain_prompt_admissions(&handle)
             .expect("prompt admission");
-        assert_eq!(runtime.state().prompt_queue.len(), 1);
         assert_eq!(runtime.state().credential_admission.admissions.len(), 1);
         runtime
             .state_mut()
@@ -586,6 +635,7 @@ fn held_maintenance_is_not_a_prompt_fifo_head() {
         assert!(runtime.state().credential_admission.admissions.is_empty());
     });
     assert_terminal(&frames, tau_proto::ProviderCacheRefreshStatus::Cancelled);
+    assert_prompt_prepared(&frames);
 }
 
 /// Worker entry uses the same receipt deadline: equality/delayed starts skip

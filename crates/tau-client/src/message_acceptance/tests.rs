@@ -77,7 +77,7 @@ fn acceptance_modes_are_gated_before_transport_and_preserved_on_wire() {
     for version in [
         None,
         Some(ProtocolVersion::new(23, 1)),
-        Some(ProtocolVersion::new(27, 0)),
+        Some(ProtocolVersion::new(28, 0)),
     ] {
         assert!(
             client
@@ -218,7 +218,7 @@ fn unsupported_versions_fail_closed() {
         None,
         Some(ProtocolVersion::new(23, 1)),
         Some(ProtocolVersion::new(22, 99)),
-        Some(ProtocolVersion::new(27, 0)),
+        Some(ProtocolVersion::new(28, 0)),
     ] {
         assert!(validate_version(version).is_err());
     }
@@ -227,4 +227,5 @@ fn unsupported_versions_fail_closed() {
     assert!(validate_version(Some(ProtocolVersion::new(24, 0))).is_ok());
     assert!(validate_version(Some(ProtocolVersion::new(25, 0))).is_ok());
     assert!(validate_version(Some(ProtocolVersion::new(26, 0))).is_ok());
+    assert!(validate_version(Some(ProtocolVersion::new(27, 0))).is_ok());
 }

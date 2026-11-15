@@ -1074,7 +1074,14 @@ impl Harness {
                             .get(cid)
                             .and_then(|agent| agent.identity.agent_id.as_deref())
                             .and_then(|agent_id| self.session_runtime.agent_store.agent(agent_id))
-                            .and_then(|tree| tree.marked_inference_through(prompt_id))
+                            .and_then(|tree| {
+                                tree.marked_inference_through(prompt_id).or_else(|| {
+                                    matches!(event, Event::AgentPromptTerminated(_))
+                                        .then(|| tree.provider_retry_checkpoint(prompt_id))
+                                        .flatten()
+                                        .map(|checkpoint| checkpoint.through)
+                                })
+                            })
                     })
                     .map(tau_core::AgentEventParent::from_head)
             });
@@ -1165,6 +1172,22 @@ impl Harness {
             return;
         };
         let agent_prompt_id = &prompt.agent_prompt_id;
+        if prompt.operation == tau_proto::PromptOperation::StandaloneCompaction
+            && let Some(cid) = self.agent_id_for_prompt(agent_prompt_id)
+        {
+            let state = &mut self.prompt_coordination.provider_admission;
+            if let Some(retry) = state.retries.remove(&cid) {
+                state.deadlines.remove(&(retry.due, cid));
+                self.prompt_coordination
+                    .standalone_accounting
+                    .highest_retry_attempt
+                    .insert(
+                        agent_prompt_id.clone(),
+                        u32::try_from(retry.failed.retry.failed_attempts)
+                            .expect("standalone attempt is bounded"),
+                    );
+            }
+        }
         let model = &prompt.model;
         let rates = self
             .provider_runtime
@@ -1209,7 +1232,7 @@ impl Harness {
                 .and_then(|agent| match &agent.dispatch.activation_dispatch {
                     path_crate_agent::ActivationDispatchState::Running {
                         id,
-                        compact_prompt_id,
+                        active_attempt_id: compact_prompt_id,
                         ..
                     } if compact_prompt_id == agent_prompt_id => Some(id.clone()),
                     _ => None,
@@ -1241,6 +1264,7 @@ impl Harness {
         &mut self,
         agent_prompt_id: &AgentPromptId,
     ) -> Option<AgentId> {
+        self.release_provider_attempt_tracking(agent_prompt_id);
         self.prompt_coordination
             .prompt_runtime
             .pending_dispatches
@@ -1400,7 +1424,7 @@ impl Harness {
                         id,
                         cut,
                         resume_through,
-                        compact_prompt_id: prompt_id,
+                        active_attempt_id: prompt_id,
                         ..
                     } if prompt_id == &agent_prompt_id => {
                         Some((cid.clone(), id.clone(), *cut, *resume_through))
@@ -1521,7 +1545,7 @@ impl Harness {
             (
                 tau_proto::PromptOperation::StandaloneCompaction,
                 path_crate_agent::ActivationDispatchState::Running {
-                    compact_prompt_id,
+                    active_attempt_id: compact_prompt_id,
                     model,
                     ..
                 },
@@ -3070,7 +3094,16 @@ impl Harness {
             // shared writer. A bounded reader cannot recover from a
             // partial oversized frame, and that provider transport
             // is shared by all agents.
-            let provider_frame = peer_context.live_delivery(recorded_at, event.clone());
+            let Some(execution_event) =
+                self.provider_attempt_execution_event(&provider_connection_id, &event)
+            else {
+                self.fail_prompt_dispatch_continuation(
+                    sync_head_for.as_ref(),
+                    "provider attempt grant is no longer available",
+                );
+                return;
+            };
+            let provider_frame = peer_context.live_delivery(recorded_at, execution_event);
             if !protocol_message_fits(&provider_frame) {
                 self.fail_prompt_dispatch_continuation(
                     sync_head_for.as_ref(),
@@ -3097,19 +3130,11 @@ impl Harness {
             // provider gets the exact same delivery payload via a
             // directed route so replay/live delivery metadata
             // matches the subscribed-provider path.
-            let execution_kinds = [ClientKind::Provider];
-            let provider_frame = self
-                .runtime_io
-                .bus
-                .publish_event_from_excluding_kinds_lazy_without_report(
-                    source,
-                    provider_frame,
-                    &execution_kinds,
-                    || {
-                        peer_context
-                            .live_delivery(recorded_at, event_without_provider_image_bytes(&event))
-                    },
-                );
+            let provider_frame =
+                self.publish_provider_prompt_observers(source, provider_frame, || {
+                    peer_context
+                        .live_delivery(recorded_at, event_without_provider_image_bytes(&event))
+                });
             let delivery =
                 self.runtime_io
                     .bus

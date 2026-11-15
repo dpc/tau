@@ -14,8 +14,8 @@ pub(super) struct WorkerReportSink<W = ManualRuntimeWaker> {
     pub(super) cancel_generation: u64,
     /// Prompt identity used for targeted-cancel commit validation.
     pub(super) agent_prompt_id: tau_proto::AgentPromptId,
-    /// Exact cooldown probe authority attached to this finite attempt.
-    pub(super) cooldown_probe: Option<CooldownProbe>,
+    /// Harness-authoritative ordinal applied before typed report measurement.
+    pub(super) attempt: tau_proto::ProviderAttempt,
 }
 
 /// Wake capability used after a typed worker report becomes channel-visible.
@@ -45,13 +45,19 @@ impl<W: WorkerReportWaker> ProviderReportSink for WorkerReportSink<W> {
 }
 
 impl<W: WorkerReportWaker> WorkerReportSink<W> {
-    /// Measure, admit, and wake one typed report without changing wire
-    /// semantics.
+    /// Attach finite-attempt authority, then measure, admit, and wake the
+    /// report.
     fn send_report_inner(
         &mut self,
-        message: HarnessInputMessage,
+        mut message: HarnessInputMessage,
         sampler: Option<SamplerObservation>,
     ) -> ClientResult<()> {
+        if let HarnessInputMessage::Emit(emit) = &mut message
+            && let Event::ProviderResponseFinishedReported(finished) = emit.event.as_mut()
+            && finished.agent_prompt_id == self.agent_prompt_id
+        {
+            finished.provider_attempt = self.attempt;
+        }
         let observation_started =
             output_cost_observation::worker_measurement_start(self.worker_output_depth.as_ref());
         let output = match prepare_worker_report(message) {
@@ -74,7 +80,6 @@ impl<W: WorkerReportWaker> WorkerReportSink<W> {
                     output_cost,
                     cancel_generation: self.cancel_generation,
                     agent_prompt_id: self.agent_prompt_id.clone(),
-                    cooldown_probe: self.cooldown_probe.clone(),
                 },
                 admission,
             )

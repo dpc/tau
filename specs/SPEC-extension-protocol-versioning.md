@@ -8,6 +8,18 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 27.0 and source SDK 0.42.0 move logical provider retry ownership to the
+harness. The admission capability uses content-free Prepare/Prepared/Ready,
+single-use Execute/Release, and finite failure/profile reports. Canonical
+failed-attempt facts own retry debt and fresh successor IDs; an older builtin
+provider's same-prompt retry loop is not interchangeable with this contract.
+Configured extensions must rebuild together; the major-version gate rejects
+26.x before configuration. Existing journal framing and unsupported-format
+policy do not provide a migration path. See
+[SPEC-provider-attempt-retries](SPEC-provider-attempt-retries.md).
+The proto and client source SDK versions are 0.42.0 with an exact internal proto
+dependency. These source changes are unpublished and do not activate a runtime.
+
 Protocol 26.0 and source SDK 0.41.0 carry stable summary-envelope admission
 clocks. Older ChatCompletions providers validate the exact untimed continuation
 steer and are incompatible with timed steers. Configured extensions must rebuild

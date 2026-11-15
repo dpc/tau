@@ -1,8 +1,8 @@
 use super::*;
 
-/// Exercise the real local-summary adapter, executor and delayed scheduler:
-/// an upgrade request network failure must retry with the same logical owner,
-/// complete once, and never dispatch a fallback HTTP summary.
+/// Exercise the real local-summary adapter and finite executor: a failed
+/// upgrade yields control to the harness; only an explicit fresh attempt may
+/// dispatch again, with no fallback HTTP summary.
 #[test]
 fn local_compaction_request_transport_retries_then_finishes_once() {
     let listener = path_std_net::TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -55,8 +55,6 @@ fn local_compaction_request_transport_retries_then_finishes_once() {
         }
     });
 
-    let clock = Arc::new(VirtualRetryClock::new(Instant::now()));
-    let input = BlockingInput::default();
     let mut compact = prompt();
     compact.model = model_id(CHATGPT_PROVIDER_NAME, "gpt-6-luna");
     compact.operation = tau_proto::PromptOperation::StandaloneCompaction;
@@ -68,10 +66,6 @@ fn local_compaction_request_transport_retries_then_finishes_once() {
                 items: vec![ContextItem::CompactionTrigger],
             },
         ));
-    input.push(encode_frames(&[live_event(
-        11,
-        Event::AgentPromptCreated(compact),
-    )]));
     let attempts = Arc::new(AtomicUsize::new(0));
     let executor_attempts = Arc::clone(&attempts);
     let executor: PromptExecutor = Arc::new(move |mut execution| {
@@ -85,44 +79,31 @@ fn local_compaction_request_transport_retries_then_finishes_once() {
         production_prompt_executor()(execution);
     });
     let profiles = profiles_with_chatgpt_auth(chatgpt_auth());
-    let prompt_profiles = profiles.clone();
-    let writer = SharedWriter::default();
-    let output = writer.clone();
-    let runtime_input = input.clone();
-    let runtime_clock: Arc<dyn RetryClock> = clock.clone();
-    let runtime = thread::spawn(move || {
-        run_inner_with_executors_and_clock(
-            runtime_input,
-            writer,
-            profiles,
-            move |_| prompt_profiles.clone(),
-            1,
-            RuntimeExecutors {
-                prompt: executor,
-                prewarm: production_prewarm_executor(),
-                retry_clock: runtime_clock,
-            },
-        )
-        .expect("run production executor");
-    });
-    wait_for_runtime_frames(&output, |frames| {
-        frames.iter().any(|frame| {
-            matches!(
-                input_event(frame),
-                Some(Event::ProviderResponseUpdatedReported(update))
-                    if update.status.as_ref().is_some_and(|status| status.retry.is_some())
-            )
-        })
-    });
-    clock.advance(Duration::from_secs(3600));
-    let frames = wait_for_runtime_frames(&output, |frames| {
-        frames.iter().any(|frame| {
-            matches!(
-                input_event(frame),
-                Some(Event::ProviderResponseFinishedReported(_))
-            )
-        })
-    });
+    let mut runtime = finite_attempt::FiniteProvider::start(profiles, 1, executor);
+    runtime.execute_first(compact.clone());
+    let Event::ProviderAttemptFailedReported(failed) =
+        runtime.await_outcome(&compact.agent_prompt_id)
+    else {
+        panic!("transport failure must yield one finite report");
+    };
+    assert_eq!(failed.category, tau_proto::ProviderRetryCategory::Transport);
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    let episode = compact.agent_prompt_id.clone();
+    compact.agent_prompt_id = "sp-2".parse().expect("fresh successor");
+    let request = runtime.prepare(
+        &compact,
+        episode.clone(),
+        2,
+        tau_proto::ProviderAttemptPreparationMode::Automatic {
+            previous_agent_prompt_id: episode,
+        },
+    );
+    runtime.execute(&request, compact.clone());
+    assert!(matches!(
+        runtime.await_outcome(&compact.agent_prompt_id),
+        Event::ProviderResponseFinishedReported(_)
+    ));
+    let frames = runtime.finish();
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
     assert_eq!(
         frames
@@ -132,7 +113,7 @@ fn local_compaction_request_transport_retries_then_finishes_once() {
                 Some(Event::ProviderPromptSubmittedReported(_))
             ))
             .count(),
-        1
+        2
     );
     let terminals: Vec<_> = frames
         .iter()
@@ -145,7 +126,5 @@ fn local_compaction_request_transport_retries_then_finishes_once() {
     assert_eq!(terminals[0].provider_attempt.get(), 2);
     assert!(terminals[0].error.is_none(), "{:?}", terminals[0].error);
     assert_eq!(terminals[0].output_items.len(), 1);
-    input.close();
-    runtime.join().expect("runtime join");
     server.join().expect("server join");
 }

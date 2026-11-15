@@ -1,5 +1,7 @@
 //! Provider-independent retry classifications and trusted timing-hint parsing.
 
+#[cfg(test)]
+mod logical_policy_tests;
 mod prompt_retry_policy;
 mod prompt_retry_state;
 #[cfg(test)]

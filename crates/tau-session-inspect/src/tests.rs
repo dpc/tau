@@ -11,6 +11,8 @@ use tau_proto::{
 
 use super::*;
 
+mod failed_attempt;
+
 /// Restores fixture permissions if a recursively read-only trace test exits
 /// early.
 #[cfg(unix)]

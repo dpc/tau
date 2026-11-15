@@ -54,6 +54,7 @@ fn late_prompt_surface_failure_terminalizes_running_compaction() {
         model: "test/model".into(),
         branch_generation: 0,
         compact_prompt_id: compact_prompt_id.clone(),
+        active_attempt_id: compact_prompt_id.clone(),
     };
     agent.dispatch.in_flight_prompt = Some(compact_prompt_id.clone());
 

@@ -1,5 +1,12 @@
 # ARCH-tau-proto: tau-proto architecture
 
+Protocol 27.0 and unpublished source SDK 0.42.0 add harness-owned finite-attempt
+retry and admission contracts. Configured extensions rebuild together; 26.x is
+rejected before Configure. The capability, directed grants, raw finite-failure
+reports and canonical retry debt follow
+[SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
+This source revision neither publishes SDK packages nor activates a runtime.
+
 Protocol 26.0 carries original standalone-summary admission clocks to providers
 and requires each continuation's admission clock on the wire. Fresh live
 summary clocks are nonzero; explicit zero continuation clocks preserve unknown
@@ -459,17 +466,24 @@ See
 
 Bounded provider quota reports are transient provider observations.
 
-Provider execution also separates five Provider-authored `_reported` observations from
-five harness-canonical provider facts and the directed UI retry outcome. The old
-unreported provider retry-result event no longer exists. See
+Provider execution separates transient Provider-authored `_reported` observations
+from harness-canonical facts and the directed UI retry outcome. Finite failure
+reports supply response-local evidence; only canonical `ProviderAttemptFailed`
+can carry a durable retry obligation and reserved successor.
+The optional Hello admission capability adds content-free Prepare, Prepared and
+Ready stages, followed by single-use Execute or Release. Execute carries the
+fresh full prompt; no full prompt crosses preparation or waits in retry state.
+See [SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md)
+and
 [SPEC-provider-execution-reports-and-canonical-facts](../../../specs/SPEC-provider-execution-reports-and-canonical-facts.md).
 Canonical standalone execution accounting is a separate durable fact. Its
 required session id selects the live and restored ledger; prompt and logical
 attempt form its idempotency key. Usage is a closed known-or-unknown value and
 accepted-or-rejected output disposition remains independent from billing.
-The harness accounts only for consecutive correlated standalone retry reports,
-with no lifetime 64-attempt ceiling. Duplicates add nothing, and gaps do not
-authorize backfill. The terminal uses the next validated ordinal. The last
+The harness accounts for each correlated standalone finite failure or terminal
+without a lifetime 64-attempt ceiling. Distinct prompt IDs identify successors
+within the same transaction. Duplicates add nothing; provider counters cannot
+authorize backfill or change the harness-owned ordinal. The last
 representable `u32` identity is terminal-only.
 A cancellation-time initial observation can be marked awaiting;
 one separate final correction event may then fill its absent usage/backend/cost

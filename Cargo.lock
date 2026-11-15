@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-client"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "blake3",
  "ciborium",
@@ -1129,9 +1129,9 @@ dependencies = [
  "dpc-tau-config",
  "dpc-tau-core",
  "dpc-tau-delivery-memory",
- "dpc-tau-ext-provider-builtin",
  "dpc-tau-ext-shell",
  "dpc-tau-proto",
+ "dpc-tau-provider",
  "dpc-tau-session-inspect",
  "dpc-tau-skills",
  "dpc-tau-socket",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-proto"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "blake3",
  "ciborium",

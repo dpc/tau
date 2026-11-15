@@ -133,6 +133,7 @@ impl Harness {
             meta.origin == ConnectionOrigin::Supervised || meta.origin == ConnectionOrigin::InMemory
         });
         let disconnected_meta = self.runtime_io.bus.disconnect(connection_id);
+        self.disconnect_provider_admissions(connection_id);
         if meta
             .as_ref()
             .is_some_and(|meta| meta.origin == ConnectionOrigin::Supervised)
@@ -1384,6 +1385,9 @@ impl Harness {
                 | Event::ProviderPromptSubmittedReported(_)
                 | Event::ProviderResponseUpdatedReported(_)
                 | Event::ProviderResponseFinishedReported(_)
+                | Event::ProviderAttemptFailedReported(_)
+                | Event::ProviderAttemptAdmissionReported(_)
+                | Event::ProviderProfileEpochReported(_)
                 | Event::ProviderRetryPromptResultReported(_)
                 | Event::ProviderCacheMissDiagnosticReported(_)
                 | Event::ProviderCacheRefreshFinishedReported(_)
@@ -1437,6 +1441,10 @@ impl Harness {
                 | Event::AgentOuterTurnStarted(_)
                 | Event::AgentOuterTurnFinished(_)
                 | Event::AgentPromptCreated(_)
+                | Event::AgentProviderAttemptPrepareRequested(_)
+                | Event::AgentProviderAttemptExecuteRequested(_)
+                | Event::AgentProviderAttemptReleaseRequested(_)
+                | Event::ProviderAttemptFailed(_)
                 | Event::AgentMessageSent(_)
                 | Event::AgentMessageReceived(_)
                 | Event::ProviderModelsUpdated(_)

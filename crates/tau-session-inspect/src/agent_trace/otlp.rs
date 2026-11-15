@@ -503,6 +503,14 @@ fn operation_occurrences(event: &Event) -> Vec<(OperationKey, Phase)> {
             OperationKey::Prompt(value.agent_prompt_id.clone()),
             Phase::Terminal,
         ),
+        Event::ProviderAttemptFailed(value) => (
+            OperationKey::Prompt(value.agent_prompt_id.clone()),
+            Phase::Terminal,
+        ),
+        Event::ProviderAttemptFailedReported(value) => (
+            OperationKey::Prompt(value.agent_prompt_id.clone()),
+            Phase::Auxiliary,
+        ),
         Event::ProviderResponseFinishedReported(value) => (
             OperationKey::Prompt(value.agent_prompt_id.clone()),
             Phase::Terminal,
@@ -686,6 +694,11 @@ fn extend_prompt_attributes(attributes: &mut Vec<KeyValue>, start: &Event, termi
             &finished.usage,
             &finished.estimated_api_cost_increment,
             &finished.estimated_api_cost_rates,
+        ),
+        Event::ProviderAttemptFailed(failed) => (
+            &failed.usage,
+            &failed.estimated_api_cost_increment,
+            &failed.estimated_api_cost_rates,
         ),
         _ => return,
     };

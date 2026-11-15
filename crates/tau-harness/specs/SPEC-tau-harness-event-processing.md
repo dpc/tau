@@ -71,6 +71,14 @@ opening, EOF lookup, append, flush, and rollback run only on the detached writer
 thread and never gate semantic persistence, publication, lifecycle, or process
 exit. Queue contention or capacity exhaustion drops only that diagnostic line.
 
+Debug JSONL uses the same fixed, content-free prompt summary for
+`agent.prompt_created` and finite `agent.provider_attempt_execute_requested`
+prompts, including in interception replies. Canonical and raw failed-attempt
+projections retain typed accounting, category, and retry fields but omit error
+text, `provider_response_id`, and the backend URL. Durable failure facts and live
+status retain bounded detail; this debug projection does not change their
+authority.
+
 When lifecycle teardown destructively cancels an intercepted publication, the
 harness temporarily skips that interceptor registration until it consumes the
 single outstanding stale reply. This preserves the extension connection and
@@ -343,7 +351,7 @@ call-site policy says otherwise.
 
 ## Provider response update routing
 
-Configured Provider peers submit the five provider execution `_reported` events through
+Configured Provider peers submit transient provider execution `_reported` events through
 generic Emit. Reports commit before the harness validates the captured current
 generation and prompt/retry correlation. Canonical provider facts and directed retry
 outcomes use harness source; reports remain outside semantic history for either supplied

@@ -34,21 +34,21 @@ Curated provider wire evidence follows
 
 ## Failed response accounting
 
-The provider extension preserves the response ID and available usage from Codex
-`response.incomplete` and `response.failed` envelopes when they represent the
-logical prompt's final error. It normalizes usage counters as it does for
-successful responses, including known-zero versus absent usage and cache
-reads/writes. It uses the existing finished-report fields, preserving exactly-once
-ownership for durable accounting and replay. The extension discards failure
-output; `end_turn=false` does not make a failed response a successful continuation
-or a reusable response chain.
+The adapter preserves response-local IDs and available usage from Codex
+`response.incomplete` and `response.failed` envelopes for each finite outcome.
+Retryable outcomes carry that evidence to `ProviderAttemptFailedReported`;
+terminal outcomes use the finished report. Known zero remains distinct from
+absent usage, including cache reads/writes, and measured WebSocket pool deltas
+remain associated with the attempt that observed them.
 
-Retry classification does not change. The final report excludes usage and
-identities from intermediate retry attempts; there is no per-attempt usage
-ledger. If standalone compaction exhausts its finite retry policy, the extension
-includes only the final attempt's available accounting in the existing
-exhausted-failure terminal. It does not fill missing final metadata with metadata
-from an earlier attempt.
+The harness owns durable failed-attempt accounting and logical retry budgets.
+Ordinary failure facts and standalone execution accounting have distinct ledger
+owners, so standalone failure evidence is not counted twice. Successors never
+inherit earlier usage or IDs, and missing evidence stays unknown. Failure output
+is discarded; neither `end_turn=false` nor an accounting ID grants successful
+continuation or response-chain authority. Retry classification and bounded
+transport repair are unchanged. See
+[SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
 
 ## Account quota telemetry
 
@@ -128,7 +128,7 @@ fixtures replace data URLs with metadata before persistence.
 Ordinary ChatGPT/Codex Responses inference always uses the pooled WebSocket
 transport. There is no surface or transport selector and no HTTP/SSE inference
 fallback. Capability, connection-limit, and retryable WebSocket failures surface
-to the outer logical-prompt scheduler rather than replaying the prompt over HTTP.
+to the harness's logical retry scheduler rather than replaying the prompt over HTTP.
 HTTPS remains supported for OAuth and quota acquisition. Native standalone
 ChatGPT compaction uses the ordinary pooled Responses WebSocket route, starts a
 fresh chain, and sends the complete provider-visible window followed by one
@@ -163,7 +163,7 @@ reasoning, and accepts one bounded narrative. The private Codex wire has no
 supported output-token cap; acceptance byte bounds do not cap remote generation.
 Existing WebSocket receive/retained-state bounds and cancellation still apply.
 Local summary never repairs transparently. Pre-output transient failures use
-the same bounded logical scheduler as native compaction;
+the same harness-owned bounded logical retry policy as native compaction;
 cancellation and post-content native failures never fall back.
 A clean completed local response with only bounded reasoning or empty narrative
 reports typed unusable-summary failure to the harness. It does not retry within
@@ -366,7 +366,10 @@ identity from prompt provenance.
 
 WebSocket pool keys follow the same identity as request `prompt_cache_key` values
 so upstream thread/session headers and request bodies target the same cache bucket.
-Quota and retry cooldown identity remain account/provider based and do not include the mode.
+Quota identity remains account/provider based and does not include the mode.
+Logical retry cooldowns are harness-owned and scoped to the exact provider
+connection, namespace and opaque profile epoch; private account anchors stay
+inside the provider.
 
 Provider-visible replay fidelity, sidecar validation, and typed semantic authority are
 specified by

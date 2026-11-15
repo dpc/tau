@@ -559,7 +559,7 @@ impl Harness {
             .and_then(|agent| {
                 let (prompt_id, model, operation) = match &agent.dispatch.activation_dispatch {
                     path_crate_agent::ActivationDispatchState::Running {
-                        compact_prompt_id,
+                        active_attempt_id: compact_prompt_id,
                         model,
                         ..
                     } => (
@@ -630,6 +630,10 @@ impl Harness {
                 return None;
             }
         };
+        if !self.prepare_checkpointed_attempt(cid, &owned_model, &owned_prompt_id, owned_operation)
+        {
+            return None;
+        }
         let admission = tau_proto::AgentPromptStarted {
             compaction_recall_artifact: None,
             agent_prompt_id: owned_prompt_id.clone(),
@@ -1271,7 +1275,7 @@ impl Harness {
         };
         let reserved_compact_prompt_id = match &conv.dispatch.activation_dispatch {
             path_crate_agent::ActivationDispatchState::Running {
-                compact_prompt_id: prompt_id,
+                active_attempt_id: prompt_id,
                 ..
             } => Some(prompt_id.clone()),
             _ => None,

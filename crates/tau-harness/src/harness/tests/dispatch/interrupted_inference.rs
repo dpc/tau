@@ -6,7 +6,7 @@ use super::*;
 
 /// Changes current selection before startup so recovery must use its
 /// checkpoint.
-fn resume_with_changed_model(state: &Path) -> Harness {
+pub(super) fn resume_with_changed_model(state: &Path) -> Harness {
     quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
         "s1",
         state,
@@ -29,7 +29,7 @@ fn install_crash_cut(state: &Path, records: &[tau_core::PersistedAgentEvent]) {
 }
 
 /// Installs an exact cut for a normally created durable test agent.
-fn install_agent_crash_cut(
+pub(super) fn install_agent_crash_cut(
     state: &Path,
     agent_id: &str,
     records: &[tau_core::PersistedAgentEvent],

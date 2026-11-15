@@ -747,6 +747,55 @@ fn real_prompt_supersedes_refresh() {
     assert!(active.cancel_sent);
 }
 
+/// Cooldown cancellation is exact-route scoped and cannot release a finite
+/// maintenance slot before the provider's terminal acknowledgement.
+#[test]
+fn profile_cooldown_cancels_only_matching_refresh_and_retains_capacity() {
+    let (clock, mut owner) = owner();
+    for provider in ["one", "two", "three"] {
+        observe_write_and_read(&mut owner, provider);
+    }
+    clock.0.set(clock.0.get() + Duration::from_secs(90));
+    owner.open_tool_window();
+    let active = owner.admit();
+    assert_eq!(active.len(), 2);
+    let first = &active[0];
+    let other = &active[1];
+    assert!(
+        owner
+            .cancel_provider_cooldown(
+                &"unrelated-connection".parse().expect("connection"),
+                &first.provider,
+            )
+            .is_empty()
+    );
+    let cancellations = owner.cancel_provider_cooldown(&first.connection_id, &first.provider);
+    assert_eq!(cancellations.len(), 1);
+    assert_eq!(
+        cancellations[0].request.refresh_id,
+        first.request.refresh_id
+    );
+    assert_eq!(
+        cancellations[0].request.reason,
+        tau_proto::ProviderCacheRefreshCancelReason::PolicyChanged
+    );
+    assert!(
+        owner
+            .cancel_provider_cooldown(&first.connection_id, &first.provider)
+            .is_empty()
+    );
+    assert!(
+        owner.admit().is_empty(),
+        "cancel alone must not free a worker"
+    );
+    assert_eq!(owner.active.len(), 2);
+    owner.finish(&first.connection_id, &first.request.refresh_id);
+    let next = owner.admit();
+    assert_eq!(next.len(), 1);
+    assert_ne!(next[0].provider, first.provider);
+    assert_ne!(next[0].provider, other.provider);
+}
+
 /// Failures, exact stop equality, shutdown, and restart never resurrect work.
 #[test]
 fn failure_deadline_shutdown_and_restart_are_terminal() {

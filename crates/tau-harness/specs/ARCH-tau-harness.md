@@ -312,10 +312,22 @@ the approval requirements in
 [GATE-persistence-and-extension-interface-change-approval](../../../specs/GATE-persistence-and-extension-interface-change-approval.md).
 
 Provider prompt materialization crosses the semantic-store and extension-route
-boundary: a durable dispatch owner permits one content-free prompt-start append,
+boundary. For admission-capable providers, content-free `Prepared` credential
+resolution and a single-slot `Ready` grant precede materialization. A durable
+dispatch owner permits one content-free prompt-start append,
 and only its write-complete post-commit continuation directs the transient full
 request to the selected provider. The authority and crash cuts are governed by
 [SPEC-provider-prompt-materialization-authority](../../../specs/SPEC-provider-prompt-materialization-authority.md).
+
+The harness owns logical retry deadlines, manual claims, and shared cooldowns.
+An authenticated finite failure commits `ProviderAttemptFailed` before scheduling
+its reserved fresh successor. Ordinary retries rebuild current committed context
+within the same episode and outer turn; standalone retries preserve the original
+transaction and fixed cut. Cooldowns are scoped to the exact provider connection,
+namespace and profile epoch; generation-bound successful probes cannot release
+unrelated or newer evidence. Providers retain only credential preparation, private episode identity anchors,
+bounded transport repair, and finite execution.
+See [SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
 
 The harness is the sole process-local owner of disabled-by-default Provider
 cache refresh scheduling. Its retained prefix and keyed identity include ordinary
@@ -325,7 +337,7 @@ read/write observations. It sends sensitive refresh and cancellation requests
 only to the exact captured Provider route during a registered finite tool-batch
 window, below real prompts, with bounded global and per-Provider admission.
 Authenticated terminal reports release slots and derive content-free canonical
-facts. Provider cooldown and real prompt priority suppress work. The owner does
+facts. Harness-owned provider cooldown and real prompt priority suppress work. The owner does
 not retry failure, persist lifecycle state, or restore it after restart. See
 [SPEC-provider-cache-refresh-lifecycle](../../../specs/SPEC-provider-cache-refresh-lifecycle.md).
 
@@ -480,7 +492,7 @@ non-authoritative `events.jsonl` projection replaces it with only retry
 category, attempt, delay, and retrying status. Watcher and agent-message
 projections continue to derive solely from the closed retry fields.
 
-Configured Provider execution uses the same generic commit boundary. Five `_reported`
+Configured Provider execution uses the same generic commit boundary. Transient `_reported`
 observations commit before exact generation and prompt/retry correlation; the harness
 then publishes canonical provider facts or a requester-directed retry outcome. Terminal
 response alternatives retain the existing recovery, persistence, tool dispatch, and turn

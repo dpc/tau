@@ -102,10 +102,7 @@ fn chat_summary_admits_canonical_prefix_before_private_image_resolution() {
         );
         let prompt_profiles = profiles.clone();
         let input = BlockingInput::default();
-        input.push(encode_frames(&[live_event(
-            11,
-            Event::AgentPromptCreated(request.clone()),
-        )]));
+        input.push(encode_frames(&[]));
         let output = SharedWriter::default();
         let runtime_input = input.clone();
         let runtime_output = output.clone();
@@ -121,6 +118,7 @@ fn chat_summary_admits_canonical_prefix_before_private_image_resolution() {
             )
             .expect("provider")
         });
+        finite_attempt::execute_first_on(&input, &output, request.clone());
         let mut seen = HashSet::new();
         let frames = drive_artifacts(&input, &output, &mut seen, |frames| {
             frames.iter().any(|frame| {
@@ -326,10 +324,7 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
         warm.context = image_context();
         warm.model = Some(request.model.clone());
         let input = BlockingInput::default();
-        input.push(encode_frames(&[live_event(
-            11,
-            Event::AgentPromptCreated(request),
-        )]));
+        input.push(encode_frames(&[]));
         let endpoint = format!("http://{address}/backend-api");
         let warm_endpoint = endpoint.clone();
         let executor: PromptExecutor = Arc::new(move |mut execution| {
@@ -360,6 +355,7 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
             )
             .expect("provider")
         });
+        finite_attempt::execute_first_on(&input, &output, request);
         let mut seen = HashSet::new();
         let frames = drive_artifacts(&input, &output, &mut seen, |frames| {
             frames.iter().any(|frame| {

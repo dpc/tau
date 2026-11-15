@@ -367,6 +367,10 @@ impl Harness {
             return;
         };
         let retained_terminal_prompt_id = self.pending_provider_terminal_prompt_id(&cid);
+        if self.cancel_provider_retry(&cid, req.agent_prompt_id.as_ref()) {
+            self.send_ui_response(client_id, "cancelled pending retry");
+            return;
+        }
         let response_continuation_pending = self.has_pending_response_continuation(&cid);
         let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) else {
             self.send_ui_error_response(client_id, "cancel request targets an unloaded agent");
@@ -377,6 +381,7 @@ impl Harness {
             return;
         }
         self.cancel_pending_context_claim(&cid);
+        self.release_provider_attempt_for_agent(&cid);
         let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) else {
             self.send_ui_error_response(client_id, "cancel request targets an unloaded agent");
             return;
@@ -514,6 +519,37 @@ impl Harness {
             .get(&cid)
             .and_then(|agent| normalize_display_name(agent.identity.display_name.as_deref()))
             .unwrap_or_else(|| target_agent_id.as_str().to_owned());
+        if self
+            .prompt_coordination
+            .provider_admission
+            .retries
+            .contains_key(&cid)
+        {
+            let accepted = self.retry_provider_attempt_now(&cid, req.agent_prompt_id.as_ref());
+            let _ = self.runtime_io.bus.send_to(
+                client_id,
+                None,
+                HarnessOutputMessage::deliver(Event::UiRetryPromptResult(
+                    tau_proto::UiRetryPromptResult {
+                        request_id: req.request_id,
+                        target_agent_id: Some(target_agent_id),
+                        target_label,
+                        status: Some(if accepted {
+                            tau_proto::RetryPromptStatus::Accepted
+                        } else {
+                            tau_proto::RetryPromptStatus::NotParked
+                        }),
+                        message: if accepted {
+                            "Retry admitted."
+                        } else {
+                            "Cannot retry: this attempt is no longer parked."
+                        }
+                        .to_owned(),
+                    },
+                )),
+            );
+            return;
+        }
         let Some(agent_prompt_id) = self
             .agent_runtime
             .agent_registry
@@ -1250,7 +1286,7 @@ impl Harness {
                     id,
                     cut,
                     resume_through,
-                    compact_prompt_id,
+                    active_attempt_id: compact_prompt_id,
                     ..
                 } if compact_prompt_id == prompt_id => Some((
                     conv.identity.agent_id.clone()?,
@@ -1377,7 +1413,7 @@ impl Harness {
                 .and_then(|agent| match &agent.dispatch.activation_dispatch {
                     path_crate_agent::ActivationDispatchState::Running {
                         id,
-                        compact_prompt_id,
+                        active_attempt_id: compact_prompt_id,
                         ..
                     } if *id == transaction_id => Some(compact_prompt_id.clone()),
                     _ => None,

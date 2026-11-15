@@ -1,12 +1,14 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fs::File;
+use std::net::Shutdown;
 use std::sync::{Condvar, atomic as path_std_sync_atomic};
 use std::{io as path_std_io, time as path_std_time};
 
 use tau_proto::ProviderBackendKind;
 use tau_provider_codex::oauth as path_tau_provider_codex_oauth;
 
+use crate::openai_tests::finite_attempt::FiniteProvider;
 use crate::provider_images::ProviderImages;
 
 mod compatibility;
@@ -1435,8 +1437,17 @@ fn run_production_credential_scenario_with(
             .filter(|item| matches!(item, ProductionCredentialTrace::SecretRequest))
             .count()
     );
+    // EOF closes input only. Keep the output destination open until queued
+    // startup/report frames drain, rather than racing the writer with EPIPE.
+    writer
+        .get_ref()
+        .shutdown(Shutdown::Write)
+        .expect("input EOF");
+    let mut output = reader.into_buffered_inner();
+    let mut buffer = [0; 4096];
+    while path_std_io::Read::read(&mut output, &mut buffer).expect("drain provider EOF") != 0 {}
+    drop(output);
     drop(writer);
-    drop(reader);
     drop(harness_timeout);
     provider
         .join()
@@ -1490,7 +1501,44 @@ fn production_prompt_secret_replies_preserve_admission_fifo() {
     let receipt_dispatch = tracing::Dispatch::new(receipt_subscriber);
     let provider = std::thread::spawn(move || {
         tracing::dispatcher::with_default(&receipt_dispatch, || {
-            run(extension_reader, extension_socket).map_err(|error| error.to_string())
+            let settings_snapshot = Arc::new(Mutex::new(BuiltinProviderProfiles::default()));
+            let profile_snapshot = Arc::clone(&settings_snapshot);
+            run_inner_with_executors_and_settings(
+                extension_reader,
+                extension_socket,
+                move |selected: Option<&ProviderName>| {
+                    let profiles = profile_snapshot.lock().expect("settings snapshot");
+                    selected
+                        .map_or_else(|| profiles.clone(), |provider| profiles.selected(provider))
+                },
+                2,
+                RuntimeExecutors {
+                    prompt: Arc::new(|execution| {
+                        assert!(matches!(
+                            execution.job.backend,
+                            PromptBackend::ChatCompletions { .. }
+                        ));
+                        execution
+                            .frame_writer()
+                            .send_report(HarnessInputMessage::emit_transient(
+                                Event::ProviderResponseFinishedReported(simple_finished(
+                                    execution.job.agent_prompt_id.clone(),
+                                    execution.job.prompt.agent_id.clone(),
+                                    execution.job.prompt.originator.clone(),
+                                    "finite credential test",
+                                )),
+                            ))
+                            .expect("finite terminal");
+                    }),
+                    prewarm: production_prewarm_executor(),
+                },
+                RuntimeStartup {
+                    profiles: BuiltinProviderProfiles::default(),
+                    settings_snapshot,
+                    publish_models_after_configure: true,
+                },
+            )
+            .map_err(|error| error.to_string())
         })
     });
     let harness_reader = harness_socket.try_clone().expect("clone harness reader");
@@ -1554,11 +1602,15 @@ fn production_prompt_secret_replies_preserve_admission_fifo() {
     first.model = model.clone();
     let mut second = first.clone();
     second.agent_prompt_id = "fifo-2".parse().expect("prompt id");
-    for prompt in [first, second] {
+    let prompts = [first, second];
+    for prompt in &prompts {
         writer
             .write_message(&tau_proto::HarnessOutputMessage::deliver_live(
                 tau_proto::UnixMicros::new(1),
-                Event::AgentPromptCreated(prompt),
+                Event::AgentProviderAttemptPrepareRequested(test_preparation(
+                    prompt,
+                    prompt.agent_prompt_id.as_str(),
+                )),
             ))
             .expect("write prompt");
     }
@@ -1576,18 +1628,57 @@ fn production_prompt_secret_replies_preserve_admission_fifo() {
         }
     }
     for request_id in requests.into_iter().rev() {
-        let malformed_secret = b"secret-value-canary".to_vec();
+        let secret = serde_json::to_vec(&credential_record::ApiKeyCredential::new(
+            "secret-value-canary".to_owned(),
+        ))
+        .expect("valid Secret record");
         writer
             .write_message(&tau_proto::HarnessOutputMessage::ExtensionDataResult(
                 Box::new(tau_proto::ExtensionDataResult {
                     request_id,
-                    result: ProductionCredentialReply::Contents(malformed_secret).into_payload(),
+                    result: ProductionCredentialReply::Contents(secret).into_payload(),
                 }),
             ))
             .expect("write out-of-order credential result");
         writer.flush().expect("flush credential result");
     }
 
+    let mut prepared = Vec::new();
+    let mut ready = Vec::new();
+    while ready.len() < 2 {
+        if let HarnessInputMessage::Emit(emit) = reader
+            .read_message()
+            .expect("read admission report")
+            .expect("provider connected")
+        {
+            match emit.event.as_ref() {
+                Event::ProviderAttemptAdmissionReported(report) => match report.stage {
+                    tau_proto::ProviderAttemptAdmissionStage::Prepared => {
+                        prepared.push(report.admission_id.clone())
+                    }
+                    tau_proto::ProviderAttemptAdmissionStage::Ready => {
+                        ready.push(report.admission_id.clone())
+                    }
+                },
+                Event::ProviderPromptSubmittedReported(_) => panic!("submitted before Execute"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(prepared, ["fifo-1", "fifo-2"]);
+    assert_eq!(ready, ["fifo-1", "fifo-2"]);
+    for prompt in prompts {
+        writer
+            .write_message(&tau_proto::HarnessOutputMessage::deliver_live(
+                tau_proto::UnixMicros::new(2),
+                Event::AgentProviderAttemptExecuteRequested(tau_proto::ProviderAttemptExecute {
+                    admission_id: prompt.agent_prompt_id.to_string(),
+                    prompt,
+                }),
+            ))
+            .expect("write ready execution");
+    }
+    writer.flush().expect("flush executions");
     let mut submitted = Vec::new();
     while submitted.len() < 2 {
         if let HarnessInputMessage::Emit(emit) = reader
@@ -1652,9 +1743,17 @@ fn production_prompt_secret_replies_preserve_admission_fifo() {
         .filter(|line| line.contains("provider receipt observation"))
         .collect::<Vec<_>>();
     assert_eq!(receipt_lines.len(), 2, "{receipt_trace}");
+    let expected_secret_bytes = serde_json::to_vec(&credential_record::ApiKeyCredential::new(
+        "secret-value-canary".to_owned(),
+    ))
+    .expect("Secret record")
+    .len();
     for receipt in receipt_lines {
         assert!(receipt.contains("secret_rpc_count=1"), "{receipt}");
-        assert!(receipt.contains("secret_bytes=19"), "{receipt}");
+        assert!(
+            receipt.contains(&format!("secret_bytes={expected_secret_bytes}")),
+            "{receipt}"
+        );
         assert!(!receipt.contains("secret-value-canary"), "{receipt}");
         assert!(!receipt.contains("fifo-"), "{receipt}");
     }
@@ -2720,20 +2819,8 @@ fn retry_classes_map_to_provider_categories() {
             tau_proto::ProviderRetryCategory::Unknown,
         ),
     ] {
-        assert_eq!(retry_class_provider_category(class), expected);
+        assert_eq!(retry_status::retry_class_provider_category(class), expected);
     }
-}
-
-/// Retry telemetry conversion must saturate rather than wrap at wire bounds.
-#[test]
-fn retry_status_numeric_fields_saturate_to_wire_bounds() {
-    assert_eq!(saturating_retry_attempt(u64::MAX), u32::MAX);
-    assert_eq!(
-        saturating_retry_delay(Duration::from_secs(u64::MAX)),
-        u32::MAX
-    );
-    assert_eq!(saturating_retry_attempt(7), 7);
-    assert_eq!(saturating_retry_delay(Duration::from_secs(8)), 8);
 }
 
 struct RecordingRetrySleeper;
@@ -4098,88 +4185,6 @@ fn large_openrouter_catalog_moves_into_indexed_route_snapshot() {
     );
 }
 
-/// Persistent failures must retain unbounded attempt accounting while generated
-/// retry delays cap at the approved thirty-minute ceiling.
-#[test]
-fn generated_retry_delay_caps_without_exhausting_attempts() {
-    let mut state = PromptRetryState::default();
-    for _ in 0..10_000 {
-        let delay = state.next_delay(RetryClass::Unknown, "ap-persistent", RETRY_BASE_DELAY);
-        assert!(delay <= Duration::from_secs(30 * 60));
-    }
-    assert_eq!(state.attempts, 10_000);
-}
-
-/// Non-transport compaction failures retain their finite budget even after a
-/// transport burst, while ordinary inference remains unbounded.
-#[test]
-fn standalone_retry_budget_exhausts_without_bounding_inference() {
-    let compaction =
-        PromptRetryPolicy::for_operation(tau_proto::PromptOperation::StandaloneCompaction);
-    assert_eq!(
-        compaction,
-        PromptRetryPolicy::FiveAttemptStandaloneCompaction
-    );
-    assert_eq!(
-        compaction.after_failure(3, RetryClass::Auth),
-        PromptRetryDisposition::Retry
-    );
-    assert_eq!(
-        compaction.after_failure(4, RetryClass::Auth),
-        PromptRetryDisposition::Terminal(STANDALONE_COMPACTION_ATTEMPT_LIMIT)
-    );
-
-    let inference = PromptRetryPolicy::for_operation(tau_proto::PromptOperation::Inference);
-    assert_eq!(inference, PromptRetryPolicy::UnboundedInference);
-    assert_eq!(
-        inference.after_failure(u64::MAX, RetryClass::Auth),
-        PromptRetryDisposition::Retry
-    );
-    for class in [
-        RetryClass::Auth,
-        RetryClass::Unknown,
-        RetryClass::Overload,
-        RetryClass::Throttle,
-        RetryClass::UsageWindow,
-        RetryClass::Account,
-    ] {
-        assert_eq!(
-            compaction.after_failure(9, class),
-            PromptRetryDisposition::Terminal(tau_proto::ProviderAttempt::new(10).expect("attempt"))
-        );
-    }
-}
-
-/// The final representable compaction attempt may execute but must terminalize
-/// on failure rather than scheduling work with a wrapped or reused identity.
-#[test]
-fn standalone_retry_counter_endpoint_reserves_terminal_identity() {
-    let policy = PromptRetryPolicy::FiveAttemptStandaloneCompaction;
-    assert_eq!(
-        policy.after_failure(u64::from(u32::MAX) - 2, RetryClass::Transport),
-        PromptRetryDisposition::Retry
-    );
-    assert_eq!(
-        policy.after_failure(u64::from(u32::MAX) - 1, RetryClass::Transport),
-        PromptRetryDisposition::Terminal(
-            tau_proto::ProviderAttempt::new(u32::MAX).expect("final finite attempt")
-        )
-    );
-}
-
-/// Ensures prompts sharing one reset lower bound receive positive stable
-/// prompt-local jitter instead of stampeding at one identical instant.
-#[test]
-fn shared_cooldown_jitter_is_positive_stable_and_prompt_local() {
-    let first = cooldown_jitter("ap-first", 7);
-    let first_again = cooldown_jitter("ap-first", 7);
-    let second = cooldown_jitter("ap-second", 7);
-    assert!(first > Duration::ZERO);
-    assert!(first <= RESET_BOUNDARY_JITTER_MAX);
-    assert_eq!(first, first_again);
-    assert_ne!(first, second);
-}
-
 /// Ensures a targeted cancellation remains observable until a late worker
 /// retry outcome is rejected rather than resurrecting delayed work.
 #[test]
@@ -4370,6 +4375,25 @@ fn prompt_async_test_auth() -> OpenAiAuth {
     }
 }
 
+/// Creates content-free first-attempt metadata without retaining prompt
+/// context.
+fn test_preparation(
+    prompt: &tau_proto::AgentPromptCreated,
+    admission_id: &str,
+) -> tau_proto::ProviderAttemptPreparation {
+    tau_proto::ProviderAttemptPreparation {
+        admission_id: admission_id.to_owned(),
+        agent_id: prompt.agent_id.clone(),
+        session_id: prompt.session_id.clone(),
+        episode_id: prompt.agent_prompt_id.clone(),
+        agent_prompt_id: prompt.agent_prompt_id.clone(),
+        model: prompt.model.clone(),
+        operation: prompt.operation,
+        attempt: tau_proto::ProviderAttempt::ONE,
+        mode: tau_proto::ProviderAttemptPreparationMode::Initial,
+    }
+}
+
 /// Installs one refresh-due prompt admission through the production staging
 /// path and returns its credential key and process-local flight owner.
 fn stage_prompt_oauth_test_flight(
@@ -4388,10 +4412,7 @@ fn stage_prompt_oauth_test_flight(
         .admissions
         .push_back(PendingPromptAdmission {
             grok_refresh: None,
-            kind: PendingPromptAdmissionKind::Initial {
-                agent_prompt_id: prompt.agent_prompt_id.clone(),
-                prompt,
-            },
+            kind: PendingPromptAdmissionKind::Preparation(test_preparation(&prompt, request_id)),
             profiles,
             request_id: Some(request_id.to_owned()),
             observations: Some(BTreeMap::from([(
@@ -4427,17 +4448,13 @@ pub(super) fn observation_test_runtime()
         worker_tx,
         worker_rx,
         worker_waker: None,
-        retry_scheduler: None,
         credential_admission: PromptCredentialAdmissionState::default(),
-        retry_clock: Arc::new(SystemRetryClock),
-        shared_cooldowns: BTreeMap::new(),
-        shared_cooldown_generation: 0,
         codex_runtime: Arc::new(CodexRuntime::new(Arc::new(test_network_policy()))),
         prewarm_supervisor: PrewarmSupervisor::default(),
         provider_profile_identities: BTreeMap::new(),
+        provider_admission: provider_admission::ProviderAdmissionState::default(),
         prewarm_profile_identities: BTreeMap::new(),
         cancellation: Arc::new(CancellationState::default()),
-        prompt_queue: VecDeque::new(),
         active_prompts: 0,
         input_closed: false,
         cancel_generation: 0,
@@ -4754,10 +4771,10 @@ fn production_prompt_oauth_failure_closes_private_observation() {
         .admissions
         .push_back(PendingPromptAdmission {
             grok_refresh: None,
-            kind: PendingPromptAdmissionKind::Initial {
-                agent_prompt_id: prompt.agent_prompt_id.clone(),
-                prompt,
-            },
+            kind: PendingPromptAdmissionKind::Preparation(test_preparation(
+                &prompt,
+                "oauth-request-canary",
+            )),
             profiles: profiles_with_chatgpt_auth(auth.clone()),
             request_id: Some("oauth-request-canary".to_owned()),
             observations: Some(BTreeMap::from([(
@@ -4810,10 +4827,10 @@ fn production_prompt_oauth_failure_closes_private_observation() {
             .admissions
             .push_back(PendingPromptAdmission {
                 grok_refresh: None,
-                kind: PendingPromptAdmissionKind::Initial {
-                    agent_prompt_id: prompt.agent_prompt_id.clone(),
-                    prompt,
-                },
+                kind: PendingPromptAdmissionKind::Preparation(test_preparation(
+                    &prompt,
+                    "oauth-refresh-request-canary",
+                )),
                 profiles: profiles_with_chatgpt_auth(auth.clone()),
                 request_id: Some("oauth-refresh-request-canary".to_owned()),
                 observations: Some(BTreeMap::from([(
@@ -4865,10 +4882,10 @@ fn production_prompt_oauth_failure_closes_private_observation() {
             .admissions
             .push_back(PendingPromptAdmission {
                 grok_refresh: None,
-                kind: PendingPromptAdmissionKind::Initial {
-                    agent_prompt_id: late_prompt.agent_prompt_id.clone(),
-                    prompt: late_prompt,
-                },
+                kind: PendingPromptAdmissionKind::Preparation(test_preparation(
+                    &late_prompt,
+                    "oauth-late-join-canary",
+                )),
                 profiles: late_profiles,
                 request_id: Some("oauth-late-join-canary".to_owned()),
                 observations: Some(BTreeMap::from([(
@@ -5069,10 +5086,7 @@ fn prompt_credential_read_and_cas_timeouts_ignore_late_reentry() {
     prompt.agent_prompt_id = "timed-read".parse().expect("valid prompt id");
     let mut admissions = VecDeque::from([PendingPromptAdmission {
         grok_refresh: None,
-        kind: PendingPromptAdmissionKind::Initial {
-            agent_prompt_id: prompt.agent_prompt_id.clone(),
-            prompt,
-        },
+        kind: PendingPromptAdmissionKind::Preparation(test_preparation(&prompt, "read-rpc")),
         profiles: BuiltinProviderProfiles::default(),
         request_id: Some("read-rpc".to_owned()),
         observations: None,
@@ -5146,11 +5160,10 @@ fn initial_quota_selection_yields_between_providers_for_prompt_input() {
     assert!(startup.is_none());
 }
 
-/// Due and manually released retries each invoke the mutable profile loader at
-/// their own transition, so neither inherits the prior attempt's credential
-/// generation.
+/// Separate preparation loads observe current credentials rather than reusing
+/// the prior attempt's hydrated profile snapshot.
 #[test]
-fn due_and_manual_retry_transitions_each_load_fresh_credentials() {
+fn preparation_loads_observe_fresh_credentials() {
     let calls = Cell::new(0_u64);
     let mut loader = |selected: Option<&ProviderName>| {
         assert_eq!(selected, Some(&ProviderName::new("chatgpt")));
@@ -5164,8 +5177,8 @@ fn due_and_manual_retry_transitions_each_load_fresh_credentials() {
     let provider = ProviderName::new("chatgpt");
     let modes = BTreeMap::from([(provider.clone(), CodexMode::Standard)]);
 
-    let due = load_fresh_retry_profiles(&mut loader, &modes, &provider);
-    let manual = load_fresh_retry_profiles(&mut loader, &modes, &provider);
+    let first = load_fresh_provider_profiles(&mut loader, &modes, &provider);
+    let second = load_fresh_provider_profiles(&mut loader, &modes, &provider);
     let access_token = |profiles: &BuiltinProviderProfiles| {
         let Some(BuiltinProviderProfile::Chatgpt(profile)) = profiles.providers.get(&provider)
         else {
@@ -5173,8 +5186,8 @@ fn due_and_manual_retry_transitions_each_load_fresh_credentials() {
         };
         profile.auth.access_token.clone()
     };
-    assert_eq!(access_token(&due), "generation-1");
-    assert_eq!(access_token(&manual), "generation-2");
+    assert_eq!(access_token(&first), "generation-1");
+    assert_eq!(access_token(&second), "generation-2");
     assert_eq!(calls.get(), 2);
 }
 
@@ -5317,7 +5330,7 @@ fn typed_worker_reports_match_wire_roundtrip_for_every_converted_variant() {
         worker_output_depth: None,
         cancel_generation: 7,
         agent_prompt_id: prompt.agent_prompt_id.clone(),
-        cooldown_probe: None,
+        attempt: tau_proto::ProviderAttempt::ONE,
     };
     for message in messages.iter().cloned() {
         sink.send_report(message).expect("admit typed report");
@@ -5329,7 +5342,6 @@ fn typed_worker_reports_match_wire_roundtrip_for_every_converted_variant() {
                 output,
                 cancel_generation,
                 agent_prompt_id,
-                cooldown_probe,
                 ..
             } = worker
             else {
@@ -5337,7 +5349,6 @@ fn typed_worker_reports_match_wire_roundtrip_for_every_converted_variant() {
             };
             assert_eq!(cancel_generation, 7);
             assert_eq!(agent_prompt_id, prompt.agent_prompt_id);
-            assert!(cooldown_probe.is_none());
             output.message().clone()
         })
         .collect::<Vec<_>>();
@@ -5540,8 +5551,7 @@ fn complete_nonzero_standalone_usage(model: &tau_proto::ModelId) -> tau_proto::P
 }
 
 /// Targeted cancellation at the worker commit boundary must reject successful
-/// standalone output without discarding its complete billable usage evidence or
-/// granting cooldown-release authority.
+/// standalone output without discarding its complete billable usage evidence.
 #[test]
 fn targeted_canceled_standalone_terminal_preserves_complete_usage() {
     let prompt = minimal_prompt();
@@ -5549,30 +5559,16 @@ fn targeted_canceled_standalone_terminal_preserves_complete_usage() {
     let (prompt, backend, finished) = standalone_finished_with_usage(Some(usage.clone()));
     let cancellation = CancellationState::default();
     cancellation.cancel(prompt.agent_prompt_id.clone());
-    let provider = ProviderName::new("limited");
-    let probe = CooldownProbe {
-        provider: provider.clone(),
-        generation: 7,
-    };
-    let cooldowns = BTreeMap::from([(
-        provider,
-        SharedCooldown {
-            not_before: Instant::now() + Duration::from_secs(60),
-            class: RetryClass::UsageWindow,
-            generation: 7,
-        },
-    )]);
-
-    let (committed, released_provider) = validate_worker_output_and_probe_for_commit(
+    let committed = validate_worker_output_for_commit(
         prepare_worker_report(HarnessInputMessage::emit_transient(
             Event::ProviderResponseFinishedReported(finished),
         ))
         .expect("prepare successful standalone terminal"),
-        (0, 0, false),
+        0,
+        0,
+        false,
         &prompt.agent_prompt_id,
         &cancellation,
-        Some(&probe),
-        &cooldowns,
     )
     .expect("validate targeted cancellation")
     .expect("replace successful terminal with canceled terminal");
@@ -5591,8 +5587,7 @@ fn targeted_canceled_standalone_terminal_preserves_complete_usage() {
     assert!(canceled.output_items.is_empty());
     assert_eq!(canceled.usage, Some(usage));
     assert_eq!(canceled.backend, Some(backend));
-    assert_eq!(canceled.provider_attempt, tau_proto::ProviderAttempt::ONE);
-    assert!(released_provider.is_none());
+    assert_eq!(canceled.provider_attempt.get(), 4);
     assert!(!cancellation.is_canceled(&prompt.agent_prompt_id));
 }
 
@@ -5630,7 +5625,7 @@ fn globally_canceled_standalone_terminal_preserves_complete_usage() {
     assert!(canceled.output_items.is_empty());
     assert_eq!(canceled.usage, Some(usage));
     assert_eq!(canceled.backend, Some(backend));
-    assert_eq!(canceled.provider_attempt, tau_proto::ProviderAttempt::ONE);
+    assert_eq!(canceled.provider_attempt.get(), 4);
 }
 
 /// Cancellation must preserve the accounting distinction between absent usage
@@ -5755,35 +5750,6 @@ fn provider_prompt_trace_omits_model_visible_content() {
         query_id: "trace-originator-query-sentinel".to_owned(),
     };
 
-    let mut input = Vec::new();
-    {
-        let mut writer = tau_proto::HarnessOutputWriter::new(&mut input);
-        writer
-            .write_message(&tau_proto::HarnessOutputMessage::Configure(
-                tau_proto::Configure {
-                    purpose: tau_proto::ConfigurePurpose::Runtime,
-                    artifact_limits: Default::default(),
-                    harness_protocol_version: None,
-                    tool_prefix: None,
-                    config: tau_proto::CborValue::Map(Vec::new()),
-                    instance_name: tau_proto::ExtensionName::parse("provider-builtin")
-                        .expect("extension name"),
-                    state_dir: None,
-                    secrets: BTreeMap::new(),
-                    absent_optional_secrets: Default::default(),
-                    settings_files: Default::default(),
-                },
-            ))
-            .expect("encode Configure");
-        writer
-            .write_message(&tau_proto::HarnessOutputMessage::deliver_live(
-                tau_proto::UnixMicros::new(1),
-                tau_proto::Event::AgentPromptCreated(prompt),
-            ))
-            .expect("encode provider prompt");
-        writer.flush().expect("flush harness input");
-    }
-
     let trace = SharedTraceWriter::default();
     let subscriber = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::TRACE)
@@ -5794,9 +5760,14 @@ fn provider_prompt_trace_omits_model_visible_content() {
             move || trace.clone()
         })
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        let _ = run(path_std_io::Cursor::new(input.clone()), Vec::new());
+    let mut runtime = FiniteProvider::start_with_runner(move |reader, writer| {
+        tracing::subscriber::with_default(subscriber, || {
+            run(reader, writer).map_err(|error| error.to_string())
+        })
     });
+    runtime.execute_first(prompt.clone());
+    runtime.await_outcome(&prompt.agent_prompt_id);
+    runtime.finish();
 
     let trace = String::from_utf8(trace.bytes()).expect("TRACE output is UTF-8");
     let image_json = serde_json::to_string(image_bytes).expect("serialize image bytes");
@@ -5873,8 +5844,6 @@ fn provider_prompt_trace_omits_model_visible_content() {
             "oauth_class",
             "oauth_us",
             "quota_us",
-            "cooldown_queue_us",
-            "cooldown_depth",
             "slot_queue_us",
             "slot_depth",
             "spawn_us",
@@ -5900,9 +5869,14 @@ fn provider_prompt_trace_omits_model_visible_content() {
             move || receipt_only.clone()
         })
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        let _ = run(path_std_io::Cursor::new(input), Vec::new());
+    let mut runtime = FiniteProvider::start_with_runner(move |reader, writer| {
+        tracing::subscriber::with_default(subscriber, || {
+            run(reader, writer).map_err(|error| error.to_string())
+        })
     });
+    runtime.execute_first(prompt.clone());
+    runtime.await_outcome(&prompt.agent_prompt_id);
+    runtime.finish();
     let receipt_only =
         String::from_utf8(receipt_only.bytes()).expect("receipt-only TRACE output is UTF-8");
     let receipt_only_lines = receipt_only.lines().collect::<Vec<_>>();
@@ -5917,41 +5891,6 @@ fn provider_prompt_trace_omits_model_visible_content() {
 /// disconnect.
 #[test]
 fn receipt_trace_observes_real_worker_slot_queue() {
-    let mut input = Vec::new();
-    {
-        let mut writer = tau_proto::HarnessOutputWriter::new(&mut input);
-        writer
-            .write_message(&tau_proto::HarnessOutputMessage::Configure(
-                tau_proto::Configure {
-                    purpose: tau_proto::ConfigurePurpose::Runtime,
-                    artifact_limits: Default::default(),
-                    harness_protocol_version: None,
-                    tool_prefix: None,
-                    config: tau_proto::CborValue::Map(Vec::new()),
-                    instance_name: tau_proto::ExtensionName::parse("provider-builtin")
-                        .expect("extension name"),
-                    state_dir: None,
-                    secrets: BTreeMap::new(),
-                    absent_optional_secrets: Default::default(),
-                    settings_files: Default::default(),
-                },
-            ))
-            .expect("encode Configure");
-        writer
-            .write_message(&tau_proto::HarnessOutputMessage::deliver_live(
-                tau_proto::UnixMicros::new(1),
-                tau_proto::Event::AgentPromptCreated(minimal_prompt()),
-            ))
-            .expect("encode prompt");
-        writer
-            .write_message(&tau_proto::HarnessOutputMessage::Disconnect(
-                tau_proto::Disconnect {
-                    reason: Some("private-disconnect-canary".to_owned()),
-                },
-            ))
-            .expect("encode disconnect");
-        writer.flush().expect("flush input");
-    }
     let trace = SharedTraceWriter::default();
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter("provider-builtin.receipt=trace")
@@ -5962,18 +5901,40 @@ fn receipt_trace_observes_real_worker_slot_queue() {
             move || trace.clone()
         })
         .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        run_inner_with_executors(
-            path_std_io::Cursor::new(input),
-            Vec::new(),
-            BuiltinProviderProfiles::default(),
-            |_| BuiltinProviderProfiles::default(),
-            0,
-            Arc::new(|_| panic!("zero-capacity runtime started a worker")),
-            production_prewarm_executor(),
-        )
-        .expect("run queued provider");
+    let mut runtime = FiniteProvider::start_with_runner(move |reader, writer| {
+        tracing::subscriber::with_default(subscriber, || {
+            run_inner_with_executors(
+                reader,
+                writer,
+                BuiltinProviderProfiles::default(),
+                |_| BuiltinProviderProfiles::default(),
+                0,
+                Arc::new(|_| panic!("zero-capacity runtime started a worker")),
+                production_prewarm_executor(),
+            )
+            .map_err(|error| error.to_string())
+        })
     });
+    let prompt = minimal_prompt();
+    let request = runtime.prepare(
+        &prompt,
+        prompt.agent_prompt_id.clone(),
+        1,
+        tau_proto::ProviderAttemptPreparationMode::Initial,
+    );
+    let frames = runtime.await_stage(&request, tau_proto::ProviderAttemptAdmissionStage::Prepared);
+    assert!(!frames.iter().any(|frame| matches!(
+        frame,
+        HarnessInputMessage::Emit(emit)
+            if matches!(emit.event.as_ref(), Event::ProviderAttemptAdmissionReported(report)
+                if report.stage == tau_proto::ProviderAttemptAdmissionStage::Ready)
+    )));
+    runtime.send(tau_proto::HarnessOutputMessage::Disconnect(
+        tau_proto::Disconnect {
+            reason: Some("private-disconnect-canary".to_owned()),
+        },
+    ));
+    runtime.finish();
     let trace = String::from_utf8(trace.bytes()).expect("UTF-8 trace");
     let receipt = trace
         .lines()

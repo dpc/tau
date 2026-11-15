@@ -676,6 +676,27 @@ fn managed_history_prompt_cursor_covers_all_id_families() {
         compact,
         length,
         Event::AgentStandaloneCompactionFailed(failed),
+        Event::ProviderAttemptFailed(tau_proto::ProviderAttemptFailed {
+            agent_id: agent_id.clone(),
+            agent_prompt_id: "attempt-65".parse().expect("prompt"),
+            retry: tau_proto::ProviderRetryPlan {
+                episode_id: "attempt-65".parse().expect("episode"),
+                successor_agent_prompt_id: "reserved-70".parse().expect("successor"),
+                failed_attempts: 1,
+                previous_delay_millis: 10_000,
+                current_delay_millis: 10_000,
+                category: tau_proto::ProviderRetryCategory::Transport,
+                delay_millis: 10_000,
+                not_before_unix_millis: 20_000,
+            },
+            error: None,
+            usage: None,
+            estimated_api_cost_rates: None,
+            estimated_api_cost_increment: None,
+            backend: None,
+            provider_response_id: None,
+            ws_pool_delta: None,
+        }),
     ]
     .into_iter()
     .enumerate()
@@ -687,13 +708,13 @@ fn managed_history_prompt_cursor_covers_all_id_families() {
             history.next_prompt_index
         );
     }
-    history.evict_before(6);
-    assert_eq!(history.next_prompt_index, 61);
-    history.push(history_record(6, prompt("prompt-not_numeric")), 0);
-    assert_eq!(history.next_prompt_index, 61);
-    history.push(history_record(7, prompt("prompt-18446744073709551615")), 0);
+    history.evict_before(7);
+    assert_eq!(history.next_prompt_index, 71);
+    history.push(history_record(7, prompt("prompt-not_numeric")), 0);
+    assert_eq!(history.next_prompt_index, 71);
+    history.push(history_record(8, prompt("prompt-18446744073709551615")), 0);
     assert_eq!(history.next_prompt_index, u64::MAX);
-    history.push(history_record(8, prompt("prompt-2")), 0);
+    history.push(history_record(9, prompt("prompt-2")), 0);
     assert_eq!(history.next_prompt_index, u64::MAX);
 }
 

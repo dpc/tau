@@ -241,10 +241,21 @@ impl AgentHistory {
                 .parse::<u64>()
                 .ok()
         });
+        let retry_index = match &record.event {
+            Event::ProviderAttemptFailed(failed) => failed
+                .retry
+                .successor_agent_prompt_id
+                .as_str()
+                .rsplit('-')
+                .next()
+                .and_then(|suffix| suffix.parse::<u64>().ok()),
+            _ => None,
+        };
         let transaction_id;
         let prompt_id = match &record.event {
             Event::AgentPromptStarted(prompt) => prompt.agent_prompt_id.as_str(),
             Event::ProviderResponseFinished(response) => response.agent_prompt_id.as_str(),
+            Event::ProviderAttemptFailed(failed) => failed.agent_prompt_id.as_str(),
             Event::AgentPromptTerminated(terminated) => terminated.agent_prompt_id.as_str(),
             Event::AgentInferenceDispatchStarted(checkpoint) => checkpoint.agent_prompt_id.as_str(),
             Event::AgentStandaloneCompactionStarted(started) => {
@@ -275,6 +286,7 @@ impl AgentHistory {
             .and_then(|suffix| suffix.parse::<u64>().ok())
             .into_iter()
             .chain(reserved_index)
+            .chain(retry_index)
             .max()
             .map(|index| index.saturating_add(1))
     }

@@ -1,4 +1,4 @@
-//! Exact logical prompt lifecycle support for provider-builtin retry
+//! Exact finite-attempt lifecycle support for provider-builtin retry
 //! acceptance.
 
 use std::collections::BTreeMap;
@@ -21,6 +21,8 @@ struct LifecycleCounts {
     submitted: usize,
     /// Canonical provider terminal facts.
     finished: usize,
+    /// Canonical failed-attempt facts, distinct from successful completion.
+    failed: usize,
     /// Transient typed retry-state updates.
     retries: usize,
 }
@@ -37,6 +39,9 @@ impl Lifecycle {
             }
             Event::ProviderResponseFinished(value) => {
                 self.counts_mut(&value.agent_prompt_id).finished += 1;
+            }
+            Event::ProviderAttemptFailed(value) => {
+                self.counts_mut(&value.agent_prompt_id).failed += 1;
             }
             Event::ProviderResponseUpdated(value)
                 if value
@@ -61,6 +66,7 @@ impl Lifecycle {
                 created: 1,
                 submitted: 1,
                 finished: 0,
+                failed: 1,
                 retries: 1,
             })
         {
@@ -81,25 +87,37 @@ impl Lifecycle {
         Ok(())
     }
 
-    /// Requires the exact two-prompt lifecycle, including retry only for P1.
+    /// Requires one failed predecessor, its successful retry, and the next
+    /// turn.
     pub(super) fn require_exact_totals(
         &self,
         p1: &tau_proto::AgentPromptId,
+        successor: &tau_proto::AgentPromptId,
         p2: &tau_proto::AgentPromptId,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        if self.prompts.len() != 2
+        if self.prompts.len() != 3
             || self.counts(p1)
                 != (LifecycleCounts {
                     created: 1,
                     submitted: 1,
-                    finished: 1,
+                    finished: 0,
+                    failed: 1,
                     retries: 1,
+                })
+            || self.counts(successor)
+                != (LifecycleCounts {
+                    created: 1,
+                    submitted: 1,
+                    finished: 1,
+                    failed: 0,
+                    retries: 0,
                 })
             || self.counts(p2)
                 != (LifecycleCounts {
                     created: 1,
                     submitted: 1,
                     finished: 1,
+                    failed: 0,
                     retries: 0,
                 })
         {

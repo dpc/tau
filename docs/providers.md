@@ -999,8 +999,8 @@ remote compatible endpoints, and OpenRouter. It supports optional bearer auth,
 Function tools, streamed tool-call arguments, semantic transcript replay,
 reasoning/usage compatibility controls, and non-conflicting `extra_body` fields.
 The extension owns its serialized profiles, model publication, OpenRouter
-discovery, public stream sampling, retry scheduling, and provider events; the
-backend performs one finite typed attempt.
+discovery, public stream sampling, and finite-attempt reports. The backend
+performs one finite typed attempt; the harness owns logical retry scheduling.
 
 ### Chat Completions compatibility
 
@@ -1358,10 +1358,12 @@ object, or using keyless mode for a provider kind that requires authentication
 remains invalid; losing a referenced Secret therefore never turns an
 authenticated profile into unauthenticated network requests. The runtime loads
 referenced version-zero credentials before model publication and at prompt
-boundaries. Prompt and due-retry reads run asynchronously with a 30-second
-Secret-response deadline. Ready prompts retain accepted order while reads or
-OAuth refreshes finish out of order; cancellation removes only the affected
-prompt, and late results have no runtime authority. Credential rotation
+boundaries. Initial and retry preparation carries no prompt content and runs
+asynchronously with a 30-second Secret-response deadline. Prepared attempts
+retain accepted order even if reads or OAuth refreshes finish out of order.
+A Ready grant reserves one worker slot before the harness materializes and sends
+the prompt. Cancellation removes only the affected reservation, and late
+results have no runtime authority. Credential rotation
 therefore takes effect without restart;
 settings changes require a full harness restart. Provider-process restart does
 not reload either directory, and Tau creates no imported copy or watcher.
@@ -1836,8 +1838,8 @@ late clients show neutral unknown.
 Required inference work has no attempt-count or elapsed-time retry limit during
 the running session. Standalone compaction retries pre-output connection failures
 in five-attempt bursts, waiting one, two, four, then at most five minutes between
-bursts. It retains the same pending prompt until success or cancellation, without
-occupying a provider worker or needing an agent timer. Later trusted provider
+bursts. It retains the same logical transaction until success or cancellation, without
+occupying a provider worker or requiring an agent timer. Later trusted provider
 delays still apply. Other transient compaction failures stop at the fifth total
 attempt; changing failure class after a transport burst does not reset that limit.
 Invalid output and errors after semantic output do not gain retries.
@@ -1851,18 +1853,25 @@ reloadable auth/configuration, and unknown remote inference failures remain pend
 success or cancellation. A narrowly proven deterministic unchanged-request
 failure closes immediately for either operation.
 
-Retry delays do not occupy one of the bounded provider workers. One in-memory
-scheduler parks logical prompts, applies jittered class-specific Fibonacci
-cadence (up to about thirty minutes for persistent failures), honors later
+Retry delays do not occupy a bounded provider worker or retain a materialized
+prompt. The harness parks content-free retry obligations, applies a jittered, class-specific
+Fibonacci cadence (up to about thirty minutes for persistent failures), honors later
 trusted reset/`Retry-After` hints for other failure classes, and shares cooldowns
 by configured provider profile. Usage-window reset estimates remain informational
 because the user or provider may restore access early; Tau continues probing on
 the bounded persistent-failure cadence. Retry status is visible and says how to
-cancel. Profiles and
-credentials are resolved again when delayed work becomes due. This state lasts
-only for the process/session lifetime; Tau deliberately does not replay
-ambiguous in-flight requests after a cold restart. Permanent OAuth rejection
-suppression is likewise process-local. Within one provider process, an
+cancel. Profiles and credentials are resolved again before an attempt becomes
+ready. Each attempt receives a fresh prompt ID. Ordinary retries materialize the
+latest eligible conversation context, so newly arrived messages and tool
+results can reach the next attempt. Standalone retries keep their original
+fixed compaction cut.
+
+The failed-attempt boundary and exact ordinary successor obligation are durable.
+Cold replay restores that known failure debt and cadence before fresh admission;
+it does not turn an unknown in-flight outcome into an observed failure.
+Interrupted dispatches still follow the existing dispatch-uncertainty recovery path.
+Shared cooldowns, private credential anchors and permanent OAuth rejection
+suppression are process-local. Within one provider process, an
 unchanged credential generation is sent once after a permanent rejection;
 credential/profile change permits a new attempt, and restart may probe once
 again. A failed preemptive refresh can use only an access token that remains
@@ -1875,7 +1884,10 @@ that recovery fails. Refresh accepts omitted token replacements, derives any
 replacement access-token expiry from its JWT `exp`, and publishes or adopts a
 CAS winner only when its ChatGPT account identity matches the pinned account.
 Missing or inconsistent identity fails closed.
-`:retry` initially bypasses a shared cooldown for only the selected prompt. A
+`:retry` claims the existing successor without resetting the episode's failure
+count. Acceptance means the harness has claimed the retry, not that credential
+preparation or remote dispatch has completed. It initially bypasses a shared
+cooldown for only the selected prompt. A
 successful terminal response from that probe invalidates the exact cooldown it
 tested and wakes same-profile peers with stable anti-herd jitter. Error,
 cancellation, stale probes, and best-effort quota display updates do not clear

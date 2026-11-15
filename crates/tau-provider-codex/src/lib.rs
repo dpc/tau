@@ -579,6 +579,10 @@ pub enum AttemptOutcome {
         /// Whether the canonical provider response rejected this bearer with
         /// 401.
         canonical_unauthorized: bool,
+        /// Observed response-local accounting, without continuation authority.
+        accounting: Option<ResponseAccounting>,
+        /// Measured pool activity during this finite attempt.
+        ws_pool_delta: Option<tau_proto::WsPoolDelta>,
     },
     /// Trusted local cancellation ended the attempt.
     Canceled {
@@ -1156,6 +1160,7 @@ impl CodexRuntime {
         .map(path_std_sync::Arc::new);
         attempt.correlation().diagnostic = diagnostic.clone();
         let mut backend_reached = false;
+        let ws_pool_before = self.ws_pool.stats();
         let mut result = self.stream(
             agent_prompt_id,
             config.wire(),
@@ -1261,6 +1266,12 @@ impl CodexRuntime {
                         progress,
                         live_detail,
                         canonical_unauthorized,
+                        accounting: error.response_accounting().cloned(),
+                        ws_pool_delta: ws_pool_before.and_then(|before| {
+                            self.ws_pool
+                                .stats()
+                                .map(|after| compute_ws_pool_delta(before, after))
+                        }),
                     }
                 }
                 None => AttemptOutcome::Terminal {

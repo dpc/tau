@@ -233,6 +233,9 @@ impl Harness {
     /// A later checkpoint consumes it; recreating this obligation after another
     /// crash never recreates the old provider request or its tool effects.
     pub(super) fn resume_interrupted_inference(&mut self, cid: &AgentId) {
+        if self.restore_committed_provider_retry(cid) {
+            return;
+        }
         let checkpoint = self
             .agent_runtime
             .agent_registry
@@ -2909,6 +2912,7 @@ impl Harness {
                                 model: started.model.clone(),
                                 branch_generation: agent.identity.branch_generation,
                                 compact_prompt_id: started.compact_prompt_id.clone(),
+                                active_attempt_id: response.agent_prompt_id.clone(),
                             };
                     }
                     self.fail_standalone_compaction(

@@ -1,5 +1,7 @@
 //! Focused durable standalone backend-attempt accounting oracles.
 
+use std::collections::BTreeSet;
+
 use tau_config::settings::AgentWatchRetryNotificationPolicy;
 
 use super::*;
@@ -596,9 +598,62 @@ fn manual_standalone_compact_installs_one_boundary() {
 /// yield exactly one fact per evidenced attempt and identical cold ledgers.
 #[test]
 fn production_scheduler_seventy_retries_account_and_replay_once() {
+    use super::super::provider_retry::{make_retry_due, report_admission};
+
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
     let mut h = quiet_provider_harness(&state).expect("start");
+    let frames = connect_ready_configured_extension(
+        &mut h,
+        "retry-provider",
+        "retry-provider",
+        tau_proto::ClientKind::Provider,
+    );
+    let provider = crate::test_connection_id("retry-provider");
+    h.extensions
+        .entries
+        .get_mut(&provider)
+        .expect("provider")
+        .peer_capabilities
+        .insert(tau_proto::PeerCapability::ProviderAttemptAdmission);
+    h.provider_runtime
+        .model_routes
+        .insert("test/model".into(), provider.clone());
+    let admit = |h: &mut Harness| {
+        let request = frames
+            .lock()
+            .expect("frames")
+            .iter()
+            .rev()
+            .find_map(|frame| match peel_inner_event(&frame.frame) {
+                Some(Event::AgentProviderAttemptPrepareRequested(request)) => Some(request.clone()),
+                _ => None,
+            })
+            .expect("fresh content-free preparation");
+        h.handle_extension_event_inner(
+            &provider,
+            Event::ProviderProfileEpochReported(tau_proto::ProviderProfileEpochReport {
+                provider: request.model.provider.clone(),
+                profile_epoch: 1,
+            }),
+        )
+        .expect("profile epoch");
+        report_admission(
+            h,
+            &provider,
+            &request,
+            1,
+            tau_proto::ProviderAttemptAdmissionStage::Prepared,
+        );
+        report_admission(
+            h,
+            &provider,
+            &request,
+            1,
+            tau_proto::ProviderAttemptAdmissionStage::Ready,
+        );
+        request
+    };
     enable_remote_compaction_for_test_model(&mut h);
     let info = h
         .provider_runtime
@@ -614,8 +669,63 @@ fn production_scheduler_seventy_retries_account_and_replay_once() {
         test_session_id("s1"),
         Some(agent_id.as_str()),
     );
-    let prompt = read_nth_prompt_created(&h, 0);
-    let provider = h.provider_runtime.pending_prompts[&prompt.agent_prompt_id].clone();
+    let initial = admit(&mut h);
+    let mut prompt = read_nth_prompt_created(&h, 0);
+    let original = h.agent_runtime.agent_registry.agents[&cid]
+        .dispatch
+        .activation_dispatch
+        .clone();
+    let (transaction, cut, compact_prompt) = match original {
+        ActivationDispatchState::Running {
+            id,
+            cut,
+            compact_prompt_id,
+            ..
+        } => (id, cut, compact_prompt_id),
+        _ => panic!("running compaction"),
+    };
+    let mut attempts = BTreeSet::from([prompt.agent_prompt_id.clone()]);
+    for failure in 1..=70 {
+        h.handle_extension_event_inner(
+            &provider,
+            Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
+                agent_prompt_id: prompt.agent_prompt_id.clone(),
+                agent_id: prompt.agent_id.clone(),
+                category: tau_proto::ProviderRetryCategory::Transport,
+                retry_after_millis: None,
+                error: None,
+                usage: None,
+                backend: None,
+                provider_response_id: None,
+                ws_pool_delta: None,
+            }),
+        )
+        .expect("authenticated finite failure");
+        assert!(matches!(
+            h.agent_runtime.agent_watch.provider_status[agent_id.as_str()].state,
+            tau_proto::AgentWatchProviderState::Retrying { attempt, .. } if attempt == failure
+        ));
+        let reserved = h.prompt_coordination.provider_admission.retries[&cid]
+            .failed
+            .retry
+            .successor_agent_prompt_id
+            .clone();
+        make_retry_due(&mut h, &cid);
+        let preparation = admit(&mut h);
+        assert_eq!(preparation.episode_id, initial.episode_id);
+        assert_eq!(preparation.attempt.get(), failure + 1);
+        assert_eq!(preparation.agent_prompt_id, reserved);
+        prompt = read_nth_prompt_created(&h, failure as usize);
+        assert_eq!(prompt.agent_prompt_id, reserved);
+        assert!(attempts.insert(prompt.agent_prompt_id.clone()));
+        assert!(matches!(
+            &h.agent_runtime.agent_registry.agents[&cid].dispatch.activation_dispatch,
+            ActivationDispatchState::Running { id, cut: current_cut, compact_prompt_id, active_attempt_id, .. }
+            if id == &transaction && current_cut == &cut && compact_prompt_id == &compact_prompt
+                && active_attempt_id == &prompt.agent_prompt_id
+        ));
+    }
+    assert_eq!(attempts.len(), 71);
     let mut terminal = strict_fake_compact_response(&prompt).expect("valid summary");
     terminal.usage = Some(tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 1_000,
@@ -625,47 +735,19 @@ fn production_scheduler_seventy_retries_account_and_replay_once() {
     // A provider terminal counter cannot independently grant accounting
     // authority.
     terminal.provider_attempt = tau_proto::ProviderAttempt::new(u32::MAX).expect("finite claim");
-    let frames = tau_ext_provider_builtin::standalone_compaction_retry_frames(
-        prompt.clone(),
-        70,
-        terminal.into(),
-    );
-    let mut retry_ordinals = Vec::new();
-    for frame in frames {
-        let tau_proto::HarnessInputMessage::Emit(emit) = frame else {
-            continue;
-        };
-        if !matches!(
-            emit.event.as_ref(),
-            Event::ProviderPromptSubmittedReported(_)
-                | Event::ProviderResponseUpdatedReported(_)
-                | Event::ProviderResponseFinishedReported(_)
-        ) {
-            continue;
-        }
-        if let Event::ProviderResponseUpdatedReported(updated) = emit.event.as_ref()
-            && let Some(retry) = updated
-                .status
-                .as_ref()
-                .and_then(|status| status.retry.as_ref())
-        {
-            retry_ordinals.push(retry.attempt);
-        }
-        let terminal = matches!(
-            emit.event.as_ref(),
-            Event::ProviderResponseFinishedReported(_)
-        );
-        if terminal {
-            assert!(matches!(
-                h.agent_runtime.agent_watch.provider_status[agent_id.as_str()].state,
-                tau_proto::AgentWatchProviderState::Retrying { attempt: 70, .. }
-            ));
-        }
-        h.handle_extension_event(provider.as_str(), TestProtocolItem::Event(*emit.event))
-            .expect("ordinary authenticated report ingestion");
-    }
-    assert_eq!(retry_ordinals, (1..=70).collect::<Vec<_>>());
+    h.handle_extension_event_inner(
+        &provider,
+        Event::ProviderResponseFinishedReported(terminal.into()),
+    )
+    .expect("authenticated final outcome");
     let events = event_log_events(&h);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::ProviderAttemptFailed(_)))
+            .count(),
+        70
+    );
     let facts = events
         .iter()
         .filter_map(|event| match event {

@@ -26,6 +26,8 @@ use tau_proto::{
 use crate::extension_stderr_mirror::ExtensionStderrMirror;
 
 mod ready_record;
+#[cfg(feature = "provider-test-support")]
+mod test_provider_retry;
 
 /// Validated durable identity for one serve bootstrap generation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -803,12 +805,14 @@ pub fn run_embedded_message_with_echo(
 ///
 /// This narrow seam is available only to cross-crate acceptance tests; normal
 /// harness builds cannot inject provider runners.
+/// An optional request ID enables one real UI retry after canonical failure.
 #[cfg(feature = "provider-test-support")]
 pub fn run_embedded_message_with_test_provider(
     state_dir: impl Into<PathBuf>,
     session_id: &str,
     message: &str,
     provider_runner: fn(UnixStream, UnixStream) -> Result<(), String>,
+    manual_retry_request_id: Option<tau_proto::RetryPromptRequestId>,
 ) -> Result<InteractionOutcome, HarnessError> {
     let state_dir = state_dir.into();
     let dirs = tau_config::settings::TauDirs {
@@ -826,14 +830,22 @@ pub fn run_embedded_message_with_test_provider(
     )?;
     disable_echo_tool_context_gate_for_tests(&mut harness);
     harness.enable_echo_tool_for_tests();
-    let mut outcome = match harness.send_user_message(session_id, message, None) {
-        Ok(outcome) => outcome,
+    let retry = match manual_retry_request_id
+        .map(|request_id| test_provider_retry::TestProviderRetry::connect(&mut harness, request_id))
+        .transpose()
+    {
+        Ok(retry) => retry,
         Err(error) => {
             let _ = harness.shutdown();
             return Err(error);
         }
     };
-    harness.shutdown()?;
+    let interaction = harness.send_user_message(session_id, message, None);
+    let retry_result = retry.map_or(Ok(()), |retry| retry.finish(&mut harness));
+    let shutdown_result = harness.shutdown();
+    let mut outcome = interaction?;
+    retry_result?;
+    shutdown_result?;
     outcome.lifecycle_messages = harness.session_runtime.lifecycle_messages.clone();
     Ok(outcome)
 }

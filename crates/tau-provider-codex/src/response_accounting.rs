@@ -1,5 +1,5 @@
 /// Accounting supplied by a failed Responses envelope, without completion or
-/// continuation authority. Intermediate retries are not durable terminals.
+/// continuation authority. Each finite attempt owns only its observed usage.
 #[derive(Clone, Default)]
 pub struct ResponseAccounting {
     /// Response-local token usage, absent when no valid counters were supplied.

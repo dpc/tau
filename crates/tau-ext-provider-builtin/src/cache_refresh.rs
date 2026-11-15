@@ -107,16 +107,6 @@ where
         };
         let identity = backend_profile_identity(&PromptBackend::Responses(config.clone()));
         self.reconcile_provider_profile(&model.provider, identity);
-        if matches!(
-            self.shared_cooldowns.get(&model.provider),
-            Some(cooldown) if cooldown.not_before > self.retry_clock.now()
-        ) {
-            return send_cache_refresh_terminal(
-                handle,
-                refresh_id,
-                tau_proto::ProviderCacheRefreshStatus::Failed,
-            );
-        }
         self.reconcile_prewarm_profile(&model.provider, &config);
         let key = PrewarmKey {
             provider: model.provider,

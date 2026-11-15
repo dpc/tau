@@ -83,17 +83,27 @@ where
             decision,
             progress,
             backend_reached,
-        } => finish_retry_attempt(
-            agent_prompt_id,
-            prompt,
-            writer,
-            decision,
-            progress == tau_provider_chat_completions::SemanticProgress::Parsed,
-            observed_backend(
-                backend_reached.then(|| chat_completions_backend(provider)),
-                context.prior_backend,
-            ),
-        ),
+            accounting,
+        } => {
+            let mut retry = finish_retry_attempt(
+                agent_prompt_id,
+                prompt,
+                writer,
+                decision,
+                progress == tau_provider_chat_completions::SemanticProgress::Parsed,
+                observed_backend(
+                    backend_reached.then(|| chat_completions_backend(provider)),
+                    context.prior_backend,
+                ),
+            )?;
+            if let Some(retry) = retry.as_mut() {
+                retry.terminal_accounting = Some(tau_provider_codex::ResponseAccounting {
+                    usage: accounting.usage,
+                    provider_response_id: accounting.provider_response_id,
+                });
+            }
+            Ok(retry)
+        }
         ChatCompletionsAttemptOutcome::Canceled { progress, facts } => finish_canceled_attempt(
             agent_prompt_id,
             prompt,
@@ -216,6 +226,10 @@ where
                 ),
             )?;
             if let Some(retry) = retry.as_mut() {
+                retry.terminal_accounting = Some(tau_provider_codex::ResponseAccounting {
+                    usage: progress.accounting.usage,
+                    provider_response_id: progress.accounting.provider_response_id,
+                });
                 retry.canonical_unauthorized =
                     matches!(route, responses::Route::Grok(_)) && canonical_unauthorized;
             }

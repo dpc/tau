@@ -1,16 +1,16 @@
 use super::*;
 
-/// Real HTTP errors and rejected upgrades carry their trusted lower bound into
-/// scheduling, while usage-window estimates remain informational.
+/// Real HTTP errors and rejected upgrades retain their trusted timing evidence.
+/// Whether that hint gates another attempt is exclusively harness policy.
 #[test]
-fn responses_transport_hint_controls_scheduler_boundary_except_usage_window() {
+fn responses_transport_failure_preserves_hint_and_classification() {
     for transport in [
         tau_provider_responses::Transport::Sse,
         tau_provider_responses::Transport::Websocket,
     ] {
-        for (code, expected_delay) in [
-            ("rate_limit_exceeded", Duration::from_secs(3600)),
-            ("usage_limit_reached", Duration::from_secs(17)),
+        for (code, expected_class) in [
+            ("rate_limit_exceeded", RetryClass::Throttle),
+            ("usage_limit_reached", RetryClass::UsageWindow),
         ] {
             let listener = path_std_net::TcpListener::bind("127.0.0.1:0").expect("bind");
             let address = listener.local_addr().expect("address");
@@ -65,16 +65,10 @@ fn responses_transport_hint_controls_scheduler_boundary_except_usage_window() {
             );
             server.join().expect("server");
             let tau_provider_responses::AttemptOutcome::Retryable { decision, .. } = outcome else {
-                panic!("structured transient must reach scheduler");
+                panic!("structured transient must yield failure evidence");
             };
             assert_eq!(decision.retry_after, Some(Duration::from_secs(3600)));
-            let now = Instant::now();
-            let hint = scheduler_retry_hint(decision.class, decision.retry_after)
-                .unwrap_or(Duration::ZERO);
-            assert_eq!(
-                retry_common_due(now, Duration::from_secs(17), hint),
-                now + expected_delay,
-            );
+            assert_eq!(decision.class, expected_class);
         }
     }
 }

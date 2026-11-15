@@ -86,6 +86,10 @@ The header declares `schema`, `schema_version`, `record_type: header` and
 * `inference_finished`: `prompt_id`, optional/null response-local `input_tokens`
   (`ProviderResponseFinished.usage.prompt_sent_tokens`). Present zero stays zero;
   absent usage stays null. Cached input is included, not subtracted.
+* `inference_failed`: `prompt_id`; a canonical retry-safe finite failure closes
+  that materialized attempt without assistant output. This context projection
+  does not attach a token sample to the failure row. A successor has its own
+  start and prompt ID; the episode and outer turn can remain open.
 * `compacted`: accepted `AgentCompacted.transaction_id` as `transaction_id`,
   `model`, and optional/null `compact_input_tokens`. Compact request tokens
   describe a possibly different cut; they are not a resulting context size.
@@ -195,7 +199,9 @@ adapter, not a replacement for `tau-jsonl`.
 
 Tau derives agent, outer-turn, prompt/provider, tool, message, and compaction
 spans only from their typed durable IDs. Explicit start and terminal facts set
-boundaries. Unmatched operations or any decreasing journal timestamp become
+boundaries. A canonical failed-attempt fact closes only its prompt/provider span,
+not the still-open retry episode's outer turn; each successor has a separate
+prompt span and response-local accounting. Unmatched operations or any decreasing journal timestamp become
 instant spans marked `tau.incomplete`; timestamps never order different
 agents. Every durable occurrence is also attached verbatim in native lossless
 form as an event on its agent span. OpenInference attributes carry available
@@ -542,8 +548,10 @@ before stdout instead of emitting a saturated total. A stored per-response cost
 may itself be the saturated estimate produced by Tau's cost type.
 
 Ordinary-inference prompt materialization (`agent.prompt_started`) is the sole
-ordinary-provider start and inclusion evidence. Its usage authority remains only
-canonical `provider.response_finished`. Standalone attempts use only
+ordinary-provider start and inclusion evidence. Its usage authority is canonical
+`provider.response_finished` or `provider.attempt_failed` for that finite prompt.
+Failed-attempt usage and cost are response-local. Missing values stay absent, and
+later attempts never inherit them. Standalone attempts use only
 `provider.standalone_execution_accounted`; a matching
 `provider.standalone_execution_accounting_corrected` replaces the awaiting
 cancellation sample in the same `(agent_prompt_id, logical_attempt)` entry.

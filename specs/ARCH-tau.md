@@ -22,6 +22,12 @@ Configured providers likewise publish execution reports before the harness valid
 prompt or retry correlation and derives canonical facts or directed outcomes, as
 specified by
 [SPEC-provider-execution-reports-and-canonical-facts](SPEC-provider-execution-reports-and-canonical-facts.md).
+The harness owns logical retry policy and durable failed-attempt obligations.
+Providers execute finite attempts, retaining only provider-native bounded repair
+and credential identity anchors. Content-free preparation and slot admission
+precede each freshly materialized successor; retries never replay a parked full
+request. See
+[SPEC-provider-attempt-retries](SPEC-provider-attempt-retries.md).
 Provider extensions similarly report bounded quota replacements, patches, and
 clears before validation; only the harness publishes accepted current snapshots,
 as specified by

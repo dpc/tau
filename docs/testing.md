@@ -429,33 +429,31 @@ forwarding. CLI tests cover optional wording and compact-duration boundaries,
 prompt/agent isolation, retry clearing, finish removal, and stale post-finish
 suppression.
 
-Provider retry scheduler tests should use injected/fake time and deterministic
-jitter rather than real multi-minute sleeps. Cover retry-to-park handoff,
-released worker capacity, due/fresh fairness, shared-cooldown extension,
-prompt-scoped and global cancellation in queued/delayed/active states,
-profile reload before a later success, and exactly one submitted/terminal
-lifecycle. Backend fixtures should cover Codex WebSocket, generic Chat
-Completions HTTP/SSE, and OpenRouter retry-then-success paths, including tentative
-output clearing, trusted hint lower bounds for non-usage-window classes, and
-bounded policy scheduling despite distant usage-window reset estimates.
-Manual `:retry` coverage must drive the scheduler/runtime boundary
-deterministically: assert delayed-count transfer, timer/manual and
-shutdown/manual ownership races, one-shot cooldown bypass, and that a failed
-manually released attempt increments accounting once and parks again normally.
-Successful-probe coverage must also prove exact attempt/profile/generation
-validation, peer and chained-continuation wakeup, independent-deadline and
-cross-provider isolation, stale/error/cancel negatives, identity rotation, and
-that quota telemetry alone cannot release inference cooldowns.
-The synchronous scheduler state additionally has a bounded reference-model
-gate. Every PR replays fixed seeds over scheduler-owned schedule, extend,
-exact-generation release, manual retry, targeted/global cancellation, virtual
-advance, and duplicate AP commands. Production-runtime fixtures separately own
-identity rotation, telemetry non-authority, shutdown/EOF, cancellation/commit,
-and provider-disconnect coverage rather than simulating those transitions in
-the queue model. Failures must include the seed and proptest-minimized command
-trace. Scheduled CI can increase the deterministic budget with
-`TAU_SCHEDULER_MODEL_CASES`; the ordinary default must remain fast, sleep-free,
-and reliable.
+Harness retry tests drive deterministic due boundaries rather than real
+multi-minute sleeps. They cover durable failed-attempt publication, fresh reserved
+successor IDs, current-context rebuilding, same episode/outer-turn ownership,
+standalone fixed-cut transactions, cold recovery, and ordinary versus standalone
+budgets. Cover exact connection/profile-epoch cooldowns, independent deadlines,
+trusted hint lower bounds, maintenance suppression/cancellation, and quota
+telemetry's lack of retry authority.
+
+Manual `:retry` tests must exercise the real harness claim before credentials:
+timer/manual and shutdown/manual races cannot dispatch two successors. A failed
+probe accounts once and returns to normal cadence. A successful probe releases
+only its captured generation; stale success, cancellation and profile replacement
+cannot release unrelated evidence. Backend outcome and output-clear tests stay
+in their owning adapters.
+
+Builtin tests use an explicit finite handshake: Prepare, observe Prepared and
+Ready, then Execute with a fresh prompt. Split preparation from execution when
+testing credential FIFO, slot reservation, cancellation and receipt tracing.
+Only the test caller may admit a successor after a Failed report; fixtures must
+not hide a provider-compatible retry scheduler or automatically replay a prompt.
+Actual Codex, public Responses SSE/WebSocket and common Chat Completions wire
+tests assert response-local usage and IDs on raw failure reports, explicit
+unknown versus known zero, no successor inheritance, and no failed-ID chaining.
+The common Chat path also covers OpenRouter; prepared Responses covers ordinary
+Grok without changing its provider-specific terminal exceptions.
 Boundary acceptance should keep representative wire contracts in their owning
 adapters: local Codex WebSocket failures plus generic Chat
 Completions/OpenRouter HTTP/SSE failures must traverse production parsing and typed retry
@@ -467,9 +465,9 @@ activity become idle. These gates use loopback peers and explicit completion
 signals only—never provider auth, Internet access, model prose, tmux, or sleeps.
 
 Provider-builtin integration tests own profile serialization and CLI behavior,
-model publication and routing, runtime event ordering, cancellation and retry
-bookkeeping, and final provider event shapes. They use injected executors and
-virtual monotonic time for scheduler retry and cooldown behavior, and temporary
+model publication and routing, runtime event ordering, finite-attempt cancellation
+and admission, and final provider event shapes. They use injected finite executors
+and explicit handshake control, plus temporary
 auth files with injected endpoint outcomes for OAuth and credential-generation
 behavior. Backend protocol matrices remain in the owning adapters.
 
@@ -518,9 +516,9 @@ Loopback-only finite peers exercise production request lowering and frame
 parsing together with pool reuse, reconnect, cooperative cancellation,
 provider-frame deadlines, typed errors, and the no-HTTP-fallback commitment.
 Peers use synthetic credentials, explicit request/completion signals, bounded
-scripts and socket deadlines, and joined teardown. Provider-builtin retry and
-cooldown timing tests remain separate on its injected executor and virtual
-monotonic clock; the exact subprocess acceptance above instead uses the ordinary
+scripts and socket deadlines, and joined teardown. Harness retry and cooldown
+timing tests remain separate from provider finite-execution fixtures; the exact
+subprocess acceptance above instead uses the ordinary
 manual retry command and no clock control. Do not add a
 harness→provider-builtin→local-WebSocket gate, backend
 resolver, user OAuth URL override, or common scenario language merely to join

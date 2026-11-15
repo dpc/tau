@@ -376,6 +376,22 @@ impl AgentTree {
                     }
                 }
             }
+            Event::ProviderAttemptFailed(failed) => {
+                let owned = self
+                    .pending_inference_inputs
+                    .iter()
+                    .filter(|input| input.owner_prompt_id == failed.agent_prompt_id)
+                    .count();
+                charge = charge
+                    .saturating_add(self.partition_allocation_charge(owned))
+                    .saturating_add(hash_growth::<(PersistedAgentEventSeq, NodeId)>(0, 0, owned))
+                    .saturating_add(map_growth(&self.provider_retries.failures, 1))
+                    .saturating_add(map_growth(&self.provider_retries.sources, 1))
+                    .saturating_add(owned_value(failed))
+                    .saturating_add(owned_value(&failed.agent_prompt_id).saturating_mul(2))
+                    .saturating_add(owned_value(&failed.retry.successor_agent_prompt_id));
+                additions.add_inference_inputs(self, &failed.agent_prompt_id);
+            }
             Event::AgentPromptTerminated(terminated) => {
                 let owned = self
                     .pending_inference_inputs
@@ -903,6 +919,25 @@ impl AgentTree {
                     .saturating_add(vec_growth(&self.inference_dispatch_order, 1))
                     .saturating_add(owned_value(checkpoint))
                     .saturating_add(owned_value(&checkpoint.agent_prompt_id).saturating_mul(2));
+                // Interrupted continuation may inherit older, longer
+                // identities.
+                let lineage = self
+                    .pending_interrupted_inference()
+                    .map_or(&checkpoint.agent_prompt_id, |previous| {
+                        &previous.agent_prompt_id
+                    });
+                charge = charge
+                    .saturating_add(owned_value(self.provider_episode_id(lineage)).max(
+                        owned_value(self.provider_episode_id(&checkpoint.agent_prompt_id)),
+                    ))
+                    .saturating_add(
+                        self.provider_retry_state(lineage)
+                            .map_or(0, |failed| owned_value(&failed.agent_prompt_id)),
+                    )
+                    .saturating_add(
+                        self.provider_retry_state(&checkpoint.agent_prompt_id)
+                            .map_or(0, |failed| owned_value(&failed.agent_prompt_id)),
+                    );
                 if checkpoint
                     .transaction_id
                     .as_ref()

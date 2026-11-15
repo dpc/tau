@@ -597,12 +597,20 @@ pub(crate) struct OrdinarySteerSuccessor {
 /// Harness-owned continuation bound to one exact agent publication envelope.
 #[derive(Clone)]
 pub(crate) enum AgentPublishCompletion {
+    /// Retain one failed finite attempt without publishing assistant output.
+    ProviderAttemptFailed {
+        /// Exact finite attempt whose retry obligation must commit.
+        agent_prompt_id: tau_proto::AgentPromptId,
+        /// Exact approved boundary, retained without repeating provider work.
+        owned_publication: Option<OwnedPublication>,
+    },
     /// Dispatch inline compaction only after its trigger commits. Rejection
     /// abandons this process-local intent rather than creating retry ownership.
     InlineCompactionDispatch,
-    /// Retain a local pre-delivery failure until its terminal fact commits.
+    /// Retain a local pre-delivery failure or retry cancellation until its
+    /// terminal fact commits.
     LocalDispatchFailure {
-        /// Exact prompt that was never sent to the provider.
+        /// Exact prompt whose terminal requires no further provider outcome.
         agent_prompt_id: tau_proto::AgentPromptId,
         /// Exact approved terminal retained after semantic admission rejection.
         owned_publication: Option<OwnedPublication>,
@@ -771,6 +779,9 @@ impl AgentPublishCompletion {
     /// Return the retained owned publication, when admission has rejected it.
     pub(super) fn owned_publication(&self) -> Option<&OwnedPublication> {
         match self {
+            Self::ProviderAttemptFailed {
+                owned_publication, ..
+            } => owned_publication.as_ref(),
             Self::LocalDispatchFailure {
                 owned_publication, ..
             }
@@ -825,6 +836,9 @@ impl AgentPublishCompletion {
     /// existing contract retains an approved publication through rejection.
     pub(super) fn owned_publication_mut(&mut self) -> Option<&mut Option<OwnedPublication>> {
         match self {
+            Self::ProviderAttemptFailed {
+                owned_publication, ..
+            } => Some(owned_publication),
             Self::LocalDispatchFailure {
                 owned_publication, ..
             }
@@ -887,7 +901,8 @@ impl AgentPublishCompletion {
             Self::StandaloneContinuation { batch_parent, .. } => {
                 Some(OwnedPublicationBranch::DescendantOf(*batch_parent))
             }
-            Self::LocalDispatchFailure { .. }
+            Self::ProviderAttemptFailed { .. }
+            | Self::LocalDispatchFailure { .. }
             | Self::UncertainSupersession { .. }
             | Self::ToolTerminal { .. }
             | Self::OutputLengthDormantRepair { .. }
@@ -904,7 +919,10 @@ impl AgentPublishCompletion {
 
     /// Return the exact provider terminal prompt retained by this completion.
     pub(super) fn provider_terminal_prompt_id(&self) -> Option<&tau_proto::AgentPromptId> {
-        if let Self::LocalDispatchFailure {
+        if let Self::ProviderAttemptFailed {
+            agent_prompt_id, ..
+        }
+        | Self::LocalDispatchFailure {
             agent_prompt_id, ..
         } = self
         {
@@ -953,7 +971,8 @@ impl AgentPublishCompletion {
                 Event::ProviderResponseFinished(response) => Some(response),
                 _ => None,
             },
-            Self::LocalDispatchFailure { .. }
+            Self::ProviderAttemptFailed { .. }
+            | Self::LocalDispatchFailure { .. }
             | Self::ToolTerminal { .. }
             | Self::UncertainSupersession { .. }
             | Self::InitialPromptSubmission { .. }
@@ -983,7 +1002,8 @@ impl AgentPublishCompletion {
     fn transaction_id(&self) -> &tau_proto::CompactionTransactionId {
         match self {
             Self::StandaloneContinuation { transaction_id, .. } => transaction_id,
-            Self::LocalDispatchFailure { .. }
+            Self::ProviderAttemptFailed { .. }
+            | Self::LocalDispatchFailure { .. }
             | Self::UncertainSupersession { .. }
             | Self::ToolTerminal { .. }
             | Self::GatedFinal { .. }
@@ -1029,6 +1049,7 @@ const MUST_PASS_BY_DEFAULT: &[EventName] = &[
     EventName::AGENT_STANDALONE_COMPACTION_STARTED,
     EventName::AGENT_STANDALONE_COMPACTION_FAILED,
     EventName::AGENT_INFERENCE_DISPATCH_STARTED,
+    EventName::PROVIDER_ATTEMPT_FAILED,
     EventName::AGENT_PROMPT_TERMINATED,
     EventName::AGENT_COMPACTED,
     // Session lifecycle facts drive extension/context-provider setup and
@@ -1247,6 +1268,7 @@ pub(super) fn immutable_protected_fact_was_modified(original: &Event, replacemen
             | Event::AgentStandaloneCompactionStarted(_)
             | Event::AgentStandaloneCompactionFailed(_)
             | Event::AgentInferenceDispatchStarted(_)
+            | Event::ProviderAttemptFailed(_)
             | Event::AgentPromptCreated(_)
             | Event::AgentPromptStarted(_)
             | Event::AgentPromptFailed(_)
@@ -2164,7 +2186,8 @@ impl Harness {
             | AgentPublishCompletion::StandaloneContinuation { retry_prompts, .. } => retry_prompts
                 .first()
                 .is_some_and(path_crate_agent::PendingPrompt::should_notify_watchers),
-            AgentPublishCompletion::LocalDispatchFailure { .. }
+            AgentPublishCompletion::ProviderAttemptFailed { .. }
+            | AgentPublishCompletion::LocalDispatchFailure { .. }
             | AgentPublishCompletion::ToolTerminal { .. }
             | AgentPublishCompletion::UncertainSupersession { .. }
             | AgentPublishCompletion::GatedFinal { .. } => false,
@@ -2502,7 +2525,7 @@ impl Harness {
     /// are sent directly. Ordinary inference first enters
     /// `AwaitingCheckpoint`; only the checkpoint's post-commit reaction sends
     /// the exact reserved prompt id and head.
-    fn checkpoint_or_send_prompt(
+    pub(super) fn checkpoint_or_send_prompt(
         &mut self,
         cid: &AgentId,
         captured_activation_cut: Option<tau_proto::AgentHead>,
@@ -2516,7 +2539,10 @@ impl Harness {
             .map(|agent| agent.dispatch.activation_dispatch.clone());
         if matches!(
             state,
-            Some(crate::agent::ActivationDispatchState::Running { .. })
+            Some(
+                crate::agent::ActivationDispatchState::Running { .. }
+                    | crate::agent::ActivationDispatchState::DispatchUncertain { .. }
+            )
         ) {
             let _ = self.send_prompt_to_agent_for(cid);
             return;
@@ -2557,6 +2583,8 @@ impl Harness {
                 return;
             }
             Err(InferenceDispatchSelectionError::OutputLengthBranchInvalid) => {
+                self.cancel_provider_retry(cid, None);
+                self.release_provider_attempt_for_agent(cid);
                 self.fail_start_dispatch_for_agent(
                     cid,
                     tau_proto::AgentStartFailure::DispatchRejected,
@@ -2572,6 +2600,9 @@ impl Harness {
                 return;
             }
         };
+        if !self.prepare_inference_attempt(cid, &selection) {
+            return;
+        }
         let Some(checkpoint) = self.claim_inference_checkpoint(cid, selection) else {
             self.fail_start_dispatch_for_agent(cid, tau_proto::AgentStartFailure::DispatchRejected);
             return;
@@ -3288,32 +3319,32 @@ impl Harness {
                 }),
                 activation_reservation,
                 provider_terminal_prompt_owner: match &event {
-                    Event::ProviderResponseFinishedReported(response)
-                        if self
-                            .provider_runtime
-                            .pending_prompts
-                            .get(&response.agent_prompt_id)
-                            == Some(&entry.connection_id) =>
-                    {
-                        self.agent_id_for_prompt(&response.agent_prompt_id)
-                            // Only checkpoint-governed inference owns the stale-source
-                            // exception in SPEC-provider-execution-reports-and-canonical-facts.
-                            .filter(|cid| {
-                                self.agent_runtime
-                                    .agent_registry
-                                    .agents
-                                    .get(cid)
-                                    .and_then(|agent| agent.identity.agent_id.as_deref())
-                                    .and_then(|id| self.session_runtime.agent_store.agent(id))
-                                    .is_some_and(|tree| {
-                                        tree.marked_inference_checkpoint(&response.agent_prompt_id)
-                                            .is_some()
-                                    })
-                            })
-                            .map(|cid| (cid, response.agent_prompt_id.clone()))
+                    Event::ProviderResponseFinishedReported(response) => {
+                        Some(&response.agent_prompt_id)
                     }
+                    Event::ProviderAttemptFailedReported(failed) => Some(&failed.agent_prompt_id),
                     _ => None,
-                },
+                }
+                .filter(|prompt| {
+                    self.provider_runtime.pending_prompts.get(*prompt) == Some(&entry.connection_id)
+                })
+                .and_then(|prompt| {
+                    self.agent_id_for_prompt(prompt)
+                        // Only checkpoint-governed inference owns the stale-source
+                        // exception in SPEC-provider-execution-reports-and-canonical-facts.
+                        .filter(|cid| {
+                            self.agent_runtime
+                                .agent_registry
+                                .agents
+                                .get(cid)
+                                .and_then(|agent| agent.identity.agent_id.as_deref())
+                                .and_then(|id| self.session_runtime.agent_store.agent(id))
+                                .is_some_and(|tree| {
+                                    tree.marked_inference_checkpoint(prompt).is_some()
+                                })
+                        })
+                        .map(|cid| (cid, prompt.clone()))
+                }),
             }),
             debug_sensitivity,
         };
@@ -3584,7 +3615,7 @@ impl Harness {
                                 ..
                             } => agent_prompt_id == &parked.prompt_id,
                             path_crate_agent::ActivationDispatchState::Running {
-                                compact_prompt_id,
+                                active_attempt_id: compact_prompt_id,
                                 ..
                             } => compact_prompt_id == &parked.prompt_id,
                             _ => false,

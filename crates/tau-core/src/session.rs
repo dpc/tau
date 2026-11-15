@@ -639,6 +639,8 @@ pub struct AgentTree {
     ordinary_inference_generation: InferenceGeneration,
     /// Unique content-free materialization facts keyed by provider prompt id.
     prompt_starts: HashMap<tau_proto::AgentPromptId, tau_proto::AgentPromptStarted>,
+    /// Failed finite attempts and their atomically committed retry obligations.
+    provider_retries: provider_retry::ProviderRetryFold,
     /// Durable outer turns keyed by stable identity and their session/terminal
     /// state.
     outer_turns: HashMap<tau_proto::AgentOuterTurnId, OuterTurnFold>,
@@ -715,6 +717,13 @@ struct InferenceDispatchFold {
     finished: bool,
     /// A canonical restart failure still owes a fresh ordinary inference.
     interrupted_retry: bool,
+    /// Owning branch after a failed attempt releases its deferred input.
+    retry_terminal_head: Option<AgentHead>,
+    /// Stable episode inherited only from an exact retry or interrupted owner.
+    retry_episode_id: tau_proto::AgentPromptId,
+    /// Latest observed failure; an interrupted unknown outcome does not add
+    /// one.
+    retry_failure_source: Option<tau_proto::AgentPromptId>,
     recovery_disposition: tau_proto::ContextRecoveryDisposition,
     /// Output-length terminal or plan recorded by this exact response owner.
     output_length_disposition: tau_proto::OutputLengthDisposition,
@@ -2140,8 +2149,13 @@ impl AgentTree {
                 return Some(turn);
             }
             let previous = self.inference_dispatches.get(checkpoints.next()?)?;
-            let retry_link = previous.interrupted_retry
-                && previous.checkpoint.activation_cut == checkpoint.activation_cut;
+            let retry_link = (previous.interrupted_retry
+                && previous.checkpoint.activation_cut == checkpoint.activation_cut)
+                || self
+                    .provider_retry_source(&checkpoint.agent_prompt_id)
+                    .is_some_and(|failed| {
+                        failed.agent_prompt_id == previous.checkpoint.agent_prompt_id
+                    });
             let reactive = previous.recovery_disposition
                 == tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned;
             let compaction_link = checkpoint.transaction_id.is_some()
@@ -3259,6 +3273,7 @@ impl AgentTree {
             next_event_seq: PersistedAgentEventSeq::new(0),
             ordinary_inference_generation: InferenceGeneration::default(),
             prompt_starts: HashMap::new(),
+            provider_retries: provider_retry::ProviderRetryFold::default(),
             outer_turns: HashMap::new(),
             active_outer_turn: None,
             retained_provider_image_bytes: 0,
@@ -3453,6 +3468,7 @@ impl AgentTree {
             Event::AgentPromptStarted(_)
                 | Event::AgentOuterTurnStarted(_)
                 | Event::AgentOuterTurnFinished(_)
+                | Event::ProviderAttemptFailed(_)
         ) && record.source.is_some()
         {
             return Err(AgentEventValidationError::new(
@@ -3606,6 +3622,19 @@ impl AgentTree {
             ));
         }
         match &record.event {
+            Event::ProviderAttemptFailed(failed) => {
+                if self
+                    .inference_dispatches
+                    .get(&failed.agent_prompt_id)
+                    .is_some_and(|dispatch| {
+                        record.parent != AgentEventParent::from_head(dispatch.checkpoint.through)
+                    })
+                {
+                    return Err(AgentEventValidationError::new(
+                        "failed inference attempt mismatches its exact dispatch parent",
+                    ));
+                }
+            }
             Event::ProviderResponseFinished(response) => {
                 if self
                     .inference_dispatches
@@ -3636,7 +3665,10 @@ impl AgentTree {
                         "durable prompt termination requires a marked ordinary owner",
                     ));
                 };
-                if dispatch.finished {
+                if dispatch.finished
+                    && (dispatch.cancelled_terminal_head.is_some()
+                        || !self.provider_retry_is_unclaimed(&terminated.agent_prompt_id))
+                {
                     return Err(AgentEventValidationError::new(
                         "durable prompt termination duplicated a closed owner",
                     ));
@@ -4038,6 +4070,22 @@ impl AgentTree {
                 }
             }
             Event::AgentInferenceDispatchStarted(checkpoint) => {
+                let predecessor = self.pending_interrupted_inference().filter(|previous| {
+                    previous.model == checkpoint.model
+                        && previous.operation == checkpoint.operation
+                        && previous.activation_cut == checkpoint.activation_cut
+                        && previous.output_length_continuation
+                            == checkpoint.output_length_continuation
+                        && checkpoint.transaction_id.is_none()
+                        && self.is_ancestor_head(previous.through, checkpoint.through)
+                });
+                let lineage_prompt = predecessor.map_or(&checkpoint.agent_prompt_id, |previous| {
+                    &previous.agent_prompt_id
+                });
+                let retry_episode_id = self.provider_episode_id(lineage_prompt).clone();
+                let retry_failure_source = self
+                    .provider_retry_state(lineage_prompt)
+                    .map(|failed| failed.agent_prompt_id.clone());
                 self.inference_dispatch_order
                     .push(checkpoint.agent_prompt_id.clone());
                 self.inference_dispatches.insert(
@@ -4049,6 +4097,9 @@ impl AgentTree {
                         head_move_generation: self.head_move_generation,
                         finished: false,
                         interrupted_retry: false,
+                        retry_terminal_head: None,
+                        retry_episode_id,
+                        retry_failure_source,
                         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
                         output_length_disposition: tau_proto::OutputLengthDisposition::None,
                         provider_attempt: None,
@@ -4092,8 +4143,9 @@ impl AgentTree {
                             .then(|| tau_proto::TokenCount::new(usage.prompt_sent_tokens))
                     });
                 }
+                let episode_id = self.provider_episode_id(&response.agent_prompt_id).clone();
                 for transaction in self.compaction_transactions.values_mut() {
-                    if transaction.started.compact_prompt_id == response.agent_prompt_id
+                    if transaction.started.compact_prompt_id == episode_id
                         && response.standalone_rejection_reason().is_some()
                     {
                         transaction.standalone_rejection = Some(response.clone());
@@ -4104,6 +4156,18 @@ impl AgentTree {
                         transaction.inference_finished = true;
                     }
                 }
+            }
+            Event::ProviderAttemptFailed(failed) => {
+                if let Some(dispatch) = self.inference_dispatches.get_mut(&failed.agent_prompt_id) {
+                    dispatch.finished = true;
+                }
+                self.provider_retries.sources.insert(
+                    failed.retry.successor_agent_prompt_id.clone(),
+                    failed.agent_prompt_id.clone(),
+                );
+                self.provider_retries
+                    .failures
+                    .insert(failed.agent_prompt_id.clone(), failed.clone());
             }
             Event::AgentPromptTerminated(terminated) => {
                 if let Some(dispatch) = self
@@ -4386,6 +4450,14 @@ impl AgentTree {
             }
             Event::AgentPromptTerminated(terminated) => {
                 self.close_terminated_inference(&terminated.agent_prompt_id)
+            }
+            Event::ProviderAttemptFailed(failed) => {
+                let tail = self.close_terminated_inference(&failed.agent_prompt_id);
+                if let Some(dispatch) = self.inference_dispatches.get_mut(&failed.agent_prompt_id) {
+                    dispatch.retry_terminal_head =
+                        Some(tail.map_or(dispatch.checkpoint.through, AgentHead::Node));
+                }
+                tail
             }
             Event::ToolOutputUpdated(update) => {
                 let state = self
@@ -5587,6 +5659,9 @@ impl AgentTree {
             Event::ProviderResponseFinished(response) if response.agent_id == self.agent_id => {
                 Some(self.validate_provider_response(response))
             }
+            Event::ProviderAttemptFailed(failed) if failed.agent_id == self.agent_id => {
+                Some(self.validate_provider_attempt_failed(failed))
+            }
             Event::ProviderStandaloneExecutionAccounted(accounted)
                 if accounted.agent_id == self.agent_id =>
             {
@@ -5615,8 +5690,19 @@ impl AgentTree {
             .accounting
             .get(&accounted.agent_prompt_id)
             .map(|fold| fold.initial.logical_attempt);
-        let expected_attempt =
-            previous_attempt.map_or(Some(1), |attempt| attempt.get().checked_add(1));
+        let expected_attempt = previous_attempt.map_or_else(
+            || {
+                self.provider_retry_source(&accounted.agent_prompt_id)
+                    .map_or(Some(1), |failed| {
+                        failed
+                            .retry
+                            .failed_attempts
+                            .checked_add(1)
+                            .and_then(|value| u32::try_from(value).ok())
+                    })
+            },
+            |attempt| attempt.get().checked_add(1),
+        );
         if Some(accounted.logical_attempt.get()) != expected_attempt {
             return Err(AgentEventValidationError::new(
                 "standalone execution accounting attempts must be consecutive and unique",
@@ -5627,7 +5713,8 @@ impl AgentTree {
                 "standalone execution accounting references an unknown transaction",
             ));
         };
-        if transaction.started.compact_prompt_id != accounted.agent_prompt_id
+        if &transaction.started.compact_prompt_id
+            != self.provider_episode_id(&accounted.agent_prompt_id)
             || transaction.started.model != accounted.model
         {
             return Err(AgentEventValidationError::new(
@@ -6782,10 +6869,11 @@ impl AgentTree {
         started: &tau_proto::AgentPromptStarted,
     ) -> Option<bool> {
         let inference_owner = self.inference_dispatches.get(&started.agent_prompt_id);
+        let episode_id = self.provider_episode_id(&started.agent_prompt_id);
         let mut compaction_owners = self
             .compaction_transactions
             .values()
-            .filter(|transaction| transaction.started.compact_prompt_id == started.agent_prompt_id);
+            .filter(|transaction| &transaction.started.compact_prompt_id == episode_id);
         let compaction_owner = compaction_owners.next();
         if usize::from(inference_owner.is_some())
             + usize::from(compaction_owner.is_some())
@@ -6803,6 +6891,10 @@ impl AgentTree {
             }
             (None, Some(transaction)) => {
                 transaction.outcome.is_none()
+                    && !self
+                        .provider_retries
+                        .failures
+                        .contains_key(&started.agent_prompt_id)
                     && transaction.started.model == started.model
                     && transaction.started.operation == started.operation
                     && started.operation == tau_proto::PromptOperation::StandaloneCompaction
@@ -7156,7 +7248,8 @@ impl AgentTree {
             ));
         }
         if let Some(incomplete) = &failed.incomplete_response
-            && incomplete.agent_prompt_id != transaction.started.compact_prompt_id
+            && self.provider_episode_id(&incomplete.agent_prompt_id)
+                != &transaction.started.compact_prompt_id
         {
             return Err(AgentEventValidationError::new(
                 "standalone incomplete response mismatched transaction",
@@ -7317,6 +7410,9 @@ impl AgentTree {
         &self,
         checkpoint: &tau_proto::AgentInferenceDispatchStarted,
     ) -> Result<(), AgentEventValidationError> {
+        if let Some(source) = self.provider_retry_source(&checkpoint.agent_prompt_id) {
+            return self.validate_retry_checkpoint(checkpoint, source);
+        }
         let Some(transaction_id) = &checkpoint.transaction_id else {
             self.validate_inference_checkpoint_correlations(checkpoint)?;
             return self.validate_inference_prompt_id_unique(checkpoint);
@@ -7657,6 +7753,7 @@ impl AgentTree {
                 | Event::AgentMessageReceived(_)
                 | Event::AgentHeadMoved(_)
                 | Event::ProviderResponseFinished(_)
+                | Event::ProviderAttemptFailed(_)
         )
     }
 
@@ -7664,6 +7761,15 @@ impl AgentTree {
         &self,
         response: &tau_proto::ProviderResponseFinished,
     ) -> Result<(), AgentEventValidationError> {
+        if self
+            .provider_retries
+            .failures
+            .contains_key(&response.agent_prompt_id)
+        {
+            return Err(AgentEventValidationError::new(
+                "provider response cannot reuse an unsuccessful closed attempt",
+            ));
+        }
         if response
             .streamed_tool_items
             .windows(2)
@@ -8616,6 +8722,7 @@ pub struct SessionMeta {
 
 mod fold_allocation;
 mod message_acceptance;
+mod provider_retry;
 mod response_continuation;
 #[cfg(test)]
 mod tests;

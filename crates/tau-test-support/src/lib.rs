@@ -134,6 +134,10 @@ pub fn run_causal_quota_fixture(
         "s1",
         "causal quota fixture",
         provider_runner,
+        Some(
+            tau_proto::RetryPromptRequestId::parse("quota-fixture-retry")
+                .expect("fixed fixture request id"),
+        ),
     )?;
     let trace_path = tau_config::settings::sessions_dir_of(&state_dir)
         .join("s1")

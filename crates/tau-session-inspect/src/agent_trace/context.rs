@@ -88,6 +88,23 @@ pub(super) fn write_jsonl(
                         None => return Err(ambiguous("terminal without start")),
                     }
                 }
+                Event::ProviderAttemptFailed(value) => {
+                    match prompts.get_mut(&value.agent_prompt_id) {
+                        Some((ordinary, terminal)) => {
+                            if *terminal {
+                                return Err(ambiguous("prompt terminal"));
+                            }
+                            *terminal = true;
+                            ordinary.then(|| {
+                                json!({
+                                    "record_type": "inference_failed",
+                                    "prompt_id": value.agent_prompt_id,
+                                })
+                            })
+                        }
+                        None => return Err(ambiguous("terminal without start")),
+                    }
+                }
                 Event::AgentCompacted(value) => {
                     if value.agent_id != *agent_id
                         || !transactions.insert(value.transaction_id.clone())

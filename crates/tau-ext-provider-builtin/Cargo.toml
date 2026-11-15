@@ -21,7 +21,6 @@ workspace = true
 # Narrow deterministic provider runner used only by cross-crate acceptance tests.
 quota-test-support = []
 # Production scheduler frames for cross-crate standalone accounting acceptance.
-standalone-compaction-test-support = []
 
 [build-dependencies]
 tau-client = { workspace = true, features = ["build"] }

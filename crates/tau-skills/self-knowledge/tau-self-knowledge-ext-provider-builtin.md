@@ -83,7 +83,7 @@ setup, or standalone compaction limits. Longer limits delay stall recovery.
 Tau reuses account/mode/agent WebSockets and `previous_response_id` where
 possible. A stale chain can trigger one full-replay repair before semantic output;
 it cannot splice a replay onto partial output. Retryable failures return to the
-logical-prompt scheduler.
+harness-owned logical retry scheduler.
 
 Codex `partial_answer` is visible answer text, not a final summary. Tau preserves
 observed phases across history/replay/model switches without inferring capability.
@@ -267,12 +267,20 @@ retry conservatively; billing/quota/auth/configuration failures retry slowly.
 This does not apply to the terminal-failure policies above.
 
 Retry delays release worker slots; concurrency defaults to 8, configurable with
-`TAU_BUILTIN_PROVIDER_PROMPT_CONCURRENCY`. Same-profile jobs share cooldowns.
+`TAU_BUILTIN_PROVIDER_PROMPT_CONCURRENCY`. The harness owns delays and cooldowns
+scoped to the exact provider connection and profile epoch. Content-free
+credential preparation and a worker-slot grant precede each new prompt.
+Every successor has a fresh ID in the same episode and turn; ordinary inference
+rebuilds current committed context rather than replaying a parked full request.
 Server timing hints remain lower bounds except usage-window reset estimates:
-Tau keeps bounded probes because access may return early. Retry state does not
-survive cold restart. Use `:retry` to release the selected parked prompt early,
-or cancel to stop. A successful probe can wake same-profile peers; merely
-refreshing quota display does not clear cooldowns.
+Tau keeps bounded probes because access may return early. Committed ordinary
+retry debt survives cold restart, but process-local grants, cooldown identities
+and private credential anchors do not. Use `:retry` to claim the selected
+obligation once before fresh credential preparation, or cancel to stop.
+A successful exact-generation manual probe can wake same-profile peers;
+refreshing the quota display does not clear cooldowns. Every failed attempt retains
+only its own available usage and diagnostic response ID. Missing accounting
+stays unknown and never inherits from an earlier attempt.
 
 An exact high-volume streaming loop stops with `stop_reason: repetition_detected`
 and clears tentative output. The harness treats it as a loop guard, not a

@@ -53,6 +53,23 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Unpublished source SDK 0.42.0: harness-owned provider retries
+
+Protocol **27.0** introduces the provider-attempt admission capability and the
+content-free Prepare/Prepared/Ready exchange, followed by a single-use
+Execute/Release grant. Providers report finite failures; the harness alone
+commits retry debt, assigns fresh successor prompt IDs, and owns delays,
+cooldowns and manual claims. A materialized prompt is never parked for replay.
+Providers keep their finite backend classification, credentials and bounded
+transport repair.
+
+Configured extensions must rebuild together; the major-version gate rejects
+26.x before Configure. Source packages `dpc-tau-proto` and `dpc-tau-client` are
+**0.42.0**; the client's exact internal proto dependency is updated with them.
+This entry records source state only: these versions are **unpublished**, and
+the change does not activate or replace any running runtime. The prior source
+and published release records below remain historical evidence.
+
 ### Unpublished source SDK 0.41.0: envelope admission times
 
 Protocol 26.0 requires continuation admission time on the wire. Providers use

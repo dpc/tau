@@ -187,10 +187,19 @@ items remain the source of truth.
 This crate executes one finite attempt for `tau-ext-provider-builtin`; it does
 not own logical-prompt retry sleeps or attempt limits. Retryable and unknown
 remote failures return a structured decision to the built-in provider runtime.
-That runtime clears tentative output, releases its bounded worker slot, parks
-the logical prompt in the process-lifetime scheduler, and reloads the mutable
-profile before a later attempt. Proven deterministic request failures remain
-terminal. Cold restart does not replay ambiguous in-flight requests.
+That runtime clears tentative output, reports the finite failure, and releases
+its bounded worker slot and full prompt. The harness commits failed-attempt debt,
+owns the delay, and admits a fresh successor through content-free credential
+preparation before rematerializing current context. Proven deterministic request
+failures remain terminal. Cold recovery never replays the old full request.
+See [SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
+
+An always-on attempt-local scalar observer preserves normalized usage and
+diagnostic completion IDs on retryable exits, including usage-only and combined
+usage/error frames. It is independent of display callbacks and optional capture.
+Missing usage remains unknown, explicit null clears the observed snapshot, and
+successors inherit neither usage nor response IDs. This evidence supports accounting, not output acceptance or chaining authority.
+The same boundary applies to OpenRouter.
 
 Cancellation is prompt-scoped. Active request and stream waits must observe the
 caller's cancellation source; delayed cancellation belongs to the scheduler.
@@ -250,7 +259,7 @@ resolution fails before egress. Private request, response, and HTTP-error
 captures include operation plus logical/wire correlation, and failure capture
 is finalized once after transport returns.
 
-Retryable classifications feed the shared scheduler's closed structured status;
+Retryable classifications feed the harness scheduler's closed structured status;
 the harness, not this adapter, owns watcher correlation and fanout.
 
 This crate sends prompt/tool context to OpenAI-compatible Chat Completions

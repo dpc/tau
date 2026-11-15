@@ -5356,7 +5356,7 @@ fn embedded_tool_continuation_trace_renders_fully_idle() {
             .iter()
             .filter(|event| matches!(event, tau_proto::Event::ProviderPromptSubmitted(_)))
             .count(),
-        2
+        3
     );
     assert_eq!(
         events
@@ -5364,6 +5364,13 @@ fn embedded_tool_continuation_trace_renders_fully_idle() {
             .filter(|event| matches!(event, tau_proto::Event::ProviderResponseFinished(_)))
             .count(),
         2
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, tau_proto::Event::ProviderAttemptFailed(_)))
+            .count(),
+        1
     );
 
     let fixture_agent = events

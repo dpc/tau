@@ -125,6 +125,18 @@ impl<State> ExtensionBuilder<State> {
         self
     }
 
+    /// Declares content-free preparation and single-use finite attempt grants.
+    pub fn provider_attempt_admission(&mut self) -> &mut Self {
+        if !self
+            .peer_capabilities
+            .contains(&tau_proto::PeerCapability::ProviderAttemptAdmission)
+        {
+            self.peer_capabilities
+                .push(tau_proto::PeerCapability::ProviderAttemptAdmission);
+        }
+        self
+    }
+
     /// Declares that this extension provides Action schemas and outcomes.
     pub fn action_provider(&mut self) -> &mut Self {
         if !self

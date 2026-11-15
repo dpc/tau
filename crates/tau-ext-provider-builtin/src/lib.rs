@@ -32,6 +32,8 @@ mod output_cost_observation;
 mod prewarm;
 mod prompt_backend;
 mod prompt_oauth;
+mod provider_admission;
+mod provider_episode_pins;
 mod provider_images;
 use prompt_backend::handle_prompt_backend;
 mod provider_catalog;
@@ -49,8 +51,6 @@ mod report_sink;
 mod responses;
 mod retry_status;
 mod setup_store;
-#[cfg(feature = "standalone-compaction-test-support")]
-mod standalone_compaction_test_support;
 mod startup;
 mod startup_identity;
 mod worker_report_sink;
@@ -62,9 +62,6 @@ use std::hash::{Hash, Hasher};
 use std::io::Cursor;
 use std::io::{Read, Write};
 use std::marker::PhantomData;
-#[cfg(test)]
-use std::sync::TryLockError;
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -116,16 +113,8 @@ pub use responses::{
     OpenAiPromptCacheTtl as ResponsesOpenAiPromptCacheTtl, ResponsesCompat, ResponsesModel,
     ResponsesProvider,
 };
-use retry_status::emit_retry_status;
-#[cfg(test)]
-use retry_status::{
-    retry_class_provider_category, retry_status_text, saturating_retry_attempt,
-    saturating_retry_delay,
-};
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "standalone-compaction-test-support")]
-pub use standalone_compaction_test_support::standalone_compaction_retry_frames;
-use startup::run_inner_with_executors_and_clock_with_settings;
+use startup::run_inner_with_executors_and_settings;
 use tau_client::{
     ClientError, ClientHandle, ClientResult, DispatchOutcome, ExtensionBuilder,
     ExtensionDataClient, ManualExtensionRuntime, ManualRuntimePoll, ManualRuntimeWaker,
@@ -151,12 +140,7 @@ mod compact_route;
 use compact_route::{
     apply_compact_route_downgrades, compact_identity_models, compact_with_local_fallback,
 };
-#[cfg(test)]
-use tau_provider::retry_policy::STANDALONE_COMPACTION_ATTEMPT_LIMIT;
-use tau_provider::retry_policy::{
-    PromptRetryDisposition, PromptRetryPolicy, PromptRetryState, RetryClass, RetryDecision,
-    stable_retry_hash,
-};
+use tau_provider::retry_policy::{RetryClass, RetryDecision};
 use tau_provider_codex::{
     AttemptOutcome as CodexAttemptOutcome, ChatGptRetryIdentity, CodexError, CodexMode,
     CodexRuntime, CompactOutcome, InferenceProfileIdentity, Prompt as CodexPrompt,
@@ -343,12 +327,6 @@ impl BuiltinProviderProfiles {
     }
 }
 
-#[cfg(not(test))]
-const RETRY_BASE_DELAY: Duration = Duration::from_secs(10);
-#[cfg(test)]
-const RETRY_BASE_DELAY: Duration = Duration::from_millis(10);
-const RESET_BOUNDARY_JITTER_MAX: Duration = Duration::from_secs(5);
-const RETRY_SCHEDULER_MAILBOX_CAPACITY: usize = 1_024;
 const PROVIDER_RESPONSE_UPDATE_MIN_INTERVAL: Duration = Duration::from_secs(1);
 const QUOTA_FETCH_MIN_INTERVAL: Duration = Duration::from_secs(60);
 const QUOTA_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -2620,7 +2598,7 @@ where
     run_inner(reader, writer, profiles, move |_| prompt_profiles.clone())
 }
 
-#[cfg(any(test, feature = "standalone-compaction-test-support"))]
+#[cfg(test)]
 fn profiles_with_chatgpt_auth(auth: OpenAiAuth) -> BuiltinProviderProfiles {
     let provider = ProviderName::new(CHATGPT_PROVIDER_NAME);
     let mut providers = BTreeMap::new();
@@ -2686,7 +2664,7 @@ where
     W: Write + Send + 'static,
     F: FnMut(Option<&ProviderName>) -> BuiltinProviderProfiles + 'static,
 {
-    run_inner_with_executors_and_clock_with_settings(
+    run_inner_with_executors_and_settings(
         reader,
         writer,
         load_prompt_profiles,
@@ -2694,7 +2672,6 @@ where
         RuntimeExecutors {
             prompt: production_prompt_executor(),
             prewarm: production_prewarm_executor(),
-            retry_clock: Arc::new(SystemRetryClock),
         },
         RuntimeStartup {
             profiles: startup_profiles,
@@ -2744,7 +2721,7 @@ where
     W: Write + Send + 'static,
     F: FnMut(Option<&ProviderName>) -> BuiltinProviderProfiles + 'static,
 {
-    run_inner_with_executors_and_clock_with_settings(
+    run_inner_with_executors_and_settings(
         reader,
         writer,
         load_prompt_profiles,
@@ -2752,7 +2729,6 @@ where
         RuntimeExecutors {
             prompt: prompt_executor,
             prewarm: prewarm_executor,
-            retry_clock: Arc::new(SystemRetryClock),
         },
         RuntimeStartup {
             profiles: startup_profiles,
@@ -2762,14 +2738,12 @@ where
     )
 }
 
-/// Effectful executors and retry clock injected into the provider runtime.
+/// Finite execution effects injected into the provider runtime.
 struct RuntimeExecutors {
     /// Runs one finite prompt attempt.
     prompt: PromptExecutor,
     /// Runs one finite transport prewarm.
     prewarm: PrewarmExecutor,
-    /// Supplies retry policy's monotonic time.
-    retry_clock: Arc<dyn RetryClock>,
 }
 
 /// Startup profiles and settings supplied to one provider runtime.
@@ -2781,34 +2755,6 @@ struct RuntimeStartup {
     /// Whether production must defer model publication until Configure
     /// resolution.
     publish_models_after_configure: bool,
-}
-
-#[cfg(any(test, feature = "standalone-compaction-test-support"))]
-fn run_inner_with_executors_and_clock<R, W, F>(
-    reader: R,
-    writer: W,
-    startup_profiles: BuiltinProviderProfiles,
-    load_prompt_profiles: F,
-    prompt_concurrency_limit: usize,
-    executors: RuntimeExecutors,
-) -> Result<(), Box<dyn Error>>
-where
-    R: Read + Send + 'static,
-    W: Write + Send + 'static,
-    F: FnMut(Option<&ProviderName>) -> BuiltinProviderProfiles + 'static,
-{
-    run_inner_with_executors_and_clock_with_settings(
-        reader,
-        writer,
-        load_prompt_profiles,
-        prompt_concurrency_limit,
-        executors,
-        RuntimeStartup {
-            profiles: startup_profiles,
-            settings_snapshot: Arc::new(Mutex::new(BuiltinProviderProfiles::default())),
-            publish_models_after_configure: false,
-        },
-    )
 }
 
 /// Tau-client declaration for the built-in provider peer.
@@ -2851,6 +2797,7 @@ where
 
     fn register(self, builder: &mut ExtensionBuilder<Self::State>) {
         builder.build_identity(tau_client::package_build_identity!());
+        builder.provider_attempt_admission();
         let settings_snapshot = self.settings_snapshot;
         let startup_profiles = self.startup_profiles;
         let publish_models_after_configure = startup_profiles.is_none();
@@ -2939,11 +2886,21 @@ where
                 handle_provider_delivery::<F>,
             )
             .on_raw_routed_live(
-                tau_proto::EventSelector::Exact(EventName::UI_RETRY_PROMPT),
+                tau_proto::EventSelector::Exact(
+                    EventName::AGENT_PROVIDER_ATTEMPT_PREPARE_REQUESTED,
+                ),
                 handle_provider_delivery::<F>,
             )
             .on_raw_routed_live(
-                tau_proto::EventSelector::Exact(EventName::AGENT_PROMPT_CREATED),
+                tau_proto::EventSelector::Exact(
+                    EventName::AGENT_PROVIDER_ATTEMPT_EXECUTE_REQUESTED,
+                ),
+                handle_provider_delivery::<F>,
+            )
+            .on_raw_routed_live(
+                tau_proto::EventSelector::Exact(
+                    EventName::AGENT_PROVIDER_ATTEMPT_RELEASE_REQUESTED,
+                ),
                 handle_provider_delivery::<F>,
             )
             .ready_message("builtin provider ready");
@@ -2961,13 +2918,13 @@ fn handle_provider_delivery<F>(cx: RawEventContext<'_, ProviderRuntime<F>>) -> C
 where
     F: FnMut(Option<&ProviderName>) -> BuiltinProviderProfiles + 'static,
 {
-    if matches!(cx.event(), Event::AgentPromptCreated(_))
+    if matches!(cx.event(), Event::AgentProviderAttemptPrepareRequested(_))
         && let Some(observation) = cx.state.diagnostics.receipt.current_input.as_mut()
     {
         observation.handler_started();
     }
     let event = cx.event().clone();
-    if matches!(event, Event::AgentPromptCreated(_))
+    if matches!(event, Event::AgentProviderAttemptPrepareRequested(_))
         && let Some(observation) = cx.state.diagnostics.receipt.current_input.as_mut()
     {
         observation.handler_materialized();
@@ -3017,7 +2974,7 @@ where
                             && matches!(
                                 &frame,
                                 tau_proto::HarnessOutputMessage::Deliver(delivery)
-                                    if matches!(delivery.event(), Event::AgentPromptCreated(_))
+                                    if matches!(delivery.event(), Event::AgentProviderAttemptPrepareRequested(_))
                             )
                             && let Some(observation) = runtime.take_local_input_observation()
                         {
@@ -3183,17 +3140,10 @@ struct ProviderRuntime<F> {
     worker_rx: Receiver<WorkerMessage>,
     /// Wake handle signaled after workers enqueue output or completion.
     worker_waker: Option<ManualRuntimeWaker>,
-    /// Single timer scheduler shared by every delayed logical prompt.
-    retry_scheduler: Option<RetryScheduler>,
     /// Main-loop-owned prompt credential admission and deadline state.
     credential_admission: PromptCredentialAdmissionState,
-    /// Monotonic clock used by retry policy and scheduler admission.
-    retry_clock: Arc<dyn RetryClock>,
-    /// Account/profile cooldowns, keyed without credentials or account ids.
-    shared_cooldowns: BTreeMap<ProviderName, SharedCooldown>,
-    /// Monotonic generation allocated whenever shared cooldown evidence
-    /// changes.
-    shared_cooldown_generation: u64,
+    /// Content-free requests and bounded single-use finite worker grants.
+    provider_admission: provider_admission::ProviderAdmissionState,
     /// Shared ChatGPT backend runtime for prewarm and prompt execution.
     codex_runtime: Arc<CodexRuntime>,
     /// Main-loop ownership and cancellation for prewarm workers.
@@ -3205,8 +3155,6 @@ struct ProviderRuntime<F> {
     prewarm_profile_identities: BTreeMap<ProviderName, InferenceProfileIdentity>,
     /// Cooperative cancellation state shared with prompt workers.
     cancellation: Arc<CancellationState>,
-    /// Prompt jobs accepted while all worker slots were occupied.
-    prompt_queue: VecDeque<PromptJob>,
     /// Number of prompt workers currently running.
     active_prompts: usize,
     /// True after the harness input stream disconnects or reaches EOF.
@@ -3372,11 +3320,6 @@ where
     }
 
     fn set_worker_waker(&mut self, waker: ManualRuntimeWaker) {
-        self.retry_scheduler = Some(RetryScheduler::start(
-            self.worker_tx.clone(),
-            waker.clone(),
-            Arc::clone(&self.retry_clock),
-        ));
         self.credential_admission.deadlines = Some(PromptCredentialDeadlineScheduler::start(
             self.worker_tx.clone(),
             waker.clone(),
@@ -3500,61 +3443,6 @@ where
         true
     }
 
-    fn resolve_backend_with_quota(
-        &mut self,
-        model: &ModelId,
-        profiles: &mut BuiltinProviderProfiles,
-        handle: &ClientHandle,
-    ) -> ClientResult<PromptBackend> {
-        let observes_oauth_refresh = profiles
-            .chatgpt_credential_reference(&model.provider)
-            .is_some();
-        let mut backend = resolve_prompt_backend(
-            model,
-            profiles,
-            &mut self.oauth_refresh_rejections,
-            self.codex_runtime.network(),
-            self.extension_data_client.as_ref(),
-        )
-        .unwrap_or_else(|| PromptBackend::Unavailable {
-            login_required: profiles
-                .missing_login(&model.provider)
-                .then(|| model.provider.clone()),
-        });
-        // Resolution can refresh or adopt a winning OAuth credential
-        self.attach_chatgpt_plan_session(&mut backend, profiles, &model.provider);
-        // generation. Rehydrate immediately so the declaration reflects
-        // that observed write.
-        self.observe_selected_oauth_resolution(&model.provider, observes_oauth_refresh, handle)?;
-        self.reconcile_provider_profile(&model.provider, backend_profile_identity(&backend));
-        if let PromptBackend::Responses(config) = &backend {
-            let identity = config.inference_identity();
-            let changed = self
-                .compact_profile_identities
-                .insert(model.provider.clone(), identity)
-                .is_some_and(|previous| previous != identity);
-            if changed {
-                let mut models = self.declared.models.as_ref().map_or_else(
-                    || models_for_profiles(profiles),
-                    |previous| replace_provider_models(previous, &model.provider, profiles),
-                );
-                apply_compact_route_downgrades(
-                    &mut models,
-                    &self.compact_profile_identities,
-                    &self.unavailable_compact_identities,
-                );
-                self.emit_model_declaration(models, handle)?;
-            }
-            let _ = self.ensure_quota_profile(&model.provider, config, handle)?;
-        } else {
-            self.clear_prewarm_profile(&model.provider);
-            if let Some(event) = self.quota.clear_profile(&model.provider) {
-                handle.send(quota_report_message(event))?;
-            }
-        }
-        Ok(backend)
-    }
-
     /// Resolves a prompt whose OAuth state machine already completed, without
     /// re-entering blocking Secret or network refresh work.
     fn resolve_admitted_backend_with_quota(
@@ -3634,23 +3522,7 @@ where
     fn drain_workers_and_start_prompts(&mut self, handle: &ClientHandle) -> ClientResult<()> {
         self.drain_worker_messages(handle)?;
         self.drain_prompt_admissions(handle)?;
-        if !self.input_closed {
-            self.park_cooled_queued_prompts(handle)?;
-        }
-        if let Some(prompt_worker_context) = with_queued_prompt_start_capacity(
-            self.active_prompts,
-            self.prompt_concurrency_limit,
-            self.prompt_queue.len(),
-            || self.prompt_worker_context(),
-        ) {
-            start_queued_prompts(
-                &mut self.prompt_queue,
-                &mut self.active_prompts,
-                self.prompt_concurrency_limit,
-                &prompt_worker_context,
-                handle,
-            )?;
-        }
+        self.grant_provider_attempts(handle)?;
         Ok(())
     }
 
@@ -3658,18 +3530,14 @@ where
         self.input_closed
             && self.active_prompts == 0
             && self.prewarm_supervisor.is_empty()
-            && self.prompt_queue.is_empty()
             && self.credential_admission.admissions.is_empty()
             && self.credential_admission.oauth_refreshes.is_empty()
             && self.credential_admission.grok.is_idle()
-            && self
-                .retry_scheduler
-                .as_ref()
-                .is_none_or(RetryScheduler::is_empty)
     }
 
     fn begin_input_shutdown(&mut self) {
         self.input_closed = true;
+        self.provider_admission.clear_unexecuted();
         self.images.tools.abandon_all();
         self.images.resolution.shutdown();
         self.cancel_all_prewarms();
@@ -3683,9 +3551,6 @@ where
         self.credential_admission.oauth_rpcs.clear();
         if let Some(deadlines) = &self.credential_admission.deadlines {
             deadlines.cancel_all();
-        }
-        if let Some(scheduler) = &self.retry_scheduler {
-            scheduler.cancel_all();
         }
     }
 
@@ -3704,9 +3569,16 @@ where
                 self.cancel_pending_cache_refresh(&cancel.refresh_id, handle)?;
                 self.prewarm_supervisor.cancel_refresh(&cancel.refresh_id);
             }
-            Event::AgentPromptCreated(prompt) => self.handle_prompt_created(prompt, handle)?,
+            Event::AgentProviderAttemptPrepareRequested(request) => {
+                self.prepare_provider_attempt(request)?
+            }
+            Event::AgentProviderAttemptExecuteRequested(execute) => {
+                self.execute_provider_attempt(execute, handle)?
+            }
+            Event::AgentProviderAttemptReleaseRequested(release) => {
+                self.release_provider_attempt(&release.admission_id);
+            }
             Event::UiCancelPrompt(cancel) => self.handle_cancel_prompt(cancel, handle)?,
-            Event::UiRetryPrompt(retry) => self.handle_retry_prompt(retry)?,
             Event::SessionShutdown(_) => self.handle_session_shutdown(handle)?,
             _ => {}
         }
@@ -3752,16 +3624,6 @@ where
         };
         let identity = backend_profile_identity(&PromptBackend::Responses(config.clone()));
         self.reconcile_provider_profile(&model.provider, identity);
-        if matches!(
-            self.shared_cooldowns.get(&model.provider),
-            Some(cooldown) if cooldown.not_before > self.retry_clock.now()
-        ) {
-            tracing::debug!(
-                target: LOG_TARGET, provider = %model.provider,
-                "skipping prompt prewarm during Provider cooldown",
-            );
-            return Ok(());
-        }
         self.reconcile_prewarm_profile(&model.provider, &config);
         let key = PrewarmKey {
             provider: model.provider,
@@ -3816,22 +3678,10 @@ where
         provider: &ProviderName,
         identity: Option<BackendProfileIdentity>,
     ) {
-        let (changed, removed_cooldown) = reconcile_inference_identity(
-            &mut self.provider_profile_identities,
-            &mut self.shared_cooldowns,
-            provider,
-            identity,
-        );
+        let changed =
+            reconcile_inference_identity(&mut self.provider_profile_identities, provider, identity);
+        self.provider_admission.observe_profile(provider, changed);
         if changed {
-            if let Some(cooldown) = removed_cooldown
-                && let Some(scheduler) = &self.retry_scheduler
-            {
-                scheduler.release_cooldown(
-                    provider.clone(),
-                    cooldown.generation,
-                    self.retry_clock.now(),
-                );
-            }
             self.prewarm_supervisor.cancel_provider(provider);
             if let Err(error) = self.codex_runtime.invalidate_profile_websockets(provider) {
                 tracing::debug!(
@@ -3871,93 +3721,52 @@ where
         }
     }
 
-    /// Invalidates one provider profile's cooldown and advances only its parked
-    /// logical prompts with stable anti-herd jitter.
-    fn release_shared_cooldown(&mut self, provider: &ProviderName) {
-        if let Some(cooldown) = self.shared_cooldowns.remove(provider)
-            && let Some(scheduler) = &self.retry_scheduler
-        {
-            scheduler.release_cooldown(
-                provider.clone(),
-                cooldown.generation,
-                self.retry_clock.now(),
-            );
-        }
-    }
-
     fn cancel_all_prewarms(&mut self) {
         self.prewarm_supervisor.cancel_all();
-    }
-
-    fn handle_prompt_created(
-        &mut self,
-        prompt: tau_proto::AgentPromptCreated,
-        handle: &ClientHandle,
-    ) -> ClientResult<()> {
-        let agent_prompt_id = prompt.agent_prompt_id.clone();
-        let prompt = materialize_prompt(prompt);
-        if self.cancellation.take_canceled(&agent_prompt_id) {
-            return self.finish_canceled_prompt(&agent_prompt_id, &prompt, handle);
-        }
-        trace_provider_prompt(&prompt, &agent_prompt_id);
-        self.start_or_reject_prompt(agent_prompt_id, prompt, handle)
     }
 
     fn finish_canceled_prompt(
         &mut self,
         agent_prompt_id: &tau_proto::AgentPromptId,
         prompt: &tau_proto::AgentPromptCreated,
+        attempt: tau_proto::ProviderAttempt,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
         let mut frame_writer = handle_report_sink(handle);
-        finish_canceled(agent_prompt_id, prompt, &mut frame_writer)
+        emit_canceled_correlated(agent_prompt_id, prompt, &mut frame_writer, None, attempt)
             .map_err(|error| ClientError::handler(error.to_string()))?;
         Ok(())
     }
 
-    /// Finish a canceled retry job with any backend observed by an earlier
-    /// finite attempt in the same logical turn.
+    /// Finishes canceled finite work without discarding observed spend.
     fn finish_canceled_job(&mut self, job: &PromptJob, handle: &ClientHandle) -> ClientResult<()> {
+        self.provider_admission.finish(&job.agent_prompt_id);
         let mut frame_writer = handle_report_sink(handle);
-        emit_canceled_correlated(
-            &job.agent_prompt_id,
-            &job.prompt,
-            &mut frame_writer,
-            job.observed_backend.clone(),
-            tau_proto::ProviderAttempt::ONE,
-        )
-        .map_err(|error| ClientError::handler(error.to_string()))
-    }
-
-    fn finish_identity_changed_prompt(
-        &mut self,
-        job: &PromptJob,
-        handle: &ClientHandle,
-    ) -> ClientResult<()> {
         let mut finished = simple_finished(
             job.agent_prompt_id.clone(),
             job.prompt.agent_id.clone(),
             job.prompt.originator.clone(),
-            if job.pinned_grok_identity.is_some() {
-                "Grok identity changed; automatic retry refused"
-            } else {
-                "ChatGPT identity changed; automatic retry refused"
-            },
+            "(cancelled by harness)",
         );
         finished.backend = job.observed_backend.clone();
-        handle.send(HarnessInputMessage::emit_transient(
-            Event::ProviderResponseFinishedReported(finished),
-        ))
+        finished.provider_attempt = job.attempt;
+        if let Some(accounting) = &job.terminal_accounting {
+            finished.usage = accounting.usage.clone();
+            finished.provider_response_id = accounting.provider_response_id.clone();
+        }
+        emit_finished_backend_response(&mut frame_writer, finished)
+            .map_err(|error| ClientError::handler(error.to_string()))
     }
 
-    /// Finishes one canceled credential admission and closes any correlated
-    /// manual-retry request that had already left the scheduler.
+    /// Finishes canceled maintenance; unmaterialized prompt grants have no
+    /// provider terminal authority.
     fn finish_canceled_admission(
         &mut self,
         admission: &PendingPromptAdmission,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
         match &admission.kind {
+            PendingPromptAdmissionKind::Preparation(_) => {}
             PendingPromptAdmissionKind::CacheRefresh {
                 refresh, deadline, ..
             } => {
@@ -3971,205 +3780,34 @@ where
                     },
                 )?;
             }
-            PendingPromptAdmissionKind::Initial {
-                agent_prompt_id,
-                prompt,
-            } => self.finish_canceled_prompt(agent_prompt_id, prompt, handle)?,
-            PendingPromptAdmissionKind::RetryDue(job)
-            | PendingPromptAdmissionKind::Manual { job, .. } => {
-                self.finish_canceled_job(job, handle)?;
-            }
-        }
-        if let PendingPromptAdmissionKind::Manual { job, request_id } = &admission.kind {
-            handle.emit_transient(Event::ProviderRetryPromptResultReported(
-                tau_proto::ProviderRetryPromptResult {
-                    request_id: request_id.clone(),
-                    agent_prompt_id: job.agent_prompt_id.clone(),
-                    status: tau_proto::RetryPromptStatus::NotParked,
-                },
-            ))?;
         }
         Ok(())
     }
 
-    fn start_or_reject_prompt(
+    /// Starts a fresh selected credential read for each content-free attempt.
+    fn start_provider_credential_read(
         &mut self,
-        agent_prompt_id: tau_proto::AgentPromptId,
-        prompt: tau_proto::AgentPromptCreated,
-        _handle: &ClientHandle,
+        kind: PendingPromptAdmissionKind,
     ) -> ClientResult<()> {
-        self.prewarm_supervisor.cancel_key(&PrewarmKey {
-            provider: prompt.model.provider.clone(),
-            agent_id: prompt.agent_id.clone(),
-            refresh_id: None,
-        });
         let mut receipt_observation = self.diagnostics.receipt.current_input.take();
         if let Some(observation) = receipt_observation.as_mut() {
             observation.handler_dispatched();
         }
-        let settings_started_at = receipt_observation.as_ref().map(|_| Instant::now());
-        let mut profiles = (self.load_prompt_profiles)(Some(&prompt.model.provider));
-        profiles.apply_startup_responses_modes(&self.configuration.startup_responses_modes);
-        if let (Some(observation), Some(started_at)) =
-            (receipt_observation.as_mut(), settings_started_at)
-        {
-            observation.settings_cloned(started_at.elapsed(), profiles.providers.len());
-        }
-        if self.extension_data_client.is_none() {
-            return self.start_resolved_prompt(
-                agent_prompt_id,
-                prompt,
-                &mut profiles,
-                receipt_observation,
-                _handle,
-            );
-        }
-        let request_id = if let (Some(ProviderCredential::Stored(reference)), Some(client)) = (
-            profiles.credentials.get(&prompt.model.provider),
-            self.extension_data_client.as_ref(),
-        ) {
-            client.start_request(
-                tau_proto::ExtensionDataScope::Secret,
-                tau_proto::ExtensionDataRequestOp::ReadFile {
-                    path: reference.path().clone(),
-                },
-            )?
-        } else {
-            String::new()
-        };
-        let ready = request_id.is_empty();
-        if !ready {
-            if let Some(observation) = receipt_observation.as_mut() {
-                observation.secret_started();
-            }
-            self.arm_prompt_credential_timeout(request_id.clone());
-        }
-        self.credential_admission
-            .admissions
-            .push_back(PendingPromptAdmission {
-                kind: PendingPromptAdmissionKind::Initial {
-                    agent_prompt_id,
-                    prompt,
-                },
-                profiles,
-                request_id: (!request_id.is_empty()).then_some(request_id),
-                observations: ready.then(BTreeMap::new),
-                oauth_refresh: None,
-                grok_refresh: None,
-                oauth_forced: false,
-                receipt_observation,
-            });
-        Ok(())
-    }
-
-    /// Starts one credential-eligible prompt after preserving admission order.
-    fn start_resolved_prompt(
-        &mut self,
-        agent_prompt_id: tau_proto::AgentPromptId,
-        prompt: tau_proto::AgentPromptCreated,
-        profiles: &mut BuiltinProviderProfiles,
-        mut receipt_observation: Option<ReceiptObservation>,
-        handle: &ClientHandle,
-    ) -> ClientResult<()> {
-        let quota_started_at = receipt_observation.as_ref().map(|_| Instant::now());
-        let backend = self.resolve_admitted_backend_with_quota(&prompt.model, profiles, handle)?;
-        if let (Some(observation), Some(started_at)) =
-            (receipt_observation.as_mut(), quota_started_at)
-        {
-            observation.quota_resolved(started_at.elapsed());
-        }
-        let profile_identity = backend_profile_identity(&backend);
-        let pinned_grok_identity = grok::RetryIdentity::from_backend(&backend);
-        let pinned_chatgpt_identity = match &backend {
-            PromptBackend::Responses(config) => Some(config.chatgpt_retry_identity()),
-            _ => None,
-        };
-        let mut frame_writer = handle_report_sink(handle);
-        write_prompt_submitted(&agent_prompt_id, &prompt.originator, &mut frame_writer)
-            .map_err(|error| ClientError::handler(error.to_string()))?;
-        let mut job = PromptJob {
-            agent_prompt_id,
-            debug_provider_requests: debug_provider_requests_for(
-                &prompt.session_id,
-                &self.diagnostics.session_debug_allowed,
-            ),
-            prompt,
-            backend,
-            pinned_chatgpt_identity,
-            pinned_grok_identity,
-            profile_identity,
-            retry_state: PromptRetryState::default(),
-            observed_backend: None,
-            terminal_accounting: None,
-            cancel_generation: self.cancel_generation,
-            manual_cooldown_bypass: false,
-            cooldown_probe: None,
-            receipt_observation,
-        };
-        if let Some(cooldown) = self
-            .shared_cooldowns
-            .get(&job.prompt.model.provider)
-            .copied()
-            .filter(|cooldown| cooldown.not_before > self.retry_clock.now())
-        {
-            let now = self.retry_clock.now();
-            let due = cooldown_due_for_job(cooldown.not_before, &job);
-            emit_retry_status(
-                &job,
-                self.configuration.extension_instance.as_ref(),
-                cooldown.class,
-                due,
-                now,
-                None,
-                handle,
-            )?;
-            if let Some(observation) = job.receipt_observation.as_mut() {
-                let depth = self
-                    .retry_scheduler
-                    .as_ref()
-                    .expect("retry scheduler starts with the runtime waker")
-                    .delayed_count
-                    .load(AtomicOrdering::Relaxed)
-                    .saturating_add(1);
-                observation.cooldown_queued(depth);
-            }
-            self.retry_scheduler
-                .as_ref()
-                .expect("retry scheduler starts with the runtime waker")
-                .schedule(
-                    job,
-                    now,
-                    Some(CooldownConstraint {
-                        generation: cooldown.generation,
-                        boundary: cooldown.not_before,
-                    }),
-                );
-        } else {
-            self.enqueue_or_start_prompt(job);
-        }
-        Ok(())
-    }
-
-    /// Starts the selected credential read for a delayed prompt. Each retry
-    /// owns a fresh read rather than inheriting the original prompt's
-    /// credential generation.
-    fn start_retry_credential_read(
-        &mut self,
-        mut kind: PendingPromptAdmissionKind,
-    ) -> ClientResult<Option<PendingPromptAdmissionKind>> {
+        let settings_started = receipt_observation.as_ref().map(|_| Instant::now());
         let provider = kind.model().provider.clone();
-        let profiles = load_fresh_retry_profiles(
+        let profiles = load_fresh_provider_profiles(
             &mut self.load_prompt_profiles,
             &self.configuration.startup_responses_modes,
             &provider,
         );
-        let Some(client) = self.extension_data_client.as_ref() else {
-            return Ok(Some(kind));
-        };
-        let mut receipt_observation = kind.take_receipt_observation();
-        let request_id = if let Some(ProviderCredential::Stored(reference)) =
-            profiles.credentials.get(&provider)
+        if let (Some(observation), Some(started)) = (receipt_observation.as_mut(), settings_started)
         {
+            observation.settings_cloned(started.elapsed(), profiles.providers.len());
+        }
+        let request_id = if let (Some(ProviderCredential::Stored(reference)), Some(client)) = (
+            profiles.credentials.get(&provider),
+            self.extension_data_client.as_ref(),
+        ) {
             Some(client.start_request(
                 tau_proto::ExtensionDataScope::Secret,
                 tau_proto::ExtensionDataRequestOp::ReadFile {
@@ -4198,7 +3836,7 @@ where
                 oauth_forced: false,
                 receipt_observation,
             });
-        Ok(None)
+        Ok(())
     }
 
     /// Arms the finite deadline for one already-sent credential RPC.
@@ -4208,19 +3846,6 @@ where
             .as_ref()
             .expect("credential deadline scheduler starts with the runtime waker")
             .schedule(request_id, Instant::now() + PROMPT_CREDENTIAL_RPC_TIMEOUT);
-    }
-
-    fn enqueue_or_start_prompt(&mut self, job: PromptJob) {
-        if self.active_prompts >= self.prompt_concurrency_limit {
-            let mut job = job;
-            if let Some(observation) = job.receipt_observation.as_mut() {
-                observation.queued(self.prompt_queue.len().saturating_add(1));
-            }
-            self.prompt_queue.push_back(job);
-            return;
-        }
-        let prompt_worker_context = self.prompt_worker_context();
-        start_prompt_job(job, &mut self.active_prompts, &prompt_worker_context);
     }
 
     /// Records one asynchronous Secret reply for later FIFO admission.
@@ -4849,6 +4474,12 @@ where
             handle,
         )?;
         match admission.kind {
+            PendingPromptAdmissionKind::Preparation(request) => self.finish_provider_preparation(
+                request,
+                &mut admission.profiles,
+                admission.receipt_observation.take(),
+                handle,
+            ),
             PendingPromptAdmissionKind::CacheRefresh {
                 refresh,
                 model,
@@ -4860,85 +4491,6 @@ where
                 &mut admission.profiles,
                 handle,
             ),
-            PendingPromptAdmissionKind::Initial {
-                agent_prompt_id,
-                prompt,
-            } => self.start_resolved_prompt(
-                agent_prompt_id,
-                prompt,
-                &mut admission.profiles,
-                admission.receipt_observation.take(),
-                handle,
-            ),
-            PendingPromptAdmissionKind::RetryDue(mut job) => {
-                let quota_started_at = admission
-                    .receipt_observation
-                    .as_ref()
-                    .map(|_| Instant::now());
-                let backend = self.resolve_admitted_backend_with_quota(
-                    &job.prompt.model,
-                    &mut admission.profiles,
-                    handle,
-                )?;
-                if let (Some(observation), Some(started_at)) =
-                    (admission.receipt_observation.as_mut(), quota_started_at)
-                {
-                    observation.quota_resolved(started_at.elapsed());
-                }
-                job.receipt_observation = admission.receipt_observation.take();
-                if !job.automatic_retry_identity_matches(&backend) {
-                    return self.finish_identity_changed_prompt(&job, handle);
-                }
-                job.backend = backend;
-                job.profile_identity = backend_profile_identity(&job.backend);
-                if let Some(observation) = job.receipt_observation.as_mut() {
-                    observation.queued(self.prompt_queue.len().saturating_add(1));
-                }
-                self.prompt_queue.push_back(job);
-                Ok(())
-            }
-            PendingPromptAdmissionKind::Manual {
-                mut job,
-                request_id,
-            } => {
-                let quota_started_at = admission
-                    .receipt_observation
-                    .as_ref()
-                    .map(|_| Instant::now());
-                job.backend = self.resolve_admitted_backend_with_quota(
-                    &job.prompt.model,
-                    &mut admission.profiles,
-                    handle,
-                )?;
-                if let (Some(observation), Some(started_at)) =
-                    (admission.receipt_observation.as_mut(), quota_started_at)
-                {
-                    observation.quota_resolved(started_at.elapsed());
-                }
-                job.receipt_observation = admission.receipt_observation.take();
-                job.profile_identity = backend_profile_identity(&job.backend);
-                job.manual_cooldown_bypass = true;
-                job.cooldown_probe = self
-                    .shared_cooldowns
-                    .get(&job.prompt.model.provider)
-                    .filter(|cooldown| cooldown.not_before > self.retry_clock.now())
-                    .map(|cooldown| CooldownProbe {
-                        provider: job.prompt.model.provider.clone(),
-                        generation: cooldown.generation,
-                    });
-                let agent_prompt_id = job.agent_prompt_id.clone();
-                if let Some(observation) = job.receipt_observation.as_mut() {
-                    observation.queued(self.prompt_queue.len().saturating_add(1));
-                }
-                self.prompt_queue.push_back(job);
-                handle.emit_transient(Event::ProviderRetryPromptResultReported(
-                    tau_proto::ProviderRetryPromptResult {
-                        request_id,
-                        agent_prompt_id,
-                        status: tau_proto::RetryPromptStatus::Accepted,
-                    },
-                ))
-            }
         }
     }
 
@@ -4949,15 +4501,9 @@ where
     ) -> ClientResult<()> {
         self.cancel_all_prewarms();
         let Some(apid) = cancel.agent_prompt_id else {
+            self.provider_admission.clear_unexecuted();
             self.cancellation.cancel_all();
             self.cancel_generation = self.cancel_generation.saturating_add(1);
-            if let Some(scheduler) = &self.retry_scheduler {
-                scheduler.cancel_all();
-            }
-            while let Some(mut job) = self.prompt_queue.pop_front() {
-                finish_receipt_canceled(&mut job.receipt_observation);
-                self.finish_canceled_job(&job, handle)?;
-            }
             while let Some(mut admission) = self.credential_admission.admissions.pop_front() {
                 if let (Some(deadlines), Some(request_id)) = (
                     &self.credential_admission.deadlines,
@@ -4976,12 +4522,7 @@ where
             return Ok(());
         };
         self.cancellation.cancel(apid.clone());
-        if let Some(scheduler) = &self.retry_scheduler {
-            scheduler.cancel(apid.clone());
-        }
-        if finish_queued_canceled(&apid, &mut self.prompt_queue, handle)? {
-            self.cancellation.take_canceled(&apid);
-        }
+        self.provider_admission.cancel(&apid);
         if let Some(index) = self
             .credential_admission
             .admissions
@@ -5002,16 +4543,6 @@ where
             if let Some(key) = oauth_refresh {
                 self.prune_unreferenced_prompt_oauth(&key);
             }
-        }
-        Ok(())
-    }
-
-    fn handle_retry_prompt(&mut self, retry: tau_proto::UiRetryPrompt) -> ClientResult<()> {
-        let Some(agent_prompt_id) = retry.agent_prompt_id else {
-            return Ok(());
-        };
-        if let Some(scheduler) = &self.retry_scheduler {
-            scheduler.retry_now(retry.request_id, agent_prompt_id);
         }
         Ok(())
     }
@@ -5098,22 +4629,26 @@ where
                     output_cost,
                     cancel_generation,
                     agent_prompt_id,
-                    cooldown_probe,
                 }) => {
                     if let Some(observation) = output_cost {
                         observation.finish("dequeued");
                     }
-                    let validated = validate_worker_output_and_probe_for_commit(
+                    let validated = validate_worker_output_for_commit(
                         output,
-                        (cancel_generation, self.cancel_generation, self.input_closed),
+                        cancel_generation,
+                        self.cancel_generation,
+                        self.input_closed,
                         &agent_prompt_id,
                         &self.cancellation,
-                        cooldown_probe.as_ref(),
-                        &self.shared_cooldowns,
                     )?;
-                    if let Some((output, released_provider)) = validated {
-                        if let Some(provider) = released_provider {
-                            self.release_shared_cooldown(&provider);
+                    if let Some(output) = validated {
+                        if let HarnessInputMessage::Emit(emit) = output.message()
+                            && matches!(
+                                emit.event.as_ref(),
+                                Event::ProviderResponseFinishedReported(_)
+                            )
+                        {
+                            self.provider_admission.finish(&agent_prompt_id);
                         }
                         handle.send_prepared(output)?;
                     }
@@ -5192,129 +4727,12 @@ where
                         self.oauth_refresh_rejections
                             .record_unauthorized(job.prompt.model.provider.clone(), identity);
                     }
-                    let retry_disposition = PromptRetryPolicy::for_operation(job.prompt.operation)
-                        .after_failure(job.retry_state.attempts, decision.class);
-                    let mut policy_delay = job.retry_state.next_delay(
-                        decision.class,
-                        job.agent_prompt_id.as_str(),
-                        RETRY_BASE_DELAY,
-                    );
-                    if let PromptRetryDisposition::TransportBackoff(delay) = retry_disposition {
-                        policy_delay = delay;
-                        // Keep the lifetime ordinal, but restart the short
-                        // cadence for the next burst.
-                        // The scheduler retains the same job.
-                        job.retry_state.previous = 0;
-                        job.retry_state.current = 0;
-                    }
-                    let retry_hint = scheduler_retry_hint(decision.class, decision.retry_after);
-                    let hint_delay = retry_hint.unwrap_or(Duration::ZERO);
-                    let hint_jitter = retry_hint.map_or(Duration::ZERO, |_| {
-                        Duration::from_secs(
-                            1 + stable_retry_hash(
-                                job.agent_prompt_id.as_str(),
-                                job.retry_state.attempts,
-                            ) % RESET_BOUNDARY_JITTER_MAX.as_secs(),
-                        )
-                    });
-                    let now = self.retry_clock.now();
-                    let common_due = retry_common_due(now, policy_delay, hint_delay);
-                    let provider = job.prompt.model.provider.clone();
-                    let current_identity = self.provider_profile_identities.get(&provider).copied();
-                    let may_share = decision.class.shares_cooldown()
-                        && current_identity == Some(job.profile_identity);
-                    let hinted_due = common_due.checked_add(hint_jitter).unwrap_or(common_due);
-                    let independent_due = if may_share {
-                        now.checked_add(policy_delay).unwrap_or(now)
-                    } else {
-                        hinted_due
-                    };
-                    let mut due = independent_due;
-                    let mut cooldown_constraint = None;
-                    if may_share {
-                        let shared = install_shared_cooldown(
-                            &mut self.shared_cooldowns,
-                            &mut self.shared_cooldown_generation,
-                            provider.clone(),
-                            common_due,
-                            decision.class,
-                        );
-                        self.prewarm_supervisor.cancel_provider(&provider);
-                        let generation = shared.generation;
-                        due = independent_due.max(cooldown_due_for_job(shared.not_before, &job));
-                        cooldown_constraint = Some(CooldownConstraint {
-                            generation,
-                            boundary: shared.not_before,
-                        });
-                        self.retry_scheduler
-                            .as_ref()
-                            .expect("retry scheduler starts with the runtime waker")
-                            .extend_cooldown(
-                                job.prompt.model.provider.clone(),
-                                shared.not_before,
-                                generation,
-                            );
-                    }
-                    if let PromptRetryDisposition::Terminal(attempt) = retry_disposition {
-                        tracing::info!(
-                            target: LOG_TARGET,
-                            agent_prompt_id = %job.agent_prompt_id,
-                            attempt = job.retry_state.attempts,
-                            retry_class = ?decision.class,
-                            end_reason = "retry_budget_exhausted",
-                            "provider prompt retry ended",
-                        );
-                        retry_status::emit_compaction_retry_exhausted(job, attempt, handle)?;
-                        continue;
-                    }
-                    tracing::info!(
-                        target: LOG_TARGET,
-                        agent_prompt_id = %job.agent_prompt_id,
-                        attempt = job.retry_state.attempts,
-                        retry_class = ?decision.class,
-                        delay_ms = u64::try_from(due.saturating_duration_since(now).as_millis())
-                            .unwrap_or(u64::MAX),
-                        end_reason = "retry_scheduled",
-                        "provider prompt attempt ended",
-                    );
-                    emit_retry_status(
-                        &job,
-                        self.configuration.extension_instance.as_ref(),
-                        decision.class,
-                        due,
-                        now,
-                        live_detail
-                            .as_ref()
-                            .map(tau_provider_codex::RedactedProviderDetail::as_str),
+                    self.report_finite_failure(
+                        &mut job,
+                        &decision,
+                        live_detail.as_ref().map(|detail| detail.as_str()),
                         handle,
                     )?;
-                    self.retry_scheduler
-                        .as_ref()
-                        .expect("retry scheduler starts with the runtime waker")
-                        .schedule(job, independent_due, cooldown_constraint);
-                }
-                Ok(WorkerMessage::RetryDue(job)) => {
-                    self.admit_due_retry(job, handle)?;
-                }
-                Ok(WorkerMessage::ManualRetry {
-                    job,
-                    request_id,
-                    agent_prompt_id,
-                }) => {
-                    self.admit_manual_retry(job, request_id, agent_prompt_id, handle)?;
-                }
-                Ok(WorkerMessage::DelayedCanceled {
-                    mut job,
-                    delayed_count,
-                }) => {
-                    if let Some(scheduler) = &self.retry_scheduler {
-                        scheduler
-                            .delayed_count
-                            .fetch_sub(delayed_count, AtomicOrdering::Relaxed);
-                    }
-                    self.cancellation.take_canceled(&job.agent_prompt_id);
-                    finish_receipt_canceled(&mut job.receipt_observation);
-                    self.finish_canceled_job(&job, handle)?;
                 }
                 Ok(WorkerMessage::QuotaRolling {
                     model,
@@ -5430,172 +4848,6 @@ where
         Ok(())
     }
 
-    /// Transfers one automatically due job from delayed ownership to fresh
-    /// credential admission, preserving cancellation and pinned-identity
-    /// checks.
-    fn admit_due_retry(&mut self, mut job: PromptJob, handle: &ClientHandle) -> ClientResult<()> {
-        if let Some(observation) = job.receipt_observation.as_mut() {
-            observation.cooldown_dequeued();
-        }
-        if let Some(scheduler) = &self.retry_scheduler {
-            scheduler
-                .delayed_count
-                .fetch_sub(1, AtomicOrdering::Relaxed);
-        }
-        if self.input_closed
-            || job.cancel_generation != self.cancel_generation
-            || self.cancellation.take_canceled(&job.agent_prompt_id)
-        {
-            finish_receipt_canceled(&mut job.receipt_observation);
-            self.finish_canceled_job(&job, handle)?;
-            return Ok(());
-        }
-        let Some(PendingPromptAdmissionKind::RetryDue(mut job)) =
-            self.start_retry_credential_read(PendingPromptAdmissionKind::RetryDue(job))?
-        else {
-            return Ok(());
-        };
-        let mut profiles = self.load_selected_profile(&job.prompt.model.provider, handle)?;
-        let backend = self.resolve_backend_with_quota(&job.prompt.model, &mut profiles, handle)?;
-        if !job.automatic_retry_identity_matches(&backend) {
-            self.finish_identity_changed_prompt(&job, handle)?;
-            return Ok(());
-        }
-        job.backend = backend;
-        job.profile_identity = backend_profile_identity(&job.backend);
-        if let Some(observation) = job.receipt_observation.as_mut() {
-            observation.queued(self.prompt_queue.len().saturating_add(1));
-        }
-        self.prompt_queue.push_back(job);
-        Ok(())
-    }
-
-    /// Resolves a manual scheduler transfer, deferring its correlated response
-    /// while credentials are pending and granting only the owned job a bypass.
-    fn admit_manual_retry(
-        &mut self,
-        mut job: Option<PromptJob>,
-        request_id: tau_proto::RetryPromptRequestId,
-        agent_prompt_id: tau_proto::AgentPromptId,
-        handle: &ClientHandle,
-    ) -> ClientResult<()> {
-        let status = if let Some(owned_job) = job.take() {
-            let mut owned_job = owned_job;
-            if let Some(observation) = owned_job.receipt_observation.as_mut() {
-                observation.cooldown_dequeued();
-            }
-            if let Some(scheduler) = &self.retry_scheduler {
-                scheduler
-                    .delayed_count
-                    .fetch_sub(1, AtomicOrdering::Relaxed);
-            }
-            if self.input_closed
-                || owned_job.cancel_generation != self.cancel_generation
-                || self.cancellation.take_canceled(&owned_job.agent_prompt_id)
-            {
-                finish_receipt_canceled(&mut owned_job.receipt_observation);
-                self.finish_canceled_job(&owned_job, handle)?;
-                tau_proto::RetryPromptStatus::NotParked
-            } else {
-                let Some(PendingPromptAdmissionKind::Manual {
-                    job: mut owned_job,
-                    request_id: _,
-                }) = self.start_retry_credential_read(PendingPromptAdmissionKind::Manual {
-                    job: owned_job,
-                    request_id: request_id.clone(),
-                })?
-                else {
-                    // The response is emitted only after this admission
-                    // reaches the FIFO-ready head.
-                    return Ok(());
-                };
-                let mut profiles =
-                    self.load_selected_profile(&owned_job.prompt.model.provider, handle)?;
-                owned_job.backend = self.resolve_backend_with_quota(
-                    &owned_job.prompt.model,
-                    &mut profiles,
-                    handle,
-                )?;
-                owned_job.profile_identity = backend_profile_identity(&owned_job.backend);
-                owned_job.manual_cooldown_bypass = true;
-                owned_job.cooldown_probe = self
-                    .shared_cooldowns
-                    .get(&owned_job.prompt.model.provider)
-                    .filter(|cooldown| cooldown.not_before > self.retry_clock.now())
-                    .map(|cooldown| CooldownProbe {
-                        provider: owned_job.prompt.model.provider.clone(),
-                        generation: cooldown.generation,
-                    });
-                if let Some(observation) = owned_job.receipt_observation.as_mut() {
-                    observation.queued(self.prompt_queue.len().saturating_add(1));
-                }
-                self.prompt_queue.push_back(owned_job);
-                tau_proto::RetryPromptStatus::Accepted
-            }
-        } else {
-            tau_proto::RetryPromptStatus::NotParked
-        };
-        tracing::info!(
-            target: LOG_TARGET,
-            agent_prompt_id = %agent_prompt_id,
-            status = ?status,
-            "manual provider retry resolved",
-        );
-        let mut frame_writer = handle_report_sink(handle);
-        frame_writer.send_report(HarnessInputMessage::emit_transient(
-            Event::ProviderRetryPromptResultReported(tau_proto::ProviderRetryPromptResult {
-                request_id,
-                agent_prompt_id,
-                status,
-            }),
-        ))?;
-        Ok(())
-    }
-
-    fn park_cooled_queued_prompts(&mut self, handle: &ClientHandle) -> ClientResult<()> {
-        let scheduler = self
-            .retry_scheduler
-            .as_ref()
-            .expect("retry scheduler starts with the runtime waker");
-        reconcile_cooled_queued_prompts(
-            &mut self.prompt_queue,
-            &*self.retry_clock,
-            &self.shared_cooldowns,
-            #[cfg(test)]
-            None,
-            |mut job, now, cooldown| {
-                let due = cooldown_due_for_job(cooldown.not_before, &job);
-                emit_retry_status(
-                    &job,
-                    self.configuration.extension_instance.as_ref(),
-                    cooldown.class,
-                    due,
-                    now,
-                    None,
-                    handle,
-                )?;
-                if let Some(observation) = job.receipt_observation.as_mut() {
-                    observation.slot_dequeued();
-                    observation.cooldown_queued(
-                        scheduler
-                            .delayed_count
-                            .load(AtomicOrdering::Relaxed)
-                            .saturating_add(1),
-                    );
-                }
-                scheduler.schedule(
-                    job,
-                    now,
-                    Some(CooldownConstraint {
-                        generation: cooldown.generation,
-                        boundary: cooldown.not_before,
-                    }),
-                );
-                Ok(())
-            },
-        )
-    }
-
     fn prompt_worker_context(&self) -> PromptWorkerContext {
         PromptWorkerContext {
             worker_tx: self.worker_tx.clone(),
@@ -5624,16 +4876,6 @@ where
     }
 }
 
-/// Builds a worker context only when queued work can consume an available slot.
-fn with_queued_prompt_start_capacity<T>(
-    active_prompts: usize,
-    prompt_concurrency_limit: usize,
-    queued_prompts: usize,
-    build_context: impl FnOnce() -> T,
-) -> Option<T> {
-    (active_prompts < prompt_concurrency_limit && queued_prompts != 0).then(build_context)
-}
-
 /// Reports whether one exact-generation refresh still has a prompt owner.
 fn prompt_oauth_has_waiter(
     admissions: &VecDeque<PendingPromptAdmission>,
@@ -5646,7 +4888,7 @@ fn prompt_oauth_has_waiter(
 
 /// Loads the selected profile at the due/manual transition rather than reusing
 /// the generation captured by the previous attempt.
-fn load_fresh_retry_profiles<F>(
+fn load_fresh_provider_profiles<F>(
     load_prompt_profiles: &mut F,
     startup_responses_modes: &BTreeMap<ProviderName, CodexMode>,
     provider: &ProviderName,
@@ -5777,66 +5019,15 @@ fn observe_oauth_resolution_with(
     Ok(())
 }
 
-/// Reconciles one material inference identity and removes only that provider's
-/// obsolete shared cooldown when the identity changes or disappears.
+/// Reconciles one material inference identity without exporting private hashes.
 fn reconcile_inference_identity(
     identities: &mut BTreeMap<ProviderName, Option<BackendProfileIdentity>>,
-    cooldowns: &mut BTreeMap<ProviderName, SharedCooldown>,
     provider: &ProviderName,
     identity: Option<BackendProfileIdentity>,
-) -> (bool, Option<SharedCooldown>) {
-    let changed = identities
+) -> bool {
+    identities
         .insert(provider.clone(), identity)
-        .is_some_and(|previous| previous != identity);
-    let removed = changed.then(|| cooldowns.remove(provider)).flatten();
-    (changed, removed)
-}
-
-/// Computes the common retry boundary, falling back to generated class cadence
-/// when an otherwise valid trusted hint exceeds the monotonic clock range.
-fn retry_common_due(now: Instant, policy_delay: Duration, hint_delay: Duration) -> Instant {
-    now.checked_add(policy_delay.max(hint_delay))
-        .unwrap_or_else(|| now.checked_add(policy_delay).unwrap_or(now))
-}
-
-/// Keeps usage-window reset estimates informational so early provider or user
-/// recovery is discovered through the bounded persistent-failure cadence.
-fn scheduler_retry_hint(class: RetryClass, retry_after: Option<Duration>) -> Option<Duration> {
-    match class {
-        RetryClass::UsageWindow => None,
-        RetryClass::Transport
-        | RetryClass::Overload
-        | RetryClass::Throttle
-        | RetryClass::Account
-        | RetryClass::Auth
-        | RetryClass::Unknown => retry_after,
-    }
-}
-
-/// Installs newer shared evidence without allowing it to shorten an existing
-/// provider boundary.
-fn install_shared_cooldown(
-    cooldowns: &mut BTreeMap<ProviderName, SharedCooldown>,
-    next_generation: &mut u64,
-    provider: ProviderName,
-    common_due: Instant,
-    class: RetryClass,
-) -> SharedCooldown {
-    *next_generation = next_generation
-        .checked_add(1)
-        .expect("shared cooldown generation exhausted");
-    let generation = *next_generation;
-    let shared = cooldowns.entry(provider).or_insert(SharedCooldown {
-        not_before: common_due,
-        class,
-        generation,
-    });
-    shared.generation = generation;
-    if shared.not_before < common_due {
-        shared.not_before = common_due;
-        shared.class = class;
-    }
-    *shared
+        .is_some_and(|previous| previous != identity)
 }
 
 /// Revalidates queued worker output at the main-loop serialization boundary.
@@ -5874,6 +5065,7 @@ fn validate_worker_output_for_commit(
     );
     canceled.backend = finished.backend.clone();
     canceled.usage = finished.usage.clone();
+    canceled.provider_attempt = finished.provider_attempt;
     Ok(Some(tau_client::PeerOutput::prepare(
         HarnessInputMessage::emit_transient(Event::ProviderResponseFinishedReported(canceled)),
     )?))
@@ -5893,71 +5085,6 @@ fn is_intentional_partial_clear_for(
                         && update.status.as_ref().is_some_and(|status| status.clear_response)
             )
     )
-}
-
-/// Validates cancellation before deriving any successful-probe release action.
-fn validate_worker_output_and_probe_for_commit(
-    output: tau_client::PeerOutput,
-    commit_state: (u64, u64, bool),
-    agent_prompt_id: &tau_proto::AgentPromptId,
-    cancellation: &CancellationState,
-    probe: Option<&CooldownProbe>,
-    cooldowns: &BTreeMap<ProviderName, SharedCooldown>,
-) -> ClientResult<Option<(tau_client::PeerOutput, Option<ProviderName>)>> {
-    let (dispatch_generation, current_generation, input_closed) = commit_state;
-    let output = validate_worker_output_for_commit(
-        output,
-        dispatch_generation,
-        current_generation,
-        input_closed,
-        agent_prompt_id,
-        cancellation,
-    )?;
-    let Some(output) = output else {
-        return Ok(None);
-    };
-    let released_provider = probe
-        .filter(|probe| {
-            successful_probe_matches(output.message(), agent_prompt_id, probe, cooldowns)
-        })
-        .map(|probe| probe.provider.clone());
-    Ok(Some((output, released_provider)))
-}
-
-/// Returns whether a committed frame authoritatively proves provider success.
-fn is_successful_terminal_for(
-    message: &HarnessInputMessage,
-    agent_prompt_id: &tau_proto::AgentPromptId,
-) -> bool {
-    let HarnessInputMessage::Emit(emit) = message else {
-        return false;
-    };
-    let Event::ProviderResponseFinishedReported(finished) = emit.event.as_ref() else {
-        return false;
-    };
-    finished.agent_prompt_id == *agent_prompt_id
-        && finished.error.is_none()
-        && finished.failure_kind.is_none()
-        && matches!(
-            finished.stop_reason,
-            ProviderStopReason::EndTurn
-                | ProviderStopReason::ToolCalls
-                | ProviderStopReason::Length
-        )
-}
-
-/// Checks that a successful terminal belongs to the still-current cooldown
-/// generation captured by its manually admitted attempt.
-fn successful_probe_matches(
-    message: &HarnessInputMessage,
-    agent_prompt_id: &tau_proto::AgentPromptId,
-    probe: &CooldownProbe,
-    cooldowns: &BTreeMap<ProviderName, SharedCooldown>,
-) -> bool {
-    is_successful_terminal_for(message, agent_prompt_id)
-        && cooldowns
-            .get(&probe.provider)
-            .is_some_and(|cooldown| cooldown.generation == probe.generation)
 }
 
 type PromptExecutor = Arc<dyn Fn(PromptExecution) + Send + Sync + 'static>;
@@ -6021,32 +5148,17 @@ struct PromptJob {
     pinned_grok_identity: Option<grok::RetryIdentity>,
     /// Inference profile identity used by the next finite attempt.
     profile_identity: Option<BackendProfileIdentity>,
-    retry_state: PromptRetryState,
+    /// Harness-authoritative ordinal; no logical retry history is retained.
+    attempt: tau_proto::ProviderAttempt,
     /// Backend reached by any finite attempt in this logical provider turn.
     observed_backend: Option<ProviderBackend>,
-    /// Accounting from only the latest failed attempt, used solely when its
-    /// retry disposition terminalizes the logical prompt.
+    /// Accounting from this finite attempt, never accumulated retry totals.
     terminal_accounting: Option<tau_provider_codex::ResponseAccounting>,
+    ws_pool_delta: Option<tau_proto::WsPoolDelta>,
     /// Runtime global-cancel generation at logical prompt creation.
     cancel_generation: u64,
-    /// Lets one manually released job pass a still-active shared cooldown once.
-    manual_cooldown_bypass: bool,
-    /// Shared cooldown generation this job was manually admitted to probe.
-    cooldown_probe: Option<CooldownProbe>,
     /// Enabled-only content-free receipt observation.
     receipt_observation: Option<ReceiptObservation>,
-}
-
-impl PromptJob {
-    /// Both asynchronous and fallback automatic admission use the same frozen
-    /// account anchors; neither token rotation nor retries may replace them.
-    fn automatic_retry_identity_matches(&self, backend: &PromptBackend) -> bool {
-        automatic_retry_identity_matches(self.pinned_chatgpt_identity.as_ref(), backend)
-            && self
-                .pinned_grok_identity
-                .as_ref()
-                .is_none_or(|pinned| pinned.matches(backend))
-    }
 }
 
 /// One prompt held at the credential boundary before it is eligible for
@@ -6078,6 +5190,8 @@ struct PendingPromptAdmission {
 
 /// Prompt ownership returned after an asynchronous credential read.
 enum PendingPromptAdmissionKind {
+    /// Content-free preparation under harness-owned logical retry scheduling.
+    Preparation(tau_proto::ProviderAttemptPreparation),
     /// Optional maintenance shares credential mechanics, never prompt FIFO.
     CacheRefresh {
         /// Original content and terminal correlation.
@@ -6087,41 +5201,14 @@ enum PendingPromptAdmissionKind {
         /// Receipt-relative lifetime, unchanged by credential completion.
         deadline: Instant,
     },
-    /// Initial prompt admission has not emitted its submitted marker.
-    Initial {
-        /// Prompt identity used by cancellation and Secret-result correlation.
-        agent_prompt_id: tau_proto::AgentPromptId,
-        /// Fully materialized prompt retained while the Secret read is pending.
-        prompt: tau_proto::AgentPromptCreated,
-    },
-    /// A scheduler-owned automatic retry whose credential must be reloaded.
-    RetryDue(PromptJob),
-    /// A scheduler-owned manual retry awaiting its correlated UI result.
-    Manual {
-        /// Owned job released by the retry scheduler.
-        job: PromptJob,
-        /// UI request correlation retained until admission completes.
-        request_id: tau_proto::RetryPromptRequestId,
-    },
 }
 
 impl PendingPromptAdmissionKind {
-    /// Moves the enabled-only receipt observation into admission ownership.
-    fn take_receipt_observation(&mut self) -> Option<ReceiptObservation> {
-        match self {
-            Self::Initial { .. } | Self::CacheRefresh { .. } => None,
-            Self::RetryDue(job) | Self::Manual { job, .. } => job.receipt_observation.take(),
-        }
-    }
-
     /// Returns the prompt identity protected by this admission.
     fn agent_prompt_id(&self) -> Option<&tau_proto::AgentPromptId> {
         match self {
             Self::CacheRefresh { .. } => None,
-            Self::Initial {
-                agent_prompt_id, ..
-            } => Some(agent_prompt_id),
-            Self::RetryDue(job) | Self::Manual { job, .. } => Some(&job.agent_prompt_id),
+            Self::Preparation(request) => Some(&request.agent_prompt_id),
         }
     }
 
@@ -6129,730 +5216,8 @@ impl PendingPromptAdmissionKind {
     fn model(&self) -> &ModelId {
         match self {
             Self::CacheRefresh { model, .. } => model,
-            Self::Initial { prompt, .. } => &prompt.model,
-            Self::RetryDue(job) | Self::Manual { job, .. } => &job.prompt.model,
+            Self::Preparation(request) => &request.model,
         }
-    }
-}
-
-/// Shared provider-profile lower bound and its visible normalized reason.
-#[derive(Clone, Copy, Debug)]
-struct SharedCooldown {
-    /// Common earliest provider-contact instant before prompt-local jitter.
-    not_before: Instant,
-    /// Failure class that established the current lower bound.
-    class: RetryClass,
-    /// Monotonic evidence generation used to reject stale successful probes.
-    generation: u64,
-}
-
-/// Exact shared cooldown generation a manually admitted attempt may invalidate.
-#[derive(Clone, Debug)]
-struct CooldownProbe {
-    /// Provider profile whose cooldown was bypassed.
-    provider: ProviderName,
-    /// Cooldown generation current when the scheduler transferred the job.
-    generation: u64,
-}
-
-/// One immutable clock and cooldown view used while reconciling queued prompts.
-struct QueuedPromptReconciliation<'a> {
-    /// Single monotonic observation shared by this complete FIFO pass.
-    now: Instant,
-    /// Current provider-scoped cooldown evidence, owned by the main loop.
-    cooldowns: &'a BTreeMap<ProviderName, SharedCooldown>,
-}
-
-impl<'a> QueuedPromptReconciliation<'a> {
-    /// Samples time once before the caller starts walking the FIFO queue.
-    fn from_clock(
-        clock: &dyn RetryClock,
-        cooldowns: &'a BTreeMap<ProviderName, SharedCooldown>,
-    ) -> Self {
-        Self {
-            now: clock.now(),
-            cooldowns,
-        }
-    }
-
-    /// Classifies one FIFO job against this pass's coherent cooldown snapshot.
-    /// Manual retries retain their one-shot bypass regardless of evidence.
-    fn active_cooldown_for(&mut self, job: &PromptJob) -> Option<SharedCooldown> {
-        (!job.manual_cooldown_bypass)
-            .then(|| self.cooldowns.get(&job.prompt.model.provider).copied())
-            .flatten()
-            .filter(|cooldown| cooldown.not_before > self.now)
-    }
-}
-
-/// Test-only counters collected by the production queued-prompt reconciliation
-/// seam.
-#[cfg(test)]
-#[derive(Debug, Default, Eq, PartialEq)]
-struct QueuedPromptReconciliationMetrics {
-    /// Number of coherent clock snapshots taken.
-    clock_samples: usize,
-    /// Number of FIFO jobs classified against that snapshot.
-    classifications: usize,
-    /// Number of jobs transferred to delayed ownership.
-    parked: usize,
-}
-
-/// Partitions FIFO prompt work using one coherent cooldown snapshot, retaining
-/// immediately eligible jobs and transferring active cooldowns through `park`.
-fn reconcile_cooled_queued_prompts(
-    prompt_queue: &mut VecDeque<PromptJob>,
-    clock: &dyn RetryClock,
-    cooldowns: &BTreeMap<ProviderName, SharedCooldown>,
-    #[cfg(test)] mut metrics: Option<&mut QueuedPromptReconciliationMetrics>,
-    mut park: impl FnMut(PromptJob, Instant, SharedCooldown) -> ClientResult<()>,
-) -> ClientResult<()> {
-    if prompt_queue.is_empty() {
-        return Ok(());
-    }
-    // One pass owns one monotonic snapshot. Jobs at a shared-cooldown boundary
-    // therefore all make the same before/at/after decision.
-    let mut reconciliation = QueuedPromptReconciliation::from_clock(clock, cooldowns);
-    #[cfg(test)]
-    if let Some(metrics) = &mut metrics {
-        metrics.clock_samples += 1;
-    }
-    let mut pending = std::mem::take(prompt_queue);
-    let mut retained = VecDeque::with_capacity(pending.len());
-    while let Some(job) = pending.pop_front() {
-        let cooldown = reconciliation.active_cooldown_for(&job);
-        #[cfg(test)]
-        if let Some(metrics) = &mut metrics {
-            metrics.classifications += 1;
-        }
-        let Some(cooldown) = cooldown else {
-            retained.push_back(job);
-            continue;
-        };
-        if let Err(error) = park(job, reconciliation.now, cooldown) {
-            retained.append(&mut pending);
-            *prompt_queue = retained;
-            return Err(error);
-        }
-        #[cfg(test)]
-        if let Some(metrics) = &mut metrics {
-            metrics.parked += 1;
-        }
-    }
-    *prompt_queue = retained;
-    Ok(())
-}
-
-fn cooldown_due_for_job(not_before: Instant, job: &PromptJob) -> Instant {
-    let jitter = cooldown_jitter(
-        job.agent_prompt_id.as_str(),
-        job.retry_state.attempts.saturating_add(1),
-    );
-    not_before.checked_add(jitter).unwrap_or(not_before)
-}
-
-fn cooldown_jitter(prompt_id: &str, attempt: u64) -> Duration {
-    let max_millis: u64 = RESET_BOUNDARY_JITTER_MAX
-        .as_millis()
-        .try_into()
-        .unwrap_or(u64::MAX);
-    Duration::from_millis(1 + stable_retry_hash(prompt_id, attempt) % max_millis)
-}
-
-struct ScheduledPrompt {
-    due: Instant,
-    /// Prompt-local eligibility before any shared provider cooldown.
-    independent_due: Instant,
-    /// Shared cooldown generation currently constraining this entry.
-    cooldown_generation: Option<u64>,
-    sequence: u64,
-    job: PromptJob,
-}
-
-/// One shared provider cooldown currently constraining a scheduled prompt.
-#[derive(Clone, Copy)]
-struct CooldownConstraint {
-    /// Exact cooldown evidence generation.
-    generation: u64,
-    /// Common provider-contact boundary before prompt-local jitter.
-    boundary: Instant,
-}
-
-/// Deterministic delayed-prompt queue owned by the single retry scheduler.
-///
-/// Time is supplied to [`Self::pop_due`] by the caller so scheduling and
-/// cooldown behavior can be acceptance-tested without wall-clock sleeps.
-/// See `SPEC-tau-ext-provider-builtin-retry-scheduler`.
-#[derive(Default)]
-struct RetryScheduleQueue {
-    /// Min-heap of delayed logical prompts.
-    prompts: BinaryHeap<ScheduledPrompt>,
-    /// Exact logical-prompt membership mirrored by every heap mutation.
-    prompt_ids: HashSet<tau_proto::AgentPromptId>,
-    /// Stable FIFO tie-breaker for equal deadlines.
-    sequence: u64,
-    /// Number of entries visited by bulk queue mutations.
-    #[cfg(test)]
-    mutation_work: usize,
-}
-
-impl RetryScheduleQueue {
-    /// Adds one logical prompt at its current eligible deadline.
-    fn schedule(
-        &mut self,
-        independent_due: Instant,
-        cooldown: Option<CooldownConstraint>,
-        job: PromptJob,
-    ) -> Result<(), Box<PromptJob>> {
-        if !self.prompt_ids.insert(job.agent_prompt_id.clone()) {
-            return Err(Box::new(job));
-        }
-        let due = cooldown.map_or(independent_due, |constraint| {
-            independent_due.max(cooldown_due_for_job(constraint.boundary, &job))
-        });
-        self.sequence = self.sequence.saturating_add(1);
-        self.prompts.push(ScheduledPrompt {
-            due,
-            independent_due,
-            cooldown_generation: cooldown.map(|constraint| constraint.generation),
-            sequence: self.sequence,
-            job,
-        });
-        Ok(())
-    }
-
-    /// Removes and returns the next prompt when its deadline has arrived.
-    fn pop_due(&mut self, now: Instant) -> Option<PromptJob> {
-        if self
-            .prompts
-            .peek()
-            .is_none_or(|scheduled| scheduled.due > now)
-        {
-            return None;
-        }
-        self.prompts.pop().map(|scheduled| {
-            let removed = self.prompt_ids.remove(&scheduled.job.agent_prompt_id);
-            assert!(removed, "heap membership must have an exact prompt ID");
-            scheduled.job
-        })
-    }
-
-    /// Returns the earliest deadline, if any.
-    fn next_due(&self) -> Option<Instant> {
-        self.prompts.peek().map(|scheduled| scheduled.due)
-    }
-
-    /// Removes all delayed instances of one logical prompt.
-    fn cancel(&mut self, prompt_id: &tau_proto::AgentPromptId) -> Vec<PromptJob> {
-        if !self.prompt_ids.contains(prompt_id) {
-            return Vec::new();
-        }
-        self.remove_matching(|scheduled| scheduled.job.agent_prompt_id == *prompt_id)
-    }
-
-    /// Removes every delayed logical prompt.
-    fn cancel_all(&mut self) -> Vec<PromptJob> {
-        self.prompt_ids.clear();
-        self.prompts
-            .drain()
-            .map(|scheduled| scheduled.job)
-            .collect()
-    }
-
-    /// Monotonically moves same-provider prompts beyond a shared cooldown.
-    fn extend_cooldown(&mut self, provider: &ProviderName, due: Instant, generation: u64) {
-        let mut prompts = std::mem::take(&mut self.prompts).into_vec();
-        #[cfg(test)]
-        {
-            self.mutation_work += prompts.len();
-        }
-        for scheduled in &mut prompts {
-            if scheduled.job.prompt.model.provider == *provider {
-                let retained_due = scheduled
-                    .cooldown_generation
-                    .is_some()
-                    .then_some(scheduled.due);
-                if retained_due.is_none() {
-                    scheduled.independent_due = scheduled.due;
-                }
-                scheduled.cooldown_generation = Some(generation);
-                let extended_due = scheduled
-                    .independent_due
-                    .max(cooldown_due_for_job(due, &scheduled.job));
-                scheduled.due =
-                    retained_due.map_or(extended_due, |retained| retained.max(extended_due));
-            }
-        }
-        self.prompts = BinaryHeap::from(prompts);
-    }
-
-    /// Advances only matching provider prompts after an authoritative probe.
-    fn release_cooldown(&mut self, provider: &ProviderName, generation: u64, now: Instant) {
-        let mut prompts = std::mem::take(&mut self.prompts).into_vec();
-        #[cfg(test)]
-        {
-            self.mutation_work += prompts.len();
-        }
-        for scheduled in &mut prompts {
-            if scheduled.job.prompt.model.provider == *provider
-                && scheduled.cooldown_generation == Some(generation)
-            {
-                scheduled.cooldown_generation = None;
-                scheduled.due = scheduled
-                    .independent_due
-                    .max(cooldown_due_for_job(now, &scheduled.job));
-            }
-        }
-        self.prompts = BinaryHeap::from(prompts);
-    }
-
-    /// Number of logical prompts currently parked outside the worker pool.
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.prompts.len()
-    }
-
-    /// Snapshot of prompt IDs and deadlines for deterministic acceptance tests.
-    #[cfg(test)]
-    fn deadlines(&self) -> Vec<(tau_proto::AgentPromptId, ProviderName, Instant)> {
-        self.prompts
-            .iter()
-            .map(|scheduled| {
-                (
-                    scheduled.job.agent_prompt_id.clone(),
-                    scheduled.job.prompt.model.provider.clone(),
-                    scheduled.due,
-                )
-            })
-            .collect()
-    }
-
-    /// Reports whether the heap and exact prompt-ID index describe one set.
-    #[cfg(test)]
-    fn membership_is_exact(&self) -> bool {
-        self.prompts.len() == self.prompt_ids.len()
-            && self
-                .prompts
-                .iter()
-                .all(|scheduled| self.prompt_ids.contains(&scheduled.job.agent_prompt_id))
-    }
-
-    /// Partitions entries matching a scheduler command, then heapifies once.
-    fn remove_matching(
-        &mut self,
-        mut predicate: impl FnMut(&ScheduledPrompt) -> bool,
-    ) -> Vec<PromptJob> {
-        let mut removed = Vec::new();
-        let prompts = std::mem::take(&mut self.prompts).into_vec();
-        let mut retained = Vec::with_capacity(prompts.len());
-        #[cfg(test)]
-        {
-            self.mutation_work += prompts.len();
-        }
-        for scheduled in prompts {
-            if predicate(&scheduled) {
-                let present = self.prompt_ids.remove(&scheduled.job.agent_prompt_id);
-                assert!(present, "heap membership must have an exact prompt ID");
-                removed.push(scheduled.job);
-            } else {
-                retained.push(scheduled);
-            }
-        }
-        self.prompts = BinaryHeap::from(retained);
-        removed
-    }
-
-    /// Returns and resets the number of entries visited by bulk mutations.
-    #[cfg(test)]
-    fn take_mutation_work(&mut self) -> usize {
-        std::mem::take(&mut self.mutation_work)
-    }
-}
-
-impl PartialEq for ScheduledPrompt {
-    fn eq(&self, other: &Self) -> bool {
-        self.due == other.due && self.sequence == other.sequence
-    }
-}
-
-impl Eq for ScheduledPrompt {}
-
-impl PartialOrd for ScheduledPrompt {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for ScheduledPrompt {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .due
-            .cmp(&self.due)
-            .then_with(|| other.sequence.cmp(&self.sequence))
-    }
-}
-
-enum SchedulerCommand {
-    Schedule {
-        /// Prompt-local eligibility before shared provider policy.
-        independent_due: Instant,
-        /// Optional shared provider constraint applied at insertion.
-        cooldown: Option<CooldownConstraint>,
-        job: Box<PromptJob>,
-    },
-    Cancel(tau_proto::AgentPromptId),
-    CancelAll,
-    RetryNow {
-        request_id: tau_proto::RetryPromptRequestId,
-        agent_prompt_id: tau_proto::AgentPromptId,
-    },
-    ExtendCooldown {
-        provider: ProviderName,
-        due: Instant,
-        /// New shared-cooldown evidence generation.
-        generation: u64,
-    },
-    /// Removes one exact shared-cooldown generation from matching entries.
-    ReleaseCooldown {
-        /// Provider namespace whose parked work may be released.
-        provider: ProviderName,
-        /// Exact shared-cooldown generation being invalidated.
-        generation: u64,
-        /// Release instant used as the anti-herd jitter boundary.
-        now: Instant,
-    },
-    /// Interrupts a timer wait after an injected clock advances.
-    #[cfg_attr(
-        not(any(test, feature = "standalone-compaction-test-support")),
-        expect(dead_code, reason = "constructed by injected virtual clocks")
-    )]
-    Wake {
-        /// Acknowledges that the actor observed the new clock value.
-        acknowledged: Option<SyncSender<()>>,
-    },
-}
-
-/// One actor command tagged at mailbox admission so timer ordering does not
-/// depend on when the scheduler thread happens to run.
-struct SchedulerMailboxCommand {
-    /// Serialized logical-admission publication timestamp.
-    admitted_at: Arc<SchedulerAdmissionTimestamp>,
-    /// Atomic scheduler mutation to apply.
-    command: SchedulerCommand,
-}
-
-impl SchedulerMailboxCommand {
-    /// Resolves transport-owned admission publication before synchronous state
-    /// evaluates timer precedence.
-    fn resolve(self) -> (Instant, SchedulerCommand) {
-        (self.admitted_at.wait(), self.command)
-    }
-}
-
-/// Clone-shared bounded mailbox sender with one coherent FIFO admission order.
-struct SchedulerCommandSender {
-    /// Bounded actor mailbox transport.
-    commands: SyncSender<SchedulerMailboxCommand>,
-    /// Clock sampled only after a bounded send succeeds.
-    clock: Arc<dyn RetryClock>,
-    /// Serializes send completion and publication across every producer.
-    admission: Mutex<()>,
-    /// Test hook fired when gate acquisition observes another producer.
-    #[cfg(test)]
-    gate_blocked: Mutex<Option<SyncSender<()>>>,
-    /// Test hook fired at the bounded-send call boundary.
-    #[cfg(test)]
-    send_attempted: Mutex<Option<SyncSender<()>>>,
-    /// Test hook fired after bounded admission reports a full mailbox.
-    #[cfg(test)]
-    send_blocked: Mutex<Option<SyncSender<()>>>,
-}
-
-impl SchedulerCommandSender {
-    /// Sends and timestamps one command while holding the shared admission
-    /// gate.
-    fn send(
-        &self,
-        command: SchedulerCommand,
-    ) -> Result<(), mpsc::SendError<SchedulerMailboxCommand>> {
-        #[cfg(test)]
-        let _admission = if let Some(blocked) = self
-            .gate_blocked
-            .lock()
-            .expect("scheduler gate-blocked hook")
-            .take()
-        {
-            match self.admission.try_lock() {
-                Ok(admission) => admission,
-                Err(TryLockError::WouldBlock) => {
-                    let _ = blocked.send(());
-                    self.admission.lock().expect("scheduler admission gate")
-                }
-                Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            }
-        } else {
-            self.admission.lock().expect("scheduler admission gate")
-        };
-        #[cfg(not(test))]
-        let _admission = self.admission.lock().expect("scheduler admission gate");
-        #[cfg(test)]
-        if let Some(attempted) = self
-            .send_attempted
-            .lock()
-            .expect("scheduler send-attempt hook")
-            .take()
-        {
-            let _ = attempted.send(());
-        }
-        let admitted_at = Arc::new(SchedulerAdmissionTimestamp::pending());
-        let mailbox = SchedulerMailboxCommand {
-            admitted_at: Arc::clone(&admitted_at),
-            command,
-        };
-        #[cfg(test)]
-        let result = if let Some(blocked) = self
-            .send_blocked
-            .lock()
-            .expect("scheduler send-blocked hook")
-            .take()
-        {
-            match self.commands.try_send(mailbox) {
-                Ok(()) => Ok(()),
-                Err(mpsc::TrySendError::Full(mailbox)) => {
-                    let _ = blocked.send(());
-                    self.commands.send(mailbox)
-                }
-                Err(mpsc::TrySendError::Disconnected(mailbox)) => Err(mpsc::SendError(mailbox)),
-            }
-        } else {
-            self.commands.send(mailbox)
-        };
-        #[cfg(not(test))]
-        let result = self.commands.send(mailbox);
-        if result.is_ok() {
-            admitted_at.publish(self.clock.now());
-        }
-        result
-    }
-}
-
-/// Logical admission timestamp published after a bounded send succeeds.
-struct SchedulerAdmissionTimestamp {
-    /// Timestamp value, absent while a full-mailbox sender remains blocked.
-    value: Mutex<Option<Instant>>,
-    /// Wakes an actor that received the command as its sender unblocked.
-    ready: Condvar,
-    /// Test hook fired immediately before waiting on an unpublished timestamp.
-    #[cfg(test)]
-    pending_observed: Mutex<Option<SyncSender<()>>>,
-}
-
-impl SchedulerAdmissionTimestamp {
-    /// Creates an unpublished admission timestamp.
-    fn pending() -> Self {
-        Self {
-            value: Mutex::new(None),
-            ready: Condvar::new(),
-            #[cfg(test)]
-            pending_observed: Mutex::new(None),
-        }
-    }
-
-    /// Publishes logical admission at the producer's current clock instant.
-    fn publish(&self, now: Instant) {
-        *self.value.lock().expect("scheduler admission timestamp") = Some(now);
-        self.ready.notify_one();
-    }
-
-    /// Waits until the successful sender publishes its admission instant.
-    fn wait(&self) -> Instant {
-        let mut value = self.value.lock().expect("scheduler admission timestamp");
-        while value.is_none() {
-            #[cfg(test)]
-            if let Some(observed) = self
-                .pending_observed
-                .lock()
-                .expect("scheduler pending-observed hook")
-                .take()
-            {
-                let _ = observed.send(());
-            }
-            value = self
-                .ready
-                .wait(value)
-                .expect("scheduler admission timestamp wait");
-        }
-        value.expect("scheduler admission timestamp is published")
-    }
-}
-
-/// Monotonic retry clock, injectable so long quota windows need no wall wait.
-trait RetryClock: Send + Sync {
-    /// Returns the current monotonic scheduler instant.
-    fn now(&self) -> Instant;
-
-    /// Receives the actor command channel for virtual-time wakeups.
-    fn attach_scheduler(&self, _commands: std::sync::Weak<SchedulerCommandSender>) {}
-}
-
-/// Production retry clock backed by the process monotonic clock.
-struct SystemRetryClock;
-
-impl RetryClock for SystemRetryClock {
-    fn now(&self) -> Instant {
-        Instant::now()
-    }
-}
-
-/// One deterministic output produced by synchronous scheduler mutation.
-enum RetrySchedulerAction {
-    /// A delayed job became eligible.
-    Due(PromptJob),
-    /// A delayed job was canceled, with the ownership-count adjustment.
-    Canceled {
-        /// Logical job whose terminal cancellation must be emitted.
-        job: PromptJob,
-        /// Number of delayed ownership entries consumed.
-        delayed_count: usize,
-    },
-    /// Result of an exact manual ownership transfer.
-    Manual {
-        /// Transferred job, or `None` when it was not parked.
-        job: Option<PromptJob>,
-        /// Correlation ID for the control request.
-        request_id: tau_proto::RetryPromptRequestId,
-        /// Requested logical prompt.
-        agent_prompt_id: tau_proto::AgentPromptId,
-    },
-}
-
-/// Synchronous single-owner retry scheduler state.
-///
-/// The actor is only transport and waiting: every mutation and resulting
-/// ownership action happens here and is directly testable at a supplied time.
-#[derive(Default)]
-struct RetrySchedulerState {
-    /// Delayed logical-prompt queue.
-    queue: RetryScheduleQueue,
-}
-
-impl RetrySchedulerState {
-    /// Applies one command atomically and returns all immediate ownership
-    /// actions.
-    fn step(&mut self, command: SchedulerCommand) -> Vec<RetrySchedulerAction> {
-        match command {
-            SchedulerCommand::Schedule {
-                independent_due,
-                cooldown,
-                job,
-            } => {
-                if let Err(duplicate) = self.queue.schedule(independent_due, cooldown, *job)
-                    && let Some(original) = self.queue.cancel(&duplicate.agent_prompt_id).pop()
-                {
-                    return vec![RetrySchedulerAction::Canceled {
-                        job: original,
-                        delayed_count: 2,
-                    }];
-                }
-                Vec::new()
-            }
-            SchedulerCommand::Cancel(prompt_id) => self
-                .queue
-                .cancel(&prompt_id)
-                .into_iter()
-                .map(|job| RetrySchedulerAction::Canceled {
-                    job,
-                    delayed_count: 1,
-                })
-                .collect(),
-            SchedulerCommand::CancelAll => self
-                .queue
-                .cancel_all()
-                .into_iter()
-                .map(|job| RetrySchedulerAction::Canceled {
-                    job,
-                    delayed_count: 1,
-                })
-                .collect(),
-            SchedulerCommand::RetryNow {
-                request_id,
-                agent_prompt_id,
-            } => {
-                let mut matches = self.queue.cancel(&agent_prompt_id);
-                if matches.len() > 1 {
-                    let action = matches.pop().map(|job| RetrySchedulerAction::Canceled {
-                        job,
-                        delayed_count: matches.len() + 1,
-                    });
-                    return action
-                        .into_iter()
-                        .chain(std::iter::once(RetrySchedulerAction::Manual {
-                            job: None,
-                            request_id,
-                            agent_prompt_id,
-                        }))
-                        .collect();
-                }
-                vec![RetrySchedulerAction::Manual {
-                    job: matches.pop(),
-                    request_id,
-                    agent_prompt_id,
-                }]
-            }
-            SchedulerCommand::ExtendCooldown {
-                provider,
-                due,
-                generation,
-            } => {
-                self.queue.extend_cooldown(&provider, due, generation);
-                Vec::new()
-            }
-            SchedulerCommand::ReleaseCooldown {
-                provider,
-                generation,
-                now,
-            } => {
-                self.queue.release_cooldown(&provider, generation, now);
-                Vec::new()
-            }
-            SchedulerCommand::Wake { .. } => Vec::new(),
-        }
-    }
-
-    /// Orders one timestamped mailbox command against the current timer
-    /// boundary, independent of when the actor thread processes it.
-    fn step_mailbox(
-        &mut self,
-        admitted_at: Instant,
-        command: SchedulerCommand,
-    ) -> (Vec<RetrySchedulerAction>, Option<SyncSender<()>>) {
-        let (wake, acknowledged) = match &command {
-            SchedulerCommand::Wake { acknowledged } => (true, acknowledged.clone()),
-            _ => (false, None),
-        };
-        let mut actions = if !wake
-            && self
-                .next_due()
-                .is_some_and(|deadline| deadline <= admitted_at)
-        {
-            self.advance(admitted_at)
-        } else {
-            Vec::new()
-        };
-        actions.extend(self.step(command));
-        (actions, acknowledged)
-    }
-
-    /// Advances supplied virtual time and returns every newly eligible job.
-    fn advance(&mut self, now: Instant) -> Vec<RetrySchedulerAction> {
-        std::iter::from_fn(|| self.queue.pop_due(now))
-            .map(RetrySchedulerAction::Due)
-            .collect()
-    }
-
-    /// Returns the next timer boundary.
-    fn next_due(&self) -> Option<Instant> {
-        self.queue.next_due()
     }
 }
 
@@ -7063,218 +5428,6 @@ fn run_prompt_credential_deadline_scheduler(
     }
 }
 
-/// RAII owner of the delayed-work scheduler actor.
-///
-/// Dropping the last strong command sender disconnects the actor, then joins
-/// its thread. `delayed_count` tracks jobs owned by either the bounded command
-/// channel or synchronous scheduler state until the provider consumes an
-/// action.
-struct RetryScheduler {
-    /// Last strong sender whose drop terminates the scheduler actor.
-    commands: Arc<SchedulerCommandSender>,
-    /// Count of logical prompts currently owned outside the provider main loop.
-    delayed_count: Arc<AtomicUsize>,
-    /// Joinable actor thread; dropping the scheduler disconnects and joins it.
-    actor: Option<thread::JoinHandle<()>>,
-}
-
-impl RetryScheduler {
-    fn start(
-        worker_tx: Sender<WorkerMessage>,
-        worker_waker: ManualRuntimeWaker,
-        clock: Arc<dyn RetryClock>,
-    ) -> Self {
-        // Bound scheduler admission independently of the parked-job heap. The
-        // harness already caps outstanding manual controls, and backpressure
-        // here also covers internal schedule/cancel/cooldown producers.
-        let (command_tx, receiver) = mpsc::sync_channel(RETRY_SCHEDULER_MAILBOX_CAPACITY);
-        let commands = Arc::new(SchedulerCommandSender {
-            commands: command_tx,
-            clock: Arc::clone(&clock),
-            admission: Mutex::new(()),
-            #[cfg(test)]
-            gate_blocked: Mutex::new(None),
-            #[cfg(test)]
-            send_attempted: Mutex::new(None),
-            #[cfg(test)]
-            send_blocked: Mutex::new(None),
-        });
-        clock.attach_scheduler(Arc::downgrade(&commands));
-        let delayed_count = Arc::new(AtomicUsize::new(0));
-        let actor_clock = Arc::clone(&clock);
-        let actor = thread::spawn(move || {
-            run_retry_scheduler(receiver, worker_tx, worker_waker, actor_clock);
-        });
-        Self {
-            commands,
-            delayed_count,
-            actor: Some(actor),
-        }
-    }
-
-    fn schedule(
-        &self,
-        job: PromptJob,
-        independent_due: Instant,
-        cooldown: Option<CooldownConstraint>,
-    ) {
-        self.delayed_count.fetch_add(1, AtomicOrdering::Relaxed);
-        if self
-            .send(SchedulerCommand::Schedule {
-                independent_due,
-                cooldown,
-                job: Box::new(job),
-            })
-            .is_err()
-        {
-            self.delayed_count.fetch_sub(1, AtomicOrdering::Relaxed);
-        }
-    }
-
-    fn cancel(&self, prompt_id: tau_proto::AgentPromptId) {
-        let _ = self.send(SchedulerCommand::Cancel(prompt_id));
-    }
-
-    /// Requests cancellation of every delayed retry job owned by the scheduler.
-    fn cancel_all(&self) {
-        let _ = self.send(SchedulerCommand::CancelAll);
-    }
-
-    fn retry_now(
-        &self,
-        request_id: tau_proto::RetryPromptRequestId,
-        agent_prompt_id: tau_proto::AgentPromptId,
-    ) {
-        let _ = self.send(SchedulerCommand::RetryNow {
-            request_id,
-            agent_prompt_id,
-        });
-    }
-
-    fn extend_cooldown(&self, provider: ProviderName, due: Instant, generation: u64) {
-        let _ = self.send(SchedulerCommand::ExtendCooldown {
-            provider,
-            due,
-            generation,
-        });
-    }
-
-    fn release_cooldown(&self, provider: ProviderName, generation: u64, now: Instant) {
-        let _ = self.send(SchedulerCommand::ReleaseCooldown {
-            provider,
-            generation,
-            now,
-        });
-    }
-
-    fn is_empty(&self) -> bool {
-        self.delayed_count.load(AtomicOrdering::Relaxed) == 0
-    }
-
-    /// Admits one timestamped command to the scheduler actor.
-    fn send(
-        &self,
-        command: SchedulerCommand,
-    ) -> Result<(), mpsc::SendError<SchedulerMailboxCommand>> {
-        self.commands.send(command)
-    }
-}
-
-fn run_retry_scheduler(
-    commands: Receiver<SchedulerMailboxCommand>,
-    worker_tx: Sender<WorkerMessage>,
-    worker_waker: ManualRuntimeWaker,
-    clock: Arc<dyn RetryClock>,
-) {
-    let mut state = RetrySchedulerState::default();
-    loop {
-        let command = match state.next_due() {
-            Some(next_due) => commands.recv_timeout(
-                next_due
-                    .checked_duration_since(clock.now())
-                    .unwrap_or(Duration::ZERO),
-            ),
-            None => commands
-                .recv()
-                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-        };
-        match command {
-            Ok(mailbox) => {
-                let (admitted_at, command) = mailbox.resolve();
-                let (actions, acknowledged) = state.step_mailbox(admitted_at, command);
-                if !send_scheduler_actions(actions, &worker_tx, &worker_waker) {
-                    return;
-                }
-                if let Some(acknowledged) = acknowledged {
-                    // A virtual-time wake is a barrier: all jobs made due by
-                    // the new instant reach the provider worker channel first.
-                    if !send_scheduler_actions(
-                        state.advance(clock.now()),
-                        &worker_tx,
-                        &worker_waker,
-                    ) {
-                        return;
-                    }
-                    let _ = acknowledged.send(());
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if !send_scheduler_actions(state.advance(clock.now()), &worker_tx, &worker_waker) {
-                    return;
-                }
-            }
-        }
-    }
-}
-
-impl Drop for RetryScheduler {
-    fn drop(&mut self) {
-        // Disconnect the actor before joining; virtual clocks retain only Weak.
-        let (commands, _) = mpsc::sync_channel(0);
-        self.commands = Arc::new(SchedulerCommandSender {
-            commands,
-            clock: Arc::new(SystemRetryClock),
-            admission: Mutex::new(()),
-            #[cfg(test)]
-            gate_blocked: Mutex::new(None),
-            #[cfg(test)]
-            send_attempted: Mutex::new(None),
-            #[cfg(test)]
-            send_blocked: Mutex::new(None),
-        });
-        if let Some(actor) = self.actor.take() {
-            let _ = actor.join();
-        }
-    }
-}
-
-/// Delivers pure scheduler actions to the provider actor.
-fn send_scheduler_actions(
-    actions: Vec<RetrySchedulerAction>,
-    worker_tx: &Sender<WorkerMessage>,
-    worker_waker: &ManualRuntimeWaker,
-) -> bool {
-    actions.into_iter().all(|action| {
-        let message = match action {
-            RetrySchedulerAction::Due(job) => WorkerMessage::RetryDue(job),
-            RetrySchedulerAction::Canceled { job, delayed_count } => {
-                WorkerMessage::DelayedCanceled { job, delayed_count }
-            }
-            RetrySchedulerAction::Manual {
-                job,
-                request_id,
-                agent_prompt_id,
-            } => WorkerMessage::ManualRetry {
-                job,
-                request_id,
-                agent_prompt_id,
-            },
-        };
-        send_worker_message(worker_tx, worker_waker, message).is_ok()
-    })
-}
-
 #[derive(Clone)]
 enum PromptBackend {
     /// Public ChatGPT plan provider with a separately selected registration.
@@ -7315,8 +5468,6 @@ enum PromptBackend {
 
 struct PromptExecution {
     job: PromptJob,
-    /// Cooldown generation this exact finite attempt may invalidate.
-    cooldown_probe: Option<CooldownProbe>,
     output_tx: Sender<WorkerMessage>,
     output_waker: ManualRuntimeWaker,
     /// Shared typed-output queue depth for private observations.
@@ -7347,7 +5498,7 @@ impl PromptExecution {
             worker_output_depth: self.worker_output_depth.clone(),
             cancel_generation: self.job.cancel_generation,
             agent_prompt_id: self.job.agent_prompt_id.clone(),
-            cooldown_probe: self.cooldown_probe.clone(),
+            attempt: self.job.attempt,
         }
     }
 }
@@ -7414,8 +5565,6 @@ enum WorkerMessage {
         output_cost: Option<WorkerOutputObservation>,
         cancel_generation: u64,
         agent_prompt_id: tau_proto::AgentPromptId,
-        /// Cooldown generation carried by the manually admitted attempt.
-        cooldown_probe: Option<CooldownProbe>,
     },
     /// Marker that one prompt worker finished and freed a concurrency slot.
     PromptDone,
@@ -7440,9 +5589,9 @@ enum WorkerMessage {
     /// Retryable attempt outcome returned with the still-pending logical
     /// prompt.
     Retry {
-        /// Logical prompt state to park outside the worker pool.
-        job: PromptJob,
-        /// Structured cadence and hint decision.
+        /// Finite job transferred only long enough to publish its outcome.
+        job: Box<PromptJob>,
+        /// Failure category and trusted lower-bound hint; no scheduling policy.
         decision: RetryDecision,
         /// Bounded, redacted provider detail for ordinary live status only.
         live_detail: Option<tau_provider_codex::RedactedProviderDetail>,
@@ -7452,25 +5601,6 @@ enum WorkerMessage {
         /// Backend reached by the failed attempt, retained if finite retry
         /// policy synthesizes a terminal.
         terminal_backend: Option<ProviderBackend>,
-    },
-    /// A delayed logical prompt whose retry deadline has arrived.
-    RetryDue(PromptJob),
-    /// Result and optional owned job from an atomic manual scheduler release.
-    ManualRetry {
-        /// Parked job, or `None` when the timer/another command won.
-        job: Option<PromptJob>,
-        /// Request correlation identifier.
-        request_id: tau_proto::RetryPromptRequestId,
-        /// Exact prompt checked by the scheduler.
-        agent_prompt_id: tau_proto::AgentPromptId,
-    },
-    /// A delayed prompt removed by targeted or global cancellation.
-    DelayedCanceled {
-        /// One representative owner used to emit exactly one terminal result.
-        job: PromptJob,
-        /// Number of scheduler entries removed for delayed-count
-        /// reconciliation.
-        delayed_count: usize,
     },
     /// Sparse quota observation from a supported prompt transport.
     QuotaRolling {
@@ -7742,9 +5872,9 @@ fn production_prompt_executor() -> PromptExecutor {
                 debug_provider_requests: execution.job.debug_provider_requests,
                 runtime: &execution.codex_runtime,
                 prior_backend: execution.job.observed_backend.as_ref(),
-                logical_attempt: tau_provider_codex::LogicalAttempt::new(
-                    execution.job.retry_state.attempts.saturating_add(1),
-                ),
+                logical_attempt: tau_provider_codex::LogicalAttempt::new(u64::from(
+                    execution.job.attempt.get(),
+                )),
                 compact_route_unavailable: &|identity| {
                     let _ = send_worker_message(
                         &execution.output_tx,
@@ -7766,11 +5896,12 @@ fn production_prompt_executor() -> PromptExecutor {
         match result {
             Ok(Some(retry)) => {
                 execution.job.terminal_accounting = retry.terminal_accounting;
+                execution.job.ws_pool_delta = retry.ws_pool_delta;
                 let _ = send_worker_message(
                     &execution.output_tx,
                     &execution.output_waker,
                     WorkerMessage::Retry {
-                        job: execution.job,
+                        job: Box::new(execution.job),
                         decision: retry.decision,
                         live_detail: retry.live_detail,
                         canonical_unauthorized: retry.canonical_unauthorized,
@@ -7808,10 +5939,8 @@ fn start_prompt_job(mut job: PromptJob, active_prompts: &mut usize, context: &Pr
     if let Some(observation) = job.receipt_observation.as_mut() {
         observation.spawning();
     }
-    let cooldown_probe = job.cooldown_probe.take();
     let mut execution = PromptExecution {
         job,
-        cooldown_probe,
         output_tx: context.worker_tx.clone(),
         output_waker: context.worker_waker.clone(),
         worker_output_depth: context.worker_output_depth.clone(),
@@ -7853,65 +5982,6 @@ fn send_worker_message(
     tx.send(message).map_err(|_| ())?;
     waker.wake();
     Ok(())
-}
-
-fn start_queued_prompts(
-    prompt_queue: &mut VecDeque<PromptJob>,
-    active_prompts: &mut usize,
-    prompt_concurrency_limit: usize,
-    context: &PromptWorkerContext,
-    handle: &ClientHandle,
-) -> ClientResult<()> {
-    while *active_prompts < prompt_concurrency_limit {
-        let Some(mut job) = prompt_queue.pop_front() else {
-            return Ok(());
-        };
-        if context.cancellation.take_canceled(&job.agent_prompt_id) {
-            if let Some(observation) = job.receipt_observation.take() {
-                observation.finished_before_worker(ReceiptOutcome::Canceled);
-            }
-            let mut frame_writer = handle_report_sink(handle);
-            emit_canceled_correlated(
-                &job.agent_prompt_id,
-                &job.prompt,
-                &mut frame_writer,
-                job.observed_backend,
-                tau_proto::ProviderAttempt::ONE,
-            )
-            .map_err(|error| ClientError::handler(error.to_string()))?;
-            continue;
-        }
-        job.manual_cooldown_bypass = false;
-        start_prompt_job(job, active_prompts, context);
-    }
-    Ok(())
-}
-
-fn finish_queued_canceled(
-    apid: &tau_proto::AgentPromptId,
-    prompt_queue: &mut VecDeque<PromptJob>,
-    handle: &ClientHandle,
-) -> ClientResult<bool> {
-    let Some(index) = prompt_queue
-        .iter()
-        .position(|job| job.agent_prompt_id.as_str() == apid.as_str())
-    else {
-        return Ok(false);
-    };
-    let Some(mut job) = prompt_queue.remove(index) else {
-        return Ok(false);
-    };
-    finish_receipt_canceled(&mut job.receipt_observation);
-    let mut frame_writer = handle_report_sink(handle);
-    emit_canceled_correlated(
-        &job.agent_prompt_id,
-        &job.prompt,
-        &mut frame_writer,
-        job.observed_backend,
-        tau_proto::ProviderAttempt::ONE,
-    )
-    .map_err(|error| ClientError::handler(error.to_string()))?;
-    Ok(true)
 }
 
 /// Consume one provider work envelope and discard its transport-only tool
@@ -8653,40 +6723,6 @@ fn jwt_issued_at_ms(jwt: &str) -> Option<u64> {
     tau_provider_codex::oauth::jwt_issued_at_ms(jwt)
 }
 
-#[cfg(test)]
-fn emit_retry_banner<S: ProviderReportSink>(
-    agent_prompt_id: &tau_proto::AgentPromptId,
-    agent_id: &tau_proto::AgentId,
-    originator: &tau_proto::PromptOriginator,
-    writer: &mut S,
-    error: &str,
-    delay: Duration,
-    attempt: usize,
-) {
-    let banner = format!(
-        "provider error — retrying in {}s (attempt {}). Tau will keep trying; cancel to stop.\n\n> {}",
-        delay.as_secs(),
-        attempt,
-        error,
-    );
-    let _ = writer.send_report(HarnessInputMessage::emit_transient(
-        Event::ProviderResponseUpdatedReported(ProviderResponseUpdated {
-            agent_prompt_id: agent_prompt_id.clone(),
-            agent_id: agent_id.clone(),
-            deltas: Vec::new(),
-            compaction: None,
-            status: Some(ProviderResponseStatusUpdate {
-                text: banner,
-                clear_response: true,
-                retry: None,
-                native_tool: None,
-            }),
-            response_stats: None,
-            originator: originator.clone(),
-        }),
-    ));
-}
-
 fn resolve_prewarm_backend(
     prewarm: &tau_proto::AgentPromptPrewarmRequested,
     profiles: &mut BuiltinProviderProfiles,
@@ -8808,6 +6844,7 @@ fn finish_retry_attempt<S: ProviderReportSink>(
         canonical_unauthorized: false,
         terminal_backend,
         terminal_accounting: None,
+        ws_pool_delta: None,
     }))
 }
 
@@ -8931,6 +6968,7 @@ struct PromptAttemptRetry {
     terminal_backend: Option<ProviderBackend>,
     /// Last-attempt accounting, never an accumulated retry total.
     terminal_accounting: Option<tau_provider_codex::ResponseAccounting>,
+    ws_pool_delta: Option<tau_proto::WsPoolDelta>,
 }
 
 fn handle_compact_prompt<R, S: ProviderReportSink>(
@@ -9004,6 +7042,7 @@ where
             live_detail: None,
             canonical_unauthorized: false,
             terminal_accounting: accounting,
+            ws_pool_delta: None,
             terminal_backend: observed_backend(
                 backend_reached.then(|| {
                     backend_descriptor(config, ProviderBackendTransport::Websocket, false)
@@ -9271,6 +7310,8 @@ where
             progress,
             live_detail,
             canonical_unauthorized,
+            accounting,
+            ws_pool_delta,
         } => {
             if progress == CodexSemanticProgress::Parsed {
                 emit_chat_completions_partial_clear(
@@ -9284,7 +7325,8 @@ where
                 decision,
                 live_detail,
                 canonical_unauthorized,
-                terminal_accounting: None,
+                terminal_accounting: accounting,
+                ws_pool_delta,
                 terminal_backend: observed_backend(
                     backend_reached.then(|| {
                         backend_descriptor(config, ProviderBackendTransport::Websocket, false)
@@ -9816,7 +7858,5 @@ fn models_for_auth(auth: &OpenAiAuth) -> Vec<ProviderModelInfo> {
 
 #[cfg(test)]
 mod openai_tests;
-#[cfg(test)]
-mod scheduler_model_tests;
 #[cfg(test)]
 mod tests;

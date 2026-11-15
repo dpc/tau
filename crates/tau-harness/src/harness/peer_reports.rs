@@ -355,6 +355,7 @@ impl Harness {
             Event::ProviderPromptSubmitted(_)
                 | Event::ProviderResponseUpdated(_)
                 | Event::ProviderResponseFinished(_)
+                | Event::ProviderAttemptFailed(_)
                 | Event::ProviderStandaloneExecutionAccounted(_)
                 | Event::ProviderStandaloneExecutionAccountingCorrected(_)
                 | Event::ProviderCacheMissDiagnostic(_)
@@ -376,6 +377,9 @@ impl Harness {
             Event::ProviderPromptSubmittedReported(_)
                 | Event::ProviderResponseUpdatedReported(_)
                 | Event::ProviderResponseFinishedReported(_)
+                | Event::ProviderAttemptFailedReported(_)
+                | Event::ProviderAttemptAdmissionReported(_)
+                | Event::ProviderProfileEpochReported(_)
                 | Event::ProviderRetryPromptResultReported(_)
                 | Event::ProviderCacheMissDiagnosticReported(_)
                 | Event::ProviderCacheRefreshFinishedReported(_)
@@ -830,6 +834,9 @@ impl Harness {
             Event::ProviderPromptSubmittedReported(_)
                 | Event::ProviderResponseUpdatedReported(_)
                 | Event::ProviderResponseFinishedReported(_)
+                | Event::ProviderAttemptFailedReported(_)
+                | Event::ProviderAttemptAdmissionReported(_)
+                | Event::ProviderProfileEpochReported(_)
                 | Event::ProviderRetryPromptResultReported(_)
                 | Event::ProviderCacheMissDiagnosticReported(_)
                 | Event::ProviderCacheRefreshFinishedReported(_)
@@ -1494,6 +1501,11 @@ impl Harness {
                 .as_ref()
                 .filter(|(_, prompt_id)| prompt_id == &response.agent_prompt_id)
                 .map(|(cid, _)| cid.clone()),
+            Event::ProviderAttemptFailedReported(failed) => extension
+                .provider_terminal_prompt_owner
+                .as_ref()
+                .filter(|(_, prompt_id)| prompt_id == &failed.agent_prompt_id)
+                .map(|(cid, _)| cid.clone()),
             _ => None,
         };
         if !source_is_current && admitted_terminal_owner.is_none() {
@@ -1503,6 +1515,15 @@ impl Harness {
         }
         let source_id = &extension.source;
         match event {
+            Event::ProviderAttemptAdmissionReported(report) => {
+                self.process_provider_attempt_admission(source_id, report);
+            }
+            Event::ProviderProfileEpochReported(report) => {
+                self.process_provider_profile_epoch(source_id, report);
+            }
+            Event::ProviderAttemptFailedReported(report) => {
+                self.process_provider_attempt_failure(source_id, report, admitted_terminal_owner);
+            }
             Event::ProviderRetryPromptResultReported(result) => {
                 self.process_provider_retry_prompt_result_report(source_id, &result);
             }

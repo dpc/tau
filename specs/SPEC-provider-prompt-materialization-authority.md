@@ -10,6 +10,10 @@ Canonical transcript and compaction replacement facts, not a historical full
 provider request, remain provider-content authority. An inference dispatch
 checkpoint or standalone-compaction start is the sole durable recovery and
 no-resend owner; its terminal outcome is completion authority.
+An authenticated retry-safe failure may instead commit `ProviderAttemptFailed`,
+closing that attempt without assistant output and retaining a durable obligation
+for one reserved fresh successor under
+[SPEC-provider-attempt-retries](SPEC-provider-attempt-retries.md).
 
 Destination-specific projection follows
 [REQ-best-effort-provider-switching](REQ-best-effort-provider-switching.md).
@@ -31,9 +35,18 @@ fact commits; substrings and lexical near-matches do not trigger rejection.
 Harness-authored `agent.prompt_started` is the content-free durable fact that one
 full request was materialized and admitted for dispatch. It must match exactly
 one unresolved owner by agent, prompt, model, and operation. The content-bearing
-`agent.prompt_created` remains a transient point-to-point work envelope available
-to its selected provider and existing live observers; it never enters semantic
-storage.
+`agent.prompt_created` remains a transient full-prompt observation and never
+enters semantic storage. Admission-capable providers receive execution authority
+only through the directed Execute envelope; they do not also execute the observer
+event. Providers without that capability retain direct finite prompt delivery.
+
+For admission-capable providers, content-free preparation resolves credentials
+and the current profile epoch before a Ready grant reserves one worker slot.
+Only a valid grant permits materialization. Waiting retries and preparations
+retain identity and policy metadata, not a full provider context. Every logical
+successor has a fresh prompt ID. Ordinary inference rematerializes current
+committed context while preserving its captured model, episode and outer turn;
+standalone compaction retains its original transaction and fixed cut.
 
 The owner must commit before materialization. The prompt-start fact must then
 complete bounded persistence admission and its in-memory fold before provider
@@ -57,11 +70,15 @@ are unchanged. Pre-materialization waits retain only their exact live callback;
 neither form reconstructs replayed work or reissues an already delivered request.
 See [SPEC-per-agent-context-declarations-and-readiness](SPEC-per-agent-context-declarations-and-readiness.md).
 
-Recovery never reconstructs or resends the transient full request, including
+Recovery never reconstructs or resends the old transient full request, including
 after a crash between owner commit, prompt-start commit, and provider delivery.
 A journal may end after the owner and before prompt-start. Duplicate prompt-start
 facts are invalid. Persisted full `agent.prompt_created` records are unsupported;
 Tau provides no migration, backfill, dual-read, or mixed-format precedence.
+Committed ordinary failed-attempt debt can authorize fresh materialization after
+restart, never retransmission of the earlier request. Process-local grants and
+credential anchors do not survive restart. Standalone recovery retains its
+separate explicit transaction boundary.
 
 An authenticated non-internal HumanUI inference activation may supersede an
 exact unresolved ordinary dispatch-uncertain owner, whether restored cold or

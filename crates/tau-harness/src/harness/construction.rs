@@ -158,6 +158,7 @@ impl Harness {
                 agent_runtime_indicators: HashMap::new(),
             },
             prompt_coordination: PromptCoordinationState {
+                provider_admission: Default::default(),
                 prompt_runtime: PromptRuntimeState::default(),
                 compaction_runtime: CompactionRuntimeState::default(),
                 standalone_accounting: StandaloneExecutionAccountingState::default(),

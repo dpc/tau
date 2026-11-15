@@ -5,7 +5,7 @@ mod tests;
 
 use tau_core::PersistedAgentEventSeq;
 use tau_proto::{
-    AgentId, AgentPromptId, EstimatedApiCost, ModelId, ProviderResponseFinished, UnixMicros,
+    AgentId, AgentPromptId, EstimatedApiCost, ModelId, ProviderTokenUsage, UnixMicros,
 };
 
 use super::provider_prompt_record::ProviderPromptRecord;
@@ -73,9 +73,10 @@ impl ProviderPrompt {
         journal_seq: PersistedAgentEventSeq,
         at: UnixMicros,
         clock_regressions: u64,
-        response: ProviderResponseFinished,
+        usage: Option<ProviderTokenUsage>,
+        cost: Option<EstimatedApiCost>,
     ) -> bool {
-        let usage = response.usage.map(|usage| {
+        let usage = usage.map(|usage| {
             Usage::new(
                 usage.prompt_sent_tokens,
                 usage.prompt_cached_tokens,
@@ -88,7 +89,7 @@ impl ProviderPrompt {
                 recorded_at: at,
                 clock_regressions,
                 usage,
-                cost: response.estimated_api_cost_increment,
+                cost,
             })
             .is_none()
     }

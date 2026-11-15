@@ -546,6 +546,7 @@ impl Harness {
                     Some(reducer.checkpoint.through)
                 }
                 AgentPublishCompletion::UncertainSupersession { .. }
+                | AgentPublishCompletion::ProviderAttemptFailed { .. }
                 | AgentPublishCompletion::ToolTerminal { .. }
                 | AgentPublishCompletion::InitialPromptSubmission { .. }
                 | AgentPublishCompletion::InlineCompactionDispatch
@@ -587,6 +588,9 @@ impl Harness {
         agent_prompt_id: &tau_proto::AgentPromptId,
     ) -> bool {
         let matches_canonical_prompt = |event: &Event| {
+            if let Event::ProviderAttemptFailed(failed) = event {
+                return &failed.agent_prompt_id == agent_prompt_id;
+            }
             matches!(
                 event,
                 Event::ProviderResponseFinished(response)
@@ -605,6 +609,9 @@ impl Harness {
                             if &response.agent_prompt_id == agent_prompt_id
                                 && pending.provider_terminal_owner_matches(cid, agent_prompt_id)
                     )
+                    || matches!(&pending.event, Event::ProviderAttemptFailedReported(failed)
+                        if &failed.agent_prompt_id == agent_prompt_id
+                            && pending.provider_terminal_owner_matches(cid, agent_prompt_id))
             })
             || self.runtime_io.publication.deferred.iter().any(|pending| {
                 matches_canonical_prompt(pending.event())
@@ -614,6 +621,9 @@ impl Harness {
                             if &response.agent_prompt_id == agent_prompt_id
                                 && pending.provider_terminal_owner_matches(cid, agent_prompt_id)
                     )
+                    || matches!(pending.event(), Event::ProviderAttemptFailedReported(failed)
+                        if &failed.agent_prompt_id == agent_prompt_id
+                            && pending.provider_terminal_owner_matches(cid, agent_prompt_id))
             })
             || self
                 .prompt_coordination
@@ -641,6 +651,9 @@ impl Harness {
             Event::ProviderResponseFinished(response) if response.agent_id.as_str() == agent_id => {
                 Some(response.agent_prompt_id.clone())
             }
+            Event::ProviderAttemptFailed(failed) if failed.agent_id.as_str() == agent_id => {
+                Some(failed.agent_prompt_id.clone())
+            }
             _ => None,
         };
         self.runtime_io
@@ -654,6 +667,12 @@ impl Harness {
                             .provider_terminal_owner_matches(cid, &response.agent_prompt_id) =>
                     {
                         Some(response.agent_prompt_id.clone())
+                    }
+                    Event::ProviderAttemptFailedReported(failed)
+                        if pending
+                            .provider_terminal_owner_matches(cid, &failed.agent_prompt_id) =>
+                    {
+                        Some(failed.agent_prompt_id.clone())
                     }
                     _ => None,
                 })
@@ -672,6 +691,14 @@ impl Harness {
                                 ) =>
                             {
                                 Some(response.agent_prompt_id.clone())
+                            }
+                            Event::ProviderAttemptFailedReported(failed)
+                                if pending.provider_terminal_owner_matches(
+                                    cid,
+                                    &failed.agent_prompt_id,
+                                ) =>
+                            {
+                                Some(failed.agent_prompt_id.clone())
                             }
                             _ => None,
                         })
@@ -834,6 +861,13 @@ impl Harness {
     ) {
         if matches!(completion, AgentPublishCompletion::InlineCompactionDispatch) {
             self.dispatch_prompt_after_publish_idle(cid);
+            return;
+        }
+        if let AgentPublishCompletion::ProviderAttemptFailed {
+            agent_prompt_id, ..
+        } = completion
+        {
+            self.complete_provider_attempt_failure(cid, &agent_prompt_id);
             return;
         }
         if let AgentPublishCompletion::UncertainSupersession {
@@ -3476,6 +3510,7 @@ impl Harness {
                             model: started.model.clone(),
                             branch_generation: agent.identity.branch_generation,
                             compact_prompt_id: started.compact_prompt_id.clone(),
+                            active_attempt_id: started.compact_prompt_id.clone(),
                         };
                     agent.dispatch.in_flight_prompt = Some(started.compact_prompt_id.clone());
                 }
@@ -3712,7 +3747,7 @@ impl Harness {
                 .and_then(|agent| match &agent.dispatch.activation_dispatch {
                     path_crate_agent::ActivationDispatchState::Running {
                         id,
-                        compact_prompt_id,
+                        active_attempt_id: compact_prompt_id,
                         ..
                     } if id == &failed.transaction_id => {
                         Some((compact_prompt_id.clone(), agent.turn.turn_generation))
@@ -4911,6 +4946,24 @@ impl Harness {
         captured_activation_cut: Option<tau_proto::AgentHead>,
         selected_wakes: Option<&super::selected_branch_wake_view::SelectedBranchWakeView>,
     ) -> Result<InferenceDispatchSelection, InferenceDispatchSelectionError> {
+        if let Some(retry) = self.prompt_coordination.provider_admission.retries.get(cid)
+            && let Some(checkpoint) = retry.checkpoint.as_ref()
+        {
+            let valid = self
+                .session_runtime
+                .agent_store
+                .agent(retry.failed.agent_id.as_str())
+                .and_then(tau_core::AgentTree::pending_inference_retry)
+                .is_some_and(|pending| pending.agent_prompt_id == retry.failed.agent_prompt_id);
+            if !valid {
+                return Err(InferenceDispatchSelectionError::OutputLengthBranchInvalid);
+            }
+            return Ok(InferenceDispatchSelection {
+                model: checkpoint.model.clone(),
+                operation: checkpoint.operation,
+                activation_cut: checkpoint.activation_cut,
+            });
+        }
         let agent = self
             .agent_runtime
             .agent_registry
@@ -5009,16 +5062,44 @@ impl Harness {
             let provider_route = self.provider_runtime.model_routes.get(&selection.model)?;
             self.runtime_io.bus.connection(provider_route)?;
         }
+        let prepared_prompt_id = self.claim_prepared_prompt_id(cid);
+        let retry = self
+            .prompt_coordination
+            .provider_admission
+            .retries
+            .remove(cid);
+        if let Some(retry) = retry.as_ref() {
+            self.prompt_coordination
+                .provider_admission
+                .deadlines
+                .remove(&(retry.due, cid.clone()));
+        }
         let agent = self.agent_runtime.agent_registry.agents.get_mut(cid)?;
         let durable_agent_id = agent.identity.agent_id.clone()?;
-        let (agent_prompt_id, through, output_length_continuation) = if let Some(continuation) =
-            agent.turn.output_length_continuation.claim_pending()
-        {
+        let (agent_prompt_id, through, output_length_continuation) = if let Some(retry) = retry {
+            let through = agent
+                .identity
+                .head
+                .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node);
+            (
+                retry.failed.retry.successor_agent_prompt_id,
+                through,
+                retry
+                    .checkpoint
+                    .and_then(|checkpoint| checkpoint.output_length_continuation),
+            )
+        } else if let Some(continuation) = agent.turn.output_length_continuation.claim_pending() {
             (
                 continuation.plan.agent_prompt_id,
                 continuation.through,
                 Some(continuation.plan.owner),
             )
+        } else if let Some(prompt_id) = prepared_prompt_id {
+            let through = agent
+                .identity
+                .head
+                .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node);
+            (prompt_id, through, None)
         } else {
             let agent_prompt_id = tau_proto::AgentPromptId::parse(format!(
                 "ap-{durable_agent_id}-{}",
@@ -5431,6 +5512,7 @@ impl Harness {
             Event::UiPromptSubmitted(prompt) => Some(&prompt.agent_id),
             Event::AgentPromptCreated(prompt) => Some(&prompt.agent_id),
             Event::AgentPromptStarted(prompt) => Some(&prompt.agent_id),
+            Event::ProviderAttemptFailed(failed) => Some(&failed.agent_id),
             Event::AgentPromptQueued(prompt) => Some(&prompt.agent_id),
             Event::AgentPromptRecalled(prompt) => Some(&prompt.agent_id),
             Event::AgentPromptRejected(prompt) => Some(&prompt.agent_id),
@@ -5538,6 +5620,7 @@ impl Harness {
             Event::AgentPromptSubmitted(prompt) => Some(prompt.agent_id.clone()),
             Event::AgentPromptSteered(prompt) => Some(prompt.agent_id.clone()),
             Event::AgentPromptStarted(prompt) => Some(prompt.agent_id.clone()),
+            Event::ProviderAttemptFailed(failed) => Some(failed.agent_id.clone()),
             Event::AgentOuterTurnStarted(turn) => Some(turn.agent_id.clone()),
             Event::AgentOuterTurnFinished(turn) => Some(turn.agent_id.clone()),
             Event::AgentPromptCreated(prompt) => Some(prompt.agent_id.clone()),

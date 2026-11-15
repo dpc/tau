@@ -197,6 +197,13 @@ metadata drives model selection and filters supported reasoning effort, response
 verbosity, reasoning summaries, input modalities, and compaction. Provider- and
 role-specific behavior also includes service tiers and prompt caching.
 
+For retry-safe failures, the harness schedules fresh attempts within the same
+turn, rebuilding current context instead of parking a full request. Each attempt
+has its own ID and known-or-unknown usage accounting. `:retry` claims a delayed
+attempt once; cancellation stops it. Ordinary inference has no logical attempt budget,
+while standalone compaction keeps its bounded policy and original transaction.
+Provider-specific terminal and no-retry policies still apply.
+
 ChatGPT profiles declare provider-owned `generate_image` by default and can opt
 out with `image_generation: false`. It uses the selected account for one
 original PNG and returns a shared artifact key, not inline bytes or a storage

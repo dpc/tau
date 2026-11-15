@@ -4,6 +4,8 @@ use super::*;
 
 /// State coordinating the complete prompt lifecycle.
 pub(crate) struct PromptCoordinationState {
+    /// Content-free provider credential and finite-capacity admission.
+    pub(super) provider_admission: super::provider_attempt_admission::ProviderAttemptAdmissionState,
     /// Prompt correlation, dispatch snapshots, and replay state.
     pub(crate) prompt_runtime: PromptRuntimeState,
     /// Standalone compaction runtime state.

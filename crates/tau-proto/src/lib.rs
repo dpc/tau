@@ -33,6 +33,26 @@ mod build_identity;
 pub use build_identity::BuildIdentity;
 mod byte_count;
 mod compaction_effectiveness;
+mod provider_attempt_admission_report;
+mod provider_attempt_execute;
+mod provider_attempt_failed;
+mod provider_attempt_failed_report;
+mod provider_attempt_preparation;
+mod provider_attempt_release;
+mod provider_profile_epoch_report;
+mod provider_retry_plan;
+pub use provider_attempt_admission_report::{
+    ProviderAttemptAdmissionReport, ProviderAttemptAdmissionStage,
+};
+pub use provider_attempt_execute::ProviderAttemptExecute;
+pub use provider_attempt_failed::ProviderAttemptFailed;
+pub use provider_attempt_failed_report::ProviderAttemptFailedReport;
+pub use provider_attempt_preparation::{
+    ProviderAttemptPreparation, ProviderAttemptPreparationMode,
+};
+pub use provider_attempt_release::ProviderAttemptRelease;
+pub use provider_profile_epoch_report::ProviderProfileEpochReport;
+pub use provider_retry_plan::ProviderRetryPlan;
 mod compaction_recall_artifact;
 pub use compaction_effectiveness::CompactionEffectiveness;
 mod context;
@@ -159,7 +179,7 @@ pub use tool_output_content::*;
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(26, 0);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(27, 0);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

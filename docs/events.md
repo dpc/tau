@@ -312,11 +312,26 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   inference or standalone-compaction operation. First-party
   ChatGPT/Codex cache routing is stable per target agent and does not split on
   those provenance fields. This is
-  transient operational delivery state for the selected provider. The full
+  transient operational state for the selected provider and live observers. An
+  admission-capable provider receives execution authority through the separate
+  directed Execute request, not this observer event. The full
   payload never enters semantic persistence and is emitted only by the matching
   prompt-start fact's live post-commit continuation. Existing live
   observer/interceptor visibility remains available, but historical replay and
   `GetAgentPromptCreated` do not reconstruct it.
+- **`agent.provider_attempt_prepare_requested`** — Directed content-free
+  preparation for an exact admission, episode, attempt, session, model and
+  operation. It authorizes credential resolution, not inference.
+- **`provider.attempt_admission_reported`** — Transient exact-source Prepared or
+  Ready observation. Prepared identifies the profile epoch without reserving a
+  worker slot; Ready reserves one slot for single-use execution.
+- **`agent.provider_attempt_execute_requested`** — Directed full prompt plus the
+  ready admission token. The provider consumes the token once; it cannot reuse it
+  for another prompt.
+- **`agent.provider_attempt_release_requested`** — Directed release of an unused
+  admission token. Cancellation, disconnect and shutdown also retire reservations.
+- **`provider.profile_epoch_reported`** — Transient provider-local epoch
+  observation. It contains no credential value or credential-derived identity.
 - **`agent.prompt_started`** — Durable, content-free prompt materialization fact.
   Carries the prompt id, agent id, session id, model, captured model parameters,
   owning outer-turn id for ordinary inference, operation, originator, and optional
@@ -510,6 +525,16 @@ their selected models.
   observation. The committed report enters prompt correlation and the existing
   response terminal pipeline; it never enters semantic replay. Its separate DTO
   has no final-status acceptance authority.
+- **`provider.attempt_failed_reported`** — Transient finite failure evidence for
+  the exact materialized attempt, including closed retry class, optional timing
+  hint, and available response-local usage, response ID, backend and transport
+  measurements. It grants neither assistant-output nor response-chain authority.
+- **`provider.attempt_failed`** — Harness-only durable failed-attempt fact.
+  It closes that prompt without assistant output and records the captured
+  episode, cadence and reserved fresh successor. The harness accounts for ordinary failure usage once; standalone execution facts
+  own standalone billing. Replay
+  rebuilds debt, not the old full request. See
+  [SPEC-provider-attempt-retries](../specs/SPEC-provider-attempt-retries.md).
 - **`provider.response_finished`** — Harness-sourced durable final assistant output in original
   item order via `output_items`, plus optional response-local usage, provider
   response id, backend metadata, and echoed originator. The required
@@ -1277,11 +1302,13 @@ the sole terminal even if selection moves elsewhere.
   `manual_agent_tool` trigger carries model-tool correlation, while `manual_ui`
   carries the durable queued UI request id.
 - **`ui.retry_prompt`** — Correlated request for the harness to resolve the
-  selected agent's exact in-flight prompt and direct a manual delayed-retry
-  control to its owning provider.
-- **`provider.retry_prompt_result_reported`** — Owning provider scheduler's transient
-  correlated `accepted` or `not_parked` report for that exact prompt. A valid report
-  produces only the requester-directed harness-sourced UI outcome.
+  selected agent's retry obligation and atomically claim its reserved successor.
+  Acceptance precedes fresh credential preparation and permits one delay bypass,
+  not a duplicate dispatch or reset attempt count.
+- **`provider.retry_prompt_result_reported`** — Correlated transient retry result
+  retained for the direct-provider path. A valid report produces only the
+  requester-directed UI outcome; builtin harness-owned retry claims do not wait
+  for this report or transfer scheduler ownership to the provider.
 - **`ui.retry_prompt_result`** — Requester-directed retry outcome, including
   harness-side validation failures and the captured target-agent label.
 

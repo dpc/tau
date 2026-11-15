@@ -221,6 +221,32 @@ fn aggregate_agent(
                     );
                 }
             }
+            Event::ProviderAttemptFailed(response) => {
+                let Some(prompt) = prompts.get(&response.agent_prompt_id) else {
+                    continue;
+                };
+                let bucket = prompt
+                    .effort
+                    .map(|effort| models.entry((prompt.model.clone(), effort)).or_default());
+                let delta = response_accounting(
+                    response.usage.as_ref(),
+                    response.estimated_api_cost_increment,
+                );
+                result.totals.add(&delta);
+                if let Some(bucket) = bucket {
+                    bucket.add(&delta);
+                }
+                if response.usage.is_some()
+                    && (response.estimated_api_cost_rates.is_none()
+                        || response.estimated_api_cost_increment.is_none())
+                {
+                    note_missing(
+                        missing,
+                        agent_id,
+                        MissingAccountingFact::ResponseEstimatedCost,
+                    );
+                }
+            }
             Event::ProviderToolResult(terminal) => {
                 if selected_calls.remove(&terminal.call_id) != Some(true) {
                     continue;
@@ -279,17 +305,10 @@ fn account_response(
     bucket: Option<&mut ActivityCounts>,
     tools: &mut HashMap<tau_proto::ToolName, ToolActivityStats>,
 ) {
-    let mut delta = ActivityCounts::default();
-    if let Some(usage) = &response.usage {
-        delta.cached_input_tokens = usage.prompt_cached_tokens.min(usage.prompt_sent_tokens);
-        delta.uncached_input_tokens = usage
-            .prompt_sent_tokens
-            .saturating_sub(delta.cached_input_tokens);
-        delta.output_tokens = usage.response_received_tokens;
-    }
-    if let Some(cost) = response.estimated_api_cost_increment {
-        delta.estimated_api_cost = cost;
-    }
+    let mut delta = response_accounting(
+        response.usage.as_ref(),
+        response.estimated_api_cost_increment,
+    );
     for item in &response.output_items {
         if let tau_proto::ContextItem::ToolCall(call) = item {
             delta.tool_calls = delta.tool_calls.saturating_add(1);
@@ -303,6 +322,24 @@ fn account_response(
     if let Some(bucket) = bucket {
         bucket.add(&delta);
     }
+}
+
+fn response_accounting(
+    usage: Option<&tau_proto::ProviderTokenUsage>,
+    cost: Option<tau_proto::EstimatedApiCost>,
+) -> ActivityCounts {
+    let mut delta = ActivityCounts::default();
+    if let Some(usage) = usage {
+        delta.cached_input_tokens = usage.prompt_cached_tokens.min(usage.prompt_sent_tokens);
+        delta.uncached_input_tokens = usage
+            .prompt_sent_tokens
+            .saturating_sub(delta.cached_input_tokens);
+        delta.output_tokens = usage.response_received_tokens;
+    }
+    if let Some(cost) = cost {
+        delta.estimated_api_cost = cost;
+    }
+    delta
 }
 
 fn note_missing(

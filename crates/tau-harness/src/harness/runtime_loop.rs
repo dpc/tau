@@ -784,6 +784,7 @@ impl Harness {
             let cache = self.next_cache_refresh_deadline();
             let discovery = self.next_discovery_refresh_deadline();
             let recall = self.next_compaction_recall_deadline();
+            let provider_retry = self.next_provider_retry_deadline();
             let preview = self
                 .prompt_coordination
                 .context_discovery
@@ -802,6 +803,7 @@ impl Harness {
                 preview,
                 discovery,
                 recall,
+                provider_retry,
             ]
             .into_iter()
             .flatten()
@@ -843,6 +845,9 @@ impl Harness {
                 self.process_discovery_refresh_deadlines(deadline);
             } else if recall == Some(deadline) {
                 self.expire_compaction_recall(deadline);
+            } else if provider_retry == Some(deadline) {
+                self.process_provider_retry_deadlines(deadline);
+                break;
             } else {
                 self.process_extension_deadlines_at(deadline, now);
             }
@@ -863,6 +868,7 @@ impl Harness {
             self.next_cache_refresh_deadline(),
             self.next_discovery_refresh_deadline(),
             self.next_compaction_recall_deadline(),
+            self.next_provider_retry_deadline(),
             self.prompt_coordination
                 .context_discovery
                 .pending_rendered_prompts
@@ -883,6 +889,12 @@ impl Harness {
         let cancellations = self.provider_runtime.cache_residency.expire_deadlines();
         self.send_cache_refresh_cancellations(cancellations);
         for refresh in self.provider_runtime.cache_residency.admit() {
+            if self.provider_profile_is_cooling(&refresh.connection_id, &refresh.provider) {
+                self.provider_runtime
+                    .cache_residency
+                    .finish(&refresh.connection_id, &refresh.request.refresh_id);
+                continue;
+            }
             tracing::debug!(
                 target: "tau_harness",
                 provider = %refresh.provider,

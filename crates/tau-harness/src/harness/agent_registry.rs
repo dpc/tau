@@ -1669,6 +1669,19 @@ impl Harness {
             }
             return;
         }
+        if self
+            .prompt_coordination
+            .provider_admission
+            .retries
+            .get(cid)
+            .is_some_and(|retry| retry.checkpoint.is_some())
+        {
+            if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+                agent.dispatch.terminating = true;
+            }
+            self.cancel_provider_retry(cid, None);
+            return;
+        }
         let active_standalone_prompts = self
             .prompt_coordination
             .standalone_accounting
@@ -1762,6 +1775,18 @@ impl Harness {
 
     /// Tear down runtime state only after any marked prompt closure committed.
     pub(super) fn remove_agent_after_prompt_closure(&mut self, cid: &AgentId) {
+        self.release_provider_attempt_for_agent(cid);
+        if let Some(retry) = self
+            .prompt_coordination
+            .provider_admission
+            .retries
+            .remove(cid)
+        {
+            self.prompt_coordination
+                .provider_admission
+                .deadlines
+                .remove(&(retry.due, cid.clone()));
+        }
         self.tombstone_ephemeral_provider_prompts_for_agent(cid);
         self.prompt_coordination
             .prompt_runtime
@@ -2836,10 +2861,19 @@ impl Harness {
                     _ => None,
                 }
                 .map(|decision| decision.transaction_id.to_string());
+                let retry = match &record.event {
+                    Event::ProviderAttemptFailed(failed) => {
+                        Some(failed.retry.successor_agent_prompt_id.to_string())
+                    }
+                    _ => None,
+                };
                 let primary = match record.event {
                     Event::AgentPromptStarted(prompt) => Some(prompt.agent_prompt_id.to_string()),
                     Event::ProviderResponseFinished(response) => {
                         Some(response.agent_prompt_id.to_string())
+                    }
+                    Event::ProviderAttemptFailed(failed) => {
+                        Some(failed.agent_prompt_id.to_string())
                     }
                     Event::AgentPromptTerminated(terminated) => {
                         Some(terminated.agent_prompt_id.to_string())
@@ -2863,7 +2897,7 @@ impl Harness {
                         .map(ToString::to_string),
                     _ => None,
                 };
-                primary.into_iter().chain(decision)
+                primary.into_iter().chain(decision).chain(retry)
             })
             .filter_map(|id| id.rsplit('-').next()?.parse::<u64>().ok())
             .max()

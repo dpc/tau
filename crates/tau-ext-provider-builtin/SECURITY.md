@@ -76,24 +76,29 @@ discarded after rotation. Every prompt and retry-time credential reload
 reconciles the profile before rolling observations can commit. Quota I/O is
 best-effort and independent from prompt concurrency and retry budget.
 
-Shared inference cooldown recovery remains main-loop authorized. Only a
+The harness owns shared inference cooldown recovery. Only a
 cancellation-validated successful terminal from the exact finite attempt that
-probed the current generation may clear it; quota telemetry is never recovery
-authority. Scheduler release preserves independent prompt deadlines, delayed
-ownership/counting, and unrelated providers or generations. Configured
+probed the current generation may clear a cooldown; quota telemetry has no recovery
+authority. Release preserves independent prompt deadlines and unrelated
+providers, connection incarnations or generations. Configured
 credential, endpoint, or backend-family identity rotation invalidates only the
-old provider profile cooldown.
+old provider profile cooldown. The provider reports an opaque process-local
+profile epoch, never a credential-derived identifier; private credential pins
+remain inside this extension.
 Ordinary inference retains unbounded transient retry authority. Standalone
-compaction uses the same classified jittered Fibonacci scheduler. Only pre-output
-transport failures retain the live job across five-attempt bursts with longer,
-capped backoffs; other classes terminalize at or beyond five total attempts.
+compaction uses the same harness-owned classified jittered Fibonacci scheduler.
+Only pre-output transport failures retain logical work across five-attempt
+bursts with longer, capped backoffs; other classes terminalize at or beyond five total attempts.
 Deterministic and post-semantic-output failures gain no retry authority.
-Restart does not restore delayed jobs or reclassify historical failures.
+The harness durably records known failed-attempt boundaries and exact ordinary
+successor obligations. It does not persist a delayed provider prompt,
+credentials, profile epochs or shared cooldowns. Standalone restart still needs
+explicit recovery and does not reclassify historical failures.
 The terminal transient failure still extends matching shared cooldown state,
 preserving availability evidence that paces other same-profile work.
 
 Parsed usage-window reset hints remain informational and are not scheduler lower
-bounds. The runtime probes through the existing per-prompt jittered Fibonacci
+bounds. The harness probes through the existing per-episode jittered Fibonacci
 cadence (10-second production base and 30-minute generated ceiling) and
 same-profile cooldown because access can recover before a reported reset. Shared
 cooldowns, up to five seconds of stable prompt-local boundary jitter, and bounded
@@ -103,11 +108,20 @@ Revisit this policy if provider load guidance, the concurrency override, jitter,
 or shared-cooldown semantics change.
 
 The extension owns serialized Chat Completions/OpenRouter profiles, model
-publication, public response sampling, harness event writes, and logical retry.
+publication, public response sampling, and finite-attempt reports.
 Both wire backends receive only finite-attempt inputs and return typed outcomes;
 they cannot write protocol frames. Codex resolved credentials/configuration are
 opaque non-`Debug` values, and backend dispatch/byte/semantic-progress facts
 contain no bearer, account, prompt, or provider-body data.
+
+Content-free preparation refreshes mutable credentials before the extension grants
+a bounded worker slot. `Execute` consumes that exact grant once and is the only routed authority
+to receive a materialized prompt. Release and cancellation retire unused
+reservations; the ordinary prompt-created observer event cannot dispatch a
+second worker. Retryable reports relinquish the full prompt and execution slot.
+Only private episode credential anchors survive while the harness waits.
+Native transport and credential repairs inside one attempt remain bounded
+backend work, not independent logical retry authority.
 
 Public Responses attempts bound request/connect/header work and then separately
 bound each SSE/WebSocket stream's semantic-idle and absolute lifetimes.

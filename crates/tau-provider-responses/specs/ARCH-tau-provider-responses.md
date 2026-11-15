@@ -34,8 +34,16 @@ encrypted content, and plain reasoning content retain the same rule: only
 Malformed recognized identities, encrypted content, summaries, or content remain unsupported. The backend
 also preserves admitted Responses assistant and function-call replay sidecars and never
 sends `previous_response_id` or provider-side compaction controls. The
-extension owns profile storage, model publication, retry scheduling,
-cancellation policy, and protocol-event sampling.
+extension owns profile storage, model publication, credential preparation,
+finite execution, and protocol-event sampling. The harness owns logical retry
+scheduling and prompt rematerialization under
+[SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
+
+Response-local usage and diagnostic IDs are observed independently of accepted
+output. Retryable SSE and WebSocket failures preserve those scalars without
+mutating validated terminal identity or granting response chaining. Missing usage
+stays unknown, and a fresh attempt starts without an earlier response's accounting.
+Prepared SSE adapters, including ordinary Grok, share this accounting boundary.
 
 Other provider adapters can supply an exact pre-lowered full-replay SSE request
 through `PreparedSseRequest` and the prepared-attempt entry point. They own route

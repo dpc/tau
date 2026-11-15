@@ -382,6 +382,18 @@ impl EventName {
         Self::from_static(EventCategory::Provider, "response_finished_reported");
     pub const PROVIDER_RESPONSE_FINISHED: Self =
         Self::from_static(EventCategory::Provider, "response_finished");
+    /// Provider observation of a retry-safe unsuccessful finite attempt.
+    pub const PROVIDER_ATTEMPT_FAILED_REPORTED: Self =
+        Self::from_static(EventCategory::Provider, "attempt_failed_reported");
+    /// Harness-canonical failed-attempt boundary and successor obligation.
+    pub const PROVIDER_ATTEMPT_FAILED: Self =
+        Self::from_static(EventCategory::Provider, "attempt_failed");
+    /// Credential and finite-worker capacity admission observation.
+    pub const PROVIDER_ATTEMPT_ADMISSION_REPORTED: Self =
+        Self::from_static(EventCategory::Provider, "attempt_admission_reported");
+    /// Credential-free profile epoch replacement observation.
+    pub const PROVIDER_PROFILE_EPOCH_REPORTED: Self =
+        Self::from_static(EventCategory::Provider, "profile_epoch_reported");
     pub const PROVIDER_STANDALONE_EXECUTION_ACCOUNTED: Self =
         Self::from_static(EventCategory::Provider, "standalone_execution_accounted");
     pub const PROVIDER_STANDALONE_EXECUTION_ACCOUNTING_CORRECTED: Self = Self::from_static(
@@ -554,6 +566,15 @@ impl EventName {
         Self::from_static(EventCategory::Session, "replay_complete");
     pub const AGENT_PROMPT_CREATED: Self =
         Self::from_static(EventCategory::Agent, "prompt_created");
+    /// Content-free provider attempt admission.
+    pub const AGENT_PROVIDER_ATTEMPT_PREPARE_REQUESTED: Self =
+        Self::from_static(EventCategory::Agent, "provider_attempt_prepare_requested");
+    /// Single-use prepared attempt execution grant.
+    pub const AGENT_PROVIDER_ATTEMPT_EXECUTE_REQUESTED: Self =
+        Self::from_static(EventCategory::Agent, "provider_attempt_execute_requested");
+    /// Release unused provider preparation or finite-worker capacity.
+    pub const AGENT_PROVIDER_ATTEMPT_RELEASE_REQUESTED: Self =
+        Self::from_static(EventCategory::Agent, "provider_attempt_release_requested");
     pub const AGENT_PROMPT_STARTED: Self =
         Self::from_static(EventCategory::Agent, "prompt_started");
     pub const AGENT_OUTER_TURN_STARTED: Self =

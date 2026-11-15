@@ -685,6 +685,27 @@ fn append_line(io: &mut impl LineIo, line: &[u8]) -> Result<LineAppendTiming, Li
 
 fn debug_harness_input_json(message: &tau_proto::HarnessInputMessage) -> serde_json::Value {
     match message {
+        tau_proto::HarnessInputMessage::Emit(emit) => {
+            if let Some(event) = finite_attempt_debug_summary(&emit.event) {
+                return serde_json::json!({
+                    "message": "emit",
+                    "payload": { "event": event, "persist": emit.persist },
+                });
+            }
+        }
+        tau_proto::HarnessInputMessage::InterceptReply(reply) => {
+            if let tau_proto::InterceptAction::Pass(Some(event)) = &reply.action
+                && let Some(event) = finite_attempt_debug_summary(event)
+            {
+                return serde_json::json!({
+                    "message": "intercept_reply",
+                    "payload": { "action": { "kind": "pass", "value": event } },
+                });
+            }
+        }
+        _ => {}
+    }
+    match message {
         tau_proto::HarnessInputMessage::CliMessage(_) => {
             return serde_json::json!({"message": "cli_message", "payload": "<omitted>"});
         }
@@ -913,6 +934,9 @@ fn redact_harness_input_message_binary_content(message: &mut tau_proto::HarnessI
 }
 
 fn debug_event_json(event: &Event) -> serde_json::Value {
+    if let Some(summary) = finite_attempt_debug_summary(event) {
+        return summary;
+    }
     if let Event::AgentPromptCreated(prompt) = event {
         return prompt_created_debug_summary(prompt);
     }
@@ -936,6 +960,55 @@ fn debug_event_json(event: &Event) -> serde_json::Value {
         return provider_debug_event_json(event);
     }
     debug_event_projection(event).into_json()
+}
+
+/// Finite execution keeps the same content-free prompt boundary as Created.
+/// Failure detail and provider response identifiers never enter debug JSONL.
+fn finite_attempt_debug_summary(event: &Event) -> Option<serde_json::Value> {
+    let backend = |backend: &Option<tau_proto::ProviderBackend>| {
+        backend.as_ref().map(|backend| {
+            serde_json::json!({
+                "kind": backend.kind,
+                "transport": backend.transport,
+                "stale_chain_fallback": backend.stale_chain_fallback,
+                "base_url": "<omitted>",
+            })
+        })
+    };
+    let payload = match event {
+        Event::AgentProviderAttemptExecuteRequested(execute) => {
+            let prompt = prompt_created_debug_summary(&execute.prompt);
+            serde_json::json!({
+                "admission_id": execute.admission_id,
+                "prompt": prompt["payload"],
+            })
+        }
+        Event::ProviderAttemptFailedReported(failed) => serde_json::json!({
+            "agent_id": failed.agent_id,
+            "agent_prompt_id": failed.agent_prompt_id,
+            "category": failed.category,
+            "retry_after_millis": failed.retry_after_millis,
+            "error": null,
+            "provider_response_id": null,
+            "usage": failed.usage,
+            "backend": backend(&failed.backend),
+            "ws_pool_delta": failed.ws_pool_delta,
+        }),
+        Event::ProviderAttemptFailed(failed) => serde_json::json!({
+            "agent_id": failed.agent_id,
+            "agent_prompt_id": failed.agent_prompt_id,
+            "retry": failed.retry,
+            "error": null,
+            "provider_response_id": null,
+            "usage": failed.usage,
+            "estimated_api_cost_rates": failed.estimated_api_cost_rates,
+            "estimated_api_cost_increment": failed.estimated_api_cost_increment,
+            "backend": backend(&failed.backend),
+            "ws_pool_delta": failed.ws_pool_delta,
+        }),
+        _ => return None,
+    };
+    Some(serde_json::json!({ "event": event.name(), "payload": payload }))
 }
 
 /// Serializes a borrowed Provider update or terminal into its bounded debug

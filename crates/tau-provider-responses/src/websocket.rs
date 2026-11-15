@@ -471,6 +471,7 @@ pub(super) async fn stream(
                     }
                     Ok(DecodedWebSocketEvent::Apply(decoded)) => decoded,
                     Ok(DecodedWebSocketEvent::ProviderError { value, error }) => {
+                        state.observe_accounting(&value);
                         state.debug_capture.record_event(&value, text.as_ref());
                         if let (Some(trace), Some(started)) =
                             (private_trace.as_mut(), decode_started)

@@ -1971,7 +1971,10 @@ fn install_provider_evidence(
     tree.inference_dispatches.insert(
         prompt_id.clone(),
         InferenceDispatchFold {
+            retry_episode_id: prompt_id.clone(),
+            retry_failure_source: None,
             interrupted_retry: false,
+            retry_terminal_head: None,
             durable_event_seq: PersistedAgentEventSeq::new(0),
             cancelled_terminal_head: None,
             checkpoint: tau_proto::AgentInferenceDispatchStarted {
@@ -3269,7 +3272,10 @@ fn reactive_overflow_claim_rejects_invalid_source_correlations() {
         tree.inference_dispatches.insert(
             checkpoint.agent_prompt_id.clone(),
             InferenceDispatchFold {
+                retry_episode_id: checkpoint.agent_prompt_id.clone(),
+                retry_failure_source: None,
                 interrupted_retry: false,
+                retry_terminal_head: None,
                 durable_event_seq: PersistedAgentEventSeq::new(0),
                 cancelled_terminal_head: None,
                 head_move_generation: HeadMoveGeneration::default(),
@@ -7310,7 +7316,10 @@ fn output_length_rearm_boundary_rejects_non_action_responses() {
     tree.inference_dispatches.insert(
         off_branch_checkpoint.agent_prompt_id.clone(),
         InferenceDispatchFold {
+            retry_episode_id: off_branch_checkpoint.agent_prompt_id.clone(),
+            retry_failure_source: None,
             interrupted_retry: false,
+            retry_terminal_head: None,
             durable_event_seq: PersistedAgentEventSeq::new(0),
             cancelled_terminal_head: None,
             checkpoint: off_branch_checkpoint,

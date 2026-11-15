@@ -2016,6 +2016,7 @@ fn summary_prompt_appends_instruction_to_ordinary_prefix() {
 #[test]
 fn summary_retry_policy_terminalizes_only_after_semantic_output() {
     let progress = |has_timed_semantic_output| tau_provider_responses::AttemptProgress {
+        accounting: Default::default(),
         output_items: Vec::new(),
         response_bytes_received: 0,
         has_timed_semantic_output,
@@ -2309,6 +2310,7 @@ fn partial_terminal_report_preserves_prose_and_usage_without_recovery() {
         failure_kind: None,
         stop_reason: tau_proto::ProviderStopReason::Error,
         progress: tau_provider_responses::AttemptProgress {
+            accounting: Default::default(),
             output_items: Vec::new(),
             response_bytes_received: 100,
             has_timed_semantic_output: true,

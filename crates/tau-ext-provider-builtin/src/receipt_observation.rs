@@ -95,12 +95,6 @@ pub(crate) struct ReceiptObservation {
     oauth_class: OAuthClass,
     /// Quota resolution duration.
     quota_elapsed: Duration,
-    /// Optional cooldown-queue entry anchor.
-    cooldown_entered_at: Option<Instant>,
-    /// Cooldown queue depth observed at entry.
-    cooldown_depth: usize,
-    /// Closed cooldown queue duration.
-    cooldown_elapsed: Duration,
     /// Optional worker-slot queue entry anchor.
     queue_entered_at: Option<Instant>,
     /// Worker-slot queue depth observed at entry.
@@ -135,9 +129,6 @@ impl ReceiptObservation {
             oauth_elapsed: Duration::ZERO,
             oauth_class: OAuthClass::None,
             quota_elapsed: Duration::ZERO,
-            cooldown_entered_at: None,
-            cooldown_depth: 0,
-            cooldown_elapsed: Duration::ZERO,
             queue_entered_at: None,
             queue_depth: 0,
             queue_elapsed: Duration::ZERO,
@@ -223,19 +214,6 @@ impl ReceiptObservation {
         self.oauth_class = OAuthClass::Failed;
     }
 
-    /// Marks entry into cooldown scheduling with an observed queue depth.
-    pub(crate) fn cooldown_queued(&mut self, depth: usize) {
-        self.cooldown_entered_at = Some(Instant::now());
-        self.cooldown_depth = depth;
-    }
-
-    /// Closes cooldown queue ownership before the next admission stage.
-    pub(crate) fn cooldown_dequeued(&mut self) {
-        if let Some(entered) = self.cooldown_entered_at.take() {
-            self.cooldown_elapsed = self.cooldown_elapsed.saturating_add(entered.elapsed());
-        }
-    }
-
     /// Marks entry into the bounded worker-slot queue.
     pub(crate) fn queued(&mut self, depth: usize) {
         self.slot_dequeued();
@@ -289,10 +267,6 @@ impl ReceiptObservation {
         let spawn_elapsed = self
             .spawn_started_at
             .map_or(Duration::ZERO, |started| now.duration_since(started));
-        let cooldown_elapsed = self.cooldown_elapsed.saturating_add(
-            self.cooldown_entered_at
-                .map_or(Duration::ZERO, |entered| now.duration_since(entered)),
-        );
         let reader_queue_elapsed = self.handler_started_at.map_or(Duration::ZERO, |started| {
             started.duration_since(self.decoded_at)
         });
@@ -309,7 +283,6 @@ impl ReceiptObservation {
             self.secret_elapsed,
             self.oauth_elapsed,
             self.quota_elapsed,
-            cooldown_elapsed,
             queue_elapsed,
             spawn_elapsed,
         ]
@@ -332,8 +305,6 @@ impl ReceiptObservation {
             oauth_class = self.oauth_class.as_str(),
             oauth_us = micros(self.oauth_elapsed),
             quota_us = micros(self.quota_elapsed),
-            cooldown_queue_us = micros(cooldown_elapsed),
-            cooldown_depth = self.cooldown_depth,
             slot_queue_us = micros(queue_elapsed),
             slot_depth = self.queue_depth,
             spawn_us = micros(spawn_elapsed),

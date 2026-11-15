@@ -53,6 +53,15 @@ reject persisted full prompts. This fold and dispatch-authority boundary is
 governed by
 [SPEC-provider-prompt-materialization-authority](../../../specs/SPEC-provider-prompt-materialization-authority.md).
 
+`ProviderAttemptFailed` closes a materialized attempt without appending assistant
+output. Its fold retains the episode, captured model and operation, cadence,
+and reserved fresh successor as durable retry debt. The successor enters the
+same prompt indexes as other starts; live append and cold replay reconstruct
+the same ownership. Ordinary failed-attempt usage contributes once to the ordinary ledger; canonical
+standalone accounting owns standalone usage.
+Core stores these facts but owns no retry timers, provider grants, or credentials.
+See [SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
+
 `AgentTree` also reconstructs a non-authoritative compaction-chain view from
 explicit durable predecessor links, transaction starts and terminals, record
 timestamps, and canonical per-attempt accounting. The view reports pass count,

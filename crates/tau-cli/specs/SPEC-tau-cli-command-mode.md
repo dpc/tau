@@ -63,10 +63,12 @@ default; the all-agent action has no built-in key binding.
 
 `:retry` is a static CLI-owned command whose work is harness-routed. The CLI
 captures the current session and selected agent; it never resubmits prompt text.
-The harness resolves the exact in-flight prompt and directly addresses its
-provider owner, then directs the correlated typed result only to the invoking UI.
-Provider-side transfer behavior is specified by
-[SPEC-tau-ext-provider-builtin-retry-scheduler](../../tau-ext-provider-builtin/specs/SPEC-tau-ext-provider-builtin-retry-scheduler.md).
+The harness atomically claims the selected retry obligation and its reserved
+successor, then sends the typed result only to the invoking UI.
+Acceptance means the claim succeeded, not that credential preparation or remote
+dispatch has completed. The claim bypasses the delay once without resetting the
+episode's attempt count. See
+[SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
 
 `:retry-extension [extension-name]` is a static CLI-owned operator command whose
 work is harness-routed through a dedicated directed control. A configured name

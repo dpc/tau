@@ -120,13 +120,14 @@ fn provider_builtin_manual_retry_releases_parked_cooldown() -> Result<(), Box<dy
     assert_one_user_turn(&request2, P1, "system")?;
     fixture.require_no_ready_request()?;
 
+    let successor = wait_for_retry_created(&mut peer, &mut lifecycle, &p1)?;
     wait_for_finished(
         &mut peer,
         &mut lifecycle,
-        &p1.agent_prompt_id,
+        &successor.agent_prompt_id,
         "P1 complete",
     )?;
-    lifecycle.require_finished(&p1.agent_prompt_id)?;
+    lifecycle.require_finished(&successor.agent_prompt_id)?;
     eprintln!("provider-builtin retry E2E: P1 finished; submitting P2");
 
     submit_p2(&mut peer, &p1.agent_id)?;
@@ -143,12 +144,21 @@ fn provider_builtin_manual_retry_releases_parked_cooldown() -> Result<(), Box<dy
         "P2 complete",
     )?;
     lifecycle.require_finished(&p2.agent_prompt_id)?;
-    lifecycle.require_exact_totals(&p1.agent_prompt_id, &p2.agent_prompt_id)?;
+    lifecycle.require_exact_totals(
+        &p1.agent_prompt_id,
+        &successor.agent_prompt_id,
+        &p2.agent_prompt_id,
+    )?;
 
     disconnect_ui(&mut peer)?;
     daemon.finish()?;
     let durable = DurableSnapshot::load(fixture.harness_state_dir(), &session_id())?;
-    assert_durable_turns(&durable, &p1.agent_prompt_id, &p2.agent_prompt_id)?;
+    assert_durable_turns(
+        &durable,
+        &p1.agent_prompt_id,
+        &successor.agent_prompt_id,
+        &p2.agent_prompt_id,
+    )?;
     fixture.finish()?;
     eprintln!("provider-builtin retry E2E: completed three-request script");
     Ok(())
@@ -691,6 +701,7 @@ fn connect_ui(socket: &Path) -> Result<SocketPeer, Box<dyn std::error::Error>> {
         EventName::PROVIDER_PROMPT_SUBMITTED,
         EventName::PROVIDER_RESPONSE_UPDATED,
         EventName::PROVIDER_RESPONSE_FINISHED,
+        EventName::PROVIDER_ATTEMPT_FAILED,
         EventName::AGENT_PROMPT_TERMINATED,
         EventName::UI_RETRY_PROMPT_RESULT,
     ]
@@ -1000,6 +1011,25 @@ fn wait_for_created(
     }
 }
 
+/// Receives the newly materialized attempt reserved by the failed predecessor.
+fn wait_for_retry_created(
+    peer: &mut SocketPeer,
+    lifecycle: &mut Lifecycle,
+    failed: &tau_proto::AgentPromptCreated,
+) -> Result<tau_proto::AgentPromptCreated, Box<dyn std::error::Error>> {
+    loop {
+        let event = recv_live(peer)?;
+        reject_terminated(&event)?;
+        lifecycle.record(&event);
+        if let Event::AgentPromptCreated(created) = event
+            && created.agent_id == failed.agent_id
+            && created.agent_prompt_id != failed.agent_prompt_id
+        {
+            return Ok(created);
+        }
+    }
+}
+
 /// Receives the first typed retry update for P1.
 fn wait_for_retry_update(
     peer: &mut SocketPeer,
@@ -1245,9 +1275,24 @@ fn assert_completed_p1_context(
 /// Validates durable canonical turn ownership after graceful teardown.
 fn assert_durable_turns(
     durable: &DurableSnapshot,
+    failed_prompt: &tau_proto::AgentPromptId,
     p1: &tau_proto::AgentPromptId,
     p2: &tau_proto::AgentPromptId,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let failures = durable
+        .agent_events
+        .iter()
+        .filter_map(|record| match &record.event {
+            Event::ProviderAttemptFailed(failed) => Some(failed),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if failures.len() != 1
+        || failures[0].agent_prompt_id != *failed_prompt
+        || failures[0].retry.successor_agent_prompt_id != *p1
+    {
+        return Err(format!("unexpected durable failure/successor ownership: {failures:?}").into());
+    }
     let finished = durable
         .agent_events
         .iter()

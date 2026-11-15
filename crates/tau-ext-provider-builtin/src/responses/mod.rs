@@ -556,6 +556,7 @@ pub(crate) fn run_selected_prompt_attempt<S: ProviderReportSink>(
                                             provider_attempt,
                                         )),
                                         progress: tau_provider_responses::AttemptProgress {
+                                            accounting: Default::default(),
                                             output_items: Vec::new(),
                                             response_bytes_received: 0,
                                             has_timed_semantic_output: true,
@@ -741,6 +742,7 @@ fn run_grok_compact(
         }
         GrokCompactOutcome::Canceled => PromptAttemptOutcome::Canceled {
             progress: tau_provider_responses::AttemptProgress {
+                accounting: Default::default(),
                 output_items: Vec::new(),
                 response_bytes_received: 0,
                 has_timed_semantic_output: false,
@@ -753,6 +755,7 @@ fn run_grok_compact(
         } => PromptAttemptOutcome::Retry {
             decision,
             progress: tau_provider_responses::AttemptProgress {
+                accounting: Default::default(),
                 output_items: Vec::new(),
                 response_bytes_received: 0,
                 has_timed_semantic_output: false,
@@ -900,6 +903,7 @@ pub(crate) fn invalid_compaction(
             provider_attempt,
         )),
         progress: tau_provider_responses::AttemptProgress {
+            accounting: Default::default(),
             output_items: Vec::new(),
             response_bytes_received: 0,
             has_timed_semantic_output: false,

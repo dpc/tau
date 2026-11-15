@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 #[cfg(test)]
 use std::io::Read;
 use std::num::NonZeroU32;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use std::{cell as path_std_cell, io as path_std_io};
@@ -905,6 +906,8 @@ pub enum AttemptOutcome {
     Completed(AttemptSuccess),
     /// The logical prompt remains pending for extension-owned scheduling.
     Retryable {
+        /// Response-local scalar evidence, never output or chaining authority.
+        accounting: ResponseAccounting,
         /// Structured facts for extension-owned scheduling.
         decision: RetryDecision,
         /// Semantic progress parsed before the failure.
@@ -921,6 +924,21 @@ pub enum AttemptOutcome {
     },
     /// The provider deterministically rejected the request or stream.
     Terminal(AttemptFailure),
+}
+
+/// Accounting observed within one finite response, independent of output.
+#[derive(Clone, Default)]
+pub struct ResponseAccounting {
+    /// Normalized usage, absent when no valid counters were observed.
+    pub usage: Option<ProviderTokenUsage>,
+    /// Diagnostic completion identity, never a continuation anchor.
+    pub provider_response_id: Option<String>,
+}
+
+impl std::fmt::Debug for ResponseAccounting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ResponseAccounting(<redacted>)")
+    }
 }
 
 /// Read-only accumulated progress exposed to the extension-owned sampler.
@@ -1060,6 +1078,7 @@ pub fn run_attempt_with_diagnostics(
         debug_provider_requests,
     );
     let attempt = ProviderAttemptContext::new(prompt.operation, provider_attempt);
+    let accounting = Rc::new(path_std_cell::RefCell::new(ResponseAccounting::default()));
     debug_assert_eq!(attempt.operation, prompt.operation);
     let result = {
         let on_attempt_update = path_std_cell::RefCell::new(on_update);
@@ -1084,6 +1103,7 @@ pub fn run_attempt_with_diagnostics(
             network,
             &mut private_trace,
             cache.as_ref(),
+            Rc::clone(&accounting),
         )
     };
     let trace_outcome = match &result {
@@ -1092,7 +1112,14 @@ pub fn run_attempt_with_diagnostics(
         Err(error) if error.retry_decision().is_some() => private_trace::Outcome::Retryable,
         Err(_) => private_trace::Outcome::Failed,
     };
-    let outcome = finish_attempt_with_facts(result, attempt.progress.get(), attempt.facts());
+    let mut outcome = finish_attempt_with_facts(result, attempt.progress.get(), attempt.facts());
+    if let AttemptOutcome::Retryable {
+        accounting: observed,
+        ..
+    } = &mut outcome
+    {
+        *observed = accounting.borrow().clone();
+    }
     if let Some(cache) = &cache {
         cache.finish(&outcome);
     }
@@ -1184,6 +1211,7 @@ fn finish_attempt_with_facts(
         Err(LlmError::Canceled) => AttemptOutcome::Canceled { progress, facts },
         Err(error) => match error.retry_decision() {
             Some(decision) => AttemptOutcome::Retryable {
+                accounting: ResponseAccounting::default(),
                 decision,
                 progress,
                 facts,
@@ -1204,6 +1232,8 @@ fn finish_attempt_with_facts(
 }
 
 struct StreamState {
+    /// Always-on scalar evidence surviving destruction of failed parser state.
+    accounting: std::rc::Rc<path_std_cell::RefCell<ResponseAccounting>>,
     /// Bounded compatibility observations for this finite attempt.
     unknown: tau_provider::unknown_diagnostics::UnknownDiagnostics,
     /// Attempt-owned raw usage observer, independent of retained exact events.
@@ -1252,6 +1282,7 @@ impl StreamState {
     ) -> Self {
         Self {
             unknown: Default::default(),
+            accounting: Default::default(),
             cache: None,
             text: String::new(),
             thinking: String::new(),
@@ -1775,6 +1806,7 @@ fn chat_completions_stream(
     network: &tau_provider::OutboundNetworkPolicy,
     private_trace: &mut Option<private_trace::AttemptTrace>,
     cache: Option<&Arc<cache_diagnostic::CacheAttempt>>,
+    accounting: std::rc::Rc<path_std_cell::RefCell<ResponseAccounting>>,
 ) -> Result<StreamState, LlmError> {
     let debug_provider_requests = debug_capture_enabled_for_prompt(prompt, debug_provider_requests);
     if is_canceled() {
@@ -1818,6 +1850,7 @@ fn chat_completions_stream(
     };
     let result = runtime.block_on(chat_completions_stream_async(
         AsyncAttemptContext {
+            accounting,
             url: &url,
             provider,
             body: body_str,
@@ -1876,6 +1909,8 @@ fn debug_capture_enabled_for_prompt(
 }
 
 struct AsyncAttemptContext<'a> {
+    /// Attempt-local scalar observer, independent of optional diagnostics.
+    accounting: std::rc::Rc<path_std_cell::RefCell<ResponseAccounting>>,
     /// Private raw usage observer retained across later stream failure.
     cache: Option<Arc<cache_diagnostic::CacheAttempt>>,
     /// Fully resolved Chat Completions endpoint.
@@ -2029,6 +2064,7 @@ async fn chat_completions_stream_async(
     let mut state =
         StreamState::new_for_attempt(context.provider.compat.cache_usage, compact_output_bytes);
     state.cache = context.cache;
+    state.accounting = context.accounting;
     let mut raw_events = DebugEventCapture::new(context.capture_raw_events);
     let mut pending = Vec::new();
     loop {
@@ -3143,6 +3179,9 @@ fn apply_event(
         .as_mut()
         .map_or(Ok(()), |validator| validator.observe(event));
     let parsed = (|| {
+        if let Some(id) = event.get("id") {
+            state.accounting.borrow_mut().provider_response_id = id.as_str().map(ToOwned::to_owned);
+        }
         if let Some(usage) = event.get("usage") {
             capture_usage(state, usage);
         }
@@ -3445,6 +3484,7 @@ fn capture_usage(state: &mut StreamState, usage: &serde_json::Value) {
             state.cache_miss_tokens = usage["prompt_cache_miss_tokens"].as_u64();
         }
     }
+    state.accounting.borrow_mut().usage = state.usage();
 }
 
 /// Normalize potentially contradictory provider cache counters against total

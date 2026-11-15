@@ -1,6 +1,6 @@
 //! Purpose admission before operational provider runtime construction.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::io::{Read, Write};
 use std::sync::{Arc, mpsc};
@@ -8,6 +8,7 @@ use std::sync::{Arc, mpsc};
 use tau_client::TauExtensionRunner;
 use tau_proto::{ClientKind, ProviderName};
 
+use crate::provider_admission::ProviderAdmissionState;
 use crate::provider_images::ProviderImages;
 use crate::{
     BuiltinProviderProfiles, CancellationState, CodexRuntime, EXTENSION_NAME,
@@ -18,7 +19,7 @@ use crate::{
 };
 
 /// Runs the extension with injected executors and settings.
-pub(super) fn run_inner_with_executors_and_clock_with_settings<R, W, F>(
+pub(super) fn run_inner_with_executors_and_settings<R, W, F>(
     reader: R,
     writer: W,
     load_prompt_profiles: F,
@@ -43,7 +44,7 @@ where
             client_name: EXTENSION_NAME.parse()?,
             client_kind: ClientKind::Provider,
             expected_session_id: None,
-            capabilities: Vec::new(),
+            capabilities: vec![tau_proto::PeerCapability::ProviderAttemptAdmission],
         };
         let Some(connection) =
             tau_client::prepare_inspection(reader, writer, hello, |configure| {
@@ -118,17 +119,13 @@ where
         worker_tx,
         worker_rx,
         worker_waker: None,
-        retry_scheduler: None,
         credential_admission: PromptCredentialAdmissionState::default(),
-        retry_clock: executors.retry_clock,
-        shared_cooldowns: BTreeMap::new(),
-        shared_cooldown_generation: 0,
         codex_runtime,
         prewarm_supervisor: PrewarmSupervisor::default(),
         provider_profile_identities: BTreeMap::new(),
+        provider_admission: ProviderAdmissionState::default(),
         prewarm_profile_identities: BTreeMap::new(),
         cancellation: Arc::new(CancellationState::default()),
-        prompt_queue: VecDeque::new(),
         active_prompts: 0,
         input_closed: false,
         cancel_generation: 0,

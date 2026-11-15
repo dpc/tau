@@ -61,6 +61,9 @@ pub(crate) enum ActivationDispatchState {
         branch_generation: u64,
         /// Provider prompt id pre-minted before the durable start commits.
         compact_prompt_id: AgentPromptId,
+        /// Current finite attempt; never replaces the transaction's original
+        /// ID.
+        active_attempt_id: AgentPromptId,
     },
     /// Compaction succeeded and the durable inference checkpoint is not
     /// committed yet.

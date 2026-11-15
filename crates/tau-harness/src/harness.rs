@@ -1702,9 +1702,12 @@ mod prompt_materialization_timing;
 #[cfg(test)]
 mod prompt_materialization_timing_tests;
 mod prompt_runtime_state;
+mod provider_attempt_admission;
+mod provider_attempt_failure;
 #[cfg(test)]
 mod provider_report_ownership;
 mod provider_response;
+mod provider_retry_work;
 mod provider_terminal_plan;
 mod provider_terminal_timing;
 #[cfg(test)]
@@ -2655,6 +2658,29 @@ impl Harness {
                     frame_bytes,
                     decoded_at,
                 } => {
+                    if self
+                        .runtime_io
+                        .bus
+                        .connection(&connection_id)
+                        .is_some_and(|peer| peer.kind == tau_proto::ClientKind::Ui)
+                        && !self.extensions.entries.contains_key(&connection_id)
+                    {
+                        match self.handle_client_message_disposition_at(
+                            &connection_id,
+                            *message,
+                            decoded_at,
+                        ) {
+                            Ok(ClientMessageDisposition::Continue) => {}
+                            Ok(
+                                ClientMessageDisposition::Close
+                                | ClientMessageDisposition::CloseAfterReply,
+                            ) => {
+                                self.handle_disconnect(&connection_id);
+                            }
+                            Err(error) => break 'interaction Err(error),
+                        }
+                        continue;
+                    }
                     if let Err(error) = self.handle_extension_message_with_frame_bytes(
                         &connection_id,
                         *message,

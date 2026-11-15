@@ -2962,6 +2962,7 @@ mod loop_guard;
 mod prompt_lifecycle;
 mod provider_accounting_preparation;
 mod provider_responses;
+mod provider_retry;
 mod provider_switch;
 mod provisional_delivery;
 mod queued_user_prompt;

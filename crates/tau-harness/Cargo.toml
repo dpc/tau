@@ -58,6 +58,7 @@ tau-core.workspace = true
 tau-delivery-memory.workspace = true
 tau-ext-shell = { workspace = true, optional = true, features = ["echo-agent"] }
 tau-proto.workspace = true
+tau-provider.workspace = true
 tau-session-inspect.workspace = true
 tau-skills.workspace = true
 tau-socket.workspace = true
@@ -75,8 +76,5 @@ tau-client = { workspace = true, features = ["build"] }
 image.workspace = true
 proptest.workspace = true
 tau-core = { workspace = true, features = ["test-persistence"] }
-tau-ext-provider-builtin = { workspace = true, features = [
-  "standalone-compaction-test-support",
-] }
 tau-ext-shell = { workspace = true, features = ["echo-agent"] }
 tracing-subscriber.workspace = true

@@ -3661,6 +3661,7 @@ fn rejected_compaction_completion_steer_retries_after_recovery() {
         compact_prompt_id: "ap-compact-steer-retry"
             .parse::<tau_proto::AgentPromptId>()
             .expect("known-safe AgentPromptId must be valid"),
+        active_attempt_id: "ap-compact-steer-retry".parse().expect("prompt ID"),
     };
     let retry_prompt =
         PendingPrompt::human_ui_watch_notified("retry exact completion steer".to_owned());
@@ -3814,6 +3815,7 @@ fn completion_steer_cannot_steal_queued_activation_ownership() {
         compact_prompt_id: "ap-envelope-compact"
             .parse::<tau_proto::AgentPromptId>()
             .expect("known-safe AgentPromptId must be valid"),
+        active_attempt_id: "ap-envelope-compact".parse().expect("prompt ID"),
     };
     let _interceptor = connect_test_tool(&mut h, "completion-envelope-owner");
     h.handle_extension_event(

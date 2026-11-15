@@ -6,6 +6,7 @@ use tau_provider_grok::oauth::TokenResponse;
 
 use super::*;
 use crate::grok::RetryIdentity;
+use crate::openai_tests::finite_attempt::initial_preparation;
 
 /// Credential-free fixture includes unknown future selectors without guessing.
 fn settings() -> Vec<u8> {
@@ -68,10 +69,7 @@ pub(crate) fn stage_generation(
         .credential_admission
         .admissions
         .push_back(PendingPromptAdmission {
-            kind: PendingPromptAdmissionKind::Initial {
-                agent_prompt_id: prompt.agent_prompt_id.clone(),
-                prompt,
-            },
+            kind: PendingPromptAdmissionKind::Preparation(initial_preparation(&prompt, id)),
             profiles: profiles(credential),
             request_id: Some(id.to_owned()),
             observations: Some(BTreeMap::from([(
@@ -366,13 +364,16 @@ fn grok_automatic_retry_keeps_subject_and_registration_pin() {
         }
     };
     let initial = backend(credential("initial", now_ms()));
-    let mut job = crate::openai_tests::scheduled_job("grok-retry-pin", "grok");
-    job.pinned_grok_identity = RetryIdentity::from_backend(&initial);
-    assert!(job.automatic_retry_identity_matches(&backend(credential("rotated", now_ms()))));
+    let pins = provider_episode_pins::ProviderEpisodePins {
+        failed_attempt: "grok-retry-pin".parse().expect("prompt"),
+        chatgpt: None,
+        grok: RetryIdentity::from_backend(&initial),
+    };
+    assert!(pins.matches(&backend(credential("rotated", now_ms()))));
     let other_subject = String::from_utf8(credential("other-login", now_ms()).encode())
         .expect("UTF-8")
         .replace("subject-a", "subject-b");
-    assert!(!job.automatic_retry_identity_matches(&backend(
+    assert!(!pins.matches(&backend(
         Credential::decode(other_subject.as_bytes()).expect("other subject")
     )));
     let mut other_registration = profiles(&credential("same-subject", now_ms()));
@@ -384,7 +385,7 @@ fn grok_automatic_retry_keeps_subject_and_registration_pin() {
         panic!("native profile");
     };
     profile.client_id = "another-client".to_owned();
-    assert!(!job.automatic_retry_identity_matches(&PromptBackend::Grok {
+    assert!(!pins.matches(&PromptBackend::Grok {
         profile: Arc::new(profile.clone()),
         model_index: 0
     }));

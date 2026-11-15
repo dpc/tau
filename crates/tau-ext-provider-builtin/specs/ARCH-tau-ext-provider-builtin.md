@@ -208,9 +208,10 @@ Built-in providers may classify a context-window failure, but the harness clears
 provider-supplied recovery claims and independently derives recovery eligibility
 from its prompt, model, operation, policy, and branch state.
 
-Each `ChatGptPromptExecutionContext` owns the one-based logical attempt
-ordinal. A new APID begins at one; a manual retry preserves the prompt-local
-failure count. Transparent WebSocket repair increments only the per-attempt
+Each `ChatGptPromptExecutionContext` receives the harness-owned one-based attempt
+ordinal. Every logical successor has a fresh APID within the same episode;
+manual retry preserves the cumulative failure count. Transparent WebSocket
+repair increments only the per-attempt
 wire-dispatch index. The extension does not add provider detail to
 `ProviderRetryStatus`, watcher state, agent messages, durable terminal facts, or
 restore journals. When the harness classifies a configured ChatGPT OAuth Secret
@@ -253,19 +254,22 @@ path.
 Prompt workers prepare one typed `PeerOutput`, measuring its exact protocol size
 against the 16-MiB decoder boundary, then enqueue that owned value before waking
 the manual main loop with `ManualRuntimeWaker`. The main loop performs
-cancellation and cooldown arbitration before passing the same measurement to
+cancellation arbitration before passing the same measurement to
 `ClientHandle` for the stricter 8-MiB admission and synchronous writer flush.
 Only the client writer serializes the accepted value to transport. Wakes are
 coalesced, so the loop drains both harness input and worker messages before
 blocking again. Prewarm work is
-supervised separately from prompt concurrency. Delayed retries share one
-scheduler thread and do not retain worker permits; their ownership and cooldown
-contract is specified by
-[SPEC-tau-ext-provider-builtin-retry-scheduler](SPEC-tau-ext-provider-builtin-retry-scheduler.md).
+supervised separately from prompt concurrency. A finite retryable outcome emits
+`ProviderAttemptFailedReported` and releases the full prompt and worker permit.
+The harness owns delayed retries, cooldowns, manual claims, and fresh successor
+materialization under
+[SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
+The builtin advertises admission capability and executes only a matching
+single-use Execute grant, not the ordinary prompt-created observer event.
 
 Disabled-by-default private TRACE observation carries one content-free local
 measurement from the real input decode through handler materialization, selected
-settings clone, Secret/OAuth/quota admission, cooldown and worker-slot queues,
+settings clone, Secret/OAuth/quota admission and content-free worker-slot queues,
 and thread start. It correlates by ownership of the prompt's existing APID value
 without rendering that value. The fixed scalar schema contains only durations,
 encoded byte counts, bounded counts/depths, and closed class labels; it creates
@@ -280,32 +284,36 @@ diagnostic boundary.
 The deliberately unstable reader seam is documented by
 [ARCH-tau-client](../../tau-client/specs/ARCH-tau-client.md).
 
-Initial prompts and due retries enter a main-loop-owned credential admission
-queue. The loop correlates bounded Secret reads and compare-and-swap results,
+Content-free initial and successor preparations enter a main-loop-owned
+credential admission queue. The loop correlates bounded Secret reads and compare-and-swap results,
 coalesces OAuth refresh only for the same provider, startup Responses mode, and
-credential-content generation, and releases ready work in accepted-prompt
-order. A manually released retry enters the same fresh credential boundary
-before its existing one-attempt cooldown bypass takes effect. Each Secret
+credential-content generation, and reports Prepared in accepted-preparation
+order. Prepared identifies the current opaque profile epoch without holding a
+worker slot; Ready reserves one slot until Execute or Release. Private episode
+anchors enforce automatic retry identity continuity. After the harness accepts a manual retry claim, the retry enters the same fresh
+credential boundary.
+No full prompt is retained while waiting for admission. Each Secret
 operation has a finite response deadline; deadline, cancellation, and shutdown
 remove its correlation authority, so a late result cannot dispatch work or
 change runtime state. Credential I/O and OAuth network work therefore do not stop
-cancellation, shutdown, worker reconciliation, or unrelated scheduler work.
+cancellation, shutdown, worker reconciliation, or unrelated preparation work.
 Best-effort initial quota work advances after `Ready` in incremental reactive
 rounds and never gates inference.
 
-Prompt cancellation is cooperative. Queued work can be removed immediately,
-retry sleeps can be aborted, and backends may register prompt-specific transport
+Prompt cancellation is cooperative. Queued preparations can be removed immediately,
+the harness can retire delayed retry debt, and backends may register prompt-specific transport
 wakers. Input EOF stops new work while allowing active workers to flush; explicit
 disconnect or shutdown cancels pending work and wakes registered transports.
 After terminal disconnect, detached workers retain finite network bounds but no
 longer reconcile into the dropped runtime loop.
 
 Harness-scheduled cache refreshes remain subordinate to real prompts and the
-Provider's shared cooldown. Shared prewarm/refresh lowering preserves the
+harness's shared provider cooldown. Shared prewarm/refresh lowering preserves the
 prefix's provider-hosted tools exactly, alongside ordinary tools. The Provider correlates each bounded request and
 cancellation, enforces a receipt-relative fail-safe deadline, and emits exactly
-one content-free terminal report. A cooled Provider returns failure without
-changing or releasing its retry cohort. Existing supervisor exact-key
+one content-free terminal report for admitted work. The harness suppresses cooled
+candidates before dispatch and cancels matching active refreshes without
+reclaiming slots early. Existing supervisor exact-key
 deduplication, global capacity, profile rotation, cancellation, and shutdown
 bounds remain defense in depth below the harness scheduler, which alone owns
 one-per-Provider admission. See

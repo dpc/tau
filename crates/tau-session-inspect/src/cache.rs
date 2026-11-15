@@ -484,6 +484,46 @@ fn select_agents(options: &CacheOptions) -> Result<BTreeSet<AgentId>, InspectErr
 }
 
 /// Emits only canonical terminals, never incoming provider reports.
+struct CanonicalAttemptAccounting {
+    agent_prompt_id: tau_proto::AgentPromptId,
+    provider_attempt: u64,
+    usage: Option<tau_proto::ProviderTokenUsage>,
+    estimated_api_cost_rates: Option<tau_proto::EstimatedApiCostRates>,
+    estimated_api_cost_increment: Option<tau_proto::EstimatedApiCost>,
+    backend: Option<tau_proto::ProviderBackend>,
+    ws_pool_delta: Option<tau_proto::WsPoolDelta>,
+    failed: bool,
+}
+
+impl CanonicalAttemptAccounting {
+    fn from_event(event: Event) -> Option<Self> {
+        match event {
+            Event::ProviderResponseFinished(response) => Some(Self {
+                agent_prompt_id: response.agent_prompt_id,
+                provider_attempt: u64::from(response.provider_attempt.get()),
+                usage: response.usage,
+                estimated_api_cost_rates: response.estimated_api_cost_rates,
+                estimated_api_cost_increment: response.estimated_api_cost_increment,
+                backend: response.backend,
+                ws_pool_delta: response.ws_pool_delta,
+                failed: false,
+            }),
+            Event::ProviderAttemptFailed(response) => Some(Self {
+                agent_prompt_id: response.agent_prompt_id,
+                provider_attempt: response.retry.failed_attempts,
+                usage: response.usage,
+                estimated_api_cost_rates: response.estimated_api_cost_rates,
+                estimated_api_cost_increment: response.estimated_api_cost_increment,
+                backend: response.backend,
+                ws_pool_delta: response.ws_pool_delta,
+                failed: true,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Projects attempt-local accounting without response bodies or provider IDs.
 fn project_agent(
     snapshot: &AgentJournalSnapshot,
     agent: &AgentId,
@@ -499,7 +539,10 @@ fn project_agent(
             Event::AgentPromptStarted(started) => {
                 prompts.insert(started.agent_prompt_id.clone(), started);
             }
-            Event::ProviderResponseFinished(response) => {
+            event => {
+                let Some(response) = CanonicalAttemptAccounting::from_event(event) else {
+                    continue;
+                };
                 if options
                     .prompt
                     .as_ref()
@@ -521,7 +564,7 @@ fn project_agent(
                     record.recorded_at.get(),
                     &prompt.model.to_string(),
                     prompt.operation,
-                    u64::from(response.provider_attempt.get()),
+                    response.provider_attempt,
                     options,
                     report,
                 ) {
@@ -556,6 +599,7 @@ fn project_agent(
                         "operation": prompt.operation,
                         "model": prompt.model,
                         "provider_attempt": response.provider_attempt,
+                        "attempt_failed": response.failed,
                         "backend": response.backend.as_ref().map(|backend| json!({
                             "kind": backend.kind,
                             "transport": backend.transport,
@@ -593,7 +637,6 @@ fn project_agent(
                 append(report, options, remaining, "canonical_response", row)?;
                 report.responses += 1;
             }
-            _ => {}
         }
     }
     Ok(())

@@ -1217,6 +1217,24 @@ fn full_prompt_debug_projection_is_fixed_shape_and_content_free() {
 
     let td = tempfile::tempdir().expect("tempdir");
     let mut log = DebugEventLog::open(td.path()).expect("open");
+    let Event::AgentPromptCreated(prompt) = &event else {
+        unreachable!();
+    };
+    let execute = Event::AgentProviderAttemptExecuteRequested(tau_proto::ProviderAttemptExecute {
+        admission_id: "finite-grant".into(),
+        prompt: prompt.clone(),
+    });
+    let execution_summary = debug_event_json(&execute);
+    assert_eq!(execution_summary["payload"]["prompt"], json["payload"]);
+    log.log_published_event(None, &execute, UnixMicros::now())
+        .expect("execute summary");
+    log.log_harness_event(&HarnessEvent::from_connection_for_test(
+        crate::test_connection_id("interceptor"),
+        HarnessInputMessage::InterceptReply(tau_proto::InterceptReply {
+            action: tau_proto::InterceptAction::Pass(Some(Box::new(execute))),
+        }),
+    ))
+    .expect("intercepted execute summary");
     log.log_harness_event(&HarnessEvent::from_connection_for_test(
         crate::test_connection_id("interceptor"),
         HarnessInputMessage::InterceptReply(tau_proto::InterceptReply {
@@ -1238,6 +1256,76 @@ fn full_prompt_debug_projection_is_fixed_shape_and_content_free() {
         assert!(!raw.contains(sentinel), "{sentinel} leaked from raw reply");
     }
     assert!(raw.contains("\"summary\""));
+}
+
+/// Retry failures expose accounting and closed scheduling metadata, not raw
+/// provider errors, response identifiers, or private endpoint URLs.
+#[test]
+fn finite_failure_debug_projection_omits_provider_payload_in_every_path() {
+    let failed = tau_proto::ProviderAttemptFailedReport {
+        agent_id: "main".parse().expect("agent"),
+        agent_prompt_id: "failed-prompt".parse().expect("prompt"),
+        category: tau_proto::ProviderRetryCategory::Transport,
+        retry_after_millis: Some(20),
+        error: Some("PRIVATE_FAILURE_DETAIL".into()),
+        usage: Some(tau_proto::ProviderTokenUsage {
+            prompt_sent_tokens: 12,
+            ..Default::default()
+        }),
+        backend: Some(tau_proto::ProviderBackend {
+            kind: tau_proto::ProviderBackendKind::PublicResponses,
+            transport: tau_proto::ProviderBackendTransport::HttpSse,
+            base_url: "https://PRIVATE_ENDPOINT.invalid".into(),
+            stale_chain_fallback: false,
+        }),
+        provider_response_id: Some("PRIVATE_PROVIDER_ID".into()),
+        ws_pool_delta: None,
+    };
+    let canonical = tau_proto::ProviderAttemptFailed {
+        agent_id: failed.agent_id.clone(),
+        agent_prompt_id: failed.agent_prompt_id.clone(),
+        retry: tau_proto::ProviderRetryPlan {
+            episode_id: failed.agent_prompt_id.clone(),
+            successor_agent_prompt_id: "successor".parse().expect("successor"),
+            failed_attempts: 1,
+            previous_delay_millis: 0,
+            current_delay_millis: 10,
+            category: failed.category,
+            delay_millis: 10,
+            not_before_unix_millis: 10,
+        },
+        error: failed.error.clone(),
+        usage: failed.usage.clone(),
+        estimated_api_cost_rates: None,
+        estimated_api_cost_increment: None,
+        backend: failed.backend.clone(),
+        provider_response_id: failed.provider_response_id.clone(),
+        ws_pool_delta: None,
+    };
+    for event in [
+        Event::ProviderAttemptFailedReported(failed),
+        Event::ProviderAttemptFailed(canonical),
+    ] {
+        for value in [
+            debug_event_json(&event),
+            debug_harness_input_json(&HarnessInputMessage::emit_transient(event.clone())),
+            debug_harness_input_json(&HarnessInputMessage::InterceptReply(
+                tau_proto::InterceptReply {
+                    action: tau_proto::InterceptAction::Pass(Some(Box::new(event.clone()))),
+                },
+            )),
+        ] {
+            let text = value.to_string();
+            for sentinel in [
+                "PRIVATE_FAILURE_DETAIL",
+                "PRIVATE_ENDPOINT",
+                "PRIVATE_PROVIDER_ID",
+            ] {
+                assert!(!text.contains(sentinel), "{sentinel} leaked");
+            }
+            assert!(text.contains("\"prompt_sent_tokens\":12"));
+        }
+    }
 }
 
 /// Ensures committed terminal result reports remain observable in debug JSON

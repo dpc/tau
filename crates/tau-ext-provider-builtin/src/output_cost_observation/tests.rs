@@ -59,7 +59,7 @@ fn enabled_provider_output_cost_observations_are_content_free_and_correlated() {
             cancel_generation: 0,
             agent_prompt_id: tau_proto::AgentPromptId::parse("sampled-correlation")
                 .expect("static prompt id"),
-            cooldown_probe: None,
+            attempt: tau_proto::ProviderAttempt::ONE,
         };
         crate::ProviderReportSink::send_sampled_report(
             &mut sink,
@@ -153,7 +153,7 @@ fn queue_closed_observation_marks_queue_fields_not_applicable() {
             cancel_generation: 0,
             agent_prompt_id: tau_proto::AgentPromptId::parse("queue-closed")
                 .expect("static prompt id"),
-            cooldown_probe: None,
+            attempt: tau_proto::ProviderAttempt::ONE,
         };
         assert!(
             crate::ProviderReportSink::send_report(
@@ -221,7 +221,7 @@ fn release_worker_and_cancellation_sweep() {
                             cancel_generation: 0,
                             agent_prompt_id: tau_proto::AgentPromptId::parse("sweep-prompt")
                                 .expect("static prompt id"),
-                            cooldown_probe: None,
+                            attempt: tau_proto::ProviderAttempt::ONE,
                         };
                         crate::ProviderReportSink::send_report(
                             &mut sink,

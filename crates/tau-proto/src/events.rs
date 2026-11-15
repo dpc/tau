@@ -7754,6 +7754,15 @@ pub enum Event {
     AgentToolTerminalClassified(AgentToolTerminalClassified),
     #[serde(rename = "agent.prompt_created")]
     AgentPromptCreated(AgentPromptCreated),
+    /// Content-free finite-attempt admission, directed to one provider.
+    #[serde(rename = "agent.provider_attempt_prepare_requested")]
+    AgentProviderAttemptPrepareRequested(crate::ProviderAttemptPreparation),
+    /// Single-use grant carrying the freshly materialized request.
+    #[serde(rename = "agent.provider_attempt_execute_requested")]
+    AgentProviderAttemptExecuteRequested(crate::ProviderAttemptExecute),
+    /// Release unused provider preparation or ready capacity.
+    #[serde(rename = "agent.provider_attempt_release_requested")]
+    AgentProviderAttemptReleaseRequested(crate::ProviderAttemptRelease),
     #[serde(rename = "agent.prompt_started")]
     AgentPromptStarted(AgentPromptStarted),
     #[serde(rename = "agent.prompt_terminated")]
@@ -7832,6 +7841,18 @@ pub enum Event {
     ProviderResponseFinishedReported(ProviderResponseFinishedReport),
     #[serde(rename = "provider.response_finished")]
     ProviderResponseFinished(ProviderResponseFinished),
+    /// Provider observation of a retry-safe unsuccessful finite attempt.
+    #[serde(rename = "provider.attempt_failed_reported")]
+    ProviderAttemptFailedReported(crate::ProviderAttemptFailedReport),
+    /// Harness-owned failed-attempt boundary and durable retry obligation.
+    #[serde(rename = "provider.attempt_failed")]
+    ProviderAttemptFailed(crate::ProviderAttemptFailed),
+    /// Exact-source credential and worker-capacity admission observation.
+    #[serde(rename = "provider.attempt_admission_reported")]
+    ProviderAttemptAdmissionReported(crate::ProviderAttemptAdmissionReport),
+    /// Credential-free profile epoch replacement observation.
+    #[serde(rename = "provider.profile_epoch_reported")]
+    ProviderProfileEpochReported(crate::ProviderProfileEpochReport),
     /// Harness-canonical durable standalone execution accounting.
     #[serde(rename = "provider.standalone_execution_accounted")]
     ProviderStandaloneExecutionAccounted(ProviderStandaloneExecutionAccounted),
@@ -8226,6 +8247,15 @@ impl Event {
             Self::AgentToolCancellationRequested(_) => EventName::AGENT_TOOL_CANCELLATION_REQUESTED,
             Self::AgentToolTerminalClassified(_) => EventName::AGENT_TOOL_TERMINAL_CLASSIFIED,
             Self::AgentPromptCreated(_) => EventName::AGENT_PROMPT_CREATED,
+            Self::AgentProviderAttemptPrepareRequested(_) => {
+                EventName::AGENT_PROVIDER_ATTEMPT_PREPARE_REQUESTED
+            }
+            Self::AgentProviderAttemptExecuteRequested(_) => {
+                EventName::AGENT_PROVIDER_ATTEMPT_EXECUTE_REQUESTED
+            }
+            Self::AgentProviderAttemptReleaseRequested(_) => {
+                EventName::AGENT_PROVIDER_ATTEMPT_RELEASE_REQUESTED
+            }
             Self::AgentPromptStarted(_) => EventName::AGENT_PROMPT_STARTED,
             Self::AgentOuterTurnStarted(_) => EventName::AGENT_OUTER_TURN_STARTED,
             Self::AgentOuterTurnFinished(_) => EventName::AGENT_OUTER_TURN_FINISHED,
@@ -8286,6 +8316,12 @@ impl Event {
                 EventName::PROVIDER_RESPONSE_FINISHED_REPORTED
             }
             Self::ProviderResponseFinished(_) => EventName::PROVIDER_RESPONSE_FINISHED,
+            Self::ProviderAttemptFailedReported(_) => EventName::PROVIDER_ATTEMPT_FAILED_REPORTED,
+            Self::ProviderAttemptFailed(_) => EventName::PROVIDER_ATTEMPT_FAILED,
+            Self::ProviderAttemptAdmissionReported(_) => {
+                EventName::PROVIDER_ATTEMPT_ADMISSION_REPORTED
+            }
+            Self::ProviderProfileEpochReported(_) => EventName::PROVIDER_PROFILE_EPOCH_REPORTED,
             Self::ProviderStandaloneExecutionAccounted(_) => {
                 EventName::PROVIDER_STANDALONE_EXECUTION_ACCOUNTED
             }
@@ -8341,6 +8377,9 @@ impl Event {
                 | Self::ProviderPromptSubmittedReported(_)
                 | Self::ProviderResponseUpdatedReported(_)
                 | Self::ProviderResponseFinishedReported(_)
+                | Self::ProviderAttemptFailedReported(_)
+                | Self::ProviderAttemptAdmissionReported(_)
+                | Self::ProviderProfileEpochReported(_)
                 | Self::ProviderRetryPromptResultReported(_)
                 | Self::ProviderCacheMissDiagnosticReported(_)
                 | Self::ProviderCacheRefreshFinishedReported(_)
@@ -8392,6 +8431,9 @@ impl Event {
                 | Self::AgentPromptRecalled(_)
                 | Self::AgentPromptRejected(_)
                 | Self::AgentPromptCreated(_)
+                | Self::AgentProviderAttemptPrepareRequested(_)
+                | Self::AgentProviderAttemptExecuteRequested(_)
+                | Self::AgentProviderAttemptReleaseRequested(_)
                 | Self::AgentPromptStarted(_)
                 | Self::AgentPromptTerminated(_)
                 | Self::AgentPromptFailed(_)

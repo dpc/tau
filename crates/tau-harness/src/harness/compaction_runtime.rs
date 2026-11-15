@@ -2594,6 +2594,7 @@ impl Harness {
                     model: started.model.clone(),
                     branch_generation: agent.identity.branch_generation,
                     compact_prompt_id: started.compact_prompt_id.clone(),
+                    active_attempt_id: started.compact_prompt_id.clone(),
                 };
         }
         self.prompt_coordination

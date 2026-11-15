@@ -510,6 +510,20 @@ impl<C: CacheClock, J: CacheJitter> ProviderCacheResidency<C, J> {
         )
     }
 
+    /// Cancels optional work for the exact profile whose request cooldown
+    /// began. Capacity stays owned until the normal terminal or deadline
+    /// boundary.
+    pub(crate) fn cancel_provider_cooldown(
+        &mut self,
+        connection_id: &tau_proto::ConnectionId,
+        provider: &ProviderName,
+    ) -> Vec<CacheRefreshCancel> {
+        self.cancel_matching(
+            tau_proto::ProviderCacheRefreshCancelReason::PolicyChanged,
+            |key| &key.connection_id == connection_id && &key.provider == provider,
+        )
+    }
+
     /// Invalidate all state on session, Provider, model, tool, or prompt-policy
     /// change.
     pub(crate) fn clear(

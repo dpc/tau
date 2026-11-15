@@ -201,7 +201,7 @@ impl Harness {
             .is_some_and(|agent| {
                 matches!(&agent.dispatch.activation_dispatch,
                 path_crate_agent::ActivationDispatchState::Running {
-                    id, cut, model, compact_prompt_id, ..
+                    id, cut, model, active_attempt_id: compact_prompt_id, ..
                 } if id == &pending.boundary.transaction_id
                     && cut == &pending.boundary.cut
                     && model == &pending.boundary.model

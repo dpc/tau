@@ -10,7 +10,8 @@ commit-before-semantics contract or the terminal alternatives coherently.
 Configured Provider extensions submit
 `provider.prompt_submitted_reported`, `provider.response_updated_reported`,
 `provider.response_finished_reported`, `provider.retry_prompt_result_reported`, and
-`provider.cache_miss_diagnostic_reported`. The terminal report has a separate DTO
+`provider.cache_miss_diagnostic_reported`, as well as finite-attempt failure,
+admission, and profile-epoch reports. The terminal report has a separate DTO
 from the canonical response; other reports reuse their corresponding provider
 payload DTO. Reports use ordinary generic Emit admission, interception, commit, and
 broadcast before the harness performs prompt or retry correlation.
@@ -23,16 +24,29 @@ runtime log retains their observation order, but replay never reruns report sema
 Pre-Ready staging remains source-bound and preserves the complete encoded envelope and
 global activation ordering. On release, the publication captures the stable configured
 publisher, source connection, Provider kind, and logical instance before interception.
-Downstream processing ordinarily requires that exact generation to remain current. For an
-ordinary inference only, an exact finished report whose prompt owner was captured while
-current retains process-local terminal authority when provider disconnect later leaves that
-same prompt dispatch-uncertain. Its session binding and exact prompt ownership must still
-match, and the authority does not survive a crash. This terminal resolves before HumanUI
+Downstream processing ordinarily requires that exact generation to remain current. For ordinary
+inference only, an exact finished or finite-failure report retains process-local
+terminal authority if its prompt owner was captured while current and a later
+provider disconnect leaves that same prompt dispatch-uncertain. Its session
+binding and exact unresolved prompt ownership must still match, and the authority
+does not survive a crash. This terminal resolves before HumanUI
 Stale under [SPEC-tau-harness-prompt-dispatch](../crates/tau-harness/specs/SPEC-tau-harness-prompt-dispatch.md)
 and [SPEC-provider-prompt-materialization-authority](SPEC-provider-prompt-materialization-authority.md).
 Every other report parked across disconnect or replacement may commit but cannot mutate
 current state or derive a successor. A same-name interceptor replacement reruns every
 correlation check; dropping a report has no semantic effect.
+
+Admission-capable providers execute only a single-use Ready grant. Their finite
+failure reports carry response-local usage, diagnostic response ID, backend and
+measured transport evidence, but no retry schedule or successor authority. The
+harness validates the exact attempt and its retry policy before committing
+`ProviderAttemptFailed`. If the policy instead exhausts a standalone budget, it
+publishes the attempt's terminal outcome without reserving another successor;
+the failure's applicable peer cooldown evidence still remains authoritative.
+`ProviderAttemptFailed` closes the materialized attempt without assistant output
+and records the harness-owned episode, cadence and reserved successor. Raw reports
+are never replayed to recreate execution. See
+[SPEC-provider-attempt-retries](SPEC-provider-attempt-retries.md).
 
 ## Canonical facts and correlation
 
@@ -41,6 +55,7 @@ No peer may author canonical `provider.prompt_submitted`,
 `provider.cache_miss_diagnostic`. Valid reports derive these facts with explicit harness
 source. The canonical response-finished fact remains durable, immutable, and must-pass;
 the other canonical facts retain their existing interception and persistence policy.
+`provider.attempt_failed` is likewise harness-only, durable, and must-pass.
 
 Submitted and updated reports require exact pending-prompt ownership and a non-canceled
 prompt. The harness derives an update's agent id from prompt state, enriches compaction
@@ -59,6 +74,10 @@ harness-sourced `ui.retry_prompt_result` only to the captured requester. Prompt 
 closure does not clear this correlation; existing provider disconnect, requester
 disconnect, and final shutdown cleanup does. There is no canonical
 `provider.retry_prompt_result` event.
+This report correlation remains for the direct-provider path. Harness-owned
+retry obligations instead resolve `:retry` by one atomic claim before credential
+preparation and send the requester outcome directly; no provider acknowledgment
+or provider-side scheduler transfer owns that claim.
 
 ## Terminal response behavior
 
@@ -137,17 +156,15 @@ provider-qualified model, optional observed backend, normalized response-local
 usage (as a closed known-or-unknown value), effective rates, the estimated cost
 increment when usage is known, and whether the compaction output was accepted or
 rejected. Unknown usage is a first-class value rather than an all-zero sample.
-Retry updates close preceding attempts with explicit unknown usage; the final
-terminal closes its finite attempt with normalized reported or unknown usage.
-Standalone retry accounting has no lifetime 64-attempt ceiling. The harness
-starts with highest accepted retry ordinal zero. It closes one attempt and
-advances authority only for the next consecutive, correctly correlated report.
-Duplicate or stale reports add nothing and cannot regress watcher state. The
-harness warns at most once per prompt about gaps, without accounting, backfill,
-or structured watcher authority.
-Initial cooldown zero is not a completed attempt. The harness assigns the final
-terminal the next ordinal from this validated sequence, not the provider's
-terminal counter.
+Each correlated finite failure or final terminal closes its own attempt with
+normalized response-local usage or explicit unknown usage. Fresh prompt IDs
+identify successive attempts while the original compaction transaction and cut
+remain fixed. Standalone retry accounting has no lifetime 64-attempt ceiling.
+The harness assigns ordinals from its episode state, not provider status counters.
+Duplicate or stale reports add nothing; missing observations do not authorize
+backfill. A cooldown wait or content-free preparation is not a completed attempt.
+Ordinary failure facts contribute once to ordinary usage and cost; standalone
+failure facts do not duplicate their standalone execution accounting.
 Exact physical attempt counts require the complete valid report sequence;
 dropped reports leave accounting incomplete.
 The finite `u32` representation remains. Checked arithmetic reserves its last
@@ -159,8 +176,8 @@ before backend dispatch produces no accounting fact.
 Cancellation after provider dispatch publishes an
 `awaiting_cancelled_terminal` initial observation before publishing the
 independent Cancelled outcome. The initial freezes
-`highest_authoritative_retry + 1` as the terminal attempt, counts one request,
-and is Unknown, Rejected, and without backend or cost. Later retry statuses are
+the harness-owned active attempt ordinal, counts one request,
+and is Unknown, Rejected, and without backend or cost. Later stale retry reports are
 diagnostic-only. At most one later terminal from the same still-live provider
 generation may publish
 `provider.standalone_execution_accounting_corrected`; it repeats the immutable
