@@ -1,5 +1,7 @@
 //! Real harness scheduling boundaries formerly owned by the provider runtime.
 
+mod terminal_continuations;
+
 use std::collections::HashSet;
 
 use super::*;

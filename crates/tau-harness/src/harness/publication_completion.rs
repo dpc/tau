@@ -3135,6 +3135,13 @@ impl Harness {
         append_outcome: Option<&tau_core::AgentAppendOutcome>,
         received_at: Option<Instant>,
     ) {
+        if let Event::ProviderResponseFinished(response) = event {
+            // Completion reducers may synchronously prepare a continuation
+            // before the terminal publisher returns to its normal cleanup.
+            // Retire only this prompt's consumed grant before those reducers,
+            // so it cannot masquerade as fresh capacity for the successor.
+            self.release_provider_attempt_tracking(&response.agent_prompt_id);
+        }
         if let Event::ToolCancelRequest(cancel) = event {
             self.cancel_tool_image_admission(&cancel.target_call_id);
         }
