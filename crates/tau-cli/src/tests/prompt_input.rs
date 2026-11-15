@@ -694,7 +694,10 @@ fn internal_prompt_toggle_preserves_timer_and_context_alert_special_presentation
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("engineer_abc12345"),
-        text: "Timer `special` fired: exact once".to_owned(),
+        text: tau_proto::InternalPromptContent::Notice(tau_proto::ContextNotice::builder(
+            "Timer `special` fired: exact once",
+        ))
+        .render(),
         trusted_internal_spans: Vec::new(),
         message_class: tau_proto::PromptMessageClass::Internal,
         internal_kind: None,
@@ -719,12 +722,15 @@ fn internal_prompt_toggle_preserves_timer_and_context_alert_special_presentation
     sync(&handle);
 
     let lines = visible_lines(&vt, 100).join("\n");
+    assert_eq!(lines.matches("Timer `special` woke this agent:").count(), 1);
     assert_eq!(
         lines
-            .matches("Timer `special` woke this agent: exact once")
+            .lines()
+            .filter(|line| line.trim() == "exact once")
             .count(),
         1
     );
+    assert!(!lines.contains("<notice"));
     assert_eq!(lines.matches("context alert exact once").count(), 1);
     assert!(!lines.contains("[tau-internal]: Timer `special` fired: exact once"));
 

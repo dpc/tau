@@ -1,7 +1,48 @@
 //! Bounded prompt, response, message-label, and timer projections.
 
+use super::{EventRenderer, InternalPromptBlockEntry, InternalPromptProjection};
 use crate::event_renderer::TIMER_WAKEUP_CTX_PREFIX;
 use crate::markdown_render::markdown_block_with_osc8;
+
+impl EventRenderer {
+    /// Retain a timer projection only for correlated harness/extension prompts.
+    pub(super) fn handle_timer_wakeup_prompt(
+        &mut self,
+        message_class: tau_proto::PromptMessageClass,
+        submission_source: &tau_proto::PromptSubmissionSource,
+        ctx_id: Option<&str>,
+        text: Option<&str>,
+    ) -> bool {
+        if !message_class.is_internal()
+            || !matches!(
+                submission_source,
+                tau_proto::PromptSubmissionSource::HarnessInternal
+                    | tau_proto::PromptSubmissionSource::Extension { .. }
+            )
+        {
+            return false;
+        }
+        let Some((timer_id, _fire_count)) = timer_wakeup_ctx(ctx_id) else {
+            return false;
+        };
+        let projection = InternalPromptProjection::TimerWakeup {
+            timer_id: timer_id.to_owned(),
+            text: text.map(str::to_owned),
+        };
+        let block_id = self.resources.handle.print_output(
+            "timer-wakeup",
+            self.render_internal_prompt_projection(&projection),
+        );
+        self.transcript
+            .history
+            .internal_prompt_history
+            .push(InternalPromptBlockEntry {
+                block_id,
+                projection,
+            });
+        true
+    }
+}
 
 /// Prefix for completed assistant response rows.
 pub(super) const COMPLETED_AGENT_RESPONSE_PREFIX: &str = "◆ ";
@@ -147,6 +188,15 @@ pub(super) fn timer_wakeup_summary(timer_id: &str, text: Option<&str>) -> String
     };
     let trimmed = text.trim();
     let timer_prefix = format!("Timer `{timer_id}` fired:");
+    // Current timer producers submit an informational notice; older events
+    // contain the body directly. Only remove this one known outer frame when
+    // its body matches the correlated timer. Payload tags and entity spellings
+    // are not markup for the UI to parse or decode.
+    let trimmed = trimmed
+        .strip_prefix("<notice role=\"information\">")
+        .and_then(|body| body.strip_suffix("</notice>"))
+        .filter(|body| body.starts_with(&timer_prefix))
+        .unwrap_or(trimmed);
     let message = trimmed
         .strip_prefix(&timer_prefix)
         .map(str::trim)
@@ -154,6 +204,6 @@ pub(super) fn timer_wakeup_summary(timer_id: &str, text: Option<&str>) -> String
     if message.is_empty() {
         format!("Timer `{timer_id}` woke this agent")
     } else {
-        format!("Timer `{timer_id}` woke this agent: {message}")
+        format!("Timer `{timer_id}` woke this agent:\n{message}")
     }
 }

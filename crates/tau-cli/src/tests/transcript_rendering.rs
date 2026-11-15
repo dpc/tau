@@ -4357,7 +4357,10 @@ fn timer_wakeup_prompt_submitted_renders_visible_marker() {
         delayed: false,
         inference_activation: false,
         agent_id: agent_id("engineer_abc12345"),
-        text: "Timer `wake` fired: stand up".to_owned(),
+        text: tau_proto::InternalPromptContent::Notice(tau_proto::ContextNotice::builder(
+            "Timer `wake` fired: stand up",
+        ))
+        .render(),
         trusted_internal_spans: Vec::new(),
         message_class: tau_proto::PromptMessageClass::Internal,
         internal_kind: None,
@@ -4368,7 +4371,15 @@ fn timer_wakeup_prompt_submitted_renders_visible_marker() {
     }));
     sync(&handle);
 
-    assert!(vt.screen_contains(100, "Timer `wake` woke this agent: stand up"));
+    assert!(vt.screen_contains(100, "Timer `wake` woke this agent:"));
+    assert!(vt.screen_contains(100, "stand up"));
+    assert!(!vt.screen_contains(100, "<notice"));
+    let lines = visible_lines(&vt, 100);
+    let header = lines
+        .iter()
+        .position(|line| line.contains("Timer `wake` woke this agent:"))
+        .expect("timer header");
+    assert!(lines[header + 1].contains("stand up"));
     assert!(!vt.screen_contains(100, "woke this agent: Timer `wake` fired"));
 }
 
@@ -4393,7 +4404,10 @@ fn timer_wakeup_prompt_steered_renders_visible_marker() {
         inference_activation: false,
         submission_source: tau_proto::PromptSubmissionSource::HarnessInternal,
         agent_id: agent_id("engineer_abc12345"),
-        text: "Timer `wake` fired: stand up".to_owned(),
+        text: tau_proto::InternalPromptContent::Notice(tau_proto::ContextNotice::builder(
+            "Timer `wake` fired: stand up",
+        ))
+        .render(),
         trusted_internal_spans: Vec::new(),
         message_class: tau_proto::PromptMessageClass::Internal,
         internal_kind: None,
@@ -4401,8 +4415,96 @@ fn timer_wakeup_prompt_steered_renders_visible_marker() {
     }));
     sync(&handle);
 
-    assert!(vt.screen_contains(100, "Timer `wake` woke this agent: stand up"));
+    assert!(vt.screen_contains(100, "Timer `wake` woke this agent:"));
+    assert!(vt.screen_contains(100, "stand up"));
+    assert!(!vt.screen_contains(100, "<notice"));
     assert!(!vt.screen_contains(100, "woke this agent: Timer `wake` fired"));
+}
+
+/// Timer presentation removes only the known outer notice, keeps literal body
+/// markup and historical raw events, and never interprets ordinary user text.
+#[test]
+fn timer_wakeup_frame_recognition_preserves_payload_and_requires_metadata() {
+    let framed = tau_proto::InternalPromptContent::Notice(tau_proto::ContextNotice::builder(
+        "Timer `wake` fired: <notice role=\"literal\">Timer `wake` fired: quoted</notice>",
+    ))
+    .render();
+    for (text, internal, ctx_id, expected, timer_source) in [
+        (
+            framed.as_str(),
+            true,
+            Some("timer:wake:1"),
+            "<notice role=\"literal\">Timer `wake` fired: quoted&lt;/notice&gt;",
+            true,
+        ),
+        (
+            "Timer `wake` fired: historical",
+            true,
+            Some("timer:wake:1"),
+            "historical",
+            true,
+        ),
+        (
+            "<notice role=\"other\">Timer `wake` fired: literal</notice>",
+            true,
+            Some("timer:wake:1"),
+            "<notice role=\"other\">Timer `wake` fired: literal</notice>",
+            true,
+        ),
+        (
+            "<notice role=\"information\">Timer `other` fired: literal</notice>",
+            true,
+            Some("timer:wake:1"),
+            "<notice role=\"information\">Timer `other` fired: literal</notice>",
+            true,
+        ),
+        (
+            framed.as_str(),
+            false,
+            Some("timer:wake:1"),
+            framed.as_str(),
+            false,
+        ),
+        (framed.as_str(), false, None, framed.as_str(), false),
+        (framed.as_str(), true, Some("timer:wake:1"), "", false),
+    ] {
+        let (_term, handle, vt) = setup(160, 24);
+        let mut renderer = EventRenderer::new(
+            handle.clone(),
+            tau_cli_term::CompletionData::new(),
+            cli_test_theme(),
+        );
+        renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+            delayed: false,
+            inference_activation: false,
+            agent_id: agent_id("engineer_abc12345"),
+            text: text.to_owned(),
+            trusted_internal_spans: Vec::new(),
+            message_class: if internal {
+                tau_proto::PromptMessageClass::Internal
+            } else {
+                tau_proto::PromptMessageClass::User
+            },
+            internal_kind: None,
+            originator: tau_proto::PromptOriginator::User,
+            submission_source: if timer_source {
+                tau_proto::PromptSubmissionSource::Extension {
+                    name: tau_proto::ExtensionName::parse("utils").expect("valid extension name"),
+                }
+            } else {
+                tau_proto::PromptSubmissionSource::HumanUi
+            },
+            display_name: None,
+            ctx_id: ctx_id.map(str::to_owned),
+        }));
+        sync(&handle);
+        assert!(vt.screen_contains(160, expected), "{text}");
+        assert_eq!(
+            vt.screen_contains(160, "Timer `wake` woke this agent:"),
+            internal && timer_source,
+            "{text}"
+        );
+    }
 }
 
 /// Ensures prompt echoes, transcript facts, and terminal events never replace

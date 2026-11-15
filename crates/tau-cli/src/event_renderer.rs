@@ -35,8 +35,7 @@ use self::presentation_facts::presentation_fact_name;
 use self::presentation_facts::{HandlerProgress, presentation_fact};
 use self::prompt_projection::{
     AGENT_MESSAGE_NAME_MAX_BYTES, AGENT_MESSAGE_NAME_MAX_COLUMNS, COMPLETED_AGENT_RESPONSE_PREFIX,
-    STREAMING_AGENT_RESPONSE_PREFIX, queued_prompt_projection, timer_wakeup_ctx,
-    timer_wakeup_summary,
+    STREAMING_AGENT_RESPONSE_PREFIX, queued_prompt_projection, timer_wakeup_summary,
 };
 #[cfg(test)]
 use self::prompt_projection::{
@@ -6750,6 +6749,7 @@ impl EventRenderer {
         }
         if self.handle_timer_wakeup_prompt(
             prompt.message_class,
+            &prompt.submission_source,
             prompt.ctx_id.as_deref(),
             Some(&prompt.text),
         ) {
@@ -6803,36 +6803,6 @@ impl EventRenderer {
         };
         let block_id = self.resources.handle.print_output(
             "context-size-alert",
-            self.render_internal_prompt_projection(&projection),
-        );
-        self.transcript
-            .history
-            .internal_prompt_history
-            .push(InternalPromptBlockEntry {
-                block_id,
-                projection,
-            });
-        true
-    }
-
-    fn handle_timer_wakeup_prompt(
-        &mut self,
-        message_class: tau_proto::PromptMessageClass,
-        ctx_id: Option<&str>,
-        text: Option<&str>,
-    ) -> bool {
-        if !message_class.is_internal() {
-            return false;
-        }
-        let Some((timer_id, _fire_count)) = timer_wakeup_ctx(ctx_id) else {
-            return false;
-        };
-        let projection = InternalPromptProjection::TimerWakeup {
-            timer_id: timer_id.to_owned(),
-            text: text.map(str::to_owned),
-        };
-        let block_id = self.resources.handle.print_output(
-            "timer-wakeup",
             self.render_internal_prompt_projection(&projection),
         );
         self.transcript
@@ -7096,6 +7066,7 @@ impl EventRenderer {
         }
         if self.handle_timer_wakeup_prompt(
             steered.message_class,
+            &steered.submission_source,
             steered.ctx_id.as_deref(),
             Some(&steered.text),
         ) {
