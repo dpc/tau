@@ -642,6 +642,189 @@ fn provider_preparation_waits_without_context_and_executes_fresh_selected_head()
     h.shutdown().expect("shutdown");
 }
 
+/// Real UI model selection must replace initial preparation without leaking a
+/// slot or letting stale readiness authorize paid work or duplicate terminals.
+#[test]
+fn initial_model_selection_replaces_provider_preparation() {
+    for prepared_before_selection in [false, true] {
+        let temp = TempDir::new().expect("temp");
+        let mut h = quiet_provider_harness(temp.path()).expect("harness");
+        let frames = connect_ready_configured_extension(
+            &mut h,
+            "retry-provider",
+            "retry-provider",
+            tau_proto::ClientKind::Provider,
+        );
+        let source = crate::test_connection_id("retry-provider");
+        h.extensions
+            .entries
+            .get_mut(&source)
+            .expect("provider")
+            .peer_capabilities
+            .insert(tau_proto::PeerCapability::ProviderAttemptAdmission);
+        let original: tau_proto::ModelId = "test/model".into();
+        let alternate: tau_proto::ModelId = "test/alternate".into();
+        for model in [&original, &alternate] {
+            h.provider_runtime
+                .model_routes
+                .insert(model.clone(), source.clone());
+        }
+        let mut info = h.provider_runtime.model_info[&original].clone();
+        info.id = alternate.clone();
+        info.default_affinity = -1;
+        h.provider_runtime
+            .model_info
+            .insert(alternate.clone(), info);
+        h.provider_runtime.available_models.push(alternate.clone());
+        let cid = ensure_test_user_agent(&mut h);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("initial".to_owned()))
+            .expect("dispatch");
+        let old = h.prompt_coordination.provider_admission.pending[&cid]
+            .request
+            .clone();
+        assert_eq!(old.model, original);
+        h.handle_extension_event_inner(
+            &source,
+            Event::ProviderProfileEpochReported(tau_proto::ProviderProfileEpochReport {
+                provider: old.model.provider.clone(),
+                profile_epoch: 1,
+            }),
+        )
+        .expect("profile");
+        if prepared_before_selection {
+            report_admission(
+                &mut h,
+                &source,
+                &old,
+                1,
+                tau_proto::ProviderAttemptAdmissionStage::Prepared,
+            );
+        }
+        h.handle_ui_agent_model_select(
+            crate::harness::harness_connection_id(),
+            tau_proto::UiAgentModelSelect {
+                session_id: h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(old.agent_id.clone()),
+                model: alternate.clone(),
+            },
+        )
+        .expect("select alternate");
+        for stage in [
+            tau_proto::ProviderAttemptAdmissionStage::Prepared,
+            tau_proto::ProviderAttemptAdmissionStage::Ready,
+        ] {
+            report_admission(&mut h, &source, &old, 1, stage);
+        }
+        let replacement = h.prompt_coordination.provider_admission.pending[&cid]
+            .request
+            .clone();
+        assert_eq!(replacement.model, alternate);
+        assert_ne!(replacement.admission_id, old.admission_id);
+        assert_ne!(replacement.agent_prompt_id, old.agent_prompt_id);
+        assert_eq!(
+            event_log_count(&h, |event| matches!(
+                event,
+                Event::AgentInferenceDispatchStarted(_)
+            )),
+            0
+        );
+        append_user_message_via_event(&mut h, "s1", "arrived during replacement");
+        for stage in [
+            tau_proto::ProviderAttemptAdmissionStage::Prepared,
+            tau_proto::ProviderAttemptAdmissionStage::Ready,
+        ] {
+            report_admission(&mut h, &source, &replacement, 1, stage);
+        }
+        // Old reports after execution cannot replace or release the new owner.
+        for stage in [
+            tau_proto::ProviderAttemptAdmissionStage::Prepared,
+            tau_proto::ProviderAttemptAdmissionStage::Ready,
+        ] {
+            report_admission(&mut h, &source, &old, 1, stage);
+        }
+        let executions = frames
+            .lock()
+            .expect("frames")
+            .iter()
+            .filter_map(|frame| match peel_inner_event(&frame.frame) {
+                Some(Event::AgentProviderAttemptExecuteRequested(execute)) => Some(execute.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(executions.len(), 1);
+        let execution = &executions[0];
+        assert_eq!(execution.admission_id, replacement.admission_id);
+        assert_eq!(
+            execution.prompt.agent_prompt_id,
+            replacement.agent_prompt_id
+        );
+        assert_eq!(execution.prompt.model, alternate);
+        assert_eq!(
+            context_text_count(&execution.prompt, "arrived during replacement"),
+            1
+        );
+        assert_eq!(frames.lock().expect("frames").iter().filter(|frame| matches!(
+            peel_inner_event(&frame.frame), Some(Event::AgentProviderAttemptReleaseRequested(release))
+            if release.admission_id == old.admission_id
+        )).count(), 1);
+        assert_eq!(
+            event_log_count(&h, |event| matches!(
+                event,
+                Event::AgentInferenceDispatchStarted(_)
+            )),
+            1
+        );
+        h.handle_ui_agent_model_select(
+            crate::harness::harness_connection_id(),
+            tau_proto::UiAgentModelSelect {
+                session_id: h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(old.agent_id.clone()),
+                model: original.clone(),
+            },
+        )
+        .expect("select while claimed");
+        assert_eq!(
+            h.prompt_coordination.provider_admission.pending[&cid].request,
+            replacement
+        );
+        let response = standalone_compaction_success_response(&execution.prompt, "done");
+        for _ in 0..2 {
+            h.handle_extension_event_inner(
+                &source,
+                Event::ProviderResponseFinishedReported(response.clone().into()),
+            )
+            .expect("terminal");
+        }
+        assert_eq!(
+            event_log_count(&h, |event| matches!(
+                event,
+                Event::ProviderResponseFinished(_)
+            )),
+            1
+        );
+        assert_eq!(
+            event_log_count(&h, |event| matches!(
+                event,
+                Event::AgentOuterTurnFinished(_)
+            )),
+            1
+        );
+        assert!(
+            !h.prompt_coordination
+                .provider_admission
+                .pending
+                .contains_key(&cid)
+        );
+        assert!(
+            !h.prompt_coordination
+                .prompt_runtime
+                .pending_publish_completions
+                .contains_key(&cid)
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// A failure blocks already-queued first attempts too. Replacing the private
 /// profile releases only its old shared evidence, with no payload held in wait.
 #[test]

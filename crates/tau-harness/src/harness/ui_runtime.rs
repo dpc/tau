@@ -1847,6 +1847,7 @@ impl Harness {
         if previous_usage_model.as_ref() != Some(&resolved) {
             self.clear_agent_context_usage(&cid);
         }
+        self.refresh_unclaimed_provider_attempt(&cid);
         self.send_ui_response(
             client_id,
             format!("agent `{agent_name}` model set to {}", select.model),

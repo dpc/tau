@@ -179,6 +179,43 @@ impl Harness {
         )
     }
 
+    /// Replaces obsolete initial preparation after UI model selection. Dispatch
+    /// selection retains captured model authority for durable owners; claimed
+    /// grants must remain attached to their already selected checkpoint.
+    pub(super) fn refresh_unclaimed_provider_attempt(&mut self, cid: &AgentId) {
+        // Checkpointed owners (including standalone attempts, which do not
+        // claim an ordinary prepared prompt ID) retain their original grant.
+        if !self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(cid)
+            .is_some_and(|agent| {
+                matches!(
+                    agent.dispatch.activation_dispatch,
+                    path_crate_agent::ActivationDispatchState::None
+                )
+            })
+        {
+            return;
+        }
+        let Some(pending) = self.prompt_coordination.provider_admission.pending.get(cid) else {
+            return;
+        };
+        if pending.claimed {
+            return;
+        }
+        let activation_cut = pending.activation_cut;
+        let Ok(selection) = self.select_inference_dispatch(cid, activation_cut) else {
+            return;
+        };
+        if selection.model == pending.request.model {
+            return;
+        }
+        self.release_provider_attempt_for_agent(cid);
+        self.checkpoint_or_send_prompt(cid, activation_cut);
+    }
+
     /// Gates an already committed owner, including standalone transactions and
     /// their resumed inference checkpoints, before materializing its context.
     pub(super) fn prepare_checkpointed_attempt(

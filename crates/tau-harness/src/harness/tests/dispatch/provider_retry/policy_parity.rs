@@ -1,5 +1,6 @@
 //! Real harness scheduling boundaries formerly owned by the provider runtime.
 
+mod model_selection;
 mod terminal_continuations;
 
 use std::collections::HashSet;
