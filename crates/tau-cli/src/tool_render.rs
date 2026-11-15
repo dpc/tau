@@ -547,6 +547,8 @@ pub(crate) struct ToolCallDisplay {
     /// Accepted source-item count, present only after nonterminal streaming.
     pub(crate) stream_items: Option<u64>,
     pub(crate) suffixes: Vec<ToolLineSegment>,
+    /// Place context, tool, and inner-turn counters at the right edge.
+    pub(crate) right_align_metrics: bool,
     pub(crate) payload: Option<ToolUsePayload>,
 }
 
@@ -640,6 +642,7 @@ pub(crate) fn pending_tool_call_display(tool_name: &str) -> ToolCallDisplay {
         range: None,
         stream_items: None,
         suffixes: vec![tool_suffix("pending".to_owned(), ToolStatus::Pending)],
+        right_align_metrics: false,
         payload: None,
     }
 }
@@ -880,6 +883,7 @@ fn render_tool_use_state_inner(
         range: display.range.as_ref().and_then(format_tool_use_range),
         stream_items: None,
         suffixes,
+        right_align_metrics: false,
         payload: match payload_projection {
             ToolPayloadProjection::RetainDescriptor => display.payload.clone(),
             ToolPayloadProjection::BorrowCounters(_) => None,
@@ -1063,6 +1067,7 @@ pub(crate) fn build_tool_summary_display(summary: &ToolSummaryDisplay) -> ToolCa
         range: None,
         stream_items: None,
         suffixes,
+        right_align_metrics: false,
         payload: None,
     }
 }
@@ -1406,6 +1411,15 @@ fn render_tool_block_with_payload(
         }
         let element = tool_suffix_element(suffix.status);
         let text = tool_line_text(theme, style_name, suffix.text.clone());
+        let alignment = if display.right_align_metrics
+            && matches!(
+                suffix.status,
+                ToolStatus::Context | ToolStatus::Tools | ToolStatus::InnerTurns
+            ) {
+            PriorityLineAlignment::Right
+        } else {
+            left
+        };
         let attached = suffix.no_leading_space || suffix.text.starts_with(':');
         match element {
             ToolLineElement::AgentId => {
@@ -1415,8 +1429,8 @@ fn render_tool_block_with_payload(
                     line.push_truncated(element.priority(), left, text, AGENT_ID_BOUNDS);
                 }
             }
-            _ if attached => line.push_attached(element.priority(), left, text),
-            _ => line.push(element.priority(), left, text),
+            _ if attached => line.push_attached(element.priority(), alignment, text),
+            _ => line.push(element.priority(), alignment, text),
         }
     }
 

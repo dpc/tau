@@ -1710,7 +1710,11 @@ fn watched_agent_stats_redraws_status_row() {
         vt.screen_text(100)
     );
     assert!(
-        eventually_screen_contains(&vt, 100, "❓💤 @engineer_1 %3/3"),
+        eventually_screen_contains(
+            &vt,
+            100,
+            &right_aligned_row("❓💤 @engineer_1", "%3/3", 100)
+        ),
         "watched-agent stats should repaint with tool-call-style counters without an explicit test redraw: {:?}",
         vt.screen_text(100)
     );
@@ -1757,7 +1761,11 @@ fn watched_agent_stats_redraws_status_row() {
         eventually_screen_contains(
             &vt,
             100,
-            "🚀💤 @engineer_1 (worker display) investigate session %3/3",
+            &right_aligned_row(
+                "🚀💤 @engineer_1 (worker display) investigate session",
+                "%3/3",
+                100,
+            ),
         ),
         "the watched row should use the agent's own status title and display name: {:?}",
         vt.screen_text(100)
@@ -1862,7 +1870,7 @@ fn watched_agent_status_row_does_not_duplicate_after_agent_switch() {
     assert!(eventually_screen_contains(
         &vt,
         100,
-        "❓💤 @engineer_1 %13/13",
+        &right_aligned_row("❓💤 @engineer_1", "%13/13", 100),
     ));
 
     renderer.switch_agent(agent_id("other_1"));
@@ -1894,7 +1902,7 @@ fn watched_agent_status_row_does_not_duplicate_after_agent_switch() {
         .collect();
     assert_eq!(
         watching_rows,
-        vec!["❓💤 @engineer_1 %42/42"],
+        vec![right_aligned_row("❓💤 @engineer_1", "%42/42", 100)],
         "watched-agent row should update in place after transcript restore: {:?}",
         vt.screen_text(100)
     );
@@ -1962,7 +1970,7 @@ fn watched_agent_response_finished_keeps_status_row() {
     assert!(eventually_screen_contains(
         &vt,
         100,
-        "❓💤 @engineer_1 %15/15",
+        &right_aligned_row("❓💤 @engineer_1", "%15/15", 100),
     ));
 
     renderer.handle(&Event::ProviderResponseFinished(ProviderResponseFinished {
@@ -2000,7 +2008,7 @@ fn watched_agent_response_finished_keeps_status_row() {
     sync(&handle);
 
     assert!(
-        vt.screen_contains(100, "❓💤 @engineer_1 %15/15"),
+        vt.screen_contains(100, &right_aligned_row("❓💤 @engineer_1", "%15/15", 100)),
         "outer runtime state should remain running after the inner response finishes: {:?}",
         vt.screen_text(100)
     );
@@ -2344,9 +2352,15 @@ fn watched_agent_display_uses_tool_block_styles_and_counters() {
     assert_eq!(texts, vec!["%2/3", "#133k/200k", "*123"]);
 
     let block = render_tool_block(&theme, &display);
+    let wide = priority_header_text(&block, 100);
+    assert!(wide.starts_with("🚀💤 @engineer_1 (review) review changes "));
+    assert!(wide.ends_with(" %2/3 #133k/200k *123"));
     assert_eq!(
-        priority_header_text(&block, 100),
-        "🚀💤 @engineer_1 (review) review changes %2/3 #133k/200k *123"
+        priority_header_cells(&block, 100)
+            .iter()
+            .map(|cell| cell.width)
+            .sum::<usize>(),
+        100
     );
     let wide_cells = priority_header_cells(&block, 100);
     let identity_start = wide_cells
@@ -2454,6 +2468,55 @@ fn watched_agent_display_uses_tool_block_styles_and_counters() {
         !without_inner_turns.contains("*123"),
         "{without_inner_turns:?}"
     );
+
+    // Reflow the same semantic block through narrow and wide terminals, with
+    // Unicode titles and both direct and nested agent identities.
+    for via in [None, Some("engineer")] {
+        for title in [
+            "fix",
+            "修复 e\u{301} 🦀 rendering with a much longer task title",
+        ] {
+            for started_total in [3, 10_000] {
+                let mut stats = stats.clone();
+                stats.tools.started_total = started_total;
+                let mut display = watched_agent_tool_display(
+                    None,
+                    "reviewer",
+                    via,
+                    Some(&stats),
+                    WatchedAgentActivity::Running,
+                    Some(&status),
+                );
+                display
+                    .leading_segments
+                    .last_mut()
+                    .expect("task title")
+                    .text = title.to_owned();
+                let block = render_tool_block(&theme, &display);
+                for width in 0..=140 {
+                    let cells = priority_header_cells(&block, width);
+                    let columns = cells.iter().map(|cell| cell.width).sum::<usize>();
+                    assert!(columns <= width);
+                    let text = priority_header_text(&block, width);
+                    for suffix in &display.suffixes {
+                        if text.contains(suffix.text.chars().next().expect("metric marker")) {
+                            assert!(text.contains(&suffix.text), "{width}: {text:?}");
+                        }
+                    }
+                    if text.contains('*') {
+                        assert_eq!(columns, width, "{width}: {text:?}");
+                        assert!(text.ends_with("*123"), "{width}: {text:?}");
+                    }
+                }
+                let wide = priority_header_text(&block, 140);
+                assert!(wide.contains(title), "{wide:?}");
+                if via.is_some() {
+                    assert!(wide.contains("@engineer -> @reviewer"), "{wide:?}");
+                }
+                assert!(wide.ends_with("*123"), "{wide:?}");
+            }
+        }
+    }
 
     let percent_only_stats = tau_proto::AgentStatsUpdated {
         context: tau_proto::AgentContextStats {

@@ -1336,6 +1336,7 @@ pub(crate) fn watched_agent_tool_display(
     let primary_agent_id = via.unwrap_or(agent_id);
     let mut rendered =
         render_tool_use_state_without_status(&format!("@{primary_agent_id}"), &display);
+    rendered.right_align_metrics = true;
     if let Some(suffix) = inner_turns::watched_agent_suffix(stats) {
         rendered.suffixes.push(suffix);
     }
@@ -1364,7 +1365,7 @@ pub(crate) fn watched_agent_tool_display(
     rendered.status_prefix = Some((
         format!(
             "{}{}",
-            watched_agent_work_status_symbol(work_status),
+            agent_status::watched_agent_work_status_symbol(work_status),
             crate::list_agents::turn_activity_symbol(turn_activity),
         ),
         ToolStatus::Progress,
@@ -1396,14 +1397,6 @@ pub(crate) fn watched_agent_tool_display(
         }
     }
     rendered
-}
-
-/// Returns the stable UI spelling for one self-reported agent work phase.
-fn watched_agent_work_status_symbol(
-    status: Option<&tau_proto::AgentWatchWorkStatusNotification>,
-) -> String {
-    crate::list_agents::work_status_symbol(status.map(|status| status.work_status.phase()))
-        .to_owned()
 }
 
 impl EventRenderer {

@@ -2096,7 +2096,7 @@ fn prompt_termination_clears_live_response_and_activity() {
     sync(&handle);
     assert!(in_progress.load(std::sync::atomic::Ordering::Relaxed));
     assert!(
-        !vt.screen_contains(80, "…"),
+        !vt.screen_has_provider_progress(80),
         "prompt creation should not render provider-progress ellipsis before provider bytes: {:?}",
         vt.screen_text(80)
     );
@@ -2114,7 +2114,7 @@ fn prompt_termination_clears_live_response_and_activity() {
     sync(&handle);
 
     assert!(!in_progress.load(std::sync::atomic::Ordering::Relaxed));
-    assert!(!vt.screen_contains(80, "…"));
+    assert!(!vt.screen_has_provider_progress(80));
 }
 
 /// Ensures the no-agent fallback still accepts stats for a visible prompt it
@@ -2142,7 +2142,7 @@ fn no_agent_visible_prompt_accepts_only_matching_response_stats() {
         originator: tau_proto::PromptOriginator::User,
     }));
     sync(&handle);
-    assert!(vt.screen_contains(80, "…"));
+    assert!(vt.screen_has_provider_progress(80));
 
     renderer.handle(&Event::ProviderResponseUpdated(
         provider_response_stats_update(
@@ -2253,7 +2253,7 @@ fn single_prompt_response_cycle() {
     )));
     sync(&handle);
     assert!(
-        !vt.screen_contains(80, "…"),
+        !vt.screen_has_provider_progress(80),
         "prompt creation should not render provider-progress ellipsis before provider bytes: {:?}",
         vt.screen_text(80)
     );

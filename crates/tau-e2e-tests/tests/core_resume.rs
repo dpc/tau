@@ -613,7 +613,7 @@ fn assert_settled_attach_semantics(
     agent_id: &AgentId,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for needle in [
-        format!("Write a message to {}...", agent_id.as_str()),
+        format!("Write a message to {}…", agent_id.as_str()),
         format!("@{}", agent_id.as_str()),
     ] {
         if !frame.lines().any(|row| row.contains(&needle)) {
@@ -809,7 +809,7 @@ fn assert_attach_semantics(
 
     let submitted = find(prompt)?;
     let answered = find(response)?;
-    let editable = find(&format!("Write a message to {}...", agent_id.as_str()))?;
+    let editable = find(&format!("Write a message to {}…", agent_id.as_str()))?;
     let status = find(&format!("@{}", agent_id.as_str()))?;
     let valid_order = if attached {
         let announcement = find("attached session:")?;

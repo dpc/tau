@@ -2491,7 +2491,11 @@ fn watched_agent_indirect_attribution_respects_width_priorities() {
 
     assert_eq!(
         priority_header_text(&block, 100),
-        "🚀💤 @reviewer -> @worker-with-long-id (worker name) review changes %1/1 #67%"
+        right_aligned_row(
+            "🚀💤 @reviewer -> @worker-with-long-id (worker name) review changes",
+            "%1/1 #67%",
+            100,
+        )
     );
     let cells = priority_header_cells(&block, 100);
     let watched_identity_start = cells

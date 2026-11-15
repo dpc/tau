@@ -204,6 +204,13 @@ impl VtWriter {
         self.screen_text(w).iter().any(|r| r.contains(needle))
     }
 
+    /// Distinguishes transient provider indicators from the prompt's ellipsis.
+    fn screen_has_provider_progress(&self, w: u16) -> bool {
+        self.screen_text(w)
+            .iter()
+            .any(|row| !row.starts_with("> Write a message to ") && row.contains('…'))
+    }
+
     pub(crate) fn scrollback_contains(&self, w: u16, rows: usize, needle: &str) -> bool {
         let mut parser = self.parser.lock().expect("vt");
         parser.screen_mut().set_scrollback(rows);
@@ -433,6 +440,13 @@ fn eventually_screen_contains(vt: &VtWriter, w: u16, needle: &str) -> bool {
         std::thread::sleep(Duration::from_millis(10));
     }
     false
+}
+
+/// Builds an exact expected row with a display-width-aware gap before metrics.
+fn right_aligned_row(left: &str, right: &str, width: usize) -> String {
+    let padding =
+        width - tau_term_screen::display_width(left) - tau_term_screen::display_width(right);
+    format!("{left}{}{right}", " ".repeat(padding))
 }
 
 fn eventually_screen_lacks(vt: &VtWriter, w: u16, needle: &str) -> bool {

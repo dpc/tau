@@ -353,7 +353,7 @@ fn prompt_input_placeholder_keeps_placeholder_style_around_role_style() {
     assert_eq!(spans[1].style.fg, Some(tau_cli_term::Color::Cyan));
     assert!(spans[1].style.bold);
     assert!(spans[1].style.italic);
-    assert_eq!(spans[2].text, " agent...");
+    assert_eq!(spans[2].text, " agent…");
     assert_eq!(spans[2].style.fg, Some(tau_cli_term::Color::DarkGrey));
     assert!(spans[2].style.italic);
 
@@ -366,7 +366,7 @@ fn prompt_input_placeholder_keeps_placeholder_style_around_role_style() {
     let spans = prompt.spans();
     assert_eq!(spans[0].text, "Write a message to ");
     assert_eq!(spans[1].text, "engineer_abc");
-    assert_eq!(spans[2].text, "...");
+    assert_eq!(spans[2].text, "…");
     assert_eq!(spans[2].style.fg, Some(tau_cli_term::Color::DarkGrey));
     assert!(spans[2].style.italic);
 }

@@ -3154,7 +3154,7 @@ fn streaming_indicator_appends_during_updates() {
     )));
     sync(&handle);
     assert!(
-        !vt.screen_contains(80, "…"),
+        !vt.screen_has_provider_progress(80),
         "prompt creation should not render provider-progress ellipsis before provider bytes: {:?}",
         vt.screen_text(80)
     );
@@ -4860,10 +4860,10 @@ fn three_queued_prompts_render_sequentially() {
             vt.screen_text(80)
         );
     }
-    // No stale "..." blocks.
+    // No stale provider-progress blocks; the prompt retains its own ellipsis.
     assert!(
-        !vt.screen_contains(80, "…"),
-        "no '…' should remain, got: {:?}",
+        !vt.screen_has_provider_progress(80),
+        "no provider-progress indicator should remain, got: {:?}",
         vt.screen_text(80)
     );
 }
@@ -5127,8 +5127,8 @@ fn three_prompts_during_streaming_all_render_correctly() {
 
     // No stale streaming blocks should remain.
     assert!(
-        !vt.screen_contains(80, "…"),
-        "no '…' should remain, got: {:?}",
+        !vt.screen_has_provider_progress(80),
+        "no provider-progress indicator should remain, got: {:?}",
         vt.screen_text(80)
     );
 }
