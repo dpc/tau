@@ -11,8 +11,8 @@ advertise: false
 Tau supervises it over stdio but bundles neither executable nor source.
 Its empty Tau default config supplies no account, room or gateway settings.
 
-For Tau protocol 25.0, rebuild with registry `dpc-tau-client`/`dpc-tau-proto`
-pinned to exact `=0.35.0`. Update the extension with the harness before
+For Tau protocol 26.0, rebuild with registry `dpc-tau-client`/`dpc-tau-proto`
+pinned to exactly `=0.41.0`. Update the extension with the harness before
 separately authorized activation. Older-protocol binaries fail before
 configuration.
 

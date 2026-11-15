@@ -12,8 +12,8 @@ Tau supervises it over stdio. The
 [standalone project](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az4LrrRivcgNjJii5wzbjTvA8ttt6o)
 owns operational documentation.
 
-For Tau protocol 25.0, rebuild with registry `dpc-tau-client`/`dpc-tau-proto`
-pinned to exact `=0.35.0`. Update the extension with the harness before
+For Tau protocol 26.0, rebuild with registry `dpc-tau-client`/`dpc-tau-proto`
+pinned to exactly `=0.41.0`. Update the extension with the harness before
 separately authorized activation. Older-protocol binaries fail before
 configuration. Declaration inspection needs no secrets/state and starts no network work.
 

@@ -12,10 +12,10 @@ Tau supervises it over stdio. The
 owns setup and operational documentation. Its Cargo README installation
 instructions depend on future registry publication.
 
-For Tau protocol 25.0, rebuild the bridge and gateway with registry
-`dpc-tau-client`/`dpc-tau-proto` pinned to exact `=0.35.0`. Update them with a
-compatible harness before separately authorized activation. Older-protocol bridges fail before
-configuration; changing the advertised version is not migration.
+For Tau protocol 26.0, rebuild the bridge and gateway with registry
+`dpc-tau-client`/`dpc-tau-proto` pinned to exactly `=0.41.0`. Update them with a
+compatible harness before separately authorized activation. Older-protocol bridges
+fail before configuration; changing the advertised version is not migration.
 The authenticated gateway protocol remains 0.
 
 ## Local polling and routing

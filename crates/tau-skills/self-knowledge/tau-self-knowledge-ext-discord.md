@@ -10,7 +10,7 @@ advertise: false
 `docs/setup.md` covers setup, `SECURITY.md` defines trust boundaries, and
 `docs/design.md` and `docs/runtime.md` define the full contract and limits.
 The deadline-advice producer pins registry `dpc-tau-client`/`dpc-tau-proto`
-to exact `=0.37.0` (protocol 25.2), including the build client. Deploy the new
+to exactly `=0.41.0` (protocol 26.0), including the build client. Deploy the new
 core before adopting this producer; it has no old-core compatibility fallback.
 Update the installed extension only under separate authorization. Ready or
 registration success does not prove Discord authentication, Gateway connectivity,
@@ -340,7 +340,7 @@ but does not choose or create a first receiver. When true, ordinary targeting ke
 an eligible saved receiver or selects the oldest eligible agent; lazy creation
 requires admitted input and an explicit `role`.
 
-`target: canonical_main` requires a protocol-25-compatible harness. It selects
+`target: canonical_main` requires a protocol-26-compatible harness. It selects
 only the committed main; admitted input can create a missing main without a role
 or bootstrap prompt. It never substitutes an ordinary agent or replaces an
 unavailable bound main. Busy receivers remain selected; same-agent registration

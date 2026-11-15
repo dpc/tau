@@ -22,9 +22,9 @@ as `disable_tools: ["fedi_slack_join_room"]` apply after group grants, but expli
 that were previously outside the group; review those grants before upgrading.
 Grouping changes no receiver, route, sender, installation or OAuth policy.
 Slack text is always untrusted external content. This source uses published Tau
-SDK 0.37.0 and protocol 25.2. It assumes the new source-delivery-aware core,
-without negotiation or an old-core fallback. Unrelated 25.x extensions need no
-coordinated rebuild.
+SDK 0.41.0 and protocol 26.0. It requires a protocol-26 core,
+without negotiation or an old-core fallback. All extensions need a coordinated
+rebuild before separately authorized activation.
 Tool results present their complete public records as explicit JSON bodies, with
 separate machine data. Historical text and profile metadata remain untrusted
 tool data, not local guidance. Partial sharing, uncertain copy counts and
@@ -268,7 +268,7 @@ immutable creation-role constraint. Defaults are automatic registration off,
 ordinary target, and no role constraint. Startup uses Select only; fully admitted
 plain input may use Ensure to create main without an explicit role or bootstrap
 prompt.
-Canonical-main targeting requires advertised protocol 25.x,
+Canonical-main targeting requires advertised protocol 26.x,
 never selects an ordinary substitute, and cannot replace an unavailable bound main.
 Configured manual registration uses exact harness caller validation with the same
 constraints. Automatic mode rejects unregister; disable it in configuration and

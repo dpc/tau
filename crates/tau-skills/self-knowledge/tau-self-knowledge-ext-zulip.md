@@ -12,11 +12,11 @@ description: Use when configuring, operating, or troubleshooting Tau std-zulip, 
 owns operational, security and routing documentation.
 
 The bridge uses bot email/API-key HTTP Basic authentication, queue registration
-and long polling, not webhooks. For protocol 25.2, rebuild the linked-message
-producer with registry `dpc-tau-client`/`dpc-tau-proto` pinned to exact `=0.37.0`.
-Rebuild affected producers with a compatible source-delivery-aware core before
-separately authorized activation. Unrelated 25.x extensions need no coordinated
-rebuild. Route changes do not fix a wire-version mismatch.
+and long polling, not webhooks. For protocol 26.0, rebuild the linked-message
+producer with registry `dpc-tau-client`/`dpc-tau-proto` pinned to exactly `=0.41.0`.
+Update all extensions with the protocol-26 harness before separately authorized
+activation. Older-major binaries fail admission; route changes do not fix a
+wire-version mismatch.
 
 ## Configuration and routing
 
