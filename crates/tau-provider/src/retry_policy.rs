@@ -1,8 +1,15 @@
 //! Provider-independent retry classifications and trusted timing-hint parsing.
 
+mod prompt_retry_policy;
+mod prompt_retry_state;
 #[cfg(test)]
 mod tests;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub use prompt_retry_policy::{
+    PromptRetryDisposition, PromptRetryPolicy, STANDALONE_COMPACTION_ATTEMPT_LIMIT,
+};
+pub use prompt_retry_state::{PromptRetryState, stable_retry_hash};
 
 /// The normalized reason that a provider attempt could not complete.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

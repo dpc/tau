@@ -4104,7 +4104,7 @@ fn large_openrouter_catalog_moves_into_indexed_route_snapshot() {
 fn generated_retry_delay_caps_without_exhausting_attempts() {
     let mut state = PromptRetryState::default();
     for _ in 0..10_000 {
-        let delay = state.next_delay(RetryClass::Unknown, "ap-persistent");
+        let delay = state.next_delay(RetryClass::Unknown, "ap-persistent", RETRY_BASE_DELAY);
         assert!(delay <= Duration::from_secs(30 * 60));
     }
     assert_eq!(state.attempts, 10_000);

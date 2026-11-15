@@ -151,7 +151,12 @@ mod compact_route;
 use compact_route::{
     apply_compact_route_downgrades, compact_identity_models, compact_with_local_fallback,
 };
-use tau_provider::retry_policy::{RetryClass, RetryDecision};
+#[cfg(test)]
+use tau_provider::retry_policy::STANDALONE_COMPACTION_ATTEMPT_LIMIT;
+use tau_provider::retry_policy::{
+    PromptRetryDisposition, PromptRetryPolicy, PromptRetryState, RetryClass, RetryDecision,
+    stable_retry_hash,
+};
 use tau_provider_codex::{
     AttemptOutcome as CodexAttemptOutcome, ChatGptRetryIdentity, CodexError, CodexMode,
     CodexRuntime, CompactOutcome, InferenceProfileIdentity, Prompt as CodexPrompt,
@@ -5189,9 +5194,11 @@ where
                     }
                     let retry_disposition = PromptRetryPolicy::for_operation(job.prompt.operation)
                         .after_failure(job.retry_state.attempts, decision.class);
-                    let mut policy_delay = job
-                        .retry_state
-                        .next_delay(decision.class, job.agent_prompt_id.as_str());
+                    let mut policy_delay = job.retry_state.next_delay(
+                        decision.class,
+                        job.agent_prompt_id.as_str(),
+                        RETRY_BASE_DELAY,
+                    );
                     if let PromptRetryDisposition::TransportBackoff(delay) = retry_disposition {
                         policy_delay = delay;
                         // Keep the lifetime ordinal, but restart the short
@@ -6250,132 +6257,6 @@ fn cooldown_jitter(prompt_id: &str, attempt: u64) -> Duration {
         .try_into()
         .unwrap_or(u64::MAX);
     Duration::from_millis(1 + stable_retry_hash(prompt_id, attempt) % max_millis)
-}
-
-/// Saturating Fibonacci state retained with a logical prompt across attempts.
-#[derive(Clone, Debug, Default)]
-struct PromptRetryState {
-    /// Number of failed provider attempts observed so far.
-    attempts: u64,
-    /// Previous Fibonacci value in milliseconds.
-    previous: u64,
-    /// Current Fibonacci value in milliseconds.
-    current: u64,
-}
-
-impl PromptRetryState {
-    fn next_delay(&mut self, class: RetryClass, prompt_id: &str) -> Duration {
-        self.attempts = self.attempts.saturating_add(1);
-        let base_millis: u64 = RETRY_BASE_DELAY.as_millis().try_into().unwrap_or(u64::MAX);
-        let fibonacci = if self.current == 0 {
-            self.previous = base_millis;
-            self.current = base_millis;
-            self.current
-        } else {
-            let value = self.previous;
-            let next = self.previous.saturating_add(self.current);
-            self.previous = self.current;
-            self.current = next;
-            value
-        };
-        let ceiling: u64 = class
-            .generated_delay_ceiling()
-            .as_millis()
-            .try_into()
-            .unwrap_or(u64::MAX);
-        let base_ceiling = ceiling.saturating_mul(5) / 6;
-        let base = fibonacci.min(base_ceiling).max(base_millis);
-        let jitter_range = (base / 5).max(1);
-        let jitter = stable_retry_hash(prompt_id, self.attempts) % (jitter_range + 1);
-        Duration::from_millis(base.saturating_add(jitter).min(ceiling))
-    }
-}
-
-/// Retry-attempt authority applied before the shared scheduler accepts delayed
-/// provider work.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PromptRetryPolicy {
-    /// Ordinary inference retains the existing deliberately unbounded policy.
-    UnboundedInference,
-    /// Compaction allows delayed transport bursts, but bounds other failures.
-    FiveAttemptStandaloneCompaction,
-}
-
-/// Closed scheduling result after one provider attempt fails transiently.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PromptRetryDisposition {
-    /// The shared scheduler retains the logical prompt for another attempt.
-    Retry,
-    /// A pre-output transport burst exhausted its short retries; retain the
-    /// job.
-    TransportBackoff(Duration),
-    /// The logical prompt terminalizes at this finite one-based attempt.
-    Terminal(tau_proto::ProviderAttempt),
-}
-
-/// Attempts per transport burst, and total limit for other compaction failures.
-const STANDALONE_COMPACTION_ATTEMPT_LIMIT: tau_proto::ProviderAttempt =
-    match tau_proto::ProviderAttempt::new(5) {
-        Some(attempt) => attempt,
-        None => panic!("standalone compaction attempt limit must be nonzero"),
-    };
-
-impl PromptRetryPolicy {
-    /// Selects retry authority from the immutable prompt operation.
-    fn for_operation(operation: tau_proto::PromptOperation) -> Self {
-        match operation {
-            tau_proto::PromptOperation::Inference => Self::UnboundedInference,
-            tau_proto::PromptOperation::StandaloneCompaction => {
-                Self::FiveAttemptStandaloneCompaction
-            }
-        }
-    }
-
-    /// Returns the complete scheduling disposition after one more failure.
-    fn after_failure(self, previous_failures: u64, class: RetryClass) -> PromptRetryDisposition {
-        if self == Self::UnboundedInference {
-            return PromptRetryDisposition::Retry;
-        }
-        let failures = previous_failures
-            .checked_add(1)
-            .and_then(|attempt| u32::try_from(attempt).ok())
-            .expect("standalone scheduler never dispatches an unrepresentable attempt");
-        let attempt =
-            tau_proto::ProviderAttempt::new(failures).expect("failure ordinal is nonzero");
-        // The last wire identity closes this attempt; it cannot authorize a
-        // successor or be reused by a saturated retry counter.
-        if failures == u32::MAX {
-            return PromptRetryDisposition::Terminal(attempt);
-        }
-        let failures = u64::from(failures);
-        let limit = u64::from(STANDALONE_COMPACTION_ATTEMPT_LIMIT.get());
-        match self {
-            Self::UnboundedInference => PromptRetryDisposition::Retry,
-            Self::FiveAttemptStandaloneCompaction if class == RetryClass::Transport => {
-                if failures.is_multiple_of(limit) {
-                    let burst = failures / limit;
-                    // One, two, four, then five minutes between bounded bursts.
-                    let seconds = 60_u64.saturating_mul(1 << (burst - 1).min(3)).min(300);
-                    PromptRetryDisposition::TransportBackoff(Duration::from_secs(seconds))
-                } else {
-                    PromptRetryDisposition::Retry
-                }
-            }
-            Self::FiveAttemptStandaloneCompaction if limit <= failures => {
-                PromptRetryDisposition::Terminal(attempt)
-            }
-            Self::FiveAttemptStandaloneCompaction => PromptRetryDisposition::Retry,
-        }
-    }
-}
-
-fn stable_retry_hash(prompt_id: &str, attempt: u64) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ attempt;
-    for byte in prompt_id.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x100_0000_01b3);
-    }
-    hash
 }
 
 struct ScheduledPrompt {

@@ -689,7 +689,7 @@ fn cache_refresh_reports_correlated_terminal() {
 fn assert_expired_cooldown_admits_maintenance(recover_before_maintenance: bool) {
     let cooldown_delay = {
         let mut retry_state = PromptRetryState::default();
-        retry_state.next_delay(RetryClass::UsageWindow, "sp-1")
+        retry_state.next_delay(RetryClass::UsageWindow, "sp-1", RETRY_BASE_DELAY)
     };
     let clock = Arc::new(VirtualRetryClock::new(Instant::now()));
     let input = BlockingInput::default();
