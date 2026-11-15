@@ -6476,6 +6476,8 @@ impl ProviderStopReason {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderFailureKind {
+    /// Exact stream repetition exhausted its bounded generation allowance.
+    RepetitionDetected,
     /// The provider rejected the unchanged request because its context was too
     /// large.
     ContextWindowExceeded,
@@ -6698,6 +6700,7 @@ impl ProviderFailureKind {
     /// Stable wire-compatible label used in safe presentation.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::RepetitionDetected => "repetition_detected",
             Self::TransientCompactionExhausted => "transient_compaction_exhausted",
             Self::LocalSummaryUnusable => "local_summary_unusable",
             Self::ContextWindowExceeded => "context_window_exceeded",

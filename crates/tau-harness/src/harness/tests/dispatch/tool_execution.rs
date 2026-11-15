@@ -5,6 +5,139 @@ use super::super::super::{
 };
 use super::*;
 
+/// A finite repeated patch follows authenticated dispatch, preserves both real
+/// results, and adds just one separate advisory. Duplicate provider delivery
+/// cannot add another notice, and cold replay keeps only the delivered history.
+#[test]
+fn repetitive_tool_inputs_execute_with_one_separate_replayable_advisory() {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    let agent_id;
+    {
+        let mut h = quiet_provider_harness(&state).expect("harness");
+        let cid = ensure_test_user_agent(&mut h);
+        agent_id = durable_agent_id_for_conversation(&h, &cid);
+        connect_ready_configured_extension(
+            &mut h,
+            "repeat-owner",
+            "repeat-owner",
+            tau_proto::ClientKind::Tool,
+        );
+        let spec = scheduled_test_tool_spec("repeat_work", tau_proto::BackgroundSupport::Never);
+        h.tool_routing
+            .registry
+            .register(&crate::test_connection_id("repeat-owner"), spec.clone());
+        let prompt = test_agent_prompt_id("finite-repeat");
+        seed_agent_thinking(&mut h, &cid, prompt.as_str());
+        h.prompt_coordination
+            .prompt_runtime
+            .agents
+            .insert(prompt.clone(), cid.clone());
+        h.prompt_coordination
+            .prompt_runtime
+            .tool_specs
+            .insert(prompt.clone(), vec![spec]);
+        let patch = "@@\n-private_repeat_marker_old_configuration\n+private_repeat_marker_new_configuration\n".repeat(20);
+        let arguments = tau_proto::json_to_cbor(&serde_json::json!({"patch": patch}));
+        let mut response = provider_text_response(&prompt, agent_id.clone(), "");
+        response.stop_reason = tau_proto::ProviderStopReason::ToolCalls;
+        response.output_items = (0..2)
+            .map(|index| {
+                ContextItem::ToolCall(ToolCallItem {
+                    call_id: format!("repeat-{index}").into(),
+                    name: ToolName::new("repeat_work"),
+                    tool_type: tau_proto::ToolType::Function,
+                    arguments: arguments.clone(),
+                    raw_arguments_json: None,
+                    responses_envelope: None,
+                })
+            })
+            .collect();
+        h.handle_provider_response_finished(response.clone())
+            .expect("accepted terminal");
+        h.handle_provider_response_finished(response)
+            .expect("duplicate terminal ignored");
+        let notices = h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_prompts
+            .iter()
+            .filter(|prompt| prompt.text.contains("substantial exact repetition"))
+            .collect::<Vec<_>>();
+        assert_eq!(notices.len(), 1);
+        assert!(
+            notices[0]
+                .text
+                .contains("If intentional, continue normally")
+        );
+        assert!(!notices[0].text.contains("private_repeat_marker"));
+        for index in 0..2 {
+            let call = format!("repeat-{index}");
+            assert_eq!(
+                h.tool_routing
+                    .tool_runtime
+                    .pending_tool_providers
+                    .get(call.as_str()),
+                Some(&crate::test_connection_id("repeat-owner"))
+            );
+            assert!(event_log_contains_any_source(&h, |event| matches!(event,
+                Event::ToolStarted(started) if started.call_id.as_str() == call && started.arguments == arguments
+            )));
+            h.handle_extension_event_inner(
+                &crate::test_connection_id("repeat-owner"),
+                Event::ToolResultReported(final_tool_result(
+                    &call,
+                    "repeat_work",
+                    &format!("real-result-{index}"),
+                )),
+            )
+            .expect("real result accepted");
+        }
+        assert_eq!(
+            event_log_count(&h, |event| matches!(event,
+                Event::AgentPromptSteered(prompt) if prompt.text.contains("substantial exact repetition")
+            )),
+            1
+        );
+        assert_eq!(
+            event_log_count(&h, |event| matches!(event,
+                Event::ToolError(error) if error.call_id.as_str().starts_with("repeat-")
+            )),
+            0
+        );
+        let next = read_nth_prompt_created(&h, 0);
+        let projected = serde_json::to_string(&next.context).expect("prompt context");
+        assert_eq!(projected.matches("substantial exact repetition").count(), 1);
+        assert!(projected.contains("real-result-0"));
+        assert!(projected.contains("real-result-1"));
+        h.shutdown().expect("shutdown");
+    }
+    wait_for_session_unlock(&state, "s1");
+    let h = echo_harness_with_start_reason("s1", &state, tau_proto::SessionStartReason::Resume)
+        .expect("resume");
+    let history = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent_id.as_str())
+        .expect("history");
+    let history = serde_json::to_string(&history).expect("history JSON");
+    assert_eq!(history.matches("substantial exact repetition").count(), 1);
+    assert!(history.contains("real-result-0"));
+    assert!(history.contains("real-result-1"));
+    let cid = h
+        .agent_runtime
+        .agent_registry
+        .agent_routes
+        .get(&agent_id)
+        .expect("restored agent");
+    assert!(
+        !h.agent_runtime.agent_registry.agents[cid]
+            .dispatch
+            .pending_prompts
+            .iter()
+            .any(|prompt| prompt.text.contains("substantial exact repetition"))
+    );
+}
+
 /// Model changes cannot rebind an accepted scoped call, and replacing the
 /// registering connection fails the call rather than executing its fallback.
 #[test]

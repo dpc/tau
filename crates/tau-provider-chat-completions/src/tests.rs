@@ -4955,7 +4955,7 @@ fn repeated_tool_argument_delta_aborts_stream_event() {
                     "tool_calls": [{
                         "index": 0,
                         "type": "function",
-                        "function": { "name": "shell", "arguments": "_clone".repeat(180) }
+                        "function": { "name": "shell", "arguments": "_clone".repeat(12_000) }
                     }]
                 },
                 "finish_reason": null
@@ -4984,7 +4984,7 @@ fn accepted_content_preserves_progress_when_later_tool_delta_repeats() {
                         "index": 0,
                         "function": {
                             "name": "shell",
-                            "arguments": "_clone".repeat(180)
+                            "arguments": "_clone".repeat(12_000)
                         }
                     }]
                 }

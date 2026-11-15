@@ -1045,7 +1045,7 @@ fn repetition_guard_rejects_independent_delta_channels_before_mutation() {
     let event = serde_json::json!({
         "type": "response.function_call_arguments.delta",
         "output_index": 0,
-        "delta": repeated,
+        "delta": "x".repeat(65_536),
     });
     assert!(matches!(
         arguments.apply_event(&event.to_string()),
@@ -1109,13 +1109,20 @@ fn repetition_guard_rejects_cumulative_and_terminal_replacements() {
             "type": "response.completed",
             "response": {"id": "resp_guard", "output": [item]},
         });
-        assert!(matches!(
-            terminal.apply_event(&event.to_string()),
-            Err(Error::RepetitionDetected(_))
-        ));
-        assert!(terminal.items.is_empty());
-        assert_eq!(terminal.terminal, None);
-        assert!(terminal.response_id.is_none());
+        if item["type"] == "function_call" {
+            terminal
+                .apply_event(&event.to_string())
+                .expect("complete finite tool input");
+            assert_eq!(terminal.items.len(), 1);
+        } else {
+            assert!(matches!(
+                terminal.apply_event(&event.to_string()),
+                Err(Error::RepetitionDetected(_))
+            ));
+            assert!(terminal.items.is_empty());
+            assert_eq!(terminal.terminal, None);
+            assert!(terminal.response_id.is_none());
+        }
     }
 }
 
@@ -1203,7 +1210,7 @@ fn repetition_guard_accepts_short_changing_and_below_threshold_text() {
 /// Complete reasoning and Function-argument snapshots must pass through the
 /// guard before they can replace the accepted slot state.
 #[test]
-fn repetition_guard_rejects_reasoning_and_function_done_snapshots_atomically() {
+fn repetition_guard_rejects_reasoning_but_accepts_complete_function_snapshots() {
     let repeated = "x".repeat(1_024);
     let mut reasoning = State::default();
     reasoning
@@ -1232,14 +1239,16 @@ fn repetition_guard_rejects_reasoning_and_function_done_snapshots_atomically() {
         "output_index": 0,
         "arguments": format!("{{}}{}", " ".repeat(1_024)),
     });
-    assert!(matches!(
-        function.apply_event(&function_done.to_string()),
-        Err(Error::RepetitionDetected(_))
-    ));
+    function
+        .apply_event(&function_done.to_string())
+        .expect("finite complete arguments");
     let ContextItem::ToolCall(call) = &function.items[0].item else {
         panic!("function call remains");
     };
-    assert_eq!(call.raw_arguments_json.as_deref(), Some(""));
+    assert_eq!(
+        call.raw_arguments_json.as_deref(),
+        function_done["arguments"].as_str()
+    );
 }
 
 /// Empty assistant deltas must not claim an output index and allow later output

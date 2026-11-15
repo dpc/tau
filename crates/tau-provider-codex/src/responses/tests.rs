@@ -5871,7 +5871,7 @@ fn repeated_tool_argument_delta_aborts_before_appending_more_arguments() {
     let ev = serde_json::json!({
         "type": "response.function_call_arguments.delta",
         "output_index": 0,
-        "delta": "_clone".repeat(180),
+        "delta": "_clone".repeat(12_000),
     });
     let result = apply_event(&mut state, &ev, &mut |_| {});
     assert!(matches!(
@@ -5917,40 +5917,86 @@ fn non_repeating_output_text_done_is_accepted() {
     );
 }
 
+/// Complete repetitive tool inputs retain exact bytes through chunked deltas,
+/// repeated done snapshots and final item reconciliation, without double
+/// counts.
 #[test]
-fn repeated_function_arguments_done_aborts_without_appending_snapshot() {
-    // Function argument done events can provide a full final argument string;
-    // the guard must check it even when no argument deltas were sent.
+fn finite_repetitive_tool_input_survives_chunking_and_done_snapshots() {
+    let patch =
+        "@@\n-old_repeated_configuration_line\n+new_repeated_configuration_line\n".repeat(24);
+    for chunk_bytes in [7, 256, patch.len()] {
+        let mut state = path_crate_common::StreamState::new();
+        for chunk in patch.as_bytes().chunks(chunk_bytes) {
+            apply_event(
+                &mut state,
+                &serde_json::json!({
+                    "type": "response.custom_tool_call_input.delta",
+                    "output_index": 0,
+                    "delta": std::str::from_utf8(chunk).expect("ASCII fixture"),
+                }),
+                &mut |_| {},
+            )
+            .expect("finite repetitive delta");
+        }
+        for _ in 0..2 {
+            apply_event(
+                &mut state,
+                &serde_json::json!({
+                    "type": "response.custom_tool_call_input.done",
+                    "output_index": 0,
+                    "input": patch,
+                }),
+                &mut |_| {},
+            )
+            .expect("complete snapshot");
+        }
+        apply_event(
+            &mut state,
+            &serde_json::json!({
+                "type": "response.output_item.done",
+                "output_index": 0,
+                "item": {"type": "custom_tool_call", "call_id": "finite-patch",
+                    "name": "apply_patch", "input": patch},
+            }),
+            &mut |_| {},
+        )
+        .expect("complete item");
+        let [path_crate_common::OutputItemAccumulator::ToolCall(call)] =
+            state.output_items.as_slice()
+        else {
+            panic!("one complete tool call");
+        };
+        assert_eq!(call.arguments_json, patch);
+        assert_eq!(call.tool_type, tau_proto::ToolType::Custom);
+    }
+}
+
+#[test]
+fn repeated_function_arguments_done_accepts_complete_snapshot() {
+    // Complete valid input can exceed the incomplete streaming allowance.
     let mut state = path_crate_common::StreamState::new();
     let ev = serde_json::json!({
         "type": "response.function_call_arguments.done",
         "output_index": 0,
-        "arguments": "_clone".repeat(180),
+        "arguments": serde_json::json!({"text": "_clone".repeat(12_000)}).to_string(),
     });
     let result = apply_event(&mut state, &ev, &mut |_| {});
-    assert!(matches!(
-        result,
-        Err(crate::common::LlmError::RepetitionDetected(_))
-    ));
-    assert!(state.output_items.is_empty());
+    result.expect("complete repetitive input");
+    assert_eq!(state.output_items.len(), 1);
 }
 
 #[test]
-fn repeated_custom_tool_input_done_aborts_without_appending_snapshot() {
-    // Custom tool input done events share the same final-snapshot bypass risk
-    // as function arguments.
+fn repeated_custom_tool_input_done_accepts_complete_snapshot() {
+    // Finite custom input is not evidence of incomplete runaway generation.
     let mut state = path_crate_common::StreamState::new();
     let ev = serde_json::json!({
         "type": "response.custom_tool_call_input.done",
         "output_index": 0,
-        "input": "_clone".repeat(180),
+        "input": "_clone".repeat(12_000),
     });
     let result = apply_event(&mut state, &ev, &mut |_| {});
-    assert!(matches!(
-        result,
-        Err(crate::common::LlmError::RepetitionDetected(_))
-    ));
-    assert!(state.output_items.is_empty());
+    result.expect("complete repetitive input");
+    assert_eq!(state.output_items.len(), 1);
 }
 
 #[test]
@@ -5976,9 +6022,8 @@ fn repeated_output_item_done_message_aborts_without_appending_snapshot() {
 }
 
 #[test]
-fn repeated_output_item_done_tool_arguments_abort_without_appending_snapshot() {
-    // Tool output_item.done fallbacks are guarded before final arguments are
-    // accepted into the tool-call accumulator.
+fn repeated_output_item_done_tool_arguments_accept_complete_snapshot() {
+    // Full item completion follows the same soft policy as argument completion.
     let mut state = path_crate_common::StreamState::new();
     let ev = serde_json::json!({
         "type": "response.output_item.done",
@@ -5987,15 +6032,12 @@ fn repeated_output_item_done_tool_arguments_abort_without_appending_snapshot() {
             "type": "function_call",
             "call_id": "call-1",
             "name": "shell",
-            "arguments": "_clone".repeat(180)
+            "arguments": serde_json::json!({"text": "_clone".repeat(12_000)}).to_string()
         }
     });
     let result = apply_event(&mut state, &ev, &mut |_| {});
-    assert!(matches!(
-        result,
-        Err(crate::common::LlmError::RepetitionDetected(_))
-    ));
-    assert!(state.output_items.is_empty());
+    result.expect("complete repetitive input");
+    assert_eq!(state.output_items.len(), 1);
 }
 
 #[test]
@@ -6024,7 +6066,7 @@ fn repeated_custom_tool_input_delta_aborts_before_appending() {
     let ev = serde_json::json!({
         "type": "response.custom_tool_call_input.delta",
         "output_index": 0,
-        "delta": "_clone".repeat(180),
+        "delta": "_clone".repeat(12_000),
     });
     let result = apply_event(&mut state, &ev, &mut |_| {});
     assert!(matches!(

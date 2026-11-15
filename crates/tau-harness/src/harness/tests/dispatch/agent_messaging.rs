@@ -4589,6 +4589,98 @@ fn agent_watch_provider_terminal_ordering_attempt_and_success_cleanup() {
     h.shutdown().expect("shutdown");
 }
 
+/// Repetition watch status comes from the closed stop reason, including when
+/// the adapter supplies no failure kind. Initial, live and duplicate delivery
+/// must not expose the provider's private diagnostic.
+#[test]
+fn agent_watch_repetition_terminal_is_specific_private_and_deduplicated() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let watched = ensure_test_user_agent(&mut h);
+    let watcher = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    let watched_id = durable_agent_id_for_conversation(&h, &watched);
+    let watcher_id = durable_agent_id_for_conversation(&h, &watcher);
+    h.set_agent_watch(
+        watcher_id.as_str(),
+        watched_id.as_str(),
+        true,
+        tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
+    );
+    let prompt = test_agent_prompt_id("private-repetition");
+    seed_agent_thinking(&mut h, &watched, prompt.as_str());
+    h.prompt_coordination
+        .prompt_runtime
+        .agents
+        .insert(prompt.clone(), watched.clone());
+    let mut response = provider_repetition_response(&prompt, watched_id.clone());
+    response.error = Some("private raw repeated tool payload".to_owned());
+    response.failure_kind = None;
+    h.handle_provider_response_finished(response.clone())
+        .expect("terminal");
+    h.handle_provider_response_finished(response)
+        .expect("duplicate terminal");
+    let messages = session_agent_message_received_events(&h)
+        .into_iter()
+        .filter(|message| {
+            message.recipient_id == watcher_id
+                && message.kind == tau_proto::AgentMessageKind::WatchProviderStatus
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(messages.len(), 1);
+    assert!(matches!(
+        messages[0]
+            .watch_provider_status
+            .as_ref()
+            .expect("status")
+            .state,
+        tau_proto::AgentWatchProviderState::TerminalError {
+            failure_kind: tau_proto::ProviderFailureKind::RepetitionDetected,
+            ..
+        }
+    ));
+    let serialized = serde_json::to_string(&messages).expect("watch JSON");
+    assert!(serialized.contains("repetition_detected"));
+    assert!(!serialized.contains("private raw"));
+    // The first failure dispatched the existing pivot. Its second failure
+    // stops automatic continuation, leaving a terminal snapshot for late watch.
+    let pivot = h.agent_runtime.agent_registry.agents[&watched]
+        .dispatch
+        .in_flight_prompt
+        .clone()
+        .expect("existing loop breaker");
+    h.handle_provider_response_finished(provider_repetition_response(&pivot, watched_id.clone()))
+        .expect("pivot failure");
+    let late = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    let late_id = durable_agent_id_for_conversation(&h, &late);
+    h.set_agent_watch(
+        late_id.as_str(),
+        watched_id.as_str(),
+        true,
+        tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
+    );
+    let initial = session_agent_message_received_events(&h)
+        .into_iter()
+        .rev()
+        .find(|message| message.recipient_id == late_id)
+        .and_then(|message| message.watch_provider_status)
+        .expect("late snapshot");
+    assert!(initial.initial);
+    assert!(matches!(
+        initial.state,
+        tau_proto::AgentWatchProviderState::TerminalError {
+            failure_kind: tau_proto::ProviderFailureKind::RepetitionDetected,
+            ..
+        }
+    ));
+    h.shutdown().expect("shutdown");
+}
+
 #[test]
 fn disabling_agent_watch_removes_response_fanout_route() {
     let td = TempDir::new().expect("tempdir");

@@ -1189,10 +1189,7 @@ impl StreamState {
         output_index: usize,
         text: &str,
     ) -> Result<(), LlmError> {
-        let current = self.tool_arguments_at(output_index).unwrap_or_default();
-        if let Some(delta) = text.strip_prefix(current) {
-            self.check_function_arguments_delta(output_index, delta)
-        } else if let Some(repetition) = self.repetition_guard.replace_tail(
+        if let Some(repetition) = self.repetition_guard.replace_tail(
             StreamRepetitionKey::FunctionCallArguments { output_index },
             text,
         ) {
@@ -1221,10 +1218,7 @@ impl StreamState {
         output_index: usize,
         text: &str,
     ) -> Result<(), LlmError> {
-        let current = self.tool_arguments_at(output_index).unwrap_or_default();
-        if let Some(delta) = text.strip_prefix(current) {
-            self.check_custom_tool_input_delta(output_index, delta)
-        } else if let Some(repetition) = self
+        if let Some(repetition) = self
             .repetition_guard
             .replace_tail(StreamRepetitionKey::CustomToolInput { output_index }, text)
         {
@@ -1265,13 +1259,6 @@ impl StreamState {
     fn message_text_at(&self, output_index: usize) -> Option<&str> {
         match self.output_items.get(output_index) {
             Some(OutputItemAccumulator::Message(message)) => Some(&message.text),
-            _ => None,
-        }
-    }
-
-    fn tool_arguments_at(&self, output_index: usize) -> Option<&str> {
-        match self.output_items.get(output_index) {
-            Some(OutputItemAccumulator::ToolCall(call)) => Some(&call.arguments_json),
             _ => None,
         }
     }

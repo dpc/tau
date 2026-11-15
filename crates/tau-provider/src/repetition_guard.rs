@@ -17,6 +17,16 @@
 //! repeated line structure; fragment and token checks still cover tight
 //! argument loops such as `_clone_clone_clone...`.
 //!
+//! A tool hit is initially soft. An incomplete input may continue until its
+//! total size reaches 65,536 Unicode scalars; after any soft hit, that ceiling
+//! rejects further streaming even if the suffix changes. Complete snapshots
+//! instead pass to normal validation. This deliberately trades later runaway
+//! rejection for useful finite patches; sufficiently large streamed repetitive
+//! inputs still need smaller calls. Assistant/reasoning thresholds are
+//! unchanged. The harness independently inspects completed semantic tool inputs
+//! for one fixed advisory, without transporting snippets or changing tool
+//! results.
+//!
 //! State is bounded by a small key count, a per-key tail, and bounded snippets
 //! in [`StreamRepetition`] diagnostics. Tests for parser integrations should
 //! follow `docs/testing.md#provider-stream-repetition-guard`.
@@ -35,6 +45,15 @@ const MAX_LINE_PERIOD: usize = 8;
 const MIN_LINE_REPETITIONS: usize = 8;
 const MIN_LINE_REPEATED_CHARS: usize = 1024;
 const MAX_SNIPPET_CHARS: usize = 160;
+/// Maximum streamed tool-input characters once exact repetition is observed.
+/// A finite prefix cannot prove a runaway: allow useful repetitive payloads
+/// room to finish, but never dispatch the partial input on exhaustion.
+const MAX_REPETITIVE_TOOL_CHARS: usize = 65_536;
+/// Inspect large deltas internally so transport chunking cannot hide a loop.
+const TOOL_OBSERVATION_CHARS: usize = 256;
+/// Advisory-only prefix budget; late-only repetition in large completed inputs
+/// may go unmentioned rather than delaying unrelated harness work.
+const TOOL_ADVISORY_CHARS: usize = 16_384;
 
 /// A bounded exact repetition guard for one provider stream.
 #[derive(Debug)]
@@ -96,6 +115,11 @@ pub enum RepetitionMode {
 struct ExactTailDetector {
     /// Bounded trailing text for one stream component.
     tail: String,
+    /// Total tool-input characters observed since the last authoritative
+    /// snapshot.
+    tool_chars: usize,
+    /// First soft hit; bounded evidence retained until completion or hard stop.
+    tool_repetition: Option<(RepetitionMode, String)>,
 }
 
 impl Default for StreamRepetitionGuard {
@@ -132,7 +156,14 @@ impl StreamRepetitionGuard {
             .entry(key.clone())
             .or_insert_with(|| ExactTailDetector {
                 tail: String::new(),
+                tool_chars: 0,
+                tool_repetition: None,
             });
+        if key.is_tool_argument() {
+            return detector
+                .push_tool_delta(&key, delta, self.max_tail_chars)
+                .map(|(mode, snippet)| StreamRepetition { key, mode, snippet });
+        }
         detector.push(delta, self.max_tail_chars);
         detector
             .detect(&key)
@@ -142,7 +173,8 @@ impl StreamRepetitionGuard {
     /// Replace the tracked tail for a component with a final snapshot.
     ///
     /// Providers should use this for non-prefix `*.done` snapshots so prior
-    /// deltas are not double-counted.
+    /// deltas are not double-counted. Tool completion must use it even for
+    /// prefix snapshots: a complete input is not an incomplete runaway stream.
     pub fn replace_tail(
         &mut self,
         key: StreamRepetitionKey,
@@ -156,9 +188,18 @@ impl StreamRepetitionGuard {
             .entry(key.clone())
             .or_insert_with(|| ExactTailDetector {
                 tail: String::new(),
+                tool_chars: 0,
+                tool_repetition: None,
             });
         detector.tail.clear();
+        detector.tool_chars = 0;
+        detector.tool_repetition = None;
         detector.push(text, self.max_tail_chars);
+        // Complete tool snapshots need ordinary validation, not a streaming
+        // runaway verdict. No truncated arguments are made executable here.
+        if key.is_tool_argument() {
+            return None;
+        }
         detector
             .detect(&key)
             .map(|(mode, snippet)| StreamRepetition { key, mode, snippet })
@@ -166,6 +207,34 @@ impl StreamRepetitionGuard {
 }
 
 impl ExactTailDetector {
+    fn push_tool_delta(
+        &mut self,
+        key: &StreamRepetitionKey,
+        delta: &str,
+        max_tail_chars: usize,
+    ) -> Option<(RepetitionMode, String)> {
+        let mut rest = delta;
+        while !rest.is_empty() {
+            let end = rest
+                .char_indices()
+                .nth(TOOL_OBSERVATION_CHARS)
+                .map_or(rest.len(), |(index, _)| index);
+            let (chunk, remaining) = rest.split_at(end);
+            self.tool_chars = self.tool_chars.saturating_add(chunk.chars().count());
+            self.push(chunk, max_tail_chars);
+            if self.tool_repetition.is_none() {
+                self.tool_repetition = self.detect(key);
+            }
+            if self.tool_chars >= MAX_REPETITIVE_TOOL_CHARS
+                && let Some(hit) = &self.tool_repetition
+            {
+                return Some(hit.clone());
+            }
+            rest = remaining;
+        }
+        None
+    }
+
     fn push(&mut self, delta: &str, max_tail_chars: usize) {
         if max_tail_chars == 0 {
             self.tail.clear();
@@ -261,6 +330,41 @@ impl ExactTailDetector {
         }
         None
     }
+}
+
+/// Whether a completed tool input merits a non-blocking repetition advisory.
+///
+/// This does not validate the input or authorize execution. Inspection stops at
+/// the first exact hit or the advisory prefix budget, whichever comes first.
+/// Large completed inputs may omit late-only repetition; streaming rejection is
+/// independent. Inspection retains only a bounded tail, never diagnostic
+/// payload.
+#[must_use]
+pub fn repetitive_tool_input(text: &str) -> bool {
+    let key = StreamRepetitionKey::CustomToolInput { output_index: 0 };
+    let mut detector = ExactTailDetector {
+        tail: String::new(),
+        tool_chars: 0,
+        tool_repetition: None,
+    };
+    let end = text
+        .char_indices()
+        .nth(TOOL_ADVISORY_CHARS)
+        .map_or(text.len(), |(index, _)| index);
+    let mut rest = &text[..end];
+    while !rest.is_empty() {
+        let end = rest
+            .char_indices()
+            .nth(TOOL_OBSERVATION_CHARS)
+            .map_or(rest.len(), |(index, _)| index);
+        let (chunk, remaining) = rest.split_at(end);
+        detector.push(chunk, DEFAULT_TAIL_CHARS);
+        if detector.detect(&key).is_some() {
+            return true;
+        }
+        rest = remaining;
+    }
+    false
 }
 
 impl StreamRepetitionKey {

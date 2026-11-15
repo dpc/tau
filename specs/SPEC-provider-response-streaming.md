@@ -117,6 +117,14 @@ deriving public routing identity and broadcasting the samples unchanged.
 Report/canonical authority and terminal correlation are specified by
 [SPEC-provider-execution-reports-and-canonical-facts](SPEC-provider-execution-reports-and-canonical-facts.md).
 
-First-party providers apply a bounded exact-repetition guard to assistant text, reasoning summaries, and tool-argument deltas before acceptance. Detection clears transient output and terminates with the closed `repetition_detected` failure rather than treating repeated text as durable model output.
+First-party providers apply a bounded exact-repetition guard before accepting
+streamed output. Assistant text and reasoning retain immediate rejection.
+Tool-input repetition is initially advisory, allowing finite repetitive patches
+and structured arguments to complete. Incomplete tool generation has a bounded
+allowance after detection; exhausting it clears transient output and terminates
+with `repetition_detected` without executing partial arguments. Complete tool
+snapshots proceed through ordinary validation and authorization. Accepted
+repetitive tool inputs retain their actual results and receive a separate fixed
+harness advisory rather than the rejected-output lifecycle.
 
 Watcher projection is separately governed by [SPEC-agent-watch](SPEC-agent-watch.md); recovery and compaction authority are governed by [SPEC-compaction-and-context-recovery](SPEC-compaction-and-context-recovery.md).

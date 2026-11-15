@@ -639,6 +639,12 @@ Responses-style parsers must also cover final snapshot/done events (for example
 `response.output_item.done`) because providers can send complete content there
 without earlier deltas.
 
+Tool-input tests distinguish finite repetitive input (Fragment and Tokens) from
+incomplete generation that exhausts its allowance. Cover transport chunking,
+repeated done snapshots, normal authenticated dispatch, unchanged results, one
+separate advisory per batch, and delivered-advisory replay. Watch tests must
+preserve the closed repetition category without exposing input or error prose.
+
 ## Best-effort diagnostic workers
 
 Keep serialization/redaction and failure-atomic append-primitive fault coverage

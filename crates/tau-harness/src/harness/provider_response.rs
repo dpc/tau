@@ -7,6 +7,47 @@
 use super::*;
 
 #[cfg(test)]
+#[path = "provider_response_repetition_tests.rs"]
+mod repetition_tests;
+
+/// Prefer the closed stop reason over provider prose or missing failure
+/// metadata.
+fn provider_watch_failure_kind(
+    response: &ProviderResponseFinished,
+) -> Option<tau_proto::ProviderFailureKind> {
+    if response.stop_reason == ProviderStopReason::RepetitionDetected {
+        Some(tau_proto::ProviderFailureKind::RepetitionDetected)
+    } else {
+        response.failure_kind.or(response
+            .error
+            .as_ref()
+            .map(|_| tau_proto::ProviderFailureKind::Unknown))
+    }
+}
+
+/// Inspect a bounded semantic prefix without copying model text into the
+/// advisory. Partial JSON here is only a detector sample, never dispatch input.
+fn repetitive_tool_arguments(arguments: &CborValue) -> bool {
+    if let CborValue::Text(text) = arguments {
+        return tau_provider::repetition_guard::repetitive_tool_input(text);
+    }
+    let mut buffer = [0; 16 * 1024];
+    let mut remaining = buffer.as_mut_slice();
+    // A full slice ends serialization with WriteZero. JSON may still scan one
+    // long string before writing; this bounds allocation and detector work,
+    // not all serializer CPU. Normal call validation remains separate.
+    let _ = serde_json::to_writer(&mut remaining, arguments);
+    let remaining_len = remaining.len();
+    let written = buffer.len() - remaining_len;
+    // The byte budget may split a scalar. Ignore only that incomplete suffix.
+    let prefix = buffer[..written]
+        .utf8_chunks()
+        .next()
+        .map_or("", |chunk| chunk.valid());
+    tau_provider::repetition_guard::repetitive_tool_input(prefix)
+}
+
+#[cfg(test)]
 thread_local! {
     static PROVIDER_TERMINAL_TIMING_DIAGNOSTIC_VISITS: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
@@ -639,10 +680,7 @@ impl Harness {
             .prompt_runtime
             .semantic_output
             .remove(&response.agent_prompt_id);
-        let safe_failure_kind = response.failure_kind.or(response
-            .error
-            .as_ref()
-            .map(|_| tau_proto::ProviderFailureKind::Unknown));
+        let safe_failure_kind = provider_watch_failure_kind(&response);
         if !standalone_compaction
             && let Some(failure_kind) = safe_failure_kind
             && let Some(public_id) = self.ensure_agent_id_for_agent(&cid)
@@ -2460,10 +2498,7 @@ impl Harness {
                 .remove(public_id.as_str());
             return;
         }
-        let failure_kind = response.failure_kind.or(response
-            .error
-            .as_ref()
-            .map(|_| tau_proto::ProviderFailureKind::Unknown));
+        let failure_kind = provider_watch_failure_kind(response);
         let lifecycle_notification_only = self
             .agent_runtime
             .agent_registry
@@ -4144,6 +4179,28 @@ impl Harness {
         // Queue well-formed tool calls and turn malformed calls into
         // model-visible errors. The turn machine preserves provider order
         // for calls that are safe to dispatch.
+        // This path runs only after terminal publication commits. The advisory
+        // uses the ordinary internal-prompt queue, so it cannot replace a tool
+        // result or turn a successful call into the rejected-output lifecycle.
+        if normalized_tool_calls.calls.iter().any(|entry| {
+            !normalized_tool_calls
+                .invalid_errors
+                .contains_key(&entry.call.id)
+                && repetitive_tool_arguments(&entry.call.arguments)
+        }) && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+        {
+            let notice = tau_proto::ContextNotice::builder(
+                "A completed tool input contained substantial exact repetition. \
+                 If intentional, continue normally; otherwise change approach rather \
+                 than repeating it. This advisory does not reject the tool call.",
+            );
+            agent
+                .dispatch
+                .pending_prompts
+                .push_back(PendingPrompt::internal(
+                    notice.render(&[]).expect("fixed harness notice"),
+                ));
+        }
         for entry in normalized_tool_calls.calls {
             let call = entry.call;
             if let Some(message) = normalized_tool_calls.invalid_errors.remove(&call.id) {

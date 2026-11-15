@@ -7649,6 +7649,10 @@ fn agent_compacted_ignores_removed_output_token_alias() {
 fn provider_failure_kind_wire_contract_is_backward_compatible() {
     for (kind, wire) in [
         (
+            ProviderFailureKind::RepetitionDetected,
+            "repetition_detected",
+        ),
+        (
             ProviderFailureKind::LocalSummaryUnusable,
             "local_summary_unusable",
         ),

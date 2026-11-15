@@ -6,6 +6,9 @@ rejected before Configure. The capability, directed grants, raw finite-failure
 reports and canonical retry debt follow
 [SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
 This source revision neither publishes SDK packages nor activates a runtime.
+The same unpublished revision adds the closed provider failure kind
+`repetition_detected` for content-free watch status. Consumers must rebuild
+together; the classification does not authorize retries or capacity recovery.
 
 Protocol 26.0 carries original standalone-summary admission clocks to providers
 and requires each continuation's admission clock on the wire. Fresh live

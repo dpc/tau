@@ -17,6 +17,14 @@ A provider `repetition_detected` response triggers the same lifecycle with a fix
 harness-authored reason. Provider error prose is display-only and never becomes
 trusted pivot text.
 
+Completed repetitive tool input follows normal validation and dispatch. After the
+provider terminal commits, the harness queues at most one fixed notice per tool
+batch. The notice does not replace tool results or trigger the no-progress
+breaker. The ordinary internal-prompt queue delivers it with the next request;
+delivered notices remain replayable history. Restart does not reconstruct an
+undelivered advisory or redispatch tools. Incomplete repetitive generation that
+exhausts its streaming allowance uses the stronger failure lifecycle above.
+
 New non-internal user input resets the guard even when queued. Ordinary
 successful foreground or background tool results also reset detector and breaker
 history and remove stale queued pivots, while retaining unresolved in-flight

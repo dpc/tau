@@ -2011,7 +2011,9 @@ impl State {
                 (previous_key == key).then_some(text)
             })
             .unwrap_or_default();
-        let repetition = if candidate_text.starts_with(&previous_text) {
+        let repetition = if matches!(candidate.item, ContextItem::ToolCall(_)) {
+            self.repetition_guard.replace_tail(key, &candidate_text)
+        } else if candidate_text.starts_with(&previous_text) {
             self.repetition_guard
                 .push_delta(key, &candidate_text[previous_text.len()..])
         } else {

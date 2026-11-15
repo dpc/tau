@@ -2,6 +2,110 @@ use super::*;
 
 const GENEROUS_MAX_TAIL_CAPACITY: usize = DEFAULT_TAIL_CHARS * 4 * 2;
 
+/// Finite patch-like repetition and whitespace-varied token repetition are
+/// advisory, independent of Unicode or transport delta size.
+#[test]
+fn finite_tool_repetition_is_soft_for_fragment_and_tokens() {
+    let fragment =
+        "@@\n-old_🦀_repeated_configuration_line\n+new_🦀_repeated_configuration_line\n".repeat(20);
+    let tokens = (0..150)
+        .map(|index| format!("alpha{}beta gamma ", " ".repeat(index % 23 + 1)))
+        .collect::<String>();
+    for (text, mode) in [
+        (fragment, RepetitionMode::Fragment),
+        (tokens, RepetitionMode::Tokens),
+    ] {
+        assert!(repetitive_tool_input(&text));
+        for key in [
+            StreamRepetitionKey::FunctionCallArguments { output_index: 0 },
+            StreamRepetitionKey::CustomToolInput { output_index: 0 },
+        ] {
+            for chunk_chars in [1, 37, 256, 4096] {
+                let mut guard = StreamRepetitionGuard::new();
+                let chars = text.chars().collect::<Vec<_>>();
+                for chunk in chars.chunks(chunk_chars) {
+                    assert!(
+                        guard
+                            .push_delta(key.clone(), &chunk.iter().collect::<String>())
+                            .is_none()
+                    );
+                }
+                assert_eq!(
+                    detector(&guard, &key)
+                        .tool_repetition
+                        .as_ref()
+                        .map(|hit| hit.0),
+                    Some(mode)
+                );
+                assert!(guard.replace_tail(key.clone(), &text).is_none());
+                assert!(guard.replace_tail(key.clone(), &text).is_none());
+            }
+        }
+    }
+}
+
+/// Once repetition is observed, further incomplete input has a hard ceiling;
+/// the cap stays reachable even though the retained tail is much smaller.
+#[test]
+fn repetitive_tool_stream_has_a_bounded_completion_allowance() {
+    for key in [
+        StreamRepetitionKey::FunctionCallArguments { output_index: 0 },
+        StreamRepetitionKey::CustomToolInput { output_index: 0 },
+    ] {
+        for chunk_chars in [1, 137, 4096, 100_000] {
+            let mut guard = StreamRepetitionGuard::new();
+            let chunk = "🦀".repeat(chunk_chars);
+            let mut consumed = 0;
+            loop {
+                consumed += chunk_chars;
+                if let Some(hit) = guard.push_delta(key.clone(), &chunk) {
+                    assert_eq!(hit.mode, RepetitionMode::Fragment);
+                    break;
+                }
+                assert!(consumed < MAX_REPETITIVE_TOOL_CHARS);
+            }
+            assert!(consumed < MAX_REPETITIVE_TOOL_CHARS + chunk_chars);
+            assert!(detector(&guard, &key).tail.chars().count() <= DEFAULT_TAIL_CHARS);
+        }
+        // An authoritative complete snapshot is not an incomplete runaway.
+        let mut guard = StreamRepetitionGuard::new();
+        assert!(guard.replace_tail(key, &"x".repeat(100_000)).is_none());
+    }
+}
+
+/// Token detection receives the same bounded grace as Fragment detection; a
+/// changing suffix after the first hit cannot reset the incomplete-input cap.
+#[test]
+fn token_repetition_cannot_evade_the_tool_stream_ceiling() {
+    let mut guard = StreamRepetitionGuard::new();
+    let key = StreamRepetitionKey::FunctionCallArguments { output_index: 0 };
+    let repeated = (0..150)
+        .map(|index| format!("alpha{}beta gamma ", " ".repeat(index % 23 + 1)))
+        .collect::<String>();
+    assert!(guard.push_delta(key.clone(), &repeated).is_none());
+    let hit = guard
+        .push_delta(key, &non_repeating_ascii(MAX_REPETITIVE_TOOL_CHARS))
+        .expect("soft hit cannot be forgotten by changing the suffix");
+    assert_eq!(hit.mode, RepetitionMode::Tokens);
+}
+
+/// Advisory work inspects a fixed prefix even for large complete snapshots,
+/// preserving Unicode boundaries and intentionally omitting late-only hits.
+#[test]
+fn completed_tool_advisory_is_prefix_bounded_and_unicode_safe() {
+    let prefix = non_repeating_ascii(TOOL_ADVISORY_CHARS);
+    assert!(!repetitive_tool_input(&format!(
+        "{prefix}{}",
+        "🦀".repeat(20_000)
+    )));
+    assert!(repetitive_tool_input(&format!(
+        "{}{}",
+        "🦀".repeat(1024),
+        prefix
+    )));
+    assert!(repetitive_tool_input(&"🦀".repeat(TOOL_ADVISORY_CHARS + 1)));
+}
+
 fn non_repeating_ascii(min_bytes: usize) -> String {
     let mut text = String::with_capacity(min_bytes);
     let mut index = 0;
@@ -350,6 +454,8 @@ fn retains_exact_mixed_width_scalar_suffix() {
     for max_chars in [0, 1, 3, 4, 5, 39, 40, 41] {
         let mut detector = ExactTailDetector {
             tail: String::new(),
+            tool_chars: 0,
+            tool_repetition: None,
         };
         detector.push(&text, max_chars);
         assert_eq!(detector.tail, scalar_suffix(&text, max_chars));
@@ -357,6 +463,8 @@ fn retains_exact_mixed_width_scalar_suffix() {
 
     let mut detector = ExactTailDetector {
         tail: "old-aé中🦀".to_owned(),
+        tool_chars: 0,
+        tool_repetition: None,
     };
     let delta = "new-é中🦀";
     let combined = format!("{}{}", detector.tail, delta);
