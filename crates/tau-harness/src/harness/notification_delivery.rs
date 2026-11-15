@@ -9,7 +9,7 @@ use super::Harness;
 use super::subagents_tool::InstalledWaitKind;
 use crate::agent::{
     AgentMessageActivationClass, AgentTurnState, DeliveryDeadlineKind, DeliverySchedule,
-    PendingMessageWakeSource,
+    PendingMessageWakeSource, PendingPromptSource,
 };
 
 /// Deferred side effects for one occurrence that became trigger-ready.
@@ -23,6 +23,60 @@ struct ReadyDelivery {
 }
 
 impl Harness {
+    /// Manually release only the currently admitted, selected-branch cohort.
+    /// Keep ordinary scheduler ownership and suppression checks; no prompt or
+    /// independently retained wake is created by an empty UI submission.
+    pub(super) fn flush_pending_input(&mut self, agent_id: &AgentId) {
+        let now = Instant::now();
+        let selected_nodes = self.notification_selected_branch_nodes(agent_id);
+        let suppress_updates = self.suppresses_tool_update_wakes(agent_id);
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(agent_id) else {
+            return;
+        };
+        let mut observations = Vec::new();
+        for prompt in &mut agent.dispatch.pending_prompts {
+            prompt.source = match prompt.source {
+                PendingPromptSource::PassiveBackgroundCompletion => {
+                    PendingPromptSource::ActivatingBackgroundCompletion
+                }
+                PendingPromptSource::PassiveRestoreNotice => PendingPromptSource::General,
+                _ => prompt.source.clone(),
+            };
+            prompt.delivery_schedule = Some(DeliverySchedule::replay_ready(now));
+            if prompt.creates_inference_activation() && prompt.activation_observation.is_none() {
+                let observation = ObservationId::random();
+                prompt.activation_observation = Some(observation);
+                observations.push((observation, prompt.clone()));
+            }
+        }
+        for wake in &mut agent.dispatch.pending_message_wakes {
+            if wake
+                .node_id
+                .is_some_and(|node| !selected_nodes.contains(&node))
+                || (suppress_updates
+                    && matches!(
+                        wake.source,
+                        PendingMessageWakeSource::ToolOutput {
+                            terminal: false,
+                            ..
+                        }
+                    ))
+            {
+                continue;
+            }
+            wake.delivery_schedule = Some(DeliverySchedule::replay_ready(now));
+        }
+        for (observation, prompt) in observations {
+            self.append_prompt_activation_queued(
+                agent_id,
+                observation,
+                prompt.activation_kind(),
+                &prompt,
+            );
+        }
+        self.process_notification_delivery_deadlines_at(now);
+    }
+
     /// Reject finite advice that cannot be represented on the receiver's clock.
     /// The pull-only sentinel never participates in timestamp arithmetic.
     pub(super) fn validate_agent_message_delivery_delay(

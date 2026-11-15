@@ -2106,12 +2106,14 @@ impl Harness {
                     .dispatch
                     .visible_response_generation,
             );
-            self.enqueue_ui_interaction(
-                client_id,
-                cid,
-                prompt.agent_id,
-                UiInteractionAdmission::Prompt(Box::new(pending)),
-            );
+            let admission = if prompt.text.is_empty()
+                && prompt.delivery_delay == Some(tau_proto::UiPromptDelivery::Delay(Duration::ZERO))
+            {
+                UiInteractionAdmission::Flush
+            } else {
+                UiInteractionAdmission::Prompt(Box::new(pending))
+            };
+            self.enqueue_ui_interaction(client_id, cid, prompt.agent_id, admission);
             return Ok(true);
         }
         let submission =

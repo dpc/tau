@@ -302,6 +302,31 @@ fn whitespace_submission_finalizes_terminal_history() {
     );
     assert_eq!(handlers.history_finalizations, 1);
     assert!(handlers.persistent_history.is_empty());
+    assert!(handlers.presentation.is_empty());
+}
+
+/// Only an exactly empty immediate submit reaches the harness without adding
+/// prompt history; empty queue and whitespace retain their previous no-op.
+#[test]
+fn empty_submit_flushes_but_empty_queue_does_not() {
+    for submission in [
+        tau_cli_term::PromptSubmission::Submit,
+        tau_cli_term::PromptSubmission::Queue,
+    ] {
+        let mut handlers =
+            SensitiveSubmissionHandlers::new(SensitiveDynamicOutcome::StaleSchema, false);
+        handle_submitted_line_with_handlers("", submission, &mut handlers).expect("empty input");
+        assert_eq!(handlers.history_finalizations, 1);
+        assert!(handlers.persistent_history.is_empty());
+        assert_eq!(
+            handlers.presentation,
+            if submission == tau_cli_term::PromptSubmission::Submit {
+                vec!["prompt:"]
+            } else {
+                vec![]
+            }
+        );
+    }
 }
 
 /// The production submitted-line orchestrator must keep raw Gmail OAuth

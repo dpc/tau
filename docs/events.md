@@ -944,6 +944,12 @@ intent.
   input-only wait, but not while other owned calls run. Independently authorized
   continuations can still ingest queued input, including while unrelated background
   calls run. This adds no crash-durable acceptance guarantee.
+  For authenticated visible-user requests, exactly empty text with explicit zero
+  delay flushes already-admitted selected-branch context through the ordinary
+  scheduler. The interaction is recorded, but creates no prompt fact or empty
+  provider envelope. Existing pull-only and queued occurrences become ready; future
+  source policy, review authorization, tool-output suppression and safe delivery
+  cuts remain unchanged. With no pending deliverable content, no turn starts.
 - **`ui.prompt_draft`** — A first snapshot is emitted immediately, then later
   edits are coalesced to at most one snapshot per second. The event defaults to
   transient and is used for "user is alive" signals (e.g. notification idle

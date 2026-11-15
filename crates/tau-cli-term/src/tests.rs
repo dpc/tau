@@ -1176,6 +1176,11 @@ fn submit_prompt_binding_submits_line() {
         Event::Line(line, PromptSubmission::Submit) if line == "hello"
     ));
     assert_eq!(handle.get_buffer(), "");
+    send_submit(&input_tx);
+    assert!(matches!(
+        term.get_next_event().expect("empty submit prompt action"),
+        Event::Line(line, PromptSubmission::Submit) if line.is_empty()
+    ));
 }
 
 /// Queue and submit remain distinct configurable actions, and Shift-Enter still

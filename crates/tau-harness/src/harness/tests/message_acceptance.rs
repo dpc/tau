@@ -10,6 +10,42 @@ use super::*;
 
 mod pending;
 
+/// Manual activation consumes an accepted pull-only external fact without
+/// inventing an empty UI context item or reaccepting the fact.
+#[test]
+fn empty_submit_flushes_pull_only_external_message() {
+    let td = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let target = durable_agent_id_for_conversation(&h, &cid);
+    bridge(&mut h);
+    let mut input = request(&h, &target, "manual-flush");
+    input.report.delivery_delay = Some(Duration::MAX);
+    submit(&mut h, input);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    h.flush_pending_input(&cid);
+    h.flush_pending_input(&cid);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    assert_eq!(canonical_count(&h), 1);
+    assert!(
+        serde_json::to_string(&read_nth_prompt_created(&h, 0))
+            .expect("prompt")
+            .contains("immutable incoming body")
+    );
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes
+            .is_empty()
+    );
+}
+
 /// Connect one authenticated publisher and retain its directed reply sink.
 fn bridge(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
     let frames =

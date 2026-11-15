@@ -302,6 +302,12 @@ through callback authentication, pending start, and interception. The capability
 authenticates advice together with the original body and route; no sender clock
 crosses the network.
 
+An explicit empty UI submit makes the currently admitted selected-branch cohort
+immediately eligible, including occurrences with pull-only advice. This
+user-authorized exception changes neither their durable advice nor future source
+policy, and does not release review-held input. See
+[SPEC-tau-harness-activating-input-wait](../crates/tau-harness/specs/SPEC-tau-harness-activating-input-wait.md).
+
 Retained review occurrences own their live receipt independently of scheduler
 wakes, decision tools, and selected provider context. Consuming main's wake,
 materializing deferred input, compacting, or retrying a release cannot reset that

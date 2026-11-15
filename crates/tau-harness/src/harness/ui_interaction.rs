@@ -31,6 +31,8 @@ pub(super) struct PendingUiInteraction {
 pub(super) enum UiInteractionAdmission {
     /// Ordinary input to an existing loaded agent.
     Prompt(Box<PendingPrompt>),
+    /// Explicit empty submit: activate accepted context without adding text.
+    Flush,
     /// Initial input whose failure must retain the create-request correlation.
     Created(CreatedInitialPrompt),
     /// Canonical-main bootstrap first commits its restart-suppression fact,
@@ -152,7 +154,7 @@ impl Harness {
     /// prompts.
     pub(super) fn reject_ui_interaction(&mut self, owner: PendingUiInteraction, reason: &str) {
         match owner.admission {
-            UiInteractionAdmission::Prompt(_) => {
+            UiInteractionAdmission::Prompt(_) | UiInteractionAdmission::Flush => {
                 self.send_ui_error_response(&owner.client_id, reason);
             }
             UiInteractionAdmission::Created(admission)
@@ -191,24 +193,29 @@ impl Harness {
             .session_runtime
             .next_user_interaction_order
             .saturating_add(1);
+        // A newer explicit choice wins over this delayed implicit write.
+        if matches!(
+            owner.admission,
+            UiInteractionAdmission::Prompt(_) | UiInteractionAdmission::Flush
+        ) && owner.navigation_epoch == self.ui_runtime.explicit_navigation_epoch
+            && self
+                .write_loaded_agent_navigation_mode(
+                    &owner.agent_id,
+                    tau_proto::AgentNavigationMode::Active,
+                )
+                .is_err()
+        {
+            self.send_ui_error_response(
+                &owner.client_id,
+                "accepted UI prompt target lost its navigation mode",
+            );
+            return;
+        }
         match owner.admission {
+            UiInteractionAdmission::Flush => {
+                self.flush_pending_input(&owner.cid);
+            }
             UiInteractionAdmission::Prompt(prompt) => {
-                // A newer explicit choice wins over this delayed implicit
-                // write.
-                if owner.navigation_epoch == self.ui_runtime.explicit_navigation_epoch
-                    && self
-                        .write_loaded_agent_navigation_mode(
-                            &owner.agent_id,
-                            tau_proto::AgentNavigationMode::Active,
-                        )
-                        .is_err()
-                {
-                    self.send_ui_error_response(
-                        &owner.client_id,
-                        "accepted UI prompt target lost its navigation mode",
-                    );
-                    return;
-                }
                 match self.submit_prompt_to_agent(
                     self.session_runtime.current_session_id.clone(),
                     owner.agent_id.as_str(),

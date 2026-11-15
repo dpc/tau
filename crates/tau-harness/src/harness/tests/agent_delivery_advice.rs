@@ -95,6 +95,64 @@ fn receive(target: &AgentId, body: &str, delay: Duration) -> AgentMessageReceive
     }
 }
 
+/// Manual activation delivers already-admitted pull-only agent messages exactly
+/// once without rewriting their durable advice or future source policy.
+#[test]
+fn empty_submit_flushes_pull_only_agent_message() {
+    let td = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let target = durable_agent_id_for_conversation(&h, &cid);
+    h.publish_agent_delivery_with_advice(
+        &cid,
+        target.to_string(),
+        "manual-agent-input".into(),
+        AgentMessageKind::Message,
+        Some(Duration::MAX),
+    )
+    .expect("message");
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    h.flush_pending_input(&cid);
+    h.flush_pending_input(&cid);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    let prompt = read_nth_prompt_created(&h, 0);
+    assert!(
+        serde_json::to_string(&prompt)
+            .expect("prompt")
+            .contains("manual-agent-input")
+    );
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_message_wakes
+            .is_empty()
+    );
+    h.handle_provider_response_finished(provider_text_response(
+        &prompt.agent_prompt_id,
+        target.clone(),
+        "done",
+    ))
+    .expect("finish");
+    h.publish_agent_delivery_with_advice(
+        &cid,
+        target.to_string(),
+        "future-agent-input".into(),
+        AgentMessageKind::Message,
+        Some(Duration::MAX),
+    )
+    .expect("future message");
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+}
+
 /// Local occurrence creation honors source advice and a due trigger coalesces
 /// every selected-branch input, including passive and future watch content.
 #[test]

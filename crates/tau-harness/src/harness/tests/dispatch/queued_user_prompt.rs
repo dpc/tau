@@ -37,6 +37,161 @@ fn queue(h: &mut Harness, id: &tau_proto::AgentId, text: &str) {
     );
 }
 
+/// An empty immediate submission is an activation command, not prompt content.
+fn flush(h: &mut Harness, id: &tau_proto::AgentId) {
+    submit_with_delivery(
+        h,
+        id,
+        "",
+        tau_proto::UiPromptDelivery::Delay(Duration::ZERO),
+    );
+}
+
+/// Repeated empty submissions with nothing pending must not manufacture a
+/// provider request, transcript entry, or independently retained activation.
+#[test]
+fn empty_submit_without_pending_input_is_noop() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    h.prompt_coordination
+        .pending_notices
+        .changed_session_agents
+        .insert((h.session_runtime.current_session_id.clone(), id.clone()));
+    flush(&mut h, &id);
+    flush(&mut h, &id);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(
+            e,
+            Event::AgentPromptSubmitted(_)
+                | Event::AgentPromptSteered(_)
+                | Event::AgentPromptCreated(_)
+                | Event::AgentActivationQueued(_)
+        )),
+        0
+    );
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_prompts
+            .is_empty()
+    );
+    assert!(
+        h.prompt_coordination
+            .pending_notices
+            .changed_session_agents
+            .contains(&(h.session_runtime.current_session_id.clone(), id,))
+    );
+}
+
+/// A canceled background call's passive completion is real admitted content.
+/// Manual flushing delivers its existing text once without an empty user
+/// prompt.
+#[test]
+fn empty_submit_flushes_passive_completion_only() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let call_id: ToolCallId = "flush-passive-completion".into();
+    h.tool_routing
+        .tool_runtime
+        .background_completion_targets
+        .insert(call_id.clone(), cid.clone());
+    h.queue_passive_background_completion_prompt(&cid, &call_id);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    let text = h.agent_runtime.agent_registry.agents[&cid]
+        .dispatch
+        .pending_prompts[0]
+        .text
+        .clone();
+    flush(&mut h, &id);
+    flush(&mut h, &id);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    let prompt = read_nth_prompt_created(&h, 0);
+    assert!(
+        serde_json::to_string(&prompt)
+            .expect("prompt")
+            .contains(call_id.as_str())
+    );
+    assert_eq!(
+        event_log_count(
+            &h,
+            |e| matches!(e, Event::AgentPromptSubmitted(p) if p.text == text)
+        ),
+        1
+    );
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_prompts
+            .is_empty()
+    );
+}
+
+/// Explicit activation overrides only admitted pull-only text. Later text keeps
+/// its source policy, and repeated flushes cannot ingest the same occurrence
+/// twice.
+#[test]
+fn empty_submit_flushes_pull_only_once_without_changing_future_policy() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    submit_with_delivery(
+        &mut h,
+        &id,
+        "pull-only input",
+        tau_proto::UiPromptDelivery::Delay(Duration::MAX),
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        0
+    );
+    flush(&mut h, &id);
+    flush(&mut h, &id);
+    let first = read_nth_prompt_created(&h, 0);
+    assert!(
+        serde_json::to_string(&first)
+            .expect("prompt")
+            .contains("pull-only input")
+    );
+    h.handle_provider_response_finished(provider_text_response(
+        &first.agent_prompt_id,
+        id.clone(),
+        "done",
+    ))
+    .expect("finish");
+    submit_with_delivery(
+        &mut h,
+        &id,
+        "future pull-only",
+        tau_proto::UiPromptDelivery::Delay(Duration::MAX),
+    );
+    h.process_notification_delivery_deadlines_at(Instant::now() + Duration::from_secs(60));
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e,
+        Event::AgentPromptSubmitted(p) if p.text.is_empty())),
+        0
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e,
+        Event::AgentPromptSteered(p) if p.text.is_empty())),
+        0
+    );
+}
+
 /// An idle queue starts work, but a second queue cannot interrupt inference.
 /// Its text joins a native tool continuation exactly once, without a new turn.
 #[test]
@@ -48,6 +203,8 @@ fn queue_prompt_idle_and_inference_continuation() {
     queue(&mut h, &id, "first queued input");
     let first = read_nth_prompt_created(&h, 0);
     queue(&mut h, &id, "queued during inference");
+    flush(&mut h, &id);
+    flush(&mut h, &id);
     assert_eq!(
         event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
         1
@@ -168,69 +325,73 @@ fn background_owner(h: &mut Harness, cid: &AgentId) {
 /// waiting for the default exact-wait five-second grace.
 #[test]
 fn queue_prompt_background_waits_require_explicit_submit() {
-    for mode in ["idle", "input", "bare", "exact", "plural"] {
-        for queued_first in [false, true] {
-            let td = TempDir::new().expect("tempdir");
-            let mut h = quiet_provider_harness(td.path()).expect("harness");
-            let cid = ensure_test_user_agent(&mut h);
-            let id = durable_agent_id_for_conversation(&h, &cid);
-            background_owner(&mut h, &cid);
-            let before = event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_)));
-            let mut call = wait_input_call("queue-background-wait");
-            call.arguments = match mode {
-                "bare" => CborValue::Map(Vec::new()),
-                "exact" => CborValue::Map(vec![(
-                    CborValue::Text("tool_call_id".into()),
-                    CborValue::Text("queued-background".into()),
-                )]),
-                "plural" => CborValue::Map(vec![(
-                    CborValue::Text("tool_call_ids".into()),
-                    CborValue::Array(vec![CborValue::Text("queued-background".into())]),
-                )]),
-                _ => call.arguments,
-            };
-            if mode != "idle" {
-                seed_tools_running(&mut h, &cid, vec![call.id.clone()]);
+    for submit_text in ["immediate input", ""] {
+        for mode in ["idle", "input", "bare", "exact", "plural"] {
+            for queued_first in [false, true] {
+                let td = TempDir::new().expect("tempdir");
+                let mut h = quiet_provider_harness(td.path()).expect("harness");
+                let cid = ensure_test_user_agent(&mut h);
+                let id = durable_agent_id_for_conversation(&h, &cid);
+                background_owner(&mut h, &cid);
+                let before = event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_)));
+                let mut call = wait_input_call("queue-background-wait");
+                call.arguments = match mode {
+                    "bare" => CborValue::Map(Vec::new()),
+                    "exact" => CborValue::Map(vec![(
+                        CborValue::Text("tool_call_id".into()),
+                        CborValue::Text("queued-background".into()),
+                    )]),
+                    "plural" => CborValue::Map(vec![(
+                        CborValue::Text("tool_call_ids".into()),
+                        CborValue::Array(vec![CborValue::Text("queued-background".into())]),
+                    )]),
+                    _ => call.arguments,
+                };
+                if mode != "idle" {
+                    seed_tools_running(&mut h, &cid, vec![call.id.clone()]);
+                }
+                if queued_first {
+                    queue(&mut h, &id, "background queued input");
+                }
+                if mode != "idle" {
+                    h.handle_wait_tool_call(&cid, &call, ToolName::new("wait"))
+                        .expect("wait");
+                }
+                if !queued_first {
+                    queue(&mut h, &id, "background queued input");
+                }
+                h.process_notification_delivery_deadlines_at(
+                    Instant::now() + Duration::from_secs(60),
+                );
+                assert_eq!(tool_result_count(&h, call.id.as_str()), 0, "{mode}");
+                assert_eq!(
+                    event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+                    before,
+                    "{mode}"
+                );
+                assert_eq!(h.next_notification_delivery_deadline(), None, "{mode}");
+                submit_with_delivery(
+                    &mut h,
+                    &id,
+                    submit_text,
+                    tau_proto::UiPromptDelivery::Delay(Duration::ZERO),
+                );
+                if mode != "idle" {
+                    assert_eq!(tool_result_count(&h, call.id.as_str()), 1, "{mode}");
+                }
+                assert_eq!(
+                    event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+                    before + 1,
+                    "{mode}"
+                );
+                assert!(h.wait_call_is_backgrounded_for_test(&"queued-background".into()));
+                assert!(
+                    h.agent_runtime.agent_registry.agents[&cid]
+                        .dispatch
+                        .pending_prompts
+                        .is_empty()
+                );
             }
-            if queued_first {
-                queue(&mut h, &id, "background queued input");
-            }
-            if mode != "idle" {
-                h.handle_wait_tool_call(&cid, &call, ToolName::new("wait"))
-                    .expect("wait");
-            }
-            if !queued_first {
-                queue(&mut h, &id, "background queued input");
-            }
-            h.process_notification_delivery_deadlines_at(Instant::now() + Duration::from_secs(60));
-            assert_eq!(tool_result_count(&h, call.id.as_str()), 0, "{mode}");
-            assert_eq!(
-                event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
-                before,
-                "{mode}"
-            );
-            assert_eq!(h.next_notification_delivery_deadline(), None, "{mode}");
-            submit_with_delivery(
-                &mut h,
-                &id,
-                "immediate input",
-                tau_proto::UiPromptDelivery::Delay(Duration::ZERO),
-            );
-            if mode != "idle" {
-                assert_eq!(tool_result_count(&h, call.id.as_str()), 1, "{mode}");
-            }
-            assert_eq!(
-                event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
-                before + 1,
-                "{mode}"
-            );
-            assert!(h.wait_call_is_backgrounded_for_test(&"queued-background".into()));
-            assert!(
-                h.agent_runtime.agent_registry.agents[&cid]
-                    .dispatch
-                    .pending_prompts
-                    .is_empty()
-            );
         }
     }
 }
@@ -441,7 +602,13 @@ fn queue_prompt_consumed_input_does_not_reactivate_on_restart() {
         let mut h = quiet_provider_harness(td.path()).expect("harness");
         let cid = ensure_test_user_agent(&mut h);
         let id = durable_agent_id_for_conversation(&h, &cid);
-        queue(&mut h, &id, "consume before restart");
+        submit_with_delivery(
+            &mut h,
+            &id,
+            "consume before restart",
+            tau_proto::UiPromptDelivery::Delay(Duration::MAX),
+        );
+        flush(&mut h, &id);
         let prompt = read_nth_prompt_created(&h, 0);
         h.handle_provider_response_finished(provider_text_response(
             &prompt.agent_prompt_id,

@@ -414,6 +414,55 @@ fn explicit_creation_stages_exactly_one_pending_request() {
     );
 }
 
+/// Empty Ctrl+Enter in the new-agent composer must not construct or stage a
+/// create request. The next real input must still be free to create an agent.
+#[test]
+fn empty_submit_in_create_composer_does_not_stage_request() {
+    let (term, handle, input_tx) = tau_cli_term_raw::Term::new_virtual(
+        80,
+        24,
+        "> ",
+        Box::new(std::io::sink()),
+        tau_cli_term::CursorShape::Bar,
+    );
+    let routing = routing_state(
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Default::default())),
+        Arc::new(Mutex::new(Default::default())),
+    );
+    routing.set_target(UiTarget::Creating);
+    input_tx
+        .send(tau_cli_term_raw::RawEvent::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::CONTROL,
+        )))
+        .expect("empty submit");
+    let tau_cli_term_raw::Event::Line(text, _) = term.get_next_event().expect("line") else {
+        panic!("expected submitted line");
+    };
+    let request = route_create_submission(&routing, &handle, &text, || {
+        panic!("empty input must not construct a create request");
+    })
+    .expect("no-op");
+    assert!(request.is_none());
+    assert!(!routing.has_pending_create());
+    assert_eq!(routing.target(), UiTarget::Creating);
+    let session_id = "session-1".parse().expect("session");
+    assert!(
+        route_create_submission(&routing, &handle, "real input", || {
+            create_user_agent_prompt(
+                &session_id,
+                "engineer",
+                "real input",
+                CreateUserAgentPromptOptions::default(),
+            )
+        })
+        .expect("nonempty create")
+        .is_some()
+    );
+    assert!(routing.has_pending_create());
+}
+
 /// Production create routing stages the exact post-submit revision, suppresses
 /// repeated pending submissions, and preserves both recovery owners.
 #[test]
@@ -454,7 +503,8 @@ fn staged_create_revision_reaches_both_recovery_paths() {
                 CreateUserAgentPromptOptions::default(),
             )
         })
-        .expect("first create route");
+        .expect("first create route")
+        .expect("nonempty create request");
 
         submit_raw_line("later edit");
         let repeated = route_create_submission(routing, &handle, "later edit", || {

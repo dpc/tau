@@ -4609,6 +4609,9 @@ impl<'a> TerminalInputSession<'a> {
         }
         let target = self.ctx.routing.target();
         if matches!(target, UiTarget::InitialOverview | UiTarget::Overview) {
+            if text.is_empty() {
+                return None;
+            }
             self.term.handle().set_buffer(text.to_owned(), text.len());
             self.output
                 .command_feedback("Select an existing agent or use :agent new.");
@@ -4660,12 +4663,15 @@ impl<'a> TerminalInputSession<'a> {
                         },
                     )
                 });
-            if let Err(message) = event {
-                self.output.command_feedback(message);
-                self.update_draft();
-                return None;
+            match event {
+                Ok(Some(request)) => Event::UiCreateAgent(request),
+                Ok(None) => return None,
+                Err(message) => {
+                    self.output.command_feedback(message);
+                    self.update_draft();
+                    return None;
+                }
             }
-            Event::UiCreateAgent(event.expect("create submission result checked"))
         };
         self.invalidate_pending_draft();
         self.ctx
@@ -5314,13 +5320,17 @@ fn submitted_editor_revision(handle: &tau_cli_term::TermHandle) -> u64 {
 
 /// Stages one explicit create submission using the raw terminal's exact
 /// post-submit revision, restoring the submitted text when creation is already
-/// pending or staging fails.
+/// pending or staging fails. Empty submission has no existing target to flush
+/// and returns no request, without consuming staged creation options.
 fn route_create_submission(
     routing: &InputRoutingState,
     handle: &tau_cli_term::TermHandle,
     text: &str,
     make_request: impl FnOnce() -> tau_proto::UiCreateAgent,
-) -> Result<tau_proto::UiCreateAgent, &'static str> {
+) -> Result<Option<tau_proto::UiCreateAgent>, &'static str> {
+    if text.is_empty() {
+        return Ok(None);
+    }
     if routing.has_pending_create() {
         handle.set_buffer(text.to_owned(), text.len());
         return Err("Agent creation is already pending.");
@@ -5331,7 +5341,7 @@ fn route_create_submission(
         handle.set_buffer(text.to_owned(), text.len());
         return Err(message);
     }
-    Ok(request)
+    Ok(Some(request))
 }
 
 const AGENT_SUBCOMMAND_COMPLETIONS: &[(&str, &str)] = &[
@@ -5698,8 +5708,13 @@ fn handle_submitted_line_with_handlers(
 ) -> Result<Option<InputLoopExit>, CliError> {
     let text = line.trim();
     if text.is_empty() {
+        let result = if line.is_empty() && submission == tau_cli_term::PromptSubmission::Submit {
+            handlers.submit_prompt(line, submission)
+        } else {
+            None
+        };
         handlers.finalize_last_submitted_prompt_history();
-        return Ok(None);
+        return Ok(result);
     }
 
     if let Some(redacted) = redact_sensitive_action_line(text) {

@@ -77,6 +77,19 @@ even while unrelated background calls run. Queueing does not create a second
 queue or a new crash-durable acceptance guarantee. UI `submit-prompt` instead
 uses explicit zero delay, including for exact tool waits.
 
+An exactly empty visible-user `submit-prompt` manually flushes already admitted
+pending context without creating a prompt fact or empty provider envelope. Its
+explicit zero-delay advice makes the current selected-branch cohort eligible,
+including queued input, pull-only advice and admitted passive completion notices.
+Future occurrences retain their source policy. With nothing deliverable pending,
+the flush starts no turn. It excludes review-held and unadmitted content,
+off-branch wakes and suppressed tool updates, and does not materialize separate
+restore bookkeeping. Ordinary inference, tool-round and compaction ownership
+still determine the safe delivery cut. Flush admission has the same runtime-only
+dependent-work boundary as other UI interaction publication. Completion previews
+still accept before submitting. Empty queue actions and whitespace-only CLI input
+remain no-ops rather than flushes.
+
 An interrupted background wait remains a successful scheduling result with
 LF-separated `interrupted` and `cause` headers and no payload.
 The `interrupted` value names the typed activating input: `partial_tool_output`,
