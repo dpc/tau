@@ -1988,7 +1988,7 @@ pub(crate) fn agent_context_initialized_block(
             text.push(
                 info,
                 format!(
-                    "\n  {unadvertised_skill_count} other session skill{} available",
+                    "\n  {unadvertised_skill_count} other unadvertised session skill{} available",
                     if unadvertised_skill_count == 1 {
                         ""
                     } else {
