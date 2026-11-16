@@ -1109,6 +1109,16 @@ pub enum BackgroundSupport {
 
 impl BackgroundSupport {
     /// Effective background support when a tool registration omits the field.
+    ///
+    /// The short default gives fast calls a chance to complete natively before
+    /// they become eligible for backgrounding. The reduction from five seconds
+    /// to two shortened the eligibility delay for slower calls. Explicit
+    /// per-tool policies remain authoritative.
+    ///
+    /// Reaching the minimum permits, but does not force, a background
+    /// transition: independently ready input or the separate provisional
+    /// fallback can trigger the transition, subject to the round's existing
+    /// blockers. Fast real completion never waits for this minimum.
     #[must_use]
     pub const fn default_effective() -> Self {
         Self::MinForegroundSeconds(2)

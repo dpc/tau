@@ -130,6 +130,14 @@ Their fallback deadline is dispatch plus the greater of fifteen seconds and the
 declared minimum. The current default minimum is two seconds; the fifteen-second
 fallback does not add a three-second placeholder grace.
 
+The short default gives fast calls a chance to complete natively before they
+become eligible for backgrounding. The reduction from five seconds to two shortened
+the eligibility delay for slower calls; explicit per-tool policies remain
+authoritative. Reaching the minimum permits, but does not force, a transition:
+independently ready input or the separate fallback can trigger the transition,
+subject to the existing round blockers below. Fast real completion never waits for
+the minimum.
+
 Independently ready input may close the whole safely closable round sooner, once
 every unfinished call is eligible for backgrounding. A call's minimum constrains
 its own transition, not unrelated already-safe turns. The oldest fallback may
