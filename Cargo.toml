@@ -14,7 +14,6 @@ members = [
   "crates/tau-delivery-memory",
   "crates/tau-e2e-tests",
   "crates/tau-ext-provider-builtin",
-  "crates/tau-ext-rhai",
   "crates/tau-ext-shell",
   "crates/tau-ext-std-notifications",
   "crates/tau-ext-test-dummy",
@@ -84,7 +83,6 @@ tau-config = { package = "dpc-tau-config", path = "crates/tau-config", version =
 tau-core = { package = "dpc-tau-core", path = "crates/tau-core", version = "=0.3.0" }
 tau-delivery-memory = { package = "dpc-tau-delivery-memory", path = "crates/tau-delivery-memory", version = "=0.3.0" }
 tau-ext-provider-builtin = { package = "dpc-tau-ext-provider-builtin", path = "crates/tau-ext-provider-builtin", version = "=0.3.0" }
-tau-ext-rhai = { package = "dpc-tau-ext-rhai", path = "crates/tau-ext-rhai", version = "=0.3.0" }
 tau-ext-shell = { package = "dpc-tau-ext-shell", path = "crates/tau-ext-shell", version = "=0.3.0" }
 tau-ext-std-notifications = { package = "dpc-tau-ext-std-notifications", path = "crates/tau-ext-std-notifications", version = "=0.3.0" }
 tau-ext-test-dummy = { package = "dpc-tau-ext-test-dummy", path = "crates/tau-ext-test-dummy", version = "=0.3.0" }
@@ -183,7 +181,6 @@ reqwest = { version = "0.12", default-features = false, features = [
   "rustls-tls",
   "zstd",
 ] }
-rhai = { version = "1", default-features = false, features = ["serde", "std"] }
 rustix-openpty = { version = "0.2", default-features = false }
 rustix-v1 = { package = "rustix", version = "1", default-features = false }
 rustls = { version = "0.23", default-features = false, features = [

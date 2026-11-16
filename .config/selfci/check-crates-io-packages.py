@@ -25,7 +25,6 @@ PUBLICATION_ORDER = [
     "dpc-tau-skills",
     "dpc-tau-socket",
     "dpc-tau-term-screen",
-    "dpc-tau-ext-rhai",
     "dpc-tau-ext-std-notifications",
     "dpc-tau-ext-test-dummy",
     "dpc-tau-ext-utils",

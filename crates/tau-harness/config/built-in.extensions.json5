@@ -27,7 +27,7 @@
     },
     {
         name: "std-rhai",
-        suffix: ["component", "ext-rhai"],
+        command: ["tau-ext-rhai"],
         role: "tool",
         enable: false,
         config: {},

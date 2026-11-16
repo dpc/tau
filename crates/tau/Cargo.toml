@@ -18,7 +18,6 @@ workspace = true
 [dependencies]
 tau-cli.workspace = true
 tau-ext-provider-builtin.workspace = true
-tau-ext-rhai.workspace = true
 tau-ext-shell.workspace = true
 tau-ext-std-notifications.workspace = true
 tau-ext-test-dummy.workspace = true

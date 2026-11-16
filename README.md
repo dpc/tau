@@ -105,12 +105,15 @@ These extensions ship in the Tau workspace:
 | [Utilities](crates/tau-ext-utils/) | Timers, reminders, and papercut reporting |
 | [Web search](crates/tau-ext-websearch/) | Generic web search and URL fetching |
 | [Notifications](crates/tau-ext-std-notifications/) | Terminal-facing activity notifications and detached notification commands |
-| [Rhai](crates/tau-ext-rhai/) | Opt-in trusted local scripting |
 
 ### External Tau projects
 
 Tau maintains these extensions in separate repositories. Published projects are
 pinned and re-exported by the Tau flake.
+
+The standalone [Rhai extension](docs/extensions.md#rhai-local-scripting)
+provides opt-in trusted local scripting. Public hosting and a Tau flake
+re-export are pending manual setup.
 
 | Integration | What it provides | Flake package | Source |
 |---|---|---|---|

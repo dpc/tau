@@ -86,7 +86,8 @@ For the system shape and ownership boundaries, see
 describe the extension-facing protocol. The
 [extension configuration guide](docs/extensions.md) covers enabling, replacing,
 and configuring extension processes; the
-[Rhai README](crates/tau-ext-rhai/README.md) covers scripting.
+[Rhai setup guide](docs/extensions.md#rhai-local-scripting) covers the standalone
+scripting extension.
 
 ## Sessions, event logs, and recovery
 

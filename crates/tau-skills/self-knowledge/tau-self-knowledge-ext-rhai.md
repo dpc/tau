@@ -10,6 +10,13 @@ advertise: false
 by default. Scripts receive JSON-shaped event maps matching Serde's event form;
 the extension handles protocol framing.
 
+Install the standalone `tau-ext-rhai` executable on `PATH` before enabling this
+instance. Tau no longer bundles it as a `tau component`; public hosting and the
+Tau flake re-export are pending manual setup. From a standalone source checkout
+obtained separately, run `nix profile install .#tau-ext-rhai`. Tau keeps this skill
+embedded so configuration help remains available even when Rhai is disabled or
+not installed.
+
 ## Configuration
 
 ```yaml

@@ -646,6 +646,70 @@ fn extension_startup_timeout_defaults_and_overrides() {
     );
 }
 
+/// Keeps the standalone Rhai route inert by default and preserves its role,
+/// script configuration, deadline, and ordinary command override behavior.
+#[test]
+fn rhai_external_route_preserves_opt_in_configuration() {
+    let builtins = builtin_extensions();
+    let rhai = builtins
+        .iter()
+        .find(|extension| extension.name == "std-rhai")
+        .expect("configured Rhai extension");
+    assert_eq!(rhai.command, ["tau-ext-rhai"]);
+    assert!(rhai.suffix.is_empty());
+    assert_eq!(rhai.role.as_deref(), Some("tool"));
+    assert!(!rhai.enable);
+    assert!(rhai.require);
+    assert_eq!(rhai.startup_timeout, Duration::from_secs(2));
+    assert_eq!(rhai.config, serde_json::json!({}));
+
+    let mut settings = HarnessSettings::built_in();
+    assert!(
+        !resolve_extensions(&settings, builtin_extensions())
+            .expect("default extensions")
+            .iter()
+            .any(|extension| extension.name == "std-rhai")
+    );
+    let script_config = serde_json::json!({
+        "script": "hooks/demo.rhai",
+        "vars": {"greeting": "hello"},
+        "limits": {"max_operations": 1000000}
+    });
+    settings.extensions.insert(
+        "std-rhai".to_owned(),
+        ExtensionEntry {
+            enable: Some(true),
+            config: Some(script_config.clone()),
+            ..Default::default()
+        },
+    );
+    let resolved = resolve_extensions(&settings, builtin_extensions()).expect("enabled Rhai");
+    let rhai = resolved
+        .iter()
+        .find(|extension| extension.name == "std-rhai")
+        .expect("enabled Rhai route");
+    assert_eq!(rhai.command, "tau-ext-rhai");
+    assert!(rhai.args.is_empty());
+    assert!(rhai.component.is_none());
+    assert_eq!(rhai.role.as_deref(), Some("tool"));
+    assert_eq!(rhai.config, script_config);
+
+    settings
+        .extensions
+        .get_mut("std-rhai")
+        .expect("configured Rhai override")
+        .command = Some(vec!["custom-rhai".to_owned()]);
+    let resolved = resolve_extensions(&settings, builtins).expect("overridden Rhai");
+    let rhai = resolved
+        .iter()
+        .find(|extension| extension.name == "std-rhai")
+        .expect("overridden Rhai route");
+    assert_eq!(rhai.command, "custom-rhai");
+    assert!(rhai.args.is_empty());
+    assert!(rhai.component.is_none());
+    assert_eq!(rhai.config, script_config);
+}
+
 /// Ensures the disabled standard Zulip instance launches the separately
 /// installed executable without retaining the removed Tau component suffix.
 #[test]

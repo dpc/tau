@@ -38,6 +38,49 @@ package does not hot-reload existing agent inventories. When an extension is
 disabled or its guide is unavailable, use Tau's generic configuration guide
 and the owning project's installation documentation.
 
+## Rhai local scripting
+
+`std-rhai` launches the separately installed `tau-ext-rhai` executable from
+`PATH`. It remains disabled by default. The `tau` binary no longer bundles
+Rhai or accepts `tau component ext-rhai`. Existing script configuration, tool
+role, callbacks, subscriptions, interceptions, and direct trusted shell behavior
+are unchanged.
+
+Public source hosting is pending manual setup. Until then, Tau does not pin
+or re-export a Rhai flake input or include a Rhai package in its native
+distribution manifest. Tau's build contains no replacement public URL or
+machine-local dependency. Once hosting exists, pin the standalone source, re-export its
+`tau-ext-rhai` package, and add it to the native distribution manifest using the
+same pattern as the other external extensions.
+
+From a standalone source checkout obtained separately, build and install before
+enabling the extension:
+
+```sh
+nix build .#tau-ext-rhai
+nix profile install .#tau-ext-rhai
+```
+
+For a temporary test, put that build's `result/bin` on the new harness process's
+`PATH`, or set `extensions.std-rhai.command` to the executable path. Installation
+does not enable the extension or restart an existing harness.
+
+```yaml
+extensions:
+  std-rhai:
+    enable: true
+    config:
+      script: "/home/me/.config/tau/hooks/demo.rhai"
+      vars:
+        greeting: "hello"
+```
+
+Relative script paths still use the extension process cwd. Rhai scripts are
+trusted local code, not a sandbox; their direct shell jobs do not use ext-shell
+directory locks. Tau retains the model-loadable `tau-self-knowledge-ext-rhai`
+skill, including script APIs and examples, so configuration help remains
+discoverable while the standalone installation supplies its own copy as data.
+
 ## Tau-state access
 
 Persistent supervised extensions receive the real Tau-state tree recursively
