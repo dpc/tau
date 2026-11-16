@@ -20,13 +20,6 @@
     tau-ext-pim.url = "git+https://radicle.dpc.pw/z4FCuiVzFns5iTquhsYCntZyVWCqi.git?ref=main";
     tau-ext-swarm.url = "git+https://radicle.dpc.pw/z38my9x3Rmn6VYtDMiLKgjK3tRv8o.git?ref=master";
     tau-ext-xmpp.url = "git+https://radicle.dpc.pw/zpN6uwkd6ok9qRAX5yZaF7w8xzDd.git?ref=master";
-    selfci = {
-      url = "git+https://radicle.dpc.pw/z2tDzYbAXxTQEKTGFVwiJPajkbeDU.git";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.flake-utils.follows = "flake-utils";
-      # TODO: temporarily broken because of wild 0.9.0 hackery
-      # inputs.flakebox.follows = "flakebox";
-    };
   };
 
   outputs =
@@ -43,7 +36,6 @@
       tau-ext-telegram,
       tau-ext-xmpp,
       tau-ext-zulip,
-      selfci,
       ...
     }@inputs:
     flake-utils.lib.eachDefaultSystem (
@@ -69,8 +61,6 @@
 
         projectName = "tau";
         cargoCrap = pkgs.callPackage ./nix/pkgs/cargo-crap.nix { };
-        selfciPkg = selfci.packages.${system}.default;
-        selfciMq = selfci.packages.${system}.mq;
         projectSkills = pkgs.callPackage ./nix/pkgs/linked-specs-skills.nix {
           source = linked-specs-skills;
         };
@@ -706,11 +696,9 @@
           NEXTEST_STATUS_LEVEL = "none";
           packages = [
             cargoCrap
-            selfciMq
             pkgs.cargo-nextest
             pkgs.taplo
             pkgs.python3
-            selfciPkg
           ];
           shellHook = ''
             ${projectSkills.install}/bin/install-linked-specs-skills
