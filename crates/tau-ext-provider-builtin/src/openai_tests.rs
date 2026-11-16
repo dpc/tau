@@ -25,6 +25,7 @@ mod finite_families_tests;
 mod finite_login_tests;
 mod image_resolution_tests;
 mod responses_retry_hint_tests;
+mod worker_reconciliation_tests;
 
 /// Shared byte sink used by tests that run tau-client's writer thread.
 #[derive(Clone, Default)]

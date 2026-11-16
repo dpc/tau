@@ -4633,66 +4633,13 @@ where
                     if let Some(observation) = output_cost {
                         observation.finish("dequeued");
                     }
-                    let validated = validate_worker_output_for_commit(
-                        output,
-                        cancel_generation,
-                        self.cancel_generation,
-                        self.input_closed,
-                        &agent_prompt_id,
-                        &self.cancellation,
-                    )?;
-                    if let Some(output) = validated {
-                        if let HarnessInputMessage::Emit(emit) = output.message()
-                            && matches!(
-                                emit.event.as_ref(),
-                                Event::ProviderResponseFinishedReported(_)
-                            )
-                        {
-                            self.provider_admission.finish(&agent_prompt_id);
-                        }
-                        handle.send_prepared(output)?;
-                    }
+                    self.commit_worker_output(output, cancel_generation, &agent_prompt_id, handle)?;
                 }
                 Ok(WorkerMessage::PromptDone) => {
                     self.active_prompts = self.active_prompts.saturating_sub(1);
                 }
                 Ok(WorkerMessage::CompactRouteUnavailable { identity }) => {
-                    let mut profiles = self.load_all_profiles(handle)?;
-                    let observes_oauth_refresh = profiles
-                        .providers
-                        .values()
-                        .any(|profile| matches!(profile, BuiltinProviderProfile::Chatgpt(_)));
-                    for model in compact_identity_models(&profiles) {
-                        if let Some(PromptBackend::Responses(config)) = resolve_prompt_backend(
-                            &model,
-                            &mut profiles,
-                            &mut self.oauth_refresh_rejections,
-                            self.codex_runtime.network(),
-                            self.extension_data_client.as_ref(),
-                        ) {
-                            self.compact_profile_identities
-                                .insert(model.provider, config.inference_identity());
-                        }
-                    }
-                    self.observe_all_oauth_resolutions(observes_oauth_refresh, handle)?;
-                    if compact_negative_identity_is_owned(
-                        identity,
-                        &self.compact_profile_identities,
-                    ) {
-                        let changed = self.unavailable_compact_identities.insert(identity);
-                        if !changed {
-                            continue;
-                        }
-                        let mut models = models_for_profiles(&profiles);
-                        apply_compact_route_downgrades(
-                            &mut models,
-                            &self.compact_profile_identities,
-                            &self.unavailable_compact_identities,
-                        );
-                        self.emit_model_declaration(models, handle)?;
-                    } else {
-                        self.codex_runtime.retire_compact_identity(identity);
-                    }
+                    self.reconcile_unavailable_compact_route(identity, handle)?;
                 }
                 Ok(WorkerMessage::PrewarmDone {
                     key,
@@ -4711,26 +4658,12 @@ where
                     canonical_unauthorized,
                     terminal_backend,
                 }) => {
-                    if terminal_backend.is_some() {
-                        job.observed_backend = terminal_backend;
-                    }
-                    if self.input_closed
-                        || job.cancel_generation != self.cancel_generation
-                        || self.cancellation.is_canceled(&job.agent_prompt_id)
-                    {
-                        self.cancellation.take_canceled(&job.agent_prompt_id);
-                        finish_receipt_canceled(&mut job.receipt_observation);
-                        self.finish_canceled_job(&job, handle)?;
-                        continue;
-                    }
-                    if canonical_unauthorized && let Some(identity) = job.profile_identity {
-                        self.oauth_refresh_rejections
-                            .record_unauthorized(job.prompt.model.provider.clone(), identity);
-                    }
-                    self.report_finite_failure(
+                    self.reconcile_worker_failure(
                         &mut job,
                         &decision,
                         live_detail.as_ref().map(|detail| detail.as_str()),
+                        canonical_unauthorized,
+                        terminal_backend,
                         handle,
                     )?;
                 }
@@ -4755,38 +4688,16 @@ where
                     fetch_start_sequence,
                     observed_at_unix_ms,
                     result,
-                }) => match result {
-                    Ok(snapshot) => {
-                        let refresh_provider = provider.clone();
-                        let refresh_epoch = profile_epoch.clone();
-                        if let Some(event) = self.quota.finish_fetch(
-                            provider,
-                            profile_epoch,
-                            fetch_start_sequence,
-                            snapshot,
-                            observed_at_unix_ms,
-                        ) {
-                            handle.send(quota_report_message(event))?;
-                            let delay = self.quota.refresh_delay(&refresh_provider);
-                            self.schedule_quota_refresh(refresh_provider, refresh_epoch, delay);
-                        } else if self.quota.epoch_matches(&refresh_provider, &refresh_epoch) {
-                            let delay = self.quota.failure_delay(&refresh_provider);
-                            self.schedule_quota_refresh(refresh_provider, refresh_epoch, delay);
-                        }
-                    }
-                    Err(error) => {
-                        self.quota.fail_fetch(&provider, &profile_epoch);
-                        tracing::debug!(
-                            target: LOG_TARGET,
-                            provider = %provider,
-                            "quota reconciliation unavailable: {error}"
-                        );
-                        if self.quota.epoch_matches(&provider, &profile_epoch) {
-                            let delay = self.quota.failure_delay(&provider);
-                            self.schedule_quota_refresh(provider, profile_epoch, delay);
-                        }
-                    }
-                },
+                }) => {
+                    self.reconcile_quota_fetch(
+                        provider,
+                        profile_epoch,
+                        fetch_start_sequence,
+                        observed_at_unix_ms,
+                        result,
+                        handle,
+                    )?;
+                }
                 Ok(WorkerMessage::QuotaRefreshDue {
                     provider,
                     profile_epoch,
@@ -4802,6 +4713,157 @@ where
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => return Ok(()),
             }
         }
+    }
+
+    /// Arbitrates cancellation before committing a measured worker frame and
+    /// releasing admission for its accepted terminal.
+    fn commit_worker_output(
+        &mut self,
+        output: tau_client::PeerOutput,
+        cancel_generation: u64,
+        agent_prompt_id: &tau_proto::AgentPromptId,
+        handle: &ClientHandle,
+    ) -> ClientResult<()> {
+        let validated = validate_worker_output_for_commit(
+            output,
+            cancel_generation,
+            self.cancel_generation,
+            self.input_closed,
+            agent_prompt_id,
+            &self.cancellation,
+        )?;
+        if let Some(output) = validated {
+            if let HarnessInputMessage::Emit(emit) = output.message()
+                && matches!(
+                    emit.event.as_ref(),
+                    Event::ProviderResponseFinishedReported(_)
+                )
+            {
+                self.provider_admission.finish(agent_prompt_id);
+            }
+            handle.send_prepared(output)?;
+        }
+        Ok(())
+    }
+
+    /// Reloads current profile ownership before publishing a native-compaction
+    /// downgrade; duplicate observations do not republish, and stale ones
+    /// retire.
+    fn reconcile_unavailable_compact_route(
+        &mut self,
+        identity: InferenceProfileIdentity,
+        handle: &ClientHandle,
+    ) -> ClientResult<()> {
+        let mut profiles = self.load_all_profiles(handle)?;
+        let observes_oauth_refresh = profiles
+            .providers
+            .values()
+            .any(|profile| matches!(profile, BuiltinProviderProfile::Chatgpt(_)));
+        for model in compact_identity_models(&profiles) {
+            if let Some(PromptBackend::Responses(config)) = resolve_prompt_backend(
+                &model,
+                &mut profiles,
+                &mut self.oauth_refresh_rejections,
+                self.codex_runtime.network(),
+                self.extension_data_client.as_ref(),
+            ) {
+                self.compact_profile_identities
+                    .insert(model.provider, config.inference_identity());
+            }
+        }
+        self.observe_all_oauth_resolutions(observes_oauth_refresh, handle)?;
+        if compact_negative_identity_is_owned(identity, &self.compact_profile_identities) {
+            let changed = self.unavailable_compact_identities.insert(identity);
+            if !changed {
+                return Ok(());
+            }
+            let mut models = models_for_profiles(&profiles);
+            apply_compact_route_downgrades(
+                &mut models,
+                &self.compact_profile_identities,
+                &self.unavailable_compact_identities,
+            );
+            self.emit_model_declaration(models, handle)?;
+        } else {
+            self.codex_runtime.retire_compact_identity(identity);
+        }
+        Ok(())
+    }
+
+    /// Gives cancellation precedence over a finite worker failure while
+    /// retaining the backend reached by the attempt for its terminal report.
+    fn reconcile_worker_failure(
+        &mut self,
+        job: &mut PromptJob,
+        decision: &RetryDecision,
+        live_detail: Option<&str>,
+        canonical_unauthorized: bool,
+        terminal_backend: Option<ProviderBackend>,
+        handle: &ClientHandle,
+    ) -> ClientResult<()> {
+        if terminal_backend.is_some() {
+            job.observed_backend = terminal_backend;
+        }
+        if self.input_closed
+            || job.cancel_generation != self.cancel_generation
+            || self.cancellation.is_canceled(&job.agent_prompt_id)
+        {
+            self.cancellation.take_canceled(&job.agent_prompt_id);
+            finish_receipt_canceled(&mut job.receipt_observation);
+            self.finish_canceled_job(job, handle)?;
+            return Ok(());
+        }
+        if canonical_unauthorized && let Some(identity) = job.profile_identity {
+            self.oauth_refresh_rejections
+                .record_unauthorized(job.prompt.model.provider.clone(), identity);
+        }
+        self.report_finite_failure(job, decision, live_detail, handle)
+    }
+
+    /// Publishes a full quota result and schedules its next refresh only while
+    /// the captured profile epoch still owns the observation.
+    fn reconcile_quota_fetch(
+        &mut self,
+        provider: ProviderName,
+        profile_epoch: tau_proto::ProviderQuotaEpoch,
+        fetch_start_sequence: tau_proto::ProviderQuotaSequence,
+        observed_at_unix_ms: UnixMillis,
+        result: Result<tau_provider_codex::FullQuotaSnapshot, tau_provider_codex::UsageFetchError>,
+        handle: &ClientHandle,
+    ) -> ClientResult<()> {
+        match result {
+            Ok(snapshot) => {
+                let refresh_provider = provider.clone();
+                let refresh_epoch = profile_epoch.clone();
+                if let Some(event) = self.quota.finish_fetch(
+                    provider,
+                    profile_epoch,
+                    fetch_start_sequence,
+                    snapshot,
+                    observed_at_unix_ms,
+                ) {
+                    handle.send(quota_report_message(event))?;
+                    let delay = self.quota.refresh_delay(&refresh_provider);
+                    self.schedule_quota_refresh(refresh_provider, refresh_epoch, delay);
+                } else if self.quota.epoch_matches(&refresh_provider, &refresh_epoch) {
+                    let delay = self.quota.failure_delay(&refresh_provider);
+                    self.schedule_quota_refresh(refresh_provider, refresh_epoch, delay);
+                }
+            }
+            Err(error) => {
+                self.quota.fail_fetch(&provider, &profile_epoch);
+                tracing::debug!(
+                    target: LOG_TARGET,
+                    provider = %provider,
+                    "quota reconciliation unavailable: {error}"
+                );
+                if self.quota.epoch_matches(&provider, &profile_epoch) {
+                    let delay = self.quota.failure_delay(&provider);
+                    self.schedule_quota_refresh(provider, profile_epoch, delay);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Reconciles a due quota refresh only while its profile epoch and
