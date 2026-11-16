@@ -255,8 +255,11 @@ enum ClaimScanFailure {
     ValidateClaim(io::ErrorKind),
     /// Testing one claim file's ownership lock failed with this I/O category.
     LockClaim(io::ErrorKind),
-    /// Decoding one contended claim failed with this I/O category.
-    ReadClaim(io::ErrorKind),
+    /// Reading one contended claim failed before decode retries were
+    /// applicable.
+    ReadClaim(ClaimReadFailure),
+    /// Decoding remained invalid after the bounded initial-publication grace.
+    DecodeAfterPublicationGrace(ClaimReadFailure),
     /// A contended claim's record did not match its deterministic filename.
     ClaimKeyMismatch,
     /// More than one contended claim asserted the same session identity.
@@ -293,6 +296,12 @@ impl std::fmt::Display for ClaimScanFailure {
             }
             Self::ReadClaim(kind) => {
                 write!(formatter, "claim record validation failed ({kind})")
+            }
+            Self::DecodeAfterPublicationGrace(kind) => {
+                write!(
+                    formatter,
+                    "claim record remained invalid after publication grace ({kind})"
+                )
             }
             Self::ClaimKeyMismatch => {
                 formatter.write_str("claim record does not match its deterministic filename")
@@ -702,28 +711,86 @@ fn validate_path_identity(path: &Path, expected: FileIdentity) -> io::Result<()>
     Ok(())
 }
 
-fn read_claim(file: &mut File) -> io::Result<ClaimRecord> {
-    if file.metadata()?.len() > MAX_CLAIM_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "runtime claim record is too large",
-        ));
+/// Content-free causes retain only code-owned labels and standard I/O kinds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ClaimReadFailure {
+    /// Inspecting the open file failed.
+    Metadata(io::ErrorKind),
+    /// Rewinding the open file failed.
+    Seek(io::ErrorKind),
+    /// Reading the bounded record failed.
+    Read(io::ErrorKind),
+    /// The record exceeded the fixed byte budget.
+    TooLarge,
+    /// The decoded schema version is not supported.
+    UnsupportedVersion,
+    /// JSON grammar was invalid.
+    JsonSyntax,
+    /// JSON input ended before a complete value was decoded.
+    JsonIncomplete,
+    /// Typed deserialization rejected the record.
+    ///
+    /// Missing fields, wrong types, duplicate fields, and invalid identities
+    /// stay grouped: distinguishing them would require parsing serde prose or
+    /// changing the parser, neither of which is necessary for safe diagnostics.
+    TypedData,
+}
+
+impl ClaimReadFailure {
+    fn is_decode(self) -> bool {
+        matches!(
+            self,
+            Self::JsonSyntax | Self::JsonIncomplete | Self::TypedData
+        )
     }
-    file.seek(SeekFrom::Start(0))?;
+}
+
+impl std::fmt::Display for ClaimReadFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Metadata(kind) => write!(formatter, "metadata I/O: {kind}"),
+            Self::Seek(kind) => write!(formatter, "seek I/O: {kind}"),
+            Self::Read(kind) => write!(formatter, "read I/O: {kind}"),
+            Self::TooLarge => formatter.write_str("record too large"),
+            Self::UnsupportedVersion => formatter.write_str("unsupported schema version"),
+            Self::JsonSyntax => formatter.write_str("JSON syntax"),
+            Self::JsonIncomplete => formatter.write_str("incomplete JSON input"),
+            Self::TypedData => formatter.write_str("typed schema/data rejection"),
+        }
+    }
+}
+
+fn read_claim(file: &mut File) -> Result<ClaimRecord, ClaimReadFailure> {
+    use serde_json::error::Category;
+
+    if file
+        .metadata()
+        .map_err(|error| ClaimReadFailure::Metadata(error.kind()))?
+        .len()
+        > MAX_CLAIM_BYTES
+    {
+        return Err(ClaimReadFailure::TooLarge);
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|error| ClaimReadFailure::Seek(error.kind()))?;
     let mut bytes = Vec::new();
-    file.take(MAX_CLAIM_BYTES + 1).read_to_end(&mut bytes)?;
+    file.take(MAX_CLAIM_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| ClaimReadFailure::Read(error.kind()))?;
     if bytes.len() as u64 > MAX_CLAIM_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "runtime claim record is too large",
-        ));
+        return Err(ClaimReadFailure::TooLarge);
     }
-    let record: ClaimRecord = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    let record: ClaimRecord =
+        serde_json::from_slice(&bytes).map_err(|error| match error.classify() {
+            Category::Syntax => ClaimReadFailure::JsonSyntax,
+            Category::Eof => ClaimReadFailure::JsonIncomplete,
+            Category::Data => ClaimReadFailure::TypedData,
+            Category::Io => {
+                ClaimReadFailure::Read(error.io_error_kind().unwrap_or(io::ErrorKind::Other))
+            }
+        })?;
     if record.version != CLAIM_VERSION {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unsupported runtime claim version",
-        ));
+        return Err(ClaimReadFailure::UnsupportedVersion);
     }
     Ok(record)
 }
@@ -740,7 +807,7 @@ fn read_contended_claim_until(
         }
         match read_claim(file) {
             Ok(record) => return Ok(record),
-            Err(error) if is_claim_decode_error(&error) && Instant::now() < retry_deadline => {
+            Err(error) if error.is_decode() && Instant::now() < retry_deadline => {
                 #[cfg(test)]
                 if let Some(barriers) = TEST_CLAIM_READ_RETRY_BARRIERS
                     .lock()
@@ -755,15 +822,12 @@ fn read_contended_claim_until(
                         .min(retry_deadline.saturating_duration_since(Instant::now())),
                 );
             }
-            Err(error) => return Err(ClaimScanFailure::ReadClaim(error.kind())),
+            Err(error) if error.is_decode() => {
+                return Err(ClaimScanFailure::DecodeAfterPublicationGrace(error));
+            }
+            Err(error) => return Err(ClaimScanFailure::ReadClaim(error)),
         }
     }
-}
-
-fn is_claim_decode_error(error: &io::Error) -> bool {
-    error
-        .get_ref()
-        .is_some_and(|source| source.downcast_ref::<serde_json::Error>().is_some())
 }
 
 /// Resolves one exact running session to its deterministic socket stem.
@@ -1820,8 +1884,14 @@ fn receive_claim_scan(
     };
     result.map_err(|failure| {
         cancelled.store(true, Ordering::Release);
+        let guidance = match failure {
+            ClaimScanFailure::ReadClaim(_) | ClaimScanFailure::DecodeAfterPublicationGrace(_) => {
+                "; the contended claim remains owned; discovery stopped conservatively; retain this category and investigate the owning Tau process/build through an authorized route"
+            }
+            _ => "",
+        };
         io::Error::other(format!(
-            "could not list every running session claim: {failure}"
+            "could not list every running session claim: {failure}{guidance}"
         ))
     })
 }

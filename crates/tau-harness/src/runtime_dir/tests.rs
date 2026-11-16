@@ -345,7 +345,7 @@ fn contended_claim_scan_rejects_permanently_malformed_record() {
 
     assert_eq!(
         list_running_claim_records().expect_err("malformed claim must fail"),
-        ClaimScanFailure::ReadClaim(io::ErrorKind::Other)
+        ClaimScanFailure::DecodeAfterPublicationGrace(ClaimReadFailure::JsonIncomplete)
     );
 }
 
@@ -1076,8 +1076,18 @@ fn claim_scan_failures_render_safe_actionable_categories() {
             "could not test a claim file lock (unsupported)",
         ),
         (
-            ClaimScanFailure::ReadClaim(io::ErrorKind::InvalidData),
-            "claim record validation failed (invalid data)",
+            ClaimScanFailure::ReadClaim(ClaimReadFailure::Read(io::ErrorKind::Other)),
+            "claim record validation failed (read I/O: other error)",
+        ),
+        (
+            ClaimScanFailure::ReadClaim(ClaimReadFailure::Metadata(
+                io::ErrorKind::PermissionDenied,
+            )),
+            "claim record validation failed (metadata I/O: permission denied)",
+        ),
+        (
+            ClaimScanFailure::ReadClaim(ClaimReadFailure::Seek(io::ErrorKind::Unsupported)),
+            "claim record validation failed (seek I/O: unsupported)",
         ),
         (
             ClaimScanFailure::ClaimKeyMismatch,
@@ -1706,7 +1716,163 @@ fn claim_record_byte_limit_is_inclusive_and_bounded() {
             .len(),
         MAX_CLAIM_BYTES + 1
     );
-    assert!(read_claim(&mut claim.file).is_err());
+    assert_eq!(read_claim(&mut claim.file), Err(ClaimReadFailure::TooLarge));
+}
+
+/// Strict listing retains useful content-free causes without exposing claim
+/// values or serde's value-bearing error messages, and leaves ownership intact.
+#[test]
+fn strict_claim_listing_reports_safe_read_and_decode_causes() {
+    let _serial = TEST_DISCOVERY_SERIAL.lock().expect("discovery serial lock");
+    let root = bounded_runtime_root();
+    let _override = override_runtime_dir(root.path());
+    let id = session("private-claim-sentinel");
+    let mut claim = claim_session(root.path(), &id).expect("claim session");
+    let base = serde_json::to_value(&claim.record).expect("claim value");
+    let mut wrong_type = base.clone();
+    wrong_type["peer_entrypoint"] = serde_json::json!("private-value-sentinel");
+    let mut missing = base.clone();
+    missing
+        .as_object_mut()
+        .expect("object")
+        .remove("session_id");
+    let mut invalid_identity = base.clone();
+    invalid_identity["session_id"] = serde_json::json!("private/identity-sentinel");
+    let mut version = base.clone();
+    version["version"] = serde_json::json!(CLAIM_VERSION + 1);
+    let cases = [
+        (
+            b"{\"private-value-sentinel\":]".to_vec(),
+            ClaimReadFailure::JsonSyntax,
+        ),
+        (
+            b"{\"private-value-sentinel\":".to_vec(),
+            ClaimReadFailure::JsonIncomplete,
+        ),
+        (
+            serde_json::to_vec(&wrong_type).expect("wrong type"),
+            ClaimReadFailure::TypedData,
+        ),
+        (
+            serde_json::to_vec(&missing).expect("missing field"),
+            ClaimReadFailure::TypedData,
+        ),
+        (
+            serde_json::to_vec(&invalid_identity).expect("invalid identity"),
+            ClaimReadFailure::TypedData,
+        ),
+        (
+            serde_json::to_vec(&version).expect("version"),
+            ClaimReadFailure::UnsupportedVersion,
+        ),
+        (
+            vec![b' '; MAX_CLAIM_BYTES as usize + 1],
+            ClaimReadFailure::TooLarge,
+        ),
+    ];
+    for (bytes, cause) in cases {
+        claim.file.set_len(0).expect("truncate");
+        claim.file.rewind().expect("rewind");
+        claim
+            .file
+            .write_all(&bytes)
+            .expect("write synthetic record");
+        claim.file.flush().expect("flush");
+        assert_eq!(read_claim(&mut claim.file), Err(cause));
+        let error = list_running_sessions().expect_err("strict listing must reject");
+        let rendered = error.to_string();
+        assert!(rendered.contains(&cause.to_string()), "{rendered}");
+        assert_eq!(
+            rendered.contains("after publication grace"),
+            cause.is_decode()
+        );
+        assert!(rendered.contains("claim remains owned"));
+        assert!(rendered.contains("discovery stopped conservatively"));
+        assert!(rendered.contains("authorized route"));
+        for sensitive in [
+            "private-",
+            id.as_str(),
+            root.path().to_str().expect("root"),
+            &session_key(&id),
+            "line ",
+            "column ",
+        ] {
+            assert!(!rendered.contains(sensitive), "{rendered}");
+        }
+        let lock_test = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&claim.claim_path)
+            .expect("open held claim");
+        assert_eq!(
+            fs2::FileExt::try_lock_exclusive(&lock_test)
+                .expect_err("still owned")
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+/// Ordinary read failures do not masquerade as decode/grace failures, and the
+/// total deadline and cancellation remain authoritative over decode retries.
+#[test]
+fn claim_read_io_deadline_and_cancellation_stay_distinct() {
+    let root = bounded_runtime_root();
+    let path = root.path().join("synthetic-record");
+    let mut file = File::create(&path).expect("write-only file");
+    let failure = read_claim(&mut file).expect_err("not readable");
+    assert!(matches!(failure, ClaimReadFailure::Read(_)));
+    assert_eq!(
+        read_contended_claim_until(
+            &mut file,
+            Instant::now() + Duration::from_secs(1),
+            &AtomicBool::new(false)
+        ),
+        Err(ClaimScanFailure::ReadClaim(failure))
+    );
+    for (deadline, cancelled) in [
+        (Instant::now(), false),
+        (Instant::now() + Duration::from_secs(1), true),
+    ] {
+        assert_eq!(
+            read_contended_claim_until(&mut file, deadline, &AtomicBool::new(cancelled)),
+            Err(ClaimScanFailure::DeadlineExpired)
+        );
+    }
+    let mut readable = File::open(&path).expect("read empty record");
+    assert_eq!(
+        read_contended_claim_until(
+            &mut readable,
+            Instant::now() + Duration::from_millis(10),
+            &AtomicBool::new(false),
+        ),
+        Err(ClaimScanFailure::DeadlineExpired)
+    );
+}
+
+/// Classifying serde failures must not tighten unknown-field acceptance or
+/// loosen rejection of duplicate known fields.
+#[test]
+fn claim_read_classification_preserves_field_acceptance() {
+    let root = bounded_runtime_root();
+    let _override = override_runtime_dir(root.path());
+    let mut claim = claim_session(root.path(), &session("field-acceptance")).expect("claim");
+    let mut extended = serde_json::to_value(&claim.record).expect("record value");
+    extended["unknown"] = serde_json::json!({"private-value-sentinel": true});
+    let extended = serde_json::to_vec(&extended).expect("extended record");
+    claim.file.write_all(&extended).expect("write extended");
+    assert_eq!(read_claim(&mut claim.file), Ok(claim.record.clone()));
+
+    let mut duplicate = serde_json::to_vec(&claim.record).expect("record");
+    duplicate.pop();
+    duplicate.extend_from_slice(b",\"peer_entrypoint\":false}");
+    claim.file.set_len(0).expect("truncate");
+    claim.file.rewind().expect("rewind");
+    claim.file.write_all(&duplicate).expect("write duplicate");
+    assert_eq!(
+        read_claim(&mut claim.file),
+        Err(ClaimReadFailure::TypedData)
+    );
 }
 
 /// Thread-scoped runtime overrides remain independent across overlapping
