@@ -14,6 +14,7 @@ mod memory;
 mod record_log;
 mod semantic_persistence;
 mod session;
+pub mod session_detach;
 mod session_store;
 mod tool_registry;
 
@@ -51,7 +52,7 @@ pub use semantic_persistence::{
     PersistenceCapacityPressure, PersistenceFailure, PersistenceFailureKind, PersistenceGeneration,
     PersistenceLease, PersistenceOperationalStatus, PersistenceUsage, PreparedAgentStream,
     PreparedSessionStreams, SemanticPersistenceOwner, SessionPreparationMode,
-    SessionPreparationStatus, StreamIdentity,
+    SessionPreparationStatus, SessionStartupAdmission, StreamIdentity,
 };
 pub use session::{
     ActiveProviderWindow, AgentEntry, AgentEventParent, AgentEventValidationError,

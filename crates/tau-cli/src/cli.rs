@@ -208,6 +208,12 @@ pub enum Command {
         )]
         create_or_existing: bool,
 
+        /// Discard this session on startup if its journals are unmarked legacy
+        /// or were created by an older wire-protocol major. Preserves shared
+        /// agents.
+        #[arg(long, requires = "create_or_existing", conflicts_with_all = ["create", "existing"])]
+        reset_incompatible_session: bool,
+
         /// Read one literal bootstrap prompt from this UTF-8 file after
         /// startup.
         ///

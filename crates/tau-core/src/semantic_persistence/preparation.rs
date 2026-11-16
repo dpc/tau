@@ -26,6 +26,20 @@ pub enum SessionPreparationStatus {
     Created,
     /// The preparation validated and resumed existing canonical state.
     Resumed,
+    /// A selected incompatible generation was detached before fresh creation.
+    Reset {
+        /// Original writer revision, or absent for recognized legacy state.
+        previous_protocol: Option<tau_proto::ProtocolVersion>,
+    },
+}
+
+/// Selected-session startup admission, performed before any agent rehydration.
+#[derive(Clone, Debug)]
+pub struct SessionStartupAdmission {
+    /// Shared agent root to inspect only for this session's loaded members.
+    pub agents_dir: std::path::PathBuf,
+    /// Explicit operator permission to discard legacy or older-major sessions.
+    pub reset_incompatible: bool,
 }
 
 /// Strictly recovered existing durable agent stream.
@@ -93,6 +107,8 @@ pub(crate) enum WorkerCommand {
         restore: Arc<LeaseIdentity>,
         /// New-versus-resume manifest authority.
         mode: SessionPreparationMode,
+        /// Optional selected-session preflight and reset authority.
+        startup: Option<SessionStartupAdmission>,
         /// Bounded reply channel.
         reply: SyncSender<Result<PreparationResult, PersistenceAdmissionError>>,
     },

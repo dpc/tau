@@ -187,6 +187,7 @@ fn serve_requires_exactly_one_explicit_session_mode() {
             create: false,
             existing: true,
             create_or_existing: false,
+            reset_incompatible_session: false,
             bootstrap_prompt_file: None,
             bootstrap_id: None,
             mirror_extension_stderr: false,
@@ -201,6 +202,7 @@ fn serve_requires_exactly_one_explicit_session_mode() {
             create: true,
             existing: false,
             create_or_existing: false,
+            reset_incompatible_session: false,
             bootstrap_prompt_file: None,
             bootstrap_id: None,
             mirror_extension_stderr: false,
@@ -215,6 +217,7 @@ fn serve_requires_exactly_one_explicit_session_mode() {
             create: false,
             existing: false,
             create_or_existing: true,
+            reset_incompatible_session: false,
             bootstrap_prompt_file: None,
             bootstrap_id: None,
             mirror_extension_stderr: false,
@@ -401,4 +404,40 @@ fn agent_unload_help_documents_operator_safety_contract() {
     assert!(help.contains("without deleting its transcript or session history"));
     assert!(help.contains("indeterminate"));
     assert!(help.contains("retrying the same session and agent is safe"));
+}
+/// Reset permission is deliberately limited to explicit fixed-session
+/// create-or-existing startup, not attachment, strict resume, or fresh
+/// allocation.
+#[test]
+fn incompatible_session_reset_requires_create_or_existing() {
+    let parsed = Cli::try_parse_from([
+        "tau",
+        "serve",
+        "--session",
+        "bot",
+        "--create-or-existing",
+        "--reset-incompatible-session",
+    ])
+    .expect("persistent bot startup");
+    assert!(matches!(
+        parsed.command,
+        Some(super::Command::Serve {
+            reset_incompatible_session: true,
+            ..
+        })
+    ));
+    for mode in ["--create", "--existing"] {
+        assert!(
+            Cli::try_parse_from([
+                "tau",
+                "serve",
+                "--session",
+                "bot",
+                mode,
+                "--reset-incompatible-session"
+            ])
+            .is_err()
+        );
+    }
+    assert!(Cli::try_parse_from(["tau", "attach", "bot", "--reset-incompatible-session"]).is_err());
 }

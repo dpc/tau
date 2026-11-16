@@ -1,21 +1,16 @@
 //! Best-effort cleanup of old per-session state directories.
 
-use std::ffi as path_std_ffi;
-
 #[cfg(test)]
 mod tests;
-use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fs2::FileExt as _;
 use tau_core::SessionMeta;
+use tau_core::session_detach::{detach_session_dir, detached_sessions_dir};
 use tau_proto::SessionId;
-
-static CLEANUP_PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct SessionCandidate {
     /// Valid session identifier from the direct child name.
@@ -187,21 +182,26 @@ pub(crate) fn cleanup_old_sessions_with_hooks(
             continue;
         }
 
-        let (detached_path, durability) =
-            match detach_session_dir(&sessions_dir, &path, &session_id, &mut sync_directory) {
-                Ok(detached) => detached,
-                Err(error) => {
-                    summary.failures += 1;
-                    tracing::warn!(
-                        target: "tau_harness::session_cleanup",
-                        session_id = %session_id,
-                        path = %path.display(),
-                        %error,
-                        "failed to detach old session directory"
-                    );
-                    continue;
-                }
-            };
+        let (detached_path, durability) = match detach_session_dir(
+            &sessions_dir,
+            &path,
+            &session_id,
+            &candidate.directory_metadata,
+            &mut sync_directory,
+        ) {
+            Ok(detached) => detached,
+            Err(error) => {
+                summary.failures += 1;
+                tracing::warn!(
+                    target: "tau_harness::session_cleanup",
+                    session_id = %session_id,
+                    path = %path.display(),
+                    %error,
+                    "failed to detach old session directory"
+                );
+                continue;
+            }
+        };
         summary.detached += 1;
         if let Err(error) = durability {
             summary.failures += 1;
@@ -346,47 +346,6 @@ fn try_acquire_existing_cleanup_lock(path: &Path) -> io::Result<Option<File>> {
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
         Err(error) => Err(error),
     }
-}
-
-fn detach_session_dir(
-    sessions_dir: &Path,
-    session_path: &Path,
-    session_id: &SessionId,
-    sync_directory: &mut dyn FnMut(&Path) -> io::Result<()>,
-) -> io::Result<(PathBuf, io::Result<()>)> {
-    let cleanup_dir = detached_sessions_dir(sessions_dir);
-    crate::retention_fs::prepare_staging_directory(&cleanup_dir, sync_directory)?;
-    loop {
-        let suffix = CLEANUP_PATH_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let detached_path = cleanup_dir.join(format!(
-            "{}-{}-{suffix}",
-            session_id.as_str(),
-            std::process::id()
-        ));
-        match fs::rename(session_path, &detached_path) {
-            Ok(()) => {
-                let durability = crate::retention_fs::sync_detach_boundary(
-                    sessions_dir,
-                    &cleanup_dir,
-                    sync_directory,
-                );
-                return Ok((detached_path, durability));
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-fn detached_sessions_dir(sessions_dir: &Path) -> PathBuf {
-    let mut name = OsString::from(".");
-    name.push(
-        sessions_dir
-            .file_name()
-            .unwrap_or_else(|| path_std_ffi::OsStr::new("sessions")),
-    );
-    name.push(".cleanup");
-    sessions_dir.with_file_name(name)
 }
 
 /// Finalizes session deletions committed by an earlier successful detach.

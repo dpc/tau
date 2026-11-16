@@ -533,6 +533,13 @@ security, and connection-ownership semantics. Best-effort admission makes no
 compatibility guarantee: actual wire decoding, transport, authentication, and
 delivery failures remain failures. It does not version or migrate journals.
 
+Canonical journals may record their creating writer's wire revision as
+body-independent provenance. The opt-in selected-session startup reset described
+in [SPEC-tau-harness-session-state](../crates/tau-harness/specs/SPEC-tau-harness-session-state.md)
+uses an older wire major as a conservative discard trigger, not as a journal
+format version or proof that replay would fail. It neither changes the wire
+bump policy nor detects persistence-only changes within one wire major.
+
 Socket UI admission additionally returns the harness revision in the existing
 `SessionAccepted` acknowledgement. Protocol 4.0 acknowledgements omit the
 optional field; newer UIs treat absence as lacking later UI controls. This

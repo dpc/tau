@@ -10,6 +10,7 @@ mod backend;
 mod capacity;
 pub(crate) mod fold_memory;
 mod identity;
+mod journal_provenance;
 mod owner;
 mod preparation;
 mod worker;
@@ -17,6 +18,7 @@ mod worker;
 pub use agent_history_prefix::AgentHistoryPrefix;
 pub use capacity::PersistenceCapacity;
 pub use identity::{PersistenceGeneration, PersistenceLease, StreamIdentity};
+pub(crate) use journal_provenance::admit_read_only_agent_journal;
 #[cfg(any(test, feature = "test-persistence"))]
 pub use owner::DurabilityBarrierOutcome;
 pub use owner::{
@@ -27,6 +29,7 @@ pub use owner::{
 pub(crate) use owner::{RetentionCharge, StagedFrame};
 pub use preparation::{
     PreparedAgentStream, PreparedSessionStreams, SessionPreparationMode, SessionPreparationStatus,
+    SessionStartupAdmission,
 };
 pub(crate) use worker::AgentCheckpointCandidate;
 

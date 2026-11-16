@@ -719,6 +719,11 @@ impl AgentStore {
         self.default_persistence.is_ephemeral() || self.ephemeral_agents.contains(agent_id)
     }
 
+    /// Reports whether this store keeps every agent entirely in memory.
+    pub fn is_memory_only(&self) -> bool {
+        self.default_persistence.is_ephemeral()
+    }
+
     fn load_agent_if_needed(&mut self, agent_id: &str) -> Result<(), AgentStoreError> {
         let aid = parse_agent_id_for_store(agent_id)?;
         #[cfg(any(test, feature = "test-persistence"))]
@@ -2031,6 +2036,12 @@ fn load_agent_events(path: &Path) -> Result<Vec<PersistedAgentEvent>, AgentStore
     if !path.exists() {
         return Ok(Vec::new());
     }
+    crate::semantic_persistence::admit_read_only_agent_journal(path).map_err(|source| {
+        AgentStoreError::Read {
+            path: path.to_path_buf(),
+            source,
+        }
+    })?;
     let mut events = Vec::new();
     read_cbor_records(path, |record: PersistedAgentEvent| {
         events.push(record);

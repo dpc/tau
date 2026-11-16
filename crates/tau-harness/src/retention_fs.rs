@@ -3,10 +3,11 @@
 #[cfg(test)]
 mod tests;
 
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::io;
 use std::path::Path;
 
+pub(crate) use tau_core::session_detach::{prepare_staging_directory, sync_detach_boundary};
 /// Opens and synchronizes one exact real directory without following its final
 /// path component.
 pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
@@ -25,45 +26,6 @@ pub(crate) fn sync_directory(path: &Path) -> io::Result<()> {
         ));
     }
     directory.sync_all()
-}
-
-/// Creates or validates a staging directory and durably publishes its own name.
-pub(crate) fn prepare_staging_directory(
-    staging_dir: &Path,
-    sync: &mut dyn FnMut(&Path) -> io::Result<()>,
-) -> io::Result<()> {
-    match fs::symlink_metadata(staging_dir) {
-        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "retention staging root is not a real directory",
-            ));
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(staging_dir)?,
-        Err(error) => return Err(error),
-    }
-    let parent = staging_dir.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "retention staging root has no parent",
-        )
-    })?;
-    sync(parent)?;
-    sync(staging_dir)
-}
-
-/// Commits a cross-directory detach before recursive removal may begin.
-///
-/// Synchronizing the staging parent first prevents durable source removal from
-/// outrunning publication of the restart-finalizable staging name.
-pub(crate) fn sync_detach_boundary(
-    source_parent: &Path,
-    staging_parent: &Path,
-    sync: &mut dyn FnMut(&Path) -> io::Result<()>,
-) -> io::Result<()> {
-    sync(staging_parent)?;
-    sync(source_parent)
 }
 
 /// Recursively removes one staged tree and durably records its disappearance.

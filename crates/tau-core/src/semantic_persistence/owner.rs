@@ -1432,6 +1432,18 @@ impl SemanticPersistenceOwner {
         restore_path: PathBuf,
         mode: SessionPreparationMode,
     ) -> Result<PreparedSessionStreams, PersistenceAdmissionError> {
+        self.prepare_session_for_startup(session_id, ordinary_path, restore_path, mode, None)
+    }
+
+    /// Prepares canonical session streams with optional startup admission.
+    pub(crate) fn prepare_session_for_startup(
+        &self,
+        session_id: tau_proto::SessionId,
+        ordinary_path: PathBuf,
+        restore_path: PathBuf,
+        mode: SessionPreparationMode,
+        startup: Option<super::preparation::SessionStartupAdmission>,
+    ) -> Result<PreparedSessionStreams, PersistenceAdmissionError> {
         let session_lease = self.register(
             StreamIdentity::Session(session_id.clone()),
             ordinary_path,
@@ -1463,6 +1475,7 @@ impl SemanticPersistenceOwner {
                     session: Arc::clone(&session_lease.identity),
                     restore: Arc::clone(&restore_lease.identity),
                     mode,
+                    startup,
                     reply,
                 });
                 true

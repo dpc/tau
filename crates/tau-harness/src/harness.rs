@@ -1895,6 +1895,8 @@ pub(crate) enum HarnessSessionLaunchMode {
     Create,
     /// Resume valid exact-ID state or atomically create absent state.
     CreateOrResume,
+    /// Explicit opt-in reset of legacy or older-major selected session state.
+    CreateOrResetIncompatible,
     /// Strict existing-state resume.
     Resume,
 }
@@ -1921,7 +1923,7 @@ impl HarnessSessionLaunchMode {
     pub(crate) const fn reason(self) -> tau_proto::SessionStartReason {
         match self {
             Self::New | Self::Create => tau_proto::SessionStartReason::Initial,
-            Self::CreateOrResume => {
+            Self::CreateOrResume | Self::CreateOrResetIncompatible => {
                 panic!("create-or-resume must resolve before session initialization")
             }
             Self::Resume => tau_proto::SessionStartReason::Resume,
@@ -1933,7 +1935,9 @@ impl HarnessSessionLaunchMode {
         match self {
             Self::New => tau_core::SessionPreparationMode::New,
             Self::Create => tau_core::SessionPreparationMode::Create,
-            Self::CreateOrResume => tau_core::SessionPreparationMode::CreateOrResume,
+            Self::CreateOrResume | Self::CreateOrResetIncompatible => {
+                tau_core::SessionPreparationMode::CreateOrResume
+            }
             Self::Resume => tau_core::SessionPreparationMode::Resume,
         }
     }
@@ -1941,8 +1945,15 @@ impl HarnessSessionLaunchMode {
     /// Resolves a dynamic preparation mode to one ordinary runtime mode.
     pub(crate) const fn resolve(self, status: tau_core::SessionPreparationStatus) -> Self {
         match (self, status) {
-            (Self::CreateOrResume, tau_core::SessionPreparationStatus::Created) => Self::Create,
-            (Self::CreateOrResume, tau_core::SessionPreparationStatus::Resumed) => Self::Resume,
+            (
+                Self::CreateOrResume | Self::CreateOrResetIncompatible,
+                tau_core::SessionPreparationStatus::Created
+                | tau_core::SessionPreparationStatus::Reset { .. },
+            ) => Self::Create,
+            (
+                Self::CreateOrResume | Self::CreateOrResetIncompatible,
+                tau_core::SessionPreparationStatus::Resumed,
+            ) => Self::Resume,
             _ => self,
         }
     }
@@ -1975,7 +1986,9 @@ impl HarnessSessionLaunch {
         if self.storage_mode.is_ephemeral()
             && matches!(
                 self.mode,
-                HarnessSessionLaunchMode::Create | HarnessSessionLaunchMode::CreateOrResume
+                HarnessSessionLaunchMode::Create
+                    | HarnessSessionLaunchMode::CreateOrResume
+                    | HarnessSessionLaunchMode::CreateOrResetIncompatible
             )
         {
             return Err(HarnessError::Participant(

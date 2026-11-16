@@ -18,6 +18,8 @@ use rustix_v1::process::{Pid, Signal, kill_process};
 mod owned_process_group;
 #[path = "detach_attach_cli/serve_ready.rs"]
 mod serve_ready;
+#[path = "detach_attach_cli/session_reset.rs"]
+mod session_reset;
 #[path = "detach_attach_cli/sigterm_worker_action.rs"]
 mod sigterm_worker_action;
 #[path = "detach_attach_cli/subreaper_controller.rs"]

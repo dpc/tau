@@ -91,15 +91,66 @@ state; missing, locked, or malformed state fails without creation.
 `--create-or-existing` is the idempotent supervisor mode: it atomically claims a
 completely absent exact-ID path or strictly resumes valid state. An occupied
 partial, malformed, symlinked, or locked path fails unchanged, including torn
-journal tails; this mode never deletes, repairs, truncates, replaces, or
-overwrites state. SIGINT and SIGTERM
-stop listener admission, shut down the harness and extensions, remove runtime
+journal tails. Without the reset opt-in below, this mode never deletes, repairs,
+truncates, replaces, or overwrites state. SIGINT and SIGTERM stop listener
+admission, shut down the harness and extensions, remove runtime
 socket/metadata, and exit normally. A second SIGINT or SIGTERM forces the
 signal's default termination and can interrupt that cleanup.
 
 Use `--create-or-existing` when one service command must handle both first
 provisioning and normal restarts. Keep `--create` and `--existing` for
 deployments that require one exact lifecycle assertion.
+
+### Opt-in reset after protocol upgrades
+
+Persistent bot services can discard potentially incompatible session state on
+startup:
+
+```sh
+tau serve --session my-bot --create-or-existing --reset-incompatible-session
+```
+
+`--reset-incompatible-session` defaults off and requires `--create-or-existing`.
+It does not apply to attachment, strict `--existing`, or ephemeral sessions. Add
+it to each persistent bot service's `serve` argv, not to an attach command.
+
+New session and agent journals record the creating writer's wire protocol
+revision in a body-independent `journal-wire-protocol` sidecar. The marker is
+canonical provenance, not the disposable agent checkpoint's schema version.
+Successful replay or append never restamps an old journal as current.
+
+With the flag, startup resets the selected session when its marker records an
+older wire **major**, or when recognized legacy canonical state has no marker.
+If the session itself is compatible, startup also checks the agents it would
+restore before rehydrating any of them. An older-major or unmarked member can
+trigger the same selected-session reset. There is no scan of unrelated agents.
+
+Reset is conservative: it discards an older-major journal even if
+its contents might still be readable. A same-major minor change does not trigger
+reset. Wire protocol provenance cannot detect a persistence-only break that
+leaves the wire major unchanged; this is not a migration system or a new journal
+format version.
+
+Startup refuses newer-major markers, malformed or unknown markers, missing
+canonical artifacts, and busy ownership. Corruption with a compatible marker
+remains an error, not permission to wipe. Without the flag, unmarked legacy journals
+retain ordinary replay, but marked incompatible journals refuse before body
+decoding. Explicit import of an incompatible marked agent also refuses; it
+never resets a live session.
+
+Reset holds runtime and durable ownership, renames only the selected session
+directory into the existing detached-cleanup area, synchronizes that boundary,
+and creates a fresh session with fresh agents. Other sessions, shared agent
+history, artifacts, configuration, credentials, provider state, and extension
+data remain untouched. Cleanup of the detached tree can finish later. A failed
+fresh initialization may leave partial state that a retry refuses rather than
+guessing how to repair it.
+
+The reset diagnostic goes to stderr without journal or prompt content.
+`--ready-json` remains a single stdout record emitted only after successful
+startup. Bootstrap IDs deduplicate within the new session generation: reset
+allows the configured bootstrap to run again, while subsequent compatible
+restarts retain its at-most-once admission.
 
 Supervisors that need extension output in process logs can opt in with
 `--mirror-extension-stderr`. The option exists only on `tau serve` and is off by

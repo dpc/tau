@@ -20,6 +20,7 @@ use serde::de::DeserializeOwned;
 use super::agent_history_prefix::ReadableAgentJournal;
 use super::backend::{ExistingPathKind, PersistenceBackend};
 use super::identity::{PersistenceGeneration, StreamIdentity};
+use super::journal_provenance::{self, JournalProvenance};
 #[cfg(test)]
 use super::owner::{
     DerivedWorkPauseState, PreparationPauseCut, RollbackPoisonPauseState,
@@ -226,6 +227,8 @@ struct PreparedStream {
     offset: u64,
     /// Prepared canonical manifest authority for an ordinary session.
     session_meta: Option<crate::SessionMeta>,
+    /// Locked startup members handed directly to later agent preparation.
+    startup_agent_locks: HashMap<tau_proto::AgentId, File>,
 }
 
 /// Deletion-exclusion ownership retained after an ordinary session is poisoned.
@@ -249,6 +252,8 @@ struct NewAgentCreation {
     lock_acquired: bool,
     /// This generation successfully created the journal.
     journal: Option<File>,
+    /// Fresh canonical provenance was durably published before the first frame.
+    provenance_published: bool,
 }
 
 /// Coalesced derived work keyed by exact stream generation.
@@ -644,18 +649,20 @@ fn process_command(
             session,
             restore,
             mode,
+            startup,
             reply,
         } => {
-            let result = prepare_session(shared, streams, &session, &restore, mode)
-                .map(
-                    |(events, restore_events, meta, status)| PreparationResult::Session {
-                        events,
-                        restore_events,
-                        meta,
-                        status,
-                    },
-                )
-                .map_err(preparation_error);
+            let result =
+                prepare_session(shared, streams, &session, &restore, mode, startup.as_ref())
+                    .map(
+                        |(events, restore_events, meta, status)| PreparationResult::Session {
+                            events,
+                            restore_events,
+                            meta,
+                            status,
+                        },
+                    )
+                    .map_err(preparation_error);
             if result.is_ok() {
                 set_lifecycle(
                     shared,
@@ -814,8 +821,20 @@ fn prepare_agent(
     let directory = journal_path
         .parent()
         .ok_or_else(|| io::Error::other("agent journal has no parent"))?;
-    let lock = shared.backend.open_existing_file(&directory.join("lock"))?;
-    shared.backend.try_lock(&lock)?;
+    let lock = match streams
+        .values_mut()
+        .find_map(|stream| stream.startup_agent_locks.remove(agent_id))
+    {
+        Some(lock) => lock,
+        None => {
+            let lock = shared
+                .backend
+                .open_existing_regular_file_write_no_follow(&directory.join("lock"))?;
+            shared.backend.try_lock(&lock)?;
+            lock
+        }
+    };
+    JournalProvenance::read(shared.backend.as_ref(), directory)?.admit_reader()?;
     let mut journal = shared.backend.open_existing_file(&journal_path)?;
     let events =
         recover_records::<crate::PersistedAgentEvent>(shared, &journal, TornTailPolicy::Repair)?;
@@ -829,6 +848,7 @@ fn prepare_agent(
         _lock: Arc::new(lock),
         offset,
         session_meta: None,
+        startup_agent_locks: HashMap::new(),
     };
     super::agent_io_guard::publish_agent_lock(shared, identity, &stream._lock);
     advance_agent_readable_frontier(
@@ -847,6 +867,7 @@ fn prepare_session(
     session_identity: &super::identity::LeaseIdentity,
     restore_identity: &super::identity::LeaseIdentity,
     mode: SessionPreparationMode,
+    startup: Option<&super::preparation::SessionStartupAdmission>,
 ) -> io::Result<(
     Vec<crate::PersistedSessionEvent>,
     Vec<crate::PersistedSessionEvent>,
@@ -863,6 +884,14 @@ fn prepare_session(
         .ok_or_else(|| io::Error::other("session journal has no parent"))?;
     let meta_path = directory.join("meta.json");
     let lock_path = directory.join("lock");
+    if startup.is_some_and(|policy| policy.reset_incompatible)
+        && mode != SessionPreparationMode::CreateOrResume
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "session reset requires create-or-existing startup",
+        ));
+    }
     let exclusive_created = if matches!(
         mode,
         SessionPreparationMode::Create | SessionPreparationMode::CreateOrResume
@@ -916,7 +945,12 @@ fn prepare_session(
                 if matches!(mode, SessionPreparationMode::New)
                     && error.kind() == io::ErrorKind::NotFound =>
             {
-                for canonical in [&meta_path, &ordinary_path, &restore_path] {
+                for canonical in [
+                    &meta_path,
+                    &ordinary_path,
+                    &restore_path,
+                    &directory.join(journal_provenance::FILE_NAME),
+                ] {
                     match shared.backend.read_file(canonical) {
                         Ok(_) => {
                             return Err(io::Error::new(
@@ -956,7 +990,22 @@ fn prepare_session(
         false => open_existing_session_artifact(shared, &restore_path, mode)?,
     };
     if creating {
+        journal_provenance::write_new(shared.backend.as_ref(), directory)?;
         write_manifest(shared, &meta_path, &meta)?;
+    } else {
+        let provenance = JournalProvenance::read(shared.backend.as_ref(), directory)?;
+        if startup.is_some_and(|policy| policy.reset_incompatible) && provenance.reset_eligible()? {
+            return reset_prepared_session(
+                shared,
+                streams,
+                session_identity,
+                restore_identity,
+                directory,
+                &lock,
+                provenance,
+            );
+        }
+        provenance.admit_reader()?;
     }
     let torn_tail_policy = if !creating && matches!(mode, SessionPreparationMode::CreateOrResume) {
         TornTailPolicy::Reject
@@ -965,11 +1014,26 @@ fn prepare_session(
     };
     let events =
         recover_records::<crate::PersistedSessionEvent>(shared, &ordinary, torn_tail_policy)?;
-    crate::SessionMembership::try_from_events(session_id.clone(), &events)
+    let membership = crate::SessionMembership::try_from_events(session_id.clone(), &events)
         .map_err(|error| io::Error::other(error.to_string()))?;
     let restore_events =
         recover_records::<crate::PersistedSessionEvent>(shared, &restore, torn_tail_policy)?;
     validate_restore_records(&restore_events)?;
+    let (startup_agent_locks, reset) = match startup.filter(|_| !creating) {
+        Some(policy) => preflight_startup_agents(shared, policy, &membership)?,
+        None => (HashMap::new(), None),
+    };
+    if let Some(provenance) = reset {
+        return reset_prepared_session(
+            shared,
+            streams,
+            session_identity,
+            restore_identity,
+            directory,
+            &lock,
+            provenance,
+        );
+    }
     let ordinary_offset = shared.backend.seek_end(&mut ordinary)?;
     let restore_offset = shared.backend.seek_end(&mut restore)?;
     streams.insert(
@@ -981,6 +1045,7 @@ fn prepare_session(
             _lock: Arc::new(lock),
             offset: ordinary_offset,
             session_meta: Some(meta.clone()),
+            startup_agent_locks,
         },
     );
     // The ordinary prepared stream owns the exclusive session lock. The restore
@@ -995,6 +1060,7 @@ fn prepare_session(
             _lock: Arc::new(restore_lock),
             offset: restore_offset,
             session_meta: None,
+            startup_agent_locks: HashMap::new(),
         },
     );
     let status = if creating {
@@ -1003,6 +1069,124 @@ fn prepare_session(
         SessionPreparationStatus::Resumed
     };
     Ok((events, restore_events, meta, status))
+}
+
+/// Locks only the selected session's members and keeps admission coherent with
+/// the later preparation that may repair their journals.
+fn preflight_startup_agents(
+    shared: &Shared,
+    policy: &super::preparation::SessionStartupAdmission,
+    membership: &crate::SessionMembership,
+) -> io::Result<(HashMap<tau_proto::AgentId, File>, Option<JournalProvenance>)> {
+    let mut locks = HashMap::new();
+    let mut reset = None;
+    for agent_id in membership.loaded_agents() {
+        let directory = policy.agents_dir.join(agent_id.as_str());
+        let lock = match lock_startup_agent(shared, &directory) {
+            Ok(lock) => lock,
+            // Ordinary resume historically reports unavailable members one at
+            // a time and still restores healthy members. Reset opt-in is
+            // strict.
+            Err(_) if !policy.reset_incompatible => continue,
+            Err(error) => return Err(error),
+        };
+        let provenance = JournalProvenance::read(shared.backend.as_ref(), &directory)?;
+        if policy.reset_incompatible && provenance.reset_eligible()? {
+            reset.get_or_insert(provenance);
+        } else {
+            provenance.admit_reader()?;
+        }
+        locks.insert(agent_id.clone(), lock);
+    }
+    Ok((locks, reset))
+}
+
+/// Establishes member ownership and canonical journal existence without
+/// decoding.
+fn lock_startup_agent(shared: &Shared, directory: &Path) -> io::Result<File> {
+    let lock = shared
+        .backend
+        .open_existing_regular_file_write_no_follow(&directory.join("lock"))?;
+    shared.backend.try_lock(&lock)?;
+    let _journal = shared
+        .backend
+        .open_existing_regular_file_read_no_follow(&directory.join("events.cbor"))?;
+    Ok(lock)
+}
+
+/// Commits selected-session detachment under the old lock, then creates a fresh
+/// generation through the ordinary preparation path. Shared agents stay intact.
+fn reset_prepared_session(
+    shared: &Shared,
+    streams: &mut HashMap<StreamIdentity, PreparedStream>,
+    session: &super::identity::LeaseIdentity,
+    restore: &super::identity::LeaseIdentity,
+    directory: &Path,
+    lock: &File,
+    provenance: JournalProvenance,
+) -> io::Result<(
+    Vec<crate::PersistedSessionEvent>,
+    Vec<crate::PersistedSessionEvent>,
+    crate::SessionMeta,
+    SessionPreparationStatus,
+)> {
+    let StreamIdentity::Session(session_id) = &session.stream else {
+        return Err(io::Error::other("reset requires session ownership"));
+    };
+    let sessions_dir = directory
+        .parent()
+        .ok_or_else(|| io::Error::other("session has no root"))?;
+    let directory_identity = shared.backend.open_directory(directory)?.metadata()?;
+    let current_lock = shared
+        .backend
+        .open_existing_regular_file_read_no_follow(&directory.join("lock"))?;
+    if !same_file(&lock.metadata()?, &current_lock.metadata()?) {
+        return Err(io::Error::other("session ownership changed before reset"));
+    }
+    let mut sync = |path: &Path| {
+        shared
+            .backend
+            .sync_all(&shared.backend.open_directory(path)?)
+    };
+    let (_detached, durability) = crate::session_detach::detach_session_dir(
+        sessions_dir,
+        directory,
+        session_id,
+        &directory_identity,
+        &mut sync,
+    )?;
+    durability?;
+    // Detached cleanup is restartable and shared with normal retention. It is
+    // not part of fresh-session readiness and never removes shared agent roots.
+    let (events, restore_events, meta, _) = prepare_session(
+        shared,
+        streams,
+        session,
+        restore,
+        SessionPreparationMode::Create,
+        None,
+    )?;
+    Ok((
+        events,
+        restore_events,
+        meta,
+        SessionPreparationStatus::Reset {
+            previous_protocol: provenance.version(),
+        },
+    ))
+}
+
+/// Compares the held lock with the canonical name without following symlinks.
+fn same_file(expected: &std::fs::Metadata, current: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        expected.dev() == current.dev() && expected.ino() == current.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        expected.modified().ok() == current.modified().ok()
+    }
 }
 
 /// Initializes canonical lock and manifest authority after claiming a
@@ -1506,6 +1690,15 @@ fn advance_creation(
             Err(_) => return Err(CreationError::Retry(PersistenceFailureKind::Open)),
         }
     }
+    if !creation.provenance_published {
+        journal_provenance::write_new(shared.backend.as_ref(), directory).map_err(|error| {
+            match error.kind {
+                PersistenceFailureKind::Collision => CreationError::Collision,
+                kind => CreationError::Retry(kind),
+            }
+        })?;
+        creation.provenance_published = true;
+    }
     let journal = creation
         .journal
         .take()
@@ -1518,6 +1711,7 @@ fn advance_creation(
         _lock: Arc::new(lock),
         offset: 0,
         session_meta: None,
+        startup_agent_locks: HashMap::new(),
     }))
 }
 
@@ -1532,10 +1726,12 @@ fn try_adopt_unclaimed_agent_directory(
         Ok(_) => return Ok(false),
         Err(_) => return Err(CreationError::Retry(PersistenceFailureKind::Open)),
     }
-    match shared.backend.existing_path_kind(journal_path) {
-        Ok(_) => return Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err(CreationError::Retry(PersistenceFailureKind::Open)),
+    for canonical in [journal_path, &directory.join(journal_provenance::FILE_NAME)] {
+        match shared.backend.existing_path_kind(canonical) {
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(CreationError::Retry(PersistenceFailureKind::Open)),
+        }
     }
     let lock_path = directory.join("lock");
     if creation.lock.is_none() {

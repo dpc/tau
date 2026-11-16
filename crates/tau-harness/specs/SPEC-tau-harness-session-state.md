@@ -44,10 +44,34 @@ Explicit create-or-existing foreground provisioning performs the same atomic
 directory claim. A successful claim starts the ordinary new-session runtime; an
 already occupied real directory enters strict resume and must contain a valid
 manifest, lock, and both journals. Malformed, partial (including a torn journal
-tail), symlinked, or locked state fails without deletion, repair, truncation,
-replacement, or overwrite. The lock, manifest, ordinary journal, and restore
+tail), symlinked, or locked state normally fails without deletion, repair,
+truncation, replacement, or overwrite. The lock, manifest, ordinary journal, and restore
 journal must each be an exact regular file; admission never follows a
 final-component symlink for any of them.
+
+The explicit fixed-session `serve --create-or-existing
+--reset-incompatible-session` opt-in permits a narrower destructive exception:
+recognized unmarked legacy state or an older recorded wire major triggers a reset
+of the selected session. Startup refuses newer, unknown, or malformed provenance;
+equal-major corruption does not authorize reset. The marker records original writer
+provenance independently of event bodies and disposable checkpoints, and replay
+or append never advances it. Without opt-in, legacy replay is unchanged and
+marked incompatible journals refuse before decoding.
+
+Startup probes under runtime and durable ownership before recovering either
+session journal. When session provenance permits replay, startup preflights only
+its loaded durable agents before partial rehydration and retains their locks
+through agent preparation. Reset detaches only the selected session through the
+ordinary rename-and-directory-sync cleanup boundary, then initializes fresh
+session and agent identities. Shared agent journals and independent state are
+not reset. Import of an incompatible marked agent refuses rather than resetting
+an already-running session.
+
+Reset diagnostics go to stderr, never readiness stdout. Successful fresh
+startup uses ordinary readiness and bootstrap admission; bootstrap deduplication
+applies to the new generation. Wire-major reset may discard readable journals
+and cannot detect persistence-only incompatibility without a wire-major change.
+It introduces no migration or independent persistence version.
 
 ## Session and agent stores
 

@@ -1969,6 +1969,9 @@ pub fn run_component_with_internal_tools_and_extension_cli_overrides(
 
 /// Complete inputs for one supported foreground fixed-session launch.
 pub struct FixedSessionServeOptions<'a> {
+    /// Opt in to selected-session legacy/older-wire-major reset; accepted only
+    /// by create-or-existing startup.
+    pub reset_incompatible_session: bool,
     /// Exact session to create or resume and pin.
     pub session_id: &'a tau_proto::SessionId,
     /// Emit one bounded, flushed identity JSON line on stdout after readiness.
@@ -2052,6 +2055,7 @@ fn run_fixed_session_component_with_internal_tools(
     session_launch_mode: HarnessSessionLaunchMode,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let FixedSessionServeOptions {
+        reset_incompatible_session,
         session_id,
         ready_json,
         profile_selection,
@@ -2064,6 +2068,14 @@ fn run_fixed_session_component_with_internal_tools(
         bootstrap,
         mirror_extension_stderr,
     } = options;
+    let session_launch_mode = if reset_incompatible_session {
+        if session_launch_mode != HarnessSessionLaunchMode::CreateOrResume {
+            return Err("session reset requires --create-or-existing".into());
+        }
+        HarnessSessionLaunchMode::CreateOrResetIncompatible
+    } else {
+        session_launch_mode
+    };
     let termination_signals = prepare_termination_signals()?;
     let config = crate::settings::resolve_config_with_cli_overrides(
         profile_selection,

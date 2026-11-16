@@ -1,6 +1,7 @@
 //! Deterministic production-backend persistence failure oracles.
 
 mod agent_io_guard;
+mod startup_reset;
 
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};

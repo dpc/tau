@@ -1429,6 +1429,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 create,
                 existing,
                 create_or_existing: _,
+                reset_incompatible_session,
                 bootstrap_prompt_file,
                 bootstrap_id,
                 mirror_extension_stderr,
@@ -1447,6 +1448,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 let options = tau_harness::FixedSessionServeOptions {
                     session_id: &session,
                     ready_json,
+                    reset_incompatible_session,
                     profile_selection: selected_profile.as_ref(),
                     startup_role: harness.role.as_deref(),
                     environment_extension_names: &environment_extension_names,

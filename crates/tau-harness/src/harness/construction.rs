@@ -402,7 +402,12 @@ impl Harness {
         let mut store = store;
         let mut launch = launch;
         if storage_mode.is_durable() {
-            let status = store.prepare_session(eager_session_id, launch.mode.preparation())?;
+            let status = Self::prepare_selected_session(
+                &mut store,
+                &agent_store,
+                eager_session_id,
+                launch.mode,
+            )?;
             launch.mode = launch.mode.resolve(status);
         } else if launch.mode.is_resume() {
             let _ = store.lock_and_load_existing_session(eager_session_id)?;
@@ -1054,11 +1059,54 @@ impl Harness {
             selected_model,
         })
     }
+    /// Admits selected persisted state before agent recovery or startup
+    /// publication.
+    fn prepare_selected_session(
+        store: &mut SessionStore,
+        agents: &AgentStore,
+        session_id: &str,
+        mode: HarnessSessionLaunchMode,
+    ) -> Result<tau_core::SessionPreparationStatus, HarnessError> {
+        let reset_incompatible =
+            matches!(mode, HarnessSessionLaunchMode::CreateOrResetIncompatible);
+        if reset_incompatible && agents.is_memory_only() {
+            return Err(HarnessError::Participant(
+                "session reset requires durable agent storage".to_owned(),
+            ));
+        }
+        let may_restore = matches!(
+            mode,
+            HarnessSessionLaunchMode::Resume
+                | HarnessSessionLaunchMode::CreateOrResume
+                | HarnessSessionLaunchMode::CreateOrResetIncompatible
+        );
+        let startup =
+            (!agents.is_memory_only() && may_restore).then(|| tau_core::SessionStartupAdmission {
+                agents_dir: agents.agents_dir().to_path_buf(),
+                reset_incompatible,
+            });
+        let status = store.prepare_session_for_startup(session_id, mode.preparation(), startup)?;
+        if let tau_core::SessionPreparationStatus::Reset { previous_protocol } = status {
+            let previous = previous_protocol.map_or_else(
+                || "unmarked legacy".to_owned(),
+                |version| version.to_string(),
+            );
+            eprintln!(
+                "tau: reset session {session_id}: journal wire protocol {previous}, harness {}; created fresh session",
+                tau_proto::PROTOCOL_VERSION
+            );
+        }
+        Ok(status)
+    }
+
     fn assemble_startup_harness(mut parts: StartupHarnessParts) -> Result<Self, HarnessError> {
         if parts.launch.storage_mode.is_durable() {
-            let status = parts
-                .store
-                .prepare_session(&parts.eager_session_id, parts.launch.mode.preparation())?;
+            let status = Self::prepare_selected_session(
+                &mut parts.store,
+                &parts.agent_store,
+                &parts.eager_session_id,
+                parts.launch.mode,
+            )?;
             parts.launch.mode = parts.launch.mode.resolve(status);
         } else if parts.launch.mode.is_resume() {
             let _ = parts

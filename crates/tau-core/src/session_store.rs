@@ -672,17 +672,29 @@ impl SessionStore {
         session_id: &str,
         mode: SessionPreparationMode,
     ) -> Result<crate::SessionPreparationStatus, SessionStoreError> {
+        self.prepare_session_for_startup(session_id, mode, None)
+    }
+
+    /// Prepares the selected session and admits its shared agent provenance
+    /// before the harness can begin partial rehydration.
+    pub fn prepare_session_for_startup(
+        &mut self,
+        session_id: &str,
+        mode: SessionPreparationMode,
+        startup: Option<crate::SessionStartupAdmission>,
+    ) -> Result<crate::SessionPreparationStatus, SessionStoreError> {
         let session_id = validate_session_id(session_id)?;
         let owner =
             self.persistence_owner.as_ref().cloned().ok_or({
                 SessionStoreError::Persistence(PersistenceAdmissionError::Unavailable)
             })?;
         let directory = self.session_dir(&session_id);
-        let prepared = match owner.prepare_session(
+        let prepared = match owner.prepare_session_for_startup(
             session_id.clone(),
             directory.join("events.cbor"),
             directory.join("restore-events.cbor"),
             mode,
+            startup,
         ) {
             Ok(prepared) => prepared,
             Err(PersistenceAdmissionError::StreamNotFound)
@@ -692,10 +704,11 @@ impl SessionStore {
             }
             Err(error) => return Err(SessionStoreError::Persistence(error)),
         };
-        let fresh_runtime = matches!(
-            mode,
-            SessionPreparationMode::New | SessionPreparationMode::Create
-        ) || prepared.status == crate::SessionPreparationStatus::Created;
+        let fresh_runtime =
+            matches!(
+                mode,
+                SessionPreparationMode::New | SessionPreparationMode::Create
+            ) || !matches!(prepared.status, crate::SessionPreparationStatus::Resumed);
         let status = prepared.status;
         let membership = if fresh_runtime {
             SessionMembership {
