@@ -85,6 +85,14 @@ policy.
 
 Internal prompt facts use their typed `submission_source` at the same live or
 replay position. `Extension { name }` renders once as an attributed message;
+`DelegatedTask` renders a starting-prompt message, with a header in compact mode
+and the custom task body in verbose mode, regardless of `show_internal_prompts`.
+The UI removes typed authenticated internal spans before retaining this
+presentation. It does not render the assembled bootstrap instructions or parse
+envelope-looking task text to infer spans. Live delivery, replay, and hidden-agent
+updates use the same projection.
+
+For other internal sources,
 typed `HarnessInternal` renders its entire plain payload in the dedicated
 `system.notification.payload` style only when the default-off
 `show_internal_prompts` setting is enabled in verbose mode; compact mode hides

@@ -4019,10 +4019,10 @@ fn context_size_formatter_rounds_and_promotes_within_three_numeric_columns() {
     }
 }
 
-/// Extension ready/kept messages are informational lifecycle notices, so a
-/// warning threshold should keep them out of live startup preambles.
+/// One-time startup announcements remain visible even under a warning threshold
+/// and compact mode, without duplicating them on verbose reprojection.
 #[test]
-fn warning_notice_level_hides_routine_extension_status() {
+fn compact_startup_preserves_extension_status_at_warning_notice_level() {
     let (_term, handle, vt) = setup(80, 24);
     let mut renderer = EventRenderer::new(
         handle.clone(),
@@ -4030,6 +4030,7 @@ fn warning_notice_level_hides_routine_extension_status() {
         cli_test_theme(),
     );
     renderer.apply_setting("notice-level", "warning");
+    renderer.toggle_verbose_mode();
 
     renderer.handle(&Event::ExtensionReady(ExtensionReady {
         instance_id: 1.into(),
@@ -4043,7 +4044,16 @@ fn warning_notice_level_hides_routine_extension_status() {
     }));
     sync(&handle);
 
-    assert!(!vt.screen_contains(80, "extension core-shell"));
+    assert!(vt.screen_contains(80, "extension core-shell"));
+    renderer.toggle_verbose_mode();
+    sync(&handle);
+    assert_eq!(
+        visible_lines(&vt, 80)
+            .join("\n")
+            .matches("extension core-shell")
+            .count(),
+        1
+    );
 }
 
 #[test]

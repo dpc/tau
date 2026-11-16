@@ -2,7 +2,7 @@
 
 use tau_proto::{AgentId, CborValue};
 
-use super::WORKER_PROMPT;
+use super::WORKER_TASK;
 
 /// Matches the closed production `agent_start` argument map.
 pub(super) fn arguments_match(arguments: &CborValue) -> bool {
@@ -10,7 +10,7 @@ pub(super) fn arguments_match(arguments: &CborValue) -> bool {
         == &CborValue::Map(vec![
             (
                 CborValue::Text("prompt".to_owned()),
-                CborValue::Text(WORKER_PROMPT.to_owned()),
+                CborValue::Text(WORKER_TASK.to_owned()),
             ),
             (
                 CborValue::Text("role".to_owned()),

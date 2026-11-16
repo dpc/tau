@@ -15,7 +15,7 @@ pub(super) fn worker_compact_idle_row(agent_id: &AgentId) -> String {
 /// Projects stable agent-owned prompt/response rows and rejects output owned
 /// exclusively by the other selected transcript. The submitted delegation
 /// instruction belongs to the main's full tool body as well as the worker's
-/// prompt; only the worker owns its harness-authored origin prefix.
+/// prompt. Harness-authored bootstrap text must never appear in either view.
 pub(super) fn assert_transcript_rows(
     frame: &str,
     agent_id: &AgentId,
@@ -35,7 +35,13 @@ pub(super) fn assert_transcript_rows(
     } else {
         (
             [WORKER_PROMPT, WORKER_RESPONSE].as_slice(),
-            [MAIN_PROMPT, MAIN_START_RESPONSE, MAIN_FINAL_RESPONSE].as_slice(),
+            [
+                MAIN_PROMPT,
+                MAIN_START_RESPONSE,
+                MAIN_FINAL_RESPONSE,
+                "You were started by an agent `main`.",
+            ]
+            .as_slice(),
         )
     };
     let projected = frame
@@ -70,10 +76,10 @@ pub(super) fn assert_transcript_rows(
 /// Stable worker classes derived from visible semantic boundaries.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum WorkerSemanticClass {
-    /// Exact beginning of the internal worker prompt.
-    InternalPromptStart,
-    /// Exact terminal instruction boundary of that prompt.
-    InternalPromptInstruction,
+    /// Message-style heading for the custom worker task.
+    TaskStart,
+    /// Exact terminal instruction boundary of that task.
+    TaskInstruction,
     /// Completed worker response.
     Response,
     /// Exact idle-navigation state.
@@ -90,13 +96,9 @@ pub(super) fn assert_worker_size_projection(
 ) -> Result<Vec<WorkerSemanticClass>, Box<dyn std::error::Error>> {
     assert_transcript_rows(frame, agent_id, identities)?;
     let semantic = frame.split_whitespace().collect::<Vec<_>>().join(" ");
-    let initial_start = "You were started by an agent `main`.";
     let required = [
-        (initial_start, WorkerSemanticClass::InternalPromptStart),
-        (
-            super::WORKER_PROMPT,
-            WorkerSemanticClass::InternalPromptInstruction,
-        ),
+        ("Starting prompt:", WorkerSemanticClass::TaskStart),
+        (super::WORKER_PROMPT, WorkerSemanticClass::TaskInstruction),
         (super::WORKER_RESPONSE, WorkerSemanticClass::Response),
         (
             "This active-auto agent is idle. Use :resume to keep it in navigation.",

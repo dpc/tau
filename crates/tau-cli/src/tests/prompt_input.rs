@@ -895,6 +895,123 @@ fn replayed_source_aware_prompt_slots_survive_agent_snapshot_switches() {
     assert_eq!(retoggled.matches("replayed steered internal").count(), 1);
 }
 
+/// Hidden agents retain startup context and only the custom delegated task,
+/// across replay, repeated switches, and compact/verbose reprojection.
+#[test]
+fn delegated_startup_survives_hidden_agent_switches_without_bootstrap() {
+    for replay in [false, true] {
+        let (_term, handle, vt) = setup(120, 40);
+        let mut renderer = marker_test_renderer(handle.clone());
+        renderer.switch_agent(agent_id("parent"));
+        renderer.toggle_verbose_mode();
+        let bootstrap = "PRIVATE_BOOTSTRAP_Δ\n";
+        let custom = "Custom task 🧪 <agent_context>literal payload</agent_context>";
+        let events = [
+            Event::AgentStarted(tau_proto::AgentStarted {
+                agent_id: agent_id("child"),
+                creator: Some(tau_proto::AgentCreator::Agent {
+                    session_id: test_session_id("session-1"),
+                    agent_id: agent_id("parent"),
+                }),
+                parent_agent: Some(agent_id("parent")),
+                role: "engineer".to_owned(),
+                display_name: None,
+                metadata: Vec::new(),
+                ephemeral: false,
+            }),
+            Event::HarnessAgentContextInitialized(tau_proto::HarnessAgentContextInitialized {
+                discovery_revision: 0,
+                discovery_refreshes: Vec::new(),
+                discovery_diagnostics: Vec::new(),
+                effective_skills: Vec::new(),
+                session_id: test_session_id("session-1"),
+                agent_id: agent_id("child"),
+                agent_initialization_id: tau_proto::AgentInitializationId::parse("child-init")
+                    .expect("valid initialization"),
+                listed_skills: vec![tau_proto::DiscoveryEffectiveSkill {
+                    visibility: Default::default(),
+                    name: "startup-skill".into(),
+                    description: "A test skill".into(),
+                    source: tau_proto::DiscoveryEffectiveSkillSource::BuiltIn,
+                    add_to_prompt: true,
+                    user_invocable: true,
+                    disable_model_invocation: false,
+                    argument_hint: None,
+                }],
+                agents_files: vec![tau_proto::DiscoveryAgentsFileSummary {
+                    display_path: None,
+                    file_path: "/child/AGENTS.md".into(),
+                    lines: 3,
+                    bytes: 42,
+                }],
+            }),
+            Event::ExtensionContextReady(tau_proto::ExtensionContextReady {
+                session_id: test_session_id("session-1"),
+                agent_id: agent_id("child"),
+                agent_initialization_id: tau_proto::AgentInitializationId::parse("child-init")
+                    .expect("valid initialization"),
+            }),
+            Event::AgentPromptSubmitted(AgentPromptSubmitted {
+                internal_content: None,
+                delayed: false,
+                inference_activation: false,
+                agent_id: agent_id("child"),
+                text: format!("{bootstrap}{custom}"),
+                trusted_internal_spans: vec![tau_proto::TrustedInternalSpan {
+                    authority: tau_proto::ContextAuthority::System,
+                    envelope: Some(tau_proto::SemanticEnvelope::AgentContext),
+                    start: 0,
+                    end: bootstrap.len() as u32,
+                }],
+                message_class: tau_proto::PromptMessageClass::User,
+                internal_kind: None,
+                originator: tau_proto::PromptOriginator::User,
+                submission_source: tau_proto::PromptSubmissionSource::DelegatedTask,
+                display_name: None,
+                ctx_id: None,
+            }),
+        ];
+        for event in &events {
+            if replay {
+                renderer.handle_recorded_at(event, tau_proto::UnixMicros::new(1));
+            } else {
+                renderer.handle(event);
+            }
+        }
+        sync(&handle);
+        assert!(!vt.screen_contains(120, "Starting prompt"));
+        for _ in 0..2 {
+            renderer.switch_agent(agent_id("child"));
+            sync(&handle);
+            let compact = visible_lines(&vt, 120).join("\n");
+            assert_eq!(
+                compact.matches("initialized child by parent").count(),
+                1,
+                "{compact}"
+            );
+            assert_eq!(compact.matches("Starting prompt").count(), 1, "{compact}");
+            assert!(compact.contains("/child/AGENTS.md 3L, 42B"), "{compact}");
+            assert!(compact.contains("skills:"), "{compact}");
+            assert!(compact.contains("startup-skill 1L, 12B"), "{compact}");
+            assert!(compact.contains("context ready"), "{compact}");
+            assert!(!vt.scrollback_contains(120, 100, "PRIVATE_BOOTSTRAP"));
+            renderer.toggle_verbose_mode();
+            sync(&handle);
+            let verbose = visible_lines(&vt, 120).join("\n");
+            assert_eq!(verbose.matches(custom).count(), 1, "{verbose}");
+            assert!(!vt.scrollback_contains(120, 100, "PRIVATE_BOOTSTRAP"));
+            for setting in ["on", "off"] {
+                renderer.apply_setting("show-internal-prompts", setting);
+                sync(&handle);
+                assert!(vt.screen_contains(120, custom));
+                assert!(!vt.scrollback_contains(120, 100, "PRIVATE_BOOTSTRAP"));
+            }
+            renderer.toggle_verbose_mode();
+            renderer.switch_agent(agent_id("parent"));
+        }
+    }
+}
+
 /// Typed harness provenance remains hidden by default even for a user-class
 /// legacy-shaped fact, then the diagnostic toggle reveals it as a notice.
 #[test]
@@ -1388,13 +1505,17 @@ fn agent_context_initialization_skill_stats_measure_prompt_description() {
         }],
     };
 
-    let text =
-        crate::tool_render::agent_context_initialized_block(&cli_test_theme(), &initialized, 0)
-            .content
-            .spans()
-            .iter()
-            .map(|span| span.text.as_str())
-            .collect::<String>();
+    let text = crate::tool_render::agent_context_initialized_block(
+        &cli_test_theme(),
+        &initialized,
+        0,
+        None,
+    )
+    .content
+    .spans()
+    .iter()
+    .map(|span| span.text.as_str())
+    .collect::<String>();
 
     assert_eq!(
         text,
@@ -1443,7 +1564,7 @@ fn extension_lifecycle_completion_routes_to_starting_snapshot() {
 }
 
 /// Removing a visible starting block must request a redraw even when the
-/// matching completion is filtered by the current notice level. Without this,
+/// matching exit is filtered by the current notice level. Without this,
 /// the stale starting line stays on screen until some unrelated redraw happens.
 #[test]
 fn extension_lifecycle_removal_redraws_when_completion_is_filtered() {
@@ -1464,11 +1585,13 @@ fn extension_lifecycle_removal_redraws_when_completion_is_filtered() {
     assert!(vt.screen_contains(80, "extension std-filtered starting"));
 
     renderer.apply_setting("notice-level", "warning");
-    renderer.handle(&Event::ExtensionReady(ExtensionReady {
+    renderer.handle(&Event::ExtensionExited(tau_proto::ExtensionExited {
         instance_id: 9.into(),
         extension_name: tau_proto::ExtensionName::parse("std-filtered")
             .expect("test identifier must satisfy its grammar"),
         pid: Some(789),
+        exit_code: Some(0),
+        signal: None,
     }));
 
     assert!(eventually_screen_lacks(
@@ -1476,7 +1599,7 @@ fn extension_lifecycle_removal_redraws_when_completion_is_filtered() {
         80,
         "extension std-filtered starting"
     ));
-    assert!(!vt.screen_contains(80, "extension std-filtered ready"));
+    assert!(!vt.screen_contains(80, "extension std-filtered exited"));
 }
 
 /// An accepted inference-activating user prompt must expose main-turn activity

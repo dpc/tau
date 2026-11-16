@@ -1448,6 +1448,7 @@ impl EventRenderer {
                 pending_initial_discovery: HashMap::new(),
                 known_agents: Arc::new(Mutex::new(Vec::new())),
                 agent_display_names: Arc::new(Mutex::new(HashMap::new())),
+                agent_creators: HashMap::new(),
                 agent_completion_statuses: Arc::new(Mutex::new(HashMap::new())),
                 agent_navigation: Arc::new(Mutex::new(AgentNavigation::default())),
                 ephemeral_agents: Arc::new(Mutex::new(HashSet::new())),
@@ -2611,7 +2612,8 @@ impl EventRenderer {
     }
 
     /// Clears presentation metadata whose authority is limited to one session.
-    fn clear_agent_display_names(&self) {
+    fn clear_agent_display_names(&mut self) {
+        self.discovery.agent_creators.clear();
         if let Ok(mut names) = self.discovery.agent_display_names.lock() {
             names.clear();
         }
@@ -3486,7 +3488,19 @@ impl EventRenderer {
         level: tau_proto::NoticeLevel,
         projection: &DiagnosticProjection,
     ) -> tau_cli_term::StyledBlock {
-        if !self.notice_visible(tau_proto::NoticePurpose::Diagnostic, level) {
+        let startup = matches!(
+            projection,
+            DiagnosticProjection::UiDir { .. }
+                | DiagnosticProjection::SessionAnnouncement { .. }
+                | DiagnosticProjection::ConfigProfile { .. }
+                | DiagnosticProjection::AgentContextInitialized { .. }
+                | DiagnosticProjection::ExtensionContextReady { .. }
+                | DiagnosticProjection::ExtensionStatus {
+                    status: ExtensionLifecycleStatus::Starting | ExtensionLifecycleStatus::Ready,
+                    ..
+                }
+        );
+        if !startup && !self.notice_visible(tau_proto::NoticePurpose::Diagnostic, level) {
             return Self::empty_block();
         }
         match projection {
@@ -3512,7 +3526,25 @@ impl EventRenderer {
             DiagnosticProjection::AgentContextInitialized {
                 event,
                 unadvertised_count,
-            } => agent_context_initialized_block(&self.resources.theme, event, *unadvertised_count),
+            } => {
+                let creator = match self.discovery.agent_creators.get(&event.agent_id) {
+                    Some(tau_proto::AgentCreator::Agent {
+                        session_id,
+                        agent_id,
+                    }) => Some(if session_id == &event.session_id {
+                        agent_id.to_string()
+                    } else {
+                        format!("{agent_id} ({session_id})")
+                    }),
+                    _ => None,
+                };
+                agent_context_initialized_block(
+                    &self.resources.theme,
+                    event,
+                    *unadvertised_count,
+                    creator.as_deref(),
+                )
+            }
             DiagnosticProjection::ExtensionContextReady { agent_id } => {
                 crate::tool_render::agent_context_ready_block(&self.resources.theme, agent_id)
             }
@@ -5564,6 +5596,11 @@ impl EventRenderer {
             }
             Event::AgentStarted(started) => {
                 let agent_id = started.agent_id.clone();
+                if let Some(creator) = &started.creator {
+                    self.discovery
+                        .agent_creators
+                        .insert(agent_id.clone(), creator.clone());
+                }
                 self.mark_agent_live(started.agent_id.clone());
                 if started.ephemeral {
                     self.remember_agent_ephemeral(&agent_id);
@@ -6778,6 +6815,7 @@ impl EventRenderer {
             &prompt.submission_source,
             prompt.message_class,
             &prompt.text,
+            &prompt.trusted_internal_spans,
             prompt.internal_content.as_ref(),
         ) {
             return;
@@ -6840,8 +6878,19 @@ impl EventRenderer {
         submission_source: &tau_proto::PromptSubmissionSource,
         message_class: tau_proto::PromptMessageClass,
         text: &str,
+        trusted_internal_spans: &[tau_proto::TrustedInternalSpan],
         content: Option<&tau_proto::InternalPromptContent>,
     ) -> bool {
+        let custom_task;
+        let text = if matches!(
+            submission_source,
+            tau_proto::PromptSubmissionSource::DelegatedTask
+        ) {
+            custom_task = prompt_projection::custom_task_text(text, trusted_internal_spans);
+            custom_task.as_str()
+        } else {
+            text
+        };
         match submission_source {
             tau_proto::PromptSubmissionSource::Extension { name } => {
                 let text = content
@@ -6875,64 +6924,6 @@ impl EventRenderer {
                 true
             }
             tau_proto::PromptSubmissionSource::HumanUi => false,
-        }
-    }
-
-    /// Render one canonical extension or harness-internal prompt projection.
-    fn render_source_aware_prompt_block(
-        &self,
-        submission_source: &tau_proto::PromptSubmissionSource,
-        text: &str,
-    ) -> tau_cli_term::StyledBlock {
-        match submission_source {
-            tau_proto::PromptSubmissionSource::Extension { name } => {
-                let compact = format!(
-                    "External `{}` message",
-                    tau_proto::visible_escape_metadata(name.as_str())
-                );
-                self.external_message_block(&compact, &format!("{compact}:\n{text}"), None)
-            }
-            tau_proto::PromptSubmissionSource::HarnessInternal
-            | tau_proto::PromptSubmissionSource::DelegatedTask
-                if self.presentation.verbose_mode && self.presentation.show_internal_prompts =>
-            {
-                self.marked_plain_block(
-                    tau_themes::names::SYSTEM_NOTIFICATION_PAYLOAD,
-                    crate::transcript_markers::NOTICE,
-                    text,
-                )
-            }
-            tau_proto::PromptSubmissionSource::HarnessInternal
-            | tau_proto::PromptSubmissionSource::DelegatedTask
-            | tau_proto::PromptSubmissionSource::HumanUi => Self::empty_block(),
-        }
-    }
-
-    /// Renders one retained model-facing prompt projection under current UI
-    /// settings.
-    fn render_internal_prompt_projection(
-        &self,
-        projection: &InternalPromptProjection,
-    ) -> tau_cli_term::StyledBlock {
-        if !self.notice_visible(
-            tau_proto::NoticePurpose::Diagnostic,
-            tau_proto::NoticeLevel::Info,
-        ) {
-            return Self::empty_block();
-        }
-        match projection {
-            InternalPromptProjection::SourceAware {
-                submission_source,
-                text,
-            } => self.render_source_aware_prompt_block(submission_source, text),
-            InternalPromptProjection::ContextSizeAlert { text } => {
-                self.context_size_alert_block(text)
-            }
-            InternalPromptProjection::TimerWakeup {
-                timer_id,
-                text,
-                content,
-            } => self.timer_wakeup_block(timer_id, text.as_deref(), content.as_ref()),
         }
     }
 
@@ -7134,6 +7125,7 @@ impl EventRenderer {
             &steered.submission_source,
             steered.message_class,
             &steered.text,
+            &steered.trusted_internal_spans,
             steered.internal_content.as_ref(),
         ) {
             self.resources.handle.redraw();

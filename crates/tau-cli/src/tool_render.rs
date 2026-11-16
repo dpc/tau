@@ -1958,6 +1958,7 @@ pub(crate) fn agent_context_initialized_block(
     theme: &tau_themes::Theme,
     initialized: &tau_proto::HarnessAgentContextInitialized,
     unadvertised_skill_count: usize,
+    creator: Option<&str>,
 ) -> tau_cli_term::StyledBlock {
     use tau_themes::{ThemedText, names};
 
@@ -1967,6 +1968,9 @@ pub(crate) fn agent_context_initialized_block(
     let stats_style = text.add_style(names::TOOL_STATUS_INFO);
     text.push(info, crate::transcript_markers::STATUS_UPDATE);
     text.push(info, format!("initialized {}", initialized.agent_id));
+    if let Some(creator) = creator {
+        text.push(info, format!(" by {creator}"));
+    }
     if !initialized.listed_skills.is_empty() || 0 < unadvertised_skill_count {
         text.push(info, "\nskills:");
         for skill in &initialized.listed_skills {

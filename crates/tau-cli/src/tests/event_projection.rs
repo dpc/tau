@@ -878,7 +878,7 @@ fn critical_notice_level_keeps_harness_failure_alert() {
     assert!(vt.screen_contains(80, "failed to dispatch queued prompt: boom"));
 }
 
-/// Compact mode hides typed lifecycle diagnostics and restores their original
+/// Compact mode hides ongoing lifecycle diagnostics and restores their original
 /// position when verbose mode returns.
 #[test]
 fn compact_mode_reprojects_extension_lifecycle_diagnostic() {
@@ -890,11 +890,13 @@ fn compact_mode_reprojects_extension_lifecycle_diagnostic() {
     );
     renderer.switch_agent(agent_id("main"));
     renderer.toggle_verbose_mode();
-    renderer.handle(&Event::ExtensionReady(ExtensionReady {
+    renderer.handle(&Event::ExtensionExited(tau_proto::ExtensionExited {
         instance_id: 1.into(),
         extension_name: tau_proto::ExtensionName::parse("core-shell")
             .expect("test identifier must satisfy its grammar"),
         pid: Some(123),
+        exit_code: Some(0),
+        signal: None,
     }));
     sync(&handle);
     assert!(!vt.screen_contains(80, "extension core-shell"));

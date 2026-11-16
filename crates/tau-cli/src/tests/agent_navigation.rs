@@ -715,8 +715,12 @@ fn agent_context_initialization_summary_is_concise_and_literal() {
         ],
     };
 
-    let block =
-        crate::tool_render::agent_context_initialized_block(&cli_test_theme(), &initialized, 2);
+    let block = crate::tool_render::agent_context_initialized_block(
+        &cli_test_theme(),
+        &initialized,
+        2,
+        None,
+    );
     let spans = block.content.spans();
     let text = spans
         .iter()
@@ -754,12 +758,17 @@ fn agent_context_initialization_summary_omits_empty_sections() {
         agents_files: Vec::new(),
     };
     let text = |count| {
-        crate::tool_render::agent_context_initialized_block(&cli_test_theme(), &initialized, count)
-            .content
-            .spans()
-            .iter()
-            .map(|span| span.text.as_str())
-            .collect::<String>()
+        crate::tool_render::agent_context_initialized_block(
+            &cli_test_theme(),
+            &initialized,
+            count,
+            None,
+        )
+        .content
+        .spans()
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect::<String>()
     };
 
     assert_eq!(text(0), "▤ initialized agent-1");

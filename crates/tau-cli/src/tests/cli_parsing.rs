@@ -869,6 +869,7 @@ fn started_session_announcement_is_one_line_without_redundant_markers() {
         path_tau_config_settings::ProfileSelection::parse("focused,review")
             .expect("profile selection"),
     ));
+    renderer.toggle_verbose_mode();
     renderer.handle(&Event::HarnessSessionDir(session_dir.clone()));
     sync(&handle);
     let named_lines = visible_lines(&vt, 100);

@@ -20,6 +20,31 @@ use crate::chat::{DraftSlot, queue_prompt_draft_snapshot};
 use crate::tool_render::render_tool_use_state;
 use crate::ui_prompt::CreateUserAgentPromptOptions;
 
+/// Task presentation removes only typed spans, including overlapping bootstrap
+/// ranges, and fails closed on corrupt UTF-8 offsets rather than leaking them.
+#[test]
+fn delegated_task_payload_respects_authenticated_ranges() {
+    use super::prompt_projection::custom_task_text;
+
+    let span = |start, end| tau_proto::TrustedInternalSpan {
+        authority: tau_proto::ContextAuthority::System,
+        envelope: Some(tau_proto::SemanticEnvelope::AgentContext),
+        start,
+        end,
+    };
+    assert_eq!(
+        custom_task_text("🧪 literal <agent_context>", &[]),
+        "🧪 literal <agent_context>"
+    );
+    assert_eq!(
+        custom_task_text("hidden task", &[span(3, 7), span(0, 5)]),
+        "task"
+    );
+    for ranges in [vec![span(1, 4)], vec![span(4, 1)], vec![span(0, 99)]] {
+        assert_eq!(custom_task_text("🧪 task", &ranges), "");
+    }
+}
+
 fn agent_id(value: &str) -> tau_proto::AgentId {
     tau_proto::AgentId::parse(value).expect("valid test agent id")
 }

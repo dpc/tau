@@ -39,6 +39,14 @@ const HARNESS_DAEMON: &str = env!("CARGO_BIN_EXE_tau-e2e-harness-daemon");
 const SESSION: &str = "deterministic-e2e-session";
 const MAIN_PROMPT: &str = "start the deterministic worker";
 const WORKER_PROMPT: &str = "Complete the deterministic worker instruction.";
+/// Custom task line that wraps at 72 columns but not at 120.
+const WORKER_TASK_PREFIX: &str =
+    "Please carry out this custom delegated task and preserve its complete contents.";
+/// Full custom task, distinct from the harness-authored bootstrap.
+const WORKER_TASK: &str = concat!(
+    "Please carry out this custom delegated task and preserve its complete contents.\n",
+    "Complete the deterministic worker instruction."
+);
 const WORKER_RESPONSE: &str = "worker boot-a complete";
 const MAIN_START_RESPONSE: &str = "worker start accepted";
 const MAIN_FINAL_RESPONSE: &str = "worker completion observed";
@@ -48,9 +56,10 @@ const HIDDEN_MODEL_SENTINEL: &str = tau_e2e_tests::FAKE_MODEL_ID;
 const WORKER_INITIAL: &str = concat!(
     "You were started by an agent `main`. Your responses will be delivered to it. ",
     "You can use the `message` tool to communicate with agents.\n\n",
+    "Please carry out this custom delegated task and preserve its complete contents.\n",
     "Complete the deterministic worker instruction."
 );
-const WORKER_PROVIDER_INITIAL: &str = WORKER_PROMPT;
+const WORKER_PROVIDER_INITIAL: &str = WORKER_TASK;
 const RESTORE_NOTICE: &str = concat!(
     "Previous session was interrupted and restored. Less than 1 minute has passed ",
     "since the last recorded session event, and the state of the world might have changed. ",
@@ -540,8 +549,7 @@ fn attached_public_terminals_isolate_local_presentation() -> Result<(), Box<dyn 
     let second_worker_projection =
         assert_worker_size_projection(&second_worker_wide.frame, &identities.worker, &identities)?;
     let second_worker_style = second_worker_wide.styles;
-    let narrow_prompt_prefix =
-        "You were started by an agent `main`. Your responses will be delivered to it.";
+    let narrow_prompt_prefix = WORKER_TASK_PREFIX;
     if !second_worker_wide
         .frame
         .lines()
@@ -981,7 +989,7 @@ fn scenario() -> ScenarioV2 {
                     ScenarioActionV2::AgentStartCall {
                         user_text: MAIN_PROMPT.to_owned(),
                         call_id: "s8-agent-start".into(),
-                        prompt: WORKER_PROMPT.to_owned(),
+                        prompt: WORKER_TASK.to_owned(),
                         role: "deterministic-worker".to_owned(),
                     },
                     ScenarioActionV2::AgentStartResult {

@@ -4,7 +4,101 @@ use super::{EventRenderer, InternalPromptBlockEntry, InternalPromptProjection};
 use crate::event_renderer::TIMER_WAKEUP_CTX_PREFIX;
 use crate::markdown_render::markdown_block_with_osc8;
 
+/// Extracts only parent-supplied task bytes, excluding authenticated bootstrap
+/// spans. Invalid ranges fail closed rather than displaying injected
+/// instructions.
+pub(super) fn custom_task_text(text: &str, spans: &[tau_proto::TrustedInternalSpan]) -> String {
+    let mut ranges = spans
+        .iter()
+        .map(|span| (span.start as usize, span.end as usize))
+        .collect::<Vec<_>>();
+    ranges.sort_unstable();
+    let mut custom = String::new();
+    let mut cursor = 0;
+    for (start, end) in ranges {
+        if end < start || text.get(start..end).is_none() {
+            return String::new();
+        }
+        if cursor < start {
+            custom.push_str(&text[cursor..start]);
+        }
+        cursor = cursor.max(end);
+    }
+    custom.push_str(&text[cursor..]);
+    custom
+}
+
 impl EventRenderer {
+    /// Renders one canonical extension, delegated-task, or harness-internal
+    /// prompt.
+    pub(super) fn render_source_aware_prompt_block(
+        &self,
+        submission_source: &tau_proto::PromptSubmissionSource,
+        text: &str,
+    ) -> tau_cli_term::StyledBlock {
+        match submission_source {
+            tau_proto::PromptSubmissionSource::Extension { name } => {
+                let compact = format!(
+                    "External `{}` message",
+                    tau_proto::visible_escape_metadata(name.as_str())
+                );
+                self.external_message_block(&compact, &format!("{compact}:\n{text}"), None)
+            }
+            tau_proto::PromptSubmissionSource::DelegatedTask => self.external_message_block(
+                "Starting prompt",
+                &format!("Starting prompt:\n{text}"),
+                None,
+            ),
+            tau_proto::PromptSubmissionSource::HarnessInternal
+                if self.presentation.verbose_mode && self.presentation.show_internal_prompts =>
+            {
+                self.marked_plain_block(
+                    tau_themes::names::SYSTEM_NOTIFICATION_PAYLOAD,
+                    crate::transcript_markers::NOTICE,
+                    text,
+                )
+            }
+            tau_proto::PromptSubmissionSource::HarnessInternal
+            | tau_proto::PromptSubmissionSource::HumanUi => Self::empty_block(),
+        }
+    }
+
+    /// Renders a retained model-facing prompt under current UI settings.
+    pub(super) fn render_internal_prompt_projection(
+        &self,
+        projection: &InternalPromptProjection,
+    ) -> tau_cli_term::StyledBlock {
+        let delegated = matches!(
+            projection,
+            InternalPromptProjection::SourceAware {
+                submission_source: tau_proto::PromptSubmissionSource::DelegatedTask,
+                ..
+            }
+        );
+        if !delegated
+            && !self.notice_visible(
+                tau_proto::NoticePurpose::Diagnostic,
+                tau_proto::NoticeLevel::Info,
+            )
+        {
+            return Self::empty_block();
+        }
+        match projection {
+            InternalPromptProjection::SourceAware {
+                submission_source,
+                text,
+            } => self.render_source_aware_prompt_block(submission_source, text),
+            InternalPromptProjection::ContextSizeAlert { text } => {
+                self.context_size_alert_block(text)
+            }
+            InternalPromptProjection::TimerWakeup {
+                timer_id,
+                text,
+                content,
+            } => self.timer_wakeup_block(timer_id, text.as_deref(), content.as_ref()),
+        }
+    }
+
     /// Renders one typed context-size alert.
     pub(super) fn context_size_alert_block(&self, text: &str) -> tau_cli_term::StyledBlock {
         self.internal_notice_block(text)

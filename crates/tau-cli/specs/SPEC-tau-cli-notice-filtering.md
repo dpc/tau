@@ -13,12 +13,25 @@ and `diagnostic` is ambient lifecycle, developer detail, or a human projection o
 model control. UI policy must use this purpose rather than parsing notice text or
 inferring meaning from its carrier or `kind`.
 
-Compact transcript mode shows responses and alerts and hides diagnostics.
+Compact transcript mode shows responses and alerts and hides diagnostics, with
+one startup exception: UI and session directory notices, configuration-profile
+notices, extension starting and ready rows, full per-agent context initialization
+summaries, and extension-context readiness remain visible in both modes,
+regardless of the notice level. They retain their original transcript positions
+when switching agents. The initialization header identifies the initiating agent when the
+authenticated `AgentStarted.creator` supplies one; it does not extract identity
+from task or bootstrap text.
+Extension exits and generic ongoing diagnostic notices keep ordinary filtering.
 Verbose mode always shows responses and alerts, while `:set notice-level
 <level>` and persisted `cli.json` `notice_level` filter diagnostics. Critical
 notices remain defensively visible in either mode regardless of purpose.
 Changing modes or diagnostic settings reprojects retained blocks at their
 original transcript positions.
+
+Accepted delegated tasks retain a starting-prompt message. Compact mode shows
+its header; verbose mode shows the parent's custom task payload. The UI removes
+typed authenticated bootstrap spans from that payload in both modes. This
+presentation does not depend on `show-internal-prompts`.
 
 Model-facing status reminders, context-size advisories, timer wakeups, and other
 internal-prompt projections are diagnostics. Compact mode dominates

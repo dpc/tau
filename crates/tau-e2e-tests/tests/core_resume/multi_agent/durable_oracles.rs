@@ -541,13 +541,13 @@ fn assert_durable_agent_start(
                                 && display.info_chips == [format!("@{}", identities.worker)]
                                 && display.stats == tau_proto::ToolUseStats {
                                     matches: None,
-                                    lines: Some(1),
-                                    bytes: Some(super::WORKER_PROMPT.len() as u64),
+                                    lines: Some(2),
+                                    bytes: Some(super::WORKER_TASK.len() as u64),
                                 }
                                 && display.status == tau_proto::ToolUseStatus::Success
                                 && display.status_text == "ok"
                                 && display.payload == Some(tau_proto::ToolUsePayload::Text {
-                                    text: super::WORKER_PROMPT.to_owned(),
+                                    text: super::WORKER_TASK.to_owned(),
                                 })
                         })
             )
