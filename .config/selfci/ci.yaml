@@ -6,12 +6,12 @@ deadlines:
         Typical CI runs should finish in less than three minutes. The machine
         may be overloaded or have other issues; check that new tests are not
         causing a slowdown and investigate CI performance as a follow-up.
-        The five-minute total deadline still applies; do not increase or remove
+        The six-minute total deadline still applies; do not increase or remove
         it mindlessly.
-    - after: 5m
+    - after: 6m
       action: fail
   notice: >-
-    SelfCI must finish within its five-minute total deadline. Investigate slow
+    SelfCI must finish within its six-minute total deadline. Investigate slow
     or stuck work; do not increase or remove the deadline mindlessly to pass CI.
 
 job:

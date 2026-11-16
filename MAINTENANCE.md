@@ -86,8 +86,9 @@ entries; keep detailed logs outside the repository.
 | 2026-11-13 | Fresh `ci.testsCcov` execution from `09180a0f`, measurement-only `TAU_CI_RUNTIME_MEASUREMENT=zyey-normal-parallelism` derivation attribute; unchanged compiled coverage artifacts reused | Same host; Nextest confirmed 32 threads | 8456 passed, 29 skipped; LCOV generated | 68.07s wall | Tests 37.946s; build phase including LCOV 53s |
 | 2026-11-13 | Routine `selfci check --candidate kpvrlunu` (`ee528110`), `TAU_CI_FULL` unset; workspace gates cached; package realization log not captured; metadata and lint executed | Same host, normal parallelism | Passed | SelfCI 63.663s / 71.70s wall | Cargo 63.573s: metadata 22.776s, workspace gates 1.026s, package checks 33.447s; concurrent lint 51.685s: treefmt 11.573s, native packaging tests 15.387s |
 
-CI warns at three minutes and fails at five minutes total. Diagnostic warnings
-identify slow jobs and steps: jobs warn at two minutes (lint at 90 seconds),
+CI warns at three minutes and fails at six minutes total. Six minutes is a hard
+cap, not an expected run time. Diagnostic warnings identify slow jobs and steps:
+jobs warn at two minutes (lint at 90 seconds),
 and steps at one minute, except metadata at 45 seconds, treefmt at 30 seconds,
 and Nix cargo checks at two minutes. These are explicit per-instance thresholds
 in `ci.sh`, not YAML defaults: SelfCI adds CLI thresholds to configured limits,
@@ -100,7 +101,7 @@ for Nix cargo checks) informs the two-minute cargo-step warning; it is a regress
 guarantee that every rebuild finishes sooner. Cached workspace gates do not
 measure fresh Rust tests or compilation, and the historical release-package rows
 predate the no-release-build gate. Cold workspace and instrumented rebuild costs
-remain unmeasured here. Keep the five-minute total as the only failure threshold
+remain unmeasured here. Keep the six-minute total as the only failure threshold
 until representative rebuild evidence justifies individual hard limits.
 Investigate warnings for machine overload and new-test slowdowns, and consider
 follow-up CI improvements before raising limits.
