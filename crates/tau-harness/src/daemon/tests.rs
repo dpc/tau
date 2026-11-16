@@ -18,6 +18,8 @@ use tempfile::TempDir;
 use super::*;
 use crate::harness::Harness;
 
+pub(super) mod finalization;
+
 /// Actual signal receipt must log its identity and preserve component default
 /// termination as well as foreground first-graceful/second-default behavior.
 /// Each case runs in a private subprocess so no live harness receives a signal.

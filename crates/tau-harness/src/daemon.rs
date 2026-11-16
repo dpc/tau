@@ -979,10 +979,12 @@ pub fn run_daemon_with_internal_tools(
     let forwarder = listener_handle.spawn_forwarder(tx)?;
 
     let result = harness.run_event_loop(options.max_clients);
+    #[cfg(test)]
+    let result = tests::finalization::inject_outcomes(&mut harness, result);
     drop(forwarder);
     drop(listener_handle);
-    let _ = harness.shutdown();
-    result
+    let shutdown_result = harness.shutdown();
+    result.and(shutdown_result)
 }
 
 /// Like [`run_daemon`] but uses the echo provider for testing. Also enables
@@ -1061,10 +1063,12 @@ fn run_daemon_with_echo_on_listener_handle(
     let forwarder = listener_handle.spawn_forwarder(tx)?;
 
     let result = harness.run_event_loop(options.max_clients);
+    #[cfg(test)]
+    let result = tests::finalization::inject_outcomes(&mut harness, result);
     drop(forwarder);
     drop(listener_handle);
-    let _ = harness.shutdown();
-    result
+    let shutdown_result = harness.shutdown();
+    result.and(shutdown_result)
 }
 
 /// Sends one user message to a running daemon and returns progress
