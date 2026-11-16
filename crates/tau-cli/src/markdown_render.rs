@@ -315,9 +315,14 @@ impl MarkdownStreamCache {
         }
         let retain_at = unstable_suffix_start(pending, self.stable_fence);
         if 0 < retain_at {
-            let stable = &pending[..retain_at];
             let mut fence = self.stable_fence;
-            let runs = self.parse_counted(stable, &mut fence);
+            // Keep the rejection witness in view: truncating at retain_at can
+            // turn an over-bound table back into an accepted table.
+            #[cfg(test)]
+            {
+                self.work_bytes += pending.len();
+            }
+            let runs = parse_markdown_prefix_with_state(pending, retain_at, &mut fence);
             self.stable_runs.extend(runs);
             self.stable_until += retain_at;
             self.stable_fence = fence;
@@ -728,8 +733,9 @@ fn visible_run_text(run: &MarkdownRun, show_link_target: bool) -> String {
 ///
 /// A standalone leading-pipe row remains a possible table header. Once followed
 /// by a delimiter row, the entire trailing table remains live because each new
-/// row can revise every column width. All other complete lines, including fence
-/// lines and blank-line seals, are stable.
+/// row can revise every column width, unless the source/row budget already
+/// rejects it. Rejected candidates fall back one line at a time, just as in the
+/// static parser, so later tables and possible headers remain live.
 fn unstable_suffix_start(text: &str, initial_fence: Option<FenceKind>) -> usize {
     let lines = text
         .split_inclusive('\n')
@@ -787,6 +793,16 @@ fn unstable_suffix_start(text: &str, initial_fence: Option<FenceKind>) -> usize 
 }
 
 fn parse_markdown_with_state(text: &str, in_fence: &mut Option<FenceKind>) -> Vec<MarkdownRun> {
+    parse_markdown_prefix_with_state(text, text.len(), in_fence)
+}
+
+/// Parses a stable prefix with complete lookahead for table rejection. The
+/// caller chooses a line boundary that never splits an accepted table.
+fn parse_markdown_prefix_with_state(
+    text: &str,
+    prefix_end: usize,
+    in_fence: &mut Option<FenceKind>,
+) -> Vec<MarkdownRun> {
     let mut runs = Vec::new();
     let lines = text
         .split_inclusive('\n')
@@ -796,7 +812,8 @@ fn parse_markdown_with_state(text: &str, in_fence: &mut Option<FenceKind>) -> Ve
         })
         .collect::<Vec<_>>();
     let mut index = 0;
-    while index < lines.len() {
+    let prefix_lines = text[..prefix_end].split_inclusive('\n').count();
+    while index < prefix_lines {
         let (body, newline) = lines[index];
         let trimmed = body.trim_start();
         if let Some(fence) = *in_fence {
@@ -914,6 +931,9 @@ fn table_block_end(lines: &[(&str, &str)], start: usize) -> Option<usize> {
         return None;
     }
 
+    let mut budget = TableSourceBudget::default();
+    budget.add(lines[start].0)?;
+    budget.add(lines[start + 1].0)?;
     let mut end = start + 2;
     while end < lines.len() {
         let Some(row) = TableRowSource::parse(lines[end].0) else {
@@ -922,9 +942,34 @@ fn table_block_end(lines: &[(&str, &str)], start: usize) -> Option<usize> {
         if row.cells.len() != columns {
             break;
         }
+        budget.add(lines[end].0)?;
         end += 1;
     }
     Some(end)
+}
+
+/// Shared irreversible projection limits, excluding newline bytes.
+#[derive(Default)]
+struct TableSourceBudget {
+    /// Number of accepted logical rows, including header and separator.
+    rows: usize,
+    /// Total source bytes in accepted row bodies.
+    bytes: usize,
+}
+
+impl TableSourceBudget {
+    /// Rejects only after a row has matched the candidate table's grammar.
+    fn add(&mut self, line: &str) -> Option<()> {
+        if TABLE_MAX_ROWS <= self.rows {
+            return None;
+        }
+        self.bytes = self.bytes.checked_add(line.len())?;
+        if TABLE_MAX_SOURCE_BYTES < self.bytes {
+            return None;
+        }
+        self.rows += 1;
+        Some(())
+    }
 }
 
 fn split_unescaped_pipes(text: &str) -> Vec<&str> {
@@ -1011,10 +1056,9 @@ fn project_table_counted<'line>(
         .iter()
         .map(|cell| TableAlignment::parse(cell))
         .collect::<Option<Vec<_>>>()?;
-    let mut source_bytes = lines[start].0.len().checked_add(lines[start + 1].0.len())?;
-    if TABLE_MAX_SOURCE_BYTES < source_bytes {
-        return None;
-    }
+    let mut budget = TableSourceBudget::default();
+    budget.add(lines[start].0)?;
+    budget.add(lines[start + 1].0)?;
     let header = TableRow::from_source(header_source, work);
     let separator = TableRow::from_source(separator_source, work);
     let mut rows = vec![header, separator];
@@ -1027,13 +1071,7 @@ fn project_table_counted<'line>(
         if row_source.cells.len() != columns {
             break;
         }
-        if TABLE_MAX_ROWS <= rows.len() {
-            return None;
-        }
-        source_bytes = source_bytes.checked_add(line.len())?;
-        if TABLE_MAX_SOURCE_BYTES < source_bytes {
-            return None;
-        }
+        budget.add(line)?;
         rows.push(TableRow::from_source(row_source, work));
         end += 1;
     }

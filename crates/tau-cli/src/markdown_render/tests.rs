@@ -2201,6 +2201,120 @@ fn live_stream_rejected_table_work_remains_linear() {
     }
 }
 
+/// An EOF table crossing the logical-row cap must stop retaining its original
+/// header, without losing static fallback or a later viable table.
+#[test]
+fn live_stream_row_bound_table_work_remains_linear() {
+    let mut source = "| A | B |\n| --- | --- |\n".to_owned();
+    source.push_str(&"| x | y |\n".repeat(TABLE_MAX_ROWS - 2));
+    assert_rejected_table_append_work(source);
+}
+
+/// Source bytes (not newlines or rendered width) independently make a table
+/// irreversible, including when the accepted prefix is exactly at the cap.
+#[test]
+fn live_stream_source_bound_table_work_remains_linear() {
+    let mut source = "| A | B |\n| --- | --- |\n".to_owned();
+    let mut remaining = TABLE_MAX_SOURCE_BYTES - source.lines().map(str::len).sum::<usize>();
+    while 0 < remaining {
+        let bytes = remaining.min(1_024);
+        source.push_str(&format!(
+            "| {} | y |\n",
+            "x".repeat(bytes - "|  | y |".len())
+        ));
+        remaining -= bytes;
+    }
+    assert_rejected_table_append_work(source);
+}
+
+/// Starts at an accepted bound, crosses it with a single witness row, and
+/// measures only subsequent matching-row appends so initial table work cannot
+/// hide a retained, growing suffix.
+fn assert_rejected_table_append_work(mut source: String) {
+    let mut nested_source = source.clone();
+    let mut nested_cache = MarkdownStreamCache::default();
+    nested_cache.advance_append(&nested_source);
+    // A valid later table starts inside the rejected candidate, not merely
+    // after an already-stabilized fallback.
+    for chunk in [
+        "| --- | :---: |\n",
+        "| **later** | [link](https://example.test) |\n",
+        "\n",
+    ] {
+        nested_source.push_str(chunk);
+        nested_cache.advance_append(&nested_source);
+        assert_live_table_parity(&nested_source, &mut nested_cache);
+    }
+
+    let mut cache = MarkdownStreamCache::default();
+    cache.advance_append(&source);
+    assert_live_table_parity(&source, &mut cache);
+    source.push_str("| **crossing** | [link](https://example.test) |\n");
+    cache.advance_append(&source);
+    assert_live_table_parity(&source, &mut cache);
+    let initial_work = cache.work_bytes;
+    let initial_len = source.len();
+    for _ in 0..256 {
+        source.push_str("| x | y |\n");
+        cache.advance_append(&source);
+    }
+    assert!(
+        cache.work_bytes - initial_work <= (source.len() - initial_len) * 8,
+        "post-rejection suffix work must remain linear: {} work bytes for {} appended bytes",
+        cache.work_bytes - initial_work,
+        source.len() - initial_len,
+    );
+    assert_live_table_parity(&source, &mut cache);
+
+    // The last matching row can become a fresh header. Delimiter-shaped
+    // body rows must not cause the rejected original block to be frozen whole.
+    for chunk in [
+        "| --- | :---: |\n",
+        "| later | table |\n",
+        "| --- | --- |\n",
+        "| wider",
+        " still | *styled* |\n",
+        "\n",
+    ] {
+        source.push_str(chunk);
+        cache.advance_append(&source);
+        if source.ends_with('\n') {
+            assert_live_table_parity(&source, &mut cache);
+        }
+    }
+}
+
+/// Compares styles/links and width-sensitive layout without the live progress
+/// marker, catching premature table stabilization as well as lost source.
+fn assert_live_table_parity(source: &str, cache: &mut MarkdownStreamCache) {
+    let theme = markdown_test_theme();
+    let mut streamed = markdown_streaming_block_with_osc8(
+        &theme,
+        names::SHELL_OUTPUT,
+        source,
+        cache,
+        MarkdownStreamUpdate::Append,
+        true,
+    );
+    let finalized = markdown_block_with_osc8(&theme, names::SHELL_OUTPUT, source, true);
+    let mut spans = streamed.content.spans().to_vec();
+    assert_eq!(
+        spans.pop().expect("progress span").text,
+        tau_proto::PROGRESS_INDICATOR_TEXT
+    );
+    assert_eq!(
+        normalized_spans(&spans),
+        normalized_spans(finalized.content.spans())
+    );
+    streamed.content = tau_cli_term::StyledText::from(spans);
+    for width in [40, 80, 120] {
+        assert_eq!(
+            tau_term_screen::layout_block(&streamed, width),
+            tau_term_screen::layout_block(&finalized, width)
+        );
+    }
+}
+
 /// Exercises every grammar dependency retained by the suffix cache and checks
 /// each legal completed-line boundary against the full parser. Replacement,
 /// middle insertion, and OSC 8 changes must discard prior semantic state.
