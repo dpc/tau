@@ -1,6 +1,6 @@
 # Configuring extensions
 
-This checkout declares protocol **15.0** in `crates/tau-proto/src/lib.rs`.
+This checkout declares protocol **27.0** in `crates/tau-proto/src/lib.rs`.
 Configured extensions must use a compatible protocol major; an executable
 built for an older major is rejected before configuration. Separately
 maintained extension inputs may have their own release and compatibility
@@ -8,9 +8,9 @@ status: check their pinned revisions and owning projects before enabling them.
 Equal majors with different minors are admitted best-effort with a warning;
 Cargo SDK package versions do not identify wire revisions.
 
-See the [protocol-15 rollout checklist](protocol-15-rollout.md) for this
-checkout's seven compatible extension pins and the separate downstream activation
-requirements.
+See the [protocol-27 rollout checklist](protocol-27-rollout.md) for the seven
+compatible extension pins in this checkout and the separate downstream
+activation requirements.
 
 ## Tau-state access
 
