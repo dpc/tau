@@ -38,6 +38,7 @@ grep-searcher.workspace = true
 ignore.workspace = true
 image.workspace = true
 libc.workspace = true
+mime_guess.workspace = true
 regex.workspace = true
 regex-syntax.workspace = true
 serde.workspace = true

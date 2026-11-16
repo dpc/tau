@@ -771,8 +771,21 @@ fn export_artifact_media_hints_preserve_explicit_claims_and_bound_them() {
         hints::export_mime(&invoke, Some("photo.JPEG")),
         Some("image/jpeg".into())
     );
+    assert_eq!(
+        hints::export_mime(&invoke, Some("program.RS")),
+        Some("text/x-rust".into())
+    );
+    assert_eq!(
+        hints::export_mime(&invoke, Some("archive.ZST")),
+        Some("application/zstd".into())
+    );
     assert_eq!(hints::export_mime(&invoke, Some("unknown.custom")), None);
     assert_eq!(hints::export_mime(&invoke, None), None);
+    invoke.arguments = CborValue::Map(vec![text_entry("mime_type", "   ".into())]);
+    assert_eq!(
+        hints::export_mime(&invoke, Some("photo.png")),
+        Some("image/png".into())
+    );
     invoke.arguments = CborValue::Map(vec![text_entry("mime_type", "custom/type".into())]);
     assert_eq!(
         hints::export_mime(&invoke, Some("photo.png")),
