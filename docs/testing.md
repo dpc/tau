@@ -55,6 +55,22 @@ standalone-process tests. Tau retains a focused settings oracle proving that
 disabled `std-slack` selects the external `tau-ext-slack` command with no Tau
 component suffix.
 
+The opt-in `installed_slack` tests in `tau-harness` and `tau-harness-tools` accept
+a real installed package rather than a source-checkout guide. Set
+`SLACK_TEST_EXECUTABLE` to its executable and `SLACK_TEST_SKILL_PATH` to its
+packaged guide, then run:
+
+```sh
+cargo nextest run -p dpc-tau-harness -p dpc-tau-harness-tools installed_slack --run-ignored all
+```
+
+The fixture clears inherited configuration, uses synthetic tokens with manual
+registration and makes no Slack calls. It checks real CBOR declarations, selected
+file provenance, lazy advertisement, search/loading and frozen-agent behavior.
+The test covers a live Initial and a replayed Resume session start on one producer,
+plus a cold `AgentTree` fold. It does not cover a separate full-daemon restart or
+a live Slack test.
+
 ## Telegram bridge and gateway
 
 The separately maintained `tau-ext-telegram` project owns the bridge and

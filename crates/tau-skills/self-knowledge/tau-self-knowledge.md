@@ -33,7 +33,6 @@ You are running inside Tau version `__TAU_SELF_KNOWLEDGE_VERSION__`, git revisio
 - `tau-self-knowledge-ext-pim` — email/calendar configuration, OAuth, tools, approvals.
 - `tau-self-knowledge-ext-rostra` — setup, authority, state, synchronization, notifications.
 - `tau-self-knowledge-ext-xmpp` — optional XMPP bridge setup.
-- `tau-self-knowledge-ext-slack` — Socket Mode, scopes, events, routing, security.
 - `tau-self-knowledge-ext-telegram` — bot/gateway setup, routes, send authority.
 - `tau-self-knowledge-ext-discord` — receivers, grants, routing, migration.
 - `tau-self-knowledge-ext-github-standalone` — dedicated bot-account bridge; `tau-ext-github-watch` reuses the user's account.
@@ -54,5 +53,14 @@ You are running inside Tau version `__TAU_SELF_KNOWLEDGE_VERSION__`, git revisio
 - `tau-self-knowledge-cache` — offline cache inspection and evidence limits.
 - `tau-self-knowledge-tracing` — content-free audits, semantic traces, journal exports.
 - `tau-self-knowledge-e2e-testing` — `tau dev tmux`, scratch state, `testing.yaml`.
+
+## Extension-owned skills
+
+Enabled extensions can contribute packaged guides. For example,
+`tau-self-knowledge-ext-slack` covers Slack setup and operation when a supported
+Slack package is installed and its extension is enabled. If that guide is absent,
+use `tau-self-knowledge-config` and `docs/extensions.md` for generic enablement,
+then consult the extension project's installation documentation. Discovery does
+not grant tools or prove live service access.
 
 When working on Tau, prefer the repository's developer skills.

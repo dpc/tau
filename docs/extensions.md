@@ -309,9 +309,20 @@ prefixing, network policy, and stdio supervision semantics. Running a separate
 executable does not widen its ingress, reply, reaction, proactive-send, or
 dynamic-DM authority. The standalone project owns the detailed setup,
 migration, security, routing, testing, and troubleshooting documentation.
-The pinned executable speaks Tau protocol 15.0 using exact registry SDK 0.15.0.
+The pinned executable speaks Tau protocol 27.0 using exact registry SDK 0.42.0.
 The removed `prefix_agent_id` option is rejected; replies and proactive sends use the
 agent-supplied message unchanged.
+
+The Slack package owns `tau-self-knowledge-ext-slack`. Tau no longer embeds a
+duplicate. Nix packages and native release archives include the Markdown under
+`share/tau-ext-slack/skills/`. Preserve that layout when installing an archive.
+A bare copied executable or `cargo install` without matching assets keeps bridge
+behavior but contributes no skill. The enabled extension publishes the guide
+through session discovery for new and restored sessions. Tau advertises its
+description lazily as extension data; loading it grants no tools or Slack access.
+Disabled or absent Slack extensions do not contribute the guide. Keep immutable
+package assets available while existing agents reference them; their inventories
+do not hot-reload on reconnect.
 
 The separately maintained `std-telegram` instance is disabled by default. Tau
 does not bundle its source or executables. Install the Tau flake's

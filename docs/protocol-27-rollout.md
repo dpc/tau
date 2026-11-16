@@ -19,7 +19,7 @@ published source cohort:
 | --- | --- |
 | `tau-ext-pim` | `2b30cb03c1ce080fd033989afc959fb4ec20fc54` |
 | `tau-ext-rostra` | `12b4ca40a96c0acd4fd54268b04022aaac3e2f99` |
-| `tau-ext-slack` | `06895327525540ecf6be1c575c9d55f87ba71912` |
+| `tau-ext-slack` | `b040f0f66fe987dd77eab0c5e72002983e5925e9` |
 | `tau-ext-swarm` | `e84f4cf9ae4d9398b12bf2c6191335a8dbc22c09` |
 | `tau-ext-telegram` | `d77be8f5eae812892d7f4c4456821dce70b6bfa9` |
 | `tau-ext-xmpp` | `ba4bc70c808258598e4435c96eadb1d504f3838b` |

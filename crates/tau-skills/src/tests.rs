@@ -987,7 +987,6 @@ const BUILT_IN_SKILL_NAMES: &[&str] = &[
     "tau-self-knowledge-ext-rhai",
     "tau-self-knowledge-ext-shell",
     "tau-self-knowledge-ext-utils",
-    "tau-self-knowledge-ext-slack",
     "tau-self-knowledge-ext-telegram",
     "tau-self-knowledge-ext-discord",
     "tau-self-knowledge-ext-github-standalone",
@@ -1082,7 +1081,9 @@ fn built_in_skill_root_indexes_exactly_the_focused_built_ins() {
         .collect();
     let referenced_names: BTreeSet<&str> = root
         .content
-        .split('`')
+        .lines()
+        .filter_map(|line| line.strip_prefix("- `"))
+        .filter_map(|entry| entry.split_once('`').map(|(name, _)| name))
         .filter(|token| token.starts_with("tau-self-knowledge-"))
         .collect();
     assert_eq!(referenced_names, focused_names);

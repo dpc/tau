@@ -8,6 +8,16 @@ with the `skill` tool.
 
 ## Discovery
 
+Enabled extensions can contribute skills from immutable packaged Markdown
+without embedding the guides in Tau. These file-backed guides use the same
+search, load, invocation, collision and role-visibility rules as other skills.
+Extension packages use `Other` scope, which classifies their advertisements as
+`ToolData`, not core `System` instructions. Discovery grants no tool permissions.
+An agent freezes its eligible inventory during initialization; reconnect or
+disconnect changes the session baseline, not an existing agent's frozen set.
+Skill bodies are bounded live file reads, so retain old immutable package assets
+while agents can reference their paths.
+
 Tau scans skills in priority order:
 
 1. Existing project `.agents/skills` and `.agents.local/skills` directories from the working directory's ancestors, broadest ancestor first and current directory last.

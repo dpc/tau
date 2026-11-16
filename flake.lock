@@ -4958,11 +4958,11 @@
         "selfci": "selfci_4"
       },
       "locked": {
-        "lastModified": 1794790924,
-        "narHash": "sha256-YoeVrQLDVJ5hwv2R95qECekRTTA7KnMFDpRsWWuzMfE=",
+        "lastModified": 1794796289,
+        "narHash": "sha256-SGWIiSXCKQRVrYvI10Ae+cbuBKsL9AKMVs7zCoW2ghk=",
         "ref": "master",
-        "rev": "06895327525540ecf6be1c575c9d55f87ba71912",
-        "revCount": 188,
+        "rev": "b040f0f66fe987dd77eab0c5e72002983e5925e9",
+        "revCount": 189,
         "type": "git",
         "url": "https://radicle.dpc.pw/z3NJhEtKWCbHPa28wDQSYJ8eEfBjg.git"
       },

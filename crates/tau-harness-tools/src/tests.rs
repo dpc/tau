@@ -289,6 +289,52 @@ fn hidden_repository_tool_verification_skills_load_by_exact_query() {
     }
 }
 
+/// Exercises model search and bounded loading against the real packaged guide,
+/// rather than the same-named core embedded copy. The companion harness test
+/// establishes that discovery selects this immutable file.
+#[test]
+#[ignore = "requires the separately installed Slack guide in SLACK_TEST_SKILL_PATH"]
+fn installed_slack_guide_search_and_load() {
+    let path = std::fs::canonicalize(
+        std::env::var_os("SLACK_TEST_SKILL_PATH").expect("set installed guide path"),
+    )
+    .expect("canonical installed guide");
+    let markdown = std::fs::read_to_string(&path).expect("installed guide");
+    let (skill, diagnostics) = tau_skills::load_skill_from_content(&markdown, &path);
+    assert!(diagnostics.is_empty());
+    let skill = skill.expect("valid packaged frontmatter");
+    assert_eq!(skill.name.as_str(), "tau-self-knowledge-ext-slack");
+    let skills = vec![InternalSkill {
+        name: skill.name.into_string(),
+        description: skill.description,
+        source: InternalSkillSource::File(path),
+    }];
+    for (query, content) in [
+        ("tau-self-knowledge-ext-slack", false),
+        ("conversation policies", false),
+        ("existing agent inventories do not hot-reload", true),
+    ] {
+        let outcome = search_discovered_skills(&skills, &[query.to_owned()], content);
+        assert_eq!(
+            outcome.auto_load_name.as_deref(),
+            Some(skills[0].name.as_str())
+        );
+        assert!(outcome.warnings.is_empty());
+        assert!(outcome.frontmatter_warnings.is_empty());
+    }
+    let read = read_skill_source_prefix(&skills[0].source, MAX_SKILL_CONTENT_BYTES)
+        .expect("bounded packaged guide read");
+    let prepared = prepare_skill_content(read).expect("prepare packaged guide");
+    assert!(!prepared.truncated);
+    assert!(
+        prepared
+            .model_body
+            .contains("# Tau std-slack extension self-knowledge")
+    );
+    assert!(prepared.model_body.contains("The guide grants no tools"));
+    assert!(!prepared.model_body.contains("description:"));
+}
+
 /// Exact skill loading filters maintenance comments from the returned
 /// model-facing body without changing the source text used by content search.
 #[test]

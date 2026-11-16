@@ -1,5 +1,6 @@
 //! Atomic discovery snapshot regressions.
 
+mod installed_slack;
 mod lazy_delivery;
 mod workdir_refresh;
 
