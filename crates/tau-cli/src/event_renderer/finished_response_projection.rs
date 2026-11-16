@@ -98,6 +98,7 @@ impl EventRenderer {
         recorded_at: UnixMicros,
         terminal_tool_calls: &TerminalToolCalls,
     ) {
+        self.retire_retry_predecessors(&finished.agent_prompt_id);
         let is_standalone = self
             .transcript
             .runtime

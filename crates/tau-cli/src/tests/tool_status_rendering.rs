@@ -6132,6 +6132,119 @@ fn status_clear_response_removes_live_thinking_block() {
     assert!(!vt.screen_contains(80, "failed attempt thinking"));
 }
 
+/// Real harness retries use a fresh prompt ID. Their backoff notice must stay
+/// visible while waiting, then disappear when that successor starts, both live
+/// and when reconstructing history. Late failed-attempt updates cannot revive
+/// it.
+#[test]
+fn recovered_provider_retry_status_does_not_survive_successor() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let outcome = tau_test_support::run_causal_quota_fixture(temp.path().join("state"))
+        .expect("causal quota fixture");
+    for (replay, hidden) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (_term, handle, vt) = setup(120, 50);
+        let mut renderer = EventRenderer::new(
+            handle.clone(),
+            tau_cli_term::CompletionData::new(),
+            cli_test_theme(),
+        );
+        let mut successor = None;
+        let mut retry_update = None;
+        let mut recovered = false;
+        for (index, event) in outcome.events.iter().enumerate() {
+            if replay {
+                renderer.handle_replay_socket_delivery(
+                    event,
+                    tau_proto::UnixMicros::new(1),
+                    RendererDeliveryId::new(index as u64 + 1),
+                );
+            } else {
+                renderer.handle(event);
+            }
+            sync(&handle);
+            match event {
+                Event::ProviderAttemptFailed(failed) => {
+                    successor = Some(failed.retry.successor_agent_prompt_id.clone());
+                    renderer.switch_agent(failed.agent_id.clone());
+                    sync(&handle);
+                }
+                Event::ProviderResponseUpdated(update)
+                    if update.status.as_ref().is_some_and(|s| s.retry.is_some()) =>
+                {
+                    assert!(
+                        vt.screen_contains(120, "retrying"),
+                        "replay={replay}, update={update:?}, screen={:?}",
+                        vt.screen_text(120)
+                    );
+                    retry_update = Some(event.clone());
+                    if hidden {
+                        renderer.switch_agent(agent_id("unrelated"));
+                    }
+                }
+                Event::AgentPromptStarted(started)
+                    if Some(&started.agent_prompt_id) == successor.as_ref() =>
+                {
+                    renderer.switch_agent(started.agent_id.clone());
+                    sync(&handle);
+                    assert!(
+                        !vt.screen_contains(120, "retrying"),
+                        "replay={replay}, screen={:?}",
+                        vt.screen_text(120)
+                    );
+                    renderer.handle(retry_update.as_ref().expect("backoff was displayed"));
+                    sync(&handle);
+                    assert!(!vt.screen_contains(120, "retrying"));
+                    recovered = true;
+                }
+                _ => {}
+            }
+            if recovered {
+                assert!(!vt.screen_contains(120, "retrying"));
+            }
+        }
+        assert!(recovered, "fixture must exercise a retry and its successor");
+    }
+}
+
+/// Canceling during backoff must remove the failed attempt's notice even though
+/// its reserved successor never starts, and late status cannot recreate it.
+#[test]
+fn canceled_provider_retry_status_does_not_survive_backoff() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let outcome = tau_test_support::run_causal_quota_fixture(temp.path().join("state"))
+        .expect("causal quota fixture");
+    let (_term, handle, vt) = setup(120, 50);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    for event in &outcome.events {
+        renderer.handle(event);
+        if let Event::ProviderAttemptFailed(failed) = event {
+            renderer.switch_agent(failed.agent_id.clone());
+        }
+        if let Event::ProviderResponseUpdated(update) = event
+            && update.status.as_ref().is_some_and(|s| s.retry.is_some())
+        {
+            sync(&handle);
+            assert!(vt.screen_contains(120, "retrying"));
+            renderer.handle(&Event::AgentPromptTerminated(AgentPromptTerminated {
+                automatic_compaction_decision: None,
+                agent_id: update.agent_id.clone(),
+                agent_prompt_id: update.agent_prompt_id.clone(),
+                reason: AgentPromptTerminationReason::Canceled,
+                originator: update.originator.clone(),
+            }));
+            renderer.handle(event);
+            sync(&handle);
+            assert!(!vt.screen_contains(120, "retrying"));
+            return;
+        }
+    }
+    panic!("fixture must exercise retry backoff");
+}
+
 /// Native lifecycle rows replace unavailable metadata in place, put the action
 /// before its target, and retain targets through completion, including targets
 /// shortened by the generic adaptive header.

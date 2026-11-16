@@ -811,6 +811,10 @@ struct TurnStatsBlockEntry {
 /// private prompt state.
 #[derive(Default)]
 struct PromptState {
+    /// Exact replacement attempt whose admission retires this attempt's retry
+    /// status. Failed attempts have no successful provider terminal of their
+    /// own.
+    retry_successor: Option<tau_proto::AgentPromptId>,
     /// Whether this is a standalone-compaction provider prompt whose semantic
     /// output remains private to the harness.
     is_standalone_compaction: bool,
@@ -6105,6 +6109,9 @@ impl EventRenderer {
 
     fn prompt_event_agent_id(&self, event: &Event) -> EventAgentIdResolution {
         match event {
+            Event::ProviderAttemptFailed(failed) => {
+                EventAgentIdResolution::Agent(failed.agent_id.clone())
+            }
             Event::AgentPromptCreated(prompt) => {
                 EventAgentIdResolution::Agent(prompt.agent_id.clone())
             }
@@ -6168,6 +6175,7 @@ impl EventRenderer {
         if self.replaying_prompt_start
             && let Event::AgentPromptStarted(prompt) = event
         {
+            self.retire_retry_predecessors(&prompt.agent_prompt_id);
             if let Some(artifact) = &prompt.compaction_recall_artifact {
                 self.show_compaction_recall_artifact(artifact);
             }
@@ -7297,6 +7305,7 @@ impl EventRenderer {
     }
 
     fn handle_agent_prompt_started(&mut self, prompt: &tau_proto::AgentPromptStarted) {
+        self.retire_retry_predecessors(&prompt.agent_prompt_id);
         if let Some(artifact) = &prompt.compaction_recall_artifact {
             self.show_compaction_recall_artifact(artifact);
         }
@@ -7378,6 +7387,7 @@ impl EventRenderer {
     }
 
     fn handle_agent_prompt_terminated(&mut self, terminated: &tau_proto::AgentPromptTerminated) {
+        self.retire_retry_predecessors(&terminated.agent_prompt_id);
         self.transcript.history.turn_stats_predecessor = None;
         if self.finish_standalone_compaction_prompt(
             &terminated.agent_prompt_id,
@@ -7532,37 +7542,8 @@ impl EventRenderer {
         }
     }
 
-    fn handle_provider_response_events(
-        &mut self,
-        prepared: &PreparedRendererEvent<'_>,
-        recorded_at: UnixMicros,
-    ) -> bool {
-        let event = prepared.event();
-        match event {
-            Event::ProviderPromptSubmitted(submitted) => {
-                self.handle_provider_prompt_submitted(submitted);
-                true
-            }
-            Event::ProviderResponseUpdated(update) => {
-                self.handle_provider_response_updated(update);
-                true
-            }
-            Event::ProviderResponseFinished(finished) => {
-                self.handle_provider_response_finished(
-                    finished,
-                    recorded_at,
-                    prepared
-                        .finished()
-                        .expect("provider terminal preserves projection")
-                        .1,
-                );
-                true
-            }
-            _ => false,
-        }
-    }
-
     fn handle_provider_prompt_submitted(&mut self, submitted: &tau_proto::ProviderPromptSubmitted) {
+        self.retire_retry_predecessors(&submitted.agent_prompt_id);
         self.watches
             .finished_provider_prompts
             .remove(&submitted.agent_prompt_id);
@@ -7579,6 +7560,7 @@ impl EventRenderer {
         if self.watches.finished_provider_prompts.contains(spid) {
             return;
         }
+        self.retire_retry_predecessors(spid);
         self.event_owners
             .prompt_agents
             .entry(update.agent_prompt_id.clone())
@@ -9963,6 +9945,7 @@ mod native_tool_activity;
 mod prepared_renderer_event;
 mod presentation_facts;
 mod prompt_projection;
+mod provider_response_lifecycle;
 mod queued_context;
 mod queued_prompt_cancellation;
 pub(crate) mod renderer_state;
