@@ -32,6 +32,8 @@ def component_valid(component, product, expected_source, arch):
                "libdl.so.2", Path(interpreter).name}
     sdk_version = ("0.29.1" if product["project"] in
                    ("tau", "tau-ext-slack", "tau-ext-zulip") else "0.29.0")
+    if product["project"] == "tau-ext-rhai":
+        sdk_version = "0.42.0"
     sdk_versions = {name: [sdk_version] for name in ("dpc-tau-client", "dpc-tau-proto")}
     # These two locked sources retain a 0.16 protocol validator only in their
     # dev dependencies. Runtime and build dependencies use registry SDK 0.29.

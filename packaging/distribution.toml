@@ -18,6 +18,14 @@ package = "dpc-tau-ext-pim"
 version = "0.1.0"
 
 [[projects]]
+binaries = ["tau-ext-rhai"]
+license = "MPL-2.0"
+manifest = "Cargo.toml"
+name = "tau-ext-rhai"
+package = "dpc-tau-ext-rhai"
+version = "0.3.0"
+
+[[projects]]
 binaries = ["tau-ext-rostra"]
 license = "MPL-2.0"
 manifest = "Cargo.toml"

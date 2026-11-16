@@ -164,8 +164,8 @@ class SourceTests(SourceFixture, unittest.TestCase):
         (self.repo / "flake.lock").write_text("not json")
         result = native.inventory(self.repo, self.sha)
         self.assertEqual(result["core"]["version"], "1.2.3")
-        self.assertEqual(len(result["external"]), 7)
-        self.assertEqual(sum(len(p["binaries"]) for p in result["external"]), 8)
+        self.assertEqual(len(result["external"]), 8)
+        self.assertEqual(sum(len(p["binaries"]) for p in result["external"]), 9)
         self.assertEqual(result["source_sha"], self.sha)
         self.assertEqual(result["purpose"], "non-release-candidate")
 
@@ -348,6 +348,7 @@ class RepositoryOracleTests(unittest.TestCase):
                          "rev-parse", "HEAD").strip()
         expected = {
             "tau-ext-pim": ["tau-ext-pim"],
+            "tau-ext-rhai": ["tau-ext-rhai"],
             "tau-ext-rostra": ["tau-ext-rostra"],
             "tau-ext-slack": ["tau-ext-slack"],
             "tau-ext-swarm": ["tau-ext-swarm"],

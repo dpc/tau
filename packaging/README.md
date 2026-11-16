@@ -1,7 +1,7 @@
 # Native Linux distribution
 
-The native builder produces **Tau plus all seven owned extension projects**
-(nine executables, including `tau-telegram-gateway`). Use `tau-full` for the
+The native builder produces **Tau plus eight external extension projects**
+(ten executables, including `tau-telegram-gateway`). Use `tau-full` for the
 complete distribution, or install individual packages. Installation does not
 enable extensions, create accounts, install services, supply credentials, or
 change user configuration. Existing Nix packages are unchanged.
@@ -13,15 +13,15 @@ commands, pinned inputs, provenance, and workflow trust boundaries.
 
 ## Packages and archives
 
-Each architecture gets 30 package/archive assets:
+Each architecture gets 33 package/archive assets:
 
 * `tau-<tau-version>-<arch>.{deb,rpm,tar.gz}`;
-* eight external binary packages,
+* nine external binary packages,
   `<binary>-<upstream-version>-tau-<tau-version>-<arch>.{deb,rpm,tar.gz}`;
 * `tau-full-<tau-version>-<arch>.{deb,rpm,tar.gz}`.
 
 The DEB/RPM `tau-full` package contains **only exact-version dependencies** on
-the nine individual packages. It owns no files, so installing it alongside
+the ten individual packages. It owns no files, so installing it alongside
 individual packages cannot create overlapping file ownership. Place all matching
 architecture DEBs/RPMs together and install them with the distro package manager;
 the metapackage is not useful without the individual packages being available.

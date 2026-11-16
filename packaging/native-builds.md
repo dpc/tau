@@ -22,7 +22,7 @@ All build-control files must match their immutable tooling Git objects.
 Source and workflow identities remain separate, but both must select the same
 reviewed commit when building an exact release candidate.
 
-The driver checks out the core and seven external source SHAs into fresh shallow
+The driver checks out the core and eight external source SHAs into fresh shallow
 repositories without caller Git configuration, credentials, hooks, templates,
 replacement objects, or interactive prompts. External URLs/SHAs/NAR hashes come
 from the core commit's flake lock. The selected inventory must byte-match trusted
@@ -63,7 +63,7 @@ binaries from the same source).
 
 A fresh offline assembly container stamps only Tau's existing fixed-size
 revision/clean/date placeholders. Each slot must exist exactly once and retain
-its length. All nine ELF payloads are audited and packaged with project licenses,
+its length. All ten ELF payloads are audited and packaged with project licenses,
 notices, and source manifests. The release-set package revision preserves the
 external Cargo version; [README.md](README.md) specifies the payload/asset layout.
 
@@ -88,7 +88,7 @@ supervisor namespaces, extra capabilities, or custom seccomp/AppArmor policy.
 Every image uses a private `--iidfile`, never a mutable shared tag. Containers
 are force-removed after errors/timeouts; trusted Docker build layers remain
 available for ordinary operator cache maintenance. The 8 GiB free-space precheck
-is not a capacity guarantee for nine binaries. Measure hosted peak usage;
+is not a capacity guarantee for ten binaries. Measure hosted peak usage;
 there is no destructive runner cleanup or silent omission on exhaustion.
 
 ## Manual workflow versus tagged publication
@@ -100,7 +100,7 @@ It grants only `contents: read`, has no release/signing/OIDC lane or secret, and
 uploads architecture/source/run-specific test artifacts for 14 days.
 The configured native runners are `ubuntu-24.04` and `ubuntu-24.04-arm`.
 
-Successful candidates contain all 30 package/archive files, source/build/toolchain
+Successful candidates contain all 33 package/archive files, source/build/toolchain
 manifests, build/notice/assembly logs, and `SHA256SUMS`.
 The build manifest records source/workflow identities, pins, image IDs, per-asset
 hashes and upstream inventory. It explicitly records runtime qualification as
@@ -113,9 +113,9 @@ when explicit). Both builds use that tag's exact source as tooling. Only the
 final publisher has `contents: write`; manual artifacts cannot feed it.
 
 After both native builds pass, `release_assets.py` verifies the complete
-66-file, two-architecture inventory (30 packages plus three metadata files each),
-source/workflow/tag identities, source lock inventory, per-asset hashes, and
-static ELF/license metadata. No shell glob decides what is required. The publisher
+72-file inventory across two architectures (33 package assets and three metadata
+files per architecture), source/workflow/tag identities, source lock inventory,
+per-asset hashes, and static ELF/license metadata. No shell glob decides what is required. The publisher
 rechecks the remote lightweight/annotated tag SHA and writes aggregate checksums.
 `publish.py` creates or resumes only a Tau-marked draft bound to the exact
 tag/source/workflow identities. It checks every existing remote asset's name,

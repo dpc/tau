@@ -18,6 +18,7 @@
     tau-ext-telegram.url = "git+https://radicle.dpc.pw/z3sPdSePnxtBvP9pTLwUwVgpMU68r.git?ref=main";
     tau-ext-zulip.url = "git+https://radicle.dpc.pw/z2LFTBWK7VpAwC3Bpxohkh91aqXd.git?ref=main";
     tau-ext-pim.url = "git+https://radicle.dpc.pw/z4FCuiVzFns5iTquhsYCntZyVWCqi.git?ref=main";
+    tau-ext-rhai.url = "git+https://radicle.dpc.pw/z5RLeoLpNH8Wuba64rZ63u61RkQp.git?ref=master&rev=8b7c2b2878d31555a8f9cbf56cab9970ee9ce3d0";
     tau-ext-swarm.url = "git+https://radicle.dpc.pw/z38my9x3Rmn6VYtDMiLKgjK3tRv8o.git?ref=master";
     tau-ext-xmpp.url = "git+https://radicle.dpc.pw/zpN6uwkd6ok9qRAX5yZaF7w8xzDd.git?ref=master";
   };
@@ -30,6 +31,7 @@
       flakebox,
       linked-specs-skills,
       tau-ext-pim,
+      tau-ext-rhai,
       tau-ext-rostra,
       tau-ext-slack,
       tau-ext-swarm,
@@ -641,6 +643,7 @@
           inherit diagnostics;
           context-diagnostics = contextDiagnostics;
           inherit (tau-ext-pim.packages.${system}) tau-ext-pim;
+          inherit (tau-ext-rhai.packages.${system}) tau-ext-rhai;
           inherit (tau-ext-rostra.packages.${system}) tau-ext-rostra;
           inherit (tau-ext-slack.packages.${system}) tau-ext-slack;
           inherit (tau-ext-swarm.packages.${system}) tau-ext-swarm;

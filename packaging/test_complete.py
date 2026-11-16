@@ -35,15 +35,16 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual({p.name for p in (root / "target/release").iterdir()}, {"tau"})
     def test_inventory_is_complete_and_architecture_specific(self):
         components = distribution.components("0.1.1")
-        self.assertEqual(len(distribution.projects()), 8)
-        self.assertEqual(len(components), 9)
+        self.assertEqual(len(distribution.projects()), 9)
+        self.assertEqual(len(components), 10)
         self.assertEqual(sum(p["project"] == "tau-ext-telegram" for p in components), 2)
         for arch in native.ARCHES:
             assets = distribution.package_assets("0.1.1", arch, True)
-            self.assertEqual(len(assets), 30)
+            self.assertEqual(len(assets), 33)
             self.assertIn(f"tau-full-0.1.1-{arch}.deb", assets)
             self.assertIn(f"tau-ext-pim-0.1.0-tau-0.1.1-{arch}.tar.gz", assets)
-            self.assertEqual(len(release_assets.names("0.1.1", arch)), 33)
+            self.assertIn(f"tau-ext-rhai-0.3.0-tau-0.1.1-{arch}.tar.gz", assets)
+            self.assertEqual(len(release_assets.names("0.1.1", arch)), 36)
 
     def test_upstream_and_release_revision_are_distinct(self):
         component = {"version": "0.1.0"}
@@ -123,22 +124,24 @@ class AssemblyTests(SourceFixture, unittest.TestCase):
                 patch.object(complete, "nfpm", side_effect=nfpm):
             complete.assemble(manifest, sources, builds, builds / "tau/target/release/tau",
                               "amd64", output, "fixture", True)
-        self.assertEqual(len(configs), 10)
+        self.assertEqual(len(configs), 11)
         full = configs[-1]
         self.assertEqual(full["name"], "tau-full")
         self.assertEqual(full["contents"], [])
-        self.assertEqual(len(full["overrides"]["deb"]["depends"]), 9)
+        self.assertEqual(len(full["overrides"]["deb"]["depends"]), 10)
         self.assertIn("tau-ext-pim (= 0.1.0-1.tau1.2.3)",
+                      full["overrides"]["deb"]["depends"])
+        self.assertIn("tau-ext-rhai (= 0.3.0-1.tau1.2.3)",
                       full["overrides"]["deb"]["depends"])
         owned = [file["dst"] for config in configs for file in config["contents"]]
         self.assertEqual(len(owned), len(set(owned)))
-        self.assertEqual(len(owned), 36)
+        self.assertEqual(len(owned), 40)
         self.assertFalse(any("scripts" in config for config in configs))
         with tarfile.open(output / "tau-full-1.2.3-amd64.tar.gz") as archive:
-            self.assertEqual(len(archive.getmembers()), 36)
+            self.assertEqual(len(archive.getmembers()), 40)
             self.assertTrue(all(m.isfile() and m.uid == m.gid == 0 for m in archive.getmembers()))
         reports = json.loads((output / "source-manifest.json").read_text())["components"]
-        self.assertEqual(len(reports), 9)
+        self.assertEqual(len(reports), 10)
         self.assertTrue(all(len(p["third_party_notices_sha256"]) == 64 for p in reports))
 
     def test_unreviewed_upstream_version_and_missing_notice_fail_closed(self):
@@ -179,6 +182,8 @@ class PublicationTests(SourceFixture, unittest.TestCase):
                 core = product["name"] == "tau"
                 sdk = ("0.29.1" if product["project"] in
                        ("tau", "tau-ext-slack", "tau-ext-zulip") else "0.29.0")
+                if product["project"] == "tau-ext-rhai":
+                    sdk = "0.42.0"
                 source = ({"source_sha": self.sha} if core else next(
                     p for p in manifest["external"] if p["input"] == product["project"]))
                 files = {"Cargo.toml", "Cargo.lock", "LICENSE"}
@@ -224,7 +229,7 @@ class PublicationTests(SourceFixture, unittest.TestCase):
 
     def test_complete_assets_verify_and_any_omission_or_corruption_fails(self):
         output = self.candidate()
-        self.assertEqual(len(release_assets.verify(output, self.repo, self.sha, "v1.2.3")), 66)
+        self.assertEqual(len(release_assets.verify(output, self.repo, self.sha, "v1.2.3")), 72)
         asset = output / "tau-ext-pim-0.1.0-tau-1.2.3-arm64.deb"
         original = asset.read_bytes()
         asset.unlink()
@@ -265,14 +270,16 @@ class PublicationTests(SourceFixture, unittest.TestCase):
             (1, "dpc-tau-proto", ["0.28.0", "0.29.0"]),
             (1, "dpc-tau-proto", ["0.29.1"]),
             (1, "dpc-tau-client", ["0.29.1"]),
-            (3, "dpc-tau-proto", ["0.16.0"]),
-            (3, "dpc-tau-proto", ["0.16.0", "0.29.0"]),
-            (3, "dpc-tau-proto", ["0.16.0", "0.28.0", "0.29.0"]),
-            (3, "dpc-tau-client", ["0.16.0", "0.29.0"]),
-            (3, "dpc-tau-client", ["0.29.0"]),
-            (5, "dpc-tau-proto", ["0.16.0", "0.29.1"]),
-            (8, "dpc-tau-proto", ["0.29.0"]),
-            (8, "dpc-tau-client", ["0.29.0"]),
+            (2, "dpc-tau-proto", ["0.29.0"]),
+            (2, "dpc-tau-client", ["0.42.1"]),
+            (4, "dpc-tau-proto", ["0.16.0"]),
+            (4, "dpc-tau-proto", ["0.16.0", "0.29.0"]),
+            (4, "dpc-tau-proto", ["0.16.0", "0.28.0", "0.29.0"]),
+            (4, "dpc-tau-client", ["0.16.0", "0.29.0"]),
+            (4, "dpc-tau-client", ["0.29.0"]),
+            (6, "dpc-tau-proto", ["0.16.0", "0.29.1"]),
+            (9, "dpc-tau-proto", ["0.29.0"]),
+            (9, "dpc-tau-client", ["0.29.0"]),
         ):
             with self.subTest(component=component, dependency=dependency, versions=versions):
                 source = json.loads(original)

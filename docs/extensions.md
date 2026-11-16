@@ -46,15 +46,12 @@ Rhai or accepts `tau component ext-rhai`. Existing script configuration, tool
 role, callbacks, subscriptions, interceptions, and direct trusted shell behavior
 are unchanged.
 
-Public source hosting is pending manual setup. Until then, Tau does not pin
-or re-export a Rhai flake input or include a Rhai package in its native
-distribution manifest. Tau's build contains no replacement public URL or
-machine-local dependency. Once hosting exists, pin the standalone source, re-export its
-`tau-ext-rhai` package, and add it to the native distribution manifest using the
-same pattern as the other external extensions.
+Tau pins the standalone Rhai source through its public Radicle Git endpoint,
+re-exports the `tau-ext-rhai` Nix package, and includes it in the native
+distribution.
 
-From a standalone source checkout obtained separately, build and install before
-enabling the extension:
+From a Tau source checkout, build and install the pinned extension before
+enabling it. The same commands also work in a standalone Rhai checkout:
 
 ```sh
 nix build .#tau-ext-rhai
