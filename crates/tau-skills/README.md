@@ -1,10 +1,12 @@
 # Tau built-in skills
 
 This crate packages Tau's built-in skills. Enabled extensions can also contribute
-packaged Markdown through session discovery.
-Tau no longer embeds the Slack guide. The separately maintained
+packaged Markdown through session discovery. Tau no longer embeds the Slack or
+Zulip guides. The separately maintained
 [`tau-ext-slack` project](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az3NJhEtKWCbHPa28wDQSYJ8eEfBjg)
-owns its guide, installation instructions and operational documentation.
+and
+[`tau-ext-zulip` project](https://radicle.network/nodes/radicle.dpc.pw/rad%3Az2LFTBWK7VpAwC3Bpxohkh91aqXd)
+own their guides, installation instructions, and operational documentation.
 See [`docs/skills.md`](../../docs/skills.md) for discovery and invocation.
 
 ## Role-filtered context

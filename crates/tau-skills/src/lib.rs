@@ -326,10 +326,6 @@ const BUILT_IN_SKILL_SOURCES: &[BuiltInSkillSource] = &[
         content: include_str!("../self-knowledge/tau-self-knowledge-ext-github-standalone.md"),
     },
     BuiltInSkillSource {
-        diagnostic_path: "tau-self-knowledge-ext-zulip.md",
-        content: include_str!("../self-knowledge/tau-self-knowledge-ext-zulip.md"),
-    },
-    BuiltInSkillSource {
         diagnostic_path: "tau-self-knowledge-ext-swarm.md",
         content: include_str!("../self-knowledge/tau-self-knowledge-ext-swarm.md"),
     },

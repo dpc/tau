@@ -1,4 +1,4 @@
-//! Opt-in acceptance of a separately packaged Slack extension, without Slack
+//! Opt-in acceptance of separately packaged bridge skills, without provider
 //! I/O.
 
 use std::process::{Child, Command, Stdio};
@@ -10,7 +10,7 @@ use tau_proto::{HarnessInputReader, HarnessOutputMessage, HarnessOutputWriter};
 use super::*;
 
 /// Owns the installed process so assertion failures cannot leave it running.
-struct InstalledSlack {
+struct InstalledExtension {
     /// Executable under test, killed and reaped on every exit path.
     child: Child,
     /// Decoded real producer frames, with bounded waits in the test thread.
@@ -19,19 +19,19 @@ struct InstalledSlack {
     writer: HarnessOutputWriter<std::process::ChildStdin>,
 }
 
-impl InstalledSlack {
+impl InstalledExtension {
     /// Starts only manual registration, with synthetic secrets and no inherited
     /// environment.
-    fn start() -> Self {
-        let executable = std::env::var_os("SLACK_TEST_EXECUTABLE")
-            .expect("set SLACK_TEST_EXECUTABLE to the installed package executable");
+    fn start(extension: &str, config: serde_json::Value, secrets: &[(&str, &str)]) -> Self {
+        let executable = std::env::var_os(format!("{}_TEST_EXECUTABLE", extension.to_uppercase()))
+            .expect("set installed package executable");
         let mut child = Command::new(executable)
             .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .expect("start installed Slack");
+            .expect("start installed extension");
         let stdout = child.stdout.take().expect("stdout");
         let writer = HarnessOutputWriter::new(child.stdin.take().expect("stdin"));
         let (sender, messages) = mpsc::channel();
@@ -51,38 +51,19 @@ impl InstalledSlack {
         let HarnessInputMessage::Hello(hello) = process.next() else {
             panic!("expected Hello");
         };
-        assert_eq!(hello.client_name.as_str(), "tau-ext-slack");
+        assert_eq!(hello.client_name.as_str(), format!("tau-ext-{extension}"));
         assert_eq!(hello.protocol_version, tau_proto::PROTOCOL_VERSION);
         process.send(HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
             harness_protocol_version: Some(tau_proto::PROTOCOL_VERSION),
-            instance_name: crate::test_extension_name("installed-slack"),
+            instance_name: crate::test_extension_name(format!("installed-{extension}")),
             tool_prefix: None,
-            config: tau_proto::json_to_cbor(&serde_json::json!({
-                "app_token_secret": "app",
-                "bot_token_secret": "bot",
-                "register_on_start": false,
-                "allowed_user_ids": ["U123"],
-                "conversations": [{
-                    "alias": "synthetic",
-                    "conversation_id": "C123",
-                    "kind": "channel",
-                    "receive": "mentions_only"
-                }]
-            })),
+            config: tau_proto::json_to_cbor(&config),
             state_dir: None,
-            secrets: [
-                (
-                    "app".to_owned(),
-                    tau_proto::SecretValue::new("synthetic-app-token"),
-                ),
-                (
-                    "bot".to_owned(),
-                    tau_proto::SecretValue::new("synthetic-bot-token"),
-                ),
-            ]
-            .into_iter()
-            .collect(),
+            secrets: secrets
+                .iter()
+                .map(|(name, value)| (name.to_string(), tau_proto::SecretValue::new(*value)))
+                .collect(),
             absent_optional_secrets: Default::default(),
             artifact_limits: Default::default(),
             settings_files: Default::default(),
@@ -115,7 +96,7 @@ impl InstalledSlack {
     }
 }
 
-impl Drop for InstalledSlack {
+impl Drop for InstalledExtension {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -129,9 +110,62 @@ impl Drop for InstalledSlack {
 #[test]
 #[ignore = "requires a separately installed Slack package and its immutable guide"]
 fn installed_slack_skill_discovery_and_frozen_lifecycle() {
-    const NAME: &str = "tau-self-knowledge-ext-slack";
+    installed_skill_discovery_and_frozen_lifecycle(
+        "slack",
+        serde_json::json!({
+            "app_token_secret": "app",
+            "bot_token_secret": "bot",
+            "register_on_start": false,
+            "allowed_user_ids": ["U123"],
+            "conversations": [{
+                "alias": "synthetic",
+                "conversation_id": "C123",
+                "kind": "channel",
+                "receive": "mentions_only"
+            }]
+        }),
+        &[
+            ("app", "synthetic-app-token"),
+            ("bot", "synthetic-bot-token"),
+        ],
+    );
+}
+
+/// Exercises real Zulip package declarations without registering an agent or
+/// opening an event queue or relying on a same-named core duplicate.
+#[test]
+#[ignore = "requires a separately installed Zulip package and its immutable guide"]
+fn installed_zulip_skill_discovery_and_frozen_lifecycle() {
+    installed_skill_discovery_and_frozen_lifecycle(
+        "zulip",
+        serde_json::json!({
+            "register_on_start": false,
+            "allowed_user_ids": [42],
+            "site": "https://chat.example.test",
+            "bot_email_secret": "email",
+            "api_key_secret": "key",
+            "identity_key_secret": "identity"
+        }),
+        &[
+            ("email", "bot@example.test"),
+            ("key", "synthetic-api-key"),
+            ("identity", "stable-synthetic-identity"),
+        ],
+    );
+}
+
+/// Runs the same source-selection and agent-lifecycle oracle for each installed
+/// bridge, keeping transport and persistence assertions identical.
+fn installed_skill_discovery_and_frozen_lifecycle(
+    extension: &str,
+    config: serde_json::Value,
+    secrets: &[(&str, &str)],
+) {
+    let name = format!("tau-self-knowledge-ext-{extension}");
+    let name = name.as_str();
     let guide = std::fs::canonicalize(
-        std::env::var_os("SLACK_TEST_SKILL_PATH").expect("set installed guide path"),
+        std::env::var_os(format!("{}_TEST_SKILL_PATH", extension.to_uppercase()))
+            .expect("set installed guide path"),
     )
     .expect("canonical installed guide");
     let markdown = std::fs::read_to_string(&guide).expect("installed guide");
@@ -144,13 +178,13 @@ fn installed_slack_skill_discovery_and_frozen_lifecycle() {
         !h.prompt_coordination
             .context_discovery
             .skill_candidates
-            .contains_key(NAME)
+            .contains_key(name)
     );
-    let source = crate::test_connection_id("installed-slack");
+    let source = crate::test_connection_id(format!("installed-{extension}"));
     connect_ready_configured_extension(
         &mut h,
         source.as_str(),
-        "installed-slack",
+        &format!("installed-{extension}"),
         tau_proto::ClientKind::Tool,
     );
     h.extensions
@@ -158,7 +192,7 @@ fn installed_slack_skill_discovery_and_frozen_lifecycle() {
         .get_mut(&source)
         .expect("configured entry")
         .state = path_crate_extension::ExtensionState::Handshaking;
-    let mut process = InstalledSlack::start();
+    let mut process = InstalledExtension::start(extension, config, secrets);
     let startup_deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let message = process.next_before(startup_deadline);
@@ -179,7 +213,7 @@ fn installed_slack_skill_discovery_and_frozen_lifecycle() {
         !h.prompt_coordination
             .context_discovery
             .skills
-            .contains_key(NAME)
+            .contains_key(name)
     );
     // Initial and replayed session starts must each produce an ordered complete
     // snapshot/readiness pair accepted through the normal harness boundary.
@@ -211,7 +245,7 @@ fn installed_slack_skill_discovery_and_frozen_lifecycle() {
         h.handle_extension_message(&source, ready)
             .expect("accept real readiness");
     }
-    let selected = &h.prompt_coordination.context_discovery.skills[NAME];
+    let selected = &h.prompt_coordination.context_discovery.skills[name];
     assert_eq!(selected.source.file_path(), Some(guide.as_path()));
     assert_eq!(selected.source_id, source);
     assert_eq!(selected.scope, tau_proto::DiscoveryScope::Other);
@@ -222,7 +256,7 @@ fn installed_slack_skill_discovery_and_frozen_lifecycle() {
     let advertised = InternalToolHost::new(&mut h).discovered_skills(&cid);
     let selected = advertised
         .iter()
-        .find(|skill| skill.name == NAME)
+        .find(|skill| skill.name == name)
         .expect("model inventory");
     assert_eq!(selected.source.label(), guide.display().to_string());
     assert_eq!(prompt_created_count(&h), 0);
@@ -237,7 +271,7 @@ fn installed_slack_skill_discovery_and_frozen_lifecycle() {
     let skill_items = context
         .discovery_items
         .iter()
-        .filter(|item| item.identity == format!("skill:{NAME}"))
+        .filter(|item| item.identity == format!("skill:{name}"))
         .collect::<Vec<_>>();
     assert_eq!(skill_items.len(), 1);
     assert_eq!(
@@ -247,7 +281,7 @@ fn installed_slack_skill_discovery_and_frozen_lifecycle() {
     assert!(skill_items[0].content.contains(&selected.description));
     assert!(!skill_items[0].content.contains(body.trim()));
     let expanded = h
-        .expand_user_skill_command(&agent, &format!(":skill {NAME}"))
+        .expand_user_skill_command(&agent, &format!(":skill {name}"))
         .expect("load real guide")
         .0;
     assert!(expanded.contains(body.trim()));
@@ -257,17 +291,17 @@ fn installed_slack_skill_discovery_and_frozen_lifecycle() {
         !h.prompt_coordination
             .context_discovery
             .skills
-            .contains_key(NAME)
+            .contains_key(name)
     );
     assert!(
-        h.expand_user_skill_command(&agent, &format!(":skill {NAME}"))
+        h.expand_user_skill_command(&agent, &format!(":skill {name}"))
             .is_ok()
     );
     let absent = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
     let absent_agent = durable_agent_id_for_conversation(&h, &absent);
     h.ensure_loaded_agent_for_agent(&absent, &absent_agent);
     assert!(
-        h.expand_user_skill_command(&absent_agent, &format!(":skill {NAME}"))
+        h.expand_user_skill_command(&absent_agent, &format!(":skill {name}"))
             .is_err()
     );
     let records = h

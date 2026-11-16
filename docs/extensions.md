@@ -177,6 +177,18 @@ input. The installed extension's README owns the exact schema and migration
 details. Send-only and separately granted send, reaction, and attachment authority
 remain independent.
 
+The Zulip package owns `tau-self-knowledge-ext-zulip`; Tau no longer embeds a
+duplicate. Nix packages and native release archives include the Markdown under
+`share/tau-ext-zulip/skills/`. Preserve that layout when copying an installation.
+A bare executable without matching assets retains bridge behavior but contributes
+no skill. There is no checkout or user-config fallback. An enabled, successfully
+configured instance publishes the guide through session discovery for new and
+restored sessions, including in send-only mode. Tau advertises the description
+lazily as extension data. Loading the guide grants no tools or Zulip access.
+Disabled or absent instances do not contribute the guide. Keep immutable package
+assets available while existing agents reference them; their inventories do not
+hot-reload on reconnect.
+
 
 ## PIM
 

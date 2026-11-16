@@ -295,24 +295,54 @@ fn hidden_repository_tool_verification_skills_load_by_exact_query() {
 #[test]
 #[ignore = "requires the separately installed Slack guide in SLACK_TEST_SKILL_PATH"]
 fn installed_slack_guide_search_and_load() {
+    installed_guide_search_and_load(
+        "slack",
+        "conversation policies",
+        "existing agent inventories do not hot-reload",
+        "The guide grants no tools",
+    );
+}
+
+/// Verifies model search and lazy loading against the producer-owned Zulip
+/// Markdown rather than a same-named core embedded guide.
+#[test]
+#[ignore = "requires the separately installed Zulip guide in ZULIP_TEST_SKILL_PATH"]
+fn installed_zulip_guide_search_and_load() {
+    installed_guide_search_and_load(
+        "zulip",
+        "event queues",
+        "permanently retires attachment read handles",
+        "loading the guide grants no tools",
+    );
+}
+
+/// Shares the model consumer oracle between separately packaged bridge guides.
+fn installed_guide_search_and_load(
+    extension: &str,
+    description_query: &str,
+    content_query: &str,
+    body_needle: &str,
+) {
+    let name = format!("tau-self-knowledge-ext-{extension}");
     let path = std::fs::canonicalize(
-        std::env::var_os("SLACK_TEST_SKILL_PATH").expect("set installed guide path"),
+        std::env::var_os(format!("{}_TEST_SKILL_PATH", extension.to_uppercase()))
+            .expect("set installed guide path"),
     )
     .expect("canonical installed guide");
     let markdown = std::fs::read_to_string(&path).expect("installed guide");
     let (skill, diagnostics) = tau_skills::load_skill_from_content(&markdown, &path);
     assert!(diagnostics.is_empty());
     let skill = skill.expect("valid packaged frontmatter");
-    assert_eq!(skill.name.as_str(), "tau-self-knowledge-ext-slack");
+    assert_eq!(skill.name.as_str(), name);
     let skills = vec![InternalSkill {
         name: skill.name.into_string(),
         description: skill.description,
         source: InternalSkillSource::File(path),
     }];
     for (query, content) in [
-        ("tau-self-knowledge-ext-slack", false),
-        ("conversation policies", false),
-        ("existing agent inventories do not hot-reload", true),
+        (name.as_str(), false),
+        (description_query, false),
+        (content_query, true),
     ] {
         let outcome = search_discovered_skills(&skills, &[query.to_owned()], content);
         assert_eq!(
@@ -329,9 +359,9 @@ fn installed_slack_guide_search_and_load() {
     assert!(
         prepared
             .model_body
-            .contains("# Tau std-slack extension self-knowledge")
+            .contains(&format!("# Tau std-{extension} extension self-knowledge"))
     );
-    assert!(prepared.model_body.contains("The guide grants no tools"));
+    assert!(prepared.model_body.contains(body_needle));
     assert!(!prepared.model_body.contains("description:"));
 }
 

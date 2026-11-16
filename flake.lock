@@ -5046,11 +5046,11 @@
         "selfci": "selfci_8"
       },
       "locked": {
-        "lastModified": 1794765167,
-        "narHash": "sha256-L9fi1x+omLU2lnRwxycac02WXUyqGNnxXvqMKKmSIDY=",
+        "lastModified": 1794797786,
+        "narHash": "sha256-ZRGSVnOAWnT6N1t43O09byftuIwIhQOw82TxXwjM15c=",
         "ref": "main",
-        "rev": "65f6830ef8b4133baf741ba98289119f8e2e404c",
-        "revCount": 107,
+        "rev": "07d328435d74924753707d536887dcd3bfffaa4d",
+        "revCount": 108,
         "type": "git",
         "url": "https://radicle.dpc.pw/z2LFTBWK7VpAwC3Bpxohkh91aqXd.git"
       },
