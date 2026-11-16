@@ -179,12 +179,14 @@ the public identity instead of accepting a duplicate ID. It remains read-only
 until the first signed call; activation can create a signed node announcement
 and begins best-effort background Pkarr/head publication.
 
-The read tools are `rostra_status`, `rostra_list_posts`, `rostra_read_post`,
-and `rostra_get_profile`. The signed tools are `rostra_post`, `rostra_react`,
-`rostra_follow`, `rostra_unfollow`, `rostra_update_profile`, and
-`rostra_vote`. A signed-tool result confirms only durable local storage;
-publication is asynchronous best effort. A timeout, cancellation, or crash can
-leave a possibly stored/published event, so retrying can create a duplicate.
+The read tools are `rostra_status`, `rostra_list_posts`, `rostra_search_posts`,
+`rostra_read_post`, and `rostra_get_profile`. The signed tools are `rostra_post`,
+`rostra_post_news`, `rostra_react`, `rostra_follow`, `rostra_unfollow`,
+`rostra_update_profile`, and `rostra_vote`. Use `rostra_post` for ordinary posts
+and replies, `rostra_post_news` for top-level news, and `rostra_react` for
+reactions. A signed-tool result confirms only durable local storage;
+publication is asynchronous best effort. After a timeout, cancellation, or crash,
+the event may have been stored or published, so retrying can create a duplicate.
 Timeline reads cover direct following, the locally known two-hop network, and
 one explicit author. They never perform on-demand synchronization, and empty
 or missing results mean only that data is absent from the synchronized local
