@@ -4176,7 +4176,7 @@ fn send_external_agent_message_request_inner(
     .ok_or_else(|| {
         external_message_delivery_failure(
             ExternalMessageDeliveryError::Local(format!(
-                "no running daemon for session `{}`",
+                "session `{}` is unavailable or excluded by outbound policy",
                 request.recipient_session_id
             )),
             None,
@@ -4256,7 +4256,7 @@ fn send_external_agent_message_request_inner(
     ) {
         return Err(external_message_delivery_failure(
             ExternalMessageDeliveryError::Local(format!(
-                "no running daemon for session `{}`",
+                "session `{}` is unavailable or excluded by outbound policy",
                 request.recipient_session_id
             )),
             protocol_warning,

@@ -2,6 +2,7 @@ use std::collections as path_std_collections;
 use std::io::{BufReader, BufWriter};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
+use std::process::Command;
 
 use super::*;
 
@@ -53,6 +54,116 @@ fn external_message_protocol_warning_is_major_skew_only() {
         Some(
             "WARNING: target harness protocol 4.9 is major-incompatible with local protocol 5.0; delivery was attempted best-effort"
         )
+    );
+}
+
+/// Missing and policy-excluded targets must have identical model-visible
+/// errors, without revealing the excluded root or connecting to its synthetic
+/// listener.
+#[test]
+fn external_message_missing_and_denied_targets_are_indistinguishable() {
+    // The lookup runs on its own worker thread, so isolate the process runtime
+    // rather than relying on a calling-thread-only runtime override.
+    const CHILD: &str = "TAU_TEST_POLICY_DIAGNOSTIC_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // Keep the full hashed Unix socket pathname below sockaddr_un's limit,
+        // including when Nix sets TMPDIR to the longer /build directory.
+        let runtime = tempfile::Builder::new()
+            .prefix("t")
+            .tempdir_in("/tmp")
+            .expect("isolated bounded runtime");
+        let output = Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "harness::subagents_tool::tests::external_message_missing_and_denied_targets_are_indistinguishable",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .output()
+            .expect("run isolated diagnostic test");
+        assert!(
+            output.status.success(),
+            "isolated diagnostic test failed: {output:?}"
+        );
+        return;
+    }
+    let root = tempfile::Builder::new()
+        .prefix("policy-diagnostic-")
+        .tempdir()
+        .expect("private project root");
+    let session_id = tau_proto::SessionId::parse(format!(
+        "policy-diagnostic-{}",
+        root.path()
+            .file_name()
+            .expect("unique root name")
+            .to_string_lossy()
+    ))
+    .expect("unique session id");
+    let policy = tau_config::inter_session_policy::InterSessionPolicy {
+        allow_project_roots: Some(vec![]),
+        ..Default::default()
+    };
+    let request = || tau_proto::ExternalAgentMessageRequest {
+        delivery_delay: None,
+        request_id: "policy-diagnostic".to_owned(),
+        message_id: tau_proto::AgentMessageId::parse("msg-policy-diagnostic").expect("message id"),
+        capability: "test-capability".to_owned(),
+        sender_session_id: tau_proto::SessionId::parse("sender-session").expect("sender session"),
+        sender_id: crate::parse_agent_id("sender-agent"),
+        recipient_session_id: session_id.clone(),
+        recipient: tau_proto::ExternalAgentMessageRecipient::Exact(crate::parse_agent_id(
+            "recipient-agent",
+        )),
+        kind: tau_proto::AgentMessageKind::Message,
+        sender_notice: None,
+        message: "must not be delivered".to_owned().into(),
+    };
+    let failed_message = |cancelled| match send_external_agent_message_request_inner(
+        request(),
+        &Arc::new(cancelled),
+        &policy,
+    ) {
+        Ok(_) => panic!("unavailable target must not receive the message"),
+        Err(failure) => {
+            assert!(failure.protocol_warning.is_none());
+            failure.error.tool_message()
+        }
+    };
+    let absent = failed_message(path_std_sync_atomic::AtomicBool::new(false));
+    assert_eq!(
+        absent,
+        format!("session `{session_id}` is unavailable or excluded by outbound policy")
+    );
+
+    // Only this test's fresh exact session claim is inspected; no live daemon
+    // participates, and the denied root must be filtered before any connection.
+    let mut claim = crate::runtime_dir::claim_session(root.path(), &session_id)
+        .expect("claim synthetic target");
+    claim
+        .reclaim_stale_socket()
+        .expect("reclaim synthetic socket");
+    let listener = UnixListener::bind(claim.socket_path()).expect("bind synthetic target");
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    claim.publish(true).expect("publish synthetic target");
+    let denied = failed_message(path_std_sync_atomic::AtomicBool::new(false));
+    assert_eq!(absent, denied);
+    assert!(!denied.contains(root.path().to_str().expect("root UTF-8")));
+    assert!(matches!(
+        listener.accept(),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
+
+    // An incomplete lookup is not a confirmed absence or policy denial.
+    let incomplete = failed_message(path_std_sync_atomic::AtomicBool::new(true));
+    assert_eq!(
+        incomplete,
+        crate::runtime_dir::FindHarnessForSessionError::Incomplete {
+            session_id: session_id.to_string(),
+        }
+        .to_string()
     );
 }
 
@@ -140,7 +251,7 @@ fn external_message_rechecks_live_project_root_after_lookup() {
     assert!(matches!(
         failure.error,
         ExternalMessageDeliveryError::Local(message)
-            if message == "no running daemon for session `restarted-target`"
+            if message == "session `restarted-target` is unavailable or excluded by outbound policy"
     ));
     server.join().expect("restarted target server");
 }
