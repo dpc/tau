@@ -686,19 +686,16 @@ pub fn layout_lines(
                 skip_zero_width_suffix = false;
                 if width < w {
                     if !row.is_empty() {
-                        result.push(row);
-                        row = Vec::new();
+                        result.push(std::mem::take(&mut row));
                     }
                     row.push(Cell::new('�', cell.style).with_hyperlink(cell.hyperlink));
-                    result.push(row);
-                    row = Vec::new();
+                    result.push(std::mem::take(&mut row));
                     col = 0;
                     skip_zero_width_suffix = true;
                     continue;
                 }
                 if width < col + w && !row.is_empty() {
-                    result.push(row);
-                    row = Vec::new();
+                    result.push(std::mem::take(&mut row));
                     col = 0;
                 }
                 row.push(cell);

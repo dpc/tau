@@ -514,17 +514,15 @@ impl Harness {
                 );
                 return;
             }
-            let (cut, resume_through, supersedes) = blocked_recovery.map_or_else(
-                || (current_head, None, None),
-                |(failed_id, _, resume)| {
+            let (cut, resume_through, supersedes) =
+                blocked_recovery.map_or((current_head, None, None), |(failed_id, _, resume)| {
                     (
                         normalized_blocked_cut
                             .expect("validated blocked recovery has a normalized cut"),
                         resume.map(|_| current_head),
                         Some(failed_id),
                     )
-                },
-            );
+                });
             let transaction_id = tau_proto::CompactionTransactionId::parse(format!(
                 "ct-{}",
                 conv.dispatch.next_prompt_index
@@ -1984,8 +1982,8 @@ impl Harness {
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.dispatch.next_prompt_index = agent.dispatch.next_prompt_index.saturating_add(1);
         }
-        let trigger = fitting_cut.map_or_else(
-            || tau_proto::StandaloneCompactionTrigger::AutomaticPreflightFailure {
+        let trigger = fitting_cut.map_or(
+            tau_proto::StandaloneCompactionTrigger::AutomaticPreflightFailure {
                 decision_id: None,
                 reason: tau_proto::StandaloneCompactionFailureReason::PrefixTooLarge,
             },

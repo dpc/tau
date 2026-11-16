@@ -5255,7 +5255,7 @@ pub(crate) fn next_agent_cycle_selection(
                 .iter()
                 .position(|agent| agent.as_str() == current)
         })
-        .map_or_else(|| if delta < 0 { 0 } else { -1 }, |index| index as isize);
+        .map_or(if delta < 0 { 0 } else { -1 }, |index| index as isize);
     let next_index = (current_index + delta).rem_euclid(cycle_len) as usize;
     Some(active_agents[next_index].to_string())
 }

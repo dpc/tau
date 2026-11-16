@@ -1397,10 +1397,10 @@ impl DirLockCommand {
     }
 }
 
-impl TryFrom<&str> for DirLockCommand {
-    type Error = ();
+impl std::str::FromStr for DirLockCommand {
+    type Err = ();
 
-    fn try_from(command: &str) -> Result<Self, Self::Error> {
+    fn from_str(command: &str) -> Result<Self, Self::Err> {
         match command {
             "update" => Ok(Self::Update),
             "unlock" => Ok(Self::Unlock),
@@ -1429,7 +1429,8 @@ impl DirLockToolRequest {
                 Some(input_directory.clone()),
             ))
         })?;
-        let command = DirLockCommand::try_from(command.as_str())
+        let command = command
+            .parse::<DirLockCommand>()
             .map_err(|()| Box::new(invalid_dir_lock_command_error(invoke, &command, &dir)))?;
 
         Ok(Self {

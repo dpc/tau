@@ -458,7 +458,7 @@ fn dir_lock_request_retains_only_valid_commands_after_existing_directory_checks(
         ("unlock ", None),
         ("other", None),
     ] {
-        let parsed = DirLockCommand::try_from(raw).ok();
+        let parsed = raw.parse::<DirLockCommand>().ok();
         assert_eq!(parsed, expected, "raw command {raw:?}");
         if let Some(command) = parsed {
             assert_eq!(command.as_str(), raw);

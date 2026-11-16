@@ -214,7 +214,6 @@ pub(super) fn wait_resume_boundaries(
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
         if boundaries
-            .as_slice()
             .first()
             .is_none_or(|index| *index >= session_boundary)
             || boundaries.len() != 1

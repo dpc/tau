@@ -692,7 +692,11 @@ fn metrics(input: u64, reads: u64, ceiling: Option<u64>) -> Value {
     let valid = reads <= input;
     let eligible_valid = ceiling.is_some_and(|value| reads <= value && value <= input);
     json!({
-        "share_of_input": (input != 0 && valid).then(|| reads as f64 / input as f64),
+        "share_of_input": if input != 0 && valid {
+            Some(reads as f64 / input as f64)
+        } else {
+            None
+        },
         "non_read_input": input.checked_sub(reads),
         "input_read_evidence": if valid { "valid" } else { "invalid" },
         "eligibility_evidence": match ceiling {
