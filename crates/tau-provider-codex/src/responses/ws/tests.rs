@@ -3229,7 +3229,7 @@ fn sparse_reasoning_gap_precedes_retained_state_excess() {
         error,
         LlmError::InvalidResponse(message) if message == super::super::INVALID_OUTPUT_INDEX
     ));
-    assert!(state.thinking.is_none());
+    assert!(state.reasoning_summaries.is_empty());
 }
 
 /// Incremental admission must exactly match the independently measured state
@@ -3269,6 +3269,51 @@ fn retained_state_accounting_covers_every_charged_field_family() {
             state.admitted_retained_state_bytes(),
             state.logical_retained_bytes(),
             "accounting drift after {raw}"
+        );
+    }
+}
+
+/// Summary paragraphs charge only their owning item's separator. Exact
+/// admission must agree with the retained-byte oracle across items, and the
+/// first excess must leave both terminal output and public deltas untouched.
+#[test]
+fn reasoning_summaries_preserve_exact_retained_state_admission() {
+    let mut state = StreamState::new();
+    for (event_type, index, text, added_bytes) in [
+        ("response.reasoning_summary_part.added", 0, "", 0),
+        ("response.reasoning_summary_text.delta", 0, "α", 2),
+        ("response.reasoning_summary_part.added", 2, "", 0),
+        ("response.reasoning_summary_text.delta", 2, "B", 1),
+        ("response.reasoning_summary_part.added", 0, "", 2),
+        ("response.reasoning_summary_part.added", 0, "", 0),
+        ("response.reasoning_summary_text.delta", 0, "next", 4),
+    ] {
+        let event = serde_json::json!({
+            "type": event_type, "output_index": index, "delta": text
+        });
+        let before = state.admitted_retained_state_bytes();
+        let exact =
+            projected_retained_state_bytes(&state, &event, None).expect("project indexed summary");
+        assert_eq!(exact, before + added_bytes);
+        if added_bytes != 0 {
+            let snapshot = state.output_items_snapshot();
+            let mut updates = 0;
+            assert!(matches!(
+                apply_ws_json_event_with_limit(
+                    &mut state, &event, None, exact - 1, &mut |_| updates += 1
+                ),
+                Err(LlmError::InvalidResponse(message))
+                    if message == RESPONSE_RESOURCE_LIMIT_ERROR
+            ));
+            assert_eq!(state.output_items_snapshot(), snapshot);
+            assert_eq!(state.admitted_retained_state_bytes(), before);
+            assert_eq!(updates, 0);
+        }
+        apply_ws_json_event_with_limit(&mut state, &event, None, exact, &mut |_| {})
+            .expect("exact summary admission");
+        assert_eq!(
+            state.admitted_retained_state_bytes(),
+            state.logical_retained_bytes()
         );
     }
 }

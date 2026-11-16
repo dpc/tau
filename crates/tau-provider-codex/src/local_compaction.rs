@@ -288,7 +288,7 @@ fn validate_narrative(
     state: StreamState,
 ) -> Result<tau_proto::LocalCompactionNarrativeItem, LlmError> {
     let limit = tau_proto::LOCAL_COMPACTION_NARRATIVE_MAX_BYTES;
-    let mut reasoning_bytes = state.thinking.as_ref().map_or(0, String::len);
+    let mut reasoning_bytes = state.reasoning_summary_bytes();
     if limit < reasoning_bytes {
         return Err(LlmError::InvalidResponse(
             "summary compactor reasoning exceeds its byte limit".to_owned(),

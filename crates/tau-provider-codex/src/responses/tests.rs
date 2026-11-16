@@ -15,6 +15,7 @@ mod compatibility;
 mod context_authority;
 mod failure_accounting;
 mod output_index;
+mod reasoning_summaries;
 
 use tau_proto::{
     ContentPart, ContextItem, ContextRole, ImageContent, ImageDetail, ImageMediaType, MessageItem,
@@ -6055,7 +6056,7 @@ fn repeated_reasoning_summary_delta_aborts_before_appending() {
         result,
         Err(crate::common::LlmError::RepetitionDetected(_))
     ));
-    assert!(state.thinking.is_none());
+    assert!(state.reasoning_summaries.is_empty());
 }
 
 #[test]

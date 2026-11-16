@@ -1004,10 +1004,7 @@ fn stream_ended_without_terminal_error(
 
 fn stream_has_partial_output(state: &StreamState) -> bool {
     state.assistant_text_bytes() != 0
-        || state
-            .thinking
-            .as_deref()
-            .is_some_and(|thinking| !thinking.is_empty())
+        || state.has_reasoning_summary()
         || !state.output_items.is_empty()
         || state.response_id.is_some()
         || state.input_tokens.is_some()
@@ -1345,9 +1342,11 @@ pub(super) fn projected_retained_state_bytes(
             .saturating_add(event["delta"].as_str().map_or(0, str::len) as u64));
     }
     if event_type == "response.reasoning_summary_part.added" {
-        let added = state.thinking.as_ref().map_or(0, |thinking| {
-            usize::from(!thinking.is_empty() && !thinking.ends_with("\n\n")) * 2
-        });
+        let added = output_index
+            .and_then(|index| state.reasoning_summaries.get(&index))
+            .map_or(0, |thinking| {
+                usize::from(!thinking.is_empty() && !thinking.ends_with("\n\n")) * 2
+            });
         return Ok(state
             .admitted_retained_state_bytes()
             .saturating_add(added as u64));

@@ -7,7 +7,7 @@ use crate::common::{MessageAccumulator, ToolCallAccumulator};
 #[test]
 fn empty_local_summary_has_narrow_typed_failure() {
     let mut reasoning = state(vec![]);
-    reasoning.thinking = Some("private".to_owned());
+    reasoning.append_reasoning_summary_delta_at(0, "private");
     for state in [state(vec![]), reasoning] {
         let error = validate_narrative(state).expect_err("no narrative");
         assert_eq!(
@@ -37,6 +37,28 @@ fn state(items: Vec<OutputItemAccumulator>) -> StreamState {
     let mut state = StreamState::new();
     state.output_items = items;
     state
+}
+
+/// Private compaction sums reasoning across items under the existing bound and
+/// discards every display summary instead of leaking it into the narrative.
+#[test]
+fn local_summary_bounds_and_discards_multiple_reasoning_summaries() {
+    let limit = tau_proto::LOCAL_COMPACTION_NARRATIVE_MAX_BYTES;
+    for excess in [false, true] {
+        let mut state = StreamState::new();
+        state.append_reasoning_summary_delta_at(0, &"a".repeat(limit / 2));
+        state.append_reasoning_summary_delta_at(
+            2,
+            &"b".repeat(limit - limit / 2 + usize::from(excess)),
+        );
+        state.append_message_delta_at(1, "narrative");
+        let result = validate_narrative(state);
+        if excess {
+            assert!(matches!(result, Err(LlmError::InvalidResponse(_))));
+        } else {
+            assert_eq!(result.expect("exact bound").narrative, "narrative");
+        }
+    }
 }
 
 /// One bounded assistant narrative is accepted byte-for-byte. Empty,
@@ -73,7 +95,10 @@ fn local_summary_validates_complete_private_output() {
         assert!(validate_narrative(state(items)).is_err());
     }
     let mut reasoning = state(vec![message("summary".to_owned())]);
-    reasoning.thinking = Some("r".repeat(tau_proto::LOCAL_COMPACTION_NARRATIVE_MAX_BYTES + 1));
+    reasoning.append_reasoning_summary_delta_at(
+        0,
+        &"r".repeat(tau_proto::LOCAL_COMPACTION_NARRATIVE_MAX_BYTES + 1),
+    );
     assert!(validate_narrative(reasoning).is_err());
 }
 
@@ -156,6 +181,6 @@ fn local_summary_bounds_opaque_and_terminal_reasoning() {
             ..Default::default()
         }),
     ]);
-    state.thinking = Some("r".repeat(limit / 2));
+    state.append_reasoning_summary_delta_at(0, &"r".repeat(limit / 2));
     assert!(validate_narrative(state).is_err());
 }

@@ -622,12 +622,9 @@ pub struct StreamState {
     /// Exact response-local cache-read ceiling established by request lowering.
     pub(crate) prompt_cache_read_ceiling_tokens: Option<u64>,
     pub(crate) output_tokens: Option<u64>,
-    /// Provider-supplied reasoning summary accumulated so far. `None`
-    /// when the provider hasn't emitted any summary content (or when
-    /// summaries weren't requested).
-    pub(crate) thinking: Option<String>,
-    /// Output item index the displayable reasoning summary belongs to.
-    thinking_output_index: Option<usize>,
+    /// Displayable reasoning summaries keyed by their owning provider output
+    /// index.
+    pub(crate) reasoning_summaries: BTreeMap<usize, String>,
     /// Provider-supplied `response.id`, used by the harness to chain
     /// the next turn off this one via `previous_response_id`. Only
     /// populated by the Responses backend; the Chat Completions
@@ -689,12 +686,7 @@ impl StreamDeltaEmitter {
                 self.push_message_delta(index, message, &mut deltas);
             }
         }
-        if let Some(thinking) = state
-            .thinking
-            .as_deref()
-            .filter(|thinking| !thinking.is_empty())
-        {
-            let index = state.thinking_output_index.unwrap_or(0);
+        for (&index, thinking) in &state.reasoning_summaries {
             let previous = self.emitted_reasoning.entry(index).or_default();
             if let Some(delta) = append_suffix(previous, thinking) {
                 deltas.push(ProviderResponseTextDelta::ReasoningText {
@@ -1023,8 +1015,7 @@ impl StreamState {
             cache_write_tokens: None,
             prompt_cache_read_ceiling_tokens: None,
             output_tokens: None,
-            thinking: None,
-            thinking_output_index: None,
+            reasoning_summaries: BTreeMap::new(),
             response_id: None,
             end_turn: None,
             provider_terminal_event: None,
@@ -1054,7 +1045,7 @@ impl StreamState {
         // Preserve the admission charge formerly owned by the duplicate
         // concatenated assistant-text allocation without retaining that copy.
         bytes = bytes.saturating_add(self.assistant_text_bytes);
-        bytes = add_optional_string(bytes, self.thinking.as_ref());
+        bytes = bytes.saturating_add(self.reasoning_summary_bytes() as u64);
         bytes = add_optional_string(bytes, self.response_id.as_ref());
         bytes = add_serialized(bytes, self.provider_terminal_event.as_ref());
         for item in &self.output_items {
@@ -1425,22 +1416,35 @@ impl StreamState {
     /// Appends displayable reasoning-summary text at the provider output index
     /// it belongs to.
     pub(crate) fn append_reasoning_summary_delta_at(&mut self, output_index: usize, delta: &str) {
-        self.thinking_output_index.get_or_insert(output_index);
-        self.thinking
-            .get_or_insert_with(String::new)
+        self.reasoning_summaries
+            .entry(output_index)
+            .or_default()
             .push_str(delta);
     }
 
     /// Starts a new reasoning-summary paragraph at the provider output index
     /// it belongs to.
     pub(crate) fn start_reasoning_summary_part_at(&mut self, output_index: usize) {
-        self.thinking_output_index.get_or_insert(output_index);
-        if let Some(thinking) = self.thinking.as_mut()
+        if let Some(thinking) = self.reasoning_summaries.get_mut(&output_index)
             && !thinking.is_empty()
             && !thinking.ends_with("\n\n")
         {
             thinking.push_str("\n\n");
         }
+    }
+
+    /// Returns the total retained display-summary bytes across provider items.
+    pub(crate) fn reasoning_summary_bytes(&self) -> usize {
+        self.reasoning_summaries
+            .values()
+            .fold(0usize, |bytes, summary| bytes.saturating_add(summary.len()))
+    }
+
+    /// Whether any provider item has nonempty display-summary text.
+    pub(crate) fn has_reasoning_summary(&self) -> bool {
+        self.reasoning_summaries
+            .values()
+            .any(|text| !text.is_empty())
     }
 
     /// Returns the cumulative non-visible provider output bytes generated for
@@ -1459,11 +1463,9 @@ impl StreamState {
     /// response, preferring transport-received bytes so progress moves before
     /// provider payloads have been semantically parsed.
     pub fn response_bytes_received(&self) -> u64 {
-        let visible_bytes = self.assistant_text_bytes.saturating_add(
-            self.thinking
-                .as_ref()
-                .map_or(0, |thinking| thinking.len() as u64),
-        );
+        let visible_bytes = self
+            .assistant_text_bytes
+            .saturating_add(self.reasoning_summary_bytes() as u64);
         visible_bytes
             .saturating_add(self.non_visible_output_bytes())
             .max(self.transport_response_bytes)
@@ -1476,11 +1478,7 @@ impl StreamState {
     /// provider output item or reasoning text does.
     #[must_use]
     pub fn has_semantic_progress(&self) -> bool {
-        self.semantic_output_items != 0
-            || self
-                .thinking
-                .as_ref()
-                .is_some_and(|thinking| !thinking.is_empty())
+        self.semantic_output_items != 0 || self.has_reasoning_summary()
     }
 
     /// Returns whether accepted state contains output that qualifies for the
@@ -1490,11 +1488,7 @@ impl StreamState {
     /// unknown provider items.
     #[must_use]
     pub fn has_timed_semantic_output(&self) -> bool {
-        self.timed_output_items != 0
-            || self
-                .thinking
-                .as_ref()
-                .is_some_and(|thinking| !thinking.is_empty())
+        self.timed_output_items != 0 || self.has_reasoning_summary()
     }
 
     /// Adds raw bytes received from the provider transport before semantic
@@ -1597,26 +1591,24 @@ impl StreamState {
     /// response-chain anchor fingerprints exactly what the harness persists.
     pub(crate) fn output_items_snapshot(&self) -> Vec<ContextItem> {
         let mut items = Vec::new();
-        let thinking_index = self.thinking_output_index.unwrap_or(0);
-        let thinking = self
-            .thinking
-            .as_ref()
-            .filter(|thinking| !thinking.is_empty());
         let output_items = self
             .output_items
             .iter()
             .map(|item| item.context_item())
             .collect::<Vec<_>>();
-        let thinking_len = thinking.as_ref().map(|_| thinking_index + 1).unwrap_or(0);
+        let thinking_len = self
+            .reasoning_summaries
+            .last_key_value()
+            .map_or(0, |(index, _)| index + 1);
         let len = output_items.len().max(thinking_len);
 
         for index in 0..len {
-            if index == thinking_index
-                && let Some(thinking) = &thinking
+            if let Some(thinking) = self.reasoning_summaries.get(&index)
+                && !thinking.is_empty()
             {
                 items.push(ContextItem::ReasoningText(ReasoningTextItem {
                     kind: ReasoningTextKind::Summary,
-                    text: (*thinking).clone(),
+                    text: thinking.clone(),
                 }));
             }
             if let Some(item) = output_items.get(index).and_then(Option::as_ref) {
@@ -1642,11 +1634,7 @@ impl StreamState {
     /// Borrows the sole completed compaction item after validating the exact
     /// compact-response output shape.
     pub(crate) fn single_compaction_item(&self) -> Option<&OpaqueProviderItem> {
-        if self
-            .thinking
-            .as_ref()
-            .is_some_and(|thinking| !thinking.is_empty())
-        {
+        if self.has_reasoning_summary() {
             return None;
         }
         let mut compaction = None;
@@ -1702,21 +1690,20 @@ impl StreamState {
                 .iter()
                 .any(OutputItemAccumulator::materializes_context_item))
         .then(|| self.aggregate_assistant_text());
-        let thinking_index = self.thinking_output_index.unwrap_or(0);
-        let mut thinking = self.thinking.filter(|thinking| !thinking.is_empty());
+        let mut thinking = self.reasoning_summaries;
         let output_items = self
             .output_items
             .into_iter()
             .map(OutputItemAccumulator::into_context_item)
             .collect::<Vec<_>>();
-        let thinking_len = thinking.as_ref().map(|_| thinking_index + 1).unwrap_or(0);
+        let thinking_len = thinking.last_key_value().map_or(0, |(index, _)| index + 1);
         let len = output_items.len().max(thinking_len);
         let mut items = Vec::new();
 
         let mut output_items = output_items.into_iter();
         for index in 0..len {
-            if index == thinking_index
-                && let Some(thinking) = thinking.take()
+            if let Some(thinking) = thinking.remove(&index)
+                && !thinking.is_empty()
             {
                 items.push(ContextItem::ReasoningText(ReasoningTextItem {
                     kind: ReasoningTextKind::Summary,

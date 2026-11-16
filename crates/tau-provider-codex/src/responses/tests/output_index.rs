@@ -77,7 +77,7 @@ fn interleaved_chunk_aggregates_scale_with_final_output() {
         state.assistant_text_bytes(),
         "one terminal oracle copy must be linear only in final assistant bytes",
     );
-    assert_eq!(state.thinking.as_deref(), Some(expected_reasoning.as_str()));
+    assert_eq!(state.reasoning_summaries.get(&2), Some(&expected_reasoning));
 }
 
 /// Pins the cold-state boundary so one event may create 1,024 slots but cannot
@@ -297,7 +297,7 @@ fn output_index_rejection_precedes_indexed_handler_mutation() {
         assert_invalid_output_index(error);
         assert!(state.output_items.is_empty());
         assert!(state.assistant_text_bytes() == 0);
-        assert!(state.thinking.is_none());
+        assert!(state.reasoning_summaries.is_empty());
         assert_eq!(state.non_visible_output_bytes(), 0);
         assert_eq!(update_count, 0);
 

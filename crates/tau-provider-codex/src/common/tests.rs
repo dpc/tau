@@ -602,6 +602,24 @@ fn compact_output_extraction_validates_projected_shape_before_consuming() {
     );
 }
 
+/// A summary at any index still disqualifies native standalone compaction, even
+/// when the first summary entry is empty and the opaque compact item is valid.
+#[test]
+fn compact_output_extraction_rejects_later_reasoning_summary() {
+    for summary in ["", "private"] {
+        let mut state = StreamState::new();
+        let compact = serde_json::json!({"type": "compaction"});
+        state.set_compaction_item_at(0, &compact, compact.to_string());
+        state.append_reasoning_summary_delta_at(0, "");
+        state.append_reasoning_summary_delta_at(2, summary);
+        assert_eq!(state.single_compaction_item().is_some(), summary.is_empty());
+        assert_eq!(
+            state.into_single_compaction_item().is_some(),
+            summary.is_empty()
+        );
+    }
+}
+
 #[test]
 fn usage_limit_429_retries_after_reset_seconds() {
     let error = LlmError::HttpStatus(
