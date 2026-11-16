@@ -73,13 +73,6 @@ PACKAGED_SNAPSHOTS = {
     "crates/tau-harness/release-resources/tau-self-knowledge-config.md": (
         "crates/tau-skills/self-knowledge/tau-self-knowledge-config.md"
     ),
-    "crates/tau-harness/release-resources/tau-self-knowledge-ext-pim.harness.yaml": (
-        "crates/tau-skills/self-knowledge/"
-        "tau-self-knowledge-ext-pim.harness.yaml"
-    ),
-    "crates/tau-harness/release-resources/tau-self-knowledge-ext-pim.md": (
-        "crates/tau-skills/self-knowledge/tau-self-knowledge-ext-pim.md"
-    ),
     "crates/tau-harness-tools/release-resources/delegate_prefix.md": (
         "crates/tau-harness/src/harness/prompts/delegate_prefix.md"
     ),

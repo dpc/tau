@@ -286,18 +286,6 @@ const BUILT_IN_SKILL_SOURCES: &[BuiltInSkillSource] = &[
         content: include_str!("../self-knowledge/tau-self-knowledge-email.md"),
     },
     BuiltInSkillSource {
-        diagnostic_path: "tau-self-knowledge-ext-pim.md",
-        content: include_str!("../self-knowledge/tau-self-knowledge-ext-pim.md"),
-    },
-    BuiltInSkillSource {
-        diagnostic_path: "tau-self-knowledge-ext-rostra.md",
-        content: include_str!("../self-knowledge/tau-self-knowledge-ext-rostra.md"),
-    },
-    BuiltInSkillSource {
-        diagnostic_path: "tau-self-knowledge-ext-xmpp.md",
-        content: include_str!("../self-knowledge/tau-self-knowledge-ext-xmpp.md"),
-    },
-    BuiltInSkillSource {
         diagnostic_path: "tau-self-knowledge-ext-provider-builtin.md",
         content: include_str!("../self-knowledge/tau-self-knowledge-ext-provider-builtin.md"),
     },
@@ -312,22 +300,6 @@ const BUILT_IN_SKILL_SOURCES: &[BuiltInSkillSource] = &[
     BuiltInSkillSource {
         diagnostic_path: "tau-self-knowledge-ext-utils.md",
         content: include_str!("../self-knowledge/tau-self-knowledge-ext-utils.md"),
-    },
-    BuiltInSkillSource {
-        diagnostic_path: "tau-self-knowledge-ext-telegram.md",
-        content: include_str!("../self-knowledge/tau-self-knowledge-ext-telegram.md"),
-    },
-    BuiltInSkillSource {
-        diagnostic_path: "tau-self-knowledge-ext-discord.md",
-        content: include_str!("../self-knowledge/tau-self-knowledge-ext-discord.md"),
-    },
-    BuiltInSkillSource {
-        diagnostic_path: "tau-self-knowledge-ext-github-standalone.md",
-        content: include_str!("../self-knowledge/tau-self-knowledge-ext-github-standalone.md"),
-    },
-    BuiltInSkillSource {
-        diagnostic_path: "tau-self-knowledge-ext-swarm.md",
-        content: include_str!("../self-knowledge/tau-self-knowledge-ext-swarm.md"),
     },
     BuiltInSkillSource {
         diagnostic_path: "tau-self-knowledge-ext-std-notifications.md",

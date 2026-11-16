@@ -30,13 +30,6 @@ You are running inside Tau version `__TAU_SELF_KNOWLEDGE_VERSION__`, git revisio
 - `tau-self-knowledge-trust-and-data` — file authority, egress, retention, support evidence.
 - `tau-self-knowledge-extension-authoring` — SDK, declarations, interceptors, runtime inspection.
 - `tau-self-knowledge-email` — secure `std-pim` email setup and approvals.
-- `tau-self-knowledge-ext-pim` — email/calendar configuration, OAuth, tools, approvals.
-- `tau-self-knowledge-ext-rostra` — setup, authority, state, synchronization, notifications.
-- `tau-self-knowledge-ext-xmpp` — optional XMPP bridge setup.
-- `tau-self-knowledge-ext-telegram` — bot/gateway setup, routes, send authority.
-- `tau-self-knowledge-ext-discord` — receivers, grants, routing, migration.
-- `tau-self-knowledge-ext-github-standalone` — dedicated bot-account bridge; `tau-ext-github-watch` reuses the user's account.
-- `tau-self-knowledge-ext-swarm` — endpoint pinning, credentials, tasks, reconnects, lifetime.
 - `tau-self-knowledge-ext-provider-builtin` — ChatGPT/Codex, Grok, Chat Completions, OpenRouter, images.
 - `tau-self-knowledge-ext-rhai` — trusted local scripts and event hooks.
 - `tau-self-knowledge-ext-shell` — filesystem, shell, editing, locks, AGENTS.md.
@@ -55,13 +48,23 @@ You are running inside Tau version `__TAU_SELF_KNOWLEDGE_VERSION__`, git revisio
 
 ## Extension-owned skills
 
-Enabled extensions can contribute packaged guides.
-`tau-self-knowledge-ext-slack` covers Slack setup and operation;
-`tau-self-knowledge-ext-zulip` covers Zulip setup, routing, and troubleshooting.
-These guides are available when a supported package is installed and its
-extension is enabled. If a guide is absent, use `tau-self-knowledge-config` and
-`docs/extensions.md` for generic enablement, then consult the extension project's
-installation documentation. Discovery does not grant tools or prove live service
-access.
+Enabled extensions contribute their own installed guides. Search for the exact
+name with the `skill` tool; most are searchable without being advertised:
+
+- `tau-self-knowledge-ext-pim` — email/calendar configuration, OAuth, tools, approvals.
+- `tau-self-knowledge-ext-rostra` — setup, authority, state, synchronization, notifications.
+- `tau-self-knowledge-ext-xmpp` — optional XMPP bridge setup.
+- `tau-self-knowledge-ext-telegram` — bot/gateway setup, routes, send authority.
+- `tau-self-knowledge-ext-discord` — receivers, grants, routing, migration.
+- `tau-self-knowledge-ext-github-standalone` — dedicated bot-account bridge; `tau-ext-github-watch` reuses the user's account.
+- `tau-self-knowledge-ext-swarm` — endpoint pinning, credentials, tasks, reconnects, lifetime.
+- `tau-self-knowledge-ext-slack` — Slack setup and operation.
+- `tau-self-knowledge-ext-zulip` — Zulip setup, routing, and troubleshooting.
+
+These guides are available after a supported package is installed and its
+extension is enabled and configured successfully. If a guide is absent, use
+`tau-self-knowledge-config` and `docs/extensions.md` for generic enablement,
+then consult the extension project's installation documentation. Discovery does
+not grant tools or prove live service access.
 
 When working on Tau, prefer the repository's developer skills.

@@ -980,17 +980,10 @@ const BUILT_IN_SKILL_NAMES: &[&str] = &[
     "tau-self-knowledge-trust-and-data",
     "tau-self-knowledge-extension-authoring",
     "tau-self-knowledge-email",
-    "tau-self-knowledge-ext-pim",
-    "tau-self-knowledge-ext-rostra",
-    "tau-self-knowledge-ext-xmpp",
     "tau-self-knowledge-ext-provider-builtin",
     "tau-self-knowledge-ext-rhai",
     "tau-self-knowledge-ext-shell",
     "tau-self-knowledge-ext-utils",
-    "tau-self-knowledge-ext-telegram",
-    "tau-self-knowledge-ext-discord",
-    "tau-self-knowledge-ext-github-standalone",
-    "tau-self-knowledge-ext-swarm",
     "tau-self-knowledge-ext-std-notifications",
     "tau-self-knowledge-ext-test-dummy",
     "tau-self-knowledge-ext-websearch",
@@ -1080,6 +1073,9 @@ fn built_in_skill_root_indexes_exactly_the_focused_built_ins() {
         .collect();
     let referenced_names: BTreeSet<&str> = root
         .content
+        .split_once("## Extension-owned skills")
+        .expect("separate extension-owned index")
+        .0
         .lines()
         .filter_map(|line| line.strip_prefix("- `"))
         .filter_map(|entry| entry.split_once('`').map(|(name, _)| name))
@@ -1130,7 +1126,6 @@ fn operator_and_integration_help_has_searchable_routes() {
             "tau-self-knowledge-extension-authoring",
             &["extension", "interceptor", "declaring"][..],
         ),
-        ("tau-self-knowledge-ext-xmpp", &["XMPP", "std-xmpp"][..]),
         (
             "tau-self-knowledge-harness",
             &["serve", "upgrade", "idle"][..],

@@ -71,6 +71,31 @@ The test covers a live Initial and a replayed Resume session start on one produc
 plus a cold `AgentTree` fold. It does not cover a separate full-daemon restart or
 a live Slack test.
 
+## Installed extension guides
+
+The opt-in `installed_remaining` tests in `tau-harness` and
+`tau-harness-tools` cover PIM, Rostra, XMPP, Telegram, Discord, standalone
+GitHub, and Swarm. For each extension, set `<NAME>_TEST_EXECUTABLE` to the
+installed production executable and `<NAME>_TEST_SKILL_PATH` to its packaged
+Markdown. Names are uppercase with hyphens replaced by underscores:
+`GITHUB_STANDALONE_TEST_EXECUTABLE`, for example. Discord's asset is named
+`discord.md`; the other assets use their full skill names.
+
+```sh
+cargo nextest run -p dpc-tau-harness -p dpc-tau-harness-tools installed_remaining --run-ignored all
+```
+
+The process fixture requires Linux `unshare` user/network namespaces. It clears
+inherited configuration, uses disposable homes/state and public synthetic
+credentials, and cannot reach provider networks. Rostra uses the fixed test
+identity derived from `[42; 32]`; PIM receives empty RPC storage responses.
+The tests exercise no tool or live service. Assertions cover selected installed
+File/Other sources, metadata, hidden versus enabled advertisement, search and
+bounded model loading, `:skill`, PIM's inlined companion defaults, disconnect,
+new-agent absence, and frozen existing-agent paths. Initial and replayed Resume
+run in one producer process; cold `AgentTree` folding checks retained
+initialization context, not a full daemon restart.
+
 ## Telegram bridge and gateway
 
 The separately maintained `tau-ext-telegram` project owns the bridge and

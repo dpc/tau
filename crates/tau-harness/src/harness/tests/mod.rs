@@ -1416,15 +1416,6 @@ fn render_self_knowledge_config_content_inserts_config_defaults() {
     assert!(rendered.contains("{{#if task_name_present}}{{task_name}}{{/if}}"));
 }
 
-#[test]
-fn render_self_knowledge_pim_content_inserts_config_defaults() {
-    let rendered = crate::harness::render_self_knowledge_pim_content();
-
-    assert!(!rendered.contains("{pim_config}"));
-    assert!(rendered.contains("std-pim:"));
-    assert!(rendered.contains("calendar:"));
-}
-
 fn agent_tree_for_conversation<'a>(h: &'a Harness, cid: &AgentId) -> &'a AgentTree {
     let agent_id = h
         .agent_runtime

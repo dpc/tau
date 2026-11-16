@@ -12,6 +12,32 @@ See the [protocol-27 rollout checklist](protocol-27-rollout.md) for the seven
 compatible extension pins in this checkout and the separate downstream
 activation requirements.
 
+## Extension-owned guides
+
+The separately maintained PIM, Rostra, XMPP, Telegram, Discord, standalone
+GitHub, Swarm, Slack, and Zulip packages own their model-loadable guides.
+Tau does not embed duplicate copies. Before readiness, enabled and successfully
+configured extensions declare immutable installed Markdown through session
+discovery. Search for `tau-self-knowledge-ext-<extension>` with the `skill`
+tool (`github-standalone` for standalone GitHub). Hidden guides remain
+searchable and loadable by name; Telegram retains its enabled description
+advertisement. Discovery grants no tools or live-service access.
+
+Supported packages include their `share/tau-ext-<extension>/skills/` assets.
+Preserve the package layout, including PIM's companion harness YAML (also
+inlined in its guide). A copied executable or bare Cargo installation without
+assets is not a supported guide installation: the extension may warn, publish
+an empty skill snapshot, and otherwise remain ready. Follow the owning
+project's distribution requirements; Discord's Nix-built archive still needs
+its Nix runtime closure and is not a portable standalone binary.
+
+Existing agents retain frozen inventories and installed paths. Keep the
+immutable assets available for those agents' lifetimes. Disconnecting a producer
+removes its contribution for new agents, not existing ones. Installing a new
+package does not hot-reload existing agent inventories. When an extension is
+disabled or its guide is unavailable, use Tau's generic configuration guide
+and the owning project's installation documentation.
+
 ## Tau-state access
 
 Persistent supervised extensions receive the real Tau-state tree recursively

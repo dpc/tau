@@ -317,6 +317,39 @@ fn installed_zulip_guide_search_and_load() {
 }
 
 /// Shares the model consumer oracle between separately packaged bridge guides.
+#[test]
+#[ignore = "requires seven separately installed extension guides"]
+fn installed_remaining_extension_guides_search_and_load() {
+    for (extension, description, content) in [
+        ("xmpp", "trusted extension boundary", "# XMPP bridge"),
+        (
+            "rostra",
+            "mnemonic and state management",
+            "# Tau std-rostra extension self-knowledge",
+        ),
+        ("swarm", "Iroh endpoint pinning", "# Tau Swarm"),
+        (
+            "github-standalone",
+            "receiver designation",
+            "# Standalone GitHub bridge",
+        ),
+        (
+            "discord",
+            "tool authority",
+            "# Tau Discord bridge self-knowledge",
+        ),
+        (
+            "telegram",
+            "gateway-client mode",
+            "# Tau std-telegram extension self-knowledge",
+        ),
+        ("pim", "Google Calendar OAuth", "# PIM: email and calendars"),
+    ] {
+        installed_guide_search_and_load(extension, description, content, content);
+    }
+}
+
+/// Shares the model consumer oracle between separately packaged bridge guides.
 fn installed_guide_search_and_load(
     extension: &str,
     description_query: &str,
@@ -325,8 +358,11 @@ fn installed_guide_search_and_load(
 ) {
     let name = format!("tau-self-knowledge-ext-{extension}");
     let path = std::fs::canonicalize(
-        std::env::var_os(format!("{}_TEST_SKILL_PATH", extension.to_uppercase()))
-            .expect("set installed guide path"),
+        std::env::var_os(format!(
+            "{}_TEST_SKILL_PATH",
+            extension.to_uppercase().replace('-', "_")
+        ))
+        .expect("set installed guide path"),
     )
     .expect("canonical installed guide");
     let markdown = std::fs::read_to_string(&path).expect("installed guide");
@@ -344,7 +380,7 @@ fn installed_guide_search_and_load(
         (description_query, false),
         (content_query, true),
     ] {
-        let outcome = search_discovered_skills(&skills, &[query.to_owned()], content);
+        let outcome = search_discovered_skills(&skills, &[query.to_lowercase()], content);
         assert_eq!(
             outcome.auto_load_name.as_deref(),
             Some(skills[0].name.as_str())
@@ -356,13 +392,8 @@ fn installed_guide_search_and_load(
         .expect("bounded packaged guide read");
     let prepared = prepare_skill_content(read).expect("prepare packaged guide");
     assert!(!prepared.truncated);
-    assert!(
-        prepared
-            .model_body
-            .contains(&format!("# Tau std-{extension} extension self-knowledge"))
-    );
     assert!(prepared.model_body.contains(body_needle));
-    assert!(!prepared.model_body.contains("description:"));
+    assert!(!prepared.model_body.starts_with("---"));
 }
 
 /// Exact skill loading filters maintenance comments from the returned

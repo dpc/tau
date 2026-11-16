@@ -17,16 +17,30 @@ struct InstalledExtension {
     messages: Receiver<HarnessInputMessage>,
     /// Harness-to-extension transport.
     writer: HarnessOutputWriter<std::process::ChildStdin>,
+    /// Disposable home and extension state, retained until the process exits.
+    _home: TempDir,
 }
 
 impl InstalledExtension {
     /// Starts only manual registration, with synthetic secrets and no inherited
     /// environment.
     fn start(extension: &str, config: serde_json::Value, secrets: &[(&str, &str)]) -> Self {
-        let executable = std::env::var_os(format!("{}_TEST_EXECUTABLE", extension.to_uppercase()))
-            .expect("set installed package executable");
-        let mut child = Command::new(executable)
+        let executable = std::env::var_os(format!(
+            "{}_TEST_EXECUTABLE",
+            extension.to_uppercase().replace('-', "_")
+        ))
+        .expect("set installed package executable");
+        let home = TempDir::new().expect("isolated extension home");
+        let mut command = Command::new("unshare");
+        command
+            .args(["--user", "--map-root-user", "--net"])
+            .arg(executable);
+        let mut child = command
             .env_clear()
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_DATA_HOME", home.path().join("data"))
+            .current_dir(home.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -47,19 +61,21 @@ impl InstalledExtension {
             child,
             messages,
             writer,
+            _home: home,
         };
         let HarnessInputMessage::Hello(hello) = process.next() else {
             panic!("expected Hello");
         };
         assert_eq!(hello.client_name.as_str(), format!("tau-ext-{extension}"));
         assert_eq!(hello.protocol_version, tau_proto::PROTOCOL_VERSION);
+        eprintln!("{extension} installed identity: {:?}", hello.build_identity);
         process.send(HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
             harness_protocol_version: Some(tau_proto::PROTOCOL_VERSION),
             instance_name: crate::test_extension_name(format!("installed-{extension}")),
             tool_prefix: None,
             config: tau_proto::json_to_cbor(&config),
-            state_dir: None,
+            state_dir: Some(process._home.path().join("state")),
             secrets: secrets
                 .iter()
                 .map(|(name, value)| (name.to_string(), tau_proto::SecretValue::new(*value)))
@@ -94,6 +110,82 @@ impl InstalledExtension {
         self.writer.write_message(&message).expect("write frame");
         self.writer.flush().expect("flush frame");
     }
+}
+
+/// Each independently packaged producer must pass the same real admission and
+/// frozen inventory oracle; no live service or credentials are needed.
+#[test]
+#[ignore = "requires seven installed packages and Linux user/network namespaces"]
+fn installed_remaining_extension_skills_discovery_and_frozen_lifecycle() {
+    installed_skill_discovery_and_frozen_lifecycle(
+        "xmpp",
+        serde_json::json!({
+            "jid": "tau@example.invalid", "password_secret": "password",
+            "allowed_jids": ["human@example.invalid"],
+            "default_recipient": "human@example.invalid",
+            "routing": {"mode": "direct_resource"}
+        }),
+        &[("password", "synthetic-not-a-credential")],
+    );
+    installed_skill_discovery_and_frozen_lifecycle(
+        "rostra",
+        serde_json::json!({"identity_mnemonic_secret": "identity"}),
+        &[(
+            "identity",
+            "clay eyebrow melody february pencil bench post earn clay eyebrow melody february pencil bench post earn clay eyebrow melody february pencil bench post enhance",
+        )],
+    );
+    installed_skill_discovery_and_frozen_lifecycle(
+        "swarm",
+        serde_json::json!({
+            "endpoint": {"peer_id": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"},
+            "credential_id": "offline-fixture", "credential_secret": "secret",
+            "hostname": "offline-fixture"
+        }),
+        &[("secret", "disposable-not-a-real-credential")],
+    );
+    installed_skill_discovery_and_frozen_lifecycle(
+        "github-standalone",
+        serde_json::json!({
+            "token_secret": "token", "identity_key_secret": "identity",
+            "repositories": ["fixture-owner/fixture-repository"],
+            "actors": {"mode": "explicit", "user_ids": [42]}, "register_on_start": false
+        }),
+        &[
+            ("token", "synthetic-not-a-github-token"),
+            ("identity", &"11".repeat(32)),
+        ],
+    );
+    installed_skill_discovery_and_frozen_lifecycle(
+        "discord",
+        serde_json::json!({
+            "bot_token_secret": "token", "identity_key_secret": "identity",
+            "allowed_user_ids": [10],
+            "conversations": [{"alias": "fixture", "guild_id": 20, "channel_id": 30}]
+        }),
+        &[
+            ("token", "synthetic-token"),
+            ("identity", "disposable synthetic identity key bytes"),
+        ],
+    );
+    installed_skill_discovery_and_frozen_lifecycle(
+        "telegram",
+        serde_json::json!({
+            "mode": "gateway_fixed_chat_send",
+            "gateway_socket_path": "/nonexistent/telegram-skill-fixture.sock",
+            "gateway_client_secret": "fixture",
+            "allowed_agent_ids": ["assistant-skill-fixture"]
+        }),
+        &[("fixture", &"11".repeat(32))],
+    );
+    installed_skill_discovery_and_frozen_lifecycle(
+        "pim",
+        serde_json::json!({
+            "email": {"enable": true, "accounts": []},
+            "calendar": {"enable": true, "accounts": []}
+        }),
+        &[],
+    );
 }
 
 impl Drop for InstalledExtension {
@@ -164,11 +256,17 @@ fn installed_skill_discovery_and_frozen_lifecycle(
     let name = format!("tau-self-knowledge-ext-{extension}");
     let name = name.as_str();
     let guide = std::fs::canonicalize(
-        std::env::var_os(format!("{}_TEST_SKILL_PATH", extension.to_uppercase()))
-            .expect("set installed guide path"),
+        std::env::var_os(format!(
+            "{}_TEST_SKILL_PATH",
+            extension.to_uppercase().replace('-', "_")
+        ))
+        .expect("set installed guide path"),
     )
     .expect("canonical installed guide");
     let markdown = std::fs::read_to_string(&guide).expect("installed guide");
+    let (metadata, diagnostics) = tau_skills::load_skill_from_content(&markdown, &guide);
+    assert!(diagnostics.is_empty());
+    let metadata = metadata.expect("installed frontmatter");
     let (_, body) = tau_skills::parse_frontmatter(&markdown);
     let tmp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
@@ -196,6 +294,33 @@ fn installed_skill_discovery_and_frozen_lifecycle(
     let startup_deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let message = process.next_before(startup_deadline);
+        if let HarnessInputMessage::ExtensionDataRequest(request) = message {
+            // PIM initializes its ordinary RPC-backed storage during Configure.
+            // Supply disposable empty state, not operator data.
+            assert_eq!(extension, "pim");
+            let result = match request.op {
+                tau_proto::ExtensionDataRequestOp::ReadFile { .. } => {
+                    tau_proto::ExtensionDataResultPayload::Error {
+                        kind: tau_proto::ExtensionDataErrorKind::NotFound,
+                        message: "empty installed-test state".to_owned(),
+                    }
+                }
+                tau_proto::ExtensionDataRequestOp::WriteFile { path, .. } => {
+                    assert_eq!(path.as_str(), "state-v0.json");
+                    tau_proto::ExtensionDataResultPayload::Ok {
+                        value: tau_proto::ExtensionDataValue::WriteFile,
+                    }
+                }
+                op => panic!("unexpected startup storage operation: {op:?}"),
+            };
+            process.send(HarnessOutputMessage::ExtensionDataResult(Box::new(
+                tau_proto::ExtensionDataResult {
+                    request_id: request.request_id,
+                    result,
+                },
+            )));
+            continue;
+        }
         let ready = matches!(message, HarnessInputMessage::Ready(_));
         h.handle_extension_message(&source, message)
             .expect("accept real startup frame");
@@ -249,6 +374,18 @@ fn installed_skill_discovery_and_frozen_lifecycle(
     assert_eq!(selected.source.file_path(), Some(guide.as_path()));
     assert_eq!(selected.source_id, source);
     assert_eq!(selected.scope, tau_proto::DiscoveryScope::Other);
+    assert_eq!(selected.description, metadata.description);
+    assert_eq!(selected.visibility, metadata.visibility);
+    let expected_advertise = matches!(extension, "telegram" | "slack" | "zulip");
+    assert_eq!(selected.add_to_prompt, expected_advertise);
+    assert!(selected.user_invocable);
+    assert!(!selected.disable_model_invocation);
+    if extension == "pim" {
+        let companion = guide.with_extension("harness.yaml");
+        let defaults = std::fs::read_to_string(companion).expect("installed PIM companion");
+        assert!(body.contains(defaults.trim()));
+        assert!(!body.contains("{pim_config}"));
+    }
     let role = h.config.selected_role.clone();
     let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
     let agent = durable_agent_id_for_conversation(&h, &cid);
@@ -273,18 +410,18 @@ fn installed_skill_discovery_and_frozen_lifecycle(
         .iter()
         .filter(|item| item.identity == format!("skill:{name}"))
         .collect::<Vec<_>>();
-    assert_eq!(skill_items.len(), 1);
-    assert_eq!(
-        skill_items[0].authority,
-        tau_proto::ContextAuthority::ToolData
-    );
-    assert!(skill_items[0].content.contains(&selected.description));
-    assert!(!skill_items[0].content.contains(body.trim()));
-    let expanded = h
+    assert_eq!(skill_items.len(), usize::from(expected_advertise));
+    if let Some(item) = skill_items.first() {
+        assert_eq!(item.authority, tau_proto::ContextAuthority::ToolData);
+        assert!(item.content.contains(&selected.description));
+        assert!(!item.content.contains(body.trim()));
+    }
+    let (expanded, spans) = h
         .expand_user_skill_command(&agent, &format!(":skill {name}"))
-        .expect("load real guide")
-        .0;
+        .expect("load real guide");
     assert!(expanded.contains(body.trim()));
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].authority, tau_proto::ContextAuthority::ToolData);
     let frozen = context.clone();
     h.handle_disconnect(&source);
     assert!(

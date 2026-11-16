@@ -17,13 +17,13 @@ published source cohort:
 
 | Input | Revision |
 | --- | --- |
-| `tau-ext-pim` | `2b30cb03c1ce080fd033989afc959fb4ec20fc54` |
-| `tau-ext-rostra` | `12b4ca40a96c0acd4fd54268b04022aaac3e2f99` |
+| `tau-ext-pim` | `55dd3a4dfe091c529eee1374e328607f286f5407` |
+| `tau-ext-rostra` | `a1cba02af83fef87c2b2c73110cdf11ae0dd7829` |
 | `tau-ext-slack` | `b040f0f66fe987dd77eab0c5e72002983e5925e9` |
-| `tau-ext-swarm` | `e84f4cf9ae4d9398b12bf2c6191335a8dbc22c09` |
-| `tau-ext-telegram` | `d77be8f5eae812892d7f4c4456821dce70b6bfa9` |
-| `tau-ext-xmpp` | `ba4bc70c808258598e4435c96eadb1d504f3838b` |
-| `tau-ext-zulip` | `65f6830ef8b4133baf741ba98289119f8e2e404c` |
+| `tau-ext-swarm` | `2a12dcbde10f40bde0e18aa5a015fe29435d746f` |
+| `tau-ext-telegram` | `f8c89d12b9b4361f5e3d888ef2f22e7803a8aa99` |
+| `tau-ext-xmpp` | `fe40cfccb9e0263aff1b5035d3aa24595e31b056` |
+| `tau-ext-zulip` | `07d328435d74924753707d536887dcd3bfffaa4d` |
 
 Slack's package version is 0.9.0; the other six remain 0.1.0.
 Telegram also supplies `tau-telegram-gateway`; its authenticated gateway
@@ -33,6 +33,22 @@ GCCP, GitHub-watch, GitHub-standalone, and Discord remain independent inputs
 outside this core flake. Downstream consumers must track their own approved
 revisions. The tau-swarm server is separate from the Swarm extension; preserve
 its independent pin.
+
+The guide-ownership cutover also accepts these independently published inputs:
+
+| Independent downstream input | Revision |
+| --- | --- |
+| `tau-ext-github-standalone` | `0cddd52048709a51d68b66ef07248ea153dcd334` |
+| `tau-ext-discord` | `469e690b90d5d6ab600500c991fed5d5f1e3ff8f` |
+
+These two packages and the seven nested inputs own their installed guides. Keep
+their immutable share assets with the executables for as long as existing
+agents retain frozen skill paths. Preserve advertisement metadata: Telegram,
+Slack, and Zulip advertise their descriptions; the other six guides remain
+searchable without advertisement. This changes guide ownership, not the
+protocol, tools granted, enabled extensions, or running services. See
+[extension-owned guides](extensions.md#extension-owned-guides) for installation
+and lifetime limits.
 
 ## Handoff
 
