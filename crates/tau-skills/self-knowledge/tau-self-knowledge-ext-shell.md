@@ -102,6 +102,7 @@ limits never cause an early flush. Actual completion flushes the final tail.
 Background placeholders expose `status: running-in-background` and the canonical
 `call_id` so you can wait for or cancel that call before source arrives. A
 successful cancellation request returns empty text; completion remains separate.
+Automatic backgrounding and subsequent `wait` calls do not extend or reset the shell execution timeout.
 An ordinary process exit reports `termination_reason: exit` and `exit_code`,
 not `status`.
 Streamed `out`/`err` source-line segments reuse the ordinary `crlf`, `cr`, and
