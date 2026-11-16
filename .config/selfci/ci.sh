@@ -84,6 +84,18 @@ function job_lint() {
   if ! python3 packaging/test_publish.py; then
     selfci step fail
   fi
+
+  selfci step start "package build metadata regression" --deadline-warn 45s
+  if ! python3 .config/selfci/check-build-metadata.py; then
+    selfci step fail
+  fi
+
+  # Source-only duplicate inventory; candidate counts are advisory, but a
+  # failed analysis must fail the job rather than silently drop the report.
+  selfci step start "Nix cargo-crap duplicate inventory" --deadline-warn 1m
+  if ! ci_nix build -L --no-link .#ci.crapDuplicates; then
+    selfci step fail
+  fi
 }
 
 function job_cargo() {
@@ -97,11 +109,6 @@ function job_cargo() {
     selfci step fail
   fi
 
-  selfci step start "package build metadata regression" --deadline-warn 45s
-  if ! python3 .config/selfci/check-build-metadata.py; then
-    selfci step fail
-  fi
-
   # Submit the independent workspace gates together.
   selfci step start "Nix cargo checks" --deadline-warn 2m
   if ! ci_nix build -L --no-link \
@@ -110,13 +117,6 @@ function job_cargo() {
     .#ci.clippy \
     .#ci.tests
   then
-    selfci step fail
-  fi
-
-  # Source-only duplicate inventory; candidate counts are advisory, but a
-  # failed analysis must fail the job rather than silently drop the report.
-  selfci step start "Nix cargo-crap duplicate inventory" --deadline-warn 1m
-  if ! ci_nix build -L --no-link .#ci.crapDuplicates; then
     selfci step fail
   fi
 
