@@ -66,6 +66,7 @@ class Orchestration(unittest.TestCase):
     def test_routing(self):
         # Inventory recorded before relocation: preserve every command, argument,
         # warning and order except the two explicitly relocated step blocks.
+        # Hard deadlines are additive policy, not changes to the gate routing.
         baseline = {}
         for line in (ROOT / "orchestration-before.jsonl").read_text().splitlines():
             job, command = json.loads(line)
@@ -90,7 +91,14 @@ class Orchestration(unittest.TestCase):
                         expected += metadata + duplicates
                     result, trace = run_job(job, full)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(trace, expected)
+                    routing = []
+                    for command in trace:
+                        command = command.copy()
+                        while "--deadline-fail" in command:
+                            index = command.index("--deadline-fail")
+                            del command[index:index + 2]
+                        routing.append(command)
+                    self.assertEqual(routing, expected)
 
     def test_moved_failures(self):
         for full in (False, True):

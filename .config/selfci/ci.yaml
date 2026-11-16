@@ -10,10 +10,26 @@ deadlines:
         it mindlessly. For guidance, read selfci-timeouts skills if available.
     - after: 6m
       action: fail
+    - after: "+25%"
+      action: warn
+  # Cover the dispatcher, implicit steps, and future lanes as well. Instance
+  # caps in ci.sh tighten these defaults; they cannot relax them.
+  job:
+    - { after: 5m30s, action: fail }
+    - { after: "+25%", action: warn }
+  step:
+    - { after: 5m30s, action: fail }
+    - { after: "+25%", action: warn }
   notice: >-
     SelfCI must finish within its six-minute total deadline. Investigate slow
-    or stuck work; do not increase or remove the deadline mindlessly to pass CI.
+    or stuck work; increase budgets only after investigating and finding no
+    further easy test-runtime improvements, not merely to pass CI.
     For guidance, read selfci-timeouts skills if available.
+
+timings:
+  percentile: 90
+  window: 30d
+  min-samples: 10
 
 job:
   clone-mode: partial
