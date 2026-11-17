@@ -3,8 +3,8 @@
 //! This module starts the current checkout inside a private tmux server with a
 //! scratch Tau environment. It is intentionally a manual development helper,
 //! not a general daemon launcher and not a sandbox boundary.
-//! Its trust and workflow boundary is specified by
-//! [`SPEC-tau-cli-dev-tmux`](../specs/SPEC-tau-cli-dev-tmux.md).
+//! Its trust and workflow boundary is described in
+//! [the helper documentation](dev_tmux/README.md).
 
 use std::{fs as path_std_fs, io as path_std_io};
 

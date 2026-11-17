@@ -348,7 +348,7 @@ general configuration, or external secret material, and normal harness
 missing-declaration invalidation remains unchanged.
 
 The manual boundary and observable helper behavior are recorded in
-[`SPEC-tau-cli-dev-tmux`](SPEC-tau-cli-dev-tmux.md).
+[the helper documentation](../src/dev_tmux/README.md).
 
 Raw terminal mode is a process-local ownership boundary. Before spawning editors
 or pickers, Tau must pause redraws, release raw-mode features, and always clear
