@@ -53,7 +53,6 @@
   hand-build competing formats.
 
 - This project is still very immature; backward compatibility is not required.
-- Always consult the `tau-commit` skill before making commits.
 - When debugging existing Tau sessions, consult the
   `tau-self-knowledge-debugging` skill.
 
