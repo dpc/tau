@@ -78,7 +78,7 @@ expected_internal_dependencies = {
     },
     "dpc-tau-client": {
         "dpc-tau-blocking-notify-channel": "=0.1.0",
-        "dpc-tau-proto": "=0.42.0",
+        "dpc-tau-proto": "=0.43.0",
     },
 }
 
@@ -201,8 +201,59 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(27, 0));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(28, 0));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
+}
+
+/// Registry consumers retain explicit cancellation capability, schedule updates,
+/// and actual cancellation terminals rather than treating scheduling as completion.
+#[test]
+fn packaged_sdk_exposes_cooperative_cancellation() {
+    use tau_proto::*;
+    let spec = ToolSpec {
+        name: ToolName::new("consumer"),
+        cancellable: true,
+        provider_scope: None,
+        model_visible_name: None,
+        description: None,
+        tool_type: ToolType::Function,
+        parameters: None,
+        format: None,
+        tags: vec![],
+        enabled_by_default: true,
+        background_support: None,
+        examples: vec![],
+    };
+    let bytes = encode_message_to_vec(&spec).expect("encode capability");
+    assert_eq!(decode_message_from_slice::<ToolSpec>(&bytes).expect("decode capability"), spec);
+    let mut missing_capability = serde_json::to_value(&spec).expect("declaration");
+    missing_capability.as_object_mut().expect("object").remove("cancellable");
+    assert!(serde_json::from_value::<ToolSpec>(missing_capability).is_err());
+
+    let call_id = ToolCallId::new("call");
+    let scheduled = Event::ToolCancellationScheduled(ToolCancellationScheduled {
+        target_call_id: call_id.clone(),
+        revision: 2,
+        timeout: 10,
+    });
+    let bytes = encode_message_to_vec(&scheduled).expect("encode schedule");
+    assert_eq!(decode_message_from_slice::<Event>(&bytes).expect("decode schedule"), scheduled);
+    assert!(tau_client::ToolTerminalOutcome::try_from(scheduled).is_err());
+
+    let cancelled = ToolCancelled {
+        output: Some("last output".into()),
+        captured_output: None,
+        call_id,
+        tool_name: spec.name,
+        tool_type: ToolType::Function,
+        presentation: ToolResultPresentation::default(),
+        display: None,
+    };
+    let reported = tau_client::ToolTerminalOutcome::Cancelled(cancelled.clone())
+        .into_reported_event();
+    assert_eq!(reported, Event::ToolCancelledReported(cancelled));
+    let bytes = encode_message_to_vec(&reported).expect("encode cancellation");
+    assert_eq!(decode_message_from_slice::<Event>(&bytes).expect("decode cancellation"), reported);
 }
 
 /// Published consumers can supply a native before snapshot without replacing
