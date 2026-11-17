@@ -6,6 +6,8 @@ deadlines:
         Typical CI runs should finish in less than three minutes. The machine
         may be overloaded or have other issues; check that new tests are not
         causing a slowdown and investigate CI performance as a follow-up.
+        Check .config/selfci/ci.sh: SelfCI excludes repository Rust release builds;
+        pre-release checks and checker selftests are outside the normal loop.
         The six-minute total deadline still applies; do not increase or remove
         it mindlessly. For guidance, read selfci-timeouts skills if available.
     - after: 6m
@@ -24,6 +26,8 @@ deadlines:
     SelfCI must finish within its six-minute total deadline. Investigate slow
     or stuck work; increase budgets only after investigating and finding no
     further easy test-runtime improvements, not merely to pass CI.
+    Check .config/selfci/ci.sh and docs/ci-timing-budgets.md first. Repository Rust
+    release compilation and pre-release verification do not belong in standard CI.
     For guidance, read selfci-timeouts skills if available.
 
 timings:

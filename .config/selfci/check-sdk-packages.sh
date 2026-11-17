@@ -29,6 +29,12 @@ export CARGO_TERM_COLOR=never
 export CARGO_TERM_PROGRESS_WHEN=never
 
 cd "$workspace"
+if [[ "$registry_consumer" == false ]]; then
+  # Check the publication closure and local build-script freshness before a
+  # release, not every SelfCI run or the post-publication registry-only check.
+  python3 .config/selfci/check-crates-io-packages.py
+  python3 .config/selfci/check-build-metadata.py
+fi
 metadata=$(cargo metadata --format-version 1 --no-deps)
 declare -A versions
 for package in "${packages[@]}"; do

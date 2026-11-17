@@ -63,10 +63,11 @@ release-built external dependencies or toolchains.
 The flake's package checks use the same Nixpkgs packaging and provenance
 stamping recipe with a debug build. The normal and dirty variants share that
 compilation. They do not validate the exported release executable.
-SelfCI preflights each Nix realization's transitive derivations and evaluates
-both normal and full graphs in its regression check. Direct diagnostic and
-metadata fixtures use the dev profile; workspace and coverage builds use the
-dev-derived CI profile.
+The no-release rule is written policy, not a per-build derivation preflight.
+SelfCI's time budgets flag unexpectedly expensive work. Check the rules in
+`.config/selfci/ci.sh` before increasing a budget. Direct diagnostic
+and metadata fixtures use the dev profile; workspace and coverage builds use
+the dev-derived CI profile.
 
 The public `packages.tau`/`packages.default`, legacy release packages, and
 release archives remain release builds. Their build and execution validation

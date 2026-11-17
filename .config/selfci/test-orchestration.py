@@ -2,9 +2,11 @@
 """Check CI routing with inert commands, including exported dev-shell dispatch."""
 
 import json
+from itertools import product
 import os
 import pathlib
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -21,15 +23,19 @@ if name == "selfci" and args == ["step", "fail"]:
     sys.exit(0)
 if os.environ.get("FAIL_COMMAND") in (
     "metadata" if args == [".config/selfci/check-build-metadata.py"] else "",
+    "packages" if args == [".config/selfci/check-crates-io-packages.py"] else "",
     "duplicates" if ".#ci.crapDuplicates" in args else "",
+    "infra" if args[:1] == ["test"] and name == "ast-grep" else "",
 ) and os.environ.get("FAIL_COMMAND"):
     sys.exit(1)
-if name == "python3" and args[:2] == [".config/selfci/nix.py", "develop"]:
-    sys.exit(subprocess.call(args[3:]))
+if name == "nix" and args[:1] == ["develop"]:
+    sys.exit(subprocess.call(args[2:]))
+if name == "cargo" and args[:1] == ["metadata"] and os.environ.get("STOP_METADATA"):
+    sys.exit(71)
 """
 
 
-def run_job(job, full=False, failure="", source=None):
+def run_job(job, full=False, failure="", source=None, infra=False):
     with tempfile.TemporaryDirectory(prefix="tau-ci-routing-") as temporary:
         directory = pathlib.Path(temporary)
         script = source or (ROOT / "ci.sh").read_text()
@@ -39,7 +45,7 @@ def run_job(job, full=False, failure="", source=None):
         stub.chmod(0o755)
         # Direct repository helpers must be inert too, not just PATH commands.
         commands = set(re.findall(r"if ! (\.[^\s;]+)", script))
-        commands.update(("selfci", "python3", "cargo", "treefmt", "ast-grep"))
+        commands.update(("selfci", "python3", "cargo", "treefmt", "ast-grep", "nix"))
         for command in commands:
             target = directory / command
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -53,6 +59,7 @@ def run_job(job, full=False, failure="", source=None):
                 "PATH": f"{directory}:{os.environ['PATH']}",
                 "SELFCI_JOB_NAME": job,
                 "TAU_CI_FULL": str(full).lower(),
+                "TAU_CI_TEST_INFRA": str(int(infra)),
                 "TRACE": str(trace),
                 "FAIL_COMMAND": failure,
             },
@@ -65,31 +72,46 @@ def run_job(job, full=False, failure="", source=None):
 class Orchestration(unittest.TestCase):
     def test_routing(self):
         # Inventory recorded before relocation: preserve every command, argument,
-        # warning and order except the two explicitly relocated step blocks.
+        # warning and order except the relocated duplicate inventory, opt-in
+        # checker fixtures, pre-release checks, and the removed Nix preflight.
         # Hard deadlines are additive policy, not changes to the gate routing.
         baseline = {}
         for line in (ROOT / "orchestration-before.jsonl").read_text().splitlines():
             job, command = json.loads(line)
+            if command[:2] == ["python3", ".config/selfci/nix.py"]:
+                command = ["nix", *command[2:]]
             baseline.setdefault(job, []).append(command)
-        for full in (False, True):
+        for full, infra in product((False, True), repeat=2):
             for job in ("main", "lint", "cargo", "package", "site"):
-                with self.subTest(full=full, job=job):
+                with self.subTest(full=full, infra=infra, job=job):
                     expected = baseline[job].copy()
                     cargo = baseline["cargo"]
-                    metadata = cargo[4:6]
                     duplicates = cargo[8:10]
                     if job == "cargo":
-                        expected = cargo[:4] + cargo[6:8] + cargo[10:]
+                        expected = cargo[2:4] + cargo[6:8] + cargo[10:]
                         if full:
                             expected += [
                                 ["selfci", "step", "start", "Nix cargo-crap checks",
                                  "--deadline-warn", "1m"],
-                                ["python3", ".config/selfci/nix.py", "build", "-L",
+                                ["nix", "build", "-L",
                                  "--no-link", ".#ci.crapReport", ".#ci.crap"],
                             ]
                     elif job == "lint":
-                        expected += metadata + duplicates
-                    result, trace = run_job(job, full)
+                        lint = baseline["lint"]
+                        expected = (
+                            lint[:1] + lint[3:5]
+                            + [["check-debug-assert-acknowledgments.sh"]]
+                            + lint[6:7] + lint[9:10] + lint[11:12] + lint[14:] + duplicates
+                        )
+                        if infra:
+                            fixtures = (
+                                [["selfci", "step", "start", "test infrastructure regressions",
+                                  "--deadline-warn", "1m"]]
+                                + lint[2:3] + lint[5:6] + lint[7:9] + lint[10:11]
+                                + [["python3", ".config/selfci/test-orchestration.py"]]
+                            )
+                            expected[1:1] = fixtures
+                    result, trace = run_job(job, full, infra=infra)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     routing = []
                     for command in trace:
@@ -100,14 +122,84 @@ class Orchestration(unittest.TestCase):
                         routing.append(command)
                     self.assertEqual(routing, expected)
 
-    def test_moved_failures(self):
+    def test_duplicate_inventory_failure(self):
         for full in (False, True):
-            for failure in ("metadata", "duplicates"):
-                with self.subTest(full=full, failure=failure):
-                    result, trace = run_job("lint", full, failure)
-                    # SelfCI records failure independently of the shell exit:
-                    # the existing dev-shell dispatch does not enable errexit.
-                    self.assertEqual(trace.count(["selfci", "step", "fail"]), 1)
+            with self.subTest(full=full):
+                result, trace = run_job("lint", full, "duplicates")
+                # SelfCI records failure independently of the shell exit:
+                # the existing dev-shell dispatch does not enable errexit.
+                self.assertEqual(trace.count(["selfci", "step", "fail"]), 1)
+
+    def test_infrastructure_failures_are_opt_in(self):
+        for full, infra in product((False, True), repeat=2):
+            with self.subTest(full=full, infra=infra):
+                result, trace = run_job("lint", full, "infra", infra=infra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(trace.count(["selfci", "step", "fail"]), int(infra))
+
+    def test_literal_include_regressions(self):
+        check_literal_includes = runpy.run_path(
+            str(ROOT / "check-crates-io-packages.py")
+        )["check_literal_includes"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            source = root / "src/lib.rs"
+            source.parent.mkdir()
+            (root / "resource.txt").write_text("packaged\n", encoding="utf-8")
+            source.write_text(
+                'const A: &str = include_str ! ("..\\x2fresource.txt");\n'
+                'const B: &[u8] = include_bytes!(r#\"../resource.txt\"#);\n',
+                encoding="utf-8",
+            )
+            check_literal_includes(
+                "parser-regression", root, {"src/lib.rs", "resource.txt"},
+            )
+            source.write_text(
+                'const MISSING: &str = include_str ! (r\"../../outside.txt\", );\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(SystemExit):
+                check_literal_includes("parser-regression", root, {"src/lib.rs"})
+
+    def test_package_checks_are_pre_release_only(self):
+        for registry, failure in (
+            (False, ""), (False, "packages"), (False, "metadata"), (True, ""),
+        ):
+            with self.subTest(registry=registry, failure=failure):
+                with tempfile.TemporaryDirectory(prefix="tau-sdk-routing-") as temporary:
+                    directory = pathlib.Path(temporary)
+                    script = directory / ".config/selfci/check-sdk-packages.sh"
+                    script.parent.mkdir(parents=True)
+                    script.write_text((ROOT / "check-sdk-packages.sh").read_text())
+                    stub = directory / "stub"
+                    stub.write_text(f"#!{sys.executable}\n" + STUB)
+                    stub.chmod(0o755)
+                    for command in ("python3", "cargo"):
+                        (directory / command).symlink_to(stub)
+                    trace = directory / "trace"
+                    result = subprocess.run(
+                        ["bash", str(script), *(["--registry"] if registry else [])],
+                        env={
+                            **os.environ,
+                            "PATH": f"{directory}:{os.environ['PATH']}",
+                            "TRACE": str(trace),
+                            "FAIL_COMMAND": failure,
+                            "STOP_METADATA": "1",
+                        },
+                        capture_output=True,
+                        text=True,
+                    )
+                    commands = [json.loads(line) for line in trace.read_text().splitlines()]
+                    packages = ["python3", ".config/selfci/check-crates-io-packages.py"]
+                    matrix = ["python3", ".config/selfci/check-build-metadata.py"]
+                    metadata = ["cargo", "metadata", "--format-version", "1", "--no-deps"]
+                    expected = [metadata] if registry else [packages, matrix, metadata]
+                    if failure == "packages":
+                        expected = [packages]
+                    elif failure == "metadata":
+                        expected = [packages, matrix]
+                    self.assertEqual(commands, expected)
+                    self.assertEqual(result.returncode, 1 if failure else 71, result.stderr)
 
 
 if __name__ == "__main__":

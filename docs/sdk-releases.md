@@ -20,7 +20,33 @@ When a release changes the complete closure, publish `dpc-tau-actions` and
 The optional `dpc-tau-template` package is imported as `tau_template` and can be
 published independently; neither the client nor protocol depends on it.
 
-### Shared templates 0.1.0
+## Pre-release verification
+
+Before publishing SDK packages or an application release, run:
+
+```bash
+./.config/selfci/check-sdk-packages.sh
+```
+
+The check covers the full crates.io publication closure, local package archives,
+and SDK consumer, including the full real-Cargo build-identity regression matrix.
+The publication-closure check validates metadata, dependency order, archive
+contents, literal includes, and release-owned snapshots. The matrix checks
+caller-owned revision/dirty metadata and Cargo's rebuild and no-rebuild behavior in isolated
+Git fixtures. To investigate the matrix helper, run it directly with
+`python3 .config/selfci/check-build-metadata.py`.
+
+Normal SelfCI, including `TAU_CI_FULL`, does not run the publication-closure check
+or the matrix; regular Rust metadata tests still run in the workspace suite. The pre-release matrix fetches
+shared dependencies once and uses fresh fixture-owned build artifacts. All
+scenario builds run locked and offline. It avoids persistent fixture caching so
+repeated or concurrent runs cannot invalidate its no-rebuild assertions.
+
+After publication, `./.config/selfci/check-sdk-packages.sh --registry` verifies
+the registry-only consumer without repeating these local pre-release checks.
+Verification does not authorize publication, tagging, or activation.
+
+## Shared templates 0.1.0
 
 `dpc-tau-template` 0.1.0 is published. It extracts strict, unescaped
 Handlebars rendering and identity-helper argument handling. The random helper

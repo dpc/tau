@@ -46,7 +46,7 @@ def initialize(directory):
     git(directory, "config", "user.name", "Build metadata test")
 
 
-def fixture(directory, root=None):
+def fixture(directory, root=None, lockfile=ROOT / "Cargo.lock"):
     """Use the real SDK helper and macro in a tiny independently versioned package."""
     directory.mkdir(parents=True, exist_ok=True)
     client = str(ROOT / "crates/tau-client")
@@ -77,10 +77,7 @@ def fixture(directory, root=None):
     )
     (directory / ".gitignore").write_text("/target\n")
     (directory / "excluded.txt").write_text("tracked but excluded from Cargo packaging\n")
-    shutil.copyfile(ROOT / "Cargo.lock", directory / "Cargo.lock")
-    # Explicitly populate the required archive cache, including in fresh CI
-    # Cargo homes. Subsequent scenario builds are locked and offline.
-    run(directory, "cargo", "fetch", "--quiet")
+    shutil.copyfile(lockfile, directory / "Cargo.lock")
 
 
 def check(directory, revision, dirty=False):
@@ -98,10 +95,16 @@ with tempfile.TemporaryDirectory(prefix="tau-build-metadata-") as temporary:
     # check needs build artifacts inside the unborn repo, so start there even
     # before that repo is initialized. Switching to a fresh target for that check
     # would compile the entire dependency graph twice.
-    # SelfCI checkouts are disposable; keep these shared artifacts fixture-owned.
+    # Keep artifacts fixture-owned so separate invocations cannot contaminate
+    # the build counters or interfere with each other's Git/output watches.
     ENV["CARGO_TARGET_DIR"] = str(base / "unborn" / "target")
     own = base / "own"
     fixture(own)
+    # All fixtures have identical dependencies. Resolve their lockfile and prime
+    # the archive cache once, including for a fresh Cargo home. Every scenario
+    # then uses this resolved lockfile with --locked --offline.
+    run(own, "cargo", "fetch", "--quiet")
+    lockfile = own / "Cargo.lock"
     initialize(own)
     git(own, "add", ".")
     git(own, "commit", "-qm", "initial")
@@ -143,12 +146,12 @@ with tempfile.TemporaryDirectory(prefix="tau-build-metadata-") as temporary:
     git(enclosing, "add", ".")
     git(enclosing, "commit", "-qm", "consumer")
     archive = enclosing / "archive"
-    fixture(archive)
+    fixture(archive, lockfile=lockfile)
     count = check(archive, None)
     assert check(archive, None) == count, "archives must not watch a missing .git"
 
     unborn = base / "unborn"
-    fixture(unborn)
+    fixture(unborn, lockfile=lockfile)
     initialize(unborn)
     git(unborn, "add", ".")
     count = check(unborn, None)
@@ -171,7 +174,7 @@ with tempfile.TemporaryDirectory(prefix="tau-build-metadata-") as temporary:
 
     monorepo = base / "monorepo"
     package = monorepo / "crates" / "extension"
-    fixture(package, "../..")
+    fixture(package, "../..", lockfile=lockfile)
     initialize(monorepo)
     git(monorepo, "add", ".")
     git(monorepo, "commit", "-qm", "owned monorepo")
@@ -218,7 +221,7 @@ with tempfile.TemporaryDirectory(prefix="tau-build-metadata-") as temporary:
     assert check(unborn, None) == count, "build output directories must not be watched"
     for marker in (".cargo_vcs_info.json", ".cargo-checksum.json"):
         marked = enclosing / marker.removeprefix(".")
-        fixture(marked, "..")
+        fixture(marked, "..", lockfile=lockfile)
         (marked / marker).write_text("{}")
         git(enclosing, "add", str(marked))
         git(enclosing, "commit", "-qm", "tracked package archive")

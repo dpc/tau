@@ -4,7 +4,6 @@
 import json
 import re
 import subprocess
-import tempfile
 from pathlib import Path
 
 
@@ -191,34 +190,6 @@ def check_literal_includes(
                 )
 
 
-def check_literal_include_regressions() -> None:
-    """Exercise supported literal forms and the archive-boundary rejection."""
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        source = root / "src/lib.rs"
-        resource = root / "resource.txt"
-        source.parent.mkdir()
-        resource.write_text("packaged\n", encoding="utf-8")
-        source.write_text(
-            'const A: &str = include_str ! ("..\\x2fresource.txt");\n'
-            'const B: &[u8] = include_bytes!(r#\"../resource.txt\"#);\n',
-            encoding="utf-8",
-        )
-        packaged_files = {"src/lib.rs", "resource.txt"}
-        check_literal_includes("parser-regression", root, packaged_files)
-
-        source.write_text(
-            'const MISSING: &str = include_str ! (r\"../../outside.txt\", );\n',
-            encoding="utf-8",
-        )
-        try:
-            check_literal_includes("parser-regression", root, {"src/lib.rs"})
-        except SystemExit:
-            pass
-        else:
-            raise SystemExit("literal include regression failed to reject outside archive")
-
-
 def check_crate_local_readmes(packages: dict[str, dict[str, object]]) -> None:
     """Require package-local README files to be the published package README."""
     for package_name, package in packages.items():
@@ -235,7 +206,6 @@ def check_crate_local_readmes(packages: dict[str, dict[str, object]]) -> None:
 def main() -> None:
     """Validate metadata, dependency order, and package file selection."""
     workspace = Path.cwd().resolve()
-    check_literal_include_regressions()
     check_packaged_snapshots(workspace)
     metadata = json.loads(
         subprocess.run(

@@ -2,8 +2,8 @@
 set -euo pipefail
 
 rule=.config/ast-grep/rules/debug-assert-expression-must-not-mutate.yml
-count_rule=.config/ast-grep/test-rules/debug-assert-direct-invocation.yml
 fixtures=.config/ast-grep/debug-assert-fixtures
+source .config/ast-grep/check-debug-assert-acknowledgments.sh
 
 expect_scan_pass() {
   ast-grep scan --error --rule "$rule" "$1" >/dev/null
@@ -29,19 +29,6 @@ expect_scan_fail "$fixtures/intervening-node.rs" "unused-suppression"
 expect_scan_fail "$fixtures/suppress-all.rs" "no-suppress-all"
 expect_scan_fail "$fixtures/stale.rs" "unused-suppression"
 
-reject_counting_rule_suppressions() {
-  if rg -q --glob '*.rs' \
-    'ast-grep-ignore[^:]*:.*debug-assert-direct-invocation' "$@"
-  then
-    echo "production source must not suppress the debug_assert counting rule" >&2
-    return 1
-  fi
-}
-
-if ! reject_counting_rule_suppressions crates; then
-  exit 1
-fi
-
 # ast-grep 0.45.3 accepts plain and rule-list directives at line one followed
 # by whitespace-only line two as whole-file suppression, but rejects a directive
 # prefixed by prose. Keep rejecting every spelling under Tau's per-invocation policy.
@@ -53,27 +40,6 @@ whole_file_fixtures=(
 for fixture in "${whole_file_fixtures[@]}"; do
   expect_scan_pass "$fixture"
 done
-
-reject_whole_file_suppressions() {
-  local file
-  local first_line
-  local second_line
-  for file; do
-    first_line=$(sed -n '1p' "$file")
-    second_line=$(sed -n '2p' "$file")
-    if [[ $first_line =~ ast-grep-ignore[^:]*:.*debug-assert-expression-must-not-mutate ]] &&
-      [[ -z ${second_line//[[:space:]]/} ]]
-    then
-      echo "whole-file debug_assert suppression is forbidden: $file" >&2
-      return 1
-    fi
-  done
-}
-
-mapfile -d '' rust_files < <(git ls-files -z -- 'crates/**/*.rs')
-if ! reject_whole_file_suppressions "${rust_files[@]}"; then
-  exit 1
-fi
 
 temporary_fixtures=$(mktemp -d)
 trap 'rm -rf "$temporary_fixtures"' EXIT
@@ -100,25 +66,7 @@ done
 expect_multiple_direct_invocations_fail() {
   local output
   set +e
-  output=$(
-    ast-grep scan --json=stream --rule "$count_rule" "$1" |
-      python3 -c '
-import json
-import sys
-from collections import Counter
-
-locations = Counter(
-    (match["file"], match["range"]["start"]["line"])
-    for line in sys.stdin
-    if (match := json.loads(line))
-)
-duplicates = [location for location, count in locations.items() if 1 < count]
-if duplicates:
-    for file, line in duplicates:
-        print(f"multiple direct debug_assert! invocations on one line: {file}:{line + 1}")
-    raise SystemExit(1)
-'
-  )
+  output=$(check_multiple_direct_invocations "$1")
   local status=$?
   set -e
   if [[ $status -ne 1 ]] || [[ $output != *"multiple direct debug_assert! invocations"* ]]; then
@@ -148,26 +96,5 @@ if [[ -n $(ast-grep scan --json=stream --rule "$count_rule" "$combined_rule_fixt
 fi
 if reject_counting_rule_suppressions "$combined_rule_fixture" 2>/dev/null; then
   echo "combined rule list did not fail the counting-rule preflight" >&2
-  exit 1
-fi
-
-if ! ast-grep scan --json=stream --rule "$count_rule" crates |
-  python3 -c '
-import json
-import sys
-from collections import Counter
-
-locations = Counter(
-    (match["file"], match["range"]["start"]["line"])
-    for line in sys.stdin
-    if (match := json.loads(line))
-)
-duplicates = [location for location, count in locations.items() if 1 < count]
-if duplicates:
-    for file, line in duplicates:
-        print(f"multiple direct debug_assert! invocations on one line: {file}:{line + 1}")
-    raise SystemExit(1)
-'
-then
   exit 1
 fi

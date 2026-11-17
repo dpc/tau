@@ -127,9 +127,11 @@ or external pins match them.
    locked extension SHAs, and expected package/asset inventory. Re-freeze and
    requalify if any source changes. Check metadata, license/README, embedded
    resources, and exact files in archives with
-   `./.config/selfci/check-crates-io-packages.py` and
-   `./.config/selfci/check-sdk-packages.sh`. Keep release-owned snapshots
-   byte-aligned with canonical resources. `cargo package --list` and local
+   `./.config/selfci/check-sdk-packages.sh`. This pre-release check also runs
+   the full crates.io publication-closure checker and real-Cargo build-identity
+   regression matrix for this local candidate. Normal SelfCI and the
+   post-publication `--registry` check do not run those local pre-release checks.
+   Keep release-owned snapshots byte-aligned with canonical resources. `cargo package --list` and local
    package checks establish archive completeness, **not registry presence**.
    Build and test using the project's normal gates (`cargo check --workspace
    --all-targets`, affected `cargo nextest run` / full workspace suite when

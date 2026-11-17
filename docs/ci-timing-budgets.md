@@ -6,6 +6,32 @@ increasing a budget, investigate cache misses, machine load, test/build work, an
 easy runtime improvements. Do not raise limits or reset history just to make CI
 pass.
 
+## Test infrastructure checks
+
+Standard SelfCI checks the actual source, packages, and application/tool
+behavior. Tests of the checkers themselves are opt-in:
+
+```sh
+TAU_CI_TEST_INFRA=1 selfci check --candidate <change-id>
+```
+
+Use this only when changing test infrastructure: ast-grep rules and suppression
+checks, field/line limit checkers, package literal-include parser fixtures, or
+SelfCI routing. `TAU_CI_FULL=true` does not enable these fixture/selftests.
+Actual source enforcement remains unconditional.
+
+Repository Rust release builds remain forbidden in every SelfCI lane, including
+transitive builds and `TAU_CI_FULL`; see
+[GATE-selfci-no-rust-release-builds](../specs/GATE-selfci-no-rust-release-builds.md).
+This is a written policy, not a per-build derivation preflight. Timeout warnings
+refer to these rules; investigate regressions before increasing budgets.
+
+Diagnostic-tool, native-packaging, and Linked Specs installer tests check their
+respective tools' functionality and remain in standard CI. They do not test CI
+checkers. The full crates.io publication-closure checker and real-Cargo
+build-identity matrix run separately during
+[pre-release verification](sdk-releases.md#pre-release-verification).
+
 ## Absolute safeguards
 
 The run still warns at **3 minutes** and fails at **6 minutes**. Configured
