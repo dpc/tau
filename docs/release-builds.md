@@ -56,9 +56,9 @@ remains under `legacyPackages` and supplies CI and cross-built release archives.
 ## SelfCI is non-release
 
 [GATE-selfci-no-rust-release-builds](../specs/GATE-selfci-no-rust-release-builds.md)
-excludes release compilation of repository Rust from every SelfCI lane,
-including `TAU_CI_FULL=true` and transitive helper builds. This does not ban
-release-built external dependencies or toolchains.
+excludes release compilation of Tau product Rust code from every SelfCI lane,
+including `TAU_CI_FULL=true` and transitive builds. Standalone development
+utilities supplied by the dev shell are tooling, not product builds.
 
 The flake's package checks use the same Nixpkgs packaging and provenance
 stamping recipe with a debug build. The normal and dirty variants share that

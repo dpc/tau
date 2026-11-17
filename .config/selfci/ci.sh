@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -eou pipefail
 
-# Standard CI must not build repository Rust in release profiles, directly or
+# Standard CI must not build Tau product Rust code in release profiles, directly or
 # transitively, including TAU_CI_FULL. See specs/GATE-selfci-no-rust-release-builds.md.
 # Keep release/publication verification outside this development loop; see
 # docs/sdk-releases.md and docs/ci-timing-budgets.md before adding expensive gates

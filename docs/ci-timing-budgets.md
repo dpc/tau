@@ -20,7 +20,7 @@ checks, field/line limit checkers, package literal-include parser fixtures, or
 SelfCI routing. `TAU_CI_FULL=true` does not enable these fixture/selftests.
 Actual source enforcement remains unconditional.
 
-Repository Rust release builds remain forbidden in every SelfCI lane, including
+Tau product Rust release builds are forbidden in every SelfCI lane, including
 transitive builds and `TAU_CI_FULL`; see
 [GATE-selfci-no-rust-release-builds](../specs/GATE-selfci-no-rust-release-builds.md).
 This is a written policy, not a per-build derivation preflight. Timeout warnings
