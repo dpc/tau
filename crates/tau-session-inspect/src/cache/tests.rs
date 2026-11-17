@@ -6,6 +6,7 @@ use std::io::Write as _;
 use super::exact_geometry::{ExactRequest, FingerprintKey};
 use super::index::IndexState;
 use super::*;
+use crate::tests::{append_trace_prompt_lifecycle, create_trace_agent};
 
 /// Operation recognition must not reorder existing prompt-attribution failures,
 /// even when the same old-format capture also names another session.
@@ -419,6 +420,114 @@ fn geometry_projection_labels_empirical_reported_distribution() {
     assert_eq!(row["reported"]["read_tokens"], json!([384, 640]));
     assert_eq!(row["derived"]["empirical_gcd_read_tokens"], 128);
     assert_eq!(row["derived"]["exact_cache_geometry"], "unknown");
+}
+
+/// Ambiguous ends remain visible but cannot affect the reported-read
+/// distribution.
+#[test]
+fn geometry_excludes_multiple_distinct_attempt_ends() {
+    for (reads, healthy_read) in [
+        (vec![384, 640, 896], None),
+        (vec![384, 640], Some(512)),
+        (vec![384, 384], None),
+        (vec![], Some(512)),
+    ] {
+        let root = tempfile::tempdir().expect("fixture root");
+        let agents = root.path().join("agents");
+        create_trace_agent(&agents, "agent", tau_proto::AgentCreator::User, None, 1);
+        append_trace_prompt_lifecycle(&agents, "agent", "prompt", 2);
+        let captures = root
+            .path()
+            .join("sessions/trace-session/debug/provider-requests");
+        let capture = |name: &str, mut row: Value| {
+            row["session_id"] = "trace-session".into();
+            capture_json(&captures, name, &row);
+        };
+        if !reads.is_empty() {
+            capture("dispatch.json.zst", diagnostic("dispatch", 1));
+        }
+        for (offset, read) in reads.iter().enumerate() {
+            let sequence = offset as u64 + 2;
+            let mut end = diagnostic("attempt_end", sequence);
+            end["reported_usage"] = json!({"read_tokens": read});
+            capture(&format!("{sequence}.json.zst"), end);
+        }
+        if let Some(read) = healthy_read {
+            let mut dispatch = diagnostic("dispatch", 10);
+            dispatch["attempt_id"] = format!("{:032x}", 10).into();
+            let mut end = diagnostic("attempt_end", 11);
+            end["attempt_id"] = dispatch["attempt_id"].clone();
+            end["reported_usage"] = json!({"read_tokens": read});
+            capture("healthy-dispatch.json.zst", dispatch);
+            capture("healthy-end.json.zst", end.clone());
+            capture("healthy-end-duplicate.json.zst", end);
+        }
+        let options = cache_options(root.path(), CacheView::Geometry);
+        let report = read_cache_report(&options).expect("report");
+        let mut jsonl = Vec::new();
+        report.write_jsonl(&mut jsonl).expect("write geometry");
+        let rows = std::str::from_utf8(&jsonl)
+            .expect("UTF-8 geometry")
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).expect("row"))
+            .collect::<Vec<_>>();
+        let ambiguity = rows
+            .iter()
+            .filter(|row| {
+                row["record_kind"] == "gap"
+                    && row["derived"]["reason"] == "ambiguous_multiple_attempt_end"
+            })
+            .collect::<Vec<_>>();
+        if reads.is_empty() {
+            assert!(ambiguity.is_empty());
+        } else {
+            let [gap] = ambiguity.as_slice() else {
+                panic!("expected a single ambiguity gap");
+            };
+            assert_eq!(gap["derived"]["count"], 1);
+            assert!(report.is_partial());
+        }
+        let ends = rows
+            .iter()
+            .filter(|row| row["record_kind"] == "attempt_end")
+            .collect::<Vec<_>>();
+        let mut emitted_reads = ends
+            .iter()
+            .map(|row| {
+                row["reported"]["usage"]["read_tokens"]
+                    .as_u64()
+                    .expect("raw read counter")
+            })
+            .collect::<Vec<_>>();
+        emitted_reads.sort_unstable();
+        let mut expected_reads = reads;
+        expected_reads.extend(healthy_read);
+        expected_reads.sort_unstable();
+        assert_eq!(emitted_reads, expected_reads);
+
+        let comparisons = rows
+            .iter()
+            .filter(|row| row["record_kind"] == "comparison")
+            .collect::<Vec<_>>();
+        if let Some(read) = healthy_read {
+            let [comparison] = comparisons.as_slice() else {
+                panic!("expected a single healthy distribution");
+            };
+            let healthy_end = ends
+                .iter()
+                .find(|row| row["reported"]["usage"]["read_tokens"] == read)
+                .expect("healthy source");
+            assert_eq!(comparison["reported"]["read_tokens"], json!([read]));
+            assert_eq!(comparison["derived"]["observed_max_read_tokens"], read);
+            assert_eq!(comparison["derived"]["empirical_gcd_read_tokens"], read);
+            assert_eq!(
+                comparison["derived"]["input_records"],
+                json!([healthy_end["derived"]["record_label"]]),
+            );
+        } else {
+            assert!(comparisons.is_empty());
+        }
+    }
 }
 
 /// Attribution forwards the producer's explicit unsupported state and never

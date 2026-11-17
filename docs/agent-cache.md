@@ -99,7 +99,10 @@ evidence establishes them.
 
 `--view geometry` groups attempt-end reads only when a matching scalar dispatch has
 the same observed backend, transport, model, reasoning, tool-choice, tier, and cache
-controls. It reports sorted reads, observed maxima, and a GCD explicitly labeled
+controls. If an attempt has multiple distinct selected attempt-end records, the
+view preserves their scalar rows but excludes all their reads from the distribution
+and reports one `ambiguous_multiple_attempt_end` gap for that attempt. It reports
+sorted reads, observed maxima, and a GCD explicitly labeled
 empirical. This is useful for regime/change tracking, not proof of token boundaries
 or provider cache geometry. Non-summary views emit JSONL even when `--format` is
 omitted.

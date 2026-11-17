@@ -10,7 +10,10 @@ use tau_proto::{AgentId, AgentPromptId, SessionId};
 use zstd::stream::read::Decoder;
 
 use super::exact_geometry::{self, ExactRequest, ExactResponse, FingerprintKey};
-use super::{CacheGroup, CacheOptions, CacheReport, CacheScanLimits, CacheView};
+use super::{
+    AMBIGUOUS_MULTIPLE_ATTEMPT_END, CacheGroup, CacheOptions, CacheReport, CacheScanLimits,
+    CacheView,
+};
 use crate::InspectError;
 
 mod exact;
@@ -668,15 +671,21 @@ impl Inventory {
             labels.insert(record.id.clone(), label);
         }
         let mut dispatch_by_attempt: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for record in selected
-            .iter()
-            .copied()
-            .filter(|record| record.value["record_kind"] == "dispatch")
-        {
-            dispatch_by_attempt
-                .entry((&record.id.instance, &record.id.run, &record.attempt))
-                .or_default()
-                .push(record);
+        let mut end_count_by_attempt = BTreeMap::new();
+        for record in selected.iter().copied() {
+            let attempt = (&record.id.instance, &record.id.run, &record.attempt);
+            if record.value["record_kind"] == "dispatch" {
+                dispatch_by_attempt.entry(attempt).or_default().push(record);
+            } else if record.value["record_kind"] == "attempt_end" {
+                let count = end_count_by_attempt.entry(attempt).or_insert(0);
+                *count += 1;
+                if *count == 2 {
+                    *report
+                        .gaps
+                        .entry(AMBIGUOUS_MULTIPLE_ATTEMPT_END)
+                        .or_default() += 1;
+                }
+            }
         }
         let mut groups: BTreeMap<String, Vec<u64>> = BTreeMap::new();
         let mut references: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -687,9 +696,13 @@ impl Inventory {
             .copied()
             .filter(|record| record.value["record_kind"] == "attempt_end")
         {
-            let Some(dispatches) =
-                dispatch_by_attempt.get(&(&end.id.instance, &end.id.run, &end.attempt))
-            else {
+            let attempt = (&end.id.instance, &end.id.run, &end.attempt);
+            // Count distinct selected records, even when they report equal
+            // usage.
+            if end_count_by_attempt[&attempt] != 1 {
+                continue;
+            }
+            let Some(dispatches) = dispatch_by_attempt.get(&attempt) else {
                 *report.gaps.entry("geometry_dispatch_missing").or_default() += 1;
                 continue;
             };

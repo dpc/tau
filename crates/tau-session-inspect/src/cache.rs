@@ -29,6 +29,9 @@ use tau_proto::{AgentId, Event, PromptOperation};
 
 use crate::{DescendantSelection, InspectError};
 
+/// Geometry has more than one selected terminal record for the same attempt.
+const AMBIGUOUS_MULTIPLE_ATTEMPT_END: &str = "ambiguous_multiple_attempt_end";
+
 /// An in-memory, content-free report; preparation never writes inspection
 /// state.
 pub struct CacheReport {
@@ -347,8 +350,10 @@ fn prepare_cache_report(options: &CacheOptions) -> Result<CacheReport, InspectEr
     }
     report.partial = !report.gaps.is_empty();
     for (reason, count) in report.gaps.clone() {
-        if !matches!(options.view, CacheView::Summary | CacheView::Gaps) {
-            continue;
+        match options.view {
+            CacheView::Summary | CacheView::Gaps => {}
+            CacheView::Geometry if reason == AMBIGUOUS_MULTIPLE_ATTEMPT_END => {}
+            _ => continue,
         }
         append(
             &mut report,

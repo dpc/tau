@@ -119,7 +119,7 @@ fn export_trace(
     })
 }
 
-fn create_trace_agent(
+pub(super) fn create_trace_agent(
     agents_dir: &std::path::Path,
     agent_id: &str,
     creator: tau_proto::AgentCreator,
@@ -174,7 +174,7 @@ fn append_trace_prompt(agents_dir: &std::path::Path, agent_id: &str, text: &str,
         .expect("prompt append");
 }
 
-fn append_trace_prompt_lifecycle(
+pub(super) fn append_trace_prompt_lifecycle(
     agents_dir: &std::path::Path,
     agent_id: &str,
     prompt_id: &str,
