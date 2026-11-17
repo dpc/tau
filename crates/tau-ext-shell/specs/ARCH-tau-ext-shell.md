@@ -22,7 +22,8 @@ Verified originals waiting for or executing temp-file writes share a separate
 transfer and result publication: at most 128 MiB concurrently or one larger
 configured original alone. The accepted Configure policy sets independent stored
 and expanded limits, each defaulting to 32 MiB. Workers observe cancellation and
-shutdown and remove unreported files and directory trees.
+shutdown and attempt best-effort removal of unreported files and directory
+trees; removal may fail.
 
 Image inspection is not shell-owned. `std-utils` consumes stored originals by
 canonical artifact reference, so no-shell roles can inspect an already-permitted artifact
