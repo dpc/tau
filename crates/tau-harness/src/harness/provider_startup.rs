@@ -7,11 +7,12 @@ use std::path::{Path, PathBuf};
 
 use tau_config::provider_settings::{
     MAX_PROVIDER_PROFILE_FILES, MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES, ProviderCredential,
-    ProviderCredentialSlot, ProviderProfileLeafSymlinkPolicy, ProviderSettingsInstanceLock,
-    parse_provider_credential, read_provider_profile,
+    ProviderCredentialReference, ProviderCredentialSlot, ProviderProfileLeafSymlinkPolicy,
+    ProviderSettingsInstanceLock, parse_provider_credential, read_provider_profile,
 };
 use tau_config::secret_sources::{SecretSourceError, SecretSources, resolve_declared_secret};
 use tau_config::settings::BuiltinComponentIdentity;
+use tau_proto::ProviderName;
 
 use super::extension_data::{
     MAX_SECRET_DATA_FILE_BYTES, with_extension_data_scope_lock,
@@ -199,6 +200,35 @@ fn merged_settings_files(
     merged.extend(state);
     Ok(merged)
 }
+
+fn api_key_binding(
+    file_name: &str,
+    contents: &[u8],
+) -> Option<(ProviderName, ProviderCredentialReference)> {
+    let profile = ProviderName::try_new(file_name.trim_end_matches(".json").to_owned())
+        .expect("bounded settings loader validates provider file names");
+    let settings = serde_json::from_slice::<serde_json::Value>(contents).ok()?;
+    let ProviderCredential::Stored(reference) =
+        parse_provider_credential(&profile, settings.as_object()?).ok()?
+    else {
+        return None;
+    };
+    (reference.slot() == ProviderCredentialSlot::ApiKey).then_some((profile, reference))
+}
+
+fn has_conflicting_api_key_bindings(
+    bindings: &[(ProviderName, ProviderCredentialReference)],
+) -> bool {
+    let mut sources_by_path = BTreeMap::new();
+    bindings.iter().any(|(_, reference)| {
+        let source = reference.named_source();
+        *sources_by_path
+            .entry(reference.path().as_str())
+            .or_insert(source)
+            != source
+    })
+}
+
 /// Capture each built-in provider instance's settings generation and
 /// publish every named API-key binding selected by that exact
 /// generation.
@@ -276,41 +306,50 @@ pub(super) fn snapshot_and_materialize_named_provider_credentials(
             snapshots.insert(extension.name.clone(), settings_files);
             continue;
         }
+        let bindings: Vec<_> = settings_files
+            .iter()
+            .filter_map(|(file_name, contents)| api_key_binding(file_name, contents))
+            .collect();
+        if has_conflicting_api_key_bindings(&bindings) {
+            let message = format!(
+                "provider extension '{}' has conflicting source bindings for a shared API-key slot",
+                extension.name
+            );
+            if extension.require {
+                return Err(HarnessError::Participant(message));
+            }
+            diagnostics.push(ExtensionStartupDiagnostic {
+                extension: extension.name.clone(),
+                message: format!("optional {message}; skipping this extension"),
+                kind: ExtensionStartupDiagnosticKind::OptionalSkip,
+            });
+            skipped_extensions.insert(extension.name.clone());
+            // This instance won't receive Configure; don't resolve any of its
+            // declarations through the generic Configure.secrets path either.
+            bound_names.insert(
+                extension.name.clone(),
+                extension.secrets.keys().cloned().collect(),
+            );
+            continue;
+        }
         let secret_root = tau_config::settings::extension_secret_dir_of(state_dir, &extension.name)
             .map_err(|error| HarnessError::Participant(error.to_string()))?;
         let mut publications = Vec::new();
         let mut materialization_failed = false;
-        for (file_name, contents) in &settings_files {
-            let profile_name = file_name.trim_end_matches(".json");
-            let profile = tau_proto::ProviderName::try_new(profile_name.to_owned())
-                .expect("bounded settings loader validates provider file names");
-            let Ok(settings) = serde_json::from_slice::<serde_json::Value>(contents) else {
+        for (profile, reference) in bindings {
+            let Some(source_name) = reference.named_source() else {
                 continue;
             };
-            let Some(settings) = settings.as_object() else {
-                continue;
-            };
-            let Ok(ProviderCredential::Stored(reference)) =
-                parse_provider_credential(&profile, settings)
-            else {
-                continue;
-            };
-            let Some(source_name) = reference.named_source().map(str::to_owned) else {
-                continue;
-            };
-            if reference.slot() != ProviderCredentialSlot::ApiKey {
-                continue;
-            }
             bound_names
                 .entry(extension.name.clone())
                 .or_default()
-                .insert(source_name.clone());
-            let resolution = match extension.secrets.get(&source_name) {
+                .insert(source_name.to_owned());
+            let resolution = match extension.secrets.get(source_name) {
                 Some(declaration) => resolve_declared_secret(
                     state_dir,
                     secret_sources,
                     &extension.name,
-                    &source_name,
+                    source_name,
                     declaration,
                 ),
                 None => Ok(None),

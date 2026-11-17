@@ -128,9 +128,15 @@ it remains disabled until persistent startup sees the exact authorized
 declaration and value. Keyless setup writes settings without opening Secret
 scope. Removal deletes settings first as deactivation, then removes
 closed credential slots. Startup takes the same locks in the same order: under
-the instance lock it captures one bounded disjoint-union generation, resolves every
-valid named binding from the one-shot source snapshot, and under one Secret lock
-publishes the resulting typed records. Configure later uses that retained
+the instance lock it captures one bounded disjoint-union generation. Before
+resolving any named binding, persistent startup rejects a built-in provider
+instance's generation if profiles use different named sources or mix named and
+direct references for the same canonical API-key slot. Matching bindings and
+distinct slots remain valid; source values do not affect this check. Rejection
+fails a required instance or skips an optional one with a redacted warning, and
+publishes no named records for that instance. For an accepted generation,
+startup resolves named bindings from the one-shot source snapshot, then publishes
+the resulting typed records under one Secret lock. Configure uses the retained
 settings generation instead of rereading the directory.
 
 The built-in provider validates every filename and full profile in that

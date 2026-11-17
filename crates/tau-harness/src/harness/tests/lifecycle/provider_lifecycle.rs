@@ -1384,6 +1384,208 @@ fn provider_startup_preserves_direct_and_explicit_keyless_secret_state() {
     assert!(!keyless_credential.exists());
 }
 
+const SHARED_API_KEY_IDENTITY: &str = "0123456789abcdef0123456789abcdef";
+const OTHER_API_KEY_IDENTITY: &str = "fedcba9876543210fedcba9876543210";
+
+fn write_api_key_profile(path: &Path, identity: &str, source_name: Option<&str>) {
+    let mut credential = serde_json::json!({"kind": "api_key", "identity": identity});
+    if let Some(name) = source_name {
+        credential["source"] = serde_json::json!({"kind": "named_secret", "name": name});
+    }
+    std::fs::create_dir_all(path.parent().expect("profile parent")).expect("profiles root");
+    std::fs::write(
+        path,
+        serde_json::json!({
+            "kind": "chat_completions",
+            "base_url": "https://example.invalid",
+            "credential": credential,
+        })
+        .to_string(),
+    )
+    .expect("profile");
+}
+
+/// A binding conflict in the merged config/state generation never reaches the
+/// built-in provider or publishes even unrelated named records for that
+/// instance.
+#[test]
+fn provider_startup_rejects_conflicting_api_key_bindings_before_publication() {
+    use tau_config::settings::{ExtensionSecretEntry, TauDirs};
+
+    for (require, first, second, other_value) in [
+        // Missing/present in either filename order; equal bytes do not make
+        // different names interchangeable.
+        (true, Some("provider_key"), Some("other_key"), None),
+        (true, Some("other_key"), Some("provider_key"), None),
+        (
+            true,
+            Some("provider_key"),
+            Some("other_key"),
+            Some("key-canary"),
+        ),
+        // Named/direct must not clobber the existing direct record.
+        (false, Some("provider_key"), None, None),
+    ] {
+        let temp = TempDir::new().expect("tempdir");
+        let state = temp.path().join("state");
+        let config_root = temp.path().join("config");
+        let config_profiles = config_root.join("providers/provider-work");
+        let state_profiles = state.join("providers/provider-work");
+        write_api_key_profile(
+            &config_profiles.join("b.json"),
+            SHARED_API_KEY_IDENTITY,
+            first,
+        );
+        write_api_key_profile(
+            &state_profiles.join("c.json"),
+            SHARED_API_KEY_IDENTITY,
+            second,
+        );
+        write_api_key_profile(
+            &state_profiles.join("a.json"),
+            OTHER_API_KEY_IDENTITY,
+            Some("provider_key"),
+        );
+        let credentials = state.join("secrets/ext/provider-work/providers");
+        let shared_record = credentials
+            .join(SHARED_API_KEY_IDENTITY)
+            .join("api-key.json");
+        std::fs::create_dir_all(shared_record.parent().expect("shared parent"))
+            .expect("credential root");
+        let original = br#"{"version":0,"kind":"api_key","value":"original-canary"}"#;
+        std::fs::write(&shared_record, original).expect("existing shared record");
+        std::fs::write(state.join("secrets/provider_key.yaml"), "key-canary")
+            .expect("present source");
+        if let Some(value) = other_value {
+            std::fs::write(state.join("secrets/other_key.yaml"), value).expect("other source");
+        }
+        let declaration = ExtensionSecretEntry { optional: false };
+        let mut config = builtin_provider_startup_config(Some(declaration.clone()));
+        let extension = config
+            .extensions
+            .get_mut("provider-work")
+            .expect("provider");
+        extension.require = require;
+        extension
+            .secrets
+            .insert("other_key".to_owned(), declaration);
+        extension.command = temp.path().join("must-not-spawn").display().to_string();
+
+        let result = Harness::from_config_with_initial_client(
+            &config,
+            state.clone(),
+            TauDirs {
+                config_dir: Some(config_root),
+                state_dir: Some(temp.path().join("runtime")),
+            },
+            "provider-binding-conflict",
+            HarnessSessionLaunch {
+                mode: HarnessSessionLaunchMode::New,
+                storage_mode: crate::HarnessStorageMode::Durable,
+            },
+            HarnessStartupInputs {
+                exit_on_disconnect: false,
+                initial_client: None,
+                internal_tool_handlers: Vec::new(),
+                ignore_startup_environment: true,
+                memory_only_agent_store: false,
+                project_root: temp.path().canonicalize().expect("project root"),
+                extension_stderr_mirror: None,
+                before_session_init: None,
+            },
+            &mut None,
+        );
+        let assert_conflict = |message: &str| {
+            assert!(message.contains("provider-work") && message.contains("conflicting source"));
+            for redacted in [
+                "provider_key",
+                "other_key",
+                "key-canary",
+                SHARED_API_KEY_IDENTITY,
+            ] {
+                assert!(!message.contains(redacted), "{message}");
+            }
+        };
+        if require {
+            match result {
+                Err(HarnessError::Participant(message)) => assert_conflict(&message),
+                Err(error) => panic!("unexpected startup error: {error}"),
+                Ok(_) => panic!("required provider conflict must fail startup"),
+            }
+        } else {
+            let (mut harness, _) =
+                result.expect("optional provider conflict must not fail startup");
+            assert!(harness.extensions.entries.is_empty());
+            assert!(harness.config.provider_settings_snapshots.is_empty());
+            assert!(event_log_contains_source_event(
+                &harness,
+                HARNESS_CONNECTION_ID,
+                |event| match event {
+                    Event::HarnessNotice(notice)
+                        if notice.level == tau_proto::NoticeLevel::Warning
+                            && notice.message.contains("conflicting source") =>
+                    {
+                        assert_conflict(&notice.message);
+                        true
+                    }
+                    _ => false,
+                }
+            ));
+            assert!(!event_log_contains_source_event(
+                &harness,
+                HARNESS_CONNECTION_ID,
+                |event| matches!(
+                    event,
+                    Event::HarnessNotice(notice)
+                        if notice.message.contains("its configured secrets could not be resolved")
+                )
+            ));
+            harness.shutdown().expect("shutdown");
+        }
+        assert_eq!(
+            std::fs::read(shared_record).expect("shared record"),
+            original
+        );
+        assert!(!credentials.join(OTHER_API_KEY_IDENTITY).exists());
+    }
+}
+
+/// Sharing the same binding is allowed, and a different slot may use a
+/// different binding.
+#[test]
+fn provider_startup_allows_matching_api_key_bindings_and_distinct_slots() {
+    let temp = TempDir::new().expect("tempdir");
+    let state = temp.path().join("state");
+    let profiles = state.join("providers/provider-work");
+    for name in ["named-a.json", "named-b.json"] {
+        write_api_key_profile(
+            &profiles.join(name),
+            SHARED_API_KEY_IDENTITY,
+            Some("provider_key"),
+        );
+    }
+    for name in ["direct-a.json", "direct-b.json"] {
+        write_api_key_profile(&profiles.join(name), OTHER_API_KEY_IDENTITY, None);
+    }
+    let snapshot = provider_startup::snapshot_and_materialize_named_provider_credentials(
+        &builtin_provider_startup_config(None),
+        None,
+        &state,
+        &SecretSources::default(),
+    )
+    .expect("compatible profiles");
+    assert_eq!(snapshot.settings["provider-work"].len(), 4);
+    assert!(snapshot.skipped_extensions.is_empty());
+    let credentials = state.join("secrets/ext/provider-work/providers");
+    assert!(
+        credentials
+            .join(SHARED_API_KEY_IDENTITY)
+            .join("api-key.json")
+            .exists()
+    );
+    assert!(!credentials.join(OTHER_API_KEY_IDENTITY).exists());
+}
+
 /// Proves all configured Provider instances retain bounded settings snapshots,
 /// while named credential materialization remains restricted to the exact
 /// built-in provider component.
