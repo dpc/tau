@@ -666,7 +666,8 @@ fn assistant_text_from_update(update: &ProviderResponseUpdated) -> Option<String
         .iter()
         .filter_map(|delta| match delta {
             ProviderResponseTextDelta::Message { text, .. } => Some(text.as_str()),
-            ProviderResponseTextDelta::ReasoningText { .. } => None,
+            ProviderResponseTextDelta::ReasoningText { .. }
+            | ProviderResponseTextDelta::Suppressed => None,
         })
         .collect::<String>();
     (!text.is_empty()).then_some(text)
@@ -678,7 +679,9 @@ fn reasoning_text_from_update(update: &ProviderResponseUpdated) -> Option<String
         .iter()
         .filter_map(|delta| match delta {
             ProviderResponseTextDelta::ReasoningText { text, .. } => Some(text.as_str()),
-            ProviderResponseTextDelta::Message { .. } => None,
+            ProviderResponseTextDelta::Message { .. } | ProviderResponseTextDelta::Suppressed => {
+                None
+            }
         })
         .collect::<String>();
     (!text.is_empty()).then_some(text)

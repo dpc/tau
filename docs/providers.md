@@ -2107,3 +2107,10 @@ an unreferenced original. Four concurrent image calls are admitted per provider
 process; excess calls fail busy. Canceled workers and pending Open allocations
 retain capacity until completion/late cleanup or transport closure, so cancel
 churn cannot accumulate unbounded decoding work or cleanup state.
+
+## Oversized provider output
+
+If a streaming update is too large to send, Tau suppresses its content and
+waits for the final response. If the final response itself cannot fit, Tau
+discards it, clears the partial display, and reports an error. Known usage
+still counts; Tau does not retry the paid request or run its discarded tools.

@@ -7769,6 +7769,7 @@ impl EventRenderer {
         let mut thinking_update = MarkdownStreamUpdate::Append;
         for delta in &update.deltas {
             match delta {
+                ProviderResponseTextDelta::Suppressed => {}
                 ProviderResponseTextDelta::Message {
                     output_index, text, ..
                 } => {

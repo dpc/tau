@@ -52,6 +52,7 @@ impl SamplerObservation {
         self.item_bytes = deltas
             .iter()
             .map(|delta| match delta {
+                tau_proto::ProviderResponseTextDelta::Suppressed => 0,
                 tau_proto::ProviderResponseTextDelta::Message { text, .. }
                 | tau_proto::ProviderResponseTextDelta::ReasoningText { text, .. } => text.len(),
             })

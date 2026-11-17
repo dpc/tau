@@ -6,6 +6,11 @@ advertise: false
 
 # Tau provider-builtin extension self-knowledge
 
+A provider `output_too_large` error concerns the completed response, not the
+input context. Tau discards the output, retains known billing and does not
+automatically retry. A skipped oversized streaming update alone does not fail
+the request.
+
 `provider-builtin` runs `tau-ext-provider-builtin`, is enabled by default, and
 publishes configured, locally credential-usable models. Publication does not prove
 remote authentication, entitlement, or available quota. See `docs/providers.md`

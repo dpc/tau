@@ -7321,6 +7321,7 @@ fn reactive_context_overflow_eligibility_fails_closed() {
     enum Case {
         ForgedDisposition,
         StreamedOutput,
+        SuppressedOutput,
         FinalOutput,
         ToolOutput,
         Disabled,
@@ -7332,6 +7333,7 @@ fn reactive_context_overflow_eligibility_fails_closed() {
     for case in [
         Case::ForgedDisposition,
         Case::StreamedOutput,
+        Case::SuppressedOutput,
         Case::FinalOutput,
         Case::ToolOutput,
         Case::Disabled,
@@ -7361,7 +7363,7 @@ fn reactive_context_overflow_eligibility_fails_closed() {
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("overflow".to_owned()))
             .expect("dispatch inference");
         let prompt = read_nth_prompt_created(&h, 0);
-        if matches!(case, Case::StreamedOutput) {
+        if matches!(case, Case::StreamedOutput | Case::SuppressedOutput) {
             let provider = h
                 .provider_runtime
                 .pending_prompts
@@ -7374,10 +7376,14 @@ fn reactive_context_overflow_eligibility_fails_closed() {
                     ProviderResponseUpdated {
                         agent_prompt_id: prompt.agent_prompt_id.clone(),
                         agent_id: prompt.agent_id.clone(),
-                        deltas: vec![tau_proto::ProviderResponseTextDelta::Message {
-                            output_index: 0,
-                            text: "accepted partial output".to_owned(),
-                            phase: None,
+                        deltas: vec![if matches!(case, Case::SuppressedOutput) {
+                            tau_proto::ProviderResponseTextDelta::Suppressed
+                        } else {
+                            tau_proto::ProviderResponseTextDelta::Message {
+                                output_index: 0,
+                                text: "accepted partial output".to_owned(),
+                                phase: None,
+                            }
                         }],
                         compaction: None,
                         status: None,

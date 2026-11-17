@@ -133,6 +133,7 @@ pub(super) fn take_snapshot() -> ProviderReportOwnershipSnapshot {
 
 fn update_text_ptr(updated: &tau_proto::ProviderResponseUpdated) -> Option<AllocationIdentity> {
     updated.deltas.first().and_then(|delta| match delta {
+        ProviderResponseTextDelta::Suppressed => None,
         ProviderResponseTextDelta::Message { text, .. }
         | ProviderResponseTextDelta::ReasoningText { text, .. } => AllocationIdentity::of_str(text),
     })

@@ -1201,6 +1201,13 @@ answer text; it does not authorize continuation or finish a turn.
 
 `provider.response_finished.stop_reason` may be `repetition_detected` when a provider aborts a tight exact streaming loop. Such responses have no tool request, use empty `output_items`, and carry a bounded display-only `error`; clients should treat prior transient deltas as cleared when the preceding status update has `clear_response: true`.
 
+`failure_kind: output_too_large` means the provider's completed output could
+not fit its report or canonical delivery envelope. The harness clears partial
+display, discards the output without executing tools or starting a recovery,
+and retains known response-local usage. A discarded manual retry does not
+release a shared cooldown. An oversized intermediate update alone does not
+fail the prompt: the terminal remains authoritative.
+
 ## Watched provider status
 
 `provider.response_updated.status.retry` carries structured retry facts independently of human display text. The harness projects current retry and terminal state as `agent.message_received` with `kind=watch_provider_status`. Its nested `state` is tagged by `phase`; variant-specific required fields prevent retry, recovery, blocked, uncertain, and terminal shapes from being mixed. `recovering_context` is reserved for reactive compaction. The nonzero `agent_watch_retry_notification_threshold` harness setting inclusively suppresses live `retrying` delivery through its configured attempt. Above it, the first occurrence of each retry category produces a live model notification; later same-category attempts only refresh the current snapshot. Zero disables threshold suppression. Per watch subscription, turn generation, and provider prompt, `recovering_context` is delivered once, while each sanitized `blocked` and `dispatch_uncertain` category is delivered once. Terminal failure is always delivered. Initial late-watch snapshots are client-visible but non-prompt; historical attempts are not replayed.

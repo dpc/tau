@@ -84,6 +84,12 @@ pub(crate) struct ProviderTerminalTiming {
 }
 
 impl ProviderTerminalTiming {
+    /// A prepared candidate failed admission before its accounting effects.
+    /// No canonical enqueue or later reducer belongs to this sample.
+    pub(crate) fn finish_rejected_candidate(&mut self) {
+        self.finish_stage_if_open(ProviderTerminalStage::Accounting);
+        self.finish_accepted_terminal();
+    }
     /// Starts a sample after current-owner admission and immediately before
     /// projection.
     pub(crate) fn start_accepted_terminal(&mut self) {

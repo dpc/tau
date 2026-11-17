@@ -470,9 +470,6 @@ impl Harness {
                     | ProviderStopReason::ToolCalls
                     | ProviderStopReason::Length
             );
-        if refresh_success {
-            self.complete_provider_probe(&cid, &response.agent_prompt_id);
-        }
         let input_tokens = response
             .usage
             .as_ref()
@@ -546,7 +543,13 @@ impl Harness {
         let prepared_ordinary = (!standalone_compaction && !reactive_recovery)
             .then(|| self.prepare_ordinary_provider_terminal(&cid, &mut response, &mut projection));
         let prepared_standalone_accounting = standalone_compaction
-            .then(|| self.prepare_standalone_accounting(&response, standalone_success))
+            .then(|| self.admit_standalone_accounting(&response, standalone_success))
+            .transpose()
+            .inspect_err(|_| {
+                self.runtime_io
+                    .provider_terminal_timing
+                    .finish_rejected_candidate()
+            })?
             .flatten();
         let prepared_standalone_terminal = standalone_terminal.map(|terminal| {
             let ProviderTerminalPlan::StandaloneCompaction(plan) = terminal else {
@@ -595,6 +598,89 @@ impl Harness {
         // Every immediately output-bearing canonical field is now fixed.
         // Applying the prepared effects preserves their established source
         // order.
+        if response.failure_kind == Some(tau_proto::ProviderFailureKind::OutputTooLarge)
+            && let Some(usage) = &mut response.usage
+        {
+            // The canonical response retains its exact local accounting and
+            // total. Session-wide per-model snapshots have no finite bound.
+            usage.stats.by_model.clear();
+        }
+        let fits = match &prepared_standalone_terminal {
+            Some(prepared_standalone_terminal::PreparedStandaloneTerminal::Accepted(Some((
+                _,
+                event,
+            )))) => measure_provider_terminal((**event).clone()).1,
+            Some(prepared_standalone_terminal::PreparedStandaloneTerminal::Rejected {
+                failure: Some(failure),
+                ..
+            }) => {
+                measure_provider_terminal(Event::AgentStandaloneCompactionFailed(
+                    failure.failed.clone(),
+                ))
+                .1
+            }
+            _ => {
+                let (event, fits) =
+                    measure_provider_terminal(Event::ProviderResponseFinished(response));
+                let Event::ProviderResponseFinished(measured) = event else {
+                    unreachable!()
+                };
+                response = measured;
+                fits
+            }
+        };
+        if !fits {
+            self.runtime_io
+                .provider_terminal_timing
+                .finish_rejected_candidate();
+            if response.failure_kind == Some(tau_proto::ProviderFailureKind::OutputTooLarge) {
+                return Err(HarnessError::Participant(
+                    "bounded provider terminal cannot fit its routing/accounting identity".into(),
+                ));
+            }
+            let mut fallback = tau_proto::ProviderResponseFinishedReport::from(response);
+            if let Some(started) = self
+                .session_runtime
+                .agent_store
+                .agent(fallback.agent_id.as_str())
+                .and_then(|tree| tree.prompt_started(&fallback.agent_prompt_id))
+            {
+                fallback.originator = started.originator.clone();
+            }
+            // Reprepare from the original observed counters, not the normalized
+            // projection or any of the discarded output-derived plans.
+            if let Some(usage) = prepared_accounting.reported_usage {
+                fallback.usage = Some(usage);
+            }
+            fallback.discard_oversized_output();
+            return self.handle_provider_response_finished_inner(
+                source,
+                fallback.into_canonical(tau_proto::FinalStatusDisposition::Accepted),
+                true,
+            );
+        }
+        if refresh_success {
+            self.complete_provider_probe(&cid, &response.agent_prompt_id);
+        }
+        if response.failure_kind == Some(tau_proto::ProviderFailureKind::OutputTooLarge) {
+            self.publish_event(
+                Some(harness_connection_id()),
+                Event::ProviderResponseUpdated(tau_proto::ProviderResponseUpdated {
+                    agent_prompt_id: response.agent_prompt_id.clone(),
+                    agent_id: response.agent_id.clone(),
+                    deltas: Vec::new(),
+                    response_stats: None,
+                    compaction: None,
+                    status: Some(tau_proto::ProviderResponseStatusUpdate {
+                        text: "Provider output was too large to deliver.".to_owned(),
+                        clear_response: true,
+                        retry: None,
+                        native_tool: None,
+                    }),
+                    originator: response.originator.clone(),
+                }),
+            );
+        }
         if !standalone_compaction || standalone_success {
             self.provider_runtime.cache_residency.finish_prompt(
                 &response.agent_prompt_id,
@@ -1095,27 +1181,25 @@ impl Harness {
         response.provider_attempt = tau_proto::ProviderAttempt::new(terminal_attempt)
             .expect("standalone terminal attempt is one-based");
         normalize_finished_response_cached_usage(response);
-        let input_tokens = response
-            .usage
-            .as_ref()
-            .map(|usage| usage.prompt_sent_tokens);
-        let cached_tokens = response
-            .usage
-            .as_ref()
-            .map(|usage| usage.prompt_cached_tokens);
-        let output_tokens = response
-            .usage
-            .as_ref()
-            .map(|usage| usage.response_received_tokens);
-        self.attach_finished_response_usage(
+        let accounting = self.prepare_provider_accounting(response, false);
+        let prepared = match self.admit_standalone_accounting(response, false) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.runtime_io
+                    .publication
+                    .pending_error
+                    .get_or_insert(error);
+                return;
+            }
+        };
+        self.apply_finished_response_usage(
             response,
-            input_tokens,
-            cached_tokens,
-            output_tokens,
+            accounting.usage_prepared,
+            accounting.reported_cache_read_ceiling,
             false,
         );
-        self.add_finished_response_estimated_cost(cid, response, source, false);
-        self.publish_standalone_execution_accounting(cid, response, false, source);
+        self.apply_finished_response_estimated_cost(cid, response, source, false, accounting.cost);
+        self.apply_standalone_accounting(response, prepared);
     }
 
     /// Captures immutable, content-free native context-limit evidence
@@ -3032,6 +3116,7 @@ impl Harness {
             })
     }
 
+    #[cfg(test)]
     pub(super) fn attach_finished_response_usage(
         &mut self,
         response: &mut ProviderResponseFinished,
@@ -3176,6 +3261,7 @@ impl Harness {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn add_finished_response_estimated_cost(
         &mut self,
         cid: &AgentId,
@@ -3224,18 +3310,6 @@ impl Harness {
         if update_live_totals {
             self.add_estimated_cost_increment(cid, prepared.increment, source);
         }
-    }
-
-    /// Publish canonical accounting independently from the standalone outcome.
-    pub(super) fn publish_standalone_execution_accounting(
-        &mut self,
-        _cid: &AgentId,
-        response: &ProviderResponseFinished,
-        accepted: bool,
-        _source: Option<&tau_proto::ConnectionId>,
-    ) {
-        let prepared = self.prepare_standalone_accounting(response, accepted);
-        self.apply_standalone_accounting(response, prepared);
     }
 
     /// Publish the request-counting unknown observation before an independent

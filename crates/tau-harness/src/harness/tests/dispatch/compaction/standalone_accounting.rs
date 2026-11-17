@@ -1474,6 +1474,17 @@ fn retained_standalone_success_is_retired_only_by_committed_outcome() {
 /// correction as another request. Replay must preserve that accounting.
 #[test]
 fn rejected_cancellation_accounting_orders_late_terminal_correction() {
+    assert_late_terminal_correction(false);
+}
+
+/// An oversized late observation must preserve known zero as a correction,
+/// not a second request or an unknown usage record (including cold replay).
+#[test]
+fn oversized_cancelled_terminal_preserves_known_zero_correction() {
+    assert_late_terminal_correction(true);
+}
+
+fn assert_late_terminal_correction(oversized: bool) {
     let td = TempDir::new().expect("tempdir");
     let state = td.path().join("state");
     let mut h = quiet_provider_harness(&state).expect("start");
@@ -1518,10 +1529,19 @@ fn rejected_cancellation_accounting_orders_late_terminal_correction() {
         71
     );
     let mut terminal = strict_fake_compact_response(&compact).expect("valid late terminal");
+    let (sent, received) = if oversized { (0, 0) } else { (1_000, 100) };
+    if oversized {
+        terminal.backend = Some(tau_proto::ProviderBackend {
+            kind: tau_proto::ProviderBackendKind::PublicResponses,
+            transport: tau_proto::ProviderBackendTransport::HttpSse,
+            stale_chain_fallback: false,
+            base_url: "x".repeat(tau_proto::MAX_SEMANTIC_MESSAGE_BYTES as usize),
+        });
+    }
     terminal.provider_attempt = tau_proto::ProviderAttempt::new(u32::MAX).expect("provider claim");
     terminal.usage = Some(tau_proto::ProviderTokenUsage {
-        prompt_sent_tokens: 1_000,
-        response_received_tokens: 100,
+        prompt_sent_tokens: sent,
+        response_received_tokens: received,
         ..Default::default()
     });
     h.handle_provider_response_finished(terminal.clone())
@@ -1610,9 +1630,12 @@ fn rejected_cancellation_accounting_orders_late_terminal_correction() {
     assert!(matches!(&events[correction].event,
         Event::ProviderStandaloneExecutionAccountingCorrected(corrected)
             if corrected.logical_attempt.get() == 71
+                && (!oversized || corrected.backend.is_none())
+                && corrected.model == compact.model
+                && corrected.estimated_api_cost_rates.is_some()
                 && corrected.estimated_api_cost_increment.is_some()
                 && matches!(&corrected.usage, tau_proto::StandaloneExecutionUsage::Known(usage)
-                    if usage.prompt_sent_tokens == 1_000 && usage.response_received_tokens == 100)
+                    if usage.model.as_ref() == Some(&compact.model) && usage.prompt_sent_tokens == sent && usage.response_received_tokens == received)
     ));
     assert_eq!(
         events

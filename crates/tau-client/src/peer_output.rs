@@ -53,6 +53,13 @@ impl PeerOutput {
         &self.message
     }
 
+    /// Recover ownership to replace a rejected frame without copying its
+    /// payload.
+    #[must_use]
+    pub fn into_message(self) -> tau_proto::HarnessInputMessage {
+        self.message
+    }
+
     /// Start actual local admission when diagnostics are enabled.
     pub(crate) fn begin_admission(&self, lane: OutputLane) -> Option<AdmissionObservation> {
         self.output_cost

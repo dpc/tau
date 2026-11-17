@@ -4733,6 +4733,10 @@ where
             &self.cancellation,
         )?;
         if let Some(output) = validated {
+            let output = worker_report_sink::bound_provider_report(
+                output,
+                tau_client::MAX_OUTBOUND_FRAME_BYTES,
+            )?;
             if let HarnessInputMessage::Emit(emit) = output.message()
                 && matches!(
                     emit.event.as_ref(),
@@ -5128,9 +5132,25 @@ fn validate_worker_output_for_commit(
     canceled.backend = finished.backend.clone();
     canceled.usage = finished.usage.clone();
     canceled.provider_attempt = finished.provider_attempt;
-    Ok(Some(tau_client::PeerOutput::prepare(
-        HarnessInputMessage::emit_transient(Event::ProviderResponseFinishedReported(canceled)),
-    )?))
+    let canceled = tau_client::PeerOutput::prepare(HarnessInputMessage::emit_transient(
+        Event::ProviderResponseFinishedReported(canceled),
+    ))?;
+    if canceled.encoded_bytes() <= tau_client::MAX_OUTBOUND_FRAME_BYTES {
+        return Ok(Some(canceled));
+    }
+    let mut message = canceled.into_message();
+    let HarnessInputMessage::Emit(emit) = &mut message else {
+        unreachable!()
+    };
+    let Event::ProviderResponseFinishedReported(report) = emit.event.as_mut() else {
+        unreachable!()
+    };
+    report.backend = None;
+    if let Some(usage) = &mut report.usage {
+        usage.model = None;
+        usage.stats = Default::default();
+    }
+    Ok(Some(tau_client::PeerOutput::prepare(message)?))
 }
 
 fn is_intentional_partial_clear_for(

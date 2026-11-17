@@ -126,6 +126,7 @@ impl Harness {
                 is_non_tool_ext_query,
             );
         let eager_decision_eligible = !final_status_challenged
+            && response.failure_kind != Some(tau_proto::ProviderFailureKind::OutputTooLarge)
             && response.stop_reason != ProviderStopReason::Continue
             && !requested_tool_calls
             && !projection.contains_compaction

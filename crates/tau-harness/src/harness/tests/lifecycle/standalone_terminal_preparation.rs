@@ -153,6 +153,73 @@ fn standalone_preparation_matches_accounting_and_outcome_publication() {
     }
 }
 
+/// Reclassify an oversized accepted window or length sidecar before either
+/// can change selected context or reserve a continuation.
+#[test]
+fn oversized_standalone_outcomes_preserve_one_rejected_accounting_fact() {
+    for length in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("start");
+        let (_, prompt) = start_preparation_compaction(&mut h);
+        let mut raw = standalone_compaction_success_response(
+            &prompt,
+            &"x".repeat(tau_proto::MAX_SEMANTIC_MESSAGE_BYTES as usize),
+        );
+        raw.usage = Some(tau_proto::ProviderTokenUsage {
+            response_received_tokens: 13,
+            ..Default::default()
+        });
+        if length {
+            raw.stop_reason = tau_proto::ProviderStopReason::Length;
+            raw.backend = reasoning_only_length_response(&prompt, 13).backend;
+        }
+        h.handle_provider_response_finished(raw).expect("terminal");
+        let events = event_log_events(&h);
+        assert!(!events.iter().any(|e| matches!(e, Event::AgentCompacted(_))));
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::ProviderStandaloneExecutionAccounted(f) if f.output == tau_proto::StandaloneExecutionOutput::Rejected && matches!(&f.usage, tau_proto::StandaloneExecutionUsage::Known(usage) if usage.response_received_tokens == 13))).count(), 1);
+        assert_eq!(events.iter().filter(|e| matches!(e, Event::AgentStandaloneCompactionFailed(f) if f.output_length_continuation.is_none() && f.incomplete_response.is_none())).count(), 1);
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// Even an impossible-to-deliver accounting identity must not leak timing
+/// ownership into the next terminal observed by the process.
+#[test]
+fn oversized_accounting_identity_releases_terminal_timing() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    let (_, prompt) = start_preparation_compaction(&mut h);
+    h.runtime_io.provider_terminal_timing.enable_for_test();
+    let mut raw = standalone_compaction_success_response(&prompt, "replacement");
+    raw.usage = Some(Default::default());
+    let owner = h
+        .prompt_coordination
+        .standalone_accounting
+        .owners
+        .get_mut(&prompt.agent_prompt_id)
+        .expect("owner");
+    let saved = std::mem::replace(
+        &mut owner.model,
+        format!(
+            "test/{}",
+            "x".repeat(tau_proto::MAX_SEMANTIC_MESSAGE_BYTES as usize)
+        )
+        .parse()
+        .expect("valid synthetic model"),
+    );
+    assert!(h.handle_provider_response_finished(raw.clone()).is_err());
+    h.prompt_coordination
+        .standalone_accounting
+        .owners
+        .get_mut(&prompt.agent_prompt_id)
+        .expect("owner must remain unconsumed")
+        .model = saved;
+    h.handle_provider_response_finished(raw)
+        .expect("following terminal");
+    assert!(!h.runtime_io.provider_terminal_timing.is_active());
+    h.shutdown().expect("shutdown");
+}
+
 /// A cancellation-time unknown observation retains a correction owner.
 /// Preparing the final numeric accounting must not consume it or duplicate the
 /// request-counting initial fact.

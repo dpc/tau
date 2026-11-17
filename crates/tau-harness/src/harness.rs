@@ -520,6 +520,27 @@ fn protocol_message_fits(message: &HarnessOutputMessage) -> bool {
     tau_proto::encode_message(&mut encoded_size, message).is_ok()
 }
 
+/// A durable terminal must fit both live delivery (with harness attribution)
+/// and subscriber replay. Reserve the largest encoded timestamp width.
+fn measure_provider_terminal(event: Event) -> (Event, bool) {
+    let mut frame = HarnessOutputMessage::deliver_live(tau_proto::UnixMicros::new(u64::MAX), event);
+    let HarnessOutputMessage::Deliver(delivery) = &mut frame else {
+        unreachable!()
+    };
+    delivery.publisher = Some(tau_proto::EventPublisher::Harness);
+    let live_fits = protocol_message_fits(&frame);
+    let HarnessOutputMessage::Deliver(delivery) = &mut frame else {
+        unreachable!()
+    };
+    delivery.publisher = None;
+    delivery.replay = true;
+    let fits = live_fits && protocol_message_fits(&frame);
+    let HarnessOutputMessage::Deliver(delivery) = frame else {
+        unreachable!()
+    };
+    (*delivery.event, fits)
+}
+
 pub(crate) fn background_completion_prompt(call_id: &ToolCallId) -> String {
     tau_proto::ToolResponse::from_cbor(&CborValue::Map(vec![
         (

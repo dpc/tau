@@ -803,6 +803,84 @@ fn successful_manual_probe_clears_only_the_generation_it_prepared_against() {
     }
 }
 
+/// A transport success whose canonical output cannot be admitted is not a
+/// successful cooldown probe. Other episodes keep their exact deadline.
+#[test]
+fn oversized_manual_probe_does_not_release_shared_cooldown() {
+    let temp = TempDir::new().expect("temp");
+    let mut f = PolicyHarness::new(temp.path());
+    let owner = f.ordinary();
+    let first = f.request(&owner);
+    f.admit(&first);
+    f.fail(
+        &first,
+        tau_proto::ProviderRetryCategory::Throttle,
+        Some(600_000),
+    );
+    assert!(f.h.retry_provider_attempt_now(&owner, Some(&first.agent_prompt_id)));
+    let probe = f.request(&owner);
+    f.admit(&probe);
+    let peer = f.ordinary();
+    let parked = f.request(&peer);
+    f.admit(&parked);
+    let deadline = f.deadline(&peer);
+    let prompt = f.executions(&owner).pop().expect("executing probe");
+    let mut response = standalone_compaction_success_response(&prompt, "valid model output");
+    response.usage = Some(tau_proto::ProviderTokenUsage {
+        response_received_tokens: 7,
+        ..Default::default()
+    });
+    // A raw response that fits can overflow only after harness enrichment.
+    f.h.session_runtime
+        .current_session_state
+        .token_usage
+        .by_model
+        .insert(
+            format!(
+                "test/{}",
+                "x".repeat(tau_proto::MAX_SEMANTIC_MESSAGE_BYTES as usize)
+            )
+            .parse()
+            .expect("model"),
+            Default::default(),
+        );
+    f.h.handle_extension_event_inner(
+        &f.source,
+        Event::ProviderResponseFinishedReported(response.into()),
+    )
+    .expect("finish probe");
+    assert!(f.cooling());
+    assert_eq!(f.deadline(&peer), deadline);
+    assert!(f.executions(&peer).is_empty());
+    let events = event_log_events(&f.h);
+    let mut terminals = events.iter().filter_map(|event| match event {
+        Event::ProviderResponseFinished(finished)
+            if finished.agent_prompt_id == prompt.agent_prompt_id =>
+        {
+            Some(finished)
+        }
+        _ => None,
+    });
+    let terminal = terminals.next().expect("size failure");
+    assert!(terminals.next().is_none());
+    assert_eq!(
+        terminal.failure_kind,
+        Some(tau_proto::ProviderFailureKind::OutputTooLarge)
+    );
+    assert_eq!(
+        terminal
+            .usage
+            .as_ref()
+            .expect("known usage")
+            .response_received_tokens,
+        7
+    );
+    assert!(terminal.output_items.is_empty());
+    assert!(terminal.automatic_compaction_decision.is_none());
+    assert_eq!(f.executions(&owner).len(), 2);
+    f.h.shutdown().expect("shutdown");
+}
+
 /// Manual and timer delivery cannot claim a reserved successor twice. Once the
 /// timer starts preparation, the job has left its delayed owner even before
 /// Execute; a manual request must report not parked instead of taking it again.

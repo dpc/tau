@@ -999,23 +999,17 @@ pub(crate) fn targeted_cancel_between_output_enqueue_and_main_drain_is_terminal_
             < tau_client::encoded_outbound_frame_bytes(&beyond_decoder_limit)
                 .expect("measure decoder-limit fixture")
     );
-    let (rejected_tx, rejected_rx) = mpsc::channel();
-    let rejected_waker = TestReportWaker::default();
-    let result = WorkerReportSink {
-        tx: rejected_tx,
-        waker: rejected_waker.clone(),
+    WorkerReportSink {
+        tx: tx.clone(),
+        waker: target_waker.clone(),
         worker_output_depth: WorkerQueueState::enabled(),
         cancel_generation: 0,
         agent_prompt_id: target.clone(),
         attempt: tau_proto::ProviderAttempt::ONE,
     }
-    .send_report(beyond_decoder_limit);
-    assert!(result.is_err(), "old 16-MiB decoder boundary must reject");
-    assert!(matches!(
-        rejected_rx.try_recv(),
-        Err(TryRecvError::Empty | TryRecvError::Disconnected)
-    ));
-    assert_eq!(rejected_waker.wakes.load(Ordering::SeqCst), 0);
+    .send_report(beyond_decoder_limit)
+    .expect("worker queues bounded progress for the same cancellation arbitration");
+    assert_eq!(target_waker.wakes.load(Ordering::SeqCst), 2);
     tx.send(WorkerMessage::Output {
         output: prepare_worker_report(HarnessInputMessage::emit_transient(
             Event::ProviderResponseUpdatedReported(ProviderResponseUpdated {
@@ -1198,6 +1192,66 @@ fn worker_report_preparation_preserves_decoder_limit_boundary() {
 
     let oversized = input_message_with_encoded_size(tau_proto::MAX_SEMANTIC_MESSAGE_BYTES + 1);
     assert!(prepare_worker_report(oversized).is_err());
+}
+
+/// Both enforced budgets suppress only content, preserving billing and
+/// attempt identity without inventing first-output timing.
+#[test]
+fn oversized_provider_output_discards_only_content_at_each_handoff() {
+    let prompt: tau_proto::AgentPromptId = "oversize".parse().expect("prompt");
+    let agent = tau_proto::AgentId::parse("agent").expect("agent");
+    for budget in [
+        tau_client::MAX_OUTBOUND_FRAME_BYTES,
+        tau_proto::MAX_SEMANTIC_MESSAGE_BYTES,
+    ] {
+        let prepare = |event| {
+            tau_client::PeerOutput::prepare(HarnessInputMessage::emit_transient(event))
+                .expect("measure")
+        };
+        let content = "x".repeat(budget as usize);
+        let update = prepare(Event::ProviderResponseUpdatedReported(
+            ProviderResponseUpdated {
+                agent_prompt_id: prompt.clone(),
+                agent_id: agent.clone(),
+                originator: Default::default(),
+                deltas: vec![tau_proto::ProviderResponseTextDelta::Message {
+                    output_index: 0,
+                    text: content.clone(),
+                    phase: None,
+                }],
+                response_stats: None,
+                compaction: None,
+                status: None,
+            },
+        ));
+        assert!(update.encoded_bytes() > budget);
+        let bounded =
+            worker_report_sink::bound_provider_report(update, budget).expect("bounded progress");
+        assert!(bounded.encoded_bytes() < 1024);
+        let HarnessInputMessage::Emit(emit) = bounded.message() else {
+            panic!("report")
+        };
+        assert!(
+            matches!(emit.event.as_ref(), Event::ProviderResponseUpdatedReported(update) if update.deltas == [tau_proto::ProviderResponseTextDelta::Suppressed] && update.response_stats.is_none())
+        );
+        let mut terminal =
+            simple_finished(prompt.clone(), agent.clone(), Default::default(), content);
+        terminal.usage = Some(tau_proto::ProviderTokenUsage {
+            response_received_tokens: 9,
+            ..Default::default()
+        });
+        terminal.provider_attempt = tau_proto::ProviderAttempt::new(3).expect("nonzero attempt");
+        let output = prepare(Event::ProviderResponseFinishedReported(terminal));
+        let bounded =
+            worker_report_sink::bound_provider_report(output, budget).expect("bounded terminal");
+        assert!(bounded.encoded_bytes() < 1024);
+        let HarnessInputMessage::Emit(emit) = bounded.message() else {
+            panic!("report")
+        };
+        assert!(
+            matches!(emit.event.as_ref(), Event::ProviderResponseFinishedReported(report) if report.failure_kind == Some(tau_proto::ProviderFailureKind::OutputTooLarge) && report.provider_attempt.get() == 3 && report.usage.as_ref().is_some_and(|usage| usage.response_received_tokens == 9) && report.output_items.is_empty())
+        );
+    }
 }
 
 /// Construct one simple input message with the exact current CBOR frame size.

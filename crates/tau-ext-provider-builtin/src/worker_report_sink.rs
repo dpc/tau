@@ -141,16 +141,53 @@ fn send_observed_worker_output(
 pub(super) fn prepare_worker_report(
     message: HarnessInputMessage,
 ) -> ClientResult<tau_client::PeerOutput> {
-    let output = tau_client::PeerOutput::prepare(message)?;
-    if tau_proto::MAX_SEMANTIC_MESSAGE_BYTES < output.encoded_bytes() {
+    bound_provider_report(
+        tau_client::PeerOutput::prepare(message)?,
+        tau_proto::MAX_SEMANTIC_MESSAGE_BYTES,
+    )
+}
+
+/// Preserve ownership and finite-attempt evidence when an otherwise valid
+/// provider update or terminal exceeds this handoff's encoded budget.
+pub(super) fn bound_provider_report(
+    output: tau_client::PeerOutput,
+    limit: u64,
+) -> ClientResult<tau_client::PeerOutput> {
+    if output.encoded_bytes() <= limit {
+        return Ok(output);
+    }
+    let mut message = output.into_message();
+    if let HarnessInputMessage::Emit(emit) = &mut message {
+        match emit.event.as_mut() {
+            Event::ProviderResponseFinishedReported(report) => report.discard_oversized_output(),
+            Event::ProviderResponseUpdatedReported(update) => {
+                if !update.deltas.is_empty() {
+                    update.deltas = vec![tau_proto::ProviderResponseTextDelta::Suppressed];
+                }
+                if let Some(status) = &mut update.status {
+                    status.text.clear();
+                    status.native_tool = None;
+                    if !status.clear_response && status.retry.is_none() {
+                        update.status = None;
+                    }
+                }
+            }
+            _ => {
+                return Err(path_std_io::Error::new(
+                    path_std_io::ErrorKind::InvalidData,
+                    "oversized non-response report",
+                )
+                .into());
+            }
+        }
+    }
+    let replacement = tau_client::PeerOutput::prepare(message)?;
+    if replacement.encoded_bytes() > limit {
         return Err(path_std_io::Error::new(
             path_std_io::ErrorKind::InvalidData,
-            format!(
-                "protocol message exceeds {} byte limit",
-                tau_proto::MAX_SEMANTIC_MESSAGE_BYTES
-            ),
+            "replacement provider report exceeds byte limit",
         )
         .into());
     }
-    Ok(output)
+    Ok(replacement)
 }

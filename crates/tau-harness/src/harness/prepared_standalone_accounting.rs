@@ -20,6 +20,46 @@ pub(super) enum StandaloneAccountingFact {
     Correction(tau_proto::ProviderStandaloneExecutionAccountingCorrected),
 }
 
+impl StandaloneAccountingFact {
+    /// Measure the actual publication, trimming diagnostic metadata only if
+    /// necessary. Both the owner model and the equal nested usage model are
+    /// required for cold-replay validation.
+    fn bounded(self) -> Result<Self, HarnessError> {
+        let event = match self {
+            Self::Initial(fact) => Event::ProviderStandaloneExecutionAccounted(fact),
+            Self::Correction(fact) => Event::ProviderStandaloneExecutionAccountingCorrected(fact),
+        };
+        let (mut event, fits) = measure_provider_terminal(event);
+        if !fits {
+            let (backend, usage) = match &mut event {
+                Event::ProviderStandaloneExecutionAccounted(fact) => {
+                    (&mut fact.backend, &mut fact.usage)
+                }
+                Event::ProviderStandaloneExecutionAccountingCorrected(fact) => {
+                    (&mut fact.backend, &mut fact.usage)
+                }
+                _ => unreachable!(),
+            };
+            *backend = None;
+            if let tau_proto::StandaloneExecutionUsage::Known(usage) = usage {
+                usage.stats.by_model.clear();
+            }
+            let (measured, fits) = measure_provider_terminal(event);
+            if !fits {
+                return Err(HarnessError::Participant(
+                    "standalone accounting identity exceeds its delivery budget".into(),
+                ));
+            }
+            event = measured;
+        }
+        Ok(match event {
+            Event::ProviderStandaloneExecutionAccounted(fact) => Self::Initial(fact),
+            Event::ProviderStandaloneExecutionAccountingCorrected(fact) => Self::Correction(fact),
+            _ => unreachable!(),
+        })
+    }
+}
+
 impl Harness {
     /// Build the exact owned accounting fact without touching exactly-once
     /// sets, correction queues, accounting owners, or live totals.
@@ -85,6 +125,22 @@ impl Harness {
             cid: owner.cid.clone(),
             fact,
         })
+    }
+
+    /// Admit the exact initial/correction before applying any terminal effects.
+    pub(super) fn admit_standalone_accounting(
+        &self,
+        response: &ProviderResponseFinished,
+        accepted: bool,
+    ) -> Result<Option<PreparedStandaloneAccounting>, HarnessError> {
+        self.prepare_standalone_accounting(response, accepted)
+            .map(|prepared| {
+                Ok(PreparedStandaloneAccounting {
+                    cid: prepared.cid,
+                    fact: prepared.fact.bounded()?,
+                })
+            })
+            .transpose()
     }
 
     /// Apply the already-shaped fact at the original accounting publication

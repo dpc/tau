@@ -6381,6 +6381,10 @@ pub struct ProviderResponseStatsSample {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ProviderResponseTextDelta {
+    /// The provider suppressed an oversized semantic update. This carries no
+    /// text, but loss of its progress evidence must not authorize paid
+    /// recovery.
+    Suppressed,
     /// Assistant-authored message text appended to one provider output item.
     Message {
         /// Provider output index when available. Backends without native
@@ -6509,6 +6513,8 @@ impl ProviderStopReason {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderFailureKind {
+    /// A completed response could not fit the applicable output envelope.
+    OutputTooLarge,
     /// Exact stream repetition exhausted its bounded generation allowance.
     RepetitionDetected,
     /// The provider rejected the unchanged request because its context was too
@@ -6739,6 +6745,7 @@ impl ProviderFailureKind {
             Self::ContextWindowExceeded => "context_window_exceeded",
             Self::WebSocketMessageTooLarge => "websocket_message_too_large",
             Self::EncodedMessageTooLarge => "encoded_message_too_large",
+            Self::OutputTooLarge => "output_too_large",
             Self::RequestRejected => "request_rejected",
             Self::Unknown => "unknown",
         }
@@ -6948,6 +6955,33 @@ pub struct ProviderResponseFinishedReport {
 }
 
 impl ProviderResponseFinishedReport {
+    /// Discard output and transport metadata, never the attempt or its
+    /// response-local billable counters. The harness owns model attribution,
+    /// cumulative totals and pricing.
+    pub fn discard_oversized_output(&mut self) {
+        self.output_items.clear();
+        self.stop_reason = ProviderStopReason::Error;
+        self.error = Some("Provider output was too large to deliver.".to_owned());
+        self.failure_kind = Some(ProviderFailureKind::OutputTooLarge);
+        self.error_category = None;
+        self.context_limit_telemetry = None;
+        self.recovery_disposition = ContextRecoveryDisposition::None;
+        self.output_length_disposition = OutputLengthDisposition::None;
+        self.automatic_compaction_decision = None;
+        self.estimated_api_cost_rates = None;
+        self.estimated_api_cost_increment = None;
+        self.compaction_original_input_tokens = None;
+        self.compaction_output_tokens = None;
+        self.compaction_input_bytes = None;
+        self.backend = None;
+        self.provider_response_id = None;
+        self.ws_pool_delta = None;
+        if let Some(usage) = &mut self.usage {
+            usage.model = None;
+            usage.stats = Default::default();
+        }
+    }
+
     /// Move an observation into the harness terminal pipeline without cloning
     /// provider output. The caller supplies policy authority, never the report.
     #[must_use]

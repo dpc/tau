@@ -1739,6 +1739,9 @@ impl Harness {
                 .prompt_runtime
                 .semantic_output
                 .insert(updated.agent_prompt_id.clone());
+            updated
+                .deltas
+                .retain(|delta| !matches!(delta, tau_proto::ProviderResponseTextDelta::Suppressed));
         }
         if let Some(retry) = updated
             .status
