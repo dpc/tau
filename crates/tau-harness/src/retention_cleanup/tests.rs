@@ -226,13 +226,8 @@ fn disabled_agent_policy_preserves_live_agent_tree() {
     assert!(!detached_session.exists());
 }
 
-/// A session detached without a durable source-parent boundary cannot disappear
-/// from agent reference authority until a later startup finalizes that detach.
-#[test]
-fn uncertain_session_detach_suppresses_agent_deletion_until_restart_finalization() {
-    let temp = TempDir::new().expect("temp state");
-    let agent_id = seed_agent_and_session(&temp);
-    let cleanup = super::RetentionCleanup {
+fn durable_cleanup(temp: &TempDir) -> super::RetentionCleanup {
+    super::RetentionCleanup {
         harness_tx: mpsc::channel().0,
         memory_only: false,
         artifact_retention: None,
@@ -244,12 +239,14 @@ fn uncertain_session_detach_suppresses_agent_deletion_until_restart_finalization
         session_retention: Some(Duration::from_secs(1)),
         agent_retention: Some(Duration::from_secs(1)),
         diagnostic_retention: None,
-    };
-    let now = SystemTime::now() + Duration::from_secs(60);
+    }
+}
+
+fn interrupt_session_detach(cleanup: super::RetentionCleanup, now: SystemTime) {
     let mut sync_calls = 0;
 
     super::run_retention_cleanup_with_session_cleanup(
-        cleanup.clone(),
+        cleanup,
         now,
         |sessions_dir, retention, protected, now| {
             crate::session_cleanup::cleanup_old_sessions_with_hooks(
@@ -274,6 +271,17 @@ fn uncertain_session_detach_suppresses_agent_deletion_until_restart_finalization
             )
         },
     );
+}
+
+/// A session detached without a durable source-parent boundary cannot disappear
+/// from agent reference authority until a later startup finalizes that detach.
+#[test]
+fn uncertain_session_detach_suppresses_agent_deletion_until_restart_finalization() {
+    let temp = TempDir::new().expect("temp state");
+    let agent_id = seed_agent_and_session(&temp);
+    let cleanup = durable_cleanup(&temp);
+    let now = SystemTime::now() + Duration::from_secs(60);
+    interrupt_session_detach(cleanup.clone(), now);
 
     assert!(!temp.path().join("sessions/owner-session").exists());
     assert_eq!(
@@ -295,4 +303,40 @@ fn uncertain_session_detach_suppresses_agent_deletion_until_restart_finalization
     );
     assert!(!temp.path().join("agents/owned-agent").exists());
     assert!(tau_core::retired_agent_tombstone(&temp.path().join("agents"), &agent_id).exists());
+}
+
+/// An ephemeral-session startup must resolve earlier durable session detaches
+/// before letting their absence make a durable agent eligible for retirement.
+#[test]
+fn ephemeral_sessions_require_detach_finalization_before_agent_deletion() {
+    let temp = TempDir::new().expect("temp state");
+    let agent_id = seed_agent_and_session(&temp);
+    let mut cleanup = durable_cleanup(&temp);
+    let now = SystemTime::now() + Duration::from_secs(60);
+    interrupt_session_detach(cleanup.clone(), now);
+
+    let sessions = cleanup.sessions_dir.clone();
+    let staging = temp.path().join(".sessions.cleanup");
+    let agent = temp.path().join("agents/owned-agent");
+    let tombstone = tau_core::retired_agent_tombstone(&temp.path().join("agents"), &agent_id);
+    assert!(!sessions.join("owner-session").exists());
+    assert_eq!(std::fs::read_dir(&staging).expect("staging").count(), 1);
+    assert!(agent.exists());
+    assert!(!tombstone.exists());
+
+    cleanup.session_persistence = tau_core::SessionPersistenceMode::Ephemeral;
+    cleanup.session_retention = None;
+    // Without the source parent, canonical reference scanning can succeed
+    // (no sessions), but finalization cannot synchronize the detach boundary.
+    std::fs::remove_dir(&sessions).expect("remove empty source parent");
+    super::run_retention_cleanup(cleanup.clone(), now);
+    assert_eq!(std::fs::read_dir(&staging).expect("staging").count(), 1);
+    assert!(agent.exists());
+    assert!(!tombstone.exists());
+
+    std::fs::create_dir(&sessions).expect("restore source parent");
+    super::run_retention_cleanup(cleanup, now);
+    assert_eq!(std::fs::read_dir(&staging).expect("staging").count(), 0);
+    assert!(!agent.exists());
+    assert!(tombstone.exists());
 }

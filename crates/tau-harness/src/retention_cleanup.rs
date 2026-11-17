@@ -104,7 +104,12 @@ fn run_retention_cleanup_with_session_cleanup(
 ) {
     let mut failures = 0_u64;
     let mut session_authority_certain = true;
-    if cleanup.session_persistence.is_durable() {
+    let agent_retention = cleanup
+        .agent_retention
+        .filter(|_| cleanup.agent_persistence.is_durable());
+    // Agent eligibility depends on durable session references even when this
+    // harness does not persist its own sessions.
+    if cleanup.session_persistence.is_durable() || agent_retention.is_some() {
         let session_staging =
             crate::session_cleanup::finalize_detached_sessions(&cleanup.sessions_dir);
         failures += u64::from(session_staging.is_err());
@@ -132,10 +137,7 @@ fn run_retention_cleanup_with_session_cleanup(
         );
         session_authority_certain &= sessions.failures == 0;
     }
-    if cleanup.agent_persistence.is_durable()
-        && session_authority_certain
-        && let Some(retention) = cleanup.agent_retention
-    {
+    if session_authority_certain && let Some(retention) = agent_retention {
         let current = crate::agent_cleanup::cleanup_agents(
             &agents_dir,
             &cleanup.sessions_dir,
