@@ -98,10 +98,14 @@ Use exact published capabilities, not model-name guesses:
   need `responses`, not Chat Completions tool traffic; tested entries live at
   `crates/tau-ext-provider-builtin/fixtures/provider-models/gpt-6.1-sol.json` and
   `crates/tau-ext-provider-builtin/fixtures/provider-models/gpt-6.1-terra.json`.
-- `:model chatgpt/gpt-6.2-astra` selects a provisional private entry. Its
-  272,000-token local budget (258,400 effective input) is not verified capacity.
-  It uses Standard client tools and local-summary compaction; do not infer
-  native efforts, hosted search, images, phase, or native compaction.
+- `:model chatgpt/gpt-6.2-astra` and `:model chatgpt/gpt-6.2-sol` select released
+  entries without changing defaults. Both have a 1,050,000-token total context,
+  922,000-token input cap, 128,000-token output cap, and low through max effort
+  (no none/minimal). They use Standard client tools,
+  hosted search, images and local-summary compaction; phase, native compaction
+  and Lite remain unaudited. Public coding routes require `responses`; tested
+  entries live beside the GPT-6.1 fixtures. Prefix edits may discard retained
+  reasoning; append instructions where possible.
 - Image tool results require exact-route support and role permission.
   `ARCH-tau-provider-codex` records pinned evidence, not live visual-fidelity tests.
   Reference-bearing image history requires the Artifact store and root registry

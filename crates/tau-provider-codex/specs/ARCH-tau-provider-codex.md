@@ -109,8 +109,14 @@ checks model image-input metadata and emits native `function_call_output` image
 content, with no GPT-5.6-only wire restriction. This is source/metadata evidence,
 not a live account-entitlement or visual-fidelity test. Unknown/experimental
 model IDs remain text-only; Lite, phase, and compaction support remain separate.
-Tau keeps the provisional `gpt-6.2-astra` catalog entry text-only pending
-exact-model metadata; older Astra metadata does not authorize image disclosure.
+GPT-6.2 Astra and Sol use the same image contract. Their exact
+[Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) and
+[Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) model pages
+establish image input; the generic modality-gated `view_image` handler at
+[Codex revision c08843a5bd](https://github.com/openai/codex/blob/c08843a5bd16de5524129b2f4270490447991984/codex-rs/core/src/tools/handlers/view_image.rs)
+establishes native image function output. That checkout has no exact GPT-6.2 catalog rows, so this evidence does not
+establish private phase, Lite, or native compaction support. Tau retains Standard client tools and local-summary
+compaction for these models.
 
 The Terra 6.1 audit uses the same modality and native function-output evidence from
 [Codex revision 19d730175](https://github.com/openai/codex/tree/19d730175f68d56aba23eae6c765b4e133299069)

@@ -66,6 +66,14 @@ compaction. Tau makes no native effort, image, hosted search, native/inline
 compaction, output-cap, or price claims. Existing rows and default priority remain
 unchanged.
 
+The November 17, 2026 release refresh replaces Astra's provisional metadata
+with official GPT-6.2 limits, efforts, modalities and standard pricing. It adds
+Sol with the same limits and legal efforts. Exact model pages and the
+generic image contract at Codex main `c08843a5bd16de5524129b2f4270490447991984`
+support this update; see the linked architecture record above. Both retain
+Standard client tools and local-summary compaction; no native compaction, phase
+or Lite capability is inferred. Default selection priorities remain unchanged.
+
 Each `*.events.cbor` file is a length-prefixed, pre-`recorded_at`,
 pre-`observation_id` `PersistedAgentEvent` journal. Its matching JSON file is the
 readable source event. The in-place observation schema break deliberately rejects

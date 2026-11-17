@@ -1533,37 +1533,43 @@ long-context, retention, service-tier, and regional adjustments.
 Sources: [OpenAI model documentation](https://developers.openai.com/api/docs/models/gpt-6.1-terra)
 and [audited Codex catalog](https://github.com/openai/codex/blob/19d730175f68d56aba23eae6c765b4e133299069/codex-rs/models-manager/models.json).
 
-### GPT-6.2 Astra (provisional rollout entry)
+### GPT-6.2 Astra and Sol
 
-Use `:model chatgpt/gpt-6.2-astra` in Tau, substituting your ChatGPT provider
-namespace if needed. Tau keeps the `gpt-6-sol` default and existing role
-selections unchanged. Adding this catalog entry does not activate the model in running
+Use `:model chatgpt/gpt-6.2-astra` or `:model chatgpt/gpt-6.2-sol`,
+substituting your ChatGPT provider namespace if needed. Tau keeps the
+`gpt-6-sol` default and existing role selections unchanged. Adding these entries does not activate them in running
 sessions or establish account entitlement.
 
-The November 1, 2026 audit found no exact `gpt-6.2-astra` entry or special
-handling in official Codex main
-[`4b4a5cf25aa5b064c866218b405c848745fd280f`](https://github.com/openai/codex/tree/4b4a5cf25aa5b064c866218b405c848745fd280f)
-(committed at 16:44:41 UTC), or the stable release current at the time,
-[`rust-v0.166.0`](https://github.com/openai/codex/releases/tag/rust-v0.166.0)
-(October 29, 2026). The rollout report is not model-capability metadata.
-Tau uses the audited upstream unknown-slug fallback rather than metadata from
-the older `gpt-6-astra` entry.
+Both entries have a documented 1,050,000-token total window, a 922,000-token
+input cap, a 128,000-token output cap, and `low`, `medium`, `high`, `xhigh`,
+and `max` reasoning levels. Neither accepts `none` or `minimal`. Standard short-context
+input/cached-input/cache-write/output estimates per million tokens are
+`$8`/`$0.40`/`$10`/`$40` for Astra and `$2`/`$0.10`/`$2.50`/`$10` for Sol.
+These are API-equivalent estimates, not subscription billing.
 
-For this provisional selection, Tau uses Standard Responses WebSocket inference,
-ordinary Function/Custom client tools, parallel calls, and Tau's local-summary
-standalone compaction. Its **272,000-token local fallback budget** (258,400
-effective input tokens) is not a verified model context window. Tau leaves
-the output cap unknown and does not advertise native effort choices, reasoning
-summary controls, verbosity, phase support, native/inline compaction, hosted
-search, image input, or image tool results for this entry. It omits model-specific
-prices; any UI cost estimate uses Tau's generic fallback, not verified Astra 6.2
-pricing. Lite compatibility settings do not switch this entry to Lite/code mode.
+The private route retains Standard Responses WebSocket inference, Function/Custom
+tools, parallel calls, hosted web search, image input and image tool results, and
+local-summary standalone compaction. The November 17, 2026 audit of
+[Codex main `c08843a5bd`](https://github.com/openai/codex/tree/c08843a5bd16de5524129b2f4270490447991984)
+found no exact GPT-6.2 entries. Image support combines the official exact-model
+image-input documentation with Codex's generic modality-gated `view_image`
+function-output contract. This is source evidence, not live entitlement testing.
+Tau does not infer native/inline compaction, phase, or Lite/code-mode support.
 
-The audit did not verify live inference or rollout/account availability. A request
-for current model metadata using an existing local Codex credential returned
-HTTP 401; that does not establish whether the model is supported. This addition
-introduces no credential, client-version spoofing, automatic account change, or
-public API preset.
+For public API coding, configure a `responses` profile and use the tested
+[Astra entry](../crates/tau-ext-provider-builtin/fixtures/provider-models/gpt-6.2-astra.json)
+or [Sol entry](../crates/tau-ext-provider-builtin/fixtures/provider-models/gpt-6.2-sol.json)
+in its `models` array. The generic adapter exposes text and Function tools.
+On the official Chat Completions endpoint, both models are text-only for tool
+traffic: Tau omits tool controls and rejects historical tool traffic locally.
+Compatible proxies retain their configured contracts.
+
+Sources: [Astra model page](https://developers.openai.com/api/docs/models/gpt-6.2-astra),
+[Sol model page](https://developers.openai.com/api/docs/models/gpt-6.2-sol), and
+[migration guide](https://developers.openai.com/api/docs/guides/latest-model).
+The guide warns that prefix edits can discard retained reasoning; preserve the
+conversation prefix and append new instructions where possible. This catalog
+change does not redesign Tau's prompt materialization or compaction.
 
 ### GPT-6.1 Sol
 
@@ -1592,7 +1598,7 @@ image tool-result blocks, including Sol 6.1 and account aliases such as
 and Codex's native image function-output encoding, not just public API vision
 support; see
 [the exact supported models and evidence](../crates/tau-provider-codex/specs/ARCH-tau-provider-codex.md#typed-image-tool-output).
-Unknown/experimental IDs and provisional `gpt-6.2-astra` remain text-only.
+Unknown/experimental IDs remain text-only.
 This does not assert live account entitlement, change other provider adapters, or
 add a user-image message carrier.
 

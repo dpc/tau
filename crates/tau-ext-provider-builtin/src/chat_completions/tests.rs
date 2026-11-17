@@ -1389,11 +1389,16 @@ fn partially_priced_model_uses_per_category_fallbacks() {
     assert_eq!(rates.output, tau_proto::ESTIMATED_API_COST_FALLBACK.output);
 }
 
-/// Public Sol/Terra 6.1 Chat Completions must not advertise default Function
+/// Public GPT-6.1/6.2 Chat Completions must not advertise default Function
 /// tools; Responses is the supported tool route. Proxies retain their contract.
 #[test]
 fn gpt_6_1_public_chat_completions_has_no_tools() {
-    for model_id in ["gpt-6.1-sol", "gpt-6.1-terra"] {
+    for model_id in [
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+    ] {
         for (base_url, tools_supported) in [
             ("https://api.openai.com/v1", false),
             ("https://api.openai.com/v1/", false),

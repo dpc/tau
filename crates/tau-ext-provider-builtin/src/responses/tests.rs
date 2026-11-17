@@ -6,11 +6,23 @@ use std::{
 use super::sampling::ResponsesResponseSampler;
 use super::*;
 
-/// Keep the documented GPT-6.1 public model entries usable with Function tools,
+/// Keep the documented GPT-6.1/6.2 public entries usable with Function tools,
 /// legal effort levels, output limits, and all four base estimate categories.
 #[test]
-fn documented_gpt_6_1_responses_models_are_usable() {
+fn documented_gpt_6_responses_models_are_usable() {
     for (fixture, model_id, supports_none, prices) in [
+        (
+            include_str!("../../fixtures/provider-models/gpt-6.2-astra.json"),
+            "gpt-6.2-astra",
+            false,
+            (8_000_000, 400_000, 10_000_000, 40_000_000),
+        ),
+        (
+            include_str!("../../fixtures/provider-models/gpt-6.2-sol.json"),
+            "gpt-6.2-sol",
+            false,
+            (2_000_000, 100_000, 2_500_000, 10_000_000),
+        ),
         (
             include_str!("../../fixtures/provider-models/gpt-6.1-sol.json"),
             "gpt-6.1-sol",
@@ -40,6 +52,9 @@ fn documented_gpt_6_1_responses_models_are_usable() {
         let model = &models[0];
         assert_eq!(model.id.model.as_str(), model_id);
         assert_eq!(model.context_window.get(), 1_050_000);
+        if model_id.starts_with("gpt-6.2-") {
+            assert_eq!(model.max_input_tokens.expect("input cap").get(), 922_000);
+        }
         assert_eq!(
             model.max_output_tokens.map(|tokens| tokens.get()),
             Some(128_000)

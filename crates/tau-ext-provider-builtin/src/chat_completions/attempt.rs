@@ -7,14 +7,16 @@ use super::{ChatCompletionsModel, ChatCompletionsProvider};
 use crate::local_summary_validation_error::LocalSummaryValidationError;
 use crate::report_sink::ProviderReportSink;
 
-/// The official Sol/Terra 6.1 Chat Completions surface is text-only for tool
+/// The official GPT-6.1/6.2 Chat Completions surface is text-only for tool
 /// traffic; compatible proxies retain their separately configured contract.
 fn is_toolless_openai_route(
     provider: &ChatCompletionsProvider,
     model: &ChatCompletionsModel,
 ) -> bool {
-    matches!(model.id.as_str(), "gpt-6.1-sol" | "gpt-6.1-terra")
-        && provider.base_url.trim_end_matches('/') == "https://api.openai.com/v1"
+    matches!(
+        model.id.as_str(),
+        "gpt-6.1-sol" | "gpt-6.1-terra" | "gpt-6.2-astra" | "gpt-6.2-sol"
+    ) && provider.base_url.trim_end_matches('/') == "https://api.openai.com/v1"
 }
 
 /// Reject unsupported tool traffic instead of silently dropping conversation
@@ -38,7 +40,7 @@ fn has_tool_traffic(prompt: &tau_proto::AgentPromptCreated) -> bool {
 }
 
 /// Resolve profile controls while omitting unsupported tool selectors on the
-/// official Sol/Terra 6.1 route, including `None` used by local-summary
+/// official tool-less route, including `None` used by local-summary
 /// compaction.
 fn model_compat(
     provider: &ChatCompletionsProvider,
@@ -72,7 +74,7 @@ pub fn models_for_provider(
             let builtin_uncached = builtin.map(|prices| prices.0);
             let builtin_cached = builtin.map(|prices| prices.1);
             let builtin_output = builtin.map(|prices| prices.2);
-            // Sol/Terra 6.1 support tools on Responses, not public Chat
+            // These models support tools on Responses, not public Chat
             // Completions. Do not impose OpenAI's endpoint contract
             // on third-party proxies.
             let tools_supported = !is_toolless_openai_route(provider, model);
@@ -180,7 +182,7 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
                 &provider.base_url,
                 Vec::new(),
                 tau_proto::ProviderStopReason::Error,
-                Some("GPT-6.1 Sol/Terra tool traffic requires a Responses profile, not public Chat Completions".to_owned()),
+                Some("This model's tool traffic requires a Responses profile, not public Chat Completions".to_owned()),
                 Some(tau_proto::ProviderFailureKind::RequestRejected),
                 None,
                 false,

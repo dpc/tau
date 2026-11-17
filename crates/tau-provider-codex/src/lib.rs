@@ -55,6 +55,7 @@ const CHATGPT_MODELS: &[&str] = &[
     "gpt-5.6-luna",
     "gpt-6-astra",
     "gpt-6.2-astra",
+    "gpt-6.2-sol",
     "gpt-5.3-codex",
 ];
 
@@ -1906,8 +1907,8 @@ pub fn resolved_config_for_provider_model(
             model_id: model_id.to_owned(),
             raw_context_window: raw_context_window_for_model(model_id),
             account_id: credentials.account_id,
-            supports_reasoning_effort: !is_provisional_model(model_id),
-            supports_reasoning_summary: !is_provisional_model(model_id),
+            supports_reasoning_effort: true,
+            supports_reasoning_summary: true,
             supports_verbosity: model_id.starts_with("gpt-5"),
             supports_phase: is_known_phase_capable_model_id(model_id),
             supports_encrypted_reasoning: true,
@@ -1924,7 +1925,7 @@ fn model_info(
 ) -> ProviderModelInfo {
     let prices = estimated_api_prices(model);
     let publishes_explicit_cache_prices = is_gpt_6(model);
-    let mut info = ProviderModelInfo {
+    ProviderModelInfo {
         id: ModelId::new(provider.clone(), ModelName::new(model)),
         display_name: None,
         tags: vec![
@@ -1963,7 +1964,8 @@ fn model_info(
         default_affinity: default_affinity_for_model(model),
         context_window: raw_context_window_for_model(model),
         max_input_tokens: Some(effective_context_window_for_model(model)),
-        max_output_tokens: is_gpt_6_workhorse(model).then_some(GPT_6_SOL_LUNA_MAX_OUTPUT_TOKENS),
+        max_output_tokens: (is_gpt_6_workhorse(model) || is_gpt_6_2(model))
+            .then_some(GPT_6_SOL_LUNA_MAX_OUTPUT_TOKENS),
         efforts: tau_proto::ReasoningEffortCapability::mapped(efforts_for_model(model)),
         verbosities: verbosities_for_model(model),
         thinking_summaries: vec![
@@ -1992,18 +1994,7 @@ fn model_info(
             .flatten(),
         est_output_cost_1m_usd: Some(prices.output),
         est_cache_storage_cost_1m_token_hour_usd: None,
-    };
-    // This rollout slug is absent from the audited November 1, 2026 Codex
-    // catalog. Keep the ordinary client-tool fallback usable without inheriting
-    // old Astra's optional capabilities or presenting guessed prices as facts.
-    if is_provisional_model(model) {
-        info.hosted_tool_capabilities.clear();
-        info.verbosities.clear();
-        info.thinking_summaries.clear();
-        info.est_uncached_input_cost_1m_usd = None;
-        info.est_output_cost_1m_usd = None;
     }
-    info
 }
 
 /// Return the conservative documented cache contract for the private
@@ -2040,7 +2031,8 @@ fn estimated_api_prices(model: &str) -> tau_proto::EstimatedApiCostRates {
     use tau_proto::{EstimatedApiCostRates, EstimatedUsdPerMillion as Price};
 
     let (uncached, cached, output) = match model {
-        "gpt-6.1-sol" => (2_000_000, 100_000, 10_000_000),
+        "gpt-6.1-sol" | "gpt-6.2-sol" => (2_000_000, 100_000, 10_000_000),
+        "gpt-6.2-astra" => (8_000_000, 400_000, 40_000_000),
         "gpt-6.1-terra" => (1_000_000, 50_000, 5_000_000),
         "gpt-6-astra" => (10_000_000, 1_000_000, 50_000_000),
         "gpt-6-sol" => (2_000_000, 200_000, 10_000_000),
@@ -2096,6 +2088,11 @@ fn raw_context_window_for_model(model: &str) -> tau_proto::TokenCount {
 }
 
 fn effective_context_window_for_model(model: &str) -> tau_proto::TokenCount {
+    // GPT-6.2 documents a separate input cap; the older shared 95% heuristic
+    // exceeds it even though the total context window remains 1,050,000.
+    if is_gpt_6_2(model) {
+        return tau_proto::TokenCount::new(922_000);
+    }
     tau_proto::TokenCount::new(
         raw_context_window_for_model(model).get() * EFFECTIVE_CONTEXT_WINDOW_PERCENT / 100,
     )
@@ -2131,6 +2128,8 @@ fn supports_image_tool_results(model: &str) -> bool {
             | "gpt-6.1-terra"
             | "gpt-6-luna"
             | "gpt-6-astra"
+            | "gpt-6.2-astra"
+            | "gpt-6.2-sol"
             | "gpt-5.6-sol"
             | "gpt-5.6-terra"
             | "gpt-5.6-luna"
@@ -2149,7 +2148,7 @@ fn is_gpt_6_workhorse(model: &str) -> bool {
 }
 
 fn is_gpt_6(model: &str) -> bool {
-    model == "gpt-6-astra" || is_gpt_6_workhorse(model)
+    model == "gpt-6-astra" || is_gpt_6_workhorse(model) || is_gpt_6_2(model)
 }
 
 /// Exact audited models using the native Responses `compaction_trigger`
@@ -2160,20 +2159,16 @@ fn supports_native_standalone_compaction(model: &str) -> bool {
 }
 
 fn supports_inline_compaction(model: &str) -> bool {
-    !is_gpt_5_6(model) && !is_gpt_6(model) && !is_provisional_model(model)
+    !is_gpt_5_6(model) && !is_gpt_6(model)
 }
 
-/// Exact rollout entry awaiting authoritative model-specific capability
-/// metadata.
-fn is_provisional_model(model: &str) -> bool {
-    model == "gpt-6.2-astra"
+/// Exact released GPT-6.2 IDs; unknown suffixes retain conservative defaults.
+fn is_gpt_6_2(model: &str) -> bool {
+    matches!(model, "gpt-6.2-astra" | "gpt-6.2-sol")
 }
 
 fn efforts_for_model(model: &str) -> Vec<NativeReasoningEffort> {
-    if is_provisional_model(model) {
-        return Vec::new();
-    }
-    if matches!(model, "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-terra") {
+    if is_gpt_6_2(model) || matches!(model, "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-terra") {
         return vec![
             NativeReasoningEffort::Low,
             NativeReasoningEffort::Medium,

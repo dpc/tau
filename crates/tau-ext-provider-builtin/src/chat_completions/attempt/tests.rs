@@ -13,6 +13,10 @@ fn sol_toolless_compat_is_exact_and_omits_selectors() {
         ("https://api.openai.com/v1/", "gpt-6.1-sol", false),
         ("https://api.openai.com/v1", "gpt-6.1-terra", false),
         ("https://api.openai.com/v1/", "gpt-6.1-terra", false),
+        ("https://api.openai.com/v1", "gpt-6.2-astra", false),
+        ("https://api.openai.com/v1/", "gpt-6.2-sol", false),
+        ("https://proxy.example/v1", "gpt-6.2-astra", true),
+        ("https://proxy.example/v1", "gpt-6.2-sol", true),
         ("https://proxy.example/v1", "gpt-6.1-terra", true),
         ("https://proxy.example/v1", "gpt-6.1-sol", true),
         ("https://api.openai.com/v1", "gpt-6-sol", true),
@@ -36,7 +40,12 @@ fn sol_toolless_compat_is_exact_and_omits_selectors() {
 /// submit unsupported history or silently lose it on the text-only endpoint.
 #[test]
 fn sol_toolless_route_rejects_history_before_dispatch() {
-    for model_id in ["gpt-6.1-sol", "gpt-6.1-terra"] {
+    for model_id in [
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+    ] {
         let provider = ChatCompletionsProvider {
             base_url: "https://api.openai.com/v1".into(),
             ..ChatCompletionsProvider::default()
