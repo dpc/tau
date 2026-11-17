@@ -2511,6 +2511,7 @@ impl Harness {
                 .initiating_tool_call_id
                 .clone(),
             PendingTool {
+                cancellable: false,
                 name: request.required_tool_source().visible_tool_name.clone(),
                 internal_name: manual_compaction_tool_name(
                     request.required_tool_source().initiating_tool_name,

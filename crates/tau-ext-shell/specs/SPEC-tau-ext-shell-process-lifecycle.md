@@ -8,9 +8,12 @@ implementation area coherently owns it whole.
 
 On Unix, shell execution transfers the foreground `Child` to one dedicated
 waiter, which reaps it and reports process exit. The result coordinator retains
-the process-group identity, handles cancellation and deadlines, initiates group
+the process-group identity, handles cancellation and user-shell deadlines, initiates group
 termination, drains bounded output, and reports the result. Non-Unix
-coordinators retain and reap the child directly.
+coordinators retain and reap the child directly. Model shell execution has no
+local execution timer; the harness sends an immediate cooperative request when
+its live cancellation schedule expires. The extension does not cancel work in response to informational schedule events. See
+[SPEC-tool-cancellation-scheduling](../../../specs/SPEC-tool-cancellation-scheduling.md).
 
 On Linux, Android, and macOS, commands attach stdout and stderr to independent PTYs.
 This retains stream identity while making both output descriptors TTY-like;

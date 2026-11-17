@@ -959,6 +959,9 @@ pub struct AgentToolCall {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PendingTool {
+    /// Selected backing's cooperative cancellation capability, frozen at
+    /// admission.
+    pub(crate) cancellable: bool,
     pub(crate) name: ToolName,
     pub(crate) internal_name: ToolName,
     pub(crate) tool_type: ToolType,
@@ -1721,6 +1724,7 @@ mod terminal_policy_projection;
 mod terminal_response_projection;
 #[cfg(test)]
 mod terminal_response_projection_tests;
+mod tool_cancellation;
 mod tool_output_runtime;
 mod tool_routing_state;
 mod tool_runtime;

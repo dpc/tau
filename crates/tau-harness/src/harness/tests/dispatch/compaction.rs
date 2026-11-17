@@ -1531,6 +1531,7 @@ fn manual_self_compaction_waits_for_complete_sibling_round() {
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id.into(),
             PendingTool {
+                cancellable: false,
                 name: ToolName::new(name),
                 internal_name: ToolName::new(name),
                 tool_type: tau_proto::ToolType::Function,
@@ -2350,6 +2351,7 @@ fn manual_self_compaction_pre_start_cancel_delivers_after_round_closes() {
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id.into(),
             PendingTool {
+                cancellable: false,
                 name: ToolName::new(name),
                 internal_name: ToolName::new(name),
                 tool_type: tau_proto::ToolType::Function,
@@ -2531,6 +2533,7 @@ fn manual_self_compaction_failure_delivers_error_once() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         call_id.clone(),
         PendingTool {
+            cancellable: false,
             name: ToolName::new("compact"),
             internal_name: ToolName::new("compact"),
             tool_type: tau_proto::ToolType::Function,
@@ -2673,6 +2676,7 @@ fn manual_self_compaction_cold_failure_before_delivery() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         call_id.clone(),
         PendingTool {
+            cancellable: false,
             name: ToolName::new("compact"),
             internal_name: ToolName::new("compact"),
             tool_type: tau_proto::ToolType::Function,
@@ -2795,6 +2799,7 @@ fn start_seeded_self_compaction(
     h.tool_routing.tool_runtime.pending_tools.insert(
         call_id.clone(),
         PendingTool {
+            cancellable: false,
             name: ToolName::new("compact"),
             internal_name: ToolName::new("compact"),
             tool_type: tau_proto::ToolType::Function,
@@ -3251,6 +3256,7 @@ fn manual_self_compaction_replay_repairs_completion_before_checkpoint() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         "call-replay-compact".into(),
         PendingTool {
+            cancellable: false,
             name: ToolName::new("compact"),
             internal_name: ToolName::new("compact"),
             tool_type: tau_proto::ToolType::Function,
@@ -4819,6 +4825,7 @@ fn manual_self_compaction_retries_matching_failed_transaction() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         "call-self-blocked".into(),
         PendingTool {
+            cancellable: false,
             name: ToolName::new("compact"),
             internal_name: ToolName::new("compact"),
             tool_type: tau_proto::ToolType::Function,
@@ -8814,6 +8821,7 @@ fn model_tool_terminal_with_equal_local_id_keeps_other_agent_owner() {
         true,
         None,
         Some(Instant::now()),
+        false,
     );
 
     assert!(

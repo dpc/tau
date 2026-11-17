@@ -179,6 +179,7 @@ fn tool_runtime_reminder_fast_completion_and_call_id_reuse() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         "call0".into(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("new_tool"),
             internal_name: ToolName::new("new_tool"),
             tool_type: tau_proto::ToolType::Function,

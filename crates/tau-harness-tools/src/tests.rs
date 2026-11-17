@@ -558,61 +558,6 @@ fn message_call(recipient_id: &str, message: &str) -> AgentToolCall {
     }
 }
 
-fn tool_result(call_id: &str, kind: ToolResultKind) -> ToolResult {
-    ToolResult {
-        captured_output: None,
-        presentation: Default::default(),
-        call_id: call_id.into(),
-        tool_name: ToolName::new("shell"),
-        tool_type: ToolType::Function,
-        result: CborValue::Text("done".to_owned()),
-        provider_content: Vec::new(),
-        kind,
-        display: None,
-        originator: PromptOriginator::User,
-    }
-}
-
-fn tool_background_result(call_id: &str) -> tau_proto::ToolBackgroundResult {
-    tau_proto::ToolBackgroundResult {
-        captured_output: None,
-        call_id: call_id.into(),
-        tool_name: ToolName::new("shell"),
-        tool_type: ToolType::Function,
-        result: CborValue::Text("done".to_owned()),
-        display: None,
-        originator: PromptOriginator::User,
-    }
-}
-
-fn tool_error(call_id: &str) -> tau_proto::ToolError {
-    tau_proto::ToolError {
-        captured_output: None,
-        call_id: call_id.into(),
-        tool_name: ToolName::new("shell"),
-        tool_type: ToolType::Function,
-        message: "failed".to_owned(),
-        details: None,
-        presentation: Default::default(),
-        display: None,
-        originator: PromptOriginator::User,
-    }
-}
-
-fn tool_background_error(call_id: &str) -> tau_proto::ToolBackgroundError {
-    tau_proto::ToolBackgroundError {
-        outcome: Default::default(),
-        captured_output: None,
-        call_id: call_id.into(),
-        tool_name: ToolName::new("shell"),
-        tool_type: ToolType::Function,
-        message: "failed".to_owned(),
-        details: None,
-        display: None,
-        originator: PromptOriginator::User,
-    }
-}
-
 /// The local agent-start parser requires nonempty text prompt and role fields
 /// rather than silently selecting defaults or accepting unusable work.
 #[test]
@@ -1516,112 +1461,34 @@ fn message_error_display_keeps_recipient_when_message_is_invalid() {
     }
 }
 
-/// Runtime bookkeeping retains cancellation requests through background
-/// placeholders, then clears them for every terminal event.
+/// The advertised delay is bounded integer seconds, with zero as immediate
+/// rather than a disarm operation. Invalid inputs must never arm a timer.
 #[test]
-fn cancellation_bookkeeping_tracks_only_running_or_backgrounded_tools() {
-    let terminal_events = [
-        Event::ToolResult(tool_result("shell-call", ToolResultKind::Final)),
-        Event::ProviderToolResult(tool_result("shell-call", ToolResultKind::Final)),
-        Event::ToolError(tool_error("shell-call")),
-        Event::ProviderToolError(tool_error("shell-call")),
-        Event::ToolBackgroundResult(tool_background_result("shell-call")),
-        Event::ToolBackgroundError(tool_background_error("shell-call")),
-        Event::ToolCancelled(tau_proto::ToolCancelled {
-            output: None,
-            captured_output: None,
-            call_id: "shell-call".into(),
-            tool_name: ToolName::new("shell"),
-            tool_type: ToolType::Function,
-            presentation: Default::default(),
-            display: None,
-        }),
-        Event::ToolRejected(tau_proto::ToolRejected {
-            call_id: "shell-call".into(),
-            tool_name: ToolName::new("shell"),
-            tool_type: ToolType::Function,
-            message: "rejected".to_owned(),
-            originator: PromptOriginator::User,
-        }),
-    ];
-
-    let mut placeholder_state = BuiltinState::default();
-    let call_id = ToolCallId::from("shell-call");
-    placeholder_state.cancel_requested.insert(call_id.clone());
-    placeholder_state.record_runtime_bookkeeping_event(&Event::ProviderToolResult(tool_result(
-        "shell-call",
-        ToolResultKind::BackgroundPlaceholder,
-    )));
-    assert!(placeholder_state.cancel_requested.contains(&call_id));
-
-    for event in terminal_events {
-        let mut state = BuiltinState::default();
-        let call_id = ToolCallId::from("shell-call");
-        state.cancel_requested.insert(call_id.clone());
-
-        state.record_runtime_bookkeeping_event(&event);
-
+fn cancellation_timeout_validates_units_default_and_range() {
+    assert_eq!(parse_cancel_timeout(&CborValue::Map(Vec::new())), Ok(0));
+    for value in [0u64, 30, 31_536_000] {
+        let args = CborValue::Map(vec![(
+            CborValue::Text("timeout".into()),
+            CborValue::Integer(value.into()),
+        )]);
+        assert_eq!(parse_cancel_timeout(&args), Ok(value));
+    }
+    for value in [
+        CborValue::Integer((-1).into()),
+        CborValue::Integer(31_536_001u64.into()),
+        CborValue::Integer(u64::MAX.into()),
+        CborValue::Float(1.5),
+        CborValue::Text("30".into()),
+        CborValue::Null,
+    ] {
         assert!(
-            !state.cancel_requested.contains(&call_id),
-            "{event:?} must clear its cancellation request"
+            parse_cancel_timeout(&CborValue::Map(vec![(
+                CborValue::Text("timeout".into()),
+                value
+            )]))
+            .is_err()
         );
     }
-}
-
-/// Ensures duplicate-cancel bookkeeping is checked only after owner-scoped
-/// target validation. Otherwise another conversation could learn that a guessed
-/// call id is real and already has a pending cancellation request.
-#[test]
-fn cancel_duplicate_request_state_does_not_leak_to_non_owner() {
-    let mut state = BuiltinState::default();
-    let call_id = ToolCallId::from("owned-call");
-    state.cancel_requested.insert(call_id.clone());
-
-    let err = state
-        .validate_cancel_request(&call_id, false, false)
-        .expect_err("non-owner should see unknown call");
-    assert_eq!(err, "unknown-tool-call");
-
-    let err = state
-        .validate_cancel_request(&call_id, true, false)
-        .expect_err("owner should still see duplicate cancel");
-    assert_eq!(err, "tool-call-canceled");
-}
-
-/// Ensures completed-call diagnostics are likewise emitted only for the owning
-/// conversation; non-owners get the same unknown-id response as absent calls.
-#[test]
-fn cancel_completed_request_state_is_owner_scoped() {
-    let mut state = BuiltinState::default();
-    let call_id = ToolCallId::from("completed-call");
-
-    let err = state
-        .validate_cancel_request(&call_id, false, false)
-        .expect_err("non-owner should see unknown call");
-    assert_eq!(err, "unknown-tool-call");
-
-    let err = state
-        .validate_cancel_request(&call_id, false, true)
-        .expect_err("owner should see completed call");
-    assert_eq!(err, "tool-call-completed");
-}
-
-/// Ensures session shutdown drops runtime-only bookkeeping for abandoned
-/// in-flight tools and pending delegate routing. Watch relationships now live
-/// in harness session state and are covered by harness-level cleanup tests.
-#[test]
-fn session_runtime_state_cleanup_clears_in_flight_bookkeeping() {
-    let mut state = BuiltinState::default();
-    let call_id = ToolCallId::from("shell-call");
-    state.cancel_requested.insert(call_id.clone());
-
-    state.record_runtime_bookkeeping_event(&Event::SessionShutdown(tau_proto::SessionShutdown {
-        session_id: "session-next"
-            .parse::<tau_proto::SessionId>()
-            .expect("known-safe SessionId must be valid"),
-    }));
-
-    assert!(state.cancel_requested.is_empty());
 }
 
 /// Ensures whitespace-only cancellation targets are rejected as empty rather

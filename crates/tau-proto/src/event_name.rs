@@ -248,6 +248,9 @@ impl EventName {
     /// Harness-owned accepted nonterminal output.
     pub const TOOL_OUTPUT_UPDATED: Self = Self::from_static(EventCategory::Tool, "output_updated");
     pub const TOOL_CANCEL_REQUEST: Self = Self::from_static(EventCategory::Tool, "cancel_request");
+    /// Informational update to a harness-owned cancellation deadline.
+    pub const TOOL_CANCELLATION_SCHEDULED: Self =
+        Self::from_static(EventCategory::Tool, "cancellation_scheduled");
     /// Tool-provider cancellation observation submitted for downstream
     /// validation.
     pub const TOOL_CANCELLED_REPORTED: Self =

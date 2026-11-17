@@ -49,6 +49,7 @@ fn install_exact_wait_at(
     harness.tool_routing.tool_runtime.pending_tools.insert(
         target_call_id.clone(),
         super::super::PendingTool {
+            cancellable: false,
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,

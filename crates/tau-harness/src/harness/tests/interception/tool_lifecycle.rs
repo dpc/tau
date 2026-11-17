@@ -4,6 +4,7 @@ use crate::{event_log as path_crate_event_log, extension as path_crate_extension
 /// Construct one test tool specification.
 fn declaration_tool_spec(name: &str, description: &str) -> tau_proto::ToolSpec {
     tau_proto::ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: tau_proto::ToolName::new(name),
         model_visible_name: None,

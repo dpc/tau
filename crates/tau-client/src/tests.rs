@@ -1216,6 +1216,7 @@ where
 
 fn tool_spec(name: &str) -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(name),
         model_visible_name: None,

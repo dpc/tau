@@ -3134,6 +3134,7 @@ impl Harness {
         persist: bool,
         append_outcome: Option<&tau_core::AgentAppendOutcome>,
         received_at: Option<Instant>,
+        tool_cancellation_expiry: bool,
     ) {
         if let Event::ProviderResponseFinished(response) = event {
             // Completion reducers may synchronously prepare a continuation
@@ -3142,7 +3143,12 @@ impl Harness {
             // so it cannot masquerade as fresh capacity for the successor.
             self.release_provider_attempt_tracking(&response.agent_prompt_id);
         }
-        if let Event::ToolCancelRequest(cancel) = event {
+        if let Event::ToolCancellationScheduled(schedule) = event {
+            self.commit_tool_cancellation_schedule(schedule);
+        }
+        if let Event::ToolCancelRequest(cancel) = event
+            && !tool_cancellation_expiry
+        {
             self.cancel_tool_image_admission(&cancel.target_call_id);
         }
         if let Event::AgentDisplayNameSet(name) = event {
@@ -5586,6 +5592,9 @@ impl Harness {
             }
             Event::ToolCancelRequest(cancel) => {
                 self.tool_call_targets_ephemeral_agent(&cancel.target_call_id)
+            }
+            Event::ToolCancellationScheduled(schedule) => {
+                self.tool_call_targets_ephemeral_agent(&schedule.target_call_id)
             }
             Event::ToolCancelled(cancelled) | Event::ToolCancelledReported(cancelled) => {
                 self.tool_call_targets_ephemeral_agent(&cancelled.call_id)

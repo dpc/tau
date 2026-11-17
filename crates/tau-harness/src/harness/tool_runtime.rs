@@ -149,6 +149,8 @@ struct BackgroundCompletionPromptSource {
 /// semantic settlement.
 #[derive(Default)]
 pub(crate) struct ToolRuntimeState {
+    /// Live harness-owned cancellation schedules and publication custody.
+    pub(super) cancellation: super::tool_cancellation::ToolCancellationRuntime,
     /// Monotonic reminder progress for live, agent-owned invocations only.
     pub(super) reminders: HashMap<ToolCallId, super::tool_runtime_reminders::ToolRuntimeReminder>,
     /// Synchronous admission errors complete calls while the dispatch loop is
@@ -2177,6 +2179,7 @@ impl Harness {
             self.tool_routing.tool_runtime.pending_tools.insert(
                 call_id.clone(),
                 PendingTool {
+                    cancellable: false,
                     name: tool_name.clone(),
                     internal_name: tool_name.clone(),
                     tool_type: call.tool_type,
@@ -2301,6 +2304,7 @@ impl Harness {
         self.tool_routing.tool_runtime.pending_tools.insert(
             call_id.clone(),
             PendingTool {
+                cancellable: tool_spec.cancellable,
                 name: visible_tool_name.clone(),
                 internal_name: internal_tool_name.clone(),
                 tool_type: call.tool_type,

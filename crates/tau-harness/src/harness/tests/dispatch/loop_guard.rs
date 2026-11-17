@@ -1194,6 +1194,7 @@ fn loop_guard_resets_on_successful_background_tool_result() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         "bg-call".into(),
         PendingTool {
+            cancellable: false,
             name: ToolName::new("read"),
             internal_name: ToolName::new("read"),
             tool_type: tau_proto::ToolType::Function,
@@ -1259,6 +1260,7 @@ fn loop_guard_preserves_failure_history_and_pending_breaker_after_background_err
     h.tool_routing.tool_runtime.pending_tools.insert(
         "bg-error".into(),
         PendingTool {
+            cancellable: false,
             name: ToolName::new("read"),
             internal_name: ToolName::new("read"),
             tool_type: tau_proto::ToolType::Function,
@@ -1323,6 +1325,7 @@ fn loop_guard_preserves_blocked_breaker_after_background_cancellation() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         "bg-cancel".into(),
         PendingTool {
+            cancellable: false,
             name: ToolName::new("read"),
             internal_name: ToolName::new("read"),
             tool_type: tau_proto::ToolType::Function,

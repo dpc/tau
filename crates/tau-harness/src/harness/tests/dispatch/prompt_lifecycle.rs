@@ -23,6 +23,7 @@ fn register_sensitive_timing_fixture(h: &mut Harness) {
     h.tool_routing.registry.register(
         &crate::test_connection_id("provider-identifier-canary"),
         ToolSpec {
+            cancellable: true,
             provider_scope: None,
             name: ToolName::new("schema_canary_tool"),
             model_visible_name: None,
@@ -1863,6 +1864,7 @@ fn recursive_delegate_prompt_contains_only_leaf_instruction() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            cancellable: true,
             provider_scope: None,
             name: tau_proto::ToolName::new("agent_start"),
             model_visible_name: None,
@@ -2600,6 +2602,7 @@ fn queued_other_completion_preempts_exact_wait_but_remains_bare_waitable() {
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id.clone(),
             PendingTool {
+                cancellable: true,
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
@@ -3605,6 +3608,7 @@ fn malformed_prompt_template_blocks_then_retries_after_repair() {
     h.config.selected_model = Some("test/model".into());
     h.extensions.enabled_names.insert("optional-ext".to_owned());
     let aliased = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: ToolName::new("internal_alias"),
         model_visible_name: Some(ToolName::new("visible_alias")),
@@ -3923,6 +3927,7 @@ fn failed_create_prompt_preflight_preserves_later_prompt() {
         h.tool_routing.registry.register(
             &tool_provider,
             ToolSpec {
+                cancellable: true,
                 provider_scope: None,
                 name: ToolName::new(internal_name),
                 model_visible_name: Some(ToolName::new("duplicate_visible")),
@@ -4063,6 +4068,7 @@ fn failed_create_prompt_does_not_resurrect_after_cold_reload() {
             h.tool_routing.registry.register(
                 &provider,
                 ToolSpec {
+                    cancellable: true,
                     provider_scope: None,
                     name: ToolName::new(internal_name),
                     model_visible_name: Some(ToolName::new("duplicate_visible")),

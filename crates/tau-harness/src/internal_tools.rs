@@ -1182,8 +1182,7 @@ impl<'a> InternalToolHost<'a> {
             .is_completed_tool_call_for(conversation_id, target_call_id)
     }
 
-    /// Publish a durable broadcast tool cancellation request after checking
-    /// that `conversation_id` owns the target call.
+    /// Submit an immediate cancellation schedule for an owned running call.
     pub fn publish_tool_cancel_request_for(
         &mut self,
         conversation_id: &AgentId,
@@ -1192,6 +1191,25 @@ impl<'a> InternalToolHost<'a> {
     ) -> Result<(), String> {
         self.harness
             .publish_tool_cancel_request_for(conversation_id, cancel_call, target_call_id)
+    }
+
+    /// Replace an owned call's live cancellation deadline, completing the
+    /// internal cancel invocation only after the scheduling event commits.
+    pub fn schedule_tool_cancellation_for(
+        &mut self,
+        conversation_id: &AgentId,
+        call: &AgentToolCall,
+        visible_tool_name: ToolName,
+        target_call_id: ToolCallId,
+        timeout: u64,
+    ) -> Result<(), String> {
+        self.harness.schedule_tool_cancellation_for(
+            conversation_id,
+            call,
+            visible_tool_name,
+            target_call_id,
+            timeout,
+        )
     }
 
     /// Cancel a start-agent request owned by an internal tool handler.

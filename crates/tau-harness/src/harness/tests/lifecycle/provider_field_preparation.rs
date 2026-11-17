@@ -12,6 +12,7 @@ fn background_policy_tool(
     background_support: Option<tau_proto::BackgroundSupport>,
 ) -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(internal_name),
         model_visible_name: Some(ToolName::new(visible_name)),

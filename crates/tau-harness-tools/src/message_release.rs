@@ -35,6 +35,7 @@ pub(super) fn tool_spec(reject: bool) -> ToolSpec {
         });
     }
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(if reject { super::MESSAGE_REJECT_TOOL_NAME } else { super::MESSAGE_RELEASE_TOOL_NAME }),
         model_visible_name: None,

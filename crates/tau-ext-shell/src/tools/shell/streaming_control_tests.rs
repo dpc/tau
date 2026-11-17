@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Both shell surfaces must retain stdout/stderr on exit, timeout, and
+/// Both shell surfaces must retain stdout/stderr on exit and
 /// cancellation when intermediate updates are disabled, including VCR replay.
 #[cfg(unix)]
 #[test]
@@ -14,7 +14,7 @@ fn disabled_streaming_retains_terminal_output_and_replay() {
         path_crate_tools::ShellSurface::Generic,
         path_crate_tools::ShellSurface::ChatGpt,
     ] {
-        for termination in ["exit", "timeout", "cancel", "large"] {
+        for termination in ["exit", "cancel", "large"] {
             let directory = tempfile::tempdir().expect("directory");
             let fifo = directory.path().join("ready");
             assert!(
@@ -26,7 +26,6 @@ fn disabled_streaming_retains_terminal_output_and_replay() {
             );
             let command = match termination {
                 "exit" => "printf STDOUT; printf STDERR >&2; exit 7".to_owned(),
-                "timeout" => "printf STDOUT; printf STDERR >&2; sleep 60".to_owned(),
                 "large" => "printf STDOUT; printf STDERR >&2; i=0; while [ \"$i\" -lt 3000 ]; do printf 'line-%s\\n' \"$i\"; i=$((i+1)); done".to_owned(),
                 _ => format!(
                     "printf STDOUT; printf STDERR >&2; printf R > '{}'; sleep 60",
@@ -35,10 +34,6 @@ fn disabled_streaming_retains_terminal_output_and_replay() {
             };
             let arguments = CborValue::Map(vec![
                 ("command".into(), command.into()),
-                (
-                    "timeout".into(),
-                    CborValue::Integer(if termination == "timeout" { 1 } else { 30 }.into()),
-                ),
                 ("stream".into(), CborValue::Bool(false)),
             ]);
             for mode in [
@@ -104,9 +99,7 @@ fn disabled_streaming_retains_terminal_output_and_replay() {
                         let result = tau_proto::ToolOutput::from_cbor(&output.result)
                             .expect("explicit result");
                         let facts = result.process_facts().expect("process facts");
-                        if termination == "timeout" {
-                            assert_eq!(facts.reason(), ShellTerminationReason::Timeout);
-                        } else if termination == "exit" {
+                        if termination == "exit" {
                             assert_eq!(facts.exit_code(), Some(7));
                         }
                         if termination == "large" {

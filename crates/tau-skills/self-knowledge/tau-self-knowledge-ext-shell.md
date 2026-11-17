@@ -46,7 +46,7 @@ advertise: false
   replacement text without a final line ending becomes a full line.
 - `apply_patch`: patch-style edits. Editing tools send separate UI-only diffs;
   oversized diffs may be omitted without changing the edit outcome.
-- `shell`: command execution with call-local `cwd`; timeout defaults to 300 seconds.
+- `shell`: command execution with call-local `cwd`; no implicit execution timeout.
 - `gpt_shell`, visible as `shell_command`: equivalent GPT-style surface with
   call-local `workdir`, not `cwd`.
 - `workdir`: reads the instance-local persistent cwd, or validates, canonicalizes,
@@ -102,7 +102,11 @@ limits never cause an early flush. Actual completion flushes the final tail.
 Background placeholders expose `status: running-in-background` and the canonical
 `call_id` so you can wait for or cancel that call before source arrives. A
 successful cancellation request returns empty text; completion remains separate.
-Automatic backgrounding and subsequent `wait` calls do not extend or reset the shell execution timeout.
+Use `cancel` with the returned call ID and optional `timeout` seconds to set or
+replace a harness-owned cancellation delay, measured from harness acceptance.
+The default is zero, which requests immediate cancellation. Once effective, the
+request cannot be retracted; the shell still reports its actual terminal.
+Backgrounding and `wait` do not extend or reset that schedule.
 An ordinary process exit reports `termination_reason: exit` and `exit_code`,
 not `status`.
 Streamed `out`/`err` source-line segments reuse the ordinary `crlf`, `cr`, and
@@ -253,7 +257,7 @@ extensions: {
 are rejected. Execution uses `<command> -c <user command>` after `shell.prefix`.
 `extra_env` overrides inherited values; empty values remove variables. The pager
 overlay applies afterward. `user_command_timeout_secs` affects user commands
-only; tool calls use their own `timeout`.
+only; model tool calls use harness-owned cancellation scheduling.
 
 `allowlist` is a guardrail, not a sandbox. Omission permits all commands; `[]`
 denies all model/user shell commands. Each rule requires canonical absolute

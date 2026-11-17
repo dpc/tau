@@ -219,7 +219,14 @@ Mode remains UI metadata only. Background placeholders use
 `status: running-in-background` and `call_id: <canonical-id>` for exact wait or cancel. Terminal source appears once, without a redundant
 completion notice or envelope status attribute. Canceled source retains its
 `status: canceled` header, available tail, and unavailable-capture diagnostics.
-Shell timeouts expose `termination_reason: timeout`, not a duplicate `timed_out`.
+Model shell schemas have no `timeout` argument or implicit execution budget.
+Verify `cancel` accepts bounded whole-second `timeout` (default zero), measured
+from harness acceptance, replaces pending delays in both directions, rejects
+noncancellable or foreign calls, and cannot retract an effective request. Each accepted update emits informational
+`tool.cancellation_scheduled` before the effective `tool.cancel_request`; the
+information alone must not stop the extension. Expiry must not settle `wait`
+until the producer reports its actual terminal. User-shell timeouts remain
+independent and expose `termination_reason: timeout`, not a duplicate `timed_out`.
 Routine watch and directory-lock mutations return no echoed boolean flags.
 
 No-match skill output is body-only guidance, without echoed query/defaults, empty match arrays, zero count, or a `guidance` header. Errors use meaningful identifiers such as `unknown-tool-call`, `tool-call-completed`, `tool-call-canceled`, `patch-target-exists`, `unknown-agent`, `unsupported-message-recipient`, `invalid-task-name`, and `image-region-out-of-bounds`, with useful diagnostics in the body.

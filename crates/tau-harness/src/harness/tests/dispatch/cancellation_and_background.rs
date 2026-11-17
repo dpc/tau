@@ -1076,6 +1076,7 @@ fn live_cancel_backgrounded_tool_queues_completion_notice_without_advancing() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         call_id.clone(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("live_cancel_bg_tool"),
             internal_name: ToolName::new("live_cancel_bg_tool"),
             tool_type: tau_proto::ToolType::Function,
@@ -1395,6 +1396,7 @@ fn backgrounded_tool_progress_is_not_published() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-slow"),
         ToolSpec {
+            cancellable: true,
             provider_scope: None,
             name: ToolName::new("slow"),
             model_visible_name: None,
@@ -2051,6 +2053,7 @@ fn background_notification_suppression_keeps_error_event_but_skips_prompt() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-fail"),
         ToolSpec {
+            cancellable: true,
             provider_scope: None,
             name: ToolName::new("fail"),
             model_visible_name: None,
@@ -2789,6 +2792,7 @@ fn plural_wait_publishes_ordered_aggregate_and_durable_correlation() {
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id.clone(),
             PendingTool {
+                cancellable: true,
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
@@ -2894,6 +2898,7 @@ fn plural_wait_final_background_member_does_not_recreate_completion_notice() {
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id.clone(),
             PendingTool {
+                cancellable: true,
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
@@ -3005,6 +3010,7 @@ fn plural_wait_terminal_append_retries_before_atomic_consumption() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         source.clone(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,
@@ -3140,6 +3146,7 @@ fn plural_wait_call_cancellation_restores_notice_without_consuming_source() {
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id.clone(),
             PendingTool {
+                cancellable: true,
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
@@ -3257,6 +3264,7 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id.clone(),
             PendingTool {
+                cancellable: true,
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
@@ -3411,6 +3419,7 @@ fn plural_wait_old_generation_delivery_removes_stale_notice_until_reuse_complete
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id.clone(),
             PendingTool {
+                cancellable: true,
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
@@ -3573,6 +3582,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id.clone(),
             PendingTool {
+                cancellable: true,
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
@@ -3857,6 +3867,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
             h.tool_routing.tool_runtime.pending_tools.insert(
                 call_id.clone(),
                 PendingTool {
+                    cancellable: true,
                     name: ToolName::new("slow"),
                     internal_name: ToolName::new("slow"),
                     tool_type: tau_proto::ToolType::Function,
@@ -4194,6 +4205,7 @@ fn background_completion_from_preserved_delegate_queues_on_delegate() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            cancellable: true,
             provider_scope: None,
             name: ToolName::new("agent_start"),
             model_visible_name: None,
@@ -4216,6 +4228,7 @@ fn background_completion_from_preserved_delegate_queues_on_delegate() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-slow"),
         ToolSpec {
+            cancellable: true,
             provider_scope: None,
             name: ToolName::new("slow"),
             model_visible_name: None,
@@ -5223,6 +5236,7 @@ fn cancel_request_api_rejects_non_owner_conversation() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         target.clone(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("slow_tool"),
             internal_name: ToolName::new("slow_tool"),
             tool_type: tau_proto::ToolType::Function,
@@ -5245,6 +5259,7 @@ fn cancel_request_api_rejects_non_owner_conversation() {
     assert!(h.is_running_cancellable_tool_call_for(&owner, &target));
     h.publish_tool_cancel_request_for(&owner, None, target.clone())
         .expect("owner may cancel the call");
+    h.process_tool_cancellation_deadlines(Instant::now());
     assert!(event_log_contains_any_source(&h, |event| matches!(
         event,
         Event::ToolCancelRequest(request) if request.target_call_id == target
@@ -5424,6 +5439,7 @@ fn live_cancel_passive_notice_still_advances_other_runnable_agent() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         call_id.clone(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("live_cancel_bg_tool"),
             internal_name: ToolName::new("live_cancel_bg_tool"),
             tool_type: tau_proto::ToolType::Function,
@@ -5839,6 +5855,7 @@ fn cancel_clears_active_wait_state() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         target_call_id.clone(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,
@@ -6025,6 +6042,7 @@ fn canceled_side_conversation_drops_inner_background_completion() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            cancellable: true,
             provider_scope: None,
             name: ToolName::new("agent_start"),
             model_visible_name: None,
@@ -6047,6 +6065,7 @@ fn canceled_side_conversation_drops_inner_background_completion() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-slow"),
         ToolSpec {
+            cancellable: true,
             provider_scope: None,
             name: ToolName::new("slow"),
             model_visible_name: None,
@@ -6388,6 +6407,7 @@ fn background_wait_rejections_do_not_count_as_input_timeouts() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         background_id.clone(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,
@@ -6493,6 +6513,7 @@ fn runtime_deadline_scheduler_orders_input_and_background_deadlines() {
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id,
             PendingTool {
+                cancellable: true,
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,
@@ -6667,6 +6688,7 @@ fn background_completion_from_removed_side_conversation_is_retired() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-slow"),
         ToolSpec {
+            cancellable: true,
             provider_scope: None,
             name: ToolName::new("slow"),
             model_visible_name: None,
@@ -6697,6 +6719,7 @@ fn background_completion_from_removed_side_conversation_is_retired() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         call_id.clone(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,
@@ -6840,6 +6863,7 @@ fn background_completion_from_removed_side_conversation_is_retired() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         fault_call_id.clone(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("slow"),
             internal_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,

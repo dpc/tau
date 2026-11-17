@@ -17,15 +17,34 @@ struct CancelProbe {
     builtin: Arc<dyn InternalToolHandler>,
     /// Committed events observed through normal handler broadcast.
     events: Mutex<Vec<Event>>,
+    /// Owned probe invocation, retained until its effective request arrives.
+    target: Mutex<Option<(tau_proto::AgentId, AgentToolCall)>>,
 }
 
 impl InternalToolHandler for CancelProbe {
     fn tool_specs(&self) -> Vec<ToolSpec> {
-        self.builtin.tool_specs()
+        let mut tools = self.builtin.tool_specs();
+        tools.push(ToolSpec {
+            name: ToolName::new("cancel_probe"),
+            cancellable: true,
+            provider_scope: None,
+            model_visible_name: None,
+            description: Some("Test-only cooperative cancellation probe".to_owned()),
+            tool_type: ToolType::Function,
+            parameters: Some(
+                serde_json::json!({"type":"object","properties":{},"additionalProperties":false}),
+            ),
+            format: None,
+            tags: Vec::new(),
+            enabled_by_default: false,
+            background_support: None,
+            examples: Vec::new(),
+        });
+        tools
     }
 
     fn handles(&self, name: &ToolName) -> bool {
-        self.builtin.handles(name)
+        name.as_str() == "cancel_probe" || self.builtin.handles(name)
     }
 
     fn handle_event(
@@ -35,18 +54,35 @@ impl InternalToolHandler for CancelProbe {
     ) -> Result<(), HarnessError> {
         self.events.lock().expect("events").push(event.clone());
         self.builtin.handle_event(host, event)?;
+        if let Event::ToolCancelRequest(request) = event
+            && request.target_call_id.as_str() == "cancel-display-target"
+            && let Some((owner, target)) = self.target.lock().expect("target").take()
+        {
+            // This handler, not expiry itself, owns the actual terminal.
+            assert!(host.is_running_cancellable_tool_call_for(&owner, &target.id));
+            host.finish_tool_with_cbor_result(
+                &owner,
+                target.id,
+                target.name,
+                target.tool_type,
+                CborValue::Text("target settled separately".to_owned()),
+                None,
+            );
+            return Ok(());
+        }
         let Event::AgentStarted(started) = event else {
             return Ok(());
         };
         let target = AgentToolCall {
             call_ref: None,
             id: "cancel-display-target".into(),
-            name: ToolName::new("shell_command"),
+            name: ToolName::new("cancel_probe"),
             tool_type: ToolType::Function,
             arguments: CborValue::Map(Vec::new()),
         };
         host.ensure_internal_tool_tracking(&started.agent_id, &target, &target.name);
         assert!(host.is_running_cancellable_tool_call_for(&started.agent_id, &target.id));
+        *self.target.lock().expect("target") = Some((started.agent_id.clone(), target.clone()));
         for (id, target_id) in [
             ("cancel-display-accepted", target.id.as_str()),
             ("cancel-display-rejected", "cancel-display-unknown"),
@@ -74,18 +110,9 @@ impl InternalToolHandler for CancelProbe {
                 }),
             )?;
         }
-        // Acknowledgement must leave the owned target running. Settle the
-        // seeded target separately so it cannot interfere with the
-        // fixture's text turn.
+        // Acknowledgement leaves the target running until its effective
+        // request is handled separately above.
         assert!(host.is_running_cancellable_tool_call_for(&started.agent_id, &target.id));
-        host.finish_tool_with_cbor_result(
-            &started.agent_id,
-            target.id,
-            target.name,
-            target.tool_type,
-            CborValue::Text("target settled separately".to_owned()),
-            None,
-        );
         Ok(())
     }
 }
@@ -106,6 +133,7 @@ fn builtin_cancel_terminals_retain_target_without_claiming_termination()
     let probe = Arc::new(CancelProbe {
         builtin: tau_harness_tools::builtin_handlers().remove(0),
         events: Mutex::new(Vec::new()),
+        target: Mutex::new(None),
     });
     run_embedded_message_with_options_and_internal_tools(
         fixture.harness_state_dir(),

@@ -2590,7 +2590,8 @@ impl Harness {
         self.tool_routing
             .tool_runtime
             .pending_tools
-            .contains_key(target_call_id)
+            .get(target_call_id)
+            .is_some_and(|tool| tool.cancellable)
             && self
                 .tool_routing
                 .tool_runtime
@@ -2617,32 +2618,7 @@ impl Harness {
         cancel_call: Option<tau_proto::ToolCallRef>,
         target_call_id: ToolCallId,
     ) -> Result<(), String> {
-        if !self.is_running_cancellable_tool_call_for(conversation_id, &target_call_id) {
-            return Err("unknown-tool-call".to_owned());
-        }
-        if let (Some(cancel_call), Some(target_call)) =
-            (cancel_call, self.wait_tool_call_ref(&target_call_id))
-        {
-            let request = tau_proto::ObservationId::random();
-            self.tool_routing
-                .tool_runtime
-                .pending_cancellation_observations
-                .entry(target_call_id.clone())
-                .or_insert(request);
-            self.append_best_effort_observation(
-                conversation_id,
-                request,
-                Event::AgentToolCancellationRequested(tau_proto::AgentToolCancellationRequested {
-                    cancel_call,
-                    target_call,
-                }),
-            );
-        }
-        self.publish_event(
-            Some(crate::harness::harness_connection_id()),
-            Event::ToolCancelRequest(tau_proto::ToolCancelRequest { target_call_id }),
-        );
-        Ok(())
+        self.enqueue_tool_cancellation(conversation_id, cancel_call, target_call_id, 0, None)
     }
 
     pub(crate) fn cancel_start_agent_request(

@@ -10,7 +10,7 @@
 //! still driving their work from normal `ToolRequest` / `ToolStarted` / result
 //! events.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 mod message_release;
@@ -21,11 +21,9 @@ use status::parse_args as parse_status_args;
 use tau_harness::internal_tools::{InternalAgentState, InternalSkill, InternalSkillSource};
 use tau_harness::{AgentId, AgentToolCall, HarnessError, InternalToolHandler, InternalToolHost};
 use tau_proto::{
-    BackgroundSupport, CborValue, Event, StartAgentRequest, ToolCallId, ToolName, ToolResultKind,
-    ToolSpec, ToolStarted, ToolType, ToolUsePayload, ToolUseState, ToolUseStats, ToolUseStatus,
+    BackgroundSupport, CborValue, Event, StartAgentRequest, ToolCallId, ToolName, ToolSpec,
+    ToolStarted, ToolType, ToolUsePayload, ToolUseState, ToolUseStats, ToolUseStatus,
 };
-#[cfg(test)]
-use tau_proto::{PromptOriginator, ToolResult};
 
 const SKILL_TOOL_NAME: &str = "skill";
 const AGENT_START_TOOL_NAME: &str = "agent_start";
@@ -55,7 +53,6 @@ struct BuiltinTools {
 
 #[derive(Default)]
 struct BuiltinState {
-    cancel_requested: HashSet<ToolCallId>,
     next_delegate_query_id: u64,
     pending_delegate_acceptance: HashMap<String, PendingDelegateAcceptance>,
 }
@@ -73,61 +70,13 @@ struct PendingDelegateAcceptance {
 
 impl BuiltinState {
     fn clear_session_runtime_state(&mut self) {
-        self.cancel_requested.clear();
         self.pending_delegate_acceptance.clear();
     }
 
     fn record_runtime_bookkeeping_event(&mut self, event: &Event) {
-        match event {
-            Event::ToolResult(result) => {
-                self.record_tool_finished(&result.call_id);
-            }
-            Event::ProviderToolResult(result) => {
-                if result.kind != ToolResultKind::BackgroundPlaceholder {
-                    self.record_tool_finished(&result.call_id);
-                }
-            }
-            Event::ToolError(error) | Event::ProviderToolError(error) => {
-                self.record_tool_finished(&error.call_id);
-            }
-            Event::ToolBackgroundResult(result) => {
-                self.record_tool_finished(&result.call_id);
-            }
-            Event::ToolBackgroundError(error) => {
-                self.record_tool_finished(&error.call_id);
-            }
-            Event::ToolCancelled(cancelled) => {
-                self.record_tool_finished(&cancelled.call_id);
-            }
-            Event::ToolRejected(rejected) => {
-                self.record_tool_finished(&rejected.call_id);
-            }
-            Event::SessionShutdown(_) => self.clear_session_runtime_state(),
-            _ => {}
+        if matches!(event, Event::SessionShutdown(_)) {
+            self.clear_session_runtime_state();
         }
-    }
-
-    fn record_tool_finished(&mut self, call_id: &ToolCallId) {
-        self.cancel_requested.remove(call_id);
-    }
-
-    fn validate_cancel_request(
-        &mut self,
-        target: &ToolCallId,
-        is_owned_running_call: bool,
-        is_owned_completed_call: bool,
-    ) -> Result<(), String> {
-        if !is_owned_running_call {
-            if is_owned_completed_call {
-                return Err("tool-call-completed".to_owned());
-            }
-            return Err("unknown-tool-call".to_owned());
-        }
-        if self.cancel_requested.contains(target) {
-            return Err("tool-call-canceled".to_owned());
-        }
-        self.cancel_requested.insert(target.clone());
-        Ok(())
     }
 
     #[cfg(test)]
@@ -1621,33 +1570,17 @@ impl BuiltinTools {
         let call_id = call.id.clone();
         host.ensure_internal_tool_tracking(conversation_id, call, &visible_tool_name);
         let result = parse_cancel_args(&call.arguments).and_then(|target| {
-            let is_owned_running_call =
-                host.is_running_cancellable_tool_call_for(conversation_id, &target);
-            let is_owned_completed_call =
-                !is_owned_running_call && host.is_completed_tool_call_for(conversation_id, &target);
-            let mut state = self.state.lock().expect("builtin tool state poisoned");
-            state.validate_cancel_request(
-                &target,
-                is_owned_running_call,
-                is_owned_completed_call,
-            )?;
-            drop(state);
-            host.publish_tool_cancel_request_for(conversation_id, call.call_ref, target)?;
-            Ok(())
+            let timeout = parse_cancel_timeout(&call.arguments)?;
+            host.schedule_tool_cancellation_for(
+                conversation_id,
+                call,
+                visible_tool_name.clone(),
+                target,
+                timeout,
+            )
         });
         match result {
-            Ok(()) => host.finish_tool_with_cbor_result(
-                conversation_id,
-                call_id,
-                visible_tool_name,
-                call.tool_type,
-                CborValue::Map(Vec::new()),
-                Some(cancel_display(
-                    &call.arguments,
-                    ToolUseStatus::Success,
-                    "ok",
-                )),
-            ),
+            Ok(()) => {}
             Err(message) => {
                 let display = cancel_display(&call.arguments, ToolUseStatus::Error, &message);
                 host.finish_tool_with_display_error(
@@ -2159,6 +2092,32 @@ fn delegate_result_value(_self_agent_id: &str, agent_id: &str) -> CborValue {
     )])
 }
 
+/// Validate a bounded whole-second delay without coercion or silent clamping.
+fn parse_cancel_timeout(arguments: &CborValue) -> Result<u64, String> {
+    let CborValue::Map(entries) = arguments else {
+        return Err("arguments must be an object".to_owned());
+    };
+    let mut timeout = None;
+    for (key, value) in entries {
+        if key != &CborValue::Text("timeout".to_owned()) {
+            continue;
+        }
+        if timeout.is_some() {
+            return Err("duplicate `timeout`".to_owned());
+        }
+        let CborValue::Integer(value) = value else {
+            return Err("`timeout` must be a nonnegative integer number of seconds".to_owned());
+        };
+        let value =
+            u64::try_from(*value).map_err(|_| "`timeout` must be nonnegative".to_owned())?;
+        if 31_536_000 < value {
+            return Err("`timeout` must not exceed 31536000 seconds".to_owned());
+        }
+        timeout = Some(value);
+    }
+    Ok(timeout.unwrap_or(0))
+}
+
 fn parse_cancel_args(arguments: &CborValue) -> Result<ToolCallId, String> {
     let CborValue::Map(entries) = arguments else {
         return Err("arguments must be an object".to_owned());
@@ -2178,6 +2137,7 @@ fn parse_cancel_args(arguments: &CborValue) -> Result<ToolCallId, String> {
 
 fn skill_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(SKILL_TOOL_NAME),
         model_visible_name: None,
@@ -2194,6 +2154,7 @@ fn skill_tool_spec() -> ToolSpec {
 
 fn agent_start_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_START_TOOL_NAME),
         model_visible_name: None,
@@ -2211,7 +2172,7 @@ fn agent_start_tool_spec() -> ToolSpec {
 }
 
 fn message_tool_spec() -> ToolSpec {
-    ToolSpec { provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send a message to another agent or another session. Use a local agent id, `&<session-id>`, `&<session-id>/@<agent-id>`, or `<session-id>/<agent-id>` as `recipient_id`. In exact session/agent addresses, `&` and `@` are independently optional. A received CLI message may instead provide a local `!cli-...` address: use it exactly once, only for the final response, never progress.".to_owned()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({
+    ToolSpec { cancellable: false, provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send a message to another agent or another session. Use a local agent id, `&<session-id>`, `&<session-id>/@<agent-id>`, or `<session-id>/<agent-id>` as `recipient_id`. In exact session/agent addresses, `&` and `@` are independently optional. A received CLI message may instead provide a local `!cli-...` address: use it exactly once, only for the final response, never progress.".to_owned()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({
         "type":"object",
         "properties":{
             "recipient_id":{"type":"string","description":"Recipient local agent id, another session as `&session`, or an agent in another session as `&session/@agent` or `session/agent`; in exact session/agent addresses, `&` and `@` are independently optional. Also accepts an explicitly provided local one-shot CLI reply address."},
@@ -2230,6 +2191,7 @@ fn message_tool_spec() -> ToolSpec {
 
 fn agent_watch_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_WATCH_TOOL_NAME),
         model_visible_name: None,
@@ -2251,6 +2213,7 @@ fn agent_watch_tool_spec() -> ToolSpec {
 
 fn session_list_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(SESSION_LIST_TOOL_NAME),
         model_visible_name: None,
@@ -2271,6 +2234,7 @@ fn session_list_tool_spec() -> ToolSpec {
 
 fn agent_list_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_LIST_TOOL_NAME),
         model_visible_name: None,
@@ -2287,15 +2251,16 @@ fn agent_list_tool_spec() -> ToolSpec {
 
 fn cancel_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(CANCEL_TOOL_NAME),
         model_visible_name: None,
         description: Some(
-            "Request cancellation of a running tool call owned by this conversation.".to_owned(),
+            "Set or replace the cancellation delay for an owned running tool. The harness requests cooperative cancellation when the delay expires; completion still depends on the tool. An effective request cannot be retracted.".to_owned(),
         ),
         tool_type: ToolType::Function,
         parameters: Some(
-            serde_json::json!({"type":"object","properties":{"tool_call_id":{"type":"string","description":"Required tool_call_id to cancel."}},"required":["tool_call_id"],"additionalProperties":false}),
+            serde_json::json!({"type":"object","properties":{"tool_call_id":{"type":"string","description":"Required tool_call_id to cancel."},"timeout":{"type":"integer","minimum":0,"maximum":31536000,"description":"Seconds from acceptance until cancellation is requested. Defaults to 0 (immediate). Replaces any pending delay."}},"required":["tool_call_id"],"additionalProperties":false}),
         ),
         format: None,
         tags: Vec::new(),
@@ -2307,6 +2272,7 @@ fn cancel_tool_spec() -> ToolSpec {
 
 fn wait_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(WAIT_TOOL_NAME),
         model_visible_name: None,
@@ -2355,6 +2321,7 @@ fn wait_tool_spec() -> ToolSpec {
 
 fn compact_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(COMPACT_TOOL_NAME),
         model_visible_name: None,
@@ -2376,6 +2343,7 @@ fn compact_tool_spec() -> ToolSpec {
 
 fn agent_compact_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_COMPACT_TOOL_NAME),
         model_visible_name: None,

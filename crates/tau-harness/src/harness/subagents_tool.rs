@@ -3664,9 +3664,17 @@ impl Harness {
             .tool_runtime
             .tool_agents
             .insert(call.id.clone(), cid.clone());
+        let cancellable = self
+            .tool_routing
+            .registry
+            .resolve_provider(call.name.as_str())
+            .is_some_and(|provider| {
+                provider.kind == tau_core::ToolProviderKind::Internal && provider.tool.cancellable
+            });
         self.tool_routing.tool_runtime.pending_tools.insert(
             call.id.clone(),
             crate::harness::PendingTool {
+                cancellable,
                 name: visible_tool_name.clone(),
                 internal_name: call.name.clone(),
                 tool_type: call.tool_type,
@@ -4634,6 +4642,7 @@ fn test_tool_spec(
     background_support: Option<tau_proto::BackgroundSupport>,
 ) -> tau_proto::ToolSpec {
     tau_proto::ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new(name),
         model_visible_name: None,

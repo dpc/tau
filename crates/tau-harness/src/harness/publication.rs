@@ -1729,7 +1729,7 @@ impl Harness {
             self.activate_projected_message_fact(&agent_id, outcome, &event, received_at);
         }
         self.with_derived_publish_source(source.cloned(), |harness| {
-            harness.react_to_committed_event(source, &event, true, None, Some(received_at));
+            harness.react_to_committed_event(source, &event, true, None, Some(received_at), false);
         });
         true
     }
@@ -3310,6 +3310,7 @@ impl Harness {
                 persist,
                 append_outcome.as_ref(),
                 peer_context.received_at,
+                peer_context.tool_cancellation_expiry,
             );
         });
         if sync_head_for

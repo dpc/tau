@@ -487,6 +487,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
     };
     #[cfg(any(test, feature = "echo-agent"))]
     let echo_tool = Some(ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(ECHO_TOOL_NAME),
         model_visible_name: None,
@@ -506,6 +507,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         tools.push(echo_tool);
     }
     let read_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(READ_TOOL_NAME),
         model_visible_name: None,
@@ -585,6 +587,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let export_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(EXPORT_TOOL_NAME),
         model_visible_name: None,
@@ -617,6 +620,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let import_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(IMPORT_TOOL_NAME),
         model_visible_name: None,
@@ -641,6 +645,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         examples: Vec::new(),
     };
     let edit_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(EDIT_TOOL_NAME),
         model_visible_name: None,
@@ -732,6 +737,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let apply_patch_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(APPLY_PATCH_TOOL_NAME),
         model_visible_name: None,
@@ -750,6 +756,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         examples: Vec::new(),
     };
     let replace_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(REPLACE_TOOL_NAME),
         model_visible_name: Some(tau_proto::ToolName::new(EDIT_TOOL_NAME)),
@@ -796,6 +803,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
     };
     let dir_lock_tool = dir_lock_tool_spec(dir_lock_enabled);
     let grep_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(GREP_TOOL_NAME),
         model_visible_name: None,
@@ -863,6 +871,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let find_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(FIND_TOOL_NAME),
         model_visible_name: None,
@@ -913,6 +922,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let ls_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(LS_TOOL_NAME),
         model_visible_name: None,
@@ -958,6 +968,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let workdir_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(WORKDIR_TOOL_NAME),
         model_visible_name: None,
@@ -985,13 +996,15 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let shell_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(SHELL_TOOL_NAME),
         model_visible_name: None,
         description: Some(format!(
             "Execute a shell command via `sh -c`. \
              {dir_lock_guidance}\
-             Non-zero exits and timeouts are returned as structured command results with output details. \
+             Non-zero exits are returned as structured command results with output details. \
+             Commands have no implicit execution timeout; use cancel to schedule cooperative cancellation. \
              The native `output` body is capped at 2000 lines / 15 KiB; small result \
              metadata is deliberately outside that budget, which does not cap fully \
              rendered provider text. Truncated output keeps the first 1000 and last 1000 lines \
@@ -1015,11 +1028,6 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
                 "command": {
                     "type": "string",
                     "description": "The shell command to execute"
-                },
-                "timeout": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "description": "Timeout in seconds. The command is killed if it exceeds this. Default: 300"
                 },
                 "stream": {
                     "type": "boolean",
@@ -1046,15 +1054,16 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         examples: vec![ToolExample {
             id: "run-command".to_owned(),
             title: Some("Run a command".to_owned()),
-            arguments: CborValue::Map(vec![
-                example_field("command", example_text("cargo test -p dpc-tau-core")),
-                example_field("timeout", example_int(300)),
-            ]),
+            arguments: CborValue::Map(vec![example_field(
+                "command",
+                example_text("cargo test -p dpc-tau-core"),
+            )]),
             note: Some("For file edits, prefer apply_patch when available.".to_owned()),
             subcommand: None,
         }],
     };
     let gpt_shell_tool = ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(GPT_SHELL_TOOL_NAME),
         model_visible_name: Some(tau_proto::ToolName::new("shell_command")),
@@ -1076,10 +1085,6 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
                 "command": {
                     "type": "string",
                     "description": "The shell command to execute"
-                },
-                "timeout": {
-                    "type": "integer",
-                    "description": "Timeout in seconds. The command is killed if it exceeds this. Default: 300"
                 },
                 "stream": {
                     "type": "boolean",
@@ -1106,10 +1111,10 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         examples: vec![ToolExample {
             id: "run-command".to_owned(),
             title: Some("Run a command".to_owned()),
-            arguments: CborValue::Map(vec![
-                example_field("command", example_text("cargo test -p dpc-tau-core")),
-                example_field("timeout", example_int(300)),
-            ]),
+            arguments: CborValue::Map(vec![example_field(
+                "command",
+                example_text("cargo test -p dpc-tau-core"),
+            )]),
             note: Some("For file edits, prefer apply_patch when available.".to_owned()),
             subcommand: None,
         }],
@@ -1401,6 +1406,7 @@ fn dir_lock_tool_spec(enabled_by_default: bool) -> ToolSpec {
         ])
     };
     ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(DIR_LOCK_TOOL_NAME),
         model_visible_name: None,

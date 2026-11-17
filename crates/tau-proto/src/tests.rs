@@ -1526,6 +1526,7 @@ fn representative_events() -> Vec<Event> {
     let mut events = vec![
         Event::ToolRegistrationDeclared(ToolRegistrationDeclared {
             tool: ToolSpec {
+                cancellable: false,
                 provider_scope: None,
                 name: ToolName::new("echo"),
                 model_visible_name: None,
@@ -6685,7 +6686,15 @@ fn ephemeral_agent_fields_default_false_and_skip_serializing() {
 /// extension registration payloads.
 #[test]
 fn tool_spec_defaults_and_background_support() {
+    assert!(
+        serde_json::from_value::<ToolSpec>(serde_json::json!({
+            "name": "old-tool", "tool_type": "function"
+        }))
+        .is_err(),
+        "protocol 28 requires an explicit cancellation capability"
+    );
     let parsed: ToolSpec = serde_json::from_value(serde_json::json!({
+        "cancellable": false,
         "name": "echo",
         "description": "Echo a payload",
         "tool_type": "function"
@@ -6703,6 +6712,7 @@ fn tool_spec_defaults_and_background_support() {
     );
 
     let backgrounded: ToolSpec = serde_json::from_value(serde_json::json!({
+        "cancellable": false,
         "name": "agent_start",
         "tool_type": "function",
         "background_support": "instant"
@@ -6714,6 +6724,7 @@ fn tool_spec_defaults_and_background_support() {
     );
 
     let disabled = ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new("echo"),
         model_visible_name: None,
@@ -6757,6 +6768,7 @@ fn prompt_fragment_primitives_serde_as_simple_values() {
 
 fn echo_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new("echo"),
         model_visible_name: None,
@@ -6778,6 +6790,7 @@ fn echo_tool_spec() -> ToolSpec {
 fn tool_registration_declaration_prompt_is_optional_and_round_trips_when_present() {
     let without_prompt: ToolRegistrationDeclared = serde_json::from_value(serde_json::json!({
         "tool": {
+            "cancellable": false,
             "name": "echo",
             "description": "Echo a payload",
             "tool_type": "function"
@@ -7458,11 +7471,12 @@ fn nearest_name_suggestion_suppresses_overlong_names() {
     );
 }
 
-/// Ensures tool examples are protocol-optional so older tool registrations
-/// deserialize without changing shape.
+/// Tool examples remain optional within the current protocol; declarations
+/// still supply their required cancellation capability.
 #[test]
 fn tool_spec_examples_default_to_empty() {
     let value = serde_json::json!({
+        "cancellable": false,
         "name": "read",
         "tool_type": "function"
     });
@@ -7476,6 +7490,7 @@ fn tool_spec_examples_default_to_empty() {
 #[test]
 fn tool_spec_examples_round_trip() {
     let spec = ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: ToolName::new("edit"),
         model_visible_name: None,

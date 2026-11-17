@@ -959,6 +959,7 @@ pub(super) fn event_log_count(h: &Harness, matches_event: impl Fn(&Event) -> boo
 
 pub(super) fn shared_test_tool_spec(name: &str) -> ToolSpec {
     ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: ToolName::new(name),
         model_visible_name: None,
@@ -1335,6 +1336,7 @@ struct TestAgentStartBuiltin;
 impl crate::InternalToolHandler for TestAgentStartBuiltin {
     fn tool_specs(&self) -> Vec<tau_proto::ToolSpec> {
         vec![tau_proto::ToolSpec {
+            cancellable: false,
             provider_scope: None,
             name: ToolName::new("agent_start"),
             model_visible_name: None,
@@ -1853,6 +1855,7 @@ impl crate::internal_tools::InternalToolHandler for SchedulerCompactionTools {
         ["compact", "agent_compact"]
             .into_iter()
             .map(|name| ToolSpec {
+                cancellable: false,
                 provider_scope: None,
                 name: ToolName::new(name),
                 model_visible_name: None,
@@ -2036,6 +2039,7 @@ fn register_manual_cross_compaction_call(
     h.tool_routing.tool_runtime.pending_tools.insert(
         call_id.into(),
         PendingTool {
+            cancellable: false,
             name: ToolName::new("agent_compact"),
             internal_name: ToolName::new("agent_compact"),
             tool_type: tau_proto::ToolType::Function,
@@ -2382,6 +2386,7 @@ fn assert_manual_cross_compaction_error(h: &Harness, call: &AgentToolCall, expec
 
 fn instant_background_test_tool_spec(name: &str) -> ToolSpec {
     ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: ToolName::new(name),
         model_visible_name: None,
@@ -2937,6 +2942,7 @@ mod agent_messaging;
 mod agent_metadata;
 mod agent_runtime;
 mod cancellation_and_background;
+mod cancellation_scheduling;
 mod compaction;
 mod compaction_agent_scope;
 mod compaction_automatic_reservations;

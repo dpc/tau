@@ -194,19 +194,13 @@ fn saturated_publisher_drains_and_cancels_child_before_ordered_final_flush() {
             .expect("FIFO")
             .success()
     );
-    let arguments = tau_proto::CborValue::Map(vec![
-        (
-            tau_proto::CborValue::Text("command".into()),
-            tau_proto::CborValue::Text(format!(
-                "head -c 262144 /dev/zero; printf RECENT_CANCEL_DIAGNOSTIC; printf '%s' $$ > '{}'; sleep 60",
-                fifo.display()
-            )),
-        ),
-        (
-            tau_proto::CborValue::Text("timeout".into()),
-            tau_proto::CborValue::Integer(90.into()),
-        ),
-    ]);
+    let arguments = tau_proto::CborValue::Map(vec![(
+        tau_proto::CborValue::Text("command".into()),
+        tau_proto::CborValue::Text(format!(
+            "head -c 262144 /dev/zero; printf RECENT_CANCEL_DIAGNOSTIC; printf '%s' $$ > '{}'; sleep 60",
+            fifo.display()
+        )),
+    )]);
     let (cancel_tx, cancel_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {

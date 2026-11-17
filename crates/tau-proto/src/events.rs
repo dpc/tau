@@ -1021,6 +1021,9 @@ pub enum ToolFormat {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: ToolName,
+    /// Accepts cooperative immediate cancellation requests. This promises
+    /// neither rollback nor a bounded time to terminal completion.
+    pub cancellable: bool,
     /// Restricts this backing to models served by its registering connection
     /// under this exact provider namespace. An absent scope denotes a generic
     /// backing; eligible scoped backings take precedence for the same alias.
@@ -1966,7 +1969,23 @@ pub struct ToolProgress {
     pub display: Option<ToolUseState>,
 }
 
-/// Broadcast intent to request cancellation of a running tool call.
+/// Informational replacement of a live harness-owned cancellation deadline.
+///
+/// Extensions must not cancel or start timers on this event. Only
+/// [`ToolCancelRequest`] asks them to stop. Schedules are not restored on
+/// replay.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ToolCancellationScheduled {
+    /// Exact live tool invocation whose pending deadline was replaced.
+    pub target_call_id: ToolCallId,
+    /// Increasing replacement generation within this live invocation.
+    pub revision: u64,
+    /// Delay in whole seconds from harness acceptance, zero for immediate.
+    pub timeout: u64,
+}
+
+/// Effective immediate request for cooperative cancellation of a running call.
+/// The provider retains authority to report the actual terminal outcome.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ToolCancelRequest {
     /// Tool call id the requester wants canceled.
@@ -7491,6 +7510,9 @@ pub enum Event {
     ToolProgress(ToolProgress),
     #[serde(rename = "tool.cancel_request")]
     ToolCancelRequest(ToolCancelRequest),
+    /// Informational only; the harness alone owns the cancellation timer.
+    #[serde(rename = "tool.cancellation_scheduled")]
+    ToolCancellationScheduled(ToolCancellationScheduled),
     /// Peer-authored cancellation awaiting routed-call validation.
     #[serde(rename = "tool.cancelled_reported")]
     ToolCancelledReported(ToolCancelled),
@@ -8061,6 +8083,7 @@ impl Event {
             Self::ToolOutputUpdated(_) => EventName::TOOL_OUTPUT_UPDATED,
             Self::ToolProgress(_) => EventName::TOOL_PROGRESS,
             Self::ToolCancelRequest(_) => EventName::TOOL_CANCEL_REQUEST,
+            Self::ToolCancellationScheduled(_) => EventName::TOOL_CANCELLATION_SCHEDULED,
             Self::ToolCancelledReported(_) => EventName::TOOL_CANCELLED_REPORTED,
             Self::ToolCancelled(_) => EventName::TOOL_CANCELLED,
             _ => return None,
@@ -8368,6 +8391,7 @@ impl Event {
         !matches!(
             self,
             Self::ToolRegistrationDeclared(_)
+                | Self::ToolCancellationScheduled(_)
                 | Self::AgentRuntimeIndicatorsDeclared(_)
                 | Self::ToolUnregistrationDeclared(_)
                 | Self::ToolRegister(_)

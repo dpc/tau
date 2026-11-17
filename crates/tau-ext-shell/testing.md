@@ -144,9 +144,15 @@ large command payloads.
 
 Process tests cover Linux/Android/macOS TTY-backed output descriptors, persistent
 stdin EOF/readiness, separated stdout/stderr capture, explicit termination
-classification for foreground exits, timeout, cancellation, signals, bounded
+classification for foreground exits, user-shell timeout, cancellation, signals, bounded
 output, truncation, and descendants retaining PTY user endpoints. Unix-only
 helpers are gated and may skip when unavailable.
+
+Model shell calls have no local execution deadline. Harness cancellation
+scheduling regressions cover replacement, immediate expiry, frozen capability,
+ownership, completion races, and the distinction between informational updates
+and effective cooperative requests. Shell lifecycle tests cover cancellation before effect start and after output,
+plus natural completion without a timeout.
 
 Saved-output regressions cover representative native read/list/user-shell
 renderings under the 10 KiB visible cap and the model-shell native `output`

@@ -50,6 +50,11 @@ impl_event_payload!(
     tau_proto::Event::ToolCancelRequest
 );
 impl_event_payload!(
+    tau_proto::ToolCancellationScheduled,
+    tau_proto::EventName::TOOL_CANCELLATION_SCHEDULED,
+    tau_proto::Event::ToolCancellationScheduled
+);
+impl_event_payload!(
     tau_proto::AgentStarted,
     tau_proto::EventName::AGENT_STARTED,
     tau_proto::Event::AgentStarted

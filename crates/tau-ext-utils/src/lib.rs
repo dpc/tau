@@ -1596,6 +1596,7 @@ fn papercut_history_registration(
 ) -> tau_proto::ToolRegistrationDeclared {
     tau_proto::ToolRegistrationDeclared {
         tool: ToolSpec {
+            cancellable: false,
             provider_scope: None,
             name: tau_proto::ToolName::new(name),
             model_visible_name: None,
@@ -2136,6 +2137,7 @@ fn error_display(args: String) -> ToolUseState {
 
 fn timer_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: tau_proto::ToolName::new(TIMER_TOOL_NAME),
         model_visible_name: None,
@@ -2170,6 +2172,7 @@ fn timer_tool_spec() -> ToolSpec {
 
 fn papercut_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: false,
         provider_scope: None,
         name: tau_proto::ToolName::new(PAPERCUT_TOOL_NAME),
         model_visible_name: None,
@@ -2199,6 +2202,7 @@ fn papercut_tool_spec() -> ToolSpec {
 
 fn read_image_tool_spec() -> ToolSpec {
     ToolSpec {
+        cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(READ_IMAGE_TOOL_NAME),
         model_visible_name: None,

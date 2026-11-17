@@ -21,9 +21,7 @@ use tau_proto::{
 use tracing::{debug, trace};
 
 use crate::Output;
-use crate::argument::{
-    argument_text, optional_argument_bool, optional_argument_int_strict, optional_argument_text,
-};
+use crate::argument::{argument_text, optional_argument_bool, optional_argument_text};
 use crate::config::ShellConfig;
 use crate::display::{ToolFailure, ToolOutput, ok_display, text_stats};
 use crate::shell_output_spool::{MAX_SAVED_OUTPUT_BYTES, SavedArtifact};
@@ -33,7 +31,6 @@ use crate::truncate::{
     MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, truncate_line_oriented_lines_with_byte_limit,
 };
 
-pub(crate) const DEFAULT_TIMEOUT: path_std_time::Duration = path_std_time::Duration::from_secs(300);
 pub(crate) const SLOW_COMMAND_EXEC_TIME_THRESHOLD_SECS: u64 = 5;
 const VCR_REPLAY_SPEEDUP: u64 = 100;
 const MAX_CAPTURED_LINE_BYTES: usize = MAX_SAVED_OUTPUT_BYTES - 128;
@@ -173,13 +170,10 @@ fn bounded_utf8_prefix(text: &str, max_bytes: usize) -> String {
     format!("{}...", &text[..end])
 }
 
-/// Execute a `shell` tool call.///
-/// **Process outcome semantics.** Commands that start successfully always
-/// produce `ToolResult`, even when they exit non-zero, time out, or terminate
-/// by signal. Those expected process outcomes are represented by structured
-/// result fields such as `status`, `timed_out`, `signal`, and
-/// `termination_reason`; true invocation/config/start errors remain
-/// `ToolError`.
+/// Outcome of executing a model shell call without a local execution deadline.
+/// Natural process exits, including failures and signals, produce structured
+/// results. An effective cancellation request produces a separate cancelled
+/// outcome; invocation, configuration, and spawn failures remain tool errors.
 #[derive(Debug)]
 pub(crate) enum CommandOutcome {
     Finished(Box<ToolOutput>),
@@ -256,14 +250,7 @@ pub(crate) fn run_command_cancellable_for_tool(
     }
     let updates = world.replay_shell_updates();
     if let Some(outcome) = world.replay_shell_outcome()? {
-        return replay_shell_outcome(
-            call_id,
-            outcome,
-            arguments,
-            cancel_rx,
-            output_stream,
-            updates,
-        );
+        return replay_shell_outcome(call_id, outcome, cancel_rx, output_stream, updates);
     }
 
     let started = path_std_time::Instant::now();
@@ -380,17 +367,9 @@ fn run_command_live_for_surface_with_authorized_cwd(
         .or_else(|| cwd.map(PathBuf::from));
     let display_mode = command_mode.display_label().unwrap_or_default();
     let (display_args, display_payload) = command_display(&command);
-    let timeout = parse_timeout(arguments).map_err(|message| {
-        ToolFailure::from(message)
-            .with_args(display_args.clone())
-            .with_mode(display_mode)
-            .with_payload(display_payload.clone())
-    })?;
-
     debug!(
         command = %command,
         cwd = ?cwd,
-        timeout_secs = timeout.as_secs(),
         "starting shell command"
     );
     let child = shell_config
@@ -422,8 +401,7 @@ fn run_command_live_for_surface_with_authorized_cwd(
     let child_id = child.child.id();
     debug!(child_id, "shell command spawned");
     let started = path_std_time::Instant::now();
-    let mut wait =
-        wait_with_timeout_stream(child, timeout, control.cancel_rx, control.output_stream);
+    let mut wait = wait_for_command_stream(child, control.cancel_rx, control.output_stream);
     let elapsed = started.elapsed();
     let duration_seconds =
         if path_std_time::Duration::from_secs(SLOW_COMMAND_EXEC_TIME_THRESHOLD_SECS) < elapsed {
@@ -552,7 +530,6 @@ pub(crate) fn prepare_tool_invocation(
 ) -> Result<Option<PathBuf>, ToolFailure> {
     let command = argument_text(arguments, "command").map_err(ToolFailure::from)?;
     validate_surface_arguments(surface, arguments)?;
-    parse_timeout(arguments).map_err(ToolFailure::from)?;
     let cwd = optional_argument_text(arguments, surface.directory_argument())
         .map_err(ToolFailure::from)?
         .map(PathBuf::from)
@@ -587,7 +564,6 @@ fn validate_surface_arguments(
 fn replay_shell_outcome(
     key: &str,
     outcome: WorldShellOutcome,
-    arguments: &CborValue,
     cancel_rx: Option<mpsc::Receiver<()>>,
     mut output_stream: Option<OutputStreamCapture>,
     updates: Vec<RecordedShellUpdate>,
@@ -676,18 +652,14 @@ fn replay_shell_outcome(
             })))
         }
         WorldShellOutcome::Cancelled { output } => {
-            let timeout = parse_timeout(arguments).map_err(ToolFailure::from)?;
             let Some(cancel_rx) = cancel_rx else {
                 return Err(ToolFailure::new(format!(
                     "vcr replay for {key} expected shell cancellation but call is not cancellable"
                 )));
             };
-            match cancel_rx.recv_timeout(timeout) {
+            match cancel_rx.recv() {
                 Ok(()) => Ok(CommandOutcome::Cancelled { output }),
-                Err(mpsc::RecvTimeoutError::Timeout) => Err(ToolFailure::new(format!(
-                    "vcr replay for {key} expected shell cancellation before timeout"
-                ))),
-                Err(mpsc::RecvTimeoutError::Disconnected) => Err(ToolFailure::new(format!(
+                Err(mpsc::RecvError) => Err(ToolFailure::new(format!(
                     "vcr replay for {key} expected shell cancellation but cancellation channel closed"
                 ))),
             }
@@ -708,16 +680,6 @@ fn sleep_for_replay_elapsed(elapsed_ms: u64) {
     std::thread::sleep(path_std_time::Duration::from_millis(
         elapsed_ms.div_ceil(VCR_REPLAY_SPEEDUP),
     ));
-}
-
-fn parse_timeout(arguments: &CborValue) -> Result<path_std_time::Duration, String> {
-    let Some(timeout) = optional_argument_int_strict(arguments, "timeout")? else {
-        return Ok(DEFAULT_TIMEOUT);
-    };
-    if timeout < 0 {
-        return Err("argument `timeout` must be non-negative".to_owned());
-    }
-    Ok(path_std_time::Duration::from_secs(timeout as u64))
 }
 
 /// Run a user-initiated `!`/`!!` shell command, streaming stdout and
@@ -1702,7 +1664,7 @@ fn dispatch_user_shell_command_blocking(
         let _ = pipe_done_tx.send(());
     }
 
-    let child_wait = NonUnixChildWait::start(&process.child, timeout, Some(cancel_rx));
+    let child_wait = NonUnixChildWait::start(&process.child, Some(timeout), Some(cancel_rx));
     let pid = process.child.id();
     debug!(
         pid,
@@ -1884,10 +1846,14 @@ fn shell_wait_collect_status(
 #[cfg(unix)]
 fn shell_wait_recv_event_until(
     event_rx: &mpsc::Receiver<ShellWaitEvent>,
-    deadline: std::time::Instant,
+    deadline: Option<std::time::Instant>,
 ) -> Option<ShellWaitEvent> {
-    let timeout = deadline.saturating_duration_since(path_std_time::Instant::now());
-    event_rx.recv_timeout(timeout).ok()
+    match deadline {
+        Some(deadline) => event_rx
+            .recv_timeout(deadline.saturating_duration_since(path_std_time::Instant::now()))
+            .ok(),
+        None => event_rx.recv().ok(),
+    }
 }
 
 #[cfg(unix)]
@@ -1959,13 +1925,13 @@ fn shell_wait_drain_wake_fd(wake_read: &path_std_os::fd::OwnedFd) {
 }
 
 #[cfg(unix)]
-fn shell_wait_poll_fds_until(fds: &mut [libc::pollfd], deadline: std::time::Instant) {
+fn shell_wait_poll_fds_until(fds: &mut [libc::pollfd], deadline: Option<std::time::Instant>) {
     #[allow(unsafe_code)]
     unsafe {
         let _ = libc::poll(
             fds.as_mut_ptr(),
             fds.len() as libc::nfds_t,
-            shell_wait_poll_timeout_ms(deadline),
+            deadline.map_or(-1, shell_wait_poll_timeout_ms),
         );
     }
 }
@@ -2007,7 +1973,6 @@ enum ShellWaitPoll {
     Continue,
     Finished,
     Cancelled,
-    TimedOut,
 }
 
 #[cfg(unix)]
@@ -2115,35 +2080,21 @@ impl ShellWaitState {
         }
     }
 
-    fn wait(
-        mut self,
-        timeout: std::time::Duration,
-        stream: Option<OutputStreamCapture>,
-    ) -> WaitResult {
-        debug!(
-            pid = self.pid,
-            timeout_ms = timeout.as_millis(),
-            "waiting for shell child"
-        );
+    fn wait(mut self, stream: Option<OutputStreamCapture>) -> WaitResult {
+        debug!(pid = self.pid, "waiting for shell child");
         let mut output = CapturedOutput {
             stream,
             ..Default::default()
         };
         let mut status = None;
-        let mut timed_out = false;
         let mut cancelled = false;
-        let deadline = path_std_time::Instant::now() + timeout;
 
         loop {
-            match self.poll_until_terminal(&mut output, &mut status, deadline) {
+            match self.poll_until_terminal(&mut output, &mut status) {
                 ShellWaitPoll::Continue => {}
                 ShellWaitPoll::Finished => break,
                 ShellWaitPoll::Cancelled => {
                     cancelled = true;
-                    break;
-                }
-                ShellWaitPoll::TimedOut => {
-                    timed_out = true;
                     break;
                 }
             }
@@ -2153,15 +2104,14 @@ impl ShellWaitState {
         drop(self.output_users.take());
         self.drain_after_terminal(&mut output, &mut status);
         output.finish();
-        debug!(pid = self.pid, status = ?status, timed_out, cancelled, "shell wait completed");
-        wait_result_from_parts(status, timed_out, cancelled, output)
+        debug!(pid = self.pid, status = ?status, cancelled, "shell wait completed");
+        wait_result_from_parts(status, false, cancelled, output)
     }
 
     fn poll_until_terminal(
         &mut self,
         output: &mut CapturedOutput,
         status: &mut Option<std::process::ExitStatus>,
-        deadline: std::time::Instant,
     ) -> ShellWaitPoll {
         use std::sync::atomic::Ordering;
 
@@ -2183,23 +2133,13 @@ impl ShellWaitState {
         }
 
         let now = path_std_time::Instant::now();
-        if deadline <= now {
-            debug!(
-                pid = self.pid,
-                "shell wait loop timed out; killing process group"
-            );
-            kill_process_group_by_pid(self.pid);
-            return ShellWaitPoll::TimedOut;
-        }
-
         if let Some(stream) = output.stream.as_mut() {
             stream.poll(now);
         }
         let wake_deadline = output
             .stream
             .as_ref()
-            .and_then(OutputStreamCapture::deadline)
-            .map_or(deadline, |batch| batch.min(deadline));
+            .and_then(OutputStreamCapture::deadline);
         if let Some(event) = self.wait_for_io_or_wake(wake_deadline, output) {
             match event {
                 ShellWaitEvent::Exited(received) => {
@@ -2247,7 +2187,7 @@ impl ShellWaitState {
             if poll_fds.is_empty() {
                 break;
             }
-            shell_wait_poll_fds_until(&mut poll_fds, drain_deadline);
+            shell_wait_poll_fds_until(&mut poll_fds, Some(drain_deadline));
         }
     }
 
@@ -2258,7 +2198,7 @@ impl ShellWaitState {
 
     fn wait_for_io_or_wake(
         &self,
-        deadline: std::time::Instant,
+        deadline: Option<std::time::Instant>,
         output: &CapturedOutput,
     ) -> Option<ShellWaitEvent> {
         let mut poll_fds = self.output_and_wake_poll_fds();
@@ -2390,9 +2330,8 @@ fn spawn_shell_child_waiter(
 }
 
 #[cfg(unix)]
-fn wait_with_timeout_stream(
+fn wait_for_command_stream(
     child: ShellProcess,
-    timeout: std::time::Duration,
     cancel_rx: Option<mpsc::Receiver<()>>,
     stream: Option<OutputStreamCapture>,
 ) -> WaitResult {
@@ -2400,21 +2339,20 @@ fn wait_with_timeout_stream(
     // or detached descendants can retain output endpoints long after the
     // foreground shell exits or is killed. The wait state therefore polls
     // nonblocking outputs and an internal child-exit wake pipe together, then
-    // returns after foreground exit or timeout with only a brief nonblocking
-    // drain.
+    // returns after foreground exit or cancellation with only a brief
+    // nonblocking drain.
     let lifecycle_wake = stream.as_ref().map(OutputStreamCapture::lifecycle_waker);
-    ShellWaitState::start(child, cancel_rx, lifecycle_wake).wait(timeout, stream)
+    ShellWaitState::start(child, cancel_rx, lifecycle_wake).wait(stream)
 }
 
-/// Wait for a child process with a timeout, preserving output even when
-/// the timeout is reached.
+/// Wait for a child process or effective cancellation, preserving available
+/// output.
 ///
-/// Non-Unix waits for child/cancel/deadline events without fixed polling and
+/// Non-Unix waits for child/cancel events without fixed polling and
 /// performs only a bounded drain after the child reaches a terminal state.
 #[cfg(not(unix))]
-fn wait_with_timeout_stream(
+fn wait_for_command_stream(
     mut process: ShellProcess,
-    timeout: std::time::Duration,
     cancel_rx: Option<mpsc::Receiver<()>>,
     stream: Option<OutputStreamCapture>,
 ) -> WaitResult {
@@ -2426,7 +2364,7 @@ fn wait_with_timeout_stream(
         ..Default::default()
     }));
     let stop_pipe_readers = path_std_sync::Arc::new(path_std_sync_atomic::AtomicBool::new(false));
-    let child_wait = NonUnixChildWait::start(&process.child, timeout, cancel_rx);
+    let child_wait = NonUnixChildWait::start(&process.child, None, cancel_rx);
     if let Some(stream) = output
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -2614,27 +2552,29 @@ struct NonUnixChildWait {
     output_wake: NonUnixOutputWake,
     exit_handle: std::thread::JoinHandle<()>,
     timeout_stop_tx: mpsc::Sender<()>,
-    timeout_handle: std::thread::JoinHandle<()>,
+    timeout_handle: Option<std::thread::JoinHandle<()>>,
 }
 
 #[cfg(not(unix))]
 impl NonUnixChildWait {
     fn start(
         child: &std::process::Child,
-        timeout: std::time::Duration,
+        timeout: Option<std::time::Duration>,
         cancel_rx: Option<mpsc::Receiver<()>>,
     ) -> Self {
         let (event_tx, event_rx) = mpsc::channel();
         let (timeout_stop_tx, timeout_stop_rx) = mpsc::channel();
         let exit_handle = Self::spawn_exit_watcher(child, event_tx.clone());
-        let timeout_handle = std::thread::spawn({
-            let event_tx = event_tx.clone();
-            move || match timeout_stop_rx.recv_timeout(timeout) {
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let _ = event_tx.send(NonUnixWaitEvent::Child(NonUnixChildEvent::TimedOut));
+        let timeout_handle = timeout.map(|timeout| {
+            std::thread::spawn({
+                let event_tx = event_tx.clone();
+                move || match timeout_stop_rx.recv_timeout(timeout) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let _ = event_tx.send(NonUnixWaitEvent::Child(NonUnixChildEvent::TimedOut));
+                    }
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
                 }
-                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
-            }
+            })
         });
         let output_wake = NonUnixOutputWake {
             tx: event_tx.clone(),
@@ -2705,7 +2645,9 @@ impl NonUnixChildWait {
 
     fn join_exit_and_timeout_watchers(self) {
         let _ = self.timeout_stop_tx.send(());
-        let _ = self.timeout_handle.join();
+        if let Some(handle) = self.timeout_handle {
+            let _ = handle.join();
+        }
         let _ = self.exit_handle.join();
     }
 

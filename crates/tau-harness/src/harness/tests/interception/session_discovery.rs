@@ -1465,7 +1465,7 @@ fn unloaded_agent_cannot_be_recreated_by_parked_snapshot() {
             .expect("known-safe SessionId must be valid"),
         agent_id: agent_id.clone(),
     });
-    h.react_to_committed_event(None, &unloaded, true, None, Some(Instant::now()));
+    h.react_to_committed_event(None, &unloaded, true, None, Some(Instant::now()), false);
     assert!(
         !h.prompt_coordination
             .context_discovery

@@ -8,6 +8,16 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 28.0 and source SDK 0.43.0 require `ToolSpec.cancellable` and move
+explicit tool cancellation timing into the harness. Older declarations cannot
+decode without the required capability; extensions must not retain model-tool
+execution timers where the harness now owns them. Configured peers rebuild
+together and major-skew admission rejects 27.x before configuration.
+The transient `tool.cancellation_scheduled` event provides information only;
+`tool.cancel_request` remains the effective immediate request.
+See [SPEC-tool-cancellation-scheduling](SPEC-tool-cancellation-scheduling.md).
+These source changes are unpublished and do not activate a runtime.
+
 Protocol 27.0 and source SDK 0.42.0 move logical provider retry ownership to the
 harness. The admission capability uses content-free Prepare/Prepared/Ready,
 single-use Execute/Release, and finite failure/profile reports. Canonical
@@ -17,8 +27,8 @@ Configured extensions must rebuild together; the major-version gate rejects
 26.x before configuration. Existing journal framing and unsupported-format
 policy do not provide a migration path. See
 [SPEC-provider-attempt-retries](SPEC-provider-attempt-retries.md).
-The proto and client source SDK versions are 0.42.0 with an exact internal proto
-dependency. These source changes are unpublished and do not activate a runtime.
+The proto and client source SDK versions are 0.43.0 with an exact internal proto
+dependency.
 
 Protocol 26.0 and source SDK 0.41.0 carry stable summary-envelope admission
 clocks. Older ChatCompletions providers validate the exact untimed continuation

@@ -4232,6 +4232,7 @@ impl Harness {
             self.tool_routing.tool_runtime.pending_tools.insert(
                 entry.call.id.clone(),
                 PendingTool {
+                    cancellable: false,
                     name: entry.call.name.clone(),
                     internal_name: entry.call.name.clone(),
                     tool_type: entry.call.tool_type,

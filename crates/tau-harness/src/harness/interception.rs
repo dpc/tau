@@ -302,6 +302,8 @@ pub(crate) enum ActivationDeclarationFamily {
 /// Immutable authenticated metadata carried beside one generic peer publish.
 #[derive(Clone, Default)]
 pub(crate) struct PeerPublicationContext {
+    /// Exact expiry-origin publication; never inherited by derived events.
+    pub(crate) tool_cancellation_expiry: bool,
     /// Original receipt cut; None after enqueue means cold recovered input.
     pub(crate) received_at: Option<Instant>,
     /// Exact directed acceptance attempt retained through canonical
@@ -1088,6 +1090,7 @@ const MUST_PASS_BY_DEFAULT: &[EventName] = &[
     EventName::TOOL_REGISTER,
     EventName::TOOL_UNREGISTER,
     EventName::TOOL_PROGRESS,
+    EventName::TOOL_CANCELLATION_SCHEDULED,
     EventName::TOOL_OUTPUT_UPDATED,
     EventName::ACTION_SCHEMA_PUBLISHED,
     EventName::ACTION_RESULT,
@@ -1251,6 +1254,7 @@ pub(super) fn immutable_protected_fact_was_modified(original: &Event, replacemen
             | Event::ToolRegister(_)
             | Event::ToolUnregister(_)
             | Event::ToolProgress(_)
+            | Event::ToolCancellationScheduled(_)
             | Event::ActionSchemaPublished(_)
             | Event::ActionResult(_)
             | Event::ActionError(_)
@@ -3162,7 +3166,36 @@ impl Harness {
         event: Event,
         options: EnqueuePublishOptions,
     ) {
-        self.enqueue_publish_inner_with_message_acceptance(source, event, options, None, None);
+        self.enqueue_publish_inner_with_message_acceptance(
+            source, event, options, None, None, false,
+        );
+    }
+
+    /// Publish one cooperative expiry request with private origin custody.
+    /// Lifecycle requests use the ordinary path and retain their own behavior.
+    pub(super) fn publish_scheduled_tool_cancel_request(
+        &mut self,
+        target_call_id: tau_proto::ToolCallId,
+    ) {
+        let event = Event::ToolCancelRequest(tau_proto::ToolCancelRequest { target_call_id });
+        let persist = event.defaults_to_persist();
+        self.enqueue_publish_inner_with_message_acceptance(
+            Some(super::harness_connection_id()),
+            event,
+            EnqueuePublishOptions {
+                ui_interaction: None,
+                persist,
+                must_pass: false,
+                sync_head_for: None,
+                admission: None,
+                prompt_acceptance: None,
+                debug_sensitivity: DebugEventSensitivity::Ordinary,
+                start_owner: None,
+            },
+            None,
+            None,
+            true,
+        );
     }
 
     /// Publish a local receive with the receipt cut captured by its ingress.
@@ -3196,6 +3229,7 @@ impl Harness {
             },
             None,
             Some(received_at.map_or(PublicationReceipt::Recovered, PublicationReceipt::Live)),
+            false,
         );
     }
 
@@ -3220,6 +3254,7 @@ impl Harness {
             },
             Some(Box::new(pending)),
             None,
+            false,
         );
     }
 
@@ -3232,6 +3267,7 @@ impl Harness {
         options: EnqueuePublishOptions,
         message_acceptance: Option<Box<super::message_acceptance::PendingMessageAcceptance>>,
         received_at: Option<PublicationReceipt>,
+        tool_cancellation_expiry: bool,
     ) {
         let EnqueuePublishOptions {
             ui_interaction,
@@ -3302,6 +3338,7 @@ impl Harness {
             PublicationReceipt::Recovered => None,
         };
         let peer_context = PeerPublicationContext {
+            tool_cancellation_expiry,
             received_at,
             message_acceptance,
             publisher,

@@ -58,6 +58,7 @@ pub(super) fn track_image_call(
     h.tool_routing.tool_runtime.pending_tools.insert(
         call_id.into(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("read_image"),
             internal_name: ToolName::new("read_image"),
             tool_type: tau_proto::ToolType::Function,
@@ -313,6 +314,7 @@ fn run_tool_result(
     h.tool_routing.tool_runtime.pending_tools.insert(
         call_id_typed.clone(),
         PendingTool {
+            cancellable: true,
             name: name.clone(),
             internal_name: name.clone(),
             tool_type: tau_proto::ToolType::Function,
@@ -396,6 +398,7 @@ fn run_tool_error(
     h.tool_routing.tool_runtime.pending_tools.insert(
         call_id_typed.clone(),
         PendingTool {
+            cancellable: true,
             name: name.clone(),
             internal_name: name.clone(),
             tool_type: tau_proto::ToolType::Function,
@@ -789,6 +792,7 @@ fn same_round_identical_results_collapse_to_first_call() {
         h.tool_routing.tool_runtime.pending_tools.insert(
             call_id.clone(),
             PendingTool {
+                cancellable: true,
                 name: ToolName::new(tool_name),
                 internal_name: ToolName::new(tool_name),
                 tool_type: tau_proto::ToolType::Function,

@@ -5688,6 +5688,7 @@ fn deferred_tool_result_report_keeps_tracking_until_report_commit() {
     h.tool_routing.tool_runtime.pending_tools.insert(
         call_id.clone(),
         PendingTool {
+            cancellable: true,
             name: tool_name.clone(),
             internal_name: tool_name.clone(),
             tool_type: tau_proto::ToolType::Function,

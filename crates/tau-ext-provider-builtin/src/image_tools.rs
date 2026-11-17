@@ -105,6 +105,7 @@ pub(super) fn declarations(
         }
         Some(tau_proto::ToolRegistrationDeclared {
             tool: tau_proto::ToolSpec {
+                cancellable: true,
                 name: ToolName::new(format!("codex_image_{index}")),
                 provider_scope: Some(provider.clone()),
                 model_visible_name: Some(ToolName::new("generate_image")),

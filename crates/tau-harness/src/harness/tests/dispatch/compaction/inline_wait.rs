@@ -198,6 +198,7 @@ fn check_arbitration(kind: Wake, reject: bool, wake_before_release: bool) {
         h.tool_routing.tool_runtime.pending_tools.insert(
             background.clone(),
             PendingTool {
+                cancellable: false,
                 name: ToolName::new("slow"),
                 internal_name: ToolName::new("slow"),
                 tool_type: tau_proto::ToolType::Function,

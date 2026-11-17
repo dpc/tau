@@ -171,6 +171,7 @@ fn correlated_start(
     harness.tool_routing.tool_runtime.pending_tools.insert(
         call_id.clone(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("visible_target"),
             internal_name: ToolName::new("target"),
             tool_type: tau_proto::ToolType::Function,
@@ -281,6 +282,7 @@ fn unknown_starts_are_ignored_and_non_start_correlation_still_broadcasts() {
     harness.tool_routing.tool_runtime.pending_tools.insert(
         unowned_call_id.clone(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("external"),
             internal_name: ToolName::new("external"),
             tool_type: tau_proto::ToolType::Function,
@@ -313,6 +315,7 @@ fn unknown_starts_are_ignored_and_non_start_correlation_still_broadcasts() {
     harness.tool_routing.tool_runtime.pending_tools.insert(
         late_call_id.clone(),
         PendingTool {
+            cancellable: true,
             name: ToolName::new("visible_target"),
             internal_name: ToolName::new("target"),
             tool_type: tau_proto::ToolType::Function,

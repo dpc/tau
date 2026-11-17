@@ -739,8 +739,13 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   `tool.progress_reported` observation; harness-owned internal tools may publish
   it directly. It uses the harness delivery source and cannot be rewritten or
   dropped.
-- **`tool.cancel_request`** *(harness)* — The harness asks an extension to cancel an
-  in-flight call.
+- **`tool.cancellation_scheduled`** *(harness)* — Protected transient event reporting
+  a live cancellation deadline replacement: target call, revision, and delay
+  in seconds. Extensions must not cancel or start a timer on this event.
+  Only the harness tracks the deadline; replay cannot re-arm it.
+- **`tool.cancel_request`** *(harness)* — Effective immediate cooperative request
+  to cancel an in-flight call. Scheduled expiry does not manufacture completion;
+  the extension reports the actual terminal.
 - **`tool.cancelled_reported`** *(Tool/Core/Provider extension)* — Transient peer
   cancellation observation. It commits before downstream generation, route, and
   call-state validation. The harness captures and bounds any available final text

@@ -6,36 +6,11 @@ use std::{fs::File, process::Command};
 use super::*;
 use crate::tools as path_crate_tools;
 
-fn shell_args(command: &str, timeout: i64) -> CborValue {
-    CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text(command.to_owned()),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer(timeout.into()),
-        ),
-    ])
-}
-
-/// Keeps the omitted model-shell timeout aligned with its advertised default
-/// without waiting for a real command to time out.
-#[test]
-fn omitted_timeout_uses_default_and_explicit_timeout_overrides_it() {
-    let omitted = CborValue::Map(vec![(
+fn shell_args(command: &str) -> CborValue {
+    CborValue::Map(vec![(
         CborValue::Text("command".to_owned()),
-        CborValue::Text("printf ok".to_owned()),
-    )]);
-
-    assert_eq!(
-        parse_timeout(&omitted),
-        Ok(path_std_time::Duration::from_secs(300))
-    );
-    assert_eq!(
-        parse_timeout(&shell_args("printf ok", 17)),
-        Ok(path_std_time::Duration::from_secs(17))
-    );
+        CborValue::Text(command.to_owned()),
+    )])
 }
 
 fn output_text(result: &CborValue) -> &str {
@@ -75,13 +50,10 @@ fn cancellation_retains_available_tail_without_repeating_accepted_batches() {
                 .recv_timeout(path_std_time::Duration::from_secs(1))
                 .expect("accepted batch");
         }
-        let arguments = shell_args(
-            &format!(
-                "printf FINAL_CANCEL_DIAGNOSTIC; printf R > '{}'; sleep 60",
-                fifo.display()
-            ),
-            90,
-        );
+        let arguments = shell_args(&format!(
+            "printf FINAL_CANCEL_DIAGNOSTIC; printf R > '{}'; sleep 60",
+            fifo.display()
+        ));
         let (done_tx, done_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             let result = run_command_live_for_surface_with_authorized_cwd(
@@ -140,13 +112,10 @@ fn live_batch_then_natural_completion_exposes_complete_shell_file() {
             .expect("FIFO")
             .success()
     );
-    let arguments = shell_args(
-        &format!(
-            "printf 'EARLY\\n'; read ignored < '{}'; printf 'FINAL\\n' >&2",
-            fifo.display()
-        ),
-        45,
-    );
+    let arguments = shell_args(&format!(
+        "printf 'EARLY\\n'; read ignored < '{}'; printf 'FINAL\\n' >&2",
+        fifo.display()
+    ));
     let (output_tx, output_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -258,9 +227,7 @@ fn missing_lifecycle_pipe_does_not_strand_closed_output_exit_or_cancellation() {
         state.closed_output_poll = Some(poll_tx);
         let (done_tx, done_rx) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            done_tx
-                .send(state.wait(path_std_time::Duration::from_secs(30), Some(stream)))
-                .expect("wait result");
+            done_tx.send(state.wait(Some(stream))).expect("wait result");
         });
         poll_rx
             .recv_timeout(path_std_time::Duration::from_secs(2))
@@ -289,13 +256,10 @@ fn missing_lifecycle_pipe_does_not_strand_closed_output_exit_or_cancellation() {
 fn live_stream_can_cancel_running_shell_and_replay_preserves_batches() {
     let cassette_dir = tempfile::tempdir().expect("cassette directory");
     let marker = cassette_dir.path().join("executed");
-    let arguments = shell_args(
-        &format!(
-            "printf ran > '{}'; printf STREAM_SENTINEL; sleep 60; printf NATURAL_EXIT",
-            marker.display()
-        ),
-        90,
-    );
+    let arguments = shell_args(&format!(
+        "printf ran > '{}'; printf STREAM_SENTINEL; sleep 60; printf NATURAL_EXIT",
+        marker.display()
+    ));
     for mode in [
         tau_vcr::VcrMode::RecordIfMissing,
         tau_vcr::VcrMode::ReplayOnly,
@@ -662,12 +626,8 @@ fn user_saved_capture_preserves_stderr_descriptor_order() {
     );
 }
 
-fn record_cancelled_shell(
-    cassette_dir: &std::path::Path,
-    call_id: &str,
-    timeout: i64,
-) -> CborValue {
-    let args = shell_args("sleep 10", timeout);
+fn record_cancelled_shell(cassette_dir: &std::path::Path, call_id: &str) -> CborValue {
+    let args = shell_args("sleep 10");
     let (cancel_tx, cancel_rx) = mpsc::channel();
     let cassette_path = cassette_dir.to_owned();
     let args_for_thread = args.clone();
@@ -710,7 +670,7 @@ fn shell_vcr_replays_finished_result_without_running_command() {
     let data_dir = tempfile::TempDir::new().expect("data dir");
     let file = data_dir.path().join("value.txt");
     std::fs::write(&file, "recorded-output").expect("write recorded value");
-    let args = shell_args(&format!("cat {}", file.display()), 1);
+    let args = shell_args(&format!("cat {}", file.display()));
     let mut world = ShellWorld::for_tool(
         "shell",
         "call_shell",
@@ -769,7 +729,7 @@ fn shell_vcr_replays_finished_result_without_running_command() {
 #[test]
 fn shell_vcr_finished_replay_sleeps_at_scaled_recorded_duration() {
     let cassette_dir = tempfile::TempDir::new().expect("cassette dir");
-    let args = shell_args("printf live-output", 1);
+    let args = shell_args("printf live-output");
     let mut world = ShellWorld::for_tool(
         "shell",
         "call_slow_finished_shell",
@@ -828,7 +788,7 @@ fn shell_vcr_finished_replay_sleeps_at_scaled_recorded_duration() {
 #[test]
 fn shell_vcr_cancelled_replay_requires_cancel_request() {
     let cassette_dir = tempfile::TempDir::new().expect("cassette dir");
-    let args = record_cancelled_shell(cassette_dir.path(), "call_cancelled_shell", 1);
+    let args = record_cancelled_shell(cassette_dir.path(), "call_cancelled_shell");
     let (cancel_tx, cancel_rx) = mpsc::channel();
     let cassette_path = cassette_dir.path().to_owned();
     let args_for_thread = args.clone();
@@ -864,7 +824,7 @@ fn shell_vcr_cancelled_replay_requires_cancel_request() {
 #[test]
 fn shell_vcr_records_cancelled_outcome() {
     let cassette_dir = tempfile::TempDir::new().expect("cassette dir");
-    record_cancelled_shell(cassette_dir.path(), "call_record_cancelled_shell", 5);
+    record_cancelled_shell(cassette_dir.path(), "call_record_cancelled_shell");
     let cassette =
         std::fs::read_to_string(cassette_dir.path().join("call_record_cancelled_shell.yaml"))
             .expect("read cassette");
@@ -873,10 +833,11 @@ fn shell_vcr_records_cancelled_outcome() {
 }
 
 #[test]
-fn shell_vcr_cancelled_replay_errors_without_cancel_request() {
+fn shell_vcr_cancelled_replay_errors_when_cancellation_channel_closes() {
     let cassette_dir = tempfile::TempDir::new().expect("cassette dir");
-    let args = record_cancelled_shell(cassette_dir.path(), "call_cancelled_shell", 1);
-    let (_cancel_tx, cancel_rx) = mpsc::channel();
+    let args = record_cancelled_shell(cassette_dir.path(), "call_cancelled_shell");
+    let (cancel_tx, cancel_rx) = mpsc::channel();
+    drop(cancel_tx);
     let mut world = ShellWorld::for_tool(
         "shell",
         "call_cancelled_shell",
@@ -1036,7 +997,7 @@ fn shell_vcr_regenerates_saved_output_from_side_artifact() {
 #[test]
 fn shell_vcr_preserves_originally_unavailable_saved_output() {
     let cassette = tempfile::tempdir().expect("cassette");
-    let args = shell_args("printf short", 30);
+    let args = shell_args("printf short");
     for mode in [
         tau_vcr::VcrMode::RecordIfMissing,
         tau_vcr::VcrMode::ReplayOnly,

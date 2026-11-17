@@ -40,6 +40,7 @@ fn equal_local_model_request_ids_commit_and_continue_for_both_targets() {
             h.tool_routing.tool_runtime.pending_tools.insert(
                 call_id.into(),
                 PendingTool {
+                    cancellable: false,
                     name: ToolName::new(name),
                     internal_name: ToolName::new(name),
                     tool_type: tau_proto::ToolType::Function,

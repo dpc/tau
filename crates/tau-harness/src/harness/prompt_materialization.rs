@@ -2188,6 +2188,7 @@ impl Harness {
         };
         if !hide_tool_capabilities && !hosted_tools.is_empty() {
             capability_specs.push(tau_proto::ToolSpec {
+                cancellable: false,
                 provider_scope: None,
                 name: ToolName::new("web_search"),
                 model_visible_name: None,

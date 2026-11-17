@@ -3203,10 +3203,11 @@ fn startup_registers_surface_specific_shell_workdir_schemas() {
             let parameters = register.tool.parameters.as_ref().expect("parameters");
             let properties = &parameters["properties"];
             assert!(properties["mode"].is_null());
+            assert!(properties["timeout"].is_null());
+            assert!(register.tool.cancellable);
             if register.tool.name == SHELL_TOOL_NAME {
                 assert_eq!(properties["cwd"]["type"], serde_json::json!("string"));
                 assert!(properties["workdir"].is_null());
-                assert_eq!(properties["timeout"]["minimum"], serde_json::json!(0));
             } else {
                 assert_eq!(
                     register.tool.model_visible_name.as_deref(),
@@ -3222,11 +3223,7 @@ fn startup_registers_surface_specific_shell_workdir_schemas() {
                     arguments: CborValue::Map(arguments),
                     ..
                 }]
-                    if arguments.iter().any(|(key, value)| matches!(
-                        (key, value),
-                        (CborValue::Text(key), CborValue::Integer(value))
-                            if key == "timeout" && *value == 300.into()
-                    ))
+                    if !arguments.iter().any(|(key, _)| key == &CborValue::Text("timeout".to_owned()))
             ));
             assert_eq!(parameters["required"], serde_json::json!(["command"]));
             found_shell |= register.tool.name == SHELL_TOOL_NAME;

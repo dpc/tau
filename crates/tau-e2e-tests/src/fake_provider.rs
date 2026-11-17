@@ -3922,20 +3922,17 @@ fn emit_shell_stream_step(
         ShellStreamStep::Start => (
             "stream-child",
             "shell",
-            vec![
-                (
-                    "command",
-                    CborValue::Text(format!(
-                        "{} stream-until-cancel",
-                        shell_quote(
-                            probe
-                                .to_str()
-                                .ok_or_else(|| ClientError::handler("non-UTF8 probe"))?
-                        )
-                    )),
-                ),
-                ("timeout", CborValue::Integer(90.into())),
-            ],
+            vec![(
+                "command",
+                CborValue::Text(format!(
+                    "{} stream-until-cancel",
+                    shell_quote(
+                        probe
+                            .to_str()
+                            .ok_or_else(|| ClientError::handler("non-UTF8 probe"))?
+                    )
+                )),
+            )],
         ),
         ShellStreamStep::Wait => ("stream-input-wait", "wait", vec![target()]),
         ShellStreamStep::Cancel => ("stream-cancel", "cancel", vec![target()]),
@@ -4077,10 +4074,7 @@ fn emit_parallel_shell_calls(
                 call_id,
                 name: ToolName::new("shell"),
                 tool_type: ToolType::Function,
-                arguments: cbor_map(vec![
-                    ("command", CborValue::Text(command)),
-                    ("timeout", CborValue::Integer(60.into())),
-                ]),
+                arguments: cbor_map(vec![("command", CborValue::Text(command))]),
                 raw_arguments_json: None,
                 responses_envelope: None,
             })

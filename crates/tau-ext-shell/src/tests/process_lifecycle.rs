@@ -245,10 +245,6 @@ fn shell_tool_enforced_read_only_mode_bind_mounts_cwd_read_only() {
             CborValue::Text("command".to_owned()),
             CborValue::Text("cat input.txt; touch created.txt".to_owned()),
         ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer(5.into()),
-        ),
     ]);
 
     let mut world = path_crate_tools_world::ShellWorld::real();
@@ -353,16 +349,10 @@ fn shell_tool_closed_stdin_provides_poll_visible_readiness() {
         "'{helper}' --ignored --exact tests::process_lifecycle::shell_tool_poll_stdin_helper \
          >/dev/null 2>&1 && printf 'after poll\\n'"
     );
-    let args = CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text(command),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer(2.into()),
-        ),
-    ]);
+    let args = CborValue::Map(vec![(
+        CborValue::Text("command".to_owned()),
+        CborValue::Text(command),
+    )]);
 
     let CommandOutcome::Finished(output) = run_command_live(
         &args,
@@ -676,11 +666,11 @@ fn shell_allowlist_denial_never_opens_vcr_state() {
     }
 }
 /// Ensures the default overlay bypasses a deterministic hostile pager, while
-/// the explicit opt-out exposes that pager and lets the normal timeout bound
-/// it.
+/// the explicit opt-out exposes that pager and needs cooperative cancellation.
 #[cfg(unix)]
 #[test]
 fn protected_pager_overlay_prevents_stall_and_opt_out_forfeits_guarantee() {
+    use std::io::Read;
     use std::os::unix::fs::PermissionsExt as _;
 
     let tempdir = TempDir::new().expect("tempdir");
@@ -697,16 +687,10 @@ fn protected_pager_overlay_prevents_stall_and_opt_out_forfeits_guarantee() {
         .expect("make hostile pager executable");
     let pager = pager.to_string_lossy();
     let command = "printf 'pager payload\\n' | \"$PAGER\"";
-    let args = CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text(command.to_owned()),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer(1.into()),
-        ),
-    ]);
+    let args = CborValue::Map(vec![(
+        CborValue::Text("command".to_owned()),
+        CborValue::Text(command.to_owned()),
+    )]);
     let protected: crate::config::ShellConfig = serde_json::from_value(serde_json::json!({
         "extra_env": { "PAGER": pager.as_ref() }
     }))
@@ -729,26 +713,38 @@ fn protected_pager_overlay_prevents_stall_and_opt_out_forfeits_guarantee() {
     );
     assert!(cbor_bool_field(&output.result, "timed_out").is_none());
 
+    let ready = tempdir.path().join("pager-ready");
+    assert!(
+        path_std_process::Command::new("mkfifo")
+            .arg(&ready)
+            .status()
+            .expect("fifo")
+            .success()
+    );
     let unprotected: crate::config::ShellConfig = serde_json::from_value(serde_json::json!({
         "non_interactive_pager": false,
-        "extra_env": { "PAGER": pager.as_ref() }
+        "extra_env": { "PAGER": pager.as_ref(), "TAU_TEST_PAGER_READY": ready.to_string_lossy() }
     }))
     .expect("parse opt-out config");
-    let CommandOutcome::Finished(output) = run_command_live(
+    let (cancel_tx, cancel_rx) = path_std_sync::mpsc::channel();
+    let controller = std::thread::spawn(move || {
+        fs::File::open(ready)
+            .expect("pager ready")
+            .read_exact(&mut [0u8])
+            .expect("pager consumed input");
+        cancel_tx.send(()).expect("cancel pager");
+    });
+    let CommandOutcome::Cancelled { .. } = run_command_live(
         &args,
         &unprotected,
         path_crate_tools_shell::ShellCommandMode::READ_WRITE_HIDDEN,
         false,
-        None,
+        Some(cancel_rx),
     )
     .expect("run opt-out pager probe") else {
-        panic!("expected finished opt-out shell outcome");
+        panic!("expected cancelled opt-out shell outcome");
     };
-    assert_eq!(cbor_bool_field(&output.result, "timed_out"), None);
-    assert_eq!(
-        cbor_map_text(&output.result, "termination_reason"),
-        Some("timeout")
-    );
+    controller.join().expect("controller");
 }
 
 #[test]
@@ -922,16 +918,10 @@ fn shell_working_directory_cannot_be_set_after_runtime_events() {
 
 #[test]
 fn shell_tool_multiline_display_uses_short_args_and_text_payload() {
-    let args = CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text("printf hello\nprintf world".to_owned()),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer(5.into()),
-        ),
-    ]);
+    let args = CborValue::Map(vec![(
+        CborValue::Text("command".to_owned()),
+        CborValue::Text("printf hello\nprintf world".to_owned()),
+    )]);
 
     let CommandOutcome::Finished(output) = run_command_live(
         &args,
@@ -960,16 +950,10 @@ fn shell_tool_multiline_display_uses_short_args_and_text_payload() {
 #[test]
 fn shell_tool_long_display_args_include_full_text_payload() {
     let command = "αβγδεζηθικλμνξοπρστυφχψω一二三四五六七八九十甲乙丙丁戊己庚辛壬癸";
-    let args = CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text(command.to_owned()),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer(5.into()),
-        ),
-    ]);
+    let args = CborValue::Map(vec![(
+        CborValue::Text("command".to_owned()),
+        CborValue::Text(command.to_owned()),
+    )]);
     let expected_args = "αβγδεζηθικλμνξοπρστυ┄一二三四五六七八九十甲乙丙丁戊己庚辛壬癸";
     let expected_payload = Some(tau_proto::ToolUsePayload::Text {
         text: command.to_owned(),
@@ -1497,40 +1481,79 @@ fn shell_tool_runs_in_requested_cwd() {
     assert!(cbor_map_text(&output.result, "cwd").is_none());
 }
 
-#[test]
-fn shell_tool_timeout_preserves_partial_output() {
-    let args = CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text("printf 'before\\n'; sleep 2; printf 'after\\n'".to_owned()),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer(1.into()),
-        ),
-    ]);
-
-    let CommandOutcome::Finished(output) = run_command_live(
-        &args,
+/// Run the production captured-output path so cancellation retains its
+/// available tail instead of using the deliberately final-only test adapter.
+#[cfg(unix)]
+fn run_captured_cancellable_shell(
+    arguments: &CborValue,
+    cancel_rx: path_std_sync::mpsc::Receiver<()>,
+) -> CommandOutcome {
+    let (tx, _rx) = path_std_sync::mpsc::channel();
+    let mut world = path_crate_tools_world::ShellWorld::real();
+    path_crate_tools_shell::run_command_cancellable_for_tool(
+        path_crate_tools_shell::ShellInvocation {
+            output_stream: Some(
+                path_crate_tools_shell::OutputStreamCapture::new(
+                    crate::Output::channel(tx),
+                    "cancel-fixture".into(),
+                    tau_proto::ToolName::new("shell"),
+                )
+                .expect("capture"),
+            ),
+            surface: path_crate_tools::ShellSurface::Generic,
+            call_id: "cancel-fixture",
+            arguments,
+            authorized_cwd: None,
+        },
         &path_crate_config::ShellConfig::default(),
         path_crate_tools_shell::ShellCommandMode::READ_WRITE_HIDDEN,
         false,
-        None,
+        Some(cancel_rx),
+        &mut world,
     )
-    .expect("timeout result") else {
-        panic!("expected finished shell outcome");
-    };
-    let output = *output;
-    assert_eq!(output.display.status, ToolUseStatus::Error);
-    assert_eq!(output.display.status_text, "timeout");
-    assert_eq!(cbor_map_text(&output.result, "output"), Some("out before"));
-    assert!(cbor_map_field(&output.result, "total_lines").is_none());
-    assert_eq!(cbor_bool_field(&output.result, "timed_out"), None);
-    assert!(cbor_int_field(&output.result, "timeout_secs").is_none());
-    assert_eq!(
-        cbor_map_text(&output.result, "termination_reason"),
-        Some("timeout")
+    .expect("captured shell")
+}
+
+/// An effective cooperative request preserves output already written by the
+/// child, without relying on an extension-owned execution timer.
+#[cfg(unix)]
+#[test]
+fn shell_tool_effective_cancel_preserves_partial_output() {
+    use std::io::Read;
+    let td = TempDir::new().expect("tempdir");
+    let ready = td.path().join("ready");
+    assert!(
+        path_std_process::Command::new("mkfifo")
+            .arg(&ready)
+            .status()
+            .expect("fifo")
+            .success()
     );
+    let (cancel_tx, cancel_rx) = path_std_sync::mpsc::channel();
+    let command = format!(
+        "printf 'before\\n'; printf R > '{}'; sleep 60; printf 'after\\n'",
+        ready.display()
+    );
+    let controller = std::thread::spawn(move || {
+        fs::File::open(ready)
+            .expect("ready")
+            .read_exact(&mut [0u8])
+            .expect("output written");
+        cancel_tx.send(()).expect("cancel");
+    });
+    let args = CborValue::Map(vec![(
+        CborValue::Text("command".to_owned()),
+        CborValue::Text(command),
+    )]);
+
+    let CommandOutcome::Cancelled { output } = run_captured_cancellable_shell(&args, cancel_rx)
+    else {
+        panic!("expected cancelled shell outcome");
+    };
+    controller.join().expect("controller");
+    let output = output.expect("partial output");
+    assert!(output.contains("before"));
+    assert!(!output.contains("after"));
 }
 
 /// Ensures a foreground model shell result does not wait for EOF from a
@@ -1538,16 +1561,10 @@ fn shell_tool_timeout_preserves_partial_output() {
 #[cfg(unix)]
 #[test]
 fn shell_tool_returns_after_foreground_exit_even_if_background_holds_output_endpoint() {
-    let args = CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text("(sleep 5; printf late) & printf early".to_owned()),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer(1.into()),
-        ),
-    ]);
+    let args = CborValue::Map(vec![(
+        CborValue::Text("command".to_owned()),
+        CborValue::Text("(sleep 5; printf late) & printf early".to_owned()),
+    )]);
 
     let started = path_std_time::Instant::now();
     let CommandOutcome::Finished(output) = run_command_live(
@@ -1628,11 +1645,12 @@ fn user_shell_returns_after_foreground_exit_even_if_background_holds_output_endp
     assert!(!finished.cancelled);
 }
 
-/// Ensures timeout returns after killing the foreground process group even when
-/// an escaped descendant retains an inherited stdout endpoint.
+/// Ensures cancellation returns after killing the foreground process group even
+/// when an escaped descendant retains an inherited stdout endpoint.
 #[cfg(unix)]
 #[test]
-fn shell_tool_timeout_returns_without_waiting_for_escaped_output_holder() {
+fn shell_tool_cancel_returns_without_waiting_for_escaped_output_holder() {
+    use std::io::Read;
     if !path_std_process::Command::new("sh")
         .arg("-c")
         .arg("command -v setsid >/dev/null")
@@ -1642,46 +1660,46 @@ fn shell_tool_timeout_returns_without_waiting_for_escaped_output_holder() {
         return;
     }
 
-    let args = CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text(
-                "setsid sh -c 'sleep 5; printf late' & printf early; sleep 5".to_owned(),
-            ),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer(1.into()),
-        ),
-    ]);
+    let td = TempDir::new().expect("tempdir");
+    let ready = td.path().join("ready");
+    assert!(
+        path_std_process::Command::new("mkfifo")
+            .arg(&ready)
+            .status()
+            .expect("fifo")
+            .success()
+    );
+    let command = format!(
+        "setsid sh -c 'sleep 5; printf late' & printf early; printf R > '{}'; sleep 60",
+        ready.display()
+    );
+    let (cancel_tx, cancel_rx) = path_std_sync::mpsc::channel();
+    let controller = std::thread::spawn(move || {
+        fs::File::open(ready)
+            .expect("ready")
+            .read_exact(&mut [0u8])
+            .expect("output written");
+        cancel_tx.send(()).expect("cancel");
+    });
+    let args = CborValue::Map(vec![(
+        CborValue::Text("command".to_owned()),
+        CborValue::Text(command),
+    )]);
 
     let started = path_std_time::Instant::now();
-    let CommandOutcome::Finished(result) = run_command_live(
-        &args,
-        &path_crate_config::ShellConfig::default(),
-        path_crate_tools_shell::ShellCommandMode::READ_WRITE_HIDDEN,
-        false,
-        None,
-    )
-    .expect("timeout result") else {
-        panic!("expected finished shell outcome");
+    let CommandOutcome::Cancelled { output } = run_captured_cancellable_shell(&args, cancel_rx)
+    else {
+        panic!("expected cancelled shell outcome");
     };
-    let result = *result;
+    controller.join().expect("controller");
     let elapsed = started.elapsed();
     assert!(
         elapsed < std::time::Duration::from_secs(2),
-        "escaped output holder delayed timeout result for {elapsed:?}"
+        "escaped output holder delayed cancellation for {elapsed:?}"
     );
-    assert_eq!(result.display.status, ToolUseStatus::Error);
-    assert_eq!(result.display.status_text, "timeout");
-    let output = cbor_map_text(&result.result, "output").expect("output");
-    assert_eq!(output, "out(no_nl) early");
+    let output = output.expect("output");
+    assert!(output.contains("early"));
     assert!(!output.contains("late"));
-    assert_eq!(cbor_bool_field(&result.result, "timed_out"), None);
-    assert_eq!(
-        cbor_map_text(&result.result, "termination_reason"),
-        Some("timeout")
-    );
 }
 
 #[test]
@@ -1714,96 +1732,6 @@ fn shell_tool_bounded_huge_output_reports_original_totals() {
 }
 
 #[test]
-fn shell_tool_timeout_zero_is_immediate_timeout() {
-    // A zero timeout is valid and means the child should be killed as soon as
-    // timeout accounting observes that it has not already exited.
-    let args = CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text("sleep 1".to_owned()),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer(0.into()),
-        ),
-    ]);
-
-    let CommandOutcome::Finished(output) = run_command_live(
-        &args,
-        &path_crate_config::ShellConfig::default(),
-        path_crate_tools_shell::ShellCommandMode::READ_WRITE_HIDDEN,
-        false,
-        None,
-    )
-    .expect("timeout result") else {
-        panic!("expected finished shell outcome");
-    };
-    let output = *output;
-    assert_eq!(output.display.status, ToolUseStatus::Error);
-    assert_eq!(output.display.status_text, "timeout");
-    assert_eq!(cbor_bool_field(&output.result, "timed_out"), None);
-    assert!(cbor_int_field(&output.result, "timeout_secs").is_none());
-    assert_eq!(
-        cbor_map_text(&output.result, "termination_reason"),
-        Some("timeout")
-    );
-}
-
-#[test]
-fn shell_tool_rejects_negative_timeout() {
-    // Negative durations cannot be represented by the runner; reject them
-    // explicitly instead of silently falling back to the default.
-    let args = CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text("printf should-not-run".to_owned()),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer((-1).into()),
-        ),
-    ]);
-
-    let error = run_command_live(
-        &args,
-        &path_crate_config::ShellConfig::default(),
-        path_crate_tools_shell::ShellCommandMode::READ_WRITE_HIDDEN,
-        false,
-        None,
-    )
-    .expect_err("timeout");
-    assert_eq!(
-        error.explanation(),
-        "argument `timeout` must be non-negative"
-    );
-}
-#[test]
-fn shell_tool_rejects_wrong_type_timeout() {
-    // The old lenient integer helper ignored wrong-type values, causing the
-    // default timeout to be used without telling the agent its request was bad.
-    let args = CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text("printf should-not-run".to_owned()),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Text("1".to_owned()),
-        ),
-    ]);
-
-    let error = run_command_live(
-        &args,
-        &path_crate_config::ShellConfig::default(),
-        path_crate_tools_shell::ShellCommandMode::READ_WRITE_HIDDEN,
-        false,
-        None,
-    )
-    .expect_err("timeout");
-    assert_eq!(error.explanation(), "argument `timeout` must be an integer");
-}
-
-#[test]
 fn shell_tool_rejects_wrong_type_cwd() {
     let args = CborValue::Map(vec![
         (
@@ -1832,16 +1760,10 @@ fn shell_tool_rejects_wrong_type_cwd() {
 fn shell_tool_reports_signal_termination_details() {
     // Regression coverage for signal deaths: shells killed by a signal do not
     // have an exit code, but Unix exposes the terminating signal separately.
-    let args = CborValue::Map(vec![
-        (
-            CborValue::Text("command".to_owned()),
-            CborValue::Text("kill -TERM $$".to_owned()),
-        ),
-        (
-            CborValue::Text("timeout".to_owned()),
-            CborValue::Integer(5.into()),
-        ),
-    ]);
+    let args = CborValue::Map(vec![(
+        CborValue::Text("command".to_owned()),
+        CborValue::Text("kill -TERM $$".to_owned()),
+    )]);
 
     let CommandOutcome::Finished(output) = run_command_live(
         &args,

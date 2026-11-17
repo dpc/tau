@@ -321,6 +321,7 @@ fn inspection_backpressured_configure_has_finite_deadline() {
 fn tool(name: &str, alias: Option<&str>) -> tau_proto::ToolRegistrationDeclared {
     serde_json::from_value(serde_json::json!({
         "tool": {
+            "cancellable": false,
             "name": name,
             "model_visible_name": alias,
             "tool_type": "function"

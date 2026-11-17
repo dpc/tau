@@ -565,7 +565,7 @@ fn corrupt_prepared_object_notice_omits_digest_and_path() {
     );
 }
 
-/// Once the producer has finished, a committed cancel request must still settle
+/// Once the producer has finished, a lifecycle cancel request must still settle
 /// harness verification once. Late I/O cannot revive it; completed roots may
 /// leak.
 #[test]
@@ -576,13 +576,25 @@ fn image_admission_cancel_request_settles_before_late_completion() {
     ] {
         let mut fixture = ImageFixture::new();
         let (result, _) = fixture.image("cancel-image");
+        fixture
+            .h
+            .enqueue_tool_cancellation(
+                &fixture.cid,
+                None,
+                ToolCallId::from("cancel-image"),
+                60,
+                None,
+            )
+            .expect("future explicit schedule");
         let pause = ImagePause::install(&mut fixture, cut);
         fixture.report(result);
         pause.wait();
-        fixture
-            .h
-            .publish_tool_cancel_request_for(&fixture.cid, None, ToolCallId::from("cancel-image"))
-            .expect("cancel");
+        fixture.h.publish_event(
+            Some(crate::harness::harness_connection_id()),
+            Event::ToolCancelRequest(tau_proto::ToolCancelRequest {
+                target_call_id: ToolCallId::from("cancel-image"),
+            }),
+        );
         let cancelled = |h: &Harness| {
             event_log_events(h).iter().filter(|event| matches!(
             event, Event::ToolCancelled(result) if result.call_id.as_str() == "cancel-image"
@@ -606,6 +618,77 @@ fn image_admission_cancel_request_settles_before_late_completion() {
             cut == ImageVerificationCut::Retained
         );
     }
+}
+
+/// Exact expiry provenance must survive interception independently of current
+/// schedule state. It cannot synthesize a terminal for an accepted image
+/// result.
+#[test]
+fn delayed_scheduled_expiry_does_not_cancel_image_admission() {
+    let mut fixture = ImageFixture::new();
+    let (result, _) = fixture.image("expiry-image");
+    let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Validated);
+    fixture.report(result);
+    pause.wait();
+    let _sink = connect_test_tool(&mut fixture.h, "expiry-interceptor");
+    fixture
+        .h
+        .handle_extension_event(
+            "expiry-interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::TOOL_CANCEL_REQUEST,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("interceptor");
+    // Exercise the effective publication seam after terminal custody changes.
+    // It must remain cooperative even if no live timer entry remains.
+    fixture
+        .h
+        .publish_scheduled_tool_cancel_request(ToolCallId::from("expiry-image"));
+    assert!(fixture.h.runtime_io.publication.pending_intercept.is_some());
+    fixture
+        .h
+        .handle_extension_event(
+            "expiry-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("commit effective request");
+    assert!(!event_log_events(&fixture.h).iter().any(|event| matches!(
+        event, Event::ToolCancelled(cancelled) if cancelled.call_id.as_str() == "expiry-image"
+    )));
+    pause.release();
+    fixture.complete();
+    assert_eq!(fixture.successes("expiry-image"), 1);
+}
+
+/// Explicit scheduled cancellation does not own this already-finished producer
+/// phase; the separate lifecycle cancellation oracle above remains unchanged.
+#[test]
+fn explicit_cancellation_rejects_finished_producer_during_image_admission() {
+    let mut fixture = ImageFixture::new();
+    let (result, _) = fixture.image("finished-producer");
+    let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Validated);
+    fixture.report(result);
+    pause.wait();
+    assert!(
+        fixture
+            .h
+            .publish_tool_cancel_request_for(
+                &fixture.cid,
+                None,
+                ToolCallId::from("finished-producer"),
+            )
+            .is_err()
+    );
+    assert!(fixture.h.next_tool_cancellation_deadline().is_none());
+    pause.release();
+    fixture.complete();
+    assert_eq!(fixture.successes("finished-producer"), 1);
 }
 
 /// Persistence pressure retains the verified exact terminal without repeating
