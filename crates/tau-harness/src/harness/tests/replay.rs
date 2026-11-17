@@ -3398,11 +3398,119 @@ fn extension_subscribe_announces_current_session_snapshot() {
     h.shutdown().expect("shutdown");
 }
 
+/// Live and attach projections agree that configured General and Timer
+/// prompts are discardable, while an already reserved length slot is retained
+/// at the user-cancel queue cut.
+#[test]
+fn live_and_attach_queue_projections_match_the_user_cancel_cut() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    seed_agent_thinking(&mut h, &cid, "queue-projection-owner");
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    connect_ready_configured_extension(
+        &mut h,
+        "requester",
+        "requester",
+        tau_proto::ClientKind::Tool,
+    );
+
+    let selector = EventSelector::Exact(tau_proto::EventName::AGENT_PROMPT_QUEUED);
+    let live = connect_test_tool(&mut h, "live-queue");
+    h.handle_extension_message(
+        &crate::test_connection_id("live-queue"),
+        TestMessage::Subscribe(Subscribe {
+            historical_selectors: vec![],
+            live_selectors: vec![selector.clone()],
+        }),
+    )
+    .expect("subscribe live");
+    drive_harness_until_history_complete(&mut h);
+    for activation_kind in [
+        tau_proto::InternalPromptActivationKind::InternalPrompt,
+        tau_proto::InternalPromptActivationKind::Timer,
+    ] {
+        h.handle_extension_event(
+            "requester",
+            TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
+                tau_proto::ExtInternalPromptSubmitRequest {
+                    delivery_delay: Some(Duration::ZERO),
+                    agent_id: agent_id.clone(),
+                    content: tau_proto::InternalPromptContent::Notice(
+                        tau_proto::ContextNotice::builder("ordinary internal"),
+                    ),
+                    ctx_id: None,
+                    activation_kind: Some(activation_kind),
+                },
+            )),
+        )
+        .expect("queue configured-extension request");
+    }
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .dispatch
+        .pending_prompts
+        .push_back(PendingPrompt::output_length_continuation());
+
+    let attached = connect_test_tool(&mut h, "attach-queue");
+    h.handle_extension_message(
+        &crate::test_connection_id("attach-queue"),
+        TestMessage::Subscribe(Subscribe {
+            historical_selectors: vec![selector],
+            live_selectors: Vec::new(),
+        }),
+    )
+    .expect("subscribe with queue already populated");
+    drive_harness_until_history_complete(&mut h);
+    let projected_queue = |sink: &Mutex<Vec<RoutedFrame>>| {
+        sink.lock()
+            .expect("sink")
+            .iter()
+            .filter_map(|routed| match peel_inner_event(&routed.frame) {
+                Some(Event::AgentPromptQueued(queued)) if queued.agent_id == agent_id => {
+                    Some(queued.clone())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let live = projected_queue(&live);
+    let attached = projected_queue(&attached);
+    assert_eq!(live.len(), 2);
+    assert_eq!(attached.len(), 3);
+    assert_eq!(live, attached[..2]);
+    assert!(
+        attached
+            .iter()
+            .all(|queued| queued.message_class.is_internal())
+    );
+    assert!(!live.iter().any(|queued| queued.retain_on_user_cancel));
+    assert!(attached[2].retain_on_user_cancel);
+
+    h.handle_cancel_prompt(
+        crate::harness::harness_connection_id(),
+        &tau_proto::UiCancelPrompt {
+            session_id: tau_proto::SessionId::parse("s1").expect("session id"),
+            target_agent_id: Some(agent_id),
+            agent_prompt_id: None,
+        },
+    );
+    let pending = &h.agent_runtime.agent_registry.agents[&cid]
+        .dispatch
+        .pending_prompts;
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].is_output_length_continuation());
+    h.shutdown().expect("shutdown");
+}
+
+/// Queue and recall records are process-local; persisting just part of their
+/// lifecycle could resurrect prompts that have already been dispatched or
+/// recalled.
 #[test]
 fn queued_and_recalled_prompt_lifecycle_is_not_durable() {
-    // Queue/recall state is process-local scheduler/UI state. Persisting only
-    // part of that lifecycle makes cold resume resurrect prompts that already
-    // dispatched or were recalled, so both events must remain transient.
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("start");
@@ -3417,6 +3525,7 @@ fn queued_and_recalled_prompt_lifecycle_is_not_durable() {
             agent_id: crate::parse_agent_id(&agent_id),
             text: "edit me".to_owned(),
             message_class: tau_proto::PromptMessageClass::User,
+            retain_on_user_cancel: false,
         }),
     );
     h.publish_event(
@@ -3474,6 +3583,7 @@ fn ui_observer_replays_requested_durable_facts_but_not_transient_progress() {
             agent_id: crate::parse_agent_id(&agent_id),
             text: "queued for reconnect".to_owned(),
             message_class: tau_proto::PromptMessageClass::User,
+            retain_on_user_cancel: false,
         }),
     );
     h.publish_event(

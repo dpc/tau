@@ -261,6 +261,9 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
     replacements clear it; older records fall back to canonical text.
 - **`agent.prompt_queued`** — A prompt arrived while the agent was busy and was
   queued instead of dispatched. Runtime UI state; not durable transcript truth.
+  Live and attach queue projections can mark a reserved output-length slot with
+  `retain_on_user_cancel: true`. Unmarked entries are discarded at the accepted
+  user-cancel queue cut. The bit says nothing about later dispatch or cleanup.
 - **`agent.prompt_steered`** — A previously queued prompt folded into an
   in-flight continuation as a steering user message rather than a fresh turn.
   Its immutable harness-owned `inference_activation` marker is true for

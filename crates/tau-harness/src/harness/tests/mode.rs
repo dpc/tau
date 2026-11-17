@@ -518,6 +518,7 @@ fn ephemeral_agent_traffic_is_suppressed_from_debug_log() {
             agent_id: agent_id.clone(),
             text: "published-debug-secret".to_owned(),
             message_class: tau_proto::PromptMessageClass::User,
+            retain_on_user_cancel: false,
         }),
     );
     h.publish_for_agent(

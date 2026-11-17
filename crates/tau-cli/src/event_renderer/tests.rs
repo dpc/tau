@@ -242,6 +242,7 @@ fn irrelevant_replay_facts_preserve_current_ui_state() {
             agent_id: agent.clone(),
             text: "still pending".to_owned(),
             message_class: tau_proto::PromptMessageClass::User,
+            retain_on_user_cancel: false,
         });
         renderer
             .resources
@@ -291,27 +292,39 @@ fn irrelevant_replay_facts_preserve_current_ui_state() {
     }
 }
 
-/// User cancellation arrives before termination and must retain its hidden
-/// output-length continuation while removing visible queued prompts.
+/// User cancellation keeps only the slot that the harness marked for retention,
+/// even when another hidden slot has identical text and message class.
 #[test]
-fn user_cancel_reconciliation_preserves_internal_queued_continuation() {
+fn user_cancel_reconciliation_preserves_only_reserved_queued_continuation() {
     let mut renderer = renderer_for_agent_id_tests();
     let agent = agent_id("main");
     let active_prompt_id = tau_proto::AgentPromptId::parse("active").expect("valid prompt id");
     renderer.selection.current_agent_id = Some(agent.clone());
     renderer.selection.displayed_agent_id = Some(agent.clone());
-    for (text, message_class) in [
-        ("ordinary before", tau_proto::PromptMessageClass::User),
+    for (text, message_class, retain_on_user_cancel) in [
+        (
+            "ordinary before",
+            tau_proto::PromptMessageClass::User,
+            false,
+        ),
         (
             tau_proto::OUTPUT_LENGTH_CONTINUATION_INSTRUCTION,
             tau_proto::PromptMessageClass::Internal,
+            false,
         ),
-        ("ordinary after", tau_proto::PromptMessageClass::User),
+        (
+            tau_proto::OUTPUT_LENGTH_CONTINUATION_INSTRUCTION,
+            tau_proto::PromptMessageClass::Internal,
+            true,
+        ),
+        ("timer", tau_proto::PromptMessageClass::Internal, false),
+        ("ordinary after", tau_proto::PromptMessageClass::User, false),
     ] {
         renderer.handle_agent_prompt_queued(&tau_proto::AgentPromptQueued {
             agent_id: agent.clone(),
             text: text.to_owned(),
             message_class,
+            retain_on_user_cancel,
         });
     }
     renderer
@@ -338,6 +351,7 @@ fn user_cancel_reconciliation_preserves_internal_queued_continuation() {
         tau_proto::PromptMessageClass::Internal
     );
     assert!(queued.id.is_none());
+    assert!(queued.retain_on_user_cancel);
 }
 
 /// Marked side-agent preemption finishes its provider before termination and
@@ -352,6 +366,7 @@ fn marked_preemption_reconciliation_preserves_the_whole_queue() {
         agent_id: agent.clone(),
         text: tau_proto::OUTPUT_LENGTH_CONTINUATION_INSTRUCTION.to_owned(),
         message_class: tau_proto::PromptMessageClass::Internal,
+        retain_on_user_cancel: true,
     });
     let preempted_prompt_id =
         tau_proto::AgentPromptId::parse("preempted").expect("valid prompt id");
@@ -359,6 +374,7 @@ fn marked_preemption_reconciliation_preserves_the_whole_queue() {
         agent_id: agent.clone(),
         text: "retained after preemption".to_owned(),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     });
     renderer
         .watches
@@ -402,15 +418,21 @@ fn ordinary_preemption_reconciliation_clears_all_target_queue_slots() {
     renderer.selection.current_agent_id = Some(target.clone());
     renderer.selection.displayed_agent_id = Some(target.clone());
 
-    for (text, message_class) in [
+    for (text, message_class, retain_on_user_cancel) in [
         (
-            "first stale internal",
+            tau_proto::OUTPUT_LENGTH_CONTINUATION_INSTRUCTION,
             tau_proto::PromptMessageClass::Internal,
+            true,
         ),
-        ("discarded visible", tau_proto::PromptMessageClass::User),
         (
-            "second stale internal",
+            "discarded visible",
+            tau_proto::PromptMessageClass::User,
+            false,
+        ),
+        (
+            "ordinary internal",
             tau_proto::PromptMessageClass::Internal,
+            false,
         ),
     ] {
         renderer.handle(&tau_proto::Event::AgentPromptQueued(
@@ -418,6 +440,7 @@ fn ordinary_preemption_reconciliation_clears_all_target_queue_slots() {
                 agent_id: target.clone(),
                 text: text.to_owned(),
                 message_class,
+                retain_on_user_cancel,
             },
         ));
     }
@@ -426,6 +449,7 @@ fn ordinary_preemption_reconciliation_clears_all_target_queue_slots() {
             agent_id: other.clone(),
             text: "other agent remains queued".to_owned(),
             message_class: tau_proto::PromptMessageClass::Internal,
+            retain_on_user_cancel: false,
         },
     ));
     let blocks_before_cancellation = visible_block_count(&mut renderer);
@@ -475,6 +499,7 @@ fn ordinary_preemption_reconciliation_clears_all_target_queue_slots() {
             agent_id: target.clone(),
             text: fresh_text.to_owned(),
             message_class: tau_proto::PromptMessageClass::User,
+            retain_on_user_cancel: false,
         },
     ));
     renderer.handle(&tau_proto::Event::AgentPromptSubmitted(
@@ -529,6 +554,7 @@ fn untargeted_cancel_reconciliation_is_a_noop() {
         agent_id: agent,
         text: "still queued".to_owned(),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     });
 
     renderer.handle(&tau_proto::Event::UiCancelPrompt(
@@ -773,6 +799,7 @@ fn promoted_submitted_prompt_retains_the_queued_raw_text_allocation() {
         agent_id: agent_id("main"),
         text: "[link](https://tau-agent.dev/) Zażółć".to_owned(),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     };
     renderer.handle_agent_prompt_queued(&queued);
     let queued_pointer = renderer
@@ -928,6 +955,7 @@ fn presentation_mutation_eligibility_excludes_hidden_and_no_change_folds() {
             agent_id: agent_id(agent),
             text: "prompt".to_owned(),
             message_class,
+            retain_on_user_cancel: false,
         })
     };
 
@@ -979,6 +1007,7 @@ fn disabled_presentation_trace_bypasses_registration_seam() {
             agent_id: agent_id("visible"),
             text: "prompt".to_owned(),
             message_class: tau_proto::PromptMessageClass::User,
+            retain_on_user_cancel: false,
         }),
         tau_proto::UnixMicros::new(1),
         RendererDeliveryId::new(1),
@@ -1288,6 +1317,7 @@ fn presentation_mutation_eligibility_covers_every_canonical_fold() {
         agent_id: agent_id("visible"),
         text: "prompt".to_owned(),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     });
     let submitted = tau_proto::Event::AgentPromptSubmitted(AgentPromptSubmitted {
         internal_content: None,

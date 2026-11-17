@@ -4742,7 +4742,7 @@ pub struct AgentPromptSubmitted {
     pub ctx_id: Option<String>,
 }
 
-/// The harness queued a user prompt because the agent is busy.
+/// The harness queued a prompt because the agent cannot dispatch it yet.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentPromptQueued {
     /// Agent whose queue owns the prompt.
@@ -4753,6 +4753,10 @@ pub struct AgentPromptQueued {
     /// text.
     #[serde(default)]
     pub message_class: PromptMessageClass,
+    /// Whether the harness retains this reserved slot at the user-cancel
+    /// queue cut. This does not describe later dispatch or terminal cleanup.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub retain_on_user_cancel: bool,
 }
 
 /// The harness recalled a previously queued user prompt for editing.

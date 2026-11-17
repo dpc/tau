@@ -8,8 +8,9 @@ use crate::renderer_handle::RendererHandle;
 
 /// Returns whether the exact queue front is the user projection for `text`.
 ///
-/// Queue records lack provenance, so only their front entry can establish that
-/// a submitted or steered prompt is the user projection to promote.
+/// Queue records lack submission provenance, so only their front entry can
+/// establish that a submitted or steered prompt is the user projection to
+/// promote.
 pub(super) fn user_front_matches(
     queued_user_blocks: &VecDeque<QueuedUserBlock>,
     text: &str,
@@ -22,11 +23,11 @@ pub(super) fn user_front_matches(
 /// Reconciles queued projections with the cancellation path for the exact
 /// prompt.
 ///
-/// Cancellation before termination is user cancellation and retains hidden
-/// internal continuations. Termination before cancellation is side-agent
-/// preemption: an unmarked owner loses its whole harness queue, while the
-/// completion-before-termination marker identifies the queue-retaining marked
-/// owner path.
+/// Cancellation before termination is user cancellation and retains only the
+/// harness-marked reserved queue slots. Termination before cancellation is
+/// side-agent preemption: an unmarked owner loses its whole harness queue,
+/// while the completion-before-termination marker identifies the
+/// queue-retaining marked owner path.
 pub(super) fn reconcile(
     cancel: &tau_proto::UiCancelPrompt,
     watches: &WatchActivityState,
@@ -51,7 +52,7 @@ pub(super) fn reconcile(
     }
     let mut removed_block_ids = Vec::new();
     queued_user_blocks.retain(|queued| {
-        if queued.message_class.is_internal() && !terminated {
+        if queued.retain_on_user_cancel && !terminated {
             return true;
         }
         removed_block_ids.extend(queued.id);

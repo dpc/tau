@@ -495,6 +495,7 @@ impl Harness {
                 None,
                 Event::AgentPromptQueued(AgentPromptQueued {
                     agent_id: crate::parse_agent_id(agent_id),
+                    retain_on_user_cancel: prompt.is_output_length_continuation(),
                     text: prompt.text,
                     message_class: prompt.message_class,
                 }),
@@ -543,6 +544,7 @@ impl Harness {
                 None,
                 Event::AgentPromptQueued(AgentPromptQueued {
                     agent_id: crate::parse_agent_id(agent_id),
+                    retain_on_user_cancel: prompt.is_output_length_continuation(),
                     text: prompt.text,
                     message_class: prompt.message_class,
                 }),

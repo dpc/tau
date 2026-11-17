@@ -526,6 +526,7 @@ fn bootstrap_prompt_debug_sensitivity_is_exact_through_interception() {
             agent_id: agent_id.clone(),
             text: ordinary_queued.to_owned(),
             message_class: tau_proto::PromptMessageClass::User,
+            retain_on_user_cancel: false,
         }),
     );
     let ordinary_submitted = "LATER-ORDINARY-SUBMITTED-12d0";

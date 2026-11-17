@@ -58,6 +58,7 @@ fn bootstrap_prompt_sensitivity_is_narrow_and_content_free() {
         agent_id: tau_proto::AgentId::parse("bootstrap-agent").expect("agent id"),
         text: secret.to_owned(),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     });
 
     log.log_published_event(None, &event, UnixMicros::now())

@@ -323,6 +323,7 @@ fn rewritten_submitted_initial_failure_preserves_newer_queue() {
         text: ":skill expand-me".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
         internal_content: None,
@@ -342,6 +343,7 @@ fn rewritten_submitted_initial_failure_preserves_newer_queue() {
         text: "ordinary B".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
         request_id: "create-rewritten".into(),

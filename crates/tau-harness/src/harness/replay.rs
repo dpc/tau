@@ -667,6 +667,7 @@ impl Harness {
                             agent_id: agent_id.clone(),
                             text: prompt.text.clone(),
                             message_class: prompt.message_class,
+                            retain_on_user_cancel: prompt.is_output_length_continuation(),
                         })
                     })
                     .collect::<Vec<_>>()

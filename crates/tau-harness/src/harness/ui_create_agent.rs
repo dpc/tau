@@ -466,6 +466,7 @@ impl Harness {
                 None,
                 Event::AgentPromptQueued(AgentPromptQueued {
                     agent_id: agent_id.clone(),
+                    retain_on_user_cancel: prompt.is_output_length_continuation(),
                     text: prompt.text,
                     message_class: prompt.message_class,
                 }),

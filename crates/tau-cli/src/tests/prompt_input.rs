@@ -54,6 +54,7 @@ fn rejected_prompt_replaces_queued_marker_with_actionable_failure() {
         text: "prompt without providers".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     sync(&handle);
     let redraw_wakes = handle.redraw_request_count();
@@ -94,6 +95,7 @@ fn prompt_failure_and_rejection_remove_queued_markers_in_fifo_order() {
             text: text.into(),
             agent_id: agent_id("main"),
             message_class: tau_proto::PromptMessageClass::User,
+            retain_on_user_cancel: false,
         }));
     }
 
@@ -124,21 +126,32 @@ fn prompt_failure_and_rejection_remove_queued_markers_in_fifo_order() {
 fn targeted_cancel_reconciles_only_existing_ordinary_queue_for_target_agent() {
     let (_term, handle, vt) = setup(100, 24);
     let mut renderer = marker_test_renderer(handle.clone());
+    for text in ["internal message", "timer notice"] {
+        renderer.handle(&Event::AgentPromptQueued(AgentPromptQueued {
+            text: text.into(),
+            agent_id: agent_id("main"),
+            message_class: tau_proto::PromptMessageClass::Internal,
+            retain_on_user_cancel: false,
+        }));
+    }
     renderer.handle(&Event::AgentPromptQueued(AgentPromptQueued {
         text: "main stale A".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptQueued(AgentPromptQueued {
         text: "main stale B".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.switch_agent(agent_id("worker"));
     renderer.handle(&Event::AgentPromptQueued(AgentPromptQueued {
         text: "worker unaffected".into(),
         agent_id: agent_id("worker"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.switch_agent(agent_id("main"));
 
@@ -156,9 +169,17 @@ fn targeted_cancel_reconciles_only_existing_ordinary_queue_for_target_agent() {
         text: "main queued later".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     sync(&handle);
     assert!(vt.screen_contains(100, "main queued later (queued)"));
+    renderer.handle(&Event::AgentPromptRejected(AgentPromptRejected {
+        agent_id: agent_id("main"),
+        message_class: tau_proto::PromptMessageClass::User,
+        message: "No provider models are available.".into(),
+    }));
+    sync(&handle);
+    assert!(!vt.screen_contains(100, "main queued later (queued)"));
 
     renderer.switch_agent(agent_id("worker"));
     sync(&handle);
@@ -1051,6 +1072,7 @@ fn queued_prompt_uses_composing_marker() {
         text: "queued marker check".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     sync(&handle);
 
@@ -1083,6 +1105,7 @@ fn hidden_agent_prompt_failure_preserves_visible_queue() {
         text: "visible queued".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::UiCreateAgentResult(
         tau_proto::UiCreateAgentResult {
@@ -1098,6 +1121,7 @@ fn hidden_agent_prompt_failure_preserves_visible_queue() {
         text: "hidden queued".into(),
         agent_id: agent_id("hidden"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
 
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
@@ -1123,6 +1147,7 @@ fn broadcast_only_initial_prompt_failure_removes_queue_marker() {
         text: "initial from another UI".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
         request_id: "other-ui-create".into(),
@@ -1157,6 +1182,7 @@ fn submitted_initial_prompt_failure_preserves_newer_queue() {
         text: "initial A".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
         internal_content: None,
@@ -1176,6 +1202,7 @@ fn submitted_initial_prompt_failure_preserves_newer_queue() {
         text: "ordinary B".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
         request_id: "create-a".into(),
@@ -1209,11 +1236,13 @@ fn internal_initial_prompt_failure_preserves_visible_queue() {
         text: "internal A".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::Internal,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptQueued(AgentPromptQueued {
         text: "ordinary B".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
         request_id: "create-internal".into(),
@@ -1240,6 +1269,7 @@ fn queued_prompt_elides_at_layout_without_changing_authoritative_text() {
         text: text.into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     sync(&handle);
     let queued = vt.screen_text(32).join("\n");
@@ -1743,6 +1773,7 @@ fn queued_prompt_from_old_agent_does_not_steal_no_agent_selection() {
         text: "queued old-agent prompt".into(),
         agent_id: tau_proto::AgentId::parse("old-agent").expect("agent id"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
         delivery_delay: None,
@@ -1804,6 +1835,7 @@ fn queued_prompt_selects_agent_from_empty_state() {
         text: "queued live-agent prompt".into(),
         agent_id: tau_proto::AgentId::parse("live-agent").expect("agent id"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     sync(&handle);
 
@@ -2422,6 +2454,7 @@ fn queued_prompt_then_late_ui_submit_advances_without_duplicate() {
         text: "late echo".into(),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     sync(&handle);
     let redraw_wakes = handle.redraw_request_count();
@@ -2469,6 +2502,7 @@ fn queued_prompt_steered_promotes_without_duplicate() {
         text: "folded queued prompt".into(),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     sync(&handle);
     assert!(
@@ -2527,6 +2561,7 @@ fn extension_steering_does_not_promote_matching_queued_user_prompt() {
         text: "queued extension collision".into(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
         internal_content: None,
@@ -2573,6 +2608,7 @@ fn nonfront_queued_match_remains_a_message_without_consuming_the_front_prompt() 
                 text: text.to_owned(),
                 agent_id: agent_id("main"),
                 message_class: tau_proto::PromptMessageClass::User,
+                retain_on_user_cancel: false,
             }));
         }
         renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
@@ -2608,6 +2644,7 @@ fn submitted_human_prompt_promotes_matching_front_queue_before_start() {
         text: text.to_owned(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     sync(&handle);
     let redraw_wakes = handle.redraw_request_count();
@@ -2823,6 +2860,7 @@ fn queued_prompt_does_not_replace_dispatched_same_text() {
         text: "repeat".into(),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     sync(&handle);
 

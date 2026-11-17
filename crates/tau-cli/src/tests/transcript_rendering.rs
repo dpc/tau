@@ -3517,6 +3517,7 @@ fn mixed_live_activity_blocks_keep_category_and_internal_order() {
                 text: text.to_owned(),
                 agent_id: agent_id("parent_1"),
                 message_class: tau_proto::PromptMessageClass::User,
+                retain_on_user_cancel: false,
             }));
         }
         if tools_arrive_first {
@@ -4717,6 +4718,7 @@ fn queued_prompt_renders_after_first_completes() {
         text: "second".into(),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     sync(&handle);
     assert!(
@@ -4822,6 +4824,7 @@ fn three_queued_prompts_render_sequentially() {
                 text: format!("msg-{i}"),
                 agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
                 message_class: tau_proto::PromptMessageClass::User,
+                retain_on_user_cancel: false,
             }));
         }
     }
@@ -5014,6 +5017,7 @@ fn three_prompts_during_streaming_all_render_correctly() {
         text: "hi".into(),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&Event::UiPromptSubmitted(UiPromptSubmitted {
         delivery_delay: None,
@@ -5029,6 +5033,7 @@ fn three_prompts_during_streaming_all_render_correctly() {
         text: "hi".into(),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
 
     // More streaming updates (multi-line, like a real LLM).

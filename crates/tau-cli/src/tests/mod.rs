@@ -692,6 +692,7 @@ fn render_submitted_prompt_projections(theme: tau_themes::Theme) -> VtWriter {
         text: "promoted queued prompt".to_owned(),
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
     }));
     renderer.handle(&ui_prompt("promoted queued prompt"));
     renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {

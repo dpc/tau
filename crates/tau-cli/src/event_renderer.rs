@@ -157,6 +157,8 @@ struct QueuedUserBlock {
     text: String,
     /// User/internal class needed to match the broadcast lifecycle FIFO.
     message_class: tau_proto::PromptMessageClass,
+    /// Harness-owned retention at the user-cancel queue cut.
+    retain_on_user_cancel: bool,
 }
 
 /// Shared state needed by renderer-owned selection changes to retarget prompt
@@ -6979,6 +6981,7 @@ impl EventRenderer {
                     id: None,
                     text: queued.text.clone(),
                     message_class: queued.message_class,
+                    retain_on_user_cancel: queued.retain_on_user_cancel,
                 });
             return;
         }
@@ -7019,12 +7022,13 @@ impl EventRenderer {
                 id: Some(queued_id),
                 text: queued.text.clone(),
                 message_class: queued.message_class,
+                retain_on_user_cancel: queued.retain_on_user_cancel,
             });
     }
 
     /// Reconciles queued-prompt projections after targeted cancellation.
     ///
-    /// User cancellation retains hidden internal continuations. Ordinary
+    /// User cancellation retains only harness-marked queue slots. Ordinary
     /// side-agent preemption clears every queued class, while marked side-agent
     /// preemption retains the queue and is identified by lifecycle ordering.
     fn handle_ui_cancel_prompt(&mut self, cancel: &tau_proto::UiCancelPrompt) {

@@ -5,6 +5,38 @@ use ciborium::value as path_ciborium_value;
 
 use super::*;
 
+/// Older queue frames omit the retention bit; only an explicitly marked slot
+/// should survive the user-cancel queue cut.
+#[test]
+fn queued_prompt_retention_defaults_false_on_wire() {
+    let ordinary = AgentPromptQueued {
+        agent_id: agent_id("worker"),
+        text: "ordinary internal work".to_owned(),
+        message_class: PromptMessageClass::Internal,
+        retain_on_user_cancel: false,
+    };
+    let json = serde_json::to_value(&ordinary).expect("encode ordinary queue frame");
+    assert!(json.get("retain_on_user_cancel").is_none());
+    assert_eq!(
+        serde_json::from_value::<AgentPromptQueued>(json).expect("decode without retention bit"),
+        ordinary
+    );
+
+    let retained = AgentPromptQueued {
+        retain_on_user_cancel: true,
+        ..ordinary.clone()
+    };
+    for frame in [ordinary, retained] {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&frame, &mut bytes).expect("encode queue frame");
+        assert_eq!(
+            ciborium::from_reader::<AgentPromptQueued, _>(bytes.as_slice())
+                .expect("decode queue frame"),
+            frame
+        );
+    }
+}
+
 /// Ordinary prompts have no summary transaction; omission must remain semantic
 /// absence rather than forcing callers to invent an admission clock.
 #[test]
@@ -1980,6 +2012,7 @@ fn representative_events() -> Vec<Event> {
             agent_id: agent_id("engineer_abcd1234"),
             text: "queued".to_owned(),
             message_class: PromptMessageClass::User,
+            retain_on_user_cancel: false,
         }),
         Event::AgentPromptRecalled(AgentPromptRecalled {
             agent_id: agent_id("engineer_abcd1234"),
@@ -6354,6 +6387,7 @@ fn event_defaults_to_persist_separates_live_only_and_durable_kinds() {
             agent_id: agent_id("worker"),
             text: "queued".to_owned(),
             message_class: PromptMessageClass::User,
+            retain_on_user_cancel: false,
         }),
         Event::AgentPromptRecalled(AgentPromptRecalled {
             agent_id: agent_id("worker"),
