@@ -20,16 +20,10 @@ function job_lint() {
     if ! ast-grep test --config sgconfig.yml; then
       selfci step fail
     fi
-    if ! .config/ast-grep/test-rust-struct-field-limit.sh; then
-      selfci step fail
-    fi
     if ! .config/ast-grep/test-debug-assert-acknowledgments.sh; then
       selfci step fail
     fi
     if ! .config/ast-grep/test-path-filters.sh; then
-      selfci step fail
-    fi
-    if ! .config/selfci/test-rust-physical-line-limit.sh; then
       selfci step fail
     fi
     if ! python3 .config/selfci/test-orchestration.py; then
@@ -38,17 +32,17 @@ function job_lint() {
   fi
 
   selfci step start "ast-grep scan" --deadline-warn 1m --deadline-fail 90s
-  if ! ast-grep scan --error --off=limit-rust-struct-fields --config sgconfig.yml; then
+  if ! ast-grep scan --error --config sgconfig.yml; then
     selfci step fail
   fi
   if ! .config/ast-grep/check-debug-assert-acknowledgments.sh; then
     selfci step fail
   fi
-  if ! .config/ast-grep/check-rust-struct-field-limit.py; then
+  if ! flakebox-enforce-rust-struct-field-limit --max-fields 30; then
     selfci step fail
   fi
   selfci step start "Rust physical line limit" --deadline-warn 1m --deadline-fail 90s
-  if ! .config/selfci/check-rust-physical-line-limit.sh; then
+  if ! flakebox-enforce-rust-physical-line-limit --max-lines 10000; then
     selfci step fail
   fi
 

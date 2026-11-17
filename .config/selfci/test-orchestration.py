@@ -26,6 +26,7 @@ if os.environ.get("FAIL_COMMAND") in (
     "packages" if args == [".config/selfci/check-crates-io-packages.py"] else "",
     "duplicates" if ".#ci.crapDuplicates" in args else "",
     "infra" if args[:1] == ["test"] and name == "ast-grep" else "",
+    name if name.startswith("flakebox-enforce-") else "",
 ) and os.environ.get("FAIL_COMMAND"):
     sys.exit(1)
 if name == "nix" and args[:1] == ["develop"]:
@@ -46,6 +47,7 @@ def run_job(job, full=False, failure="", source=None, infra=False):
         # Direct repository helpers must be inert too, not just PATH commands.
         commands = set(re.findall(r"if ! (\.[^\s;]+)", script))
         commands.update(("selfci", "python3", "cargo", "treefmt", "ast-grep", "nix"))
+        commands.update(re.findall(r"if ! (flakebox-enforce-[^\s;]+)", script))
         for command in commands:
             target = directory / command
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -73,7 +75,8 @@ class Orchestration(unittest.TestCase):
     def test_routing(self):
         # Inventory recorded before relocation: preserve every command, argument,
         # warning and order except the relocated duplicate inventory, opt-in
-        # checker fixtures, pre-release checks, and the removed Nix preflight.
+        # checker fixtures, Flakebox checker migration, pre-release checks, and
+        # the removed Nix preflight.
         # Hard deadlines are additive policy, not changes to the gate routing.
         baseline = {}
         for line in (ROOT / "orchestration-before.jsonl").read_text().splitlines():
@@ -101,13 +104,17 @@ class Orchestration(unittest.TestCase):
                         expected = (
                             lint[:1] + lint[3:5]
                             + [["check-debug-assert-acknowledgments.sh"]]
-                            + lint[6:7] + lint[9:10] + lint[11:12] + lint[14:] + duplicates
+                            + [["flakebox-enforce-rust-struct-field-limit", "--max-fields", "30"]]
+                            + lint[9:10]
+                            + [["flakebox-enforce-rust-physical-line-limit", "--max-lines", "10000"]]
+                            + lint[14:] + duplicates
                         )
+                        expected[2] = ["ast-grep", "scan", "--error", "--config", "sgconfig.yml"]
                         if infra:
                             fixtures = (
                                 [["selfci", "step", "start", "test infrastructure regressions",
                                   "--deadline-warn", "1m"]]
-                                + lint[2:3] + lint[5:6] + lint[7:9] + lint[10:11]
+                                + lint[2:3] + lint[7:9]
                                 + [["python3", ".config/selfci/test-orchestration.py"]]
                             )
                             expected[1:1] = fixtures
@@ -128,6 +135,16 @@ class Orchestration(unittest.TestCase):
                 result, trace = run_job("lint", full, "duplicates")
                 # SelfCI records failure independently of the shell exit:
                 # the existing dev-shell dispatch does not enable errexit.
+                self.assertEqual(trace.count(["selfci", "step", "fail"]), 1)
+
+    def test_flakebox_checker_failures(self):
+        for checker in (
+            "flakebox-enforce-rust-struct-field-limit",
+            "flakebox-enforce-rust-physical-line-limit",
+        ):
+            with self.subTest(checker=checker):
+                result, trace = run_job("lint", failure=checker)
+                self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(trace.count(["selfci", "step", "fail"]), 1)
 
     def test_infrastructure_failures_are_opt_in(self):
