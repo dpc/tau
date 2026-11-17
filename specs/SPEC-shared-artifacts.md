@@ -164,8 +164,10 @@ Artifact transfer bytes remain outside event logs.
 External file presentation preserves original bytes and safe explicit names.
 For directory filenames, append `.tar.zst` to the recorded basename or a safe
 generated fallback; leave stored metadata unchanged. Regular file presentation
-preserves safe recorded filenames. Clipboard inference supplies useful suffixes
-when no usable recorded filename exists.
+preserves safe recorded filenames. Without a usable recorded filename, both
+imports and copied files can use known media suffixes without changing artifact
+identity; copied files use a timestamp from the export operation, not the
+artifact's stored metadata.
 
 Finalization publishes complete originals and explicit metadata atomically,
 synchronizing files and publication directories before a successful descriptor.
@@ -259,9 +261,10 @@ Shell `import` normalizes a bare key, plain URI, or Markdown autolink, verifies 
 download, and returns kind, private path, payload size and recorded MIME when
 present. A safe filename becomes a mode-0600 child inside a fresh mode-0700
 `tau-artifact-*` directory. Missing, unsafe or unusable filenames fall back to a
-generic private file. The returned file kind/path is separate from ownership of
-its private parent, which is removed on failure or cancellation before successful
-result publication. Directory extraction layout remains unchanged.
+generic private file with a media-based suffix. The returned file kind/path is
+separate from ownership of its private parent, which is removed on failure or
+cancellation before successful result publication. Directory extraction layout
+remains unchanged.
 These tools never expose harness store paths or original bytes through
 model text; import and inspection do not renew age.
 

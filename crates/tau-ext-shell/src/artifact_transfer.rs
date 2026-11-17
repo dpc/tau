@@ -851,9 +851,15 @@ fn prepare_import_with_limit(
     })
 }
 
-fn write_private_temp(bytes: &[u8], cancel: &AtomicBool) -> Result<RetainedTemp, String> {
+fn write_private_temp(
+    bytes: &[u8],
+    cancel: &AtomicBool,
+    mime: Option<&str>,
+) -> Result<RetainedTemp, String> {
+    let extension = hints::import_extension(bytes, mime);
     let mut temp = tempfile::Builder::new()
         .prefix("tau-artifact-")
+        .suffix(&format!(".{extension}"))
         .tempfile()
         .map_err(|error| format!("failed to create private import file: {error}"))?;
     #[cfg(unix)]
@@ -904,9 +910,9 @@ fn write_import(
     } else {
         let mut temp = if let Some(name) = identity.filename().filter(|name| safe_import_name(name))
         {
-            write_named_temp(bytes, cancel, name)?
+            write_named_temp(bytes, cancel, name, identity.mime_type())?
         } else {
-            write_private_temp(bytes, cancel)?
+            write_private_temp(bytes, cancel, identity.mime_type())?
         };
         temp.mime_type = identity.mime_type().map(str::to_owned);
         Ok(temp)
@@ -925,7 +931,12 @@ fn safe_import_name(name: &str) -> bool {
 }
 
 /// Creates a named mode-0600 file inside a fresh private mode-0700 parent.
-fn write_named_temp(bytes: &[u8], cancel: &AtomicBool, name: &str) -> Result<RetainedTemp, String> {
+fn write_named_temp(
+    bytes: &[u8],
+    cancel: &AtomicBool,
+    name: &str,
+    mime: Option<&str>,
+) -> Result<RetainedTemp, String> {
     let parent = tempfile::Builder::new()
         .prefix("tau-artifact-")
         .tempdir()
@@ -947,7 +958,7 @@ fn write_named_temp(bytes: &[u8], cancel: &AtomicBool, name: &str) -> Result<Ret
     // An unusable basename is metadata, not a reason to lose the payload.
     let mut file = match options.open(&path) {
         Ok(file) => file,
-        Err(_) => return write_private_temp(bytes, cancel),
+        Err(_) => return write_private_temp(bytes, cancel, mime),
     };
     file.write_all(bytes)
         .and_then(|()| file.sync_all())

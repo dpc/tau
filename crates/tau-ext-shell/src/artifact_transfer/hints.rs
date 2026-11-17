@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Chooses a suffix for an unnamed import without changing its metadata.
+pub(super) fn import_extension(bytes: &[u8], mime: Option<&str>) -> &'static str {
+    mime.and_then(tau_artifact::filename_extension)
+        .or_else(|| {
+            let inferred = tau_client::ArtifactMedia::select(bytes, None).ok()?;
+            tau_artifact::filename_extension(&inferred.mime)
+        })
+        .unwrap_or("bin")
+}
+
 /// Returns an explicit bounded declaration, otherwise an extension hint.
 pub(super) fn export_mime(invoke: &ToolStarted, filename: Option<&str>) -> Option<String> {
     tau_proto::cbor_text_field(&invoke.arguments, "mime_type")

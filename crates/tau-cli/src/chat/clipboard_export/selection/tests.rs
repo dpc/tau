@@ -1,5 +1,13 @@
+use tau_proto::ArtifactKey;
+
 use super::super::command::Command;
 use super::*;
+
+const BASENAME: &str = "clipboard-paste-2026-03-04_05_06_07";
+
+fn started_at() -> jiff::Timestamp {
+    "2026-03-04T05:06:07.987Z".parse().expect("fixed time")
+}
 
 /// Uses a valid content address without depending on the artifact store.
 fn key() -> ArtifactKey {
@@ -10,10 +18,10 @@ fn key() -> ArtifactKey {
 fn select(options: &str, bytes: &[u8]) -> Result<Selection, &'static str> {
     let command = Command::parse(&format!("{} {options}", key()))?;
     Selection::select(
-        &command.key,
         command.mode,
         bytes,
         &tau_proto::ArtifactIdentity::LegacyPayload,
+        started_at(),
     )
 }
 
@@ -22,10 +30,7 @@ fn assert_file(options: &str, bytes: &[u8], suffix: &str) {
     let Selection::File(name) = select(options, bytes).expect("selected file") else {
         panic!("expected copied file")
     };
-    assert_eq!(
-        name.as_str(),
-        format!("artifact-{}.{suffix}", "a".repeat(24))
-    );
+    assert_eq!(name.as_str(), format!("{BASENAME}.{suffix}"));
 }
 
 /// Ordinary complete UTF-8 stays text, including source/HTML/SVG, while binary
@@ -132,6 +137,56 @@ fn overrides_remain_literal_and_authoritative() {
     assert!(select("--raw --mime text/plain;charset=utf-8", b"\xff").is_err());
 }
 
+/// An unsafe recorded name falls back to the fixed command timestamp. Verified
+/// metadata helps name files without making automatic or raw text exports
+/// files.
+#[test]
+fn recorded_media_names_only_generated_files() {
+    for (filename, mime, bytes, expected) in [
+        (
+            None,
+            "Text/Markdown; charset=UTF-8",
+            b"# Heading".as_slice(),
+            format!("{BASENAME}.md"),
+        ),
+        (
+            Some("../unsafe"),
+            "audio/wav",
+            b"\0",
+            format!("{BASENAME}.wav"),
+        ),
+        (
+            Some("notes"),
+            "text/markdown",
+            b"# Heading",
+            "notes".to_owned(),
+        ),
+        (None, "image/png", b"%PDF-", format!("{BASENAME}.pdf")),
+    ] {
+        let identity =
+            tau_proto::ArtifactIdentity::metadata(filename.map(str::to_owned), Some(mime.into()))
+                .expect("verified metadata shape");
+        let Selection::File(name) =
+            Selection::select(Mode::File(None), bytes, &identity, started_at())
+                .expect("copied file")
+        else {
+            panic!("expected copied file")
+        };
+        assert_eq!(name.as_str(), expected);
+    }
+
+    let identity = tau_proto::ArtifactIdentity::metadata(None, Some("text/markdown".into()))
+        .expect("unnamed Markdown");
+    for mode in [Mode::Auto, Mode::Raw(None)] {
+        let Selection::Raw(media) =
+            Selection::select(mode, b"# Heading", &identity, started_at()).expect("raw text")
+        else {
+            panic!("expected raw text")
+        };
+        assert!(media.plain_alias);
+    }
+}
+
 /// Verified directory metadata selects an ordinary .tar.zst copied file without
 /// changing stored basenames; regular archives and explicit names remain
 /// literal.
@@ -148,11 +203,8 @@ fn directory_archives_use_metadata_and_standard_names() {
             Some("transcripts.tar.zst"),
             "transcripts.tar.zst.tar.zst".to_owned(),
         ),
-        (
-            Some("../unsafe"),
-            format!("artifact-{}.tar.zst", "a".repeat(24)),
-        ),
-        (None, format!("artifact-{}.tar.zst", "a".repeat(24))),
+        (Some("../unsafe"), format!("{BASENAME}.tar.zst")),
+        (None, format!("{BASENAME}.tar.zst")),
     ] {
         let identity = tau_proto::ArtifactIdentity::metadata(
             basename.map(str::to_owned),
@@ -162,7 +214,8 @@ fn directory_archives_use_metadata_and_standard_names() {
         for options in ["", "--file"] {
             let command = Command::parse(&format!("{} {options}", key())).expect("export command");
             let Selection::File(name) =
-                Selection::select(&key(), command.mode, &bytes, &identity).expect("directory file")
+                Selection::select(command.mode, &bytes, &identity, started_at())
+                    .expect("directory file")
             else {
                 panic!("directory must be a copied file")
             };
@@ -171,13 +224,15 @@ fn directory_archives_use_metadata_and_standard_names() {
         let command = Command::parse(&format!("{} --file --name custom.archive", key()))
             .expect("named file command");
         let Selection::File(name) =
-            Selection::select(&key(), command.mode, &bytes, &identity).expect("explicit file")
+            Selection::select(command.mode, &bytes, &identity, started_at())
+                .expect("explicit file")
         else {
             panic!("explicit copied file")
         };
         assert_eq!(name.as_str(), "custom.archive");
         let Selection::Raw(media) =
-            Selection::select(&key(), Mode::Raw(None), &bytes, &identity).expect("raw selection")
+            Selection::select(Mode::Raw(None), &bytes, &identity, started_at())
+                .expect("raw selection")
         else {
             panic!("raw override")
         };
@@ -189,7 +244,7 @@ fn directory_archives_use_metadata_and_standard_names() {
         Some("application/zstd".into()),
     )
     .expect("ordinary archive identity");
-    let Selection::File(name) = Selection::select(&key(), Mode::Auto, &bytes, &file_identity)
+    let Selection::File(name) = Selection::select(Mode::Auto, &bytes, &file_identity, started_at())
         .expect("ordinary archive selection")
     else {
         panic!("regular compressed file")

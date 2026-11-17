@@ -89,8 +89,9 @@ No options or filename are needed:
 - Otherwise complete strict UTF-8 without control characters (except TAB/LF/CR)
   becomes ordinary `text/plain;charset=utf-8`, with a `text/plain` alias.
   HTML, SVG, JSON and source code remain plain text, not active formats.
-- Copied files preserve safe recorded basenames. Without one, unknown binary
-  data receives a `.bin` extension; ordinary zstd receives `.zst`.
+- Copied files preserve safe recorded basenames. Without one, a known recorded
+  MIME can refine the filename suffix when there is no recognized binary
+  signature. Unknown binary data receives `.bin`; ordinary zstd receives `.zst`.
 
 These bounded header guesses are not media validation. MP4 recognition checks
 only a complete `ftyp` box of at most 512 bytes for `mp41`/`mp42` brands; other
@@ -122,8 +123,9 @@ target in another application.
 
 Use `:artifact-to-clipboard KEY --file` to offer a real file for pasting into a
 local file manager, even for text or an image. Automatic binary exports use this
-same file path. The default basename is `artifact-<24-digit artifact key>.<extension>`
-(for example `.pdf`, `.png`, `.txt`, or `.bin` when unknown).
+same file path. Without a usable recorded name, Tau uses
+`clipboard-paste-YYYY-MM-DD_HH_MM_SS.<extension>` (UTC at the start of the export),
+for example `clipboard-paste-2026-03-04_05_06_07.txt`.
 Choose a name with `--file --name "quarterly report.pdf"`; single quotes also
 work. Quotes group the whole name literally, without shell expansion or escape
 syntax. Names must be 1–255 UTF-8 bytes, not `.` or `..`, and contain no path
@@ -217,8 +219,10 @@ Tau directory bundles are automatically extracted as described below.
 
 Import restores a safe recorded basename inside a fresh mode-0700 private
 directory, for example `/tmp/tau-artifact-LMrKmo/example.txt`. Missing, unsafe or
-unusable names fall back to a generic private file. Metadata is hash-bound and
-immutable, not proof of media validity. Same bytes with different names or MIME
+unusable names fall back to `tau-artifact-<random>.<extension>`, using a known
+MIME suffix when available, `.txt` for recognizable text, or `.bin` for unknown
+bytes. Metadata is hash-bound and immutable, not proof of media validity.
+Same bytes with different names or MIME
 have different identities; there is no first/last-writer policy. Historical
 payload-only artifacts remain readable but cannot recover missing metadata.
 Protocol 22.0 requires a coordinated rebuild of configured peers.

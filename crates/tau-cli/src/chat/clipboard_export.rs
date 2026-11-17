@@ -35,6 +35,8 @@ struct Export {
     key: ArtifactKey,
     /// Explicit or automatic clipboard intent resolved after download.
     mode: command::Mode,
+    /// Fixed export time for a generated clipboard filename.
+    started_at: jiff::Timestamp,
     /// Terminal reservation captured before any asynchronous work.
     token: u64,
     /// Destination attachment, never a second terminal output owner.
@@ -142,6 +144,7 @@ impl ClipboardExport {
             .export = Some(Export {
             key,
             mode,
+            started_at: jiff::Timestamp::now(),
             token,
             term,
         });
@@ -236,7 +239,12 @@ impl ClipboardExport {
                 export.term.clipboard_export_live(export.token)
             })
             .and_then(|(bytes, identity)| {
-                match selection::Selection::select(&export.key, export.mode, &bytes, &identity)? {
+                match selection::Selection::select(
+                    export.mode,
+                    &bytes,
+                    &identity,
+                    export.started_at,
+                )? {
                     selection::Selection::File(name) => export
                         .term
                         .supply_clipboard_file_export(export.token, bytes, &name)

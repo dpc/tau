@@ -53,6 +53,33 @@ pub fn is_zstd(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x28\xb5\x2f\xfd")
 }
 
+/// Returns a known suffix (without the dot) for artifact file presentation.
+///
+/// Media parameters do not affect the suffix. This fixed mapping neither
+/// validates media nor derives filesystem components from metadata.
+pub fn filename_extension(mime: &str) -> Option<&'static str> {
+    let kind = mime.split(';').next()?.trim().to_ascii_lowercase();
+    Some(match kind.as_str() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "application/pdf" => "pdf",
+        "text/plain" => "txt",
+        "text/markdown" => "md",
+        "application/zip" => "zip",
+        "application/gzip" => "gz",
+        "application/zstd" => "zst",
+        "application/vnd.rar" => "rar",
+        "audio/mpeg" => "mp3",
+        "application/ogg" => "ogg",
+        "audio/wav" => "wav",
+        "video/avi" => "avi",
+        "video/mp4" => "mp4",
+        _ => return None,
+    })
+}
+
 /// Names a directory's archive file within the artifact basename limit.
 ///
 /// The caller supplies a basename, not a path, and validates it for its target

@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use tau_proto::ArtifactIdentity;
+
 use super::*;
 use crate::display::ErrorExplanation;
 
@@ -127,6 +129,10 @@ fn named_imports_restore_metadata_and_clean_private_parents() {
         let temp = write_import(b"same", &cancel, limits, &identity)
             .expect("import unsafe filename using anonymous path");
         assert!(temp.cleanup_parent.is_none(), "{name:?}");
+        assert_eq!(
+            temp.path().extension().and_then(|ext| ext.to_str()),
+            Some("txt")
+        );
         assert_eq!(temp.mime_type, None);
     }
 }
@@ -758,7 +764,7 @@ fn import_write_budget_rejects_bytes_above_aggregate_limit() {
 #[test]
 fn cancelled_private_temp_write_returns_no_path() {
     let cancelled = AtomicBool::new(true);
-    assert!(write_private_temp(b"original", &cancelled).is_err());
+    assert!(write_private_temp(b"original", &cancelled, None).is_err());
 }
 
 /// Export can preserve an explicit declaration even when the extension differs;
@@ -802,12 +808,21 @@ fn export_artifact_media_hints_preserve_explicit_claims_and_bound_them() {
 #[test]
 fn import_temp_names_remain_unique_and_private() {
     let cancel = AtomicBool::new(false);
-    let a = write_private_temp(b"same", &cancel).expect("first");
-    let b = write_private_temp(b"same", &cancel).expect("second");
+    let identity = ArtifactIdentity::metadata(None, Some("text/plain;charset=utf-8".into()))
+        .expect("clipboard text metadata");
+    let a = write_import(b"same", &cancel, Default::default(), &identity).expect("first");
+    let b = write_import(b"same", &cancel, Default::default(), &identity).expect("second");
     let a_path = a.path.as_ref().expect("path");
     let b_path = b.path.as_ref().expect("path");
     assert_ne!(a_path, b_path);
     for path in [a_path, b_path] {
+        assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("txt"));
+        assert!(
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .expect("generated basename is UTF-8")
+                .starts_with("tau-artifact-")
+        );
         assert_eq!(fs::read(path).expect("bytes"), b"same");
         #[cfg(unix)]
         {
@@ -817,6 +832,33 @@ fn import_temp_names_remain_unique_and_private() {
                 0o600
             );
         }
+    }
+}
+
+/// Missing names do not erase known media or change the original, and
+/// unrecognized media cannot inject arbitrary filename suffixes.
+#[test]
+fn unnamed_imports_use_known_suffixes_without_rewriting_mime() {
+    for (mime, bytes, extension) in [
+        (Some("text/markdown"), b"# Heading".as_slice(), "md"),
+        (Some("audio/wav"), b"\0", "wav"),
+        (None, b"legacy text", "txt"),
+        (Some("application/custom"), b"\0", "bin"),
+    ] {
+        let identity = ArtifactIdentity::metadata(None, mime.map(str::to_owned)).expect("identity");
+        let temp = write_import(
+            bytes,
+            &AtomicBool::new(false),
+            Default::default(),
+            &identity,
+        )
+        .expect("unnamed import");
+        assert_eq!(
+            temp.path().extension().and_then(|ext| ext.to_str()),
+            Some(extension)
+        );
+        assert_eq!(temp.mime_type.as_deref(), mime);
+        assert_eq!(fs::read(temp.path()).expect("bytes"), bytes);
     }
 }
 

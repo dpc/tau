@@ -2,7 +2,6 @@
 
 use tau_cli_term::ClipboardFileName;
 use tau_client::ArtifactMedia;
-use tau_proto::ArtifactKey;
 
 use super::command::Mode;
 
@@ -16,12 +15,13 @@ pub(super) enum Selection {
 
 impl Selection {
     /// Resolves explicit intent first. Verified recorded basenames can name
-    /// files, but never influence media inference or authorize a path.
+    /// files, and recorded media may refine a generated suffix without
+    /// influencing export mode or authorizing a path.
     pub(super) fn select(
-        key: &ArtifactKey,
         mode: Mode,
         bytes: &[u8],
         identity: &tau_proto::ArtifactIdentity,
+        started_at: jiff::Timestamp,
     ) -> Result<Self, &'static str> {
         let mode = match mode {
             Mode::Raw(Some(mime)) => {
@@ -40,19 +40,42 @@ impl Selection {
         if matches!(mode, Mode::Raw(_)) || (matches!(mode, Mode::Auto) && native && !directory) {
             return Ok(Self::Raw(media));
         }
-        let digest = tau_proto::artifact_digest(key).expect("validated artifact key");
         let recorded = identity
             .filename()
             .filter(|name| ClipboardFileName::new((*name).to_owned()).is_ok());
-        let name = if directory {
-            tau_artifact::directory_filename(recorded.unwrap_or(&format!("artifact-{digest}")))
-        } else {
-            recorded
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("artifact-{digest}.{}", extension(&media.mime)))
+        let name = match (recorded, directory) {
+            (Some(name), false) => name.to_owned(),
+            (Some(name), true) => tau_artifact::directory_filename(name),
+            (None, _) => {
+                let suffix = if directory {
+                    "tar.zst"
+                } else {
+                    file_extension(&media, identity.mime_type())
+                };
+                format!(
+                    "clipboard-paste-{}.{suffix}",
+                    started_at.strftime("%Y-%m-%d_%H_%M_%S")
+                )
+            }
         };
         ClipboardFileName::new(name).map(Self::File)
     }
+}
+
+/// Recognized binary signatures keep their suffix. A known media claim can
+/// refine a plain-text or unknown-binary fallback, but does not change the
+/// bytes.
+fn file_extension(media: &ArtifactMedia, recorded_mime: Option<&str>) -> &'static str {
+    let inferred = tau_artifact::filename_extension(&media.mime);
+    if !media.plain_alias
+        && let Some(suffix) = inferred
+    {
+        return suffix;
+    }
+    recorded_mime
+        .and_then(tau_artifact::filename_extension)
+        .or(inferred)
+        .unwrap_or("bin")
 }
 
 /// Existing image/PDF and complete-buffer text inference plus a small set of
@@ -115,28 +138,6 @@ fn mp4_mime(bytes: &[u8]) -> Option<&'static str> {
         .enumerate()
         .any(|(index, brand)| index != 1 && matches!(brand, b"mp41" | b"mp42"))
         .then_some("video/mp4")
-}
-
-/// Only recognized local declarations get a suffix; unknown bytes remain .bin.
-fn extension(mime: &str) -> &'static str {
-    match mime {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "application/pdf" => "pdf",
-        "text/plain;charset=utf-8" => "txt",
-        "application/zip" => "zip",
-        "application/gzip" => "gz",
-        "application/zstd" => "zst",
-        "application/vnd.rar" => "rar",
-        "audio/mpeg" => "mp3",
-        "application/ogg" => "ogg",
-        "audio/wav" => "wav",
-        "video/avi" => "avi",
-        "video/mp4" => "mp4",
-        _ => "bin",
-    }
 }
 
 #[cfg(test)]
