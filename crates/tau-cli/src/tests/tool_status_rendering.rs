@@ -6133,25 +6133,58 @@ fn status_clear_response_removes_live_thinking_block() {
 }
 
 /// Real harness retries use a fresh prompt ID. Their backoff notice must stay
-/// visible while waiting, then disappear when that successor starts, both live
-/// and when reconstructing history. Late failed-attempt updates cannot revive
+/// visible while waiting, then disappear when that successor starts. Filter
+/// the harness fixture through production chat selectors so both live and
+/// restored backoff need the actual predecessor link. Late status cannot revive
 /// it.
 #[test]
 fn recovered_provider_retry_status_does_not_survive_successor() {
     let temp = tempfile::TempDir::new().expect("tempdir");
     let outcome = tau_test_support::run_causal_quota_fixture(temp.path().join("state"))
         .expect("causal quota fixture");
-    for (replay, hidden) in [(false, false), (false, true), (true, false), (true, true)] {
+    let tau_proto::HarnessInputMessage::Subscribe(subscription) =
+        crate::ui_client::chat_subscribe_message()
+    else {
+        panic!("chat subscription must produce Subscribe");
+    };
+    let failed = outcome
+        .events
+        .iter()
+        .find_map(|event| match event {
+            Event::ProviderAttemptFailed(failed) => Some(failed),
+            _ => None,
+        })
+        .expect("fixture must have a committed retry");
+    let retry_update_index = outcome
+        .events
+        .iter()
+        .position(|event| {
+            matches!(event, Event::ProviderResponseUpdated(update)
+                if update.agent_prompt_id == failed.agent_prompt_id
+                    && update.status.as_ref().is_some_and(|status| status.retry.is_some()))
+        })
+        .expect("fixture must publish a backoff notice");
+    for (restored, hidden) in [(false, false), (false, true), (true, false), (true, true)] {
         let (_term, handle, vt) = setup(120, 50);
         let mut renderer = EventRenderer::new(
             handle.clone(),
             tau_cli_term::CompletionData::new(),
             cli_test_theme(),
         );
-        let mut successor = None;
-        let mut retry_update = None;
+        let mut displayed = false;
         let mut recovered = false;
         for (index, event) in outcome.events.iter().enumerate() {
+            // On restart the retry plan comes from replay, but the harness
+            // republishes the current backoff notice as a live update.
+            let replay = restored && index < retry_update_index;
+            let selectors = if replay {
+                &subscription.historical_selectors
+            } else {
+                &subscription.live_selectors
+            };
+            if !selectors.contains(&tau_proto::EventSelector::Exact(event.name())) {
+                continue;
+            }
             if replay {
                 renderer.handle_replay_socket_delivery(
                     event,
@@ -6163,35 +6196,31 @@ fn recovered_provider_retry_status_does_not_survive_successor() {
             }
             sync(&handle);
             match event {
-                Event::ProviderAttemptFailed(failed) => {
-                    successor = Some(failed.retry.successor_agent_prompt_id.clone());
+                Event::ProviderResponseUpdated(update) if index == retry_update_index => {
                     renderer.switch_agent(failed.agent_id.clone());
                     sync(&handle);
-                }
-                Event::ProviderResponseUpdated(update)
-                    if update.status.as_ref().is_some_and(|s| s.retry.is_some()) =>
-                {
                     assert!(
                         vt.screen_contains(120, "retrying"),
-                        "replay={replay}, update={update:?}, screen={:?}",
+                        "restored={restored}, update={update:?}, screen={:?}",
                         vt.screen_text(120)
                     );
-                    retry_update = Some(event.clone());
+                    displayed = true;
                     if hidden {
                         renderer.switch_agent(agent_id("unrelated"));
                     }
                 }
                 Event::AgentPromptStarted(started)
-                    if Some(&started.agent_prompt_id) == successor.as_ref() =>
+                    if started.agent_prompt_id == failed.retry.successor_agent_prompt_id =>
                 {
+                    assert!(displayed, "the backoff notice must have been displayed");
                     renderer.switch_agent(started.agent_id.clone());
                     sync(&handle);
                     assert!(
                         !vt.screen_contains(120, "retrying"),
-                        "replay={replay}, screen={:?}",
+                        "restored={restored}, hidden={hidden}, screen={:?}",
                         vt.screen_text(120)
                     );
-                    renderer.handle(retry_update.as_ref().expect("backoff was displayed"));
+                    renderer.handle(&outcome.events[retry_update_index]);
                     sync(&handle);
                     assert!(!vt.screen_contains(120, "retrying"));
                     recovered = true;

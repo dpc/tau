@@ -413,6 +413,9 @@ pub(crate) fn chat_subscription_selectors() -> Vec<EventSelector> {
         EventSelector::Exact(E::SESSION_SHUTDOWN),
         EventSelector::Exact(E::SESSION_AGENT_UNLOADED),
         EventSelector::Exact(E::PROVIDER_PROMPT_SUBMITTED),
+        // The durable failure links a transient retry notice to the exact
+        // successor that retires it, including after replay of a parked retry.
+        EventSelector::Exact(E::PROVIDER_ATTEMPT_FAILED),
         EventSelector::Exact(E::PROVIDER_RESPONSE_UPDATED),
         EventSelector::Exact(E::PROVIDER_RESPONSE_FINISHED),
         // Model tool progress shown in generic ToolUseState blocks.
