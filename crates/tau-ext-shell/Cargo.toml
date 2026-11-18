@@ -36,7 +36,6 @@ globset.workspace = true
 grep-regex.workspace = true
 grep-searcher.workspace = true
 ignore.workspace = true
-image.workspace = true
 libc.workspace = true
 mime_guess.workspace = true
 regex.workspace = true
@@ -61,6 +60,7 @@ rustix-openpty.workspace = true
 rustix-v1 = { workspace = true, features = ["alloc", "fs", "pty", "termios"] }
 
 [dev-dependencies]
+image.workspace = true
 serde_yaml_ng.workspace = true
 tau-core.workspace = true
 [[bin]]

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eou pipefail
+export CARGO_TERM_QUIET=true
 
 # Standard CI must not build Tau product Rust code in release profiles, directly or
 # transitively, including TAU_CI_FULL. See specs/GATE-selfci-no-rust-release-builds.md.

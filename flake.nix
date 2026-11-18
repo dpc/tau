@@ -324,14 +324,21 @@
         multiBuild = (flakeboxLib.craneMultiBuild { }) (
           craneLib':
           let
+            ciProfile = craneLib'.cargoProfile == "ci";
             craneLib = craneLib'.overrideArgs {
               pname = projectName;
               src = buildSrc;
               nativeBuildInputs = [ ];
-              env.RUSTDOCFLAGS = "-D warnings";
-              env.SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+              env = {
+                RUSTDOCFLAGS = "-D warnings";
+                SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+              }
+              // pkgs.lib.optionalAttrs ciProfile {
+                CARGO_TERM_QUIET = "true";
+              };
             };
             workspaceBuildCommand = "cargo build --profile $CARGO_PROFILE --locked --workspace --all-targets";
+            workspaceCheckCommand = "cargo check --profile $CARGO_PROFILE --locked --workspace";
             workspaceDocsCommand = "cargo doc --profile $CARGO_PROFILE --workspace --locked --no-deps";
           in
           rec {
@@ -339,9 +346,12 @@
             # normal-build and check-mode dependency artifacts.
             workspaceDeps = craneLib.buildDepsOnly {
               pname = "${projectName}-workspace";
+              # Crane replaces workspace sources with stubs here. Lint the
+              # actual workspace below rather than reporting unused stub dependencies.
+              env = pkgs.lib.optionalAttrs ciProfile { CARGO_BUILD_WARNINGS = "allow"; };
               buildPhaseCargoCommand = ''
                 ${workspaceBuildCommand}
-                cargo check --profile $CARGO_PROFILE --workspace --locked
+                ${workspaceCheckCommand}
               '';
               cargoBuildCommand = "dontuse";
               cargoCheckCommand = "dontuse";
@@ -353,7 +363,12 @@
             workspace = craneLib.mkCargoDerivation {
               pname = "${projectName}-workspace";
               cargoArtifacts = workspaceDeps;
-              buildPhaseCargoCommand = workspaceBuildCommand;
+              buildPhaseCargoCommand =
+                (pkgs.lib.optionalString ciProfile ''
+                  # Test targets can mask dependencies that belong in dev-dependencies.
+                  CARGO_BUILD_WARNINGS=deny ${workspaceCheckCommand}
+                '')
+                + workspaceBuildCommand;
               doCheck = false;
             };
 
@@ -698,6 +713,8 @@
 
         devShells = flakeboxLib.mkShells {
           channel = "stable";
+          # Use CARGO_TERM_QUIET=false cargo ... to restore progress output.
+          CARGO_TERM_QUIET = "true";
           NEXTEST_SHOW_PROGRESS = "none";
           NEXTEST_STATUS_LEVEL = "none";
           packages = [

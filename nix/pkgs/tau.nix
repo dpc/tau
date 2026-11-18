@@ -48,6 +48,10 @@ let
       "dpc-tau"
     ];
 
+    env = lib.optionalAttrs (buildType == "debug") {
+      CARGO_TERM_QUIET = "true";
+    };
+
     nativeBuildInputs = [
       bbe
       pkg-config
