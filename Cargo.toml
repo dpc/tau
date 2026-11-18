@@ -263,6 +263,14 @@ debug = false
 # changed to "line-tables-only" for more useful workspace panic traces.
 debug = false
 
+# Use `cargo build --profile debuginfo` to include symbols for workspace crates and dependencies.
+[profile.debuginfo]
+debug = true
+inherits = "dev"
+
+[profile.debuginfo.package."*"]
+debug = true
+
 [profile.ci]
 debug = false
 incremental = false
