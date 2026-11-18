@@ -875,6 +875,7 @@ fn replayed_session_agent_loaded_restores_workdir_context_and_ready() {
     writer
         .write_frame(&HarnessOutputMessage::deliver(Event::AgentReplayComplete(
             tau_proto::AgentReplayComplete {
+                timer_presets_pending: false,
                 agent_id: agent_id.clone(),
                 session_id: Some(
                     "s1".parse::<tau_proto::SessionId>()
@@ -950,6 +951,7 @@ fn live_loaded_existing_agent_uses_replayed_workdir_before_ready() {
     writer
         .write_frame(&HarnessOutputMessage::deliver(Event::AgentReplayComplete(
             tau_proto::AgentReplayComplete {
+                timer_presets_pending: false,
                 agent_id: agent_id.clone(),
                 session_id: Some(
                     "s1".parse::<tau_proto::SessionId>()
@@ -1016,6 +1018,7 @@ fn live_loaded_agent_defaults_workdir_after_replay_boundary_without_metadata() {
     writer
         .write_frame(&HarnessOutputMessage::deliver(Event::AgentReplayComplete(
             tau_proto::AgentReplayComplete {
+                timer_presets_pending: false,
                 agent_id: agent_id.clone(),
                 session_id: Some(
                     "s1".parse::<tau_proto::SessionId>()
@@ -1086,6 +1089,7 @@ fn live_loaded_agent_does_not_default_workdir_after_replay_error() {
     runtime
         .handle_event(
             Event::AgentReplayComplete(tau_proto::AgentReplayComplete {
+                timer_presets_pending: false,
                 agent_id: agent_id.clone(),
                 session_id: Some(
                     "s1".parse::<tau_proto::SessionId>()
@@ -1180,6 +1184,7 @@ fn malformed_workdir_metadata_does_not_wedge_context_ready() {
     writer
         .write_frame(&HarnessOutputMessage::deliver(Event::AgentReplayComplete(
             tau_proto::AgentReplayComplete {
+                timer_presets_pending: false,
                 agent_id: agent_id.clone(),
                 session_id: Some(
                     "s1".parse::<tau_proto::SessionId>()
@@ -1327,6 +1332,7 @@ fn targeted_user_shell_runs_from_agent_workdir() {
     writer
         .write_event(&Event::AgentReplayComplete(
             tau_proto::AgentReplayComplete {
+                timer_presets_pending: false,
                 session_id: Some("session-1".parse().expect("session")),
                 agent_id: agent_id.clone(),
                 error: None,

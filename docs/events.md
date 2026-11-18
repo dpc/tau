@@ -211,6 +211,12 @@ membership journal, not a transcript.
   `session.replay_complete.main_agent_id` carries the optional canonical main
   independently of runtime eligibility. `session.agent_loaded.main` binds that
   ID; the harness rejects ordinary unload or replacement of bound main.
+- **`agent.timer_presets_applied`** — A durable main-agent timer installation.
+  The standard timer extension folds it in journal order with ordinary timer
+  operations. If `agent.replay_complete.timer_presets_pending` is true, it waits
+  for installation before firing restored timers. A definitive append rejection
+  sends live-only `agent.timer_presets_abandoned` instead and releases those timers.
+  The harness withholds both tags from 28.0 peers, including prefix interceptors.
 
 Historical load/unload facts are not transcript history. On reconnect/resume the
 harness announces the current loaded-agent snapshot, then replays each loaded

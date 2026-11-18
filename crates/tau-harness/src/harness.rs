@@ -2950,6 +2950,8 @@ impl Harness {
                     .to_owned(),
             ));
         }
+        let timer_stop = (!self.config.accepted_harness_settings.timers.is_empty())
+            .then(tau_proto::UnixMicros::now);
         let _published = self.publish_current_session_shutdown();
         self.quiesce_synchronized_publications_for_shutdown();
         self.send_remote_shutdown_disconnects();
@@ -3079,7 +3081,11 @@ impl Harness {
                     .store
                     .managed_persistence_leases(session_id.as_str()),
             );
-            if let Err(error) = owner.release(&leases, Duration::from_secs(5)) {
+            if let Err(error) = owner.release_at_session_shutdown(
+                &leases,
+                Duration::from_secs(5),
+                timer_stop.filter(|_| first_error.is_none()),
+            ) {
                 owner.fail_stop();
                 if first_error.is_none() {
                     first_error = Some(HarnessError::Participant(format!(
@@ -3311,6 +3317,9 @@ impl Harness {
                         return Ok(ClientMessageDisposition::CloseAfterReply);
                     }
                 };
+                self.runtime_io
+                    .bus
+                    .set_protocol_version(client_id, hello.protocol_version);
                 let socket_connection = self
                     .runtime_io
                     .bus

@@ -2770,6 +2770,21 @@ impl Harness {
                 let rejected_activation_index = capacity_full
                     .then_some(activation_next_prompt_index_before_append)
                     .flatten();
+                if let Event::AgentTimerPresetsApplied(applied) = &event {
+                    self.session_runtime.publishing_timer_presets = false;
+                    self.session_runtime.retry_timer_presets = capacity_full;
+                    if !capacity_full {
+                        self.session_runtime.pending_timer_presets.clear();
+                        self.runtime_io.bus.publish(HarnessOutputMessage::deliver(
+                            Event::AgentTimerPresetsAbandoned(
+                                tau_proto::timer_preset::AgentTimerPresetsAbandoned {
+                                    session_id: applied.session_id.clone(),
+                                    agent_id: applied.agent_id.clone(),
+                                },
+                            ),
+                        ));
+                    }
+                }
                 commit_timing.result = CommitEventTimingResult::SemanticPersistError;
                 if let Some(timing) = prompt_acceptance.take() {
                     timing.finish(PromptAcceptanceTerminal::SemanticAdmissionRejected);

@@ -2197,6 +2197,7 @@ fn representative_events() -> Vec<Event> {
             key: "cwd".into(),
         }),
         Event::AgentReplayComplete(AgentReplayComplete {
+            timer_presets_pending: false,
             agent_id: agent_id("engineer_abcd1234"),
             session_id: Some(test_session_id("s1")),
             error: None,
@@ -2402,6 +2403,17 @@ fn representative_events() -> Vec<Event> {
             query_id: "query-1".to_owned(),
             text: "looks good".to_owned(),
             error: None,
+        }),
+        Event::AgentTimerPresetsAbandoned(crate::timer_preset::AgentTimerPresetsAbandoned {
+            session_id: test_session_id("s1"),
+            agent_id: agent_id("agent-1"),
+        }),
+        Event::AgentTimerPresetsApplied(crate::timer_preset::AgentTimerPresetsApplied {
+            session_id: test_session_id("s1"),
+            agent_id: agent_id("agent-1"),
+            started_at: UnixMicros::new(1),
+            previous_end: None,
+            timers: Default::default(),
         }),
         Event::AgentInitializationContextSet(AgentInitializationContextSet {
             discovery_items: Vec::new(),
@@ -3489,6 +3501,7 @@ fn expected_default_persist(event: &Event) -> bool {
                 | Event::HarnessAgentDiscoveryRefreshRequested(_)
                 | Event::HarnessSessionSkillsAvailable(_)
                 | Event::AgentReplayComplete(_)
+                | Event::AgentTimerPresetsAbandoned(_)
                 | Event::SessionReplayComplete(_)
                 | Event::ToolProgressReported(_)
                 | Event::ToolProgress(_)
@@ -3550,6 +3563,8 @@ fn expected_first_party_event_names() -> std::collections::BTreeSet<String> {
         "agent.head_moved",
         "agent.inference_dispatch_started",
         "agent.initialization_context_set",
+        "agent.timer_presets_applied",
+        "agent.timer_presets_abandoned",
         "agent.message_received",
         "agent.peer_message_review_updated",
         "agent.message_sent",

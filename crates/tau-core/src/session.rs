@@ -5554,6 +5554,10 @@ impl AgentTree {
         event: &Event,
     ) -> Option<Result<(), AgentEventValidationError>> {
         match event {
+            Event::AgentTimerPresetsApplied(applied) if applied.agent_id == self.agent_id => Some(
+                tau_proto::timer_preset::validate_timer_presets(&applied.timers)
+                    .map_err(AgentEventValidationError::new),
+            ),
             Event::AgentInitializationContextSet(context) if context.agent_id == self.agent_id => {
                 Some(Ok(()))
             }
@@ -7737,6 +7741,7 @@ impl AgentTree {
         matches!(
             event,
             Event::AgentStarted(_)
+                | Event::AgentTimerPresetsApplied(_)
                 | Event::AgentInitializationContextSet(_)
                 | Event::AgentUserInteractionRecorded(_)
                 | Event::AgentDisplayNameSet(_)

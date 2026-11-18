@@ -6,6 +6,41 @@ use tempfile::TempDir;
 use super::*;
 use crate::settings as path_crate_settings;
 
+/// The layered harness file accepts ordinary timer schedules and rejects
+/// ambiguous timing before any extension sees the configuration.
+#[test]
+fn harness_timer_presets_validate_at_load() {
+    let td = TempDir::new().expect("tempdir");
+    let file = td.path().join("harness.yaml");
+    let dirs = dirs_with_config(td.path());
+    std::fs::write(&file, "timers:\n  agenda: { daily_time: '09:15', weekday: monday, message: plan }\n  check: { delay_seconds: 60, interval_seconds: 90, on_resume: false, replace: false, message: check }\n").expect("write timer config");
+    let config = load_harness_settings_in(&dirs).expect("load timer config");
+    let agenda = &config.timers["agenda"];
+    assert!(agenda.on_start && agenda.on_resume && agenda.replace);
+    assert_eq!(
+        agenda.weekday,
+        Some(tau_proto::timer_preset::TimerWeekday::Monday)
+    );
+    let check = &config.timers["check"];
+    assert!(!check.on_resume && !check.replace);
+    for invalid in [
+        "delay_seconds: 9",
+        "interval_seconds: 60",
+        "daily_time: '25:00'",
+        "daily_time: '10:00', weekday: someday",
+        "daily_time: '12:00', delay_seconds: 60",
+        "delay_seconds: 60, fire_if_missed: true",
+        "delay_seconds: 60, spelling_error: false",
+    ] {
+        std::fs::write(
+            &file,
+            format!("timers:\n  invalid: {{ {invalid}, message: test }}\n"),
+        )
+        .expect("write invalid config");
+        assert!(load_harness_settings_in(&dirs).is_err(), "{invalid}");
+    }
+}
+
 /// Built-in logical web policy selects cached exact-route search first and
 /// keeps caller-directed fetch external.
 #[test]

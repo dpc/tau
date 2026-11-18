@@ -226,6 +226,7 @@ fn session_agent_loaded_emits_ready_after_agent_context_publish() {
     writer
         .write_frame(&HarnessOutputMessage::deliver(Event::AgentReplayComplete(
             tau_proto::AgentReplayComplete {
+                timer_presets_pending: false,
                 agent_id: tau_proto::AgentId::parse("agent-1").expect("agent id"),
                 session_id: Some(
                     "s1".parse::<tau_proto::SessionId>()

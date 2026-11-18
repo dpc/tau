@@ -2632,6 +2632,8 @@ impl Harness {
             | Event::ProviderToolError(_)
             | Event::SessionStarted(_)
             | Event::SessionShutdown(_)
+            | Event::AgentTimerPresetsApplied(_)
+            | Event::AgentTimerPresetsAbandoned(_)
             | Event::SessionAgentLoaded(_)
             | Event::SessionAgentUnloaded(_)
             | Event::AgentStarted(_)

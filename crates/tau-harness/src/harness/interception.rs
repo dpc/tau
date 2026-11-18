@@ -1037,6 +1037,7 @@ impl AgentPublishCompletion {
 /// Interceptors that try to
 /// drop one of these are almost certainly buggy.
 const MUST_PASS_BY_DEFAULT: &[EventName] = &[
+    EventName::AGENT_TIMER_PRESETS_APPLIED,
     EventName::AGENT_PEER_MESSAGE_REVIEW_UPDATED,
     // User-message-bearing events: dropping any of these would
     // make the user's input vanish silently while the harness
@@ -1248,6 +1249,7 @@ pub(super) fn immutable_protected_fact_was_modified(original: &Event, replacemen
             | Event::ProviderModelsUpdated(_)
             | Event::ProviderModelDeclarationDiagnostic(_)
             | Event::AgentInitializationContextSet(_)
+            | Event::AgentTimerPresetsApplied(_)
             | Event::HarnessAgentContextInitialized(_)
             | Event::HarnessAgentDiscoveryRefreshRequested(_)
             | Event::HarnessSessionSkillsAvailable(_)
@@ -3524,11 +3526,15 @@ impl Harness {
                 return;
             };
             let interceptor = interceptor_match.registration;
-            if self
+            if !self
                 .runtime_io
-                .publication
-                .suspended_interceptor_connections
-                .contains(&interceptor.connection_id)
+                .bus
+                .can_decode_event(&interceptor.connection_id, &event)
+                || self
+                    .runtime_io
+                    .publication
+                    .suspended_interceptor_connections
+                    .contains(&interceptor.connection_id)
             {
                 cursor = Some(InterceptorCursor {
                     set: interceptor_match.set,

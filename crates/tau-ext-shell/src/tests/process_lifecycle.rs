@@ -491,6 +491,7 @@ fn user_shell_context_modes_enforce_the_same_allowlist() {
     writer
         .write_event(&Event::AgentReplayComplete(
             tau_proto::AgentReplayComplete {
+                timer_presets_pending: false,
                 session_id: Some("session-1".parse().expect("session")),
                 agent_id: agent_id.clone(),
                 error: None,

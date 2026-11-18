@@ -17,6 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 
+mod timer_clock;
+
 use super::agent_history_prefix::ReadableAgentJournal;
 use super::backend::{ExistingPathKind, PersistenceBackend};
 use super::identity::{PersistenceGeneration, StreamIdentity};
@@ -656,6 +658,10 @@ fn process_command(
                 prepare_session(shared, streams, &session, &restore, mode, startup.as_ref())
                     .map(
                         |(events, restore_events, meta, status)| PreparationResult::Session {
+                            previous_timer_stop: (startup.is_some()
+                                && matches!(status, SessionPreparationStatus::Resumed))
+                            .then(|| timer_clock::consume(shared, &session))
+                            .flatten(),
                             events,
                             restore_events,
                             meta,
@@ -705,6 +711,7 @@ fn process_command(
             }
         }
         WorkerCommand::Release {
+            timer_stop,
             identities,
             deadline,
             reply,
@@ -731,6 +738,17 @@ fn process_command(
                     .iter()
                     .any(|identity| Arc::ptr_eq(identity, &debt.identity))
             });
+            if let Some(stop) = timer_stop {
+                for identity in &identities {
+                    if matches!(identity.stream, StreamIdentity::Session(_))
+                        && streams
+                            .get(&identity.stream)
+                            .is_some_and(|stream| stream.generation == identity.generation)
+                    {
+                        timer_clock::record(shared, identity, stop);
+                    }
+                }
+            }
             for identity in &identities {
                 streams.remove(&identity.stream);
                 if poisoned_session_locks

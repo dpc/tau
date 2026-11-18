@@ -158,6 +158,7 @@ fn workdir_discovery_scans_explicit_initial_and_committed_paths() {
             .expect("load");
         runtime
             .handle_agent_replay_complete(tau_proto::AgentReplayComplete {
+                timer_presets_pending: false,
                 agent_id: agent_id.clone(),
                 session_id: Some(session_id.clone()),
                 error: None,

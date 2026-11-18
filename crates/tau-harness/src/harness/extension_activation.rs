@@ -1886,6 +1886,9 @@ impl Harness {
                             .handle_extension_protocol_failure(source_id, error.to_string());
                     }
                 };
+                self.runtime_io
+                    .bus
+                    .set_protocol_version(source_id, hello.protocol_version);
                 if let Some(entry) = self.extensions.entries.get_mut(source_id) {
                     entry.build_identity = hello.build_identity;
                     entry.peer_capabilities = hello.capabilities.into_iter().collect();

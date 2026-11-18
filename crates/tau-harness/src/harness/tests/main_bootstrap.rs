@@ -3,6 +3,253 @@
 use super::*;
 use crate::agent::PendingPrompt;
 
+/// A worker can predate main, and a second main demand is not another
+/// session start. Cold resume must record the new settings exactly once,
+/// without rewriting the first installation.
+#[test]
+fn timer_presets_follow_main_across_real_start_and_resume() {
+    let td = TempDir::new().expect("tempdir");
+    let config_dir = td.path().join("config");
+    let state_dir = td.path().join("state");
+    std::fs::create_dir(&config_dir).expect("create config dir");
+    let launch = |reason| {
+        echo_harness_with_dirs_and_start_reason(
+            "preset-lifecycle",
+            &state_dir,
+            tau_config::settings::TauDirs {
+                config_dir: Some(config_dir.clone()),
+                state_dir: Some(state_dir.clone()),
+            },
+            reason,
+            crate::HarnessStorageMode::Durable,
+        )
+        .expect("launch preset session")
+    };
+    let config = config_dir.join("harness.yaml");
+    std::fs::write(&config, "timers:\n  morning: { daily_time: '07:15', on_resume: false, message: initial }\n  resumed: { delay_seconds: 10, on_start: false, message: resumed }\n").expect("write timer config");
+    let mut h = launch(tau_proto::SessionStartReason::Initial);
+    let role = h.config.selected_role.clone();
+    configure_main_role(&mut h, &role);
+    let worker = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
+    let main = h
+        .ensure_main_agent()
+        .expect("resolve main")
+        .expect("main agent");
+    assert_ne!(worker, main);
+    assert_eq!(
+        h.ensure_main_agent().expect("resolve main").as_ref(),
+        Some(&main)
+    );
+    let facts = |h: &mut Harness, id: &tau_proto::AgentId| {
+        h.session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(id.as_str())
+            .expect("read agent journal")
+            .into_iter()
+            .filter_map(|record| match record.event {
+                Event::AgentTimerPresetsApplied(applied) => Some(applied),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = facts(&mut h, &main);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].timers.keys().collect::<Vec<_>>(), ["morning"]);
+    assert_eq!(first[0].previous_end, None);
+    assert!(facts(&mut h, &worker).is_empty());
+    let marker = h.sessions_dir().join("preset-lifecycle/timer-clean-stop");
+    h.shutdown().expect("clean shutdown");
+    drop(h);
+    let clock = tau_proto::UnixMicros::new(u64::from_le_bytes(
+        std::fs::read(&marker)
+            .expect("read timer clock")
+            .try_into()
+            .expect("eight byte timer clock"),
+    ));
+    let observer = Arc::new(Mutex::new(None));
+    let observed = observer.clone();
+    let mut h = echo_harness_with_dirs_start_reason_and_hook(
+        "preset-lifecycle",
+        &state_dir,
+        tau_config::settings::TauDirs {
+            config_dir: Some(config_dir.clone()),
+            state_dir: Some(state_dir.clone()),
+        },
+        tau_proto::SessionStartReason::Resume,
+        crate::HarnessStorageMode::Durable,
+        Some(Box::new(move |h| {
+            let sink = connect_test_tool(h, "timer-observer");
+            h.runtime_io.bus.set_protocol_version(
+                &crate::test_connection_id("timer-observer"),
+                tau_proto::PROTOCOL_VERSION,
+            );
+            let selectors = vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_TIMER_PRESETS_APPLIED,
+            )];
+            h.complete_subscription(
+                &crate::test_connection_id("timer-observer"),
+                selectors.clone(),
+                selectors.clone(),
+            )
+            .expect("subscribe timer observer");
+            h.handle_extension_event(
+                "timer-observer",
+                TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                    selectors,
+                    priority: InterceptionPriority::new(0),
+                })),
+            )
+            .expect("register interceptor");
+            *observed.lock().expect("observer mutex") = Some(sink);
+        })),
+    )
+    .expect("resume session");
+    let sink = observer
+        .lock()
+        .expect("observer mutex")
+        .take()
+        .expect("installed observer");
+    assert!(sink.lock().expect("observer frames").iter().any(|routed| matches!(&routed.frame,
+        HarnessOutputMessage::Deliver(delivery) if matches!(delivery.event(), Event::AgentReplayComplete(done)
+            if done.agent_id == main && done.timer_presets_pending))));
+    assert_eq!(
+        facts(&mut h, &main),
+        first,
+        "parked install has not committed"
+    );
+    h.handle_extension_event(
+        "timer-observer",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Drop,
+        })),
+    )
+    .expect("pass mandatory installation");
+    assert_eq!(
+        h.ensure_main_agent().expect("find main").as_ref(),
+        Some(&main)
+    );
+    let resumed = facts(&mut h, &main);
+    assert_eq!(resumed.len(), 2);
+    assert_eq!(resumed[0], first[0]);
+    assert_eq!(resumed[1].previous_end, Some(clock));
+    assert!(!marker.exists(), "a prior run's clock is not reusable");
+    assert_eq!(resumed[1].timers.keys().collect::<Vec<_>>(), ["resumed"]);
+    assert!(facts(&mut h, &worker).is_empty());
+    h.shutdown().expect("clean shutdown");
+    drop(h);
+    // No durable clock survived (legacy/crash), or the clock is unreadable.
+    // Neither last agent activity nor a previous application implies an end.
+    for corrupt in [false, true] {
+        if corrupt {
+            std::fs::write(&marker, b"bad").expect("write corrupt marker");
+        } else {
+            std::fs::remove_file(&marker).expect("remove marker");
+        }
+        let mut h = launch(tau_proto::SessionStartReason::Resume);
+        assert_eq!(
+            facts(&mut h, &main)
+                .last()
+                .expect("resumed installation")
+                .previous_end,
+            None
+        );
+        h.shutdown().expect("shutdown resumed session");
+    }
+}
+
+/// Old prefix subscribers get their ordinary replay boundary, but neither the
+/// new journal fact nor the interception request. A closed journal generation
+/// must release replayed timers without publishing a successful installation.
+#[test]
+fn timer_preset_skew_and_closed_journal_release() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("start durable harness");
+    let role = h.config.selected_role.clone();
+    configure_main_role(&mut h, &role);
+    let main = h
+        .ensure_main_agent()
+        .expect("resolve main")
+        .expect("main agent");
+    let selectors = vec![EventSelector::Prefix("agent.timer_presets".into())];
+    let observe = |h: &mut Harness, id: &str, version| {
+        let sink = connect_test_tool(h, id);
+        let id = crate::test_connection_id(id);
+        h.runtime_io.bus.set_protocol_version(&id, version);
+        h.complete_subscription(&id, selectors.clone(), selectors.clone())
+            .expect("subscribe timer observer");
+        drive_harness_until_history_complete(h);
+        sink
+    };
+    let legacy = tau_proto::ProtocolVersion::new(28, 0);
+    let old = observe(&mut h, "legacy", legacy);
+    h.handle_extension_event(
+        "legacy",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: selectors.clone(),
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register legacy interceptor");
+    let current = observe(&mut h, "current", tau_proto::PROTOCOL_VERSION);
+    let schedule = |h: &mut Harness| {
+        h.session_runtime.pending_timer_presets.insert(
+            "daily".into(),
+            serde_json::from_value(serde_json::json!({"daily_time":"09:00","message":"reminder"}))
+                .expect("valid daily preset"),
+        );
+        h.publish_pending_timer_presets(&main);
+    };
+    reject_next_semantic_admission(&h);
+    schedule(&mut h);
+    assert!(h.session_runtime.retry_timer_presets);
+    h.handle_publication_capacity_ready();
+    let late = observe(&mut h, "legacy-late", legacy);
+    let current_late = observe(&mut h, "current-late", tau_proto::PROTOCOL_VERSION);
+    assert!(current_late.lock().expect("replay frames").iter().any(|f| {
+        f.frame
+            .as_delivery()
+            .is_some_and(|d| d.replay && matches!(d.event(), Event::AgentTimerPresetsApplied(_)))
+    }));
+    let lease = h
+        .session_runtime
+        .agent_store
+        .managed_persistence_lease(&main)
+        .expect("main journal lease");
+    h.session_runtime
+        .persistence_owner
+        .as_ref()
+        .expect("durable persistence owner")
+        .release(&[lease], Duration::from_secs(5))
+        .expect("release journal generation");
+    schedule(&mut h);
+    let messages = current.lock().expect("current frames");
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|f| matches!(
+                f.frame.delivered_event(),
+                Some(Event::AgentTimerPresetsApplied(_))
+            ))
+            .count(),
+        1
+    );
+    assert!(messages.iter().any(|f| matches!(f.frame.delivered_event(),Some(Event::AgentTimerPresetsAbandoned(a)) if a.agent_id == main)));
+    for sink in [old, late] {
+        let messages = sink.lock().expect("legacy frames");
+        assert!(messages.iter().any(|f| matches!(
+            f.frame.delivered_event(),
+            Some(Event::AgentReplayComplete(_))
+        )));
+        assert!(messages.iter().all(|f| !matches!(
+            f.frame,
+            HarnessOutputMessage::InterceptRequest(_)
+        ) && !matches!(
+            f.frame.delivered_event(),
+            Some(Event::AgentTimerPresetsApplied(_) | Event::AgentTimerPresetsAbandoned(_))
+        )));
+    }
+}
+
 /// Submit the same private, literal create request used by the serve worker.
 fn bootstrap(h: &mut Harness, id: &str) {
     let request_id = format!("bootstrap-{id}");

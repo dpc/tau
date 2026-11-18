@@ -50,6 +50,47 @@ hours. It follows the same UTC option, daylight-saving rules, and missed-fire
 coalescing as a daily timer.
 
 
+## Timers from session configuration
+
+Configured timers require the standard `std-utils` instance. Other utility
+instances still run their own timers.
+
+Add a `timers` map to `harness.yaml`. Each key is the ID used by the
+main agent's normal `timer list` and `timer cancel` actions:
+
+```yaml
+timers:
+  agenda:
+    daily_time: '08:00'
+    message: Prepare the daily agenda.
+  weekly-review:
+    weekday: friday
+    daily_time: '16:30'
+    message: Review outstanding work.
+  initial-check:
+    delay_seconds: 300
+    interval_seconds: 3600
+    on_resume: false
+    message: Check the queue.
+```
+
+By default, Tau installs presets at session start and resume, replacing any
+active timer with the same ID. Set `on_start: false`, `on_resume: false`,
+or `replace: false` on an individual timer to opt out. A preserved timer
+keeps its deadline. A relative timer's delay starts at the session boundary,
+even if Tau creates the main agent later. Omit `interval_seconds` for a one-shot.
+
+Daily and weekly schedules use local time unless `utc: true`. If a requested
+time fell after a recorded stop and at or before resume, Tau sends one
+immediate reminder by default, rather than one per missed occurrence. Set
+`fire_if_missed: false` to start at the next occurrence after resume instead.
+A stop recorded during shutdown can survive a later shutdown failure, and an
+older stop can survive a failed removal followed by a crash. Missed daily or
+weekly reminders can therefore be best-effort, not exact across crashes.
+If Tau cannot read and consume a stop, it skips
+catch-up without blocking startup or guessing from last activity. If you cancel a
+timer later in the session, Tau does not reinstall it when the extension reconnects.
+
 ## Disable papercuts
 
 Papercuts are enabled by default for every agent using a configured `std-utils`

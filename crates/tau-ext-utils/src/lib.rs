@@ -9,6 +9,7 @@ mod artifact_image;
 mod daily_schedule;
 mod host_timezone;
 pub mod papercut_history;
+mod presets;
 mod read_image;
 #[cfg(test)]
 mod tests;
@@ -145,6 +146,7 @@ where
             return Ok(());
         }
     };
+    runtime.state_mut().owns_presets = configure.instance_name.as_str() == "std-utils";
     runtime.state_mut().papercut_history_supported =
         supports_papercut_history(configure.harness_protocol_version);
     if config.papercut.enable {
@@ -188,6 +190,13 @@ impl TauExtension for UtilsExtension {
 
 /// Runtime and folded timer state owned by the single-threaded manual loop.
 struct TimerRuntime {
+    /// Only the standard instance owns harness-configured timer presets.
+    owns_presets: bool,
+    /// History has finished but a committed main-timer install is still due.
+    awaiting_presets: Option<AgentId>,
+    /// Main-agent timer calls in delivery order while preset installation is
+    /// pending.
+    held_timer_calls: Vec<(ToolStarted, UnixMicros)>,
     /// Outbound handle used by due-timer firing outside ordinary handlers.
     handle: Option<ClientHandle>,
     /// Active timers keyed by `(agent_id, timer_id)`.
@@ -567,6 +576,8 @@ enum ScheduleMutationSource {
     Live,
     /// Replay must retain an accepted local schedule for later recovery.
     Replay,
+    /// A configured timer may replace the same ID in the ordinary timer list.
+    Preset { replace: bool },
 }
 
 /// Replayed timer tool invocation awaiting a terminal result.
@@ -687,6 +698,9 @@ impl TimerRuntime {
         Self {
             handle: Some(handle.clone()),
             timers: HashMap::new(),
+            owns_presets: false,
+            awaiting_presets: None,
+            held_timer_calls: Vec::new(),
             timezone_provider: Box::new(SystemHostTimezoneProvider),
             local_timezone: None,
             timezone_checked_at: None,
@@ -1087,6 +1101,11 @@ impl TimerRuntime {
     }
 
     fn complete_agent_replay(&mut self, done: &AgentReplayComplete) -> ClientResult<()> {
+        if self.owns_presets && done.timer_presets_pending && done.error.is_none() {
+            self.awaiting_presets = Some(done.agent_id.clone());
+            self.replay_complete_agents.remove(&done.agent_id);
+            return Ok(());
+        }
         if done.error.is_none() {
             self.replay_complete_agents.insert(done.agent_id.clone());
             self.sync_timer_indicators_for(HashSet::from([done.agent_id.clone()]))?;
@@ -1098,6 +1117,8 @@ impl TimerRuntime {
     }
 
     fn clear_session_state(&mut self) {
+        self.awaiting_presets = None;
+        self.held_timer_calls.clear();
         self.timers.clear();
         self.pending_invocations.clear();
         self.replay_complete_agents.clear();
@@ -1193,6 +1214,10 @@ impl TimerRuntime {
     }
 
     fn unload_agent(&mut self, agent_id: &AgentId) {
+        if self.awaiting_presets.as_ref() == Some(agent_id) {
+            self.awaiting_presets = None;
+            self.held_timer_calls.clear();
+        }
         self.replay_complete_agents.remove(agent_id);
         self.pending_invocations
             .retain(|_, pending| &pending.agent_id != agent_id);
@@ -1203,6 +1228,10 @@ impl TimerRuntime {
     }
 
     fn drop_agent_restore_state(&mut self, agent_id: &AgentId) -> ClientResult<()> {
+        if self.awaiting_presets.as_ref() == Some(agent_id) {
+            self.awaiting_presets = None;
+            self.held_timer_calls.clear();
+        }
         self.replay_complete_agents.remove(agent_id);
         self.pending_invocations
             .retain(|_, pending| &pending.agent_id != agent_id);
@@ -1219,7 +1248,9 @@ impl TimerRuntime {
         // phase has released live traffic for this agent, so timers
         // scheduled from it may fire even if the harness did not emit a
         // separate live-load replay boundary for a brand-new agent.
-        self.replay_complete_agents.insert(invoke.agent_id.clone());
+        if self.awaiting_presets.as_ref() != Some(&invoke.agent_id) {
+            self.replay_complete_agents.insert(invoke.agent_id.clone());
+        }
         let pending = PendingInvocation {
             agent_id: invoke.agent_id.clone(),
             call_id: invoke.call_id.clone(),
@@ -1342,7 +1373,7 @@ impl TimerRuntime {
                     "timer limit exceeded: at most {MAX_TIMERS_PER_AGENT} active timers per agent"
                 ));
             }
-        } else {
+        } else if !matches!(source, ScheduleMutationSource::Preset { replace: true }) {
             return Err(format!(
                 "timer `{}` is already active; cancel it before scheduling a replacement",
                 args.timer_id
@@ -1369,7 +1400,7 @@ impl TimerRuntime {
                 let resolution = schedule.next_after(now, self.local_timezone.as_ref());
                 let deadline = match resolution {
                     Ok(next_fire_at) => DailyDeadline::At(next_fire_at),
-                    Err(_error) if source == ScheduleMutationSource::Replay => {
+                    Err(_error) if source != ScheduleMutationSource::Live => {
                         tracing::warn!("restored daily timer retained pending timezone recovery");
                         DailyDeadline::AwaitingTimezone
                     }
@@ -1541,6 +1572,7 @@ fn send_startup(
     }
     runtime.startup_subscribe_split(
         [
+            EventSelector::Exact(EventName::SESSION_STARTED),
             EventSelector::Exact(EventName::TOOL_STARTED),
             EventSelector::Exact(EventName::TOOL_RESULT),
             EventSelector::Exact(EventName::PROVIDER_TOOL_RESULT),
@@ -1548,10 +1580,13 @@ fn send_startup(
             EventSelector::Exact(EventName::PROVIDER_TOOL_ERROR),
             EventSelector::Exact(EventName::AGENT_PROMPT_SUBMITTED),
             EventSelector::Exact(EventName::AGENT_PROMPT_STEERED),
+            EventSelector::Exact(EventName::AGENT_TIMER_PRESETS_APPLIED),
         ],
         [
             EventSelector::Exact(EventName::TOOL_STARTED),
             EventSelector::Exact(EventName::AGENT_REPLAY_COMPLETE),
+            EventSelector::Exact(EventName::AGENT_TIMER_PRESETS_ABANDONED),
+            EventSelector::Exact(EventName::AGENT_TIMER_PRESETS_APPLIED),
             EventSelector::Exact(EventName::SESSION_STARTED),
             EventSelector::Exact(EventName::SESSION_SHUTDOWN),
             EventSelector::Exact(EventName::SESSION_AGENT_UNLOADED),
@@ -1694,6 +1729,69 @@ fn handle_delivery(
     let tau_proto::HarnessOutputMessage::Deliver(delivery) = message else {
         return Ok(());
     };
+    if let Event::SessionStarted(event) = delivery.event.as_ref() {
+        match runtime.state().bound_session_id.as_ref() {
+            Some(current) if current != &event.session_id => {
+                return Err(tau_client::ClientError::handler(format!(
+                    "immutable session mismatch: expected `{current}`, received `{}`",
+                    event.session_id
+                )));
+            }
+            Some(_) => {}
+            None => {
+                runtime.state_mut().clear_session_state();
+                runtime.state_mut().bound_session_id = Some(event.session_id.clone());
+                runtime.state_mut().session_active = true;
+                runtime
+                    .state_mut()
+                    .artifact_images
+                    .as_mut()
+                    .expect("production image manager")
+                    .bind_session(event.session_id.clone());
+            }
+        }
+        return Ok(());
+    }
+    if let Event::AgentTimerPresetsAbandoned(abandoned) = delivery.event.as_ref() {
+        if !delivery.replay
+            && runtime.state().bound_session_id.as_ref() == Some(&abandoned.session_id)
+            && runtime.state().awaiting_presets.as_ref() == Some(&abandoned.agent_id)
+        {
+            let handle = runtime.handle();
+            runtime
+                .state_mut()
+                .finish_timer_install(&abandoned.agent_id, handle)?;
+        }
+        return Ok(());
+    }
+    if let Event::AgentTimerPresetsApplied(applied) = delivery.event.as_ref() {
+        let waiting = runtime.state().awaiting_presets.as_ref() == Some(&applied.agent_id);
+        if !runtime.state().owns_presets
+            || runtime.state().bound_session_id.as_ref() != Some(&applied.session_id)
+            || (!delivery.replay
+                && !waiting
+                && !runtime
+                    .state()
+                    .replay_complete_agents
+                    .contains(&applied.agent_id))
+        {
+            return Ok(());
+        }
+        runtime.state_mut().apply_presets(applied);
+        if !delivery.replay {
+            if waiting {
+                let handle = runtime.handle();
+                runtime
+                    .state_mut()
+                    .finish_timer_install(&applied.agent_id, handle)?;
+            } else {
+                runtime
+                    .state_mut()
+                    .sync_timer_indicators_for(HashSet::from([applied.agent_id.clone()]))?;
+            }
+        }
+        return Ok(());
+    }
     if delivery.replay {
         match delivery.event.as_ref() {
             Event::ToolStarted(started) => runtime
@@ -1721,8 +1819,16 @@ fn handle_delivery(
 
     match delivery.event.as_ref() {
         Event::ToolStarted(invoke) if runtime.state().is_timer_tool(&invoke.tool_name) => {
+            if runtime.state().awaiting_presets.as_ref() == Some(&invoke.agent_id) {
+                let now = delivery.recorded_at.unwrap_or_else(UnixMicros::now);
+                runtime
+                    .state_mut()
+                    .held_timer_calls
+                    .push((invoke.clone(), now));
+                return Ok(());
+            }
             let handle = runtime.handle();
-            report_timer_tool(runtime.state_mut(), handle, invoke)?;
+            report_timer_tool(runtime.state_mut(), handle, invoke, UnixMicros::now())?;
         }
         Event::ToolStarted(invoke) if runtime.state().is_papercut_tool(&invoke.tool_name) => {
             report_papercut_tool(runtime.state(), runtime.handle(), invoke)?;
@@ -1745,6 +1851,10 @@ fn handle_delivery(
             }
         }
         Event::ToolCancelled(cancelled) => {
+            runtime
+                .state_mut()
+                .held_timer_calls
+                .retain(|(invoke, _)| invoke.call_id != cancelled.call_id);
             if let Some(images) = runtime.state_mut().artifact_images.as_mut() {
                 images.cancel(cancelled);
             }
@@ -1755,26 +1865,6 @@ fn handle_delivery(
             }
         }
         Event::AgentReplayComplete(event) => runtime.state_mut().complete_agent_replay(event)?,
-        Event::SessionStarted(event) => match runtime.state().bound_session_id.as_ref() {
-            Some(current) if current != &event.session_id => {
-                return Err(tau_client::ClientError::handler(format!(
-                    "immutable session mismatch: expected `{current}`, received `{}`",
-                    event.session_id
-                )));
-            }
-            Some(_) => {}
-            None => {
-                runtime.state_mut().clear_session_state();
-                runtime.state_mut().bound_session_id = Some(event.session_id.clone());
-                runtime.state_mut().session_active = true;
-                runtime
-                    .state_mut()
-                    .artifact_images
-                    .as_mut()
-                    .expect("production image manager")
-                    .bind_session(event.session_id.clone());
-            }
-        },
         Event::SessionShutdown(shutdown) => {
             if runtime.state().bound_session_id.as_ref() != Some(&shutdown.session_id) {
                 return Err(tau_client::ClientError::handler(
@@ -1816,8 +1906,8 @@ fn report_timer_tool(
     state: &mut TimerRuntime,
     handle: ClientHandle,
     invoke: &ToolStarted,
+    now: UnixMicros,
 ) -> ClientResult<()> {
-    let now = UnixMicros::now();
     let result = state.handle_live_tool(invoke, now);
     let display_args = timer_display_args(&invoke.arguments, invoke.call_id.as_str());
     match result {

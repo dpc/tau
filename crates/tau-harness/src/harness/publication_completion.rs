@@ -103,6 +103,7 @@ impl Harness {
             tau_core::PersistenceFailureKind::Collision,
             tau_core::PersistenceFailureKind::GenerationFailed,
             tau_core::PersistenceFailureKind::Sync,
+            tau_core::PersistenceFailureKind::TimerClock,
             tau_core::PersistenceFailureKind::WorkerExit,
         ] {
             let count = status
@@ -173,6 +174,11 @@ impl Harness {
 
     /// Wake every publication owner retained by temporary admission pressure.
     pub(super) fn handle_publication_capacity_ready(&mut self) {
+        if self.session_runtime.retry_timer_presets
+            && let Some(main) = self.main_agent_id().cloned()
+        {
+            self.publish_pending_timer_presets(&main);
+        }
         self.retry_capacity_rejected_discovery_installs();
         if !self
             .runtime_io
@@ -4581,11 +4587,18 @@ impl Harness {
         if let Event::AgentMessageReceived(message) = event {
             self.activate_received_agent_message(message, append_outcome, received_at);
         }
+        if let Event::AgentTimerPresetsApplied(_) = event {
+            self.session_runtime.pending_timer_presets.clear();
+            self.session_runtime.publishing_timer_presets = false;
+        }
         if let Event::SessionAgentLoaded(loaded) = event {
             self.enter_history_load_reaction(loaded);
             self.pin_history_roster_agent(&loaded.agent_id);
             if persist {
                 self.replay_loaded_agent_history_to_subscribers(&loaded.agent_id);
+            }
+            if loaded.main && self.main_agent_id() == Some(&loaded.agent_id) {
+                self.publish_pending_timer_presets(&loaded.agent_id);
             }
             let is_current_initialization = self
                 .prompt_coordination
@@ -5648,6 +5661,7 @@ impl Harness {
             Event::AgentUserInteractionRecorded(interaction) => Some(interaction.agent_id.clone()),
             Event::AgentDisplayNameSet(name) => Some(name.agent_id.clone()),
             Event::AgentInitializationContextSet(context) => Some(context.agent_id.clone()),
+            Event::AgentTimerPresetsApplied(applied) => Some(applied.agent_id.clone()),
             Event::AgentMetadataSet(set) => Some(set.agent_id.clone()),
             Event::AgentMetadataUnset(unset) => Some(unset.agent_id.clone()),
             Event::AgentMetadataSetRequest(set) => Some(set.agent_id.clone()),

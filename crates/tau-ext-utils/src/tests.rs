@@ -358,6 +358,9 @@ fn runtime_with_timezone_provider(
     timezone_provider: Box<dyn HostTimezoneProvider>,
 ) -> TimerRuntime {
     TimerRuntime {
+        owns_presets: true,
+        awaiting_presets: None,
+        held_timer_calls: Vec::new(),
         handle: None,
         timers: HashMap::new(),
         timezone_provider,
@@ -477,6 +480,7 @@ fn overdue_timer_waits_for_agent_replay_complete() {
 
     assert!(rt.collect_due(add_seconds(base, 15)).is_empty());
     rt.complete_agent_replay(&AgentReplayComplete {
+        timer_presets_pending: false,
         agent_id: agent.clone(),
         session_id: None,
         error: None,
@@ -485,6 +489,187 @@ fn overdue_timer_waits_for_agent_replay_complete() {
     let fires = rt.collect_due(add_seconds(base, 15));
     assert_eq!(fires.len(), 1);
     assert_eq!(fires[0].ctx_id, "timer:wake:1");
+}
+
+/// Replay an actual configured reminder across several missed weeks. Repeated
+/// current-session announcements must not reinstall a reminder cancelled by
+/// the ordinary tool after that installation.
+#[test]
+fn replayed_weekly_preset_fires_once_or_respects_later_cancel() {
+    let session = tau_proto::SessionId::parse("session-a").expect("valid session");
+    let agent = AgentId::parse("agent-one").expect("valid agent");
+    let snapshot = || {
+        HarnessOutputMessage::deliver(Event::SessionStarted(tau_proto::SessionStarted {
+            session_id: session.clone(),
+            reason: tau_proto::SessionStartReason::Resume,
+        }))
+    };
+    let clock = UnixMicros::new(1_767_254_400_000_000);
+    let mut timer: tau_proto::timer_preset::TimerPreset =
+        serde_json::from_value(serde_json::json!({
+            "daily_time":"08:00", "weekday":"thursday", "utc":true, "message":"weekly agenda"
+        }))
+        .expect("valid weekly preset");
+    for cancel in [false, true] {
+        // Stop exactly four Thursdays earlier; the end is exclusive.
+        timer.fire_if_missed = Some(true);
+        let applied = tau_proto::timer_preset::AgentTimerPresetsApplied {
+            session_id: session.clone(),
+            agent_id: agent.clone(),
+            started_at: clock,
+            previous_end: Some(UnixMicros::new(clock.get() - 28 * 86_400_000_000)),
+            timers: BTreeMap::from([("agenda".to_owned(), timer.clone())]),
+        };
+        let mut frames = vec![
+            snapshot(),
+            HarnessOutputMessage::deliver_replay(clock, Event::AgentTimerPresetsApplied(applied)),
+        ];
+        if cancel {
+            let mut call = started(
+                "cancel-agenda",
+                agent.as_ref(),
+                cbor_map(vec![
+                    ("action", text_result("cancel".into())),
+                    ("timer_id", text_result("agenda".into())),
+                ]),
+            );
+            call.tool_name = tau_proto::ToolName::new("work_timer");
+            frames.push(HarnessOutputMessage::deliver_replay(
+                clock,
+                Event::ToolStarted(call.clone()),
+            ));
+            frames.push(HarnessOutputMessage::deliver_replay(
+                clock,
+                Event::ProviderToolResult(ToolResult {
+                    captured_output: None,
+                    presentation: Default::default(),
+                    call_id: call.call_id,
+                    tool_name: call.tool_name,
+                    tool_type: ToolType::Function,
+                    result: CborValue::Null,
+                    provider_content: vec![],
+                    kind: ToolResultKind::Final,
+                    display: None,
+                    originator: tau_proto::PromptOriginator::User,
+                }),
+            ));
+        }
+        frames.push(snapshot());
+        frames.push(HarnessOutputMessage::deliver(Event::AgentReplayComplete(
+            AgentReplayComplete {
+                timer_presets_pending: false,
+                agent_id: agent.clone(),
+                session_id: Some(session.clone()),
+                error: None,
+            },
+        )));
+        let wakes = run_default_frames(frames).into_iter().filter(|frame| matches!(frame,
+            HarnessInputMessage::Emit(emit) if matches!(emit.event.as_ref(), Event::ExtInternalPromptSubmitRequest(request)
+                if request.content.body().contains("weekly agenda")))).count();
+        assert_eq!(wakes, usize::from(!cancel));
+    }
+}
+
+/// A parked resume installation must not let the superseded reminder past
+/// the restore gate. An ordinary list call during the handoff cannot open it.
+#[test]
+fn pending_preset_at_replay_boundary_waits_for_live_replacement() {
+    let agent = AgentId::parse("agent-one").expect("valid agent");
+    let session = tau_proto::SessionId::parse("session-a").expect("valid session");
+    let old_clock = UnixMicros::new(1);
+    let preset = |message, clock| {
+        Event::AgentTimerPresetsApplied(tau_proto::timer_preset::AgentTimerPresetsApplied {
+            session_id: session.clone(),
+            agent_id: agent.clone(),
+            started_at: clock,
+            previous_end: None,
+            timers: BTreeMap::from([(
+                "agenda".into(),
+                serde_json::from_value(serde_json::json!({
+                    "delay_seconds":10,"message":message
+                }))
+                .expect("valid relative preset"),
+            )]),
+        })
+    };
+    let boundary = |pending| {
+        HarnessOutputMessage::deliver(Event::AgentReplayComplete(AgentReplayComplete {
+            agent_id: agent.clone(),
+            session_id: Some(session.clone()),
+            error: None,
+            timer_presets_pending: pending,
+        }))
+    };
+    let mut list = started(
+        "list",
+        agent.as_ref(),
+        cbor_map(vec![("action", text_result("list".into()))]),
+    );
+    list.tool_name = tau_proto::ToolName::new("work_timer");
+    let start = || {
+        HarnessOutputMessage::deliver(Event::SessionStarted(tau_proto::SessionStarted {
+            session_id: session.clone(),
+            reason: tau_proto::SessionStartReason::Resume,
+        }))
+    };
+    let abandoned = run_default_frames([
+        start(),
+        HarnessOutputMessage::deliver_replay(old_clock, preset("retained", old_clock)),
+        boundary(true),
+        HarnessOutputMessage::deliver(Event::AgentTimerPresetsAbandoned(
+            tau_proto::timer_preset::AgentTimerPresetsAbandoned {
+                agent_id: agent.clone(),
+                session_id: session.clone(),
+            },
+        )),
+    ]);
+    assert_eq!(
+        abandoned
+            .iter()
+            .filter_map(|frame| match frame {
+                HarnessInputMessage::Emit(emit) => match emit.event.as_ref() {
+                    Event::ExtInternalPromptSubmitRequest(request) => Some(request.content.body()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        ["Timer `agenda` fired: retained"]
+    );
+    let mut cancel = list.clone();
+    cancel.arguments = cbor_map(vec![
+        ("action", text_result("cancel".into())),
+        ("timer_id", text_result("agenda".into())),
+    ]);
+    let cancelled = run_default_frames([
+        start(),
+        HarnessOutputMessage::deliver_replay(old_clock, preset("superseded", old_clock)),
+        boundary(true),
+        HarnessOutputMessage::deliver_live(old_clock, Event::ToolStarted(cancel)),
+        HarnessOutputMessage::deliver_live(old_clock, preset("replacement", old_clock)),
+        boundary(false),
+    ]);
+    assert!(cancelled.iter().any(|frame| matches!(frame, HarnessInputMessage::Emit(emit) if matches!(emit.event.as_ref(), Event::ToolResultReported(_)) )));
+    assert!(!cancelled.iter().any(|frame| matches!(frame, HarnessInputMessage::Emit(emit) if matches!(emit.event.as_ref(), Event::ExtInternalPromptSubmitRequest(_)) )));
+    let frames = run_default_frames([
+        start(),
+        HarnessOutputMessage::deliver_replay(old_clock, preset("superseded", old_clock)),
+        boundary(true),
+        HarnessOutputMessage::deliver_live(old_clock, Event::ToolStarted(list)),
+        HarnessOutputMessage::deliver_live(old_clock, preset("replacement", old_clock)),
+        boundary(false),
+    ]);
+    let wakes = frames
+        .iter()
+        .filter_map(|frame| match frame {
+            HarnessInputMessage::Emit(emit) => match emit.event.as_ref() {
+                Event::ExtInternalPromptSubmitRequest(request) => Some(request.content.body()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(wakes, ["Timer `agenda` fired: replacement"]);
 }
 
 /// Replay terminal correlation keeps the typed call id from the start through
@@ -1156,6 +1341,7 @@ fn errored_replay_drops_restored_timers_before_later_live_call() {
     )
     .expect("restore schedule");
     rt.complete_agent_replay(&AgentReplayComplete {
+        timer_presets_pending: false,
         agent_id: agent.clone(),
         session_id: None,
         error: Some("corrupt agent log".to_owned()),
@@ -2586,6 +2772,7 @@ fn timer_runtime_replay_declares_reconstructed_presence() {
             HarnessOutputMessage::Deliver(tau_proto::EventDelivery::live(
                 UnixMicros::new(3),
                 Event::AgentReplayComplete(AgentReplayComplete {
+                    timer_presets_pending: false,
                     agent_id: agent,
                     session_id: None,
                     error: None,

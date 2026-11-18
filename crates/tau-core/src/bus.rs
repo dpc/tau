@@ -69,10 +69,33 @@ pub(crate) fn selector_matches(selector: &EventSelector, message: &HarnessOutput
 }
 
 pub(crate) struct ConnectionEntry {
+    /// Wire version declared by this connection's admitted Hello.
+    protocol_version: Option<tau_proto::ProtocolVersion>,
     pub(crate) metadata: ConnectionMetadata,
     pub(crate) sink: Box<dyn ConnectionSink>,
     pub(crate) visibility_filter: Box<dyn VisibilityFilter>,
     pub(crate) subscriptions: SubscriptionSet,
+}
+
+impl ConnectionEntry {
+    fn can_decode(&self, event: &tau_proto::Event) -> bool {
+        !matches!(
+            event,
+            tau_proto::Event::AgentTimerPresetsApplied(_)
+                | tau_proto::Event::AgentTimerPresetsAbandoned(_)
+        ) || self
+            .protocol_version
+            .is_some_and(|version| version.major == 28 && version.minor >= 1)
+    }
+
+    fn can_decode_message(&self, message: &HarnessOutputMessage) -> bool {
+        match message {
+            HarnessOutputMessage::InterceptRequest(request) => self.can_decode(&request.event),
+            other => other
+                .delivered_event()
+                .is_none_or(|event| self.can_decode(event)),
+        }
+    }
 }
 
 /// Validates the event families selected by a socket connection.
@@ -359,6 +382,7 @@ impl EventBus {
         };
 
         let entry = ConnectionEntry {
+            protocol_version: None,
             metadata,
             sink: connection.sink,
             visibility_filter: connection.visibility_filter,
@@ -369,6 +393,22 @@ impl EventBus {
             replaced.sink.retire();
         }
         connection_id
+    }
+
+    /// Record the admitted Hello before installing subscriptions or
+    /// interceptors.
+    pub fn set_protocol_version(&mut self, id: &ConnectionId, version: tau_proto::ProtocolVersion) {
+        if let Some(entry) = self.connections.get_mut(id) {
+            entry.protocol_version = Some(version);
+        }
+    }
+
+    /// Whether a connection can decode this event inside an interception
+    /// request.
+    pub fn can_decode_event(&self, id: &ConnectionId, event: &tau_proto::Event) -> bool {
+        self.connections
+            .get(id)
+            .is_some_and(|entry| entry.can_decode(event))
     }
 
     /// Removes a connection from the bus and returns its metadata if present.
@@ -622,6 +662,7 @@ impl EventBus {
             .iter()
             .filter(|(_, entry)| {
                 !excluded_kinds.contains(&entry.metadata.kind)
+                    && entry.can_decode_message(&admission_message)
                     && entry.subscriptions.matches(&admission_message)
             })
             .map(|(connection_id, _)| connection_id.clone())
@@ -675,7 +716,9 @@ impl EventBus {
                 collector.skipped(connection_id);
                 continue;
             }
-            if !entry.subscriptions.matches(&routed.frame) {
+            if !entry.subscriptions.matches(&routed.frame)
+                || !entry.can_decode_message(&routed.frame)
+            {
                 collector.skipped(connection_id);
                 continue;
             }
@@ -706,7 +749,7 @@ impl EventBus {
                 })?;
 
         let mut report = RouteReport::default();
-        if !entry.visibility_filter.allows(&routed) {
+        if !entry.can_decode_message(&routed.frame) || !entry.visibility_filter.allows(&routed) {
             report.blocked_by_filter.push(target_id.clone());
             return Ok(report);
         }

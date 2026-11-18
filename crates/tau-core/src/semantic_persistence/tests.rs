@@ -2,6 +2,7 @@
 
 mod agent_io_guard;
 mod startup_reset;
+mod timer_clock;
 
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};

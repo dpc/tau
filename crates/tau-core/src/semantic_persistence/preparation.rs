@@ -52,6 +52,8 @@ pub struct PreparedAgentStream {
 
 /// Strictly prepared ordinary and restore streams for one session.
 pub struct PreparedSessionStreams {
+    /// Optional one-use timer shutdown clock consumed on true resume.
+    pub previous_timer_stop: Option<tau_proto::UnixMicros>,
     /// Ordinary-session generation-bound admission authority.
     pub session_lease: PersistenceLease,
     /// Restore-journal generation-bound admission authority.
@@ -72,6 +74,8 @@ pub(crate) enum PreparationResult {
     Agent(Vec<crate::PersistedAgentEvent>),
     /// Both prepared session streams, records, and canonical manifest.
     Session {
+        /// Last recorded clean stop for the timer scheduler.
+        previous_timer_stop: Option<tau_proto::UnixMicros>,
         /// Ordinary-session records.
         events: Vec<crate::PersistedSessionEvent>,
         /// Restore-journal records.
@@ -125,6 +129,8 @@ pub(crate) enum WorkerCommand {
     },
     /// Releases exact generations after all earlier authoritative frames.
     Release {
+        /// Timer shutdown cut, only on explicit orderly session teardown.
+        timer_stop: Option<tau_proto::UnixMicros>,
         /// Exact capabilities to release together.
         identities: Vec<Arc<LeaseIdentity>>,
         /// One absolute deadline covering queueing, debt and scoped guard

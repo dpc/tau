@@ -470,6 +470,8 @@ pub struct SessionStore {
 /// Complete accepted ordinary/restore projection for one managed session.
 #[derive(Clone, Debug)]
 struct ManagedSessionProjection {
+    /// Optional timer cut from preparation, never from activity timestamps.
+    previous_timer_stop: Option<UnixMicros>,
     /// Folded ordinary membership.
     membership: SessionMembership,
     /// Same-daemon ordinary replay, including asynchronous suffix.
@@ -740,6 +742,7 @@ impl SessionStore {
         self.managed.insert(
             session_id,
             ManagedSessionProjection {
+                previous_timer_stop: prepared.previous_timer_stop,
                 membership,
                 events: visible_events,
                 hidden_predecessor_events: if fresh_runtime {
@@ -755,6 +758,11 @@ impl SessionStore {
             },
         );
         Ok(status)
+    }
+
+    /// Return the prior timer cut recovered for this session binding.
+    pub fn previous_timer_stop(&self, session_id: &SessionId) -> Option<UnixMicros> {
+        self.managed.get(session_id)?.previous_timer_stop
     }
 
     /// Releases both managed streams before shutdown or maintenance.

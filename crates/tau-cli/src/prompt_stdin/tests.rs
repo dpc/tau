@@ -72,6 +72,7 @@ fn prompt_stdin_waits_for_successful_subscription_before_sending_work() {
         let message = match outcome {
             "agent-error" => HarnessOutputMessage::deliver(Event::AgentReplayComplete(
                 tau_proto::AgentReplayComplete {
+                    timer_presets_pending: false,
                     agent_id: "a1".parse().expect("agent"),
                     session_id: Some("s1".parse().expect("session")),
                     error: Some("history failed".to_owned()),

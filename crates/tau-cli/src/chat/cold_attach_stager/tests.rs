@@ -187,6 +187,7 @@ fn replay_complete() -> Event {
 /// Builds one per-agent replay terminal with an optional incompatibility error.
 fn agent_replay_complete(agent_id: &str, error: Option<&str>) -> Event {
     Event::AgentReplayComplete(tau_proto::AgentReplayComplete {
+        timer_presets_pending: false,
         agent_id: agent_id.parse().expect("valid agent id"),
         session_id: Some("session-1".parse().expect("valid session id")),
         error: error.map(str::to_owned),

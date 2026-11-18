@@ -65,6 +65,8 @@ pub enum PersistenceAdmissionError {
 /// Typed asynchronous persistence failure classification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PersistenceFailureKind {
+    /// An optional session timer clock could not be recorded or consumed.
+    TimerClock,
     /// Stream path or file creation/open failed.
     Open,
     /// Exclusive stream lock acquisition failed.
@@ -1491,11 +1493,13 @@ impl SemanticPersistenceOwner {
         self.shared.wake.notify_one();
         match receive.recv() {
             Ok(Ok(PreparationResult::Session {
+                previous_timer_stop,
                 events,
                 restore_events,
                 meta,
                 status,
             })) => Ok(PreparedSessionStreams {
+                previous_timer_stop,
                 session_lease,
                 restore_lease,
                 events,
@@ -1525,7 +1529,18 @@ impl SemanticPersistenceOwner {
         leases: &[PersistenceLease],
         timeout: Duration,
     ) -> Result<(), PersistenceAdmissionError> {
-        self.release_impl(leases, timeout, true)
+        self.release_impl(leases, timeout, true, None)
+    }
+
+    /// Release the session's streams, recording an optional clean timer cut
+    /// before the ordinary session lock is dropped.
+    pub fn release_at_session_shutdown(
+        &self,
+        leases: &[PersistenceLease],
+        timeout: Duration,
+        timer_stop: Option<tau_proto::UnixMicros>,
+    ) -> Result<(), PersistenceAdmissionError> {
+        self.release_impl(leases, timeout, true, timer_stop)
     }
 
     /// Releases handles and debts while retaining exact leases for maintenance.
@@ -1534,7 +1549,7 @@ impl SemanticPersistenceOwner {
         leases: &[PersistenceLease],
         timeout: Duration,
     ) -> Result<(), PersistenceAdmissionError> {
-        self.release_impl(leases, timeout, false)
+        self.release_impl(leases, timeout, false, None)
     }
 
     fn release_impl(
@@ -1542,6 +1557,7 @@ impl SemanticPersistenceOwner {
         leases: &[PersistenceLease],
         timeout: Duration,
         finalize: bool,
+        timer_stop: Option<tau_proto::UnixMicros>,
     ) -> Result<(), PersistenceAdmissionError> {
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
             PersistenceAdmissionError::Lifecycle("release deadline overflow".to_owned())
@@ -1587,6 +1603,7 @@ impl SemanticPersistenceOwner {
         {
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             state.commands.push_back(WorkerCommand::Release {
+                timer_stop,
                 identities: identities.clone(),
                 deadline,
                 reply,

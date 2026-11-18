@@ -3959,6 +3959,10 @@ pub struct UiPromptDraft {
 /// handlers treat it as "all earlier replay frames for this agent have run".
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentReplayComplete {
+    /// Replay reached its boundary while an operator timer installation for
+    /// this main agent was still pending. Hold timer firing, not other replay.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub timer_presets_pending: bool,
     /// Agent whose replay batch has reached its boundary.
     pub agent_id: AgentId,
     /// Session for which the agent was replayed, when known.
@@ -7656,6 +7660,11 @@ pub enum Event {
     StartAgentResult(StartAgentResult),
     #[serde(rename = "agent.initialization_context_set")]
     AgentInitializationContextSet(AgentInitializationContextSet),
+    #[serde(rename = "agent.timer_presets_applied")]
+    AgentTimerPresetsApplied(crate::timer_preset::AgentTimerPresetsApplied),
+    /// Live-only release of restored timers after installation was rejected.
+    #[serde(rename = "agent.timer_presets_abandoned")]
+    AgentTimerPresetsAbandoned(crate::timer_preset::AgentTimerPresetsAbandoned),
     #[serde(rename = "agent.message_sent")]
     AgentMessageSent(AgentMessageSent),
     #[serde(rename = "agent.message_received")]
@@ -8357,6 +8366,8 @@ impl Event {
             Self::AgentMetadataSetRequest(_) => EventName::AGENT_METADATA_SET_REQUEST,
             Self::AgentMetadataUnsetRequest(_) => EventName::AGENT_METADATA_UNSET_REQUEST,
             Self::AgentInitializationContextSet(_) => EventName::AGENT_INITIALIZATION_CONTEXT_SET,
+            Self::AgentTimerPresetsApplied(_) => EventName::AGENT_TIMER_PRESETS_APPLIED,
+            Self::AgentTimerPresetsAbandoned(_) => EventName::AGENT_TIMER_PRESETS_ABANDONED,
             Self::AgentReplayComplete(_) => EventName::AGENT_REPLAY_COMPLETE,
             _ => return None,
         }
@@ -8520,6 +8531,7 @@ impl Event {
                 | Self::HarnessAgentContextInitialized(_)
                 | Self::HarnessSessionSkillsAvailable(_)
                 | Self::AgentReplayComplete(_)
+                | Self::AgentTimerPresetsAbandoned(_)
                 | Self::SessionReplayComplete(_)
                 | Self::UiCompactRequest(_)
                 | Self::UiCreateAgent(_)

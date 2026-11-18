@@ -474,6 +474,8 @@ impl Harness {
             None,
             HarnessOutputMessage::deliver(Event::AgentReplayComplete(
                 tau_proto::AgentReplayComplete {
+                    timer_presets_pending: self.main_agent_id() == Some(&agent_id)
+                        && !self.session_runtime.pending_timer_presets.is_empty(),
                     agent_id,
                     session_id: Some(self.session_runtime.current_session_id.clone()),
                     error,

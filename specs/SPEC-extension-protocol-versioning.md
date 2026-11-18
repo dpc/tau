@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 28.1 / source SDK 0.44.0 add main-agent timer preset outcomes.
+Only peers advertising support receive the new event tags in live deliveries,
+replay, or interception. Existing 28.0 histories remain readable.
+
 Protocol 28.0 and source SDK 0.43.0 require `ToolSpec.cancellable` and move
 explicit tool cancellation timing into the harness. Older declarations cannot
 decode without the required capability; extensions must not retain model-tool
@@ -27,8 +31,6 @@ Configured extensions must rebuild together; the major-version gate rejects
 26.x before configuration. Existing journal framing and unsupported-format
 policy do not provide a migration path. See
 [SPEC-provider-attempt-retries](SPEC-provider-attempt-retries.md).
-The proto and client source SDK versions are 0.43.0 with an exact internal proto
-dependency.
 
 Protocol 26.0 and source SDK 0.41.0 carry stable summary-envelope admission
 clocks. Older ChatCompletions providers validate the exact untimed continuation

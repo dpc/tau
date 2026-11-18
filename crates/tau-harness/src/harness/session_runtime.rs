@@ -1562,11 +1562,53 @@ impl Harness {
         self.queue_restore_background_notices_for_resumed_session(session_id);
     }
 
+    /// Publish a single ordered timer mutation for this process's binding.
+    pub(super) fn publish_pending_timer_presets(&mut self, agent_id: &tau_proto::AgentId) {
+        let Some(started_at) = self.session_runtime.binding_started_at else {
+            return;
+        };
+        if self.session_runtime.pending_timer_presets.is_empty()
+            || self.session_runtime.publishing_timer_presets
+        {
+            return;
+        }
+        let timers = self.session_runtime.pending_timer_presets.clone();
+        self.session_runtime.publishing_timer_presets = true;
+        self.session_runtime.retry_timer_presets = false;
+        self.publish_event(
+            None,
+            Event::AgentTimerPresetsApplied(tau_proto::timer_preset::AgentTimerPresetsApplied {
+                session_id: self.session_runtime.current_session_id.clone(),
+                agent_id: agent_id.clone(),
+                started_at,
+                previous_end: self
+                    .session_runtime
+                    .store
+                    .previous_timer_stop(&self.session_runtime.current_session_id),
+                timers,
+            }),
+        );
+    }
+
     pub(crate) fn start_session_init(
         &mut self,
         session_id: SessionId,
         reason: tau_proto::SessionStartReason,
     ) {
+        if self.session_runtime.binding_started_at.is_none() {
+            self.session_runtime.binding_started_at = Some(tau_proto::UnixMicros::now());
+            self.session_runtime.pending_timer_presets = self
+                .config
+                .accepted_harness_settings
+                .timers
+                .iter()
+                .filter(|(_, timer)| match reason {
+                    tau_proto::SessionStartReason::Initial => timer.on_start,
+                    tau_proto::SessionStartReason::Resume => timer.on_resume,
+                })
+                .map(|(id, timer)| (id.clone(), timer.clone()))
+                .collect();
+        }
         if matches!(reason, tau_proto::SessionStartReason::Resume) {
             self.queue_restore_notice_for_resumed_session(&session_id);
         }

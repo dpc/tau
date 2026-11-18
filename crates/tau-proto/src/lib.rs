@@ -41,6 +41,7 @@ mod provider_attempt_preparation;
 mod provider_attempt_release;
 mod provider_profile_epoch_report;
 mod provider_retry_plan;
+pub mod timer_preset;
 pub use provider_attempt_admission_report::{
     ProviderAttemptAdmissionReport, ProviderAttemptAdmissionStage,
 };
@@ -179,7 +180,7 @@ pub use tool_output_content::*;
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(28, 0);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(28, 1);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

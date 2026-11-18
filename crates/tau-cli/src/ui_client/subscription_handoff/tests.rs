@@ -33,6 +33,7 @@ fn agent_failure_is_terminal_before_session_boundary() {
     let mut handoff = SubscriptionHandoff::new(None);
     handoff.observe(&HarnessOutputMessage::deliver(Event::AgentReplayComplete(
         tau_proto::AgentReplayComplete {
+            timer_presets_pending: false,
             agent_id: "agent-1".parse().expect("agent"),
             session_id: Some("s1".parse().expect("session")),
             error: Some("history reader busy".to_owned()),

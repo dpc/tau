@@ -358,6 +358,12 @@ impl EventName {
     /// Durable harness-authored replacement of initialized agent context.
     pub const AGENT_INITIALIZATION_CONTEXT_SET: Self =
         Self::from_static(EventCategory::Agent, "initialization_context_set");
+    /// Harness-authored main agent timer-list initialization.
+    pub const AGENT_TIMER_PRESETS_APPLIED: Self =
+        Self::from_static(EventCategory::Agent, "timer_presets_applied");
+    /// Timer installation failed without replacing restored timers.
+    pub const AGENT_TIMER_PRESETS_ABANDONED: Self =
+        Self::from_static(EventCategory::Agent, "timer_presets_abandoned");
     pub const PROVIDER_MODELS_DECLARED: Self =
         Self::from_static(EventCategory::Provider, "models_declared");
     pub const PROVIDER_MODELS_UPDATED: Self =

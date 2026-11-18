@@ -1121,6 +1121,9 @@ pub struct NotificationDeliveryPolicies {
 /// test or fallback.
 #[derive(Clone, Debug)]
 pub struct HarnessSettings {
+    /// Session lifecycle presets for the canonical main agent's ordinary
+    /// timers.
+    pub timers: BTreeMap<String, tau_proto::timer_preset::TimerPreset>,
     /// Validated provider aliases retained for loaded-context selection.
     pub provider_aliases: crate::provider_aliases::ProviderAliases,
     /// Handlebars template used by the CLI to mint new session identifiers.
@@ -1219,6 +1222,9 @@ pub struct HarnessSettings {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HarnessSettingsWire {
+    /// Optional map of configured reminders by ordinary timer ID.
+    #[serde(default)]
+    timers: BTreeMap<String, tau_proto::timer_preset::TimerPreset>,
     /// Handlebars template for automatically generated session identifiers.
     session_id_template: String,
     /// Optional whole-session directory retention.
@@ -1352,7 +1358,9 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             wire.wait_timeout_maximum_minutes,
         )
         .map_err(D::Error::custom)?;
+        tau_proto::timer_preset::validate_timer_presets(&wire.timers).map_err(D::Error::custom)?;
         let mut settings = Self {
+            timers: wire.timers,
             provider_aliases: Default::default(),
             session_id_template: wire.session_id_template,
             session_retention: wire.session_retention,

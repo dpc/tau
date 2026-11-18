@@ -60,6 +60,18 @@ pub(crate) struct SessionRuntimeState {
     pub(crate) current_session_generation: SessionGeneration,
     /// Reason associated with the active session binding.
     pub(crate) current_session_start_reason: tau_proto::SessionStartReason,
+    /// Original start clock for the immutable binding, even when main loads
+    /// later.
+    pub(crate) binding_started_at: Option<tau_proto::UnixMicros>,
+    /// One protected publication is queued or awaiting an interception reply.
+    pub(crate) publishing_timer_presets: bool,
+    /// Only a persistence-capacity-ready wake retries rejected timer
+    /// admissions.
+    pub(crate) retry_timer_presets: bool,
+    /// Config captured at the real start edge; consumed only by the session
+    /// main.
+    pub(crate) pending_timer_presets:
+        std::collections::BTreeMap<String, tau_proto::timer_preset::TimerPreset>,
     /// Whether the active binding's terminal shutdown fact was published.
     pub(crate) shutdown_published: bool,
     /// Buffered lifecycle messages for the next interaction outcome.

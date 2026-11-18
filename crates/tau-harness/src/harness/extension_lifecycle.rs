@@ -1451,6 +1451,8 @@ impl Harness {
                 | Event::AgentMessageReceived(_)
                 | Event::ProviderModelsUpdated(_)
                 | Event::AgentInitializationContextSet(_)
+                | Event::AgentTimerPresetsApplied(_)
+                | Event::AgentTimerPresetsAbandoned(_)
                 | Event::HarnessAgentContextInitialized(_)
                 | Event::HarnessAgentDiscoveryRefreshRequested(_)
                 | Event::HarnessSessionSkillsAvailable(_)
