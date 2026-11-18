@@ -216,6 +216,15 @@ free/unlimited, entitlement, extra-usage, or quota-safety promise exists; consul
 
 ## Compatible and public API models
 
+For llama.cpp over a filesystem Unix socket, add a separately named
+`chat_completions` profile with top-level `unix_socket: "/absolute/path.sock"`
+and `base_url: "http://localhost/v1"`. Copy your TCP profile's model and
+compatibility settings, leave the original file in place, and restart Tau.
+Select the new `<profile>/<model>` to use the socket. The URL must use plain
+HTTP without userinfo, a query, or a fragment; it supplies the HTTP authority
+and path only. Inference and local summaries use the socket without TCP, proxy,
+or redirect fallback. Startup does not probe the socket.
+
 For a local Chat Completions server with long queue/prefill waits, set top-level
 `application_idle_timeout_secs: 600` in the `chat_completions` profile JSON.
 Default: 300 seconds; accepted range: 1–4294967295. The limit starts at backend

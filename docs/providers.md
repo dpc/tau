@@ -397,12 +397,15 @@ cache persistence to obtain a hit.
 
 ## Proxy and certificate policy
 
-Built-in provider networking snapshots `http_proxy`/`HTTP_PROXY`,
+For TCP routes, built-in provider networking snapshots `http_proxy`/`HTTP_PROXY`,
 `https_proxy`/`HTTPS_PROXY`, `all_proxy`/`ALL_PROXY`, and
 `no_proxy`/`NO_PROXY` when the provider process starts. Lowercase variables
 take precedence. HTTP and WebSocket targets use the HTTP proxy class; HTTPS
 and secure WebSocket targets use the HTTPS class, with `ALL_PROXY` as fallback.
 Restart Tau after changing these values.
+
+The [optional Chat Completions Unix-socket route](#local-chat-completions-over-a-unix-socket)
+does not use environment proxy or certificate settings.
 
 `NO_PROXY` is the only direct-route bypass. Once a proxy is selected, proxy
 DNS, connection, TLS, authentication, tunneling, timeout, or upgrade failure
@@ -1001,6 +1004,35 @@ reasoning/usage compatibility controls, and non-conflicting `extra_body` fields.
 The extension owns its serialized profiles, model publication, OpenRouter
 discovery, public stream sampling, and finite-attempt reports. The backend
 performs one finite typed attempt; the harness owns logical retry scheduling.
+
+### Local Chat Completions over a Unix socket
+
+On Unix, add a separate config-owned provider profile such as `llama-cpp-uds.json`:
+
+```json
+{
+  "kind": "chat_completions",
+  "base_url": "http://localhost/v1",
+  "unix_socket": "/run/llama.cpp/server.sock",
+  "credential": {"kind": "none"},
+  "models": [{"id": "local-model", "context_window": 8192}]
+}
+```
+
+Use the server's actual model ID and context window. If you already have a TCP
+profile, copy its model and compatibility settings into the new file and leave
+the original alone. Restart Tau and select `:model llama-cpp-uds/local-model`;
+adding the file does not change the default. Set `unix_socket` in the profile
+JSON; `tau provider add chat-completions` continues to set up TCP profiles.
+
+The optional top-level `unix_socket` must be an absolute filesystem path
+accessible to the provider extension process. `base_url` must use plain `http`
+without userinfo, a query, or a fragment. Its authority supplies the HTTP `Host`
+header, and Tau appends `/chat/completions` to its path. Tau does not resolve
+or connect to that authority. Both inference and local summaries use only the
+socket, with no TCP fallback, proxy, or redirects. Tau does not probe the socket
+at startup: if it is missing or inaccessible, requests on that profile fail.
+Profiles without `unix_socket` keep their existing network behavior.
 
 ### Chat Completions compatibility
 

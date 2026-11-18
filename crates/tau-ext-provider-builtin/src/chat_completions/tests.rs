@@ -1,5 +1,8 @@
 //! Chat Completions extension ownership regression tests.
 
+#[cfg(unix)]
+mod unix_socket;
+
 use std::collections::BTreeMap;
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
@@ -1222,7 +1225,40 @@ fn run_scripted_summary_attempt(
         models: vec![model.clone()],
         ..ChatCompletionsProvider::default()
     };
-    let mut prompt = tau_proto::AgentPromptCreated {
+    let mut prompt = summary_test_prompt(&model);
+    configure(&mut prompt);
+    let mut bytes = Vec::new();
+    let mut writer = tau_proto::PeerOutputWriter::new(&mut bytes);
+    let outcome = super::attempt::run_prompt_attempt(
+        &prompt.agent_prompt_id,
+        &prompt,
+        None,
+        &provider,
+        &model,
+        false,
+        &mut writer,
+        &mut || false,
+        &tau_provider::OutboundNetworkPolicy::from_environment(BTreeMap::new(), None),
+        tau_proto::ProviderAttempt::new(3).expect("attempt"),
+    );
+    server.join().expect("join fixture");
+    let mut reader =
+        tau_proto::HarnessInputReader::new(path_std_io::BufReader::new(bytes.as_slice()));
+    let mut updates = Vec::new();
+    while let Some(message) = reader.read_message().expect("decode provider update") {
+        if let tau_proto::HarnessInputMessage::Emit(emit) = message
+            && let tau_proto::Event::ProviderResponseUpdatedReported(update) = *emit.event
+        {
+            updates.push(update);
+        }
+    }
+    (outcome, updates)
+}
+
+/// Construct a compactable prompt with a nonempty history and the local
+/// trigger.
+fn summary_test_prompt(model: &ChatCompletionsModel) -> tau_proto::AgentPromptCreated {
+    tau_proto::AgentPromptCreated {
         agent_prompt_id: tau_proto::AgentPromptId::parse("ap-summary-test").expect("prompt id"),
         agent_id: tau_proto::AgentId::parse("agent-summary-test").expect("agent id"),
         session_id: tau_proto::SessionId::parse("session-summary-test").expect("session id"),
@@ -1256,34 +1292,7 @@ fn run_scripted_summary_attempt(
         ctx_id: None,
         compaction: None,
         operation: tau_proto::PromptOperation::StandaloneCompaction,
-    };
-    configure(&mut prompt);
-    let mut bytes = Vec::new();
-    let mut writer = tau_proto::PeerOutputWriter::new(&mut bytes);
-    let outcome = super::attempt::run_prompt_attempt(
-        &prompt.agent_prompt_id,
-        &prompt,
-        None,
-        &provider,
-        &model,
-        false,
-        &mut writer,
-        &mut || false,
-        &tau_provider::OutboundNetworkPolicy::from_environment(BTreeMap::new(), None),
-        tau_proto::ProviderAttempt::new(3).expect("attempt"),
-    );
-    server.join().expect("join fixture");
-    let mut reader =
-        tau_proto::HarnessInputReader::new(path_std_io::BufReader::new(bytes.as_slice()));
-    let mut updates = Vec::new();
-    while let Some(message) = reader.read_message().expect("decode provider update") {
-        if let tau_proto::HarnessInputMessage::Emit(emit) = message
-            && let tau_proto::Event::ProviderResponseUpdatedReported(update) = *emit.event
-        {
-            updates.push(update);
-        }
     }
-    (outcome, updates)
 }
 
 /// Explicit compatible-model prices validate as fixed-point decimals and

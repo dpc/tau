@@ -69,6 +69,10 @@ their existing body limits and transport-byte accounting apply to the decoded
 payload. WebSocket upgrade requests carry the same HTTP content-coding
 advertisement, but WebSocket frames do not use HTTP response decoding.
 
+Explicit Chat Completions Unix-socket profiles use the same HTTP policy with a
+fixed filesystem socket, no DNS or proxy selection, and no TCP fallback. This
+route is independent of the startup proxy and TLS configuration.
+
 Transport failures expose closed route, phase, and category facts, with optional
 typed source facts. Classification uses reqwest predicates and examines at most
 eight error sources, including an I/O error's inner `get_ref` source. It retains

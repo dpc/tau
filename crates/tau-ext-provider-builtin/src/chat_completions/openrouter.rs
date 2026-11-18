@@ -136,6 +136,7 @@ impl OpenRouterProfile {
             application_idle_timeout_secs: super::default_application_idle_timeout_secs(),
             cache_diagnostics: self.cache_diagnostics,
             base_url: "https://openrouter.ai/api/v1".to_owned(),
+            unix_socket: None,
             api_key: self.api_key,
             models: self.models,
             tags: Vec::new(),

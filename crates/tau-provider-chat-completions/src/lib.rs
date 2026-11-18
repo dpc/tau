@@ -365,6 +365,8 @@ pub struct AttemptConfig {
     pub application_idle_timeout_secs: NonZeroU32,
     /// Base URL without `/chat/completions`.
     pub base_url: String,
+    /// Optional filesystem Unix socket in place of the TCP/proxy route.
+    pub unix_socket: Option<std::path::PathBuf>,
     /// Optional bearer token.
     pub api_key: String,
     /// Maximum requested output tokens, or zero to omit the cap.
@@ -1950,6 +1952,12 @@ async fn chat_completions_stream_async(
     network: &tau_provider::OutboundNetworkPolicy,
     private_trace: &mut Option<private_trace::AttemptTrace>,
 ) -> Result<(StreamState, DebugEventCapture), LlmError> {
+    let socket_policy = context
+        .provider
+        .unix_socket
+        .clone()
+        .map(tau_provider::OutboundNetworkPolicy::for_unix_socket);
+    let network = socket_policy.as_ref().unwrap_or(network);
     let client = network
         .client_for(context.url)
         .map_err(LlmError::Outbound)?;

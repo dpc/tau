@@ -8,6 +8,10 @@ classification, and replay conversion. Serialized profiles, OpenRouter
 discovery, model publication, public response sampling, and harness event writes
 belong to `tau-ext-provider-builtin`.
 
+An explicit filesystem Unix socket replaces the environment-routed client for
+both inference and local summaries. Request construction, SSE processing and
+attempt outcomes are otherwise unchanged.
+
 Each dispatched ordinary-inference or local-summary request has a semantic-idle
 deadline selected by its profile (five minutes by default) and a non-renewable
 thirty-minute absolute deadline. Both include the wait for response headers.

@@ -459,6 +459,7 @@ struct TestProvider {
 
 fn resolved_provider(provider: &TestProvider) -> AttemptConfig {
     AttemptConfig {
+        unix_socket: None,
         application_idle_timeout_secs: DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS,
         canonical_prefix_admission: None,
         base_url: provider.base_url.clone(),

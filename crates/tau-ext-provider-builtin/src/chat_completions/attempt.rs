@@ -195,6 +195,7 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
         application_idle_timeout_secs: provider.application_idle_timeout_secs,
         canonical_prefix_admission,
         base_url: provider.base_url.clone(),
+        unix_socket: provider.unix_socket.clone(),
         api_key: provider.api_key.clone(),
         max_output_tokens: model.requested_output_tokens(provider.max_output_tokens),
         local_summary_compaction: super::resolved_local_summary_compaction(

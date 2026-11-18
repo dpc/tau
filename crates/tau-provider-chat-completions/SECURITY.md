@@ -6,6 +6,11 @@ provider process's immutable `OutboundNetworkPolicy`; reqwest environment proxy
 discovery and redirects remain disabled. A selected proxy is the only route
 for that attempt and failure never falls back direct.
 
+An explicitly configured Unix-socket profile sends plain HTTP only to the
+configured filesystem endpoint, without DNS, proxies, or TCP fallback. Socket
+access and peer trust are the operator's responsibility; the provider performs
+no startup connection or peer discovery. Transport errors omit the path.
+
 Target and HTTPS-proxy TLS use platform verification plus the optional
 startup-read custom CA. Plain HTTP endpoints expose headers and content to a
 selected proxy. Cancellation drops the active async response future/socket;

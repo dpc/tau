@@ -39,7 +39,7 @@ Revisit this boundary with focused security and privacy review before adding a
 field or classifier, loosening a type or identifier bound, increasing the 8 KiB
 limit, changing selection/attribution, or separating admission/retention.
 
-Provider startup captures one immutable `Arc<OutboundNetworkPolicy>`. The
+For TCP routes, provider startup captures one immutable `Arc<OutboundNetworkPolicy>`. The
 policy reads lowercase proxy variables before their uppercase forms, selects
 `HTTP_PROXY`/`http_proxy` for HTTP and WS, selects
 `HTTPS_PROXY`/`https_proxy` for HTTPS and WSS, and falls back to
@@ -47,6 +47,11 @@ policy reads lowercase proxy variables before their uppercase forms, selects
 bypass. A malformed selected value fails closed; clients disable their own
 environment discovery and redirects, and a selected proxy is never replaced
 with a direct connection after failure. Environment changes require restart.
+
+An explicit Chat Completions Unix socket bypasses the entire environment
+snapshot. Its client uses only the configured filesystem socket and does not
+resolve the HTTP authority, follow redirects, or fall back to TCP. Redacted
+diagnostics identify the socket route without including its path.
 
 Only HTTP and HTTPS proxies are accepted. Credentials are percent-decoded
 exactly once, rejected when ambiguous or control-bearing, removed from stored

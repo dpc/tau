@@ -1423,6 +1423,7 @@ fn cmd_add_chat_completions(
             tau_provider_chat_completions::DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS,
         cache_diagnostics: Default::default(),
         base_url,
+        unix_socket: None,
         api_key,
         models,
         max_output_tokens: tau_provider_chat_completions::DEFAULT_MAX_OUTPUT_TOKENS,

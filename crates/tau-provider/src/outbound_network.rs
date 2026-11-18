@@ -19,13 +19,15 @@ const MAX_CA_BUNDLE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CA_CERTIFICATES: usize = 256;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Whether an outbound request was configured for a direct or proxy route.
+/// The configured route of an outbound request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutboundRouteKind {
     /// Connect directly because no proxy applies or `NO_PROXY` matched.
     Direct,
     /// Connect only through the selected proxy.
     Proxy,
+    /// Connect only through a configured filesystem Unix socket.
+    UnixSocket,
 }
 
 /// The bounded network phase which failed.
@@ -91,7 +93,7 @@ impl OutboundError {
         }
     }
 
-    /// Return whether the failing request had selected a proxy route.
+    /// Return the route selected for the failing request.
     #[must_use]
     pub fn route(&self) -> OutboundRouteKind {
         self.route
@@ -123,6 +125,7 @@ impl fmt::Display for OutboundError {
         let route = match self.route {
             OutboundRouteKind::Direct => "direct",
             OutboundRouteKind::Proxy => "proxy",
+            OutboundRouteKind::UnixSocket => "unix socket",
         };
         write!(
             formatter,
@@ -134,18 +137,26 @@ impl fmt::Display for OutboundError {
 
 impl std::error::Error for OutboundError {}
 
-/// Immutable startup snapshot of provider proxy routing and TLS trust.
+/// Immutable provider HTTP routing and TLS policy.
 pub struct OutboundNetworkPolicy {
-    /// Prepared startup state, or the immutable configuration error observed
-    /// while preparing it.
-    snapshot: Result<PreparedPolicy, OutboundError>,
+    /// Fixed route selection or the immutable configuration error observed
+    /// while preparing the environment snapshot.
+    selection: Result<NetworkSelection, OutboundError>,
+}
+
+/// An environment-routed client and a socket-only client never share routing.
+enum NetworkSelection {
+    /// Startup snapshot for ordinary network requests.
+    Network(Box<PreparedPolicy>),
+    /// Explicit local HTTP transport, independent of all environment settings.
+    UnixSocket(PathBuf),
 }
 
 impl fmt::Debug for OutboundNetworkPolicy {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("OutboundNetworkPolicy")
-            .field("configured", &self.snapshot.is_ok())
+            .field("configured", &self.selection.is_ok())
             .finish()
     }
 }
@@ -217,7 +228,7 @@ impl OutboundNetworkPolicy {
             if let Some(value) = std::env::var_os(key) {
                 let Ok(value) = value.into_string() else {
                     return Self {
-                        snapshot: Err(config_error("proxy environment was not valid UTF-8")),
+                        selection: Err(config_error("proxy environment was not valid UTF-8")),
                     };
                 };
                 environment.insert(key.to_owned(), value);
@@ -240,7 +251,19 @@ impl OutboundNetworkPolicy {
         ca_path: Option<PathBuf>,
     ) -> Self {
         Self {
-            snapshot: prepare_policy(&environment, ca_path),
+            selection: prepare_policy(&environment, ca_path)
+                .map(Box::new)
+                .map(NetworkSelection::Network),
+        }
+    }
+
+    /// Select plain HTTP over one local socket, without inspecting the
+    /// environment or the filesystem. The path and target URL are validated
+    /// before use.
+    #[must_use]
+    pub fn for_unix_socket(path: PathBuf) -> Self {
+        Self {
+            selection: Ok(NetworkSelection::UnixSocket(path)),
         }
     }
 
@@ -295,7 +318,10 @@ impl OutboundNetworkPolicy {
         &self,
         target: &str,
     ) -> Result<(reqwest::ClientBuilder, OutboundRouteKind), OutboundError> {
-        let prepared = self.snapshot.as_ref().map_err(Clone::clone)?;
+        let prepared = match self.selection.as_ref().map_err(Clone::clone)? {
+            NetworkSelection::Network(prepared) => prepared,
+            NetworkSelection::UnixSocket(path) => return Self::unix_socket_builder(path, target),
+        };
         let target = Url::parse(target).map_err(|_| {
             OutboundError::new(
                 OutboundRouteKind::Direct,
@@ -306,11 +332,7 @@ impl OutboundNetworkPolicy {
         })?;
         let route = prepared.route_for(&target)?;
         let route_kind = route.map_or(OutboundRouteKind::Direct, |_| OutboundRouteKind::Proxy);
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(path_reqwest_redirect::Policy::none())
-            .connect_timeout(CONNECT_TIMEOUT)
-            .use_preconfigured_tls(prepared.tls.clone());
+        let mut builder = Self::http_client_builder().use_preconfigured_tls(prepared.tls.clone());
         if let Some(endpoint) = route {
             let mut proxy = reqwest::Proxy::all(endpoint.endpoint.as_str()).map_err(|_| {
                 OutboundError::new(
@@ -326,6 +348,31 @@ impl OutboundNetworkPolicy {
             builder = builder.proxy(proxy);
         }
         Ok((builder, route_kind))
+    }
+
+    /// Keep transport-independent HTTP settings identical on both routes.
+    fn http_client_builder() -> reqwest::ClientBuilder {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(path_reqwest_redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
+    }
+
+    /// Build a client with no means to connect over TCP, DNS, or a proxy.
+    fn unix_socket_builder(
+        path: &std::path::Path,
+        target: &str,
+    ) -> Result<(reqwest::ClientBuilder, OutboundRouteKind), OutboundError> {
+        let route = validate_unix_socket_route(path, target)?;
+        #[cfg(unix)]
+        return Ok((Self::http_client_builder().unix_socket(path), route));
+        #[cfg(not(unix))]
+        {
+            let _ = route;
+            Err(unix_socket_config_error(
+                "Unix sockets require a Unix platform",
+            ))
+        }
     }
 
     /// Finalizes a route-fixed client without retaining reqwest diagnostics.
@@ -431,14 +478,17 @@ impl OutboundNetworkPolicy {
         )
     }
 
-    /// Return the startup-selected route kind for a target URL.
+    /// Return the selected route kind for a target URL.
     ///
     /// # Errors
     ///
     /// Returns the immutable startup configuration error or a redacted
     /// configuration error when `target` is invalid or unsupported.
     pub fn route_kind(&self, target: &str) -> Result<OutboundRouteKind, OutboundError> {
-        let prepared = self.snapshot.as_ref().map_err(Clone::clone)?;
+        let prepared = match self.selection.as_ref().map_err(Clone::clone)? {
+            NetworkSelection::Network(prepared) => prepared,
+            NetworkSelection::UnixSocket(path) => return validate_unix_socket_route(path, target),
+        };
         let target = Url::parse(target).map_err(|_| {
             OutboundError::new(
                 OutboundRouteKind::Direct,
@@ -453,6 +503,53 @@ impl OutboundNetworkPolicy {
             OutboundRouteKind::Direct
         })
     }
+}
+
+/// Validate only syntax: provider startup must not contact the socket.
+fn validate_unix_socket_route(
+    path: &std::path::Path,
+    target: &str,
+) -> Result<OutboundRouteKind, OutboundError> {
+    if !cfg!(unix) {
+        return Err(unix_socket_config_error(
+            "Unix sockets require a Unix platform",
+        ));
+    }
+    if !path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(unix_socket_config_error(
+            "Unix socket path must be absolute and contain no NUL",
+        ));
+    }
+    let url =
+        Url::parse(target).map_err(|_| unix_socket_config_error("invalid Unix socket HTTP URL"))?;
+    // Check the raw authority because URL normalization strips empty userinfo.
+    let authority = target
+        .strip_prefix("http://")
+        .unwrap_or_default()
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('@')
+        || target.bytes().any(|byte| byte.is_ascii_whitespace())
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(unix_socket_config_error(
+            "Unix socket URL must use HTTP and omit userinfo, queries, and fragments",
+        ));
+    }
+    Ok(OutboundRouteKind::UnixSocket)
+}
+
+/// Build a configuration error without disclosing the socket path or URL.
+fn unix_socket_config_error(reason: &'static str) -> OutboundError {
+    OutboundError::new(
+        OutboundRouteKind::UnixSocket,
+        OutboundPhase::Configure,
+        OutboundErrorKind::InvalidConfiguration,
+        reason,
+    )
 }
 
 impl PreparedPolicy {

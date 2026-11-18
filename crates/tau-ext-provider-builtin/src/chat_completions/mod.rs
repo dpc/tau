@@ -35,6 +35,9 @@ pub struct ChatCompletionsProvider {
     /// Base URL without `/chat/completions`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_url: String,
+    /// Connect exclusively over this absolute Unix socket instead of TCP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unix_socket: Option<std::path::PathBuf>,
     /// Optional bearer token.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub api_key: String,
@@ -352,6 +355,7 @@ impl Default for ChatCompletionsProvider {
             application_idle_timeout_secs: default_application_idle_timeout_secs(),
             cache_diagnostics: Default::default(),
             base_url: String::new(),
+            unix_socket: None,
             api_key: String::new(),
             models: Vec::new(),
             tags: Vec::new(),
@@ -363,9 +367,15 @@ impl Default for ChatCompletionsProvider {
 }
 
 impl ChatCompletionsProvider {
-    /// Reject compatibility selections that cannot produce their declared
-    /// telemetry on this streaming-only adapter.
+    /// Validate the route, model capabilities, and streaming compatibility.
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        if let Some(path) = &self.unix_socket {
+            tau_provider::OutboundNetworkPolicy::for_unix_socket(path.clone())
+                .route_kind(&self.base_url)
+                .map_err(|_| {
+                    "unix_socket requires a Unix platform, an absolute path without NUL, and a plain HTTP base_url without userinfo, query, or fragment"
+                })?;
+        }
         self.compat.validate()?;
         for (index, model) in self.models.iter().enumerate() {
             model

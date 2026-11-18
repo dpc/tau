@@ -240,7 +240,8 @@ externally managed cache objects through non-conflicting request fields, but Tau
 does not own their lifecycle or accounting.
 
 The `completions API` route is HTTP/SSE Chat Completions and is suitable for
-local servers such as llama.cpp as well as remote compatible services. The
+local servers such as llama.cpp as well as remote compatible services. Local
+profiles can opt into a Unix socket instead of TCP. The
 `responses API` route is a separate generic public API-key backend with explicit
 `sse` or `websocket` transport, explicit models, and stateless full-transcript
 replay. The ChatGPT
