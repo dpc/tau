@@ -82,3 +82,32 @@ fn large_overdue_gap_has_exact_count() {
             .expect("next micros")
     );
 }
+
+/// A weekly local schedule skips the missing Sunday in March, without
+/// shifting to Monday or drifting by an hour after the transition.
+#[test]
+fn weekly_gap_coalesces_only_matching_sundays() {
+    let micros = |s: &str| unix_micros(s.parse::<Timestamp>().expect("timestamp")).expect("micros");
+    let tz = central_europe_timezone();
+    let schedule = DailySchedule::parse("02:30", WallClockZone::Local)
+        .expect("clock time")
+        .on_weekday("sunday")
+        .expect("weekday");
+    let first = micros("2026-03-22T01:30:00Z");
+    let next = micros("2026-04-05T00:30:00Z");
+    assert_eq!(schedule.next_after(first, Some(&tz)).expect("next"), next);
+    assert_eq!(
+        schedule
+            .advance_past(first, next, Some(&tz))
+            .expect("advance"),
+        (micros("2026-04-12T00:30:00Z"), 2)
+    );
+    // A timezone refresh preserves the already-due Mar 29 deadline from a
+    // fixed UTC+02 host, even though CET skips that Sunday's 02:30.
+    assert_eq!(
+        schedule
+            .advance_past(micros("2026-03-29T00:30:00Z"), next, Some(&tz))
+            .expect("advance retained deadline"),
+        (micros("2026-04-12T00:30:00Z"), 2)
+    );
+}

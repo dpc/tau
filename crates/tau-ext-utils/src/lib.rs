@@ -1457,7 +1457,7 @@ impl TimerRuntime {
                     TimerRecurrence::Daily {
                         schedule, deadline, ..
                     } => format!(
-                        "{}: {}, daily at {} {}",
+                        "{}: {}, {} {}",
                         timer.timer_id,
                         match deadline {
                             DailyDeadline::At(_) => {
@@ -1465,7 +1465,7 @@ impl TimerRuntime {
                             }
                             DailyDeadline::AwaitingTimezone => "awaiting local timezone".to_owned(),
                         },
-                        schedule.display_time(),
+                        schedule.display_recurrence(),
                         if schedule.is_utc() { "UTC" } else { "local" }
                     ),
                 }
@@ -2055,7 +2055,7 @@ fn schedule_display_args(timer_id: Option<&str>, timing: &ScheduleTiming) -> Str
             }
         }
         ScheduleTiming::Daily(schedule) => {
-            parts.push(format!("daily at {}", schedule.display_time()));
+            parts.push(schedule.display_recurrence());
             parts.push(if schedule.is_utc() {
                 "UTC".to_owned()
             } else {
@@ -2069,16 +2069,7 @@ fn schedule_display_args(timer_id: Option<&str>, timing: &ScheduleTiming) -> Str
 /// Summarize only validated timing fragments from malformed schedule arguments.
 fn fallback_schedule_display_args(arguments: &CborValue) -> String {
     let timer_id = sanitized_display_timer_id(arguments);
-    if let Some(value) = tau_proto::cbor_text_field(arguments, "daily_time")
-        && let Ok(schedule) = DailySchedule::parse(
-            &value,
-            if tau_proto::cbor_bool_field(arguments, "utc").unwrap_or(false) {
-                WallClockZone::Utc
-            } else {
-                WallClockZone::Local
-            },
-        )
-    {
+    if let Ok(schedule) = parse_clock_schedule(arguments) {
         return schedule_display_args(timer_id.as_deref(), &ScheduleTiming::Daily(schedule));
     }
     let mut parts = vec!["schedule".to_owned()];
@@ -2151,6 +2142,7 @@ fn timer_tool_spec() -> ToolSpec {
                 "delay_seconds": {"type": "integer", "minimum": MIN_DELAY_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Initial delay before the first relative firing. Required for every relative schedule, including one with interval_seconds."},
                 "interval_seconds": {"type": "integer", "minimum": MIN_INTERVAL_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Optional fixed recurrence after the first firing. Requires delay_seconds to set that initial firing."},
                 "daily_time": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "Daily wall-clock time in exact HH:MM format. Mutually exclusive with delay_seconds and interval_seconds."},
+                "weekday": {"type": "string", "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"], "description": "With daily_time, fire weekly on this weekday instead of every day."},
                 "utc": {"type": "boolean", "description": "Use UTC instead of local timezone."},
                 // Keep the byte limit in runtime validation: JSON Schema
                 // maxLength counts characters, and large values also produce
@@ -2272,6 +2264,22 @@ fn papercut_not_recorded(reason: &str) -> CborValue {
     ])
 }
 
+fn parse_clock_schedule(value: &CborValue) -> Result<DailySchedule, String> {
+    let time = tau_proto::cbor_text_field(value, "daily_time")
+        .ok_or_else(|| "daily_time must be a string".to_owned())?;
+    let zone = match tau_proto::cbor_field(value, "utc") {
+        Some(CborValue::Bool(true)) => WallClockZone::Utc,
+        None | Some(CborValue::Bool(false)) => WallClockZone::Local,
+        Some(_) => return Err("utc must be a boolean".to_owned()),
+    };
+    let schedule = DailySchedule::parse(&time, zone)?;
+    match tau_proto::cbor_field(value, "weekday") {
+        None => Ok(schedule),
+        Some(CborValue::Text(day)) => schedule.on_weekday(day),
+        Some(_) => Err("weekday must be a string".to_owned()),
+    }
+}
+
 fn parse_action(value: &CborValue, call_id: &str) -> Result<TimerAction, String> {
     let action = tau_proto::cbor_text_field(value, "action")
         .ok_or_else(|| "timer action is required".to_owned())?;
@@ -2290,22 +2298,11 @@ fn parse_action(value: &CborValue, call_id: &str) -> Result<TimerAction, String>
                             .to_owned(),
                     );
                 }
-                let daily_time = tau_proto::cbor_text_field(value, "daily_time")
-                    .ok_or_else(|| "daily_time must be a string".to_owned())?;
-                let utc = match tau_proto::cbor_field(value, "utc") {
-                    Some(CborValue::Bool(utc)) => *utc,
-                    Some(_) => return Err("utc must be a boolean".to_owned()),
-                    None => false,
-                };
-                ScheduleTiming::Daily(DailySchedule::parse(
-                    &daily_time,
-                    if utc {
-                        WallClockZone::Utc
-                    } else {
-                        WallClockZone::Local
-                    },
-                )?)
+                ScheduleTiming::Daily(parse_clock_schedule(value)?)
             } else {
+                if tau_proto::cbor_field(value, "weekday").is_some() {
+                    return Err("weekday requires daily_time".to_owned());
+                }
                 if tau_proto::cbor_field(value, "utc").is_some() {
                     return Err("utc requires daily_time".to_owned());
                 }

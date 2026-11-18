@@ -678,6 +678,29 @@ fn daily_schedule_arguments_are_closed_and_mutually_exclusive() {
     assert!(parse_action(&relative_utc, "call-relative").is_err());
 }
 
+/// The weekly tool shape uses the same validated calendar schedule for
+/// execution, display, and replay.
+#[test]
+fn weekly_timer_tool_displays_validated_weekday_and_rejects_invalid_modes() {
+    let args = |day, time| {
+        let mut fields = vec![
+            ("action", CborValue::Text("schedule".to_owned())),
+            ("weekday", CborValue::Text(day)),
+            ("message", CborValue::Text("review".to_owned())),
+        ];
+        if time {
+            fields.push(("daily_time", CborValue::Text("16:30".to_owned())));
+        } else {
+            fields.push(("delay_seconds", CborValue::Integer(60.into())));
+        }
+        cbor_map(fields)
+    };
+    let weekly = args("friday".to_owned(), true);
+    assert!(timer_display_args(&weekly, "weekly").contains("every Friday at 16:30 local"));
+    assert!(parse_action(&args("holiday".to_owned(), true), "bad").is_err());
+    assert!(parse_action(&args("friday".to_owned(), false), "bad").is_err());
+}
+
 /// An interval-only schedule has no defined first firing, so it must retain the
 /// explicit initial-delay rejection rather than silently acquiring a default.
 #[test]

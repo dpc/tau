@@ -39,6 +39,16 @@ retains accepted restored timers for a later refresh.
 Each timer has one daily time, so register separate timer IDs for separate times
 and cancel or list them through the existing session-scoped actions.
 
+For a weekly reminder, add a lowercase `weekday` to the same clock schedule:
+
+```json
+{"action":"schedule","timer_id":"weekly-review","weekday":"friday","daily_time":"16:30","message":"Review this week's outstanding work."}
+```
+
+This fires at 16:30 each Friday in the host's local timezone, not every 168
+hours. It follows the same UTC option, daylight-saving rules, and missed-fire
+coalescing as a daily timer.
+
 
 ## Disable papercuts
 

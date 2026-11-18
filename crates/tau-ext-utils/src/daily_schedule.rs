@@ -2,7 +2,7 @@
 mod tests;
 
 use jiff::Timestamp;
-use jiff::civil::{DateTime, Time};
+use jiff::civil::{Date, DateTime, Time, Weekday};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 use tau_proto::UnixMicros;
 
@@ -25,6 +25,8 @@ pub(crate) struct DailySchedule {
     time: Time,
     /// Clock authority used to interpret the time of day.
     zone: WallClockZone,
+    /// Optional weekly restriction on the civil date.
+    weekday: Option<Weekday>,
 }
 
 impl DailySchedule {
@@ -42,7 +44,42 @@ impl DailySchedule {
             .ok_or_else(|| "daily_time minute must be 00..59".to_owned())?;
         let time = Time::new(hour as i8, minute as i8, 0, 0)
             .map_err(|_| "daily_time must use exact HH:MM format".to_owned())?;
-        Ok(Self { time, zone })
+        Ok(Self {
+            time,
+            zone,
+            weekday: None,
+        })
+    }
+
+    /// Limit this wall-clock schedule to one named weekday.
+    pub(crate) fn on_weekday(mut self, day: &str) -> Result<Self, String> {
+        self.weekday = Some(match day {
+            "monday" => Weekday::Monday,
+            "tuesday" => Weekday::Tuesday,
+            "wednesday" => Weekday::Wednesday,
+            "thursday" => Weekday::Thursday,
+            "friday" => Weekday::Friday,
+            "saturday" => Weekday::Saturday,
+            "sunday" => Weekday::Sunday,
+            _ => {
+                return Err(
+                    "weekday must be a lowercase weekday name (monday through sunday)".to_owned(),
+                );
+            }
+        });
+        Ok(self)
+    }
+
+    fn matches_date(&self, date: Date) -> bool {
+        self.weekday.is_none_or(|day| day == date.weekday())
+    }
+
+    /// Render the recurrence without the separately displayed timezone.
+    pub(crate) fn display_recurrence(&self) -> String {
+        match self.weekday {
+            Some(day) => format!("every {day:?} at {}", self.display_time()),
+            None => format!("daily at {}", self.display_time()),
+        }
     }
 
     /// Return whether this schedule uses UTC rather than host-local time.
@@ -76,10 +113,15 @@ impl DailySchedule {
         local_timezone: Option<&TimeZone>,
     ) -> Result<(UnixMicros, u64), String> {
         let timezone = self.timezone(local_timezone)?;
-        let first = timestamp(first)?;
-        let now = timestamp(now)?;
-        let next = timestamp(self.next_after_in_timezone(unix_micros(now)?, timezone)?)?;
-        let first_date = timezone.to_datetime(first).date();
+        // Honor the already-due first deadline even if it came from an older
+        // timezone. Count only *subsequent* occurrences in the current rules.
+        let subsequent = self.next_after_in_timezone(first, timezone)?;
+        if now < subsequent {
+            return Ok((subsequent, 1));
+        }
+        let subsequent = timestamp(subsequent)?;
+        let next = timestamp(self.next_after_in_timezone(now, timezone)?)?;
+        let first_date = timezone.to_datetime(subsequent).date();
         let next_date = timezone.to_datetime(next).date();
         let days = first_date
             .until(next_date)
@@ -87,8 +129,11 @@ impl DailySchedule {
             .get_days();
         let mut count = u64::try_from(days)
             .map_err(|_| "daily timer occurrence range is negative".to_owned())?;
-        count = count.saturating_sub(self.gaps_between(timezone, first, next)?);
-        Ok((unix_micros(next)?, count.max(1)))
+        if self.weekday.is_some() {
+            count /= 7;
+        }
+        count = count.saturating_sub(self.gaps_between(timezone, subsequent, next)?);
+        Ok((unix_micros(next)?, count + 1))
     }
 
     /// Choose UTC or the runtime's single sampled host-local timezone.
@@ -111,7 +156,8 @@ impl DailySchedule {
         loop {
             let candidate = DateTime::from_parts(date, self.time);
             let ambiguous = timezone.to_ambiguous_timestamp(candidate);
-            if !matches!(ambiguous.offset(), AmbiguousOffset::Gap { .. }) {
+            if self.matches_date(date) && !matches!(ambiguous.offset(), AmbiguousOffset::Gap { .. })
+            {
                 let candidate = ambiguous
                     .earlier()
                     .map_err(|error| format!("daily timer occurrence is invalid: {error}"))?;
@@ -155,7 +201,7 @@ impl DailySchedule {
         let mut count = 0_u64;
         loop {
             let candidate = DateTime::from_parts(date, self.time);
-            if start <= candidate && candidate < end {
+            if self.matches_date(date) && start <= candidate && candidate < end {
                 count = count.saturating_add(1);
             }
             if end.date() <= date {

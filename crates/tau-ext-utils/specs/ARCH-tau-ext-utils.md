@@ -126,7 +126,9 @@ schedules instead carry one exact `HH:MM` time: `utc=true` uses UTC, while the
 default resolves the running host's local timezone. They use the first matching
 instant strictly after scheduling, skip nonexistent spring-forward times, and
 choose the earlier instant for repeated fall-back times. Multiple overdue daily
-occurrences coalesce into one prompt with an exact count. Calendar-distance and
+occurrences coalesce into one prompt with an exact count. An optional weekday
+restricts this same civil-time recurrence to matching dates, rather than
+approximating a week as a fixed interval. Calendar-distance and
 timezone-transition work bounds that count independently of elapsed days.
 Replayed schedule and prompt facts recalculate future instants using the running
 host configuration. The canonical timer prompt timestamp is the occurrence
