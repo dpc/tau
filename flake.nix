@@ -63,7 +63,9 @@
 
         projectName = "tau";
         cargoCrap = pkgs.callPackage ./nix/pkgs/cargo-crap.nix { };
+        installLinkedSpecsSkills = pkgs.callPackage ./nix/pkgs/install-linked-specs-skills.nix { };
         projectSkills = pkgs.callPackage ./nix/pkgs/linked-specs-skills.nix {
+          installer = installLinkedSpecsSkills;
           source = linked-specs-skills;
         };
         # Reuse the locked Fenix nightly without changing the workspace toolchain.
@@ -635,6 +637,7 @@
       in
       {
         packages = {
+          install-linked-specs-skills = installLinkedSpecsSkills;
           linked-specs-skills-check = projectSkills.check;
           default = tauPackage;
           tau = tauPackage;
@@ -699,12 +702,13 @@
           NEXTEST_STATUS_LEVEL = "none";
           packages = [
             cargoCrap
+            installLinkedSpecsSkills
             pkgs.cargo-nextest
             pkgs.taplo
             pkgs.python3
           ];
           shellHook = ''
-            ${projectSkills.install}/bin/install-linked-specs-skills
+            install-linked-specs-skills "${projectSkills.skills}/share/agents/skills"
           '';
         };
       }

@@ -1,10 +1,8 @@
 {
   lib,
   runCommand,
-  writeShellApplication,
-  coreutils,
   git,
-  gnugrep,
+  installer,
   source,
 }:
 let
@@ -27,60 +25,37 @@ let
     done
     cp ${source}/LICENSE "$out/share/licenses/linked-specs-skills/LICENSE"
   '';
-  install = writeShellApplication {
-    name = "install-linked-specs-skills";
-    runtimeInputs = [
-      coreutils
-      git
-      gnugrep
-    ];
-    text = ''
-      root="$(git rev-parse --show-toplevel)"
-      target="$root/.agents/skills/linked-specs-skills"
-      if [ -L "$target" ]; then
-        case "$(readlink "$target")" in
-          /nix/store/*-linked-specs-skills/share/agents/skills) ;;
-          *) echo "refusing to replace unrelated symlink: $target" >&2; exit 1 ;;
-        esac
-      elif [ -e "$target" ]; then
-        echo "refusing to replace non-symlink: $target" >&2
-        exit 1
-      fi
-      mkdir -p "$(dirname "$target")"
-      ln -sfnT "${skills}/share/agents/skills" "$target"
-      exclude="$(git -C "$root" rev-parse --path-format=absolute --git-path info/exclude)"
-      mkdir -p "$(dirname "$exclude")"
-      touch "$exclude"
-      pattern="/.agents/skills/linked-specs-skills"
-      if ! grep -Fxq "$pattern" "$exclude"; then
-        if [ -s "$exclude" ] && [ -n "$(tail -c 1 "$exclude")" ]; then
-          printf '\n' >> "$exclude"
-        fi
-        printf '%s\n' "$pattern" >> "$exclude"
-      fi
-    '';
-  };
 in
 {
-  inherit skills install;
+  inherit skills;
   check =
     runCommand "linked-specs-skills-check"
       {
         nativeBuildInputs = [
-          install
+          installer
           git
         ];
       }
       ''
-        git init -q project
-        cd project
-        mkdir -p .agents/skills/handwritten
-        echo keep > .agents/skills/handwritten/SKILL.md
+        install_skills() {
+          install-linked-specs-skills "${skills}/share/agents/skills"
+        }
+        git init -q "project with spaces"
+        cd "project with spaces"
         printf '# keep\n/unrelated' > .git/info/exclude
         printf '# keep\n/unrelated\n' > expected-exclude
         printf '/.agents/skills/linked-specs-skills\n' >> expected-exclude
-        install-linked-specs-skills
-        install-linked-specs-skills
+        install_skills
+        test "$(readlink .agents/skills/linked-specs-skills)" = "${skills}/share/agents/skills"
+        cmp expected-exclude .git/info/exclude
+        mkdir -p .agents/skills/handwritten
+        echo keep > .agents/skills/handwritten/SKILL.md
+        # A previous managed target may already have been garbage-collected.
+        rm .agents/skills/linked-specs-skills
+        ln -s /nix/store/old-linked-specs-skills/share/agents/skills .agents/skills/linked-specs-skills
+        (cd .agents/skills/handwritten && install_skills)
+        install_skills
+        test "$(readlink .agents/skills/linked-specs-skills)" = "${skills}/share/agents/skills"
         cmp expected-exclude .git/info/exclude
         test "$(cat .agents/skills/handwritten/SKILL.md)" = keep
         find -L .agents/skills/linked-specs-skills -name SKILL.md -printf '%h\n' |
@@ -90,7 +65,7 @@ in
         rm .agents/skills/linked-specs-skills
         mkdir .agents/skills/linked-specs-skills
         echo keep > .agents/skills/linked-specs-skills/SKILL.md
-        if install-linked-specs-skills; then
+        if install_skills; then
           echo "installer replaced a handwritten directory" >&2
           exit 1
         fi
@@ -98,7 +73,7 @@ in
         rm .agents/skills/linked-specs-skills/SKILL.md
         rmdir .agents/skills/linked-specs-skills
         ln -s handwritten .agents/skills/linked-specs-skills
-        if install-linked-specs-skills; then
+        if install_skills; then
           echo "installer replaced a handwritten symlink" >&2
           exit 1
         fi

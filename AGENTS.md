@@ -10,6 +10,8 @@
   present.
 - `**/AGENTS.md` — scoped agent instructions; read every applicable file before
   modifying code.
+- Use standalone Rust crates under `utils/<name>/` for new repository
+  utilities, not Python scripts. See [contributor tooling](utils/README.md).
 - Before raising security or denial-of-service requirements for IPC, identify the
   documented boundary in `SECURITY.md`: configured local extensions, cooperative
   inter-harness peers, and genuinely untrusted external ingress are distinct.

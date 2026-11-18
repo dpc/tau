@@ -2,6 +2,7 @@
 /.envrc.local
 /result
 /target
+/utils/*/target/
 /tmp
 /tmp/
 /.tau/
