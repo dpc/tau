@@ -29,6 +29,8 @@ The scratch Tau enables every extension instance named by the allowlist. The
 canonical `provider-builtin` instance inherits its built-in component identity;
 renamed instances receive exact scratch-only built-in component suffix and
 provider-role configuration.
+For an inherited config profile, the helper copies the resolved settings,
+without copying parent profiles or their credentials.
 For a materialized API-key profile with a named-secret binding, the helper
 removes only that binding from the scratch copy after copying its typed
 credential. The scratch profile is a direct-entry snapshot: it preserves the

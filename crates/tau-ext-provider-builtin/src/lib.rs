@@ -1206,7 +1206,7 @@ fn offer_login_for_existing_config_profile_in(
         return Ok(false);
     }
     let (parsed, credential) =
-        parse_settings_profile(name, &profile.contents).map_err(|reason| {
+        parse_settings_profile(name, profile.settings()?).map_err(|reason| {
             format!(
                 "provider profile '{name}' is invalid: {reason} (source=config, path={})",
                 profile.path.display()
@@ -1307,7 +1307,7 @@ fn login_profile(
         }
     };
     let (parsed, credential) =
-        parse_settings_profile(name, &profile.contents).map_err(|reason| {
+        parse_settings_profile(name, profile.settings()?).map_err(|reason| {
             format!(
                 "provider profile '{name}' is invalid: {reason} (source={}, path={})",
                 profile.source.label(),
@@ -1379,7 +1379,7 @@ fn login_profile(
         extension_instance,
         name,
         profile.source,
-        &profile.contents,
+        profile.expected_settings()?,
         &secret,
         named_source.as_ref(),
     )?;
@@ -1571,15 +1571,15 @@ fn cmd_list_from_store(
         .into_iter()
         .filter(|profile| source_filter.is_none_or(|wanted| wanted == profile.source))
     {
-        let (parsed, credential) = parse_settings_profile(&profile.provider, &profile.contents)
+        let (parsed, credential) = parse_settings_profile(&profile.provider, profile.settings()?)
             .map_err(|reason| {
-                format!(
-                    "provider profile '{}' is invalid: {reason} (source={}, path={})",
-                    profile.provider,
-                    profile.source.label(),
-                    profile.path.display()
-                )
-            })?;
+            format!(
+                "provider profile '{}' is invalid: {reason} (source={}, path={})",
+                profile.provider,
+                profile.source.label(),
+                profile.path.display()
+            )
+        })?;
         displayed += 1;
         let name = &profile.provider;
         let source = profile.source.label();
@@ -2225,9 +2225,36 @@ fn api_key_record(
 fn try_load_settings_profiles(
     files: Vec<(ProviderName, Vec<u8>)>,
 ) -> Result<BuiltinProviderProfiles, ProviderSettingsValidationError> {
+    use std::borrow::Cow;
+
+    use tau_config::provider_profile_inheritance::{
+        ProfileInheritanceError, resolve_provider_profile,
+    };
+    use tau_config::provider_settings::MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES;
+    let lookup: BTreeMap<_, _> = files
+        .iter()
+        .map(|(name, bytes)| (name, bytes.as_slice()))
+        .collect();
     let mut profiles = BuiltinProviderProfiles::default();
-    for (name, contents) in files {
-        insert_settings_profile(&mut profiles, name, &contents)?;
+    let mut total = 0_u64;
+    for (name, contents) in &files {
+        let validation_error = |reason| ProviderSettingsValidationError {
+            provider: name.clone(),
+            reason,
+        };
+        let resolved = resolve_provider_profile(name, contents, |parent| {
+            lookup
+                .get(parent)
+                .copied()
+                .map(Cow::Borrowed)
+                .ok_or(ProfileInheritanceError::MissingParent)
+        })
+        .map_err(|reason| validation_error(reason.into()))?;
+        total = total.saturating_add(resolved.len() as u64);
+        if MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES < total {
+            return Err(validation_error(ProfileInheritanceError::TooLarge.into()));
+        }
+        insert_settings_profile(&mut profiles, name.clone(), &resolved)?;
     }
     Ok(profiles)
 }

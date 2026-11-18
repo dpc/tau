@@ -12,6 +12,103 @@ use tau_config::provider_settings::ProviderCredentialReference;
 use super::*;
 use crate::credential_record::ApiKeyCredential;
 
+/// Login rejects a stale effective profile, and parent mutations do not orphan
+/// children.
+#[test]
+fn provider_inheritance_management_protects_parent_and_effective_settings() {
+    let temp = tempfile::tempdir().expect("temporary settings");
+    let store = SetupStore::open_in(temp.path());
+    let root = temp.path().join("config/providers/provider-work");
+    std::fs::create_dir_all(&root).expect("profile root");
+    let parent = root.join("ren.json");
+    let child = root.join("chatgpt.json");
+    let parent_bytes = |url| {
+        serde_json::to_vec(&serde_json::json!({
+            "kind": "chat_completions",
+            "credential": {"kind":"none"},
+            "base_url": url,
+            "models": [{"id":"test"}]
+        }))
+        .expect("parent settings")
+    };
+    std::fs::write(&parent, parent_bytes("http://localhost:8000/v1")).expect("parent");
+    let bytes = br#"{"inherits":"ren","credential":{"kind":"api_key","identity":"0123456789abcdef0123456789abcdef"}}"#;
+    std::fs::write(&child, bytes).expect("child");
+    let snapshot = store.snapshot(&extension()).expect("settings snapshot");
+    let profile = snapshot
+        .profiles
+        .iter()
+        .find(|profile| profile.provider == provider())
+        .expect("child selected");
+    assert_eq!(profile.contents, bytes);
+    assert!(
+        crate::parse_settings_profile(&provider(), profile.settings().expect("resolved")).is_ok()
+    );
+    let parent_name = tau_proto::ProviderName::new("ren");
+    assert!(
+        store
+            .rename_profile(
+                &extension(),
+                &parent_name,
+                &tau_proto::ProviderName::new("ren-new")
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .remove_from(&extension(), &parent_name, Some(ProfileSource::Config))
+            .is_err()
+    );
+    let parent_replacement = ProviderSetupPlan {
+        provider: parent_name,
+        ..replacement_plan()
+    };
+    let error = store
+        .apply_to(&parent_replacement, ProfileTarget::Config)
+        .expect_err("a referenced config parent cannot be replaced");
+    assert!(error.to_string().contains("inherits from 'ren'"));
+    assert_eq!(
+        std::fs::read(&parent).expect("parent unchanged"),
+        parent_bytes("http://localhost:8000/v1")
+    );
+    let replacement_identity =
+        ProviderCredentialIdentity::parse("fedcba9876543210fedcba9876543210")
+            .expect("replacement identity");
+    assert_eq!(
+        store
+            .credential(
+                &extension(),
+                &replacement_identity,
+                ProviderCredentialSlot::OAuth
+            )
+            .expect_err("replacement did not publish a Secret")
+            .kind(),
+        ErrorKind::NotFound,
+    );
+
+    std::fs::write(&parent, parent_bytes("http://localhost:8001/v1")).expect("change parent");
+    let error = store
+        .apply_to_snapshot(&replacement_plan(), ProfileTarget::Config, &snapshot)
+        .expect_err("registration rejects a stale parent");
+    assert!(error.to_string().contains("changed during authentication"));
+    let secret = SecretWrite {
+        path: ProviderCredentialSlot::ApiKey.path(&identity()),
+        contents: SecretBytes::new(b"new secret".to_vec()),
+    };
+    let error = store
+        .publish_credential(
+            &extension(),
+            &provider(),
+            ProfileSource::Config,
+            profile.expected_settings().expect("selected settings"),
+            &secret,
+            None,
+        )
+        .expect_err("stale parent");
+    assert!(error.to_string().contains("changed while authentication"));
+    assert_eq!(std::fs::read(child).expect("child unchanged"), bytes);
+}
+
 /// Authentication may not replace a profile added or edited during the browser
 /// wait, nor publish its new Secret before detecting that settings race.
 #[test]
@@ -78,7 +175,7 @@ fn grok_logout_preserves_renamed_config_symlink_and_relogin_identity() {
             &extension(),
             &provider(),
             ProfileSource::Config,
-            contents,
+            (contents, contents),
             &secret,
             None,
         )
@@ -93,7 +190,7 @@ fn grok_logout_preserves_renamed_config_symlink_and_relogin_identity() {
             &extension(),
             &renamed,
             ProfileSource::Config,
-            contents,
+            (contents, contents),
             &reference,
         )
         .expect("logout");
@@ -116,7 +213,7 @@ fn grok_logout_preserves_renamed_config_symlink_and_relogin_identity() {
             &extension(),
             &renamed,
             ProfileSource::Config,
-            contents,
+            (contents, contents),
             &secret,
             None,
         )
@@ -128,7 +225,7 @@ fn grok_logout_preserves_renamed_config_symlink_and_relogin_identity() {
                 &extension(),
                 &renamed,
                 ProfileSource::Config,
-                b"changed",
+                (b"changed", b"changed"),
                 &reference
             )
             .is_err()
@@ -221,7 +318,10 @@ fn snapshot_and_login_preserve_external_config_profile_symlink() {
             &extension(),
             &provider(),
             ProfileSource::Config,
-            br#"{"kind":"chatgpt","credential":{"kind":"oauth","identity":"0123456789abcdef0123456789abcdef"}}"#,
+            (
+                br#"{"kind":"chatgpt","credential":{"kind":"oauth","identity":"0123456789abcdef0123456789abcdef"}}"#,
+                br#"{"kind":"chatgpt","credential":{"kind":"oauth","identity":"0123456789abcdef0123456789abcdef"}}"#,
+            ),
             &replacement,
             None,
         )
@@ -1137,7 +1237,7 @@ fn publish_credential_preserves_config_profile_without_state_shadow() {
             &plan.extension_instance,
             &plan.provider,
             ProfileSource::Config,
-            &settings_before,
+            (&settings_before, &settings_before),
             &replacement,
             None,
         )
@@ -1210,7 +1310,7 @@ fn publish_credential_rejects_every_stale_profile_identity() {
                 &plan.extension_instance,
                 &plan.provider,
                 ProfileSource::Config,
-                &settings_before,
+                (&settings_before, &settings_before),
                 &replacement,
                 None,
             )
@@ -1259,7 +1359,7 @@ fn publish_credential_materializes_named_source_before_replacement() {
             &plan.extension_instance,
             &plan.provider,
             ProfileSource::Config,
-            &settings,
+            (&settings, &settings),
             &replacement,
             Some(&source),
         )
@@ -1281,7 +1381,7 @@ fn publish_credential_materializes_named_source_before_replacement() {
             &plan.extension_instance,
             &plan.provider,
             ProfileSource::Config,
-            &settings,
+            (&settings, &settings),
             &replacement,
             Some(&source),
         )
@@ -1321,7 +1421,7 @@ fn publish_credential_enforces_direct_secret_file_limit() {
             &plan.extension_instance,
             &plan.provider,
             ProfileSource::Config,
-            &settings,
+            (&settings, &settings),
             &exact,
             None,
         )
@@ -1336,7 +1436,7 @@ fn publish_credential_enforces_direct_secret_file_limit() {
             &plan.extension_instance,
             &plan.provider,
             ProfileSource::Config,
-            &settings,
+            (&settings, &settings),
             &too_large,
             None,
         )
@@ -1389,7 +1489,7 @@ fn publish_credential_enforces_materialized_named_secret_file_limit() {
             &plan.extension_instance,
             &plan.provider,
             ProfileSource::Config,
-            &settings,
+            (&settings, &settings),
             &replacement,
             Some(&source),
         )
@@ -1409,7 +1509,7 @@ fn publish_credential_enforces_materialized_named_secret_file_limit() {
             &plan.extension_instance,
             &plan.provider,
             ProfileSource::Config,
-            &settings,
+            (&settings, &settings),
             &replacement,
             Some(&source),
         )

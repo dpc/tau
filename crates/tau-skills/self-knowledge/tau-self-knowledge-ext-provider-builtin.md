@@ -18,6 +18,12 @@ for profile schemas and route-specific detail.
 
 ## Profiles and setup
 
+A config-owned profile can set `"inherits": "<profile-name>"` to inherit omitted
+top-level fields from one other config-owned profile in the same instance. Use
+the profile name without `.json`. Overrides replace whole fields; credentials
+never inherit. For example, `ren-local.json` can inherit `"ren"` and supply only
+`base_url`, `unix_socket`, and an explicit `"credential": {"kind": "none"}`.
+
 ```sh
 tau provider add
 tau provider login <name>

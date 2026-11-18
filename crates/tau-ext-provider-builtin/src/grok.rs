@@ -79,7 +79,7 @@ pub(crate) fn logout(
     let [profile] = matching.as_slice() else {
         return Err("provider profile is missing or duplicated".into());
     };
-    let (parsed, credential) = crate::parse_settings_profile(&name, &profile.contents)
+    let (parsed, credential) = crate::parse_settings_profile(&name, profile.settings()?)
         .map_err(|reason| format!("invalid provider profile: {reason}"))?;
     if !matches!(parsed, crate::BuiltinProviderProfile::Grok(_)) {
         return Err("local logout currently supports native Grok profiles only".into());
@@ -91,7 +91,7 @@ pub(crate) fn logout(
         extension_instance,
         &name,
         profile.source,
-        &profile.contents,
+        profile.expected_settings()?,
         &reference,
     )?;
     eprintln!(

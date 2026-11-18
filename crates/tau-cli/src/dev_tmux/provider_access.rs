@@ -1,11 +1,13 @@
 //! Provider-profile opt-in copying for the manual tmux E2E helper.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::{fs as path_std_fs, io as path_std_io, sync as path_std_sync};
 
+use tau_config::provider_profile_inheritance::{ProfileInheritanceError, resolve_provider_profile};
 use tau_config::provider_settings::{
     MAX_PROVIDER_PROFILE_FILES, MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES, ProviderCredential,
     ProviderProfileLeafSymlinkPolicy, parse_provider_credential, read_provider_profile,
@@ -253,7 +255,7 @@ fn copy_provider_target(
                 (path, ProviderProfileLeafSymlinkPolicy::Follow, "config")
             }
             _ => (
-                state_settings,
+                state_settings.clone(),
                 ProviderProfileLeafSymlinkPolicy::Reject,
                 "state",
             ),
@@ -265,6 +267,28 @@ fn copy_provider_target(
                 source_label, target.extension, target.provider
             ))
         })?;
+    let settings = resolve_provider_profile(&target.provider, &settings, |parent| {
+        if source_label == "state" {
+            return Err(ProfileInheritanceError::StateProfile);
+        }
+        let file_name = format!("{parent}.json");
+        if path_entry_exists(&state_settings.with_file_name(&file_name)).unwrap_or(true) {
+            return Err(ProfileInheritanceError::MissingParent);
+        }
+        read_provider_profile(
+            &source_settings.with_file_name(&file_name),
+            ProviderProfileLeafSymlinkPolicy::Follow,
+        )
+        .map(Cow::Owned)
+        .map_err(|_| ProfileInheritanceError::MissingParent)
+    })
+    .map_err(|error| {
+        CliError::Participant(format!(
+            "could not resolve provider profile `{}/{}`: {error}",
+            target.extension, target.provider
+        ))
+    })?
+    .into_owned();
     let instance_bytes = profile_bytes.entry(target.extension.clone()).or_default();
     *instance_bytes = instance_bytes.saturating_add(settings.len() as u64);
     if MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES < *instance_bytes {

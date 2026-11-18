@@ -144,7 +144,7 @@ fn model_selection_preserves_concurrent_rotation_and_logout() {
                     &instance,
                     &name,
                     previous.source,
-                    &previous.contents,
+                    previous.expected_settings().expect("settings"),
                     &SecretWrite {
                         path: reference.path().clone(),
                         contents: SecretBytes::new(winner.encode().expect("winner bytes")),

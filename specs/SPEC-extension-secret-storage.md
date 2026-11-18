@@ -168,9 +168,11 @@ reader or migration.
 ## Developer scratch access
 
 `tau dev tmux` grants provider access only to explicit `(extension instance,
-provider)` pairs. It copies the selected credential-free settings file and, for
-a stored-credential profile, its provider Secret subtree into private scratch
-roots. When an API-key profile names a configured secret source, the helper
+provider)` pairs. It copies the selected credential-free settings and, for a
+stored-credential profile, only its explicitly selected Secret subtree into
+private scratch roots. For an inherited profile, the helper resolves its settings
+before copying, without copying parent profiles or credentials. When an API-key
+profile names a configured secret source, the helper
 removes that binding only from the scratch settings after copying the
 materialized credential. The resulting direct-entry snapshot preserves the
 credential identity, slot, and all other profile settings across scratch

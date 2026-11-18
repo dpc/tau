@@ -1,5 +1,6 @@
 //! CLI-owned provider registration storage.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
@@ -7,6 +8,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::{fs as path_std_fs, io as path_std_io};
 
+use tau_config::provider_profile_inheritance::{
+    ProfileInheritanceError, declared_provider_profile_parent, has_provider_profile_parent,
+    resolve_provider_profile,
+};
 use tau_config::provider_settings::{
     MAX_PROVIDER_PROFILE_FILES, MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES, ProviderCredential,
     ProviderCredentialIdentity, ProviderCredentialSlot, ProviderProfileLeafSymlinkPolicy,
@@ -126,6 +131,32 @@ pub(crate) struct SetupProfile {
     pub(crate) path: PathBuf,
     /// Exact credential-free JSON bytes.
     pub(crate) contents: Vec<u8>,
+    /// Expanded JSON or the closed reason the parent chain is unusable.
+    resolved: Option<Result<Vec<u8>, ProfileInheritanceError>>,
+}
+
+impl SetupProfile {
+    /// Returns effective JSON for validation; `contents` still owns the exact
+    /// file bytes.
+    pub(crate) fn settings(&self) -> Result<&[u8], ProfileInheritanceError> {
+        match &self.resolved {
+            None => Ok(&self.contents),
+            Some(Ok(resolved)) => Ok(resolved),
+            Some(Err(error)) => Err(*error),
+        }
+    }
+
+    /// Captures the file bytes and the effective profile for a management
+    /// write.
+    pub(crate) fn expected_settings(&self) -> Result<(&[u8], &[u8]), ProfileInheritanceError> {
+        Ok((&self.contents, self.settings()?))
+    }
+
+    /// Checks the source plus both the selected file and its effective
+    /// settings.
+    fn matches_settings(&self, source: ProfileSource, expected: (&[u8], &[u8])) -> bool {
+        self.source == source && self.expected_settings() == Ok(expected)
+    }
 }
 
 impl SecretBytes {
@@ -352,9 +383,9 @@ impl SetupStore {
                 .find(|profile| profile.provider == plan.provider);
             let unchanged = match (previous, current) {
                 (None, None) => true,
-                (Some(previous), Some(current)) => {
-                    previous.source == current.source && previous.contents == current.contents
-                }
+                (Some(previous), Some(current)) => previous
+                    .expected_settings()
+                    .is_ok_and(|expected| current.matches_settings(previous.source, expected)),
                 _ => false,
             };
             if !unchanged {
@@ -397,6 +428,9 @@ impl SetupStore {
         };
         let replaced_credential = match target_path {
             Some(path) if path_exists(path)? => {
+                if target == ProfileTarget::Config {
+                    self.ensure_no_profile_dependents(&plan.extension_instance, &plan.provider)?;
+                }
                 let contents = read_provider_profile(
                     path,
                     match target {
@@ -415,6 +449,7 @@ impl SetupStore {
                         },
                         path: path.to_path_buf(),
                         contents,
+                        resolved: None,
                     })
                     .ok()
                 })
@@ -529,7 +564,7 @@ impl SetupStore {
         extension_instance: &tau_proto::ExtensionName,
         provider: &tau_proto::ProviderName,
         expected_source: ProfileSource,
-        expected_settings: &[u8],
+        expected_settings: (&[u8], &[u8]),
         reference: &tau_config::provider_settings::ProviderCredentialReference,
     ) -> path_std_io::Result<()> {
         let _settings_lock = self
@@ -550,7 +585,7 @@ impl SetupStore {
                 "provider profile is missing or duplicated",
             ));
         };
-        if profile.source != expected_source || profile.contents != expected_settings {
+        if !profile.matches_settings(expected_source, expected_settings) {
             return Err(path_std_io::Error::other(
                 "provider profile changed before logout",
             ));
@@ -565,7 +600,7 @@ impl SetupStore {
         extension_instance: &tau_proto::ExtensionName,
         provider: &tau_proto::ProviderName,
         expected_source: ProfileSource,
-        expected_settings: &[u8],
+        expected_settings: (&[u8], &[u8]),
         secret: &SecretWrite,
         named_source: Option<&NamedSecretSource>,
     ) -> path_std_io::Result<()> {
@@ -592,7 +627,7 @@ impl SetupStore {
                 "provider profile is missing or duplicated across config and state",
             ));
         };
-        if profile.source != expected_source || profile.contents != expected_settings {
+        if !profile.matches_settings(expected_source, expected_settings) {
             return Err(path_std_io::Error::new(
                 path_std_io::ErrorKind::InvalidData,
                 "provider profile changed while authentication was in progress",
@@ -746,6 +781,9 @@ impl SetupStore {
             ProfileSource::Config => config_path,
             ProfileSource::State => state_path,
         };
+        if source == ProfileSource::Config {
+            self.ensure_no_profile_dependents(extension_instance, provider)?;
+        }
         let contents = read_provider_profile(
             &settings_path,
             match source {
@@ -758,6 +796,7 @@ impl SetupStore {
             source,
             path: settings_path.clone(),
             contents,
+            resolved: None,
         })?;
         let removed = remove_file_sync(&settings_path)?;
         let secret_root = tau_config::settings::extension_secret_dir_of(
@@ -857,14 +896,52 @@ impl SetupStore {
             ProfileSource::Config => (config_old, config_new),
             ProfileSource::State => (state_old, state_new),
         };
+        if source == ProfileSource::Config {
+            self.ensure_no_profile_dependents(extension_instance, old)?;
+        }
         path_std_fs::rename(old_path, new_path)?;
         Ok(source)
+    }
+
+    /// Prevent management commands from orphaning another config profile.
+    fn ensure_no_profile_dependents(
+        &self,
+        extension_instance: &tau_proto::ExtensionName,
+        parent: &tau_proto::ProviderName,
+    ) -> path_std_io::Result<()> {
+        for profile in self.read_settings_files(extension_instance, &[ProfileSource::Config])? {
+            if profile.source == ProfileSource::Config
+                && profile.provider != *parent
+                && declared_provider_profile_parent(&profile.contents).as_ref() == Some(parent)
+            {
+                return Err(path_std_io::Error::other(format!(
+                    "provider profile '{}' inherits from '{parent}'; update it first",
+                    profile.provider,
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Returns the selected instance's credential-free settings files.
     fn settings_files_unlocked(
         &self,
         extension_instance: &tau_proto::ExtensionName,
+    ) -> path_std_io::Result<Vec<SetupProfile>> {
+        let mut files = self.read_settings_files(
+            extension_instance,
+            &[ProfileSource::Config, ProfileSource::State],
+        )?;
+        resolve_settings_inheritance(&mut files);
+        Ok(files)
+    }
+
+    /// Capture bounded raw settings from the selected sources under the
+    /// instance lock.
+    fn read_settings_files(
+        &self,
+        extension_instance: &tau_proto::ExtensionName,
+        sources: &[ProfileSource],
     ) -> path_std_io::Result<Vec<SetupProfile>> {
         let state_root = tau_config::settings::extension_provider_settings_dir_of(
             &self.state_dir,
@@ -883,6 +960,9 @@ impl SetupStore {
             (ProfileSource::Config, config_root),
             (ProfileSource::State, state_root),
         ] {
+            if !sources.contains(&source) {
+                continue;
+            }
             let entries = match path_std_fs::read_dir(&root) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == path_std_io::ErrorKind::NotFound => continue,
@@ -982,6 +1062,7 @@ impl SetupStore {
                     source,
                     path: presented_path,
                     contents,
+                    resolved: None,
                 });
             }
         }
@@ -1056,6 +1137,60 @@ impl SetupStore {
         reject_existing_symlink_components(&root, &relative)?;
         read_credential_file(&root.join(relative))
     }
+}
+
+fn resolve_settings_inheritance(files: &mut [SetupProfile]) {
+    let config: BTreeMap<_, _> = files
+        .iter()
+        .filter(|profile| profile.source == ProfileSource::Config)
+        .map(|profile| (&profile.provider, profile.contents.as_slice()))
+        .collect();
+    let inherited: Vec<_> = files
+        .iter()
+        .map(|profile| has_provider_profile_parent(&profile.contents))
+        .collect();
+    let mut resolved_total = files
+        .iter()
+        .zip(&inherited)
+        .filter_map(|(profile, inherited)| (!inherited).then_some(profile.contents.len() as u64))
+        .sum::<u64>();
+    let effective = files
+        .iter()
+        .zip(inherited)
+        .map(|(profile, inherited)| {
+            inherited.then(|| {
+                if MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES < resolved_total {
+                    return Err(ProfileInheritanceError::TooLarge);
+                }
+                let bytes = resolve_setup_profile(profile, &config)?;
+                resolved_total = resolved_total.saturating_add(bytes.len() as u64);
+                if MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES < resolved_total {
+                    return Err(ProfileInheritanceError::TooLarge);
+                }
+                Ok(bytes)
+            })
+        })
+        .collect::<Vec<_>>();
+    for (profile, resolved) in files.iter_mut().zip(effective) {
+        profile.resolved = resolved;
+    }
+}
+
+fn resolve_setup_profile(
+    profile: &SetupProfile,
+    config: &BTreeMap<&tau_proto::ProviderName, &[u8]>,
+) -> Result<Vec<u8>, ProfileInheritanceError> {
+    if profile.source == ProfileSource::State {
+        return Err(ProfileInheritanceError::StateProfile);
+    }
+    resolve_provider_profile(&profile.provider, &profile.contents, |parent| {
+        config
+            .get(parent)
+            .copied()
+            .map(Cow::Borrowed)
+            .ok_or(ProfileInheritanceError::MissingParent)
+    })
+    .map(Cow::into_owned)
 }
 
 /// Reads one bounded regular credential file without following its leaf.

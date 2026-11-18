@@ -16,6 +16,7 @@ pub mod chatgpt_responses_settings;
 pub mod inter_session_policy;
 pub mod provider_aliases;
 pub mod provider_debug_capture;
+pub mod provider_profile_inheritance;
 pub mod provider_settings;
 pub mod provider_usage_hint;
 pub mod secret_sources;

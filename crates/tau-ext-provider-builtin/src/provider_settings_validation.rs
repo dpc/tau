@@ -1,11 +1,14 @@
 //! Closed diagnostics for credential-free provider settings validation.
 
+use tau_config::provider_profile_inheritance::ProfileInheritanceError;
 use tau_proto::ProviderName;
 
 /// Closed, redacted reason that one credential-free provider profile is
 /// invalid.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ProviderSettingsValidationReason {
+    /// Settings could not be resolved against their named provider parent.
+    Inheritance(ProfileInheritanceError),
     /// The settings bytes are not JSON.
     InvalidJson,
     /// The JSON root is not an object.
@@ -31,6 +34,7 @@ pub(super) enum ProviderSettingsValidationReason {
 impl std::fmt::Display for ProviderSettingsValidationReason {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
+            Self::Inheritance(reason) => return reason.fmt(formatter),
             Self::InvalidJson => "settings are not valid JSON",
             Self::NotObject => "settings must be an object",
             Self::CredentialFieldsPresent => "credential fields are forbidden",
@@ -52,6 +56,16 @@ impl std::fmt::Display for ProviderSettingsValidationReason {
                 "credential kind does not match the provider profile kind"
             }
         })
+    }
+}
+
+impl From<ProfileInheritanceError> for ProviderSettingsValidationReason {
+    fn from(reason: ProfileInheritanceError) -> Self {
+        match reason {
+            ProfileInheritanceError::InvalidJson => Self::InvalidJson,
+            ProfileInheritanceError::NotObject => Self::NotObject,
+            _ => Self::Inheritance(reason),
+        }
     }
 }
 

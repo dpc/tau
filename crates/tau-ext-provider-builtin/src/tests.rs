@@ -520,7 +520,7 @@ fn provider_list_shows_actionable_chatgpt_login_remediation() {
                     &extension,
                     &provider,
                     setup_store::ProfileSource::Config,
-                    &settings,
+                    (&settings, &settings),
                     &setup_store::SecretWrite {
                         path: ProviderCredentialSlot::OAuth.path(reference.identity()),
                         contents: setup_store::SecretBytes::new(
@@ -1207,10 +1207,17 @@ fn run_provider_purpose(
 /// Ready, runtime publication, or a provider invocation.
 #[test]
 fn inspection_provider_metadata_requires_no_credentials() {
-    let settings = BTreeMap::from([(
-        "deepseek.json".to_owned(),
-        configured_chat_completions_settings("deepseek", serde_json::json!({})),
-    )]);
+    let settings = BTreeMap::from([
+        (
+            "ren.json".to_owned(),
+            configured_chat_completions_settings("ren", serde_json::json!({})),
+        ),
+        (
+            "ren-local.json".to_owned(),
+            br#"{"inherits":"ren","base_url":"http://localhost/v1","credential":{"kind":"none"}}"#
+                .to_vec(),
+        ),
+    ]);
     let expected =
         models_for_profiles(&validate_configure_settings(&settings).expect("valid profile"));
     let (result, frames) =
@@ -1230,8 +1237,105 @@ fn inspection_provider_metadata_requires_no_credentials() {
     );
     assert_eq!(inventory.providers.len(), 1);
     assert_eq!(inventory.providers[0].models, expected);
-    assert!(!expected.is_empty());
+    assert_eq!(expected.len(), 2);
     assert!(inventory.gaps.is_empty());
+}
+
+/// Runtime publishes the inherited model under each independent profile name.
+#[cfg(unix)]
+#[test]
+fn runtime_provider_inheritance_keeps_child_credentials_separate() {
+    let settings = BTreeMap::from([
+        (
+            "ren.json".to_owned(),
+            configured_chat_completions_settings(
+                "ren",
+                serde_json::json!({"credential":{"kind":"none"}}),
+            ),
+        ),
+        (
+            "ren-local.json".to_owned(),
+            br#"{"inherits":"ren","base_url":"http://localhost/v1",
+                 "unix_socket":"/run/ren.sock","credential":{"kind":"none"}}"#
+                .to_vec(),
+        ),
+    ]);
+    let (result, frames) = run_provider_purpose(settings, tau_proto::ConfigurePurpose::Runtime);
+    result.expect("runtime accepts inherited provider profile");
+    let declarations: Vec<_> = frames
+        .iter()
+        .filter_map(|message| match message {
+            HarnessInputMessage::Emit(emit) => match emit.event.as_ref() {
+                Event::ProviderModelsDeclared(declaration) => Some(declaration),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(declarations.len(), 1, "{frames:?}");
+    assert_eq!(declarations[0].models.len(), 2, "{frames:?}");
+    let summary = format!("{declarations:?}");
+    assert!(
+        summary.contains("ren-local") && summary.contains("ren"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn provider_inheritance_replaces_top_level_fields_and_validates_every_profile() {
+    use ProviderSettingsValidationReason as Reason;
+    use tau_config::provider_profile_inheritance::ProfileInheritanceError as Inheritance;
+
+    let parent = (
+        ProviderName::new("ren"),
+        configured_chat_completions_settings("ren", serde_json::json!({})),
+    );
+    let child = ProviderName::new("ren-local");
+    let inherited = |json: &str| vec![parent.clone(), (child.clone(), json.as_bytes().to_vec())];
+    let profiles = try_load_settings_profiles(inherited(
+        r#"{"inherits":"ren","models":[{"id":"replacement"}],"credential":{"kind":"none"}}"#,
+    ))
+    .expect("valid replacement");
+    let Some(BuiltinProviderProfile::ChatCompletions(profile)) = profiles.providers.get(&child)
+    else {
+        panic!("child inherits provider kind");
+    };
+    assert_eq!(profile.models.len(), 1);
+    assert_eq!(profile.models[0].id, "replacement");
+    assert_eq!(
+        profiles.credentials.get(&child),
+        Some(&ProviderCredential::Keyless)
+    );
+    for (json, reason) in [
+        (
+            r#"{"inherits":"ren","base_url":"http://localhost/v1"}"#,
+            Reason::InvalidCredentialReference,
+        ),
+        (
+            r#"{"inherits":"missing","credential":{"kind":"none"}}"#,
+            Reason::Inheritance(Inheritance::MissingParent),
+        ),
+        (
+            r#"{"inherits":"ren-local","credential":{"kind":"none"}}"#,
+            Reason::Inheritance(Inheritance::Cycle),
+        ),
+        (
+            r#"{"inherits":["ren"],"credential":{"kind":"none"}}"#,
+            Reason::Inheritance(Inheritance::InvalidParent),
+        ),
+        (
+            r#"{"inherits":"ren","models":null,"credential":{"kind":"none"}}"#,
+            Reason::InvalidProfile,
+        ),
+        (
+            r#"{"inherits":"ren","unknown":true,"credential":{"kind":"none"}}"#,
+            Reason::InvalidProfile,
+        ),
+    ] {
+        let error = try_load_settings_profiles(inherited(json)).expect_err("invalid settings");
+        assert_eq!(error.provider, child);
+        assert_eq!(error.reason, reason);
+    }
 }
 
 /// Invalid inspection profiles expose only a closed gap, never raw settings.

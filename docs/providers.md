@@ -1005,9 +1005,43 @@ The extension owns its serialized profiles, model publication, OpenRouter
 discovery, public stream sampling, and finite-attempt reports. The backend
 performs one finite typed attempt; the harness owns logical retry scheduling.
 
+### Inheriting a provider profile
+
+A config-owned built-in provider profile can name one parent in the top-level
+`inherits` field. Use the profile name without `.json`. The parent must be in
+the same extension instance's config directory, not the state directory. You can
+chain up to 32 parent links. Missing parents and cycles are errors. Tau validates
+and registers both profiles independently.
+
+The child inherits omitted top-level settings, including `kind` and `models`.
+A child field replaces the whole parent field: arrays and objects do not merge.
+For example, an explicit `models` array replaces the entire inherited model list.
+Every profile must declare its own `credential`, even if it uses the same
+endpoint. Tau never inherits a credential or a named Secret binding.
+`tau provider list` uses resolved settings; `tau provider show` displays the
+original file. The CLI won't overwrite, remove, or rename a config profile
+while another profile inherits from it. Edit a shared parent in your config
+source instead.
+
 ### Local Chat Completions over a Unix socket
 
-On Unix, add a separate config-owned provider profile such as `llama-cpp-uds.json`:
+If `ren.json` already defines the models and compatibility settings, add a
+config-owned `ren-local.json` that changes only how Tau connects:
+
+```json
+{
+  "inherits": "ren",
+  "base_url": "http://localhost/v1",
+  "unix_socket": "/run/llama.cpp/server.sock",
+  "credential": {"kind": "none"}
+}
+```
+
+Restart Tau and select `:model ren-local/<model-id>`. `ren` keeps its original
+connection and credential. The socket profile is explicitly unauthenticated.
+
+If you do not already have a profile to inherit, define a standalone profile
+such as `llama-cpp-uds.json`:
 
 ```json
 {
@@ -1019,9 +1053,8 @@ On Unix, add a separate config-owned provider profile such as `llama-cpp-uds.jso
 }
 ```
 
-Use the server's actual model ID and context window. If you already have a TCP
-profile, copy its model and compatibility settings into the new file and leave
-the original alone. Restart Tau and select `:model llama-cpp-uds/local-model`;
+Use the server's actual model ID and context window. Restart Tau and select
+`:model llama-cpp-uds/local-model`;
 adding the file does not change the default. Set `unix_socket` in the profile
 JSON; `tau provider add chat-completions` continues to set up TCP profiles.
 

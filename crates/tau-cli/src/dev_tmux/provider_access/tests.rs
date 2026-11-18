@@ -145,6 +145,53 @@ fn provider_allowlist_copies_external_config_profile_symlink() {
     );
 }
 
+/// Opting in only to a child copies its effective settings, not parent
+/// credentials or files.
+#[test]
+fn provider_allowlist_flattens_inheritance_without_copying_parent_profile() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("config");
+    let state = temp.path().join("state");
+    let scratch = temp.path().join("scratch");
+    let root = config.join("providers/provider-builtin");
+    std::fs::create_dir_all(&root).expect("config instance");
+    std::fs::write(
+        root.join("ren.json"),
+        br#"{"kind":"chat_completions","models":[{"id":"test"}],"base_url":"https://example.invalid/v1",
+             "credential":{"kind":"api_key","identity":"0123456789abcdef0123456789abcdef"}}"#,
+    ).expect("parent");
+    std::fs::write(
+        root.join("ren-local.json"),
+        br#"{"inherits":"ren","base_url":"http://localhost/v1","credential":{"kind":"none"}}"#,
+    )
+    .expect("child");
+    let access = provider_access_from_dirs_and_settings(
+        Some(config),
+        Some(state),
+        scratch.clone(),
+        Some(TestingSettings {
+            testing_providers: vec![target("provider-builtin", "ren-local")],
+        }),
+    );
+    access.copy_allowed_profiles().expect("copy child");
+    let scratch_profiles = scratch.join("providers/provider-builtin");
+    let copied: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(scratch_profiles.join("ren-local.json")).expect("copied settings"),
+    )
+    .expect("JSON");
+    assert_eq!(
+        copied,
+        serde_json::json!({
+            "kind":"chat_completions",
+            "models":[{"id":"test"}],
+            "base_url":"http://localhost/v1",
+            "credential":{"kind":"none"}
+        })
+    );
+    assert!(!scratch_profiles.join("ren.json").exists());
+    assert!(!scratch.join("secrets").exists());
+}
+
 /// Proves a state-owned named-source API-key profile becomes a scratch-only
 /// direct-entry snapshot without changing its real settings or credential.
 #[test]

@@ -1,10 +1,16 @@
 //! Coherent built-in provider settings snapshot and credential materialization.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::DirEntry;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use tau_config::provider_profile_inheritance::{
+    declared_provider_profile_parent, has_provider_profile_parent,
+};
 use tau_config::provider_settings::{
     MAX_PROVIDER_PROFILE_FILES, MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES, ProviderCredential,
     ProviderCredentialReference, ProviderCredentialSlot, ProviderProfileLeafSymlinkPolicy,
@@ -163,6 +169,7 @@ pub(super) fn inspection_settings_files(
 fn merged_settings_files(
     config_root: Option<PathBuf>,
     state_root: Option<&Path>,
+    builtin: bool,
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let config = match config_root {
         Some(root) => load_extension_settings_files_at(&root, ProfileSource::Config)?,
@@ -196,9 +203,38 @@ fn merged_settings_files(
             "merged provider snapshot exceeds {MAX_PROVIDER_PROFILE_SNAPSHOT_BYTES} bytes"
         ));
     }
+    if builtin {
+        validate_inheritance_sources(&config, &state)?;
+    }
     let mut merged = config;
     merged.extend(state);
     Ok(merged)
+}
+
+/// Preserve ownership before the separate source maps become a Configure
+/// snapshot.
+fn validate_inheritance_sources(
+    config: &BTreeMap<String, Vec<u8>>,
+    state: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    if let Some((name, _)) = state
+        .iter()
+        .find(|(_, bytes)| has_provider_profile_parent(bytes))
+    {
+        return Err(format!("state provider profile '{name}' cannot inherit"));
+    }
+    if !state.is_empty() {
+        for (name, bytes) in config {
+            if declared_provider_profile_parent(bytes)
+                .is_some_and(|parent| state.contains_key(&format!("{parent}.json")))
+            {
+                return Err(format!(
+                    "config provider profile '{name}' cannot inherit from state"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn api_key_binding(
@@ -281,6 +317,7 @@ pub(super) fn snapshot_and_materialize_named_provider_credentials(
             settings_lock
                 .as_ref()
                 .map(ProviderSettingsInstanceLock::root),
+            extension.component == Some(BuiltinComponentIdentity::Provider),
         ) {
             Ok(files) => files,
             Err(error) if extension.require => {
@@ -490,6 +527,7 @@ pub(super) fn snapshot_memory_only_provider_settings(
             settings_lock
                 .as_ref()
                 .map(ProviderSettingsInstanceLock::root),
+            extension.component == Some(BuiltinComponentIdentity::Provider),
         );
         match settings_files {
             Ok(settings_files) => {
