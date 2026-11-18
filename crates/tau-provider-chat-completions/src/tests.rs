@@ -461,7 +461,6 @@ fn resolved_provider(provider: &TestProvider) -> AttemptConfig {
     AttemptConfig {
         unix_socket: None,
         application_idle_timeout_secs: DEFAULT_APPLICATION_IDLE_TIMEOUT_SECS,
-        canonical_prefix_admission: None,
         base_url: provider.base_url.clone(),
         api_key: provider.api_key.clone(),
         max_output_tokens: provider.max_output_tokens,
@@ -2229,7 +2228,6 @@ fn local_summary_compaction_is_an_ordinary_cache_aligned_prefix() {
     config.local_summary_compaction = Some(
         LocalSummaryCompactionConfig::new(
             NonZeroU64::new(8192).expect("positive"),
-            NonZeroU64::new(4096).expect("positive"),
             NonZeroU32::new(321).expect("positive"),
             NonZeroU64::new(2048).expect("positive"),
         )
@@ -2279,12 +2277,25 @@ fn local_summary_compaction_is_an_ordinary_cache_aligned_prefix() {
     assert!(wire.contains("data:image/png;base64,CxYh"));
 }
 
-/// Historical-prefix admission uses only exact bytes: equality is accepted and
-/// the same prefix is rejected when the independent byte cap decreases by one.
+/// A substantial historical prefix is preserved on the wire before the brief
+/// request.
 #[test]
-fn local_summary_prefix_byte_cap_accepts_equality_and_rejects_plus_one() {
+fn local_summary_sends_the_full_historical_prefix() {
     let mut created = prompt();
     created.operation = tau_proto::PromptOperation::StandaloneCompaction;
+    let history = "large historical message ".repeat(4096);
+    created.context.blocks = vec![tau_proto::ContextBlock::UserInput(
+        tau_proto::UserInputBlock {
+            items: vec![ContextItem::Message(tau_proto::MessageItem {
+                role: tau_proto::ContextRole::User,
+                content: vec![tau_proto::ContentPart::Text {
+                    text: history.clone(),
+                }],
+                phase: None,
+                responses_raw_json: None,
+            })],
+        },
+    )];
     created
         .context
         .blocks
@@ -2293,56 +2304,26 @@ fn local_summary_prefix_byte_cap_accepts_equality_and_rejects_plus_one() {
                 items: vec![ContextItem::CompactionTrigger],
             },
         ));
-    let exact =
-        tau_provider::local_summary_compaction::historical_prefix_json_bytes(&created.context)
-            .expect("standalone prompt has a measurable historical prefix");
-    let config_with_cap = |cap| {
-        let mut config = resolved_provider(&provider());
-        config.local_summary_compaction = Some(
-            LocalSummaryCompactionConfig::new(
-                NonZeroU64::new(8_192).expect("positive token context"),
-                NonZeroU64::new(cap).expect("positive byte cap"),
-                NonZeroU32::new(321).expect("positive token output cap"),
-                NonZeroU64::new(2_048).expect("positive byte output cap"),
-            )
-            .expect("valid test summary config"),
-        );
-        config
-    };
-
-    try_build_request(
-        &config_with_cap(exact.get()),
-        &provider().models[0],
-        &created,
-    )
-    .expect("exact byte-cap equality is admitted");
-    let error = match try_build_request(
-        &config_with_cap(exact.get() - 1),
-        &provider().models[0],
-        &created,
-    ) {
-        Err(error) => error,
-        Ok(_) => panic!("one byte above the independent cap must be rejected"),
-    };
-    assert!(matches!(error, LlmError::InvalidCompaction(_)));
+    let mut config = resolved_provider(&provider());
+    config.local_summary_compaction = LocalSummaryCompactionConfig::default_for(8_192);
+    let request = try_build_request(&config, &provider().models[0], &created)
+        .expect("whole historical prefix");
+    assert!(
+        serde_json::to_string(&request)
+            .expect("wire request")
+            .contains(&history)
+    );
 }
 
-/// Private image expansion may reuse admission only for its exact prompt and
-/// config. That handoff must never skip trigger validation or let direct inline
-/// callers avoid charging their canonical image bytes.
+/// Inline image history does not bypass trigger validation.
 #[test]
-fn local_summary_canonical_admission_preserves_identity_policy_and_trigger_checks() {
-    use tau_provider::local_summary_compaction::{
-        CanonicalPrefixAdmission, historical_prefix_json_bytes,
-    };
-
+fn local_summary_with_inline_image_requires_unique_trigger() {
     let mut expanded = prompt();
     expanded.operation = tau_proto::PromptOperation::StandaloneCompaction;
     expanded
         .context
         .blocks
         .push(image_tool_results_block("image", vec![255; 1024]));
-    let image_index = expanded.context.blocks.len() - 1;
     expanded
         .context
         .blocks
@@ -2351,62 +2332,11 @@ fn local_summary_canonical_admission_preserves_identity_policy_and_trigger_check
                 items: vec![ContextItem::CompactionTrigger],
             },
         ));
-    let mut canonical = expanded.clone();
-    let tau_proto::ContextBlock::ToolResults(results) = &mut canonical.context.blocks[image_index]
-    else {
-        panic!("image result");
-    };
-    results.items[0].provider_content = vec![tau_proto::ToolResultContentPart::ImageReference(
-        tau_proto::ImageReference {
-            blob: tau_proto::ArtifactDescriptor::new("ab".repeat(12).parse().expect("key"), 1024)
-                .expect("descriptor"),
-            media_type: tau_proto::ImageMediaType::Png,
-            width: 17,
-            height: 19,
-            detail: tau_proto::ImageDetail::High,
-        },
-    )];
-    let cap = historical_prefix_json_bytes(&canonical.context)
-        .expect("canonical bytes")
-        .get();
-    assert!(
-        historical_prefix_json_bytes(&expanded.context)
-            .expect("inline bytes")
-            .get()
-            > cap
-    );
-    let summary_config = |cap| {
-        LocalSummaryCompactionConfig::with_overrides(128_000, NonZeroU64::new(cap), None, None)
-            .expect("limits")
-            .expect("context")
-    };
     let mut config = resolved_provider(&provider());
-    config.local_summary_compaction = Some(summary_config(cap));
+    config.local_summary_compaction = LocalSummaryCompactionConfig::default_for(8_192);
     let mut model = provider().models[0].clone();
     model.supports_image_tool_results = true;
-    assert!(
-        matches!(
-            try_build_request(&config, &model, &expanded),
-            Err(LlmError::InvalidCompaction(_))
-        ),
-        "direct inline history must count its image bytes"
-    );
-    config.canonical_prefix_admission =
-        Some(CanonicalPrefixAdmission::new(&canonical, summary_config(cap)).expect("admission"));
     assert!(try_build_request(&config, &model, &expanded).is_ok());
-
-    let mut other_prompt = expanded.clone();
-    other_prompt.agent_prompt_id = "other-image-prompt".parse().expect("prompt id");
-    assert!(matches!(
-        try_build_request(&config, &model, &other_prompt),
-        Err(LlmError::InvalidCompaction(_))
-    ));
-    let mut other_config = config.clone();
-    other_config.local_summary_compaction = Some(summary_config(cap - 1));
-    assert!(matches!(
-        try_build_request(&other_config, &model, &expanded),
-        Err(LlmError::InvalidCompaction(_))
-    ));
     expanded
         .context
         .blocks
@@ -2416,28 +2346,8 @@ fn local_summary_canonical_admission_preserves_identity_policy_and_trigger_check
             try_build_request(&config, &model, &expanded),
             Err(LlmError::InvalidCompaction(_))
         ),
-        "matching admission cannot authorize a malformed trigger"
+        "inline images cannot authorize a malformed trigger"
     );
-}
-
-/// The generic no-cap profile must not invoke prefix measurement, because doing
-/// so would serialize the entire historical prefix without an enforcing bound.
-#[test]
-fn local_summary_without_prefix_cap_skips_measurement() {
-    let context = tau_proto::PromptContext {
-        blocks: vec![tau_proto::ContextBlock::UserInput(
-            tau_proto::UserInputBlock {
-                items: vec![ContextItem::CompactionTrigger],
-            },
-        )],
-    };
-    with_admitted_historical_prefix(
-        LocalSummaryCompactionConfig::default_for(8_192),
-        &context,
-        |_, _| panic!("no-cap admission must not measure the prefix"),
-        || Ok(()),
-    )
-    .expect("no-cap admission is inert");
 }
 
 /// Summary generation inherits the ordinary wire policy, including omission,
@@ -2460,13 +2370,9 @@ fn local_summary_inherits_ordinary_output_policy_unless_overridden() {
                 let mut config = resolved_provider(&provider());
                 config.compat.max_completion_tokens = completion_field;
                 config.max_output_tokens = ordinary;
-                config.local_summary_compaction = LocalSummaryCompactionConfig::with_overrides(
-                    32768,
-                    None,
-                    override_tokens,
-                    None,
-                )
-                .expect("valid summary configuration");
+                config.local_summary_compaction =
+                    LocalSummaryCompactionConfig::with_overrides(32768, override_tokens, None)
+                        .expect("valid summary configuration");
                 let request = try_build_request(&config, &provider().models[0], &created)
                     .expect("summary request");
                 let expected = override_tokens
@@ -2483,48 +2389,6 @@ fn local_summary_inherits_ordinary_output_policy_unless_overridden() {
             }
         }
     }
-}
-
-/// Production request construction must reject an over-budget historical prefix
-/// before lowering tool definitions or expanding image data URLs.
-#[test]
-fn local_summary_prefix_cap_precedes_request_lowering() {
-    let mut created = prompt();
-    created.operation = tau_proto::PromptOperation::StandaloneCompaction;
-    created
-        .context
-        .blocks
-        .push(image_tool_results_block("call-image", [11_u8, 22, 33]));
-    created
-        .context
-        .blocks
-        .push(tau_proto::ContextBlock::UserInput(
-            tau_proto::UserInputBlock {
-                items: vec![ContextItem::CompactionTrigger],
-            },
-        ));
-    let mut config = resolved_provider(&provider());
-    config.local_summary_compaction = Some(
-        LocalSummaryCompactionConfig::new(
-            NonZeroU64::new(8_192).expect("positive token context"),
-            NonZeroU64::new(1).expect("positive byte cap"),
-            NonZeroU32::new(321).expect("positive token output cap"),
-            NonZeroU64::new(2_048).expect("positive byte output cap"),
-        )
-        .expect("valid test summary config"),
-    );
-    let error = match with_admitted_historical_prefix(
-        config.local_summary_compaction,
-        &created.context,
-        tau_provider::local_summary_compaction::historical_prefix_fits_json_budget,
-        || -> Result<(), LlmError> {
-            panic!("over-budget prefix must reject before cloning or lowering the image")
-        },
-    ) {
-        Err(error) => error,
-        Ok(_) => panic!("prefix admission must reject before request lowering"),
-    };
-    assert!(matches!(error, LlmError::InvalidCompaction(_)));
 }
 
 fn image_tool_results_block(call_id: &str, data: impl Into<Arc<[u8]>>) -> tau_proto::ContextBlock {
@@ -3890,13 +3754,12 @@ fn ordinary_inference_does_not_apply_compact_semantic_limits() {
 #[test]
 fn local_summary_compaction_rejects_output_bytes_above_harness_narrative_cap() {
     let context = NonZeroU64::new(1_000_000).expect("positive");
-    let input = NonZeroU64::new(256).expect("positive");
     let output_tokens = NonZeroU32::new(1).expect("positive");
     let exact =
         NonZeroU64::new(tau_proto::LOCAL_COMPACTION_NARRATIVE_MAX_BYTES as u64).expect("positive");
-    assert!(LocalSummaryCompactionConfig::new(context, input, output_tokens, exact).is_ok());
+    assert!(LocalSummaryCompactionConfig::new(context, output_tokens, exact).is_ok());
     let over = NonZeroU64::new(exact.get() + 1).expect("positive");
-    assert!(LocalSummaryCompactionConfig::new(context, input, output_tokens, over).is_err());
+    assert!(LocalSummaryCompactionConfig::new(context, output_tokens, over).is_err());
 }
 
 /// Ensures request emission depends only on wire compatibility and tool

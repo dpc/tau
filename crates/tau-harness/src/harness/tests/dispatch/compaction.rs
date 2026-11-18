@@ -36,16 +36,12 @@ pub(super) fn append_byte_fit_text(h: &mut Harness, cid: &AgentId, text: String)
 }
 
 #[test]
-fn standalone_prefix_byte_fit_matches_fully_materialized_context() {
+fn explicit_compaction_dispatches_full_closed_history() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
     let cid = ensure_test_user_agent(&mut h);
     append_byte_fit_text(&mut h, &cid, "safe".to_owned());
-    let safe = h.agent_runtime.agent_registry.agents[&cid]
-        .identity
-        .head
-        .expect("safe head");
-    append_byte_fit_text(&mut h, &cid, "x".repeat(4_096));
+    append_byte_fit_text(&mut h, &cid, "x".repeat(131_072));
     let incident = h.agent_runtime.agent_registry.agents[&cid]
         .identity
         .head
@@ -67,33 +63,22 @@ fn standalone_prefix_byte_fit_matches_fully_materialized_context() {
             agents_files: Vec::new(),
         }),
     );
-    let tree = h
-        .session_runtime
-        .agent_store
-        .agent(&agent_id)
-        .expect("tree");
-    let materialized_bytes = |head| {
-        let context = crate::prompt::assemble_prompt_context_prefix_from(
-            tree,
-            Some(head),
-            tau_proto::AgentHead::Node(head),
-        )
-        .expect("prefix")
-        .context;
-        tau_proto::ByteCount::new(
-            u64::try_from(serde_json::to_vec(&context).expect("serialize").len()).expect("length"),
-        )
-    };
-    let safe_budget = materialized_bytes(safe);
-    assert!(materialized_bytes(incident) > safe_budget);
-    assert_eq!(
-        h.fitting_standalone_compaction_cut(
-            &agent_id,
-            tau_proto::AgentHead::Node(incident),
-            safe_budget,
-        ),
-        Some(tau_proto::AgentHead::Node(safe))
+    enable_remote_compaction_for_test_model(&mut h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = true;
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        test_session_id("s1"),
+        Some(agent_id.as_str()),
     );
+    let events = event_log_events(&h);
+    assert!(events.iter().any(|event| matches!(
+        event, Event::AgentStandaloneCompactionStarted(started)
+            if started.cut == tau_proto::AgentHead::Node(incident)
+    )));
     h.shutdown().expect("shutdown");
 }
 
@@ -171,7 +156,6 @@ fn provider_report_below_threshold_never_schedules_from_suffix_size() {
             .expect("test model");
         info.supports_standalone_compaction = true;
         info.standalone_compaction_threshold = Some(tau_proto::TokenCount::new(200_000));
-        info.standalone_compaction_prefix_budget = None;
         assert!(!h.schedule_standalone_auto_compaction_for_activation(&cid, true));
         h.shutdown().expect("shutdown");
     }
@@ -3003,97 +2987,6 @@ fn assert_explicit_compaction_successor_preserves_owner(output_length: bool) {
                     .iter()
                     .filter(|event| matches!(event,
                         Event::ToolBackgroundResult(result) if result.call_id == call_id
-                    ))
-                    .count(),
-                1
-            );
-        }
-        h.shutdown().expect("shutdown");
-    }
-}
-
-/// Every explicit entrypoint terminalizes no-fit admission durably without a
-/// standalone dispatch, preserving self and cross delivery exactly once.
-#[test]
-fn explicit_compaction_no_fitting_prefix_fails_before_provider_dispatch() {
-    for kind in ["ui", "self", "cross"] {
-        let td = TempDir::new().expect("tempdir");
-        let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
-        enable_remote_compaction_for_test_model(&mut h);
-        let info = h
-            .provider_runtime
-            .model_info
-            .get_mut(&"test/model".into())
-            .expect("model");
-        info.supports_standalone_compaction = true;
-        info.standalone_compaction_prefix_budget = Some(tau_proto::ByteCount::new(1));
-        let caller = ensure_test_user_agent(&mut h);
-        let (target, target_id) = if kind == "cross" {
-            install_manual_compaction_target(&mut h, "no-fit-target")
-        } else {
-            (
-                caller.clone(),
-                durable_agent_id_for_conversation(&h, &caller),
-            )
-        };
-        seed_reactive_compaction_prefix(&mut h, &target);
-        let call_id = ToolCallId::from(format!("call-no-fit-{kind}"));
-        match kind {
-            "self" => {
-                start_seeded_self_compaction(&mut h, &target, call_id.clone());
-            }
-            "cross" => {
-                let call = register_manual_cross_compaction_call(&mut h, &caller, call_id.as_str());
-                h.request_agent_tool_compaction(
-                    &caller,
-                    &call,
-                    ToolName::new("agent_compact"),
-                    Some(&target_id),
-                );
-            }
-            _ => h.handle_compact_request(
-                crate::harness::harness_connection_id(),
-                test_session_id("s1"),
-                Some(target_id.as_str()),
-            ),
-        }
-        assert!(
-            !event_log_events(&h)
-                .iter()
-                .any(|event| matches!(event, Event::AgentStandaloneCompactionStarted(_))),
-            "no-fit must never create provider work: {kind}"
-        );
-        let records = h
-            .session_runtime
-            .agent_store
-            .snapshot_agent_events_for_test(target_id.as_str())
-            .expect("records");
-        let cold = tau_core::AgentTree::from_events(target_id, &records);
-        assert!(
-            matches!(cold.manual_compaction_recoveries().as_slice(),
-                [tau_core::ManualCompactionRecovery::Failed { failed, .. }]
-                    if failed.reason == tau_proto::ManualCompactionRequestFailureReason::PrefixTooLarge
-            ),
-            "no-fit is a durable request terminal: {kind}"
-        );
-        if kind == "self" {
-            assert_eq!(
-                event_log_events(&h)
-                    .iter()
-                    .filter(|event| matches!(event,
-                        Event::AgentPromptSteered(steered)
-                            if steered.self_compaction_terminal.as_ref().is_some_and(|terminal|
-                                terminal.tool_call_id == call_id)
-                    ))
-                    .count(),
-                1
-            );
-        } else if kind == "cross" {
-            assert_eq!(
-                event_log_events(&h)
-                    .iter()
-                    .filter(|event| matches!(event,
-                        Event::ToolBackgroundError(error) if error.call_id == call_id
                     ))
                     .count(),
                 1

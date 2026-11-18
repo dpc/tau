@@ -67,7 +67,6 @@ fn provider_model(id: ModelId, context_window: u64) -> ProviderModelInfo {
         supports_standalone_compaction: false,
         standalone_compaction_generation_negative: false,
         standalone_compaction_threshold: None,
-        standalone_compaction_prefix_budget: None,
         cache_policy: None,
         est_uncached_input_cost_1m_usd: Default::default(),
         est_cached_input_cost_1m_usd: Default::default(),
@@ -450,11 +449,8 @@ fn provider_model_declaration_rejects_invalid_entries_independently() {
     let mut generation_negative = provider_model("openai/generation-negative".into(), 128_000);
     generation_negative.standalone_compaction_generation_negative = true;
     generation_negative.standalone_compaction_threshold = Some(tau_proto::TokenCount::new(64_000));
-    generation_negative.standalone_compaction_prefix_budget =
-        Some(tau_proto::ByteCount::new(4_096));
     let mut zero_context = provider_model("openai/zero-context".into(), 0);
     zero_context.standalone_compaction_threshold = Some(tau_proto::TokenCount::ZERO);
-    zero_context.standalone_compaction_prefix_budget = Some(tau_proto::ByteCount::ZERO);
     let mut zero_output = provider_model("openai/zero-output".into(), 1_000);
     zero_output.max_output_tokens = Some(tau_proto::TokenCount::ZERO);
     let mut unsupported_metadata = provider_model("openai/unsupported-metadata".into(), 1_000);
@@ -471,9 +467,6 @@ fn provider_model_declaration_rejects_invalid_entries_independently() {
     excessive_input_threshold.supports_standalone_compaction = true;
     excessive_input_threshold.standalone_compaction_threshold =
         Some(tau_proto::TokenCount::new(801));
-    let mut zero_prefix_budget = provider_model("openai/zero-prefix-budget".into(), 1_000);
-    zero_prefix_budget.supports_standalone_compaction = true;
-    zero_prefix_budget.standalone_compaction_prefix_budget = Some(tau_proto::ByteCount::ZERO);
     let mut invalid_effort = provider_model("openai/invalid-effort".into(), 1_000);
     invalid_effort.efforts = tau_proto::ReasoningEffortCapability {
         control: tau_proto::ReasoningEffortControl::Mapped {
@@ -497,7 +490,6 @@ fn provider_model_declaration_rejects_invalid_entries_independently() {
                 zero_threshold,
                 excessive_threshold,
                 excessive_input_threshold,
-                zero_prefix_budget,
                 invalid_effort,
             ],
         })),
@@ -533,15 +525,7 @@ fn provider_model_declaration_rejects_invalid_entries_independently() {
             _ => None,
         })
         .expect("committed raw declaration");
-    assert_eq!(declaration.models.len(), 10);
-    assert_eq!(
-        declaration
-            .models
-            .iter()
-            .find(|model| model.id == "openai/zero-prefix-budget".into())
-            .and_then(|model| model.standalone_compaction_prefix_budget),
-        Some(tau_proto::ByteCount::ZERO)
-    );
+    assert_eq!(declaration.models.len(), 9);
     let update = events
         .iter()
         .find_map(|event| match event {
@@ -566,14 +550,13 @@ fn provider_model_declaration_rejects_invalid_entries_independently() {
             _ => None,
         })
         .collect::<std::collections::HashMap<_, _>>();
-    assert_eq!(diagnostics.len(), 8);
+    assert_eq!(diagnostics.len(), 7);
     assert_eq!(
         diagnostics["openai/zero-context"],
         vec![
             tau_proto::ProviderModelDeclarationIssue::ContextWindowZero,
             tau_proto::ProviderModelDeclarationIssue::StandaloneMetadataUnsupported,
             tau_proto::ProviderModelDeclarationIssue::StandaloneCompactionThresholdZero,
-            tau_proto::ProviderModelDeclarationIssue::StandaloneCompactionPrefixBudgetZero,
         ]
     );
     assert_eq!(
@@ -599,10 +582,6 @@ fn provider_model_declaration_rejects_invalid_entries_independently() {
         vec![
             tau_proto::ProviderModelDeclarationIssue::StandaloneCompactionThresholdExceedsInputLimit
         ]
-    );
-    assert_eq!(
-        diagnostics["openai/zero-prefix-budget"],
-        vec![tau_proto::ProviderModelDeclarationIssue::StandaloneCompactionPrefixBudgetZero]
     );
     assert_eq!(
         diagnostics["openai/invalid-effort"],
@@ -2157,7 +2136,6 @@ fn provider_model_metadata_drives_selection_state() {
                 supports_standalone_compaction: false,
                 standalone_compaction_generation_negative: false,
                 standalone_compaction_threshold: None,
-                standalone_compaction_prefix_budget: None,
                 cache_policy: None,
                 est_uncached_input_cost_1m_usd: Default::default(),
                 est_cached_input_cost_1m_usd: Default::default(),
@@ -2264,7 +2242,6 @@ fn selected_role_params_are_clamped_by_provider_metadata() {
             supports_standalone_compaction: false,
             standalone_compaction_generation_negative: false,
             standalone_compaction_threshold: None,
-            standalone_compaction_prefix_budget: None,
             cache_policy: None,
             est_uncached_input_cost_1m_usd: Default::default(),
             est_cached_input_cost_1m_usd: Default::default(),
@@ -2294,7 +2271,6 @@ fn selected_role_params_are_clamped_by_provider_metadata() {
             supports_standalone_compaction: false,
             standalone_compaction_generation_negative: false,
             standalone_compaction_threshold: None,
-            standalone_compaction_prefix_budget: None,
             cache_policy: None,
             est_uncached_input_cost_1m_usd: Default::default(),
             est_cached_input_cost_1m_usd: Default::default(),
@@ -2421,7 +2397,6 @@ fn role_without_effort_picks_middle_provider_effort() {
             supports_standalone_compaction: false,
             standalone_compaction_generation_negative: false,
             standalone_compaction_threshold: None,
-            standalone_compaction_prefix_budget: None,
             cache_policy: None,
             est_uncached_input_cost_1m_usd: Default::default(),
             est_cached_input_cost_1m_usd: Default::default(),
@@ -2451,7 +2426,6 @@ fn role_without_effort_picks_middle_provider_effort() {
             supports_standalone_compaction: false,
             standalone_compaction_generation_negative: false,
             standalone_compaction_threshold: None,
-            standalone_compaction_prefix_budget: None,
             cache_policy: None,
             est_uncached_input_cost_1m_usd: Default::default(),
             est_cached_input_cost_1m_usd: Default::default(),
@@ -2635,7 +2609,6 @@ fn role_missing_model_uses_model_defaults_and_effort_inherits_agent_default() {
         supports_standalone_compaction: false,
         standalone_compaction_generation_negative: false,
         standalone_compaction_threshold: None,
-        standalone_compaction_prefix_budget: None,
         cache_policy: None,
         est_uncached_input_cost_1m_usd: Default::default(),
         est_cached_input_cost_1m_usd: Default::default(),
@@ -2685,7 +2658,6 @@ fn role_without_verbosity_picks_low_when_supported() {
             supports_standalone_compaction: false,
             standalone_compaction_generation_negative: false,
             standalone_compaction_threshold: None,
-            standalone_compaction_prefix_budget: None,
             cache_policy: None,
             est_uncached_input_cost_1m_usd: Default::default(),
             est_cached_input_cost_1m_usd: Default::default(),
@@ -2715,7 +2687,6 @@ fn role_without_verbosity_picks_low_when_supported() {
             supports_standalone_compaction: false,
             standalone_compaction_generation_negative: false,
             standalone_compaction_threshold: None,
-            standalone_compaction_prefix_budget: None,
             cache_policy: None,
             est_uncached_input_cost_1m_usd: Default::default(),
             est_cached_input_cost_1m_usd: Default::default(),
@@ -3657,7 +3628,6 @@ fn verbosities_for_model_uses_provider_snapshot_levels() {
             supports_standalone_compaction: false,
             standalone_compaction_generation_negative: false,
             standalone_compaction_threshold: None,
-            standalone_compaction_prefix_budget: None,
             cache_policy: None,
             est_uncached_input_cost_1m_usd: Default::default(),
             est_cached_input_cost_1m_usd: Default::default(),
@@ -3687,7 +3657,6 @@ fn verbosities_for_model_uses_provider_snapshot_levels() {
             supports_standalone_compaction: false,
             standalone_compaction_generation_negative: false,
             standalone_compaction_threshold: None,
-            standalone_compaction_prefix_budget: None,
             cache_policy: None,
             est_uncached_input_cost_1m_usd: Default::default(),
             est_cached_input_cost_1m_usd: Default::default(),
@@ -3745,7 +3714,6 @@ fn thinking_summaries_for_model_uses_provider_snapshot_levels() {
             supports_standalone_compaction: false,
             standalone_compaction_generation_negative: false,
             standalone_compaction_threshold: None,
-            standalone_compaction_prefix_budget: None,
             cache_policy: None,
             est_uncached_input_cost_1m_usd: Default::default(),
             est_cached_input_cost_1m_usd: Default::default(),
@@ -3775,7 +3743,6 @@ fn thinking_summaries_for_model_uses_provider_snapshot_levels() {
             supports_standalone_compaction: false,
             standalone_compaction_generation_negative: false,
             standalone_compaction_threshold: None,
-            standalone_compaction_prefix_budget: None,
             cache_policy: None,
             est_uncached_input_cost_1m_usd: Default::default(),
             est_cached_input_cost_1m_usd: Default::default(),
@@ -3840,7 +3807,6 @@ fn selected_params_use_runtime_role_fields() {
         supports_standalone_compaction: false,
         standalone_compaction_generation_negative: false,
         standalone_compaction_threshold: None,
-        standalone_compaction_prefix_budget: None,
         cache_policy: None,
         est_uncached_input_cost_1m_usd: Default::default(),
         est_cached_input_cost_1m_usd: Default::default(),

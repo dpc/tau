@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 28.2 retires the optional standalone historical byte budget in
+provider model metadata. Older harnesses can read declarations without it;
+newer harnesses ignore the old field and send the full provider-closed history
+first. An older provider may still reject that request against its local byte
+limit without authorizing retreat. Existing compaction records remain readable.
+
 Protocol 28.1 / source SDK 0.44.0 add main-agent timer preset outcomes.
 Only peers advertising support receive the new event tags in live deliveries,
 replay, or interception. Existing 28.0 histories remain readable.

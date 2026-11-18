@@ -26,7 +26,6 @@ fn enable_summary(h: &mut Harness) {
         .expect("model");
     info.supports_compaction = false;
     info.supports_standalone_compaction = true;
-    info.standalone_compaction_prefix_budget = None;
 }
 
 /// Read the latest provider request, including its exact standalone cut owner.

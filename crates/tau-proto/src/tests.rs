@@ -2494,7 +2494,6 @@ fn representative_events() -> Vec<Event> {
                 supports_standalone_compaction: false,
                 standalone_compaction_generation_negative: false,
                 standalone_compaction_threshold: None,
-                standalone_compaction_prefix_budget: None,
                 cache_policy: None,
                 est_uncached_input_cost_1m_usd: Default::default(),
                 est_cached_input_cost_1m_usd: Default::default(),
@@ -7616,23 +7615,23 @@ fn provider_model_supported_tool_types_json_roundtrip() {
     assert_eq!(encoded["supports_parallel_tool_calls"], false);
 }
 
-/// Raw provider declarations must preserve a zero prefix budget so the harness
-/// can reject only that entry without losing valid siblings in the same batch.
+/// An older provider's budget field is ignored, while the new declaration still
+/// advertises standalone support in the shared wire shape.
 #[test]
-fn provider_model_preserves_zero_standalone_compaction_prefix_budget() {
-    let value = serde_json::json!({
+fn provider_model_ignores_retired_standalone_input_budget() {
+    let legacy = serde_json::json!({
         "id": "openai/model",
         "context_window": 1000,
         "verbosities": [],
         "thinking_summaries": [],
-        "standalone_compaction_prefix_budget": 0
+        "supports_standalone_compaction": true,
+        "standalone_compaction_prefix_budget": 100,
     });
-    let model =
-        serde_json::from_value::<ProviderModelInfo>(value).expect("preserve invalid declaration");
-    assert_eq!(
-        model.standalone_compaction_prefix_budget,
-        Some(ByteCount::ZERO)
-    );
+    let model: ProviderModelInfo = serde_json::from_value(legacy).expect("older declaration");
+    assert!(model.supports_explicit_standalone_compaction());
+    let current = serde_json::to_value(model).expect("current declaration");
+    assert_eq!(current["supports_standalone_compaction"], true);
+    assert!(current.get("standalone_compaction_prefix_budget").is_none());
 }
 
 /// Compaction accounting must retain numeric current-schema counts across JSON

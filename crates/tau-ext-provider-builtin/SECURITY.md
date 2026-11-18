@@ -268,7 +268,7 @@ retains its existing policy. See
 ## Tau-owned summary compaction fallback
 
 Chat Completions, OpenRouter, and public Responses models advertise a generic
-standalone summary fallback with no prefix byte cap or proactive threshold and
+standalone summary fallback with no proactive threshold and
 independent token-output/narrative-byte limits. An explicit
 `local_summary_compaction` profile may override those native-domain limits. Tau
 sends the ordinary provider request prefix for the

@@ -3417,14 +3417,7 @@ impl Harness {
             let cid = self.runtime_agent_id_for_target_agent(Some(started.agent_id.as_str()));
             if let Some(cid) = cid {
                 if suppressed {
-                    let runtime_reason = match suppressed_start {
-                        Some(SuppressedStart::PreflightFailure(reason)) => Some(reason),
-                        Some(
-                            SuppressedStart::Cancelled | SuppressedStart::TerminalAlreadyQueued,
-                        )
-                        | None => None,
-                    };
-                    if let Some(reason) = durable_preflight_reason.or(runtime_reason) {
+                    if let Some(reason) = durable_preflight_reason {
                         let batch_parent = self
                             .selected_head_for_agent(&cid)
                             .unwrap_or(tau_proto::AgentHead::Root);

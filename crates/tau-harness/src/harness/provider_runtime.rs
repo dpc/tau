@@ -68,8 +68,7 @@ impl Harness {
                     tau_proto::ProviderModelDeclarationIssue::InvalidReasoningEffortCapability,
                 );
             }
-            let has_standalone_metadata = model.standalone_compaction_threshold.is_some()
-                || model.standalone_compaction_prefix_budget.is_some();
+            let has_standalone_metadata = model.standalone_compaction_threshold.is_some();
             if has_standalone_metadata && !model.supports_explicit_standalone_compaction() {
                 issues
                     .push(tau_proto::ProviderModelDeclarationIssue::StandaloneMetadataUnsupported);
@@ -92,11 +91,6 @@ impl Harness {
             {
                 issues.push(
                     tau_proto::ProviderModelDeclarationIssue::StandaloneCompactionThresholdExceedsInputLimit,
-                );
-            }
-            if model.standalone_compaction_prefix_budget == Some(tau_proto::ByteCount::ZERO) {
-                issues.push(
-                    tau_proto::ProviderModelDeclarationIssue::StandaloneCompactionPrefixBudgetZero,
                 );
             }
             if model.supported_tool_types.is_empty() {

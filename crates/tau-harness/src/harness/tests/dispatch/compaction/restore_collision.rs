@@ -80,11 +80,6 @@ fn assert_restored_cross_compaction_request_id_collision(pre_start_failure: bool
 
     if pre_start_failure {
         seed_reactive_compaction_prefix(&mut h, &target);
-        h.provider_runtime
-            .model_info
-            .get_mut(&"echo/model".into())
-            .expect("echo model")
-            .standalone_compaction_prefix_budget = Some(tau_proto::ByteCount::new(1));
         h.agent_runtime
             .agent_registry
             .agents
@@ -102,12 +97,40 @@ fn assert_restored_cross_compaction_request_id_collision(pre_start_failure: bool
             "call-collision-cross-result"
         },
     );
+    let interceptor = "restore-collision-acceptance-interceptor";
+    if pre_start_failure {
+        connect_test_tool(&mut h, interceptor);
+        h.handle_extension_event(
+            interceptor,
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![EventSelector::Exact(
+                    tau_proto::EventName::AGENT_MANUAL_COMPACTION_REQUESTED,
+                )],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("hold acceptance");
+    }
     h.request_agent_tool_compaction(
         &caller,
         &cross_call,
         ToolName::new("agent_compact"),
         Some(&target_id),
     );
+    if pre_start_failure {
+        h.provider_runtime
+            .model_info
+            .get_mut(&"echo/model".into())
+            .expect("echo model")
+            .supports_standalone_compaction = false;
+        h.handle_extension_event(
+            interceptor,
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("commit acceptance after capability loss");
+    }
     let cross_recovery = h
         .session_runtime
         .agent_store

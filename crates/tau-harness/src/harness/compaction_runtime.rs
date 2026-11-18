@@ -1004,26 +1004,6 @@ impl Harness {
             accepted.request.target_agent_id.as_str(),
             current_head,
         );
-        let initial_cut = self
-            .provider_runtime
-            .model_info
-            .get(&accepted.request.model)
-            .and_then(|info| info.standalone_compaction_prefix_budget)
-            .map_or(Some(initial_cut), |budget| {
-                self.fitting_standalone_compaction_cut(
-                    accepted.request.target_agent_id.as_str(),
-                    current_head,
-                    budget,
-                )
-            });
-        let Some(initial_cut) = initial_cut else {
-            self.fail_accepted_manual_compaction(
-                target_cid,
-                &accepted.request,
-                tau_proto::ManualCompactionRequestFailureReason::PrefixTooLarge,
-            );
-            return false;
-        };
         let (cut, resume_through, supersedes) = blocked_recovery.map_or_else(
             || {
                 (
@@ -1205,50 +1185,6 @@ impl Harness {
                     .map(|(node, _)| tau_proto::AgentHead::Node(*node))
                     .unwrap_or(closed)
             })
-    }
-
-    /// Select the latest provider-closed prefix that fits the adapter's
-    /// conservative standalone request budget.
-    ///
-    /// The scan starts at the active replacement boundary, so a new compaction
-    /// never resurrects history that an earlier boundary removed. Tool-calling
-    /// assistant nodes are not candidates until their complete results node has
-    /// closed the round.
-    pub(super) fn fitting_standalone_compaction_cut(
-        &self,
-        agent_id: &str,
-        active_head: tau_proto::AgentHead,
-        budget: tau_proto::ByteCount,
-    ) -> Option<tau_proto::AgentHead> {
-        let tree = self.session_runtime.agent_store.agent(agent_id)?;
-        let window = tree.active_provider_window(active_head.as_option());
-        if window.replacement.is_none() && window.transcript.is_empty() {
-            let context = tau_proto::PromptContext::default();
-            let bytes = u64::try_from(serde_json::to_vec(&context).ok()?.len()).ok()?;
-            return (tau_proto::ByteCount::new(bytes) <= budget)
-                .then_some(tau_proto::AgentHead::Root);
-        }
-        let measurements =
-            crate::prompt::active_prompt_prefix_json_measurements(tree, active_head.as_option())?;
-        measurements
-            .into_iter()
-            .filter_map(|(id, bytes)| {
-                if window.replacement_boundary == Some(id) {
-                    return Some((tau_proto::AgentHead::Node(id), bytes));
-                }
-                let entry = &tree.node(id)?.entry;
-                let open_tool_round = matches!(
-                    entry,
-                    tau_core::AgentEntry::AssistantResponse { output_items, .. }
-                        if output_items
-                            .iter()
-                            .any(|item| matches!(item, tau_proto::ContextItem::ToolCall(_)))
-                );
-                (!open_tool_round).then_some((tau_proto::AgentHead::Node(id), bytes))
-            })
-            .take_while(|(_, bytes)| *bytes <= budget)
-            .map(|(cut, _)| cut)
-            .last()
     }
 
     /// Return the immediate previous useful provider-closed cut.
@@ -1756,16 +1692,6 @@ impl Harness {
             );
             return true;
         }
-        let prefix_budget = self
-            .provider_runtime
-            .model_info
-            .get(&decision.model)
-            .and_then(|info| info.standalone_compaction_prefix_budget);
-        let fitting_cut = match prefix_budget {
-            None => Some(cut),
-            Some(budget) => self.fitting_standalone_compaction_cut(&agent_id, cut, budget),
-        };
-        let cut = fitting_cut.unwrap_or(cut);
         let compact_prompt_id = tau_proto::AgentPromptId::parse(format!(
             "ap-{agent_id}-{}",
             conv.dispatch.next_prompt_index
@@ -1780,24 +1706,9 @@ impl Harness {
                 .automatic_compaction
                 .record_start(decision.transaction_id.clone());
         }
-        if fitting_cut.is_none() {
-            self.prompt_coordination
-                .compaction_runtime
-                .suppress_start_for_preflight(
-                    agent_id.clone(),
-                    decision.transaction_id.clone(),
-                    tau_proto::StandaloneCompactionFailureReason::PrefixTooLarge,
-                );
-        }
-        let trigger = fitting_cut.map_or_else(
-            || tau_proto::StandaloneCompactionTrigger::AutomaticPreflightFailure {
-                decision_id: Some(decision.transaction_id.clone()),
-                reason: tau_proto::StandaloneCompactionFailureReason::PrefixTooLarge,
-            },
-            |_| tau_proto::StandaloneCompactionTrigger::AutomaticPolicy {
-                decision_id: decision.transaction_id.clone(),
-            },
-        );
+        let trigger = tau_proto::StandaloneCompactionTrigger::AutomaticPolicy {
+            decision_id: decision.transaction_id.clone(),
+        };
         let supersedes = None;
         self.publish_for_agent(
             cid,
@@ -1843,7 +1754,6 @@ impl Harness {
         let Some(info) = self.provider_runtime.model_info.get(&model) else {
             return false;
         };
-        let prefix_budget = info.standalone_compaction_prefix_budget;
         let role_name = self.role_name_for_agent_id(cid);
         let role = self.config.available_roles.get(&role_name);
         let status_available =
@@ -1952,12 +1862,7 @@ impl Harness {
         let resume_through = (committed_activation
             || !conv.dispatch.pending_message_wakes.is_empty())
         .then_some(selected_head);
-        let provisional_cut = self.closed_provider_prefix_for_agent(&agent_id, selected_head);
-        let fitting_cut = prefix_budget.map_or(Some(provisional_cut), |budget| {
-            self.fitting_standalone_compaction_cut(&agent_id, selected_head, budget)
-        });
-        let cut = fitting_cut
-            .unwrap_or_else(|| self.closed_provider_prefix_for_agent(&agent_id, provisional_cut));
+        let cut = self.closed_provider_prefix_for_agent(&agent_id, selected_head);
         let resume_through = resume_through.or(Some(selected_head));
         let originator = conv.identity.originator.clone();
         let transaction_id = tau_proto::CompactionTransactionId::parse(format!(
@@ -1970,32 +1875,17 @@ impl Harness {
             conv.dispatch.next_prompt_index
         ))
         .expect("known-safe AgentPromptId must be valid");
-        if fitting_cut.is_none() {
-            self.prompt_coordination
-                .compaction_runtime
-                .suppress_start_for_preflight(
-                    agent_id.clone(),
-                    transaction_id.clone(),
-                    tau_proto::StandaloneCompactionFailureReason::PrefixTooLarge,
-                );
-        }
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.dispatch.next_prompt_index = agent.dispatch.next_prompt_index.saturating_add(1);
         }
-        let trigger = fitting_cut.map_or(
-            tau_proto::StandaloneCompactionTrigger::AutomaticPreflightFailure {
-                decision_id: None,
-                reason: tau_proto::StandaloneCompactionFailureReason::PrefixTooLarge,
+        let trigger = tau_proto::StandaloneCompactionTrigger::AutomaticThresholdEvidence {
+            evidence: tau_proto::ProactiveCompactionEvidence {
+                provider_prompt_id,
+                provider_input_tokens: reported_input,
+                threshold,
+                threshold_source,
             },
-            |_| tau_proto::StandaloneCompactionTrigger::AutomaticThresholdEvidence {
-                evidence: tau_proto::ProactiveCompactionEvidence {
-                    provider_prompt_id,
-                    provider_input_tokens: reported_input,
-                    threshold,
-                    threshold_source,
-                },
-            },
-        );
+        };
         let supersedes = None;
         self.publish_for_agent(
             cid,

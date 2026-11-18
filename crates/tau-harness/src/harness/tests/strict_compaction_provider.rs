@@ -190,7 +190,6 @@ fn write_startup(
                 supports_standalone_compaction: true,
                 standalone_compaction_generation_negative: false,
                 standalone_compaction_threshold: Some(tau_proto::TokenCount::new(100)),
-                standalone_compaction_prefix_budget: Some(tau_proto::ByteCount::new(u64::MAX)),
                 cache_policy: None,
                 est_uncached_input_cost_1m_usd: Default::default(),
                 est_cached_input_cost_1m_usd: Default::default(),

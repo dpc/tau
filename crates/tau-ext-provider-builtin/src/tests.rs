@@ -2213,10 +2213,6 @@ fn local_summary_compaction_omission_and_empty_object_match_for_all_provider_kin
             models[0].standalone_compaction_threshold,
             models[1].standalone_compaction_threshold
         );
-        assert_eq!(
-            models[0].standalone_compaction_prefix_budget,
-            models[1].standalone_compaction_prefix_budget
-        );
     }
 }
 

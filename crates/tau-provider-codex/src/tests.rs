@@ -1411,9 +1411,15 @@ fn context_with_historical_prefix_bytes(target: tau_proto::ByteCount) -> tau_pro
             }),
         ],
     };
-    let empty_bytes =
-        tau_provider::local_summary_compaction::historical_prefix_json_bytes(&context)
-            .expect("well-formed standalone prompt has a historical prefix");
+    let prefix_bytes = |context: &tau_proto::PromptContext| {
+        let mut prefix = context.clone();
+        prefix.blocks.pop().expect("standalone trigger");
+        tau_proto::ByteCount::new(
+            u64::try_from(serde_json::to_vec(&prefix).expect("historical JSON").len())
+                .expect("length fits u64"),
+        )
+    };
+    let empty_bytes = prefix_bytes(&context);
     let padding = target
         .checked_sub(empty_bytes)
         .expect("target admits the fixed prompt envelope")
@@ -1428,10 +1434,7 @@ fn context_with_historical_prefix_bytes(target: tau_proto::ByteCount) -> tau_pro
         unreachable!("fixture message contains text")
     };
     *text = "x".repeat(usize::try_from(padding).expect("fixture padding fits usize"));
-    assert_eq!(
-        tau_provider::local_summary_compaction::historical_prefix_json_bytes(&context),
-        Some(target)
-    );
+    assert_eq!(prefix_bytes(&context), target);
     context
 }
 
@@ -3280,7 +3283,6 @@ fn publishes_chatgpt_model_metadata() {
                 model.supports_standalone_compaction
                     && model.standalone_compaction_threshold
                         == Some(tau_proto::TokenCount::new(945_000))
-                    && model.standalone_compaction_prefix_budget.is_none()
             })
     );
     assert!(
@@ -3562,7 +3564,6 @@ fn astra_aliases_publish_native_standalone_compaction_without_surface_changes() 
                 astra.standalone_compaction_threshold,
                 Some(tau_proto::TokenCount::new(945_000))
             );
-            assert!(astra.standalone_compaction_prefix_budget.is_none());
             assert_eq!(astra.context_window, tau_proto::TokenCount::new(1_050_000));
             assert_eq!(
                 astra.max_input_tokens,

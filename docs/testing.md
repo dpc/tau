@@ -949,12 +949,12 @@ begins at an earlier suffix-preserving replacement. Restart with removed route
 or capability must commit one linked typed `route_failed` terminal instead of
 checkpointing inference.
 
-Keep replacement-plus-next-group no-progress separate: an unfitting rolling
-prefix must commit one durable `prefix_too_large` terminal with no provider
-prompt, no inference checkpoint, and the rejected activation retained. Core
-live/cold folds own logical target projection and rejection of cuts beyond that
-target; deterministic end-to-end coverage retains the existing opaque
-standalone restart oracle rather than multiplying a broad matrix.
+Test no-progress recovery separately. A typed no-output provider rejection at
+the last useful closed prefix leaves the rejected activation pending without an
+inference checkpoint. Core live/cold folds own logical target projection and
+rejection of cuts beyond that target; deterministic end-to-end coverage retains
+the existing opaque standalone restart oracle rather than multiplying a broad
+matrix.
 
 ### Derived compaction-chain observability
 

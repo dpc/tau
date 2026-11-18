@@ -134,11 +134,6 @@ pub fn models_for_provider(
                 .is_some(),
                 standalone_compaction_generation_negative: false,
                 standalone_compaction_threshold: None,
-                standalone_compaction_prefix_budget: super::resolved_local_summary_compaction(
-                    model.local_summary_compaction,
-                    model,
-                )
-                .and_then(SummaryCompactionConfig::max_input_bytes),
                 cache_policy: model.cache_contract.map(|contract| {
                     contract
                         .runtime_policy()
@@ -163,9 +158,6 @@ pub fn models_for_provider(
 pub fn run_prompt_attempt<S: ProviderReportSink>(
     agent_prompt_id: &tau_proto::AgentPromptId,
     prompt: &tau_proto::AgentPromptCreated,
-    canonical_prefix_admission: Option<
-        tau_provider::local_summary_compaction::CanonicalPrefixAdmission,
-    >,
     provider: &ChatCompletionsProvider,
     model: &ChatCompletionsModel,
     debug_provider_requests: bool,
@@ -193,7 +185,6 @@ pub fn run_prompt_attempt<S: ProviderReportSink>(
     }
     let config = tau_provider_chat_completions::AttemptConfig {
         application_idle_timeout_secs: provider.application_idle_timeout_secs,
-        canonical_prefix_admission,
         base_url: provider.base_url.clone(),
         unix_socket: provider.unix_socket.clone(),
         api_key: provider.api_key.clone(),

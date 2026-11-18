@@ -255,8 +255,6 @@ pub fn models_for_provider(
                 supports_standalone_compaction: resolved_summary_config(model).is_some(),
                 standalone_compaction_generation_negative: false,
                 standalone_compaction_threshold: None,
-                standalone_compaction_prefix_budget: resolved_summary_config(model)
-                    .and_then(SummaryCompactionConfig::max_input_bytes),
                 cache_policy: model.cache_contract.map(|contract| {
                     contract
                         .runtime_policy()
@@ -365,7 +363,7 @@ pub(crate) fn run_selected_prompt_attempt<S: ProviderReportSink>(
     }
     let summary_config = resolved_summary_config(model);
     let compact_prompt = if prompt.operation == tau_proto::PromptOperation::StandaloneCompaction {
-        let Some(config) = summary_config else {
+        if summary_config.is_none() {
             return invalid_compaction(
                 agent_prompt_id,
                 prompt,
@@ -374,8 +372,8 @@ pub(crate) fn run_selected_prompt_attempt<S: ProviderReportSink>(
                 false,
                 provider_attempt,
             );
-        };
-        match materialize_summary_prompt(prompt, config) {
+        }
+        match materialize_summary_prompt(prompt) {
             Ok(compact) => Some(compact),
             Err(error) => {
                 return invalid_compaction(
@@ -835,9 +833,7 @@ fn attempt_output_tokens(
 
 fn materialize_summary_prompt(
     prompt: &tau_proto::AgentPromptCreated,
-    config: SummaryCompactionConfig,
 ) -> Result<tau_proto::AgentPromptCreated, &'static str> {
-    tau_provider::local_summary_compaction::validate_historical_prefix(&prompt.context, config)?;
     let mut compact = prompt.clone();
     tau_provider::local_summary_compaction::replace_trailing_trigger_at(
         &mut compact.context,

@@ -182,7 +182,7 @@ Native compaction selects exactly one recognized compaction item at its original
 wire index, so ignored items may precede it. Known identity/lifecycle constraints
 and required completion remain unchanged in both live parsing and raw replay.
 
-The model publishes no inferred historical-prefix byte budget. Tau initially
+Tau initially
 sends the exact normalized provider-closed target with the same mode, system
 prompt, tools, controls, and stable `prompt_cache_key`, then appends only
 `compaction_trigger`. It never claims a retreated prefix through

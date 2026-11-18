@@ -1,10 +1,7 @@
 //! Shared policy for Tau-owned cache-aligned summary compaction.
 
-use std::io::{self, Write};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::LazyLock;
-
-use serde::Serialize;
 
 /// Detect known refusal evidence before a Responses reasoning item is
 /// discarded.
@@ -37,8 +34,6 @@ pub enum ConfigError {
 /// Validated limits for Tau-owned summary compaction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Config {
-    /// Independent historical-prefix byte work cap, when configured.
-    max_input_bytes: Option<tau_proto::ByteCount>,
     /// Explicit summary generation override; absence inherits ordinary policy.
     max_output_tokens: Option<NonZeroU32>,
     /// Maximum accepted narrative or reasoning bytes.
@@ -54,7 +49,6 @@ impl Config {
     /// boundary.
     pub fn new(
         context_window_tokens: NonZeroU64,
-        max_input_bytes: NonZeroU64,
         max_output_tokens: NonZeroU32,
         max_output_bytes: NonZeroU64,
     ) -> Result<Self, ConfigError> {
@@ -65,19 +59,17 @@ impl Config {
             return Err(ConfigError::MaxOutputBytesExceedNarrativeLimit);
         }
         Ok(Self {
-            max_input_bytes: Some(tau_proto::ByteCount::new(max_input_bytes.get())),
             max_output_tokens: Some(max_output_tokens),
             max_output_bytes,
         })
     }
 
     /// Build the generic fallback with inherited ordinary generation policy,
-    /// no prefix cap, and the independent narrative byte cap.
+    /// and the independent narrative byte cap.
     #[must_use]
     pub fn default_for(context_window_tokens: u64) -> Option<Self> {
         NonZeroU64::new(context_window_tokens)?;
         Some(Self {
-            max_input_bytes: None,
             max_output_tokens: None,
             max_output_bytes: NonZeroU64::new(
                 tau_proto::LOCAL_COMPACTION_NARRATIVE_MAX_BYTES as u64,
@@ -97,7 +89,6 @@ impl Config {
     /// or Tau boundary.
     pub fn with_overrides(
         context_window_tokens: u64,
-        max_input_bytes: Option<NonZeroU64>,
         max_output_tokens: Option<NonZeroU32>,
         max_output_bytes: Option<NonZeroU64>,
     ) -> Result<Option<Self>, ConfigError> {
@@ -122,16 +113,9 @@ impl Config {
             return Err(ConfigError::MaxOutputTokensExceedContextWindow);
         }
         Ok(Some(Self {
-            max_input_bytes: max_input_bytes.map(|limit| tau_proto::ByteCount::new(limit.get())),
             max_output_tokens,
             max_output_bytes,
         }))
-    }
-
-    /// Return the configured historical-prefix byte budget.
-    #[must_use]
-    pub const fn max_input_bytes(self) -> Option<tau_proto::ByteCount> {
-        self.max_input_bytes
     }
 
     /// Return the explicit summary output-token override, if configured.
@@ -280,173 +264,6 @@ pub fn validate_trailing_trigger(context: &tau_proto::PromptContext) -> Result<(
         return Err("local compaction prompt has a malformed harness trigger");
     }
     Ok(())
-}
-
-/// Admission of one canonical prompt before private image materialization.
-///
-/// This is process-local evidence, not a wire or durable capability. It may be
-/// reused only for a private image-resolved copy of the same prompt.
-#[derive(Clone, Debug)]
-pub struct CanonicalPrefixAdmission {
-    /// Prompt whose original canonical history was checked.
-    prompt_id: tau_proto::AgentPromptId,
-    /// Exact limits under which that history was admitted.
-    config: Config,
-}
-
-impl CanonicalPrefixAdmission {
-    /// Validate original history before resolving any referenced image bytes.
-    pub fn new(
-        prompt: &tau_proto::AgentPromptCreated,
-        config: Config,
-    ) -> Result<Self, &'static str> {
-        validate_historical_prefix(&prompt.context, config)?;
-        Ok(Self {
-            prompt_id: prompt.agent_prompt_id.clone(),
-            config,
-        })
-    }
-
-    /// Check that private materialization retained prompt and policy identity.
-    #[must_use]
-    pub fn matches(&self, prompt: &tau_proto::AgentPromptCreated, config: Config) -> bool {
-        self.prompt_id == prompt.agent_prompt_id && self.config == config
-    }
-}
-
-/// Admit canonical history without cloning it or measuring uncapped prefixes.
-///
-/// Reference descriptors count as descriptors; already-inline images count as
-/// inline JSON. Private image expansion has separate resource/request limits.
-pub fn validate_historical_prefix(
-    context: &tau_proto::PromptContext,
-    config: Config,
-) -> Result<(), &'static str> {
-    validate_historical_prefix_with(context, config, historical_prefix_fits_json_budget)
-}
-
-fn validate_historical_prefix_with(
-    context: &tau_proto::PromptContext,
-    config: Config,
-    fits_budget: impl FnOnce(&tau_proto::PromptContext, tau_proto::ByteCount) -> Option<bool>,
-) -> Result<(), &'static str> {
-    validate_trailing_trigger(context)?;
-    if let Some(budget) = config.max_input_bytes()
-        && fits_budget(context, budget) != Some(true)
-    {
-        return Err("summary compaction prefix exceeds the published safe budget");
-    }
-    Ok(())
-}
-
-/// Checks whether the exact canonical historical prefix fits `budget` without
-/// cloning the context or materializing its serialized JSON.
-///
-/// The caller must first validate the exact trailing trigger shape with
-/// [`validate_trailing_trigger`]. `None` reports a malformed shape or an
-/// unexpected serialization failure; `Some(false)` reports budget exhaustion.
-#[must_use]
-pub fn historical_prefix_fits_json_budget(
-    context: &tau_proto::PromptContext,
-    budget: tau_proto::ByteCount,
-) -> Option<bool> {
-    let (last_block, historical_blocks) = context.blocks.split_last()?;
-    if !matches!(
-        last_block,
-        tau_proto::ContextBlock::UserInput(block)
-            if block.items.as_slice() == [tau_proto::ContextItem::CompactionTrigger]
-    ) {
-        return None;
-    }
-    json_fits_budget(
-        &HistoricalPromptContext {
-            blocks: historical_blocks,
-        },
-        budget,
-    )
-}
-
-fn json_fits_budget(value: &impl Serialize, budget: tau_proto::ByteCount) -> Option<bool> {
-    let mut writer = JsonBudgetWriter::new(budget);
-    let result = serde_json::to_writer(&mut writer, value);
-    match result {
-        Ok(()) => Some(true),
-        Err(_) if writer.exceeded => Some(false),
-        Err(_) => None,
-    }
-}
-
-/// Borrowed serialization view of a validated historical prompt prefix.
-#[derive(Serialize)]
-struct HistoricalPromptContext<'a> {
-    /// Ordered blocks before the standalone compaction trigger.
-    blocks: &'a [tau_proto::ContextBlock],
-}
-
-/// Counting JSON sink that rejects the first write beyond an exact byte budget.
-struct JsonBudgetWriter {
-    /// Bytes still available to the serializer.
-    remaining: tau_proto::ByteCount,
-    /// Whether the serializer attempted to cross the budget.
-    exceeded: bool,
-}
-
-impl JsonBudgetWriter {
-    /// Start a sink with the addressable part of the selected byte budget.
-    fn new(budget: tau_proto::ByteCount) -> Self {
-        Self {
-            remaining: budget,
-            exceeded: false,
-        }
-    }
-}
-
-impl Write for JsonBudgetWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let byte_count = tau_proto::ByteCount::new(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-        let Some(remaining) = self.remaining.checked_sub(byte_count) else {
-            self.exceeded = true;
-            return Err(io::Error::other("historical prompt prefix exceeds budget"));
-        };
-        self.remaining = remaining;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Measure the canonical historical `PromptContext` prefix without its final
-/// standalone trigger.
-///
-/// This is the adapter-side counterpart of the harness planner's published
-/// prefix-budget measurement. It counts the fully assembled canonical history
-/// before private image-reference resolution, not the expanded provider copy.
-/// Provider-specific whole-wire expansion requires an independent byte-domain
-/// limit and must never be compared with token-window metadata.
-#[must_use]
-pub fn historical_prefix_json_bytes(
-    context: &tau_proto::PromptContext,
-) -> Option<tau_proto::ByteCount> {
-    let mut historical = context.clone();
-    let tau_proto::ContextBlock::UserInput(block) = historical.blocks.last_mut()? else {
-        return None;
-    };
-    if !matches!(
-        block.items.last(),
-        Some(tau_proto::ContextItem::CompactionTrigger)
-    ) {
-        return None;
-    }
-    block.items.pop();
-    if block.items.is_empty() {
-        historical.blocks.pop();
-    }
-    serde_json::to_vec(&historical)
-        .ok()
-        .and_then(|encoded| u64::try_from(encoded.len()).ok())
-        .map(tau_proto::ByteCount::new)
 }
 
 #[cfg(test)]

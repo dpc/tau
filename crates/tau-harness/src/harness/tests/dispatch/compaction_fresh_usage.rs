@@ -83,11 +83,10 @@ fn deselected_standalone_continuation_does_not_install_fresh_usage() {
     h.shutdown().expect("shutdown");
 }
 
-/// Provider-visible replacement-only history reaches automatic byte-cap failure
-/// with fresh ordinary usage. The terminal adds an empty structural response,
-/// not provider-visible suffix content; boundary-only fitting is pinned too.
+/// Fresh ordinary usage can trigger compaction even if provider-visible history
+/// consists solely of a replacement.
 #[test]
-fn automatic_replacement_only_over_budget_commits_one_preflight_failure() {
+fn automatic_replacement_only_with_fresh_usage_dispatches() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
     let (cid, inference) = start_replacement_only_continuation(&mut h);
@@ -154,14 +153,6 @@ fn automatic_replacement_only_over_budget_commits_one_preflight_failure() {
         )),
         "the fresh usage terminal adds no provider-visible suffix"
     );
-    assert_eq!(
-        h.fitting_standalone_compaction_cut(
-            &agent_id,
-            tau_proto::AgentHead::Node(window.replacement_boundary.expect("replacement")),
-            tau_proto::ByteCount::new(1),
-        ),
-        None
-    );
     {
         let info = h
             .provider_runtime
@@ -169,7 +160,6 @@ fn automatic_replacement_only_over_budget_commits_one_preflight_failure() {
             .get_mut(&"test/model".into())
             .expect("model");
         info.standalone_compaction_threshold = Some(tau_proto::TokenCount::new(100));
-        info.standalone_compaction_prefix_budget = Some(tau_proto::ByteCount::new(1));
     }
     assert!(
         h.schedule_standalone_auto_compaction_for_activation(&cid, true),
@@ -194,22 +184,12 @@ fn automatic_replacement_only_over_budget_commits_one_preflight_failure() {
         events
             .iter()
             .filter(|event| matches!(
-                event, Event::AgentStandaloneCompactionFailed(failed)
-                    if failed.reason == tau_proto::StandaloneCompactionFailureReason::PrefixTooLarge
-            ))
-            .count(),
-        1
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(
                 event, Event::AgentPromptCreated(prompt)
                     if prompt.operation == tau_proto::PromptOperation::StandaloneCompaction
             ))
             .count(),
-        1,
-        "only the first successful summary dispatched"
+        2,
+        "the first summary and one fresh standalone attempt dispatched"
     );
     h.shutdown().expect("shutdown");
 }

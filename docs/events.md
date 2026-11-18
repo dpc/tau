@@ -1271,9 +1271,9 @@ summary after success.
 The unusable-summary allowance derives from committed predecessor links across
 capacity retreat and output-length continuation; neither mixed chains nor cold
 replay reset it. Independent transport/length bounds are not charged against it.
-`automatic_preflight_failure` commits a typed no-provider-dispatch byte-budget or
-route terminal under its correlated authority. Its old
-`previous_transaction_id` field does not decode.
+Historical `automatic_preflight_failure` and `reactive_preflight_failure`
+records replay as no-provider-dispatch failures. New starts use the selected
+provider-closed prefix instead of applying a local historical byte limit.
 
 `provider.response_finished.automatic_compaction_decision` and the corresponding
 field on a harness-authored canceled `agent.prompt_terminated` are optional

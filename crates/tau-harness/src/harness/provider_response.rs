@@ -1730,23 +1730,7 @@ impl Harness {
         let active_head = self
             .selected_head_for_agent(cid)
             .unwrap_or(checkpoint.through);
-        let provisional_cut = self.closed_provider_prefix_for_agent(&agent_id, active_head);
-        let prefix_budget = self
-            .provider_runtime
-            .model_info
-            .get(&model)
-            .and_then(|info| info.standalone_compaction_prefix_budget);
-        let fitting_cut = if provisional_cut == tau_proto::AgentHead::Root {
-            // An empty closed window retains the existing root transaction.
-            // Backend capacity remains authoritative for fixed request
-            // overhead.
-            Some(tau_proto::AgentHead::Root)
-        } else if let Some(prefix_budget) = prefix_budget {
-            self.fitting_standalone_compaction_cut(&agent_id, active_head, prefix_budget)
-        } else {
-            Some(provisional_cut)
-        };
-        let cut = fitting_cut.unwrap_or(provisional_cut);
+        let cut = self.closed_provider_prefix_for_agent(&agent_id, active_head);
         let transaction_id = tau_proto::CompactionTransactionId::parse(format!("ct-{next}"))
             .expect("generated compaction transaction id is valid");
         let compact_prompt_id = tau_proto::AgentPromptId::parse(format!("ap-{agent_id}-{next}"))
@@ -1767,15 +1751,9 @@ impl Harness {
                     transaction_id: transaction_id.clone(),
                 };
         }
-        let trigger = fitting_cut.map_or_else(
-            || tau_proto::StandaloneCompactionTrigger::ReactivePreflightFailure {
-                failed_agent_prompt_id: checkpoint.agent_prompt_id.clone(),
-                reason: tau_proto::StandaloneCompactionFailureReason::PrefixTooLarge,
-            },
-            |_| tau_proto::StandaloneCompactionTrigger::ReactiveContextOverflow {
-                failed_agent_prompt_id: checkpoint.agent_prompt_id.clone(),
-            },
-        );
+        let trigger = tau_proto::StandaloneCompactionTrigger::ReactiveContextOverflow {
+            failed_agent_prompt_id: checkpoint.agent_prompt_id.clone(),
+        };
         let supersedes = None;
         self.publish_event_for_agent_with_completion(
             cid,

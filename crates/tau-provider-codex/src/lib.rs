@@ -1984,7 +1984,6 @@ fn model_info(
                     / 100,
             )
         }),
-        standalone_compaction_prefix_budget: None,
         cache_policy: Some(private_response_chain_cache_policy()),
         est_uncached_input_cost_1m_usd: Some(prices.uncached_input),
         est_cached_input_cost_1m_usd: publishes_explicit_cache_prices

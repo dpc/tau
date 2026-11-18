@@ -35,7 +35,6 @@ fn model(hosted: bool) -> tau_proto::ProviderModelInfo {
         supports_standalone_compaction: false,
         standalone_compaction_generation_negative: false,
         standalone_compaction_threshold: None,
-        standalone_compaction_prefix_budget: None,
         cache_policy: None,
         est_uncached_input_cost_1m_usd: None,
         est_cached_input_cost_1m_usd: None,

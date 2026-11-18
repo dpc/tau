@@ -188,7 +188,7 @@ separate exact-route capabilities. Omitted input metadata falls back to
 boundary is the smaller of the total window and a published input maximum.
 The harness rejects entries with a zero `context_window` or `max_output_tokens`,
 standalone-only numeric metadata without effective
-standalone support, a zero standalone threshold or prefix budget, or a standalone
+standalone support, a zero standalone threshold, or a standalone
 threshold larger than the legal input boundary. Thresholds above the total
 window and thresholds above only the separate input maximum use distinct
 diagnostics. Effective standalone support is
@@ -243,17 +243,6 @@ published provider/model route can generate multiple direct tool calls in one
 response. It is an effective route capability, not abstract model metadata.
 Omission decodes as `false`, and an empty supported-tool-type list forces the
 canonical effective value to `false`.
-
-`ProviderModelInfo.standalone_compaction_prefix_budget` is an optional nonzero
-model/operation-specific bound in bytes of the canonical JSON-serialized
-`PromptContext` for the historical selected prefix. It excludes the trailing
-trigger. The adapter has already reserved system/tool/framing uncertainty plus
-compactor output, reasoning, and tokenizer needs. At or below the bound the
-adapter does not knowingly build an oversized compact request and still validates
-the fully lowered final serialized wire request. The capability does not promise network
-success, valid output, or that one indivisible item fits. Absence disables
-size-recoverable automatic prefix compaction while leaving explicit/manual
-standalone behavior available.
 
 `ProviderModelInfo` also carries optional fixed-point estimated USD prices per
 million ordinary input, provider-reported cached reads, cache writes, output

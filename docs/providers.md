@@ -493,8 +493,8 @@ The harness validates every proposed model independently. A malformed entry is
 omitted from the accepted snapshot and produces a structured
 `provider.model_declaration_diagnostic`; valid siblings remain unchanged. Tau
 rejects zero context windows or model output capabilities, standalone-only
-metadata without effective standalone support, zero standalone thresholds or
-prefix budgets, and standalone thresholds larger than the route's effective
+metadata without effective standalone support, zero standalone thresholds, and
+standalone thresholds larger than the route's effective
 legal input limit. Diagnostics distinguish thresholds above the total window
 from those above only a separate input maximum. Effective support is
 `supports_standalone_compaction || standalone_compaction_generation_negative`;
@@ -526,7 +526,6 @@ struct ProviderModelInfo {
     supports_standalone_compaction: bool,
     standalone_compaction_generation_negative: bool,
     standalone_compaction_threshold: Option<TokenCount>,
-    standalone_compaction_prefix_budget: Option<ByteCount>,
     cache_policy: Option<ProviderCachePolicy>,
     est_uncached_input_cost_1m_usd: Option<EstimatedUsdPerMillion>,
     est_cached_input_cost_1m_usd: Option<EstimatedUsdPerMillion>,
@@ -543,16 +542,12 @@ capability; omission leaves it unknown rather than inventing a value from the
 window. The provider profile's `max_output_tokens` remains Tau's request-policy
 cap: a nonzero request uses the smaller policy and model-capability value, while
 zero continues to omit the request cap.
-`standalone_compaction_prefix_budget`, when present, is a nonzero `ByteCount`
-of the canonical JSON-serialized historical `PromptContext`. The native trigger
-is excluded. The harness fits a prefix in this byte domain, and the adapter
-exactly remeasures the fully materialized historical prefix before dispatch.
+The harness initially dispatches the full provider-closed history. A typed
+context-capacity rejection can authorize retreat to the previous useful closed
+prefix.
 Provider-specific whole-wire bytes are not compared with token-window metadata;
 an adapter may enforce a separate whole-wire limit only when its transport
 publishes a genuine byte-domain bound.
-When the budget is absent, the harness dispatches the exact normalized
-provider-closed target without a local byte admission check; canonical typed
-context rejection may then authorize strict-predecessor retreat.
 `input_modalities` declares what the exact provider/model route accepts as
 prompt input, while `tool_result_modalities` declares what it accepts inside
 native tool-result output. A tool that returns images is exposed only when both
@@ -1472,9 +1467,9 @@ empty or dummy API-key record.
 
 Tau enables its summary compaction fallback for Chat Completions, OpenRouter,
 and public Responses models whose configured context window is nonzero. Omit
-`local_summary_compaction` to use the generic fallback: no historical-prefix
-byte cap, the ordinary request's output-token policy (including zero to omit
-the limit), and a 256 KiB output-byte bound. There is no separate default
+`local_summary_compaction` to use the generic fallback: the ordinary request's
+output-token policy (including zero to omit the limit), and a 256 KiB
+output-byte bound. There is no separate default
 summary generation cap. The fallback publishes no proactive threshold.
 
 An explicit object supplies independent optional overrides. An empty object is
@@ -1485,16 +1480,14 @@ equivalent to omission:
   "id": "local-model",
   "context_window": 32768,
   "local_summary_compaction": {
-    "max_input_bytes": 16384,
     "max_output_tokens": 1024
   }
 }
 ```
 
-`max_input_bytes` bounds the canonical JSON-serialized historical prompt prefix.
 An explicit `max_output_tokens` overrides the ordinary policy for the summary
-request. `max_output_bytes` independently
-bounds accepted narrative and reasoning output and defaults to 256 KiB. Explicit
+request. `max_output_bytes` independently bounds accepted narrative and reasoning
+output and defaults to 256 KiB. Explicit
 values must be positive; output tokens cannot exceed the model `context_window`,
 and output bytes cannot exceed 256 KiB.
 
@@ -1514,8 +1507,9 @@ remove obsolete local_summary_compaction.context_window_tokens; model context_wi
 remove obsolete local_summary_compaction.serialization_profile
 ```
 
-Remove those keys and keep any of the three limit keys that differ from the
-generic fallback. Provider settings changes still require a Tau restart.
+Remove those keys and `local_summary_compaction.max_input_bytes`, which is no
+longer accepted. Keep `max_output_tokens` or `max_output_bytes` only to override
+the defaults. Provider settings changes still require a Tau restart.
 
 Tau lowers the selected immutable cut exactly like ordinary inference: the
 same system prompt, tools, ordered history, images, raw tool-call arguments,

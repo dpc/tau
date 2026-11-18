@@ -748,7 +748,6 @@ fn local_summary_compaction_defaults_without_model_profile() {
         "id": "enabled",
         "context_window": 8192,
         "local_summary_compaction": {
-            "max_input_bytes": 4096,
             "max_output_tokens": 512
         }
     }))
@@ -768,10 +767,6 @@ fn local_summary_compaction_defaults_without_model_profile() {
             .all(|model| model.standalone_compaction_threshold.is_none())
     );
     assert!(published.iter().all(|model| !model.supports_compaction));
-    assert_eq!(
-        published[2].standalone_compaction_prefix_budget,
-        Some(tau_proto::ByteCount::new(4096))
-    );
     assert_eq!(
         resolved_local_summary_compaction(
             provider.models[0].local_summary_compaction,
@@ -801,7 +796,6 @@ fn local_summary_compaction_profile_rejects_unknown_fields() {
     let error = serde_json::from_value::<ChatCompletionsModel>(serde_json::json!({
         "id": "invalid",
         "local_summary_compaction": {
-            "max_input_bytes": 1,
             "max_output_tokens": 1,
             "max_output_bytes": 1,
             "future_profile_guess": true
@@ -813,7 +807,6 @@ fn local_summary_compaction_profile_rejects_unknown_fields() {
     let zero = serde_json::from_value::<ChatCompletionsModel>(serde_json::json!({
         "id": "zero",
         "local_summary_compaction": {
-            "max_input_bytes": 1,
             "max_output_tokens": 0,
             "max_output_bytes": 1
         }
@@ -829,7 +822,6 @@ fn openrouter_enables_local_summary_compaction() {
         "id": "remote",
         "context_window": 8192,
         "local_summary_compaction": {
-            "max_input_bytes": 4096,
             "max_output_tokens": 512,
             "max_output_bytes": 4096
         }
@@ -1023,7 +1015,6 @@ fn canceled_local_summary_releases_no_content() {
     let outcome = super::attempt::run_prompt_attempt(
         &prompt.agent_prompt_id,
         &prompt,
-        None,
         &provider,
         &model,
         false,
@@ -1214,7 +1205,6 @@ fn run_scripted_summary_attempt(
         "id": "local",
         "context_window": 8192,
         "local_summary_compaction": {
-            "max_input_bytes": 4096,
             "max_output_tokens": 512,
             "max_output_bytes": 4096
         }
@@ -1232,7 +1222,6 @@ fn run_scripted_summary_attempt(
     let outcome = super::attempt::run_prompt_attempt(
         &prompt.agent_prompt_id,
         &prompt,
-        None,
         &provider,
         &model,
         false,

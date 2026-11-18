@@ -341,10 +341,11 @@ byte counts never supply token usage or establish token thresholds.
 
 Chat Completions/OpenRouter/public Responses advertise local-summary compaction
 when context is nonzero. `local_summary_compaction` accepts optional
-`max_input_bytes`, `max_output_tokens`, `max_output_bytes`; `{}` keeps defaults:
-no prefix-byte cap, inherited ordinary output policy, 256 KiB output-byte bound,
+`max_output_tokens` and `max_output_bytes`; `{}` keeps defaults:
+inherited ordinary output policy, 256 KiB output-byte bound,
 no proactive threshold. No separate default generation cap exists. Retired
-`serialization_profile`/`context_window_tokens` keys are invalid.
+`max_input_bytes`, `serialization_profile`, and `context_window_tokens` keys
+are invalid.
 
 Summary requests retain the ordinary prefix and append a harness instruction.
 Any returned tool call fails without execution. Tau accepts nonempty bounded

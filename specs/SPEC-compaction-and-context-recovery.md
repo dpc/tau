@@ -21,11 +21,11 @@ summarize an old image away like any other input fact. This behavior is confirme
 
 The Tau-owned summary fallback for Chat Completions, OpenRouter, and public
 Responses models uses cache-aligned ordinary-prefix compaction. Its generic
-profile publishes no prefix byte cap or proactive threshold; absent an explicit
-summary output-token override it inherits ordinary request output policy,
+profile publishes no proactive threshold; absent an explicit summary
+output-token override, it inherits ordinary request output policy,
 including zero meaning omission. Its narrative byte cap is an
 independent resource bound. `local_summary_compaction` contains only independent
-optional prefix-byte, output-token, and output-byte overrides layered over those
+optional output-token and output-byte overrides layered over those
 defaults; the selected provider-qualified model's `context_window` is the sole
 context source for support and override validation. A separately
 published model `max_output_tokens` narrows explicit summary overrides;
@@ -201,12 +201,10 @@ not claim token overflow or invent usage. Accepted semantic output revokes recov
 authority, including private compact output discarded before terminal delivery.
 Neither local size rejection nor 1009 authorizes an unchanged-request retry.
 
-UI, self, cross-agent, and automatic standalone compaction share prefix fitting.
-Each new request considers the whole current eligible provider window: installed
-summary, remaining conversation, and newly committed eligible inputs. A fitting
-prefix never splits a complete tool round. An optional adapter byte cap bounds
-compact-request admission only; absent that cap, the first attempt may select
-the whole closed window. A canonical no-output compact capacity rejection
+UI, self, cross-agent, and automatic standalone compaction initially select the
+whole eligible provider-closed window: the installed summary, remaining
+conversation, and newly committed eligible inputs. A cut never splits a
+complete tool round. A canonical no-output compact capacity rejection
 durably pre-mints one immediate smaller closed-prefix successor, including the
 installed summary alone. Every rejection retreats until a request succeeds or
 the window is irreducible. Retry attempts retain the captured model, request
@@ -681,7 +679,7 @@ metadata cannot be replaced with a provider default or guessed window.
 Named automatic-compaction policies are harness-scheduled standalone policies.
 Explicit resolved boundaries do not depend on native or standalone capability
 metadata: configuration decides when, and the adapter chooses how. All existing
-usage, model, lifecycle/status, closed-cut, transaction, and prefix-budget gates
+usage, model, lifecycle/status, closed-cut, and transaction gates
 still apply. A `provider_default` policy without a numeric provider default
 remains boundary-less. Built-in providers own native or local lowering; an
 external extension must implement the common standalone operation itself.
@@ -704,21 +702,14 @@ remeasures locally or independently schedules a second pass.
 Exact serialized transcript-growth bytes remain independent telemetry.
 Explicit manual recovery without a queued request uses the `manual` trigger.
 
-An adapter's optional `standalone_compaction_prefix_budget` is an exact
-`ByteCount` work/resource limit, not a token guard. When present, Tau selects the
-latest provider-closed logical prefix whose fully materialized historical
-context fits it. Complete tool call/result rounds and each replacement remain
-indivisible. When absent, Tau dispatches the full selected closed prefix and lets
-the provider's canonical token-capacity rejection decide recovery. The durable
-start records `cut` and `resume_through`, so success installs `compact(P)`
+Tau dispatches the full selected closed prefix first. Complete tool call/result
+rounds and each replacement remain indivisible. The provider's canonical
+token-capacity rejection can authorize retreat. The durable start records `cut`
+and `resume_through`, so success installs `compact(P)`
 followed by the exact logical suffix. The durable start's publication parent
 anchors its active window independently of `resume_through`, which records only
 whether inference is owed. Idle explicit requests therefore retain the installed
 replacement even when their logical suffix cut physically predates it.
-No fitting closed prefix produces a bounded typed preflight failure without
-provider work. Explicit requests use the durable pre-start manual-request failure
-with reason `prefix_too_large`; automatic starts retain their typed preflight
-failure.
 
 A canonical typed, no-output `context_window_exceeded` terminal authorizes
 automatic capacity retreat. Its failure record pre-mints one successor at the immediate
@@ -745,9 +736,6 @@ Exhaustion or an irreducible prefix produces one final failure without losing th
 suffix, request ownership, captured model/branch, or owed resume watermark.
 Only explicit recovery starts a new episode after final exhaustion; polling,
 ordinary terminals, and ingress do not. Historical generic failures are not reclassified.
-A deterministic automatic byte-budget preflight failure records its reason in
-the start, so live execution and restart commit the same terminal without
-provider work.
 
 `before_inference` policies otherwise retain the deferred runtime behavior above.
 Opt-in `outer_turn_starting` policies join that same deferred selection only

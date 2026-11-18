@@ -77,8 +77,6 @@ impl ManualCompactionRequestKey {
 /// Runtime reason that a committed compaction start must not dispatch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SuppressedStart {
-    /// Local prefix validation selected a bounded failure terminal.
-    PreflightFailure(tau_proto::StandaloneCompactionFailureReason),
     /// Control-plane cancellation won before the start committed.
     Cancelled,
     /// A correlated terminal publication was already queued with the start.
@@ -172,39 +170,20 @@ impl CompactionRuntimeState {
         Some(accepted)
     }
 
-    /// Record a local preflight failure as the highest-priority
-    /// suppressed-start reaction.
-    pub(super) fn suppress_start_for_preflight(
-        &mut self,
-        agent_id: tau_proto::AgentId,
-        transaction_id: tau_proto::CompactionTransactionId,
-        reason: tau_proto::StandaloneCompactionFailureReason,
-    ) {
-        self.suppressed_starts.insert(
-            CompactionTransaction::new(agent_id, transaction_id),
-            SuppressedStart::PreflightFailure(reason),
-        );
-    }
-
-    /// Record cancellation unless a preflight failure already owns the
-    /// reaction.
+    /// Record cancellation, replacing a queued-terminal reaction.
     pub(super) fn suppress_start_for_cancellation(
         &mut self,
         agent_id: tau_proto::AgentId,
         transaction_id: tau_proto::CompactionTransactionId,
     ) {
-        let reaction = self
-            .suppressed_starts
-            .entry(CompactionTransaction::new(agent_id, transaction_id))
-            .or_insert(SuppressedStart::Cancelled);
-        if matches!(reaction, SuppressedStart::PreflightFailure(_)) {
-            return;
-        }
-        *reaction = SuppressedStart::Cancelled;
+        self.suppressed_starts.insert(
+            CompactionTransaction::new(agent_id, transaction_id),
+            SuppressedStart::Cancelled,
+        );
     }
 
     /// Record that a terminal is already paired with the start without
-    /// replacing a stronger preflight or cancellation reaction.
+    /// replacing a cancellation reaction.
     pub(super) fn suppress_start_for_queued_terminal(
         &mut self,
         agent_id: tau_proto::AgentId,

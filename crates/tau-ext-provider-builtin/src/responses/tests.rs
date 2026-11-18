@@ -1106,7 +1106,6 @@ fn dispatch_reanchors_semantic_timing_without_changing_update_schema() {
 fn summary_config() -> SummaryCompactionConfig {
     SummaryCompactionConfig::new(
         NonZeroU64::new(128_000).expect("positive"),
-        NonZeroU64::new(16_384).expect("positive"),
         NonZeroU32::new(4_096).expect("positive"),
         NonZeroU64::new(8_192).expect("positive"),
     )
@@ -1142,11 +1141,6 @@ fn local_summary_compaction_uses_generic_defaults_and_partial_overrides() {
         published
             .iter()
             .all(|model| model.standalone_compaction_threshold.is_none())
-    );
-    assert!(
-        published
-            .iter()
-            .all(|model| model.standalone_compaction_prefix_budget.is_none())
     );
 
     let defaults = resolved_summary_config(&provider.models[0]).expect("generic fallback");
@@ -1970,15 +1964,14 @@ fn summary_prompt_appends_instruction_to_ordinary_prefix() {
             items: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
                 role: tau_proto::ContextRole::Developer,
                 content: vec![tau_proto::ContentPart::Text {
-                    text: "frozen initialization".repeat(64),
+                    text: "frozen initialization".repeat(4096),
                 }],
                 phase: None,
                 responses_raw_json: None,
             })],
         }),
     );
-    let config = summary_config();
-    let compact = materialize_summary_prompt(&prompt, config).expect("summary prompt");
+    let compact = materialize_summary_prompt(&prompt).expect("summary prompt");
     assert_eq!(compact.operation, prompt.operation);
     assert_eq!(compact.compaction, prompt.compaction);
     assert_eq!(compact.system_prompt, prompt.system_prompt);
@@ -2000,28 +1993,12 @@ fn summary_prompt_appends_instruction_to_ordinary_prefix() {
             text: tau_provider::local_summary_compaction::REQUEST.to_owned()
         }]
     );
-    let exact =
-        tau_provider::local_summary_compaction::historical_prefix_json_bytes(&prompt.context)
-            .expect("canonical prefix");
-    let capped = |bytes| {
-        SummaryCompactionConfig::with_overrides(128_000, NonZeroU64::new(bytes), None, None)
-            .expect("valid limits")
-            .expect("positive window")
-    };
-    assert!(materialize_summary_prompt(&prompt, capped(exact.get())).is_ok());
-    assert_eq!(
-        materialize_summary_prompt(&prompt, capped(exact.get() - 1))
-            .expect_err("canonical prefix exceeds cap"),
-        "summary compaction prefix exceeds the published safe budget",
-    );
-    let uncapped = SummaryCompactionConfig::default_for(128_000).expect("context");
-    assert!(materialize_summary_prompt(&prompt, uncapped).is_ok());
     prompt
         .context
         .blocks
         .push(prompt.context.blocks.last().expect("trigger").clone());
     assert_eq!(
-        materialize_summary_prompt(&prompt, uncapped).expect_err("duplicate trigger"),
+        materialize_summary_prompt(&prompt).expect_err("duplicate trigger"),
         "local compaction prompt must contain exactly one harness trigger",
     );
 }
@@ -2048,7 +2025,7 @@ fn summary_retry_policy_terminalizes_only_after_semantic_output() {
 #[test]
 fn summary_output_policy_inherits_ordinary_unless_overridden() {
     let inherited = SummaryCompactionConfig::default_for(32768).expect("summary support");
-    let explicit = SummaryCompactionConfig::with_overrides(32768, None, NonZeroU32::new(321), None)
+    let explicit = SummaryCompactionConfig::with_overrides(32768, NonZeroU32::new(321), None)
         .expect("valid override")
         .expect("summary support");
     for ordinary in [0, 8192, 12345] {

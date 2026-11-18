@@ -27,12 +27,6 @@ thread_local! {
         const { std::cell::Cell::new(0) };
     static PROMPT_TEMPLATE_RENDER_COUNT: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
-    static PROMPT_MEASUREMENT_JSON_SERIALIZATION_COUNT: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-    static PROMPT_MEASURED_BLOCK_CLONE_COUNT: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-    static PROMPT_MEASUREMENT_BLOCK_COUNT_SNAPSHOT_COUNT: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
 }
 
 /// Reset test-only counters for prompt construction and preflight work.
@@ -52,25 +46,6 @@ pub(crate) fn prompt_context_construction_count() -> usize {
 #[cfg(test)]
 pub(crate) fn prompt_preflight_entry_visit_count() -> usize {
     PROMPT_PREFLIGHT_ENTRY_VISIT_COUNT.get()
-}
-
-/// Reset test-only counters for prompt-context measurement work.
-#[cfg(test)]
-pub(crate) fn reset_prompt_measurement_test_counters() {
-    PROMPT_MEASUREMENT_JSON_SERIALIZATION_COUNT.set(0);
-    PROMPT_MEASURED_BLOCK_CLONE_COUNT.set(0);
-    PROMPT_MEASUREMENT_BLOCK_COUNT_SNAPSHOT_COUNT.set(0);
-}
-
-/// Return test-only JSON serialization, measured-block clone, and block-count
-/// snapshot counts.
-#[cfg(test)]
-pub(crate) fn prompt_measurement_test_counts() -> (usize, usize, usize) {
-    (
-        PROMPT_MEASUREMENT_JSON_SERIALIZATION_COUNT.get(),
-        PROMPT_MEASURED_BLOCK_CLONE_COUNT.get(),
-        PROMPT_MEASUREMENT_BLOCK_COUNT_SNAPSHOT_COUNT.get(),
-    )
 }
 
 /// Reset deterministic template parse and render work counters.
@@ -1491,7 +1466,7 @@ pub(crate) fn assemble_prompt_context_from(
     tree: &tau_core::AgentTree,
     head: Option<tau_core::NodeId>,
 ) -> AssembledPromptContext {
-    assemble_prompt_context_window(tree, head, None, None, None)
+    assemble_prompt_context_window(tree, head, None, None)
 }
 
 /// Projects retained history for one destination without changing canonical
@@ -1514,8 +1489,7 @@ pub(crate) fn assemble_prompt_context_for_provider(
         omitted: false,
         incompatible_compaction: false,
     };
-    let context =
-        assemble_prompt_context_window(tree, head, prefix_through, None, Some(&mut projection));
+    let context = assemble_prompt_context_window(tree, head, prefix_through, Some(&mut projection));
     if projection.incompatible_compaction {
         return Err(
             "Cannot switch provider: retained opaque compaction belongs to an incompatible or unknown provider. Continue with its original provider or start a new conversation with an explicit handoff.",
@@ -1570,7 +1544,7 @@ pub(crate) fn assemble_prompt_context_prefix_from(
     cut: tau_proto::AgentHead,
 ) -> Option<AssembledPromptContext> {
     prompt_context_cut_exists(tree, active_head, cut)
-        .then(|| assemble_prompt_context_window(tree, active_head, Some(cut), None, None))
+        .then(|| assemble_prompt_context_window(tree, active_head, Some(cut), None))
 }
 
 fn prompt_context_cut_exists(
@@ -1589,17 +1563,6 @@ fn prompt_context_cut_exists(
                     .any(|(candidate, _)| *candidate == node_id)
         }
     }
-}
-
-/// Assemble the complete logical window once and return its exact canonical
-/// JSON byte length after every surviving transcript occurrence.
-pub(crate) fn active_prompt_prefix_json_measurements(
-    tree: &tau_core::AgentTree,
-    active_head: Option<tau_core::NodeId>,
-) -> Option<Vec<(tau_core::NodeId, tau_proto::ByteCount)>> {
-    let mut measurements = Vec::new();
-    let _ = assemble_prompt_context_window(tree, active_head, None, Some(&mut measurements), None);
-    Some(measurements)
 }
 
 fn render_peer_agent_message(
@@ -1685,7 +1648,6 @@ fn assemble_prompt_context_window(
     tree: &tau_core::AgentTree,
     head: Option<tau_core::NodeId>,
     prefix_through: Option<tau_proto::AgentHead>,
-    measurements: Option<&mut Vec<(tau_core::NodeId, tau_proto::ByteCount)>>,
     mut projection: Option<&mut provider_context_projection::ProviderContextProjection<'_>>,
 ) -> AssembledPromptContext {
     #[cfg(test)]
@@ -1737,14 +1699,6 @@ fn assemble_prompt_context_window(
             );
         }
     }
-    let mut measurement_state = measurements
-        .map(|measurements| PromptContextMeasurementState::new(tree, &blocks, measurements));
-    if let Some(boundary) = active_window.replacement_boundary
-        && let Some(measurement_state) = measurement_state.as_mut()
-    {
-        measurement_state.record(boundary);
-    }
-
     let selected_nodes = active_window
         .transcript
         .iter()
@@ -1758,14 +1712,8 @@ fn assemble_prompt_context_window(
         if matches!(entry, AgentEntry::AgentMessage { .. })
             && !agent_message_is_provider_visible(entry)
         {
-            if let Some(measurement_state) = measurement_state.as_mut() {
-                measurement_state.record(node_id);
-            }
             continue;
         }
-        let blocks_before = measurement_state
-            .as_ref()
-            .map(|_| measurement_block_count(&blocks));
         let projected_blocks_start = if matches!(entry, AgentEntry::Compaction { .. }) {
             0
         } else {
@@ -1897,9 +1845,6 @@ fn assemble_prompt_context_window(
                         // The original tool call/result already records the
                         // sender turn. Replaying this
                         // routing fact would fabricate assistant output.
-                        if let Some(measurement_state) = measurement_state.as_mut() {
-                            measurement_state.record(node_id);
-                        }
                         continue;
                     }
                     contains_payload_envelope_provenance_projection = true;
@@ -2232,105 +2177,12 @@ fn assemble_prompt_context_window(
                 );
             }
         }
-        if let Some(measurement_state) = measurement_state.as_mut() {
-            let blocks_before = blocks_before.expect("measurement snapshot must exist");
-            measurement_state.append_blocks(&blocks[blocks_before..]);
-            measurement_state.record(node_id);
-        }
     }
 
     AssembledPromptContext {
         context: tau_proto::PromptContext { blocks },
         contains_payload_envelope_provenance_projection,
     }
-}
-
-/// Exact serialized-prefix accounting used only by rolling-compaction
-/// admission.
-struct PromptContextMeasurementState<'a> {
-    /// Caller-owned per-node measurement output.
-    measurements: &'a mut Vec<(tau_core::NodeId, tau_proto::ByteCount)>,
-    /// Exact JSON byte count for the prefix through the current node.
-    serialized_bytes: tau_proto::ByteCount,
-    /// Number of blocks already represented in `serialized_bytes`.
-    serialized_block_count: usize,
-}
-
-impl<'a> PromptContextMeasurementState<'a> {
-    /// Initialize accounting from the replacement window and initialization
-    /// block.
-    fn new(
-        _tree: &tau_core::AgentTree,
-        blocks: &[tau_proto::ContextBlock],
-        measurements: &'a mut Vec<(tau_core::NodeId, tau_proto::ByteCount)>,
-    ) -> Self {
-        let measured_blocks = blocks.iter().map(clone_measured_block).collect();
-        let serialized_bytes = measurement_json_bytes(&tau_proto::PromptContext {
-            blocks: measured_blocks,
-        });
-        let serialized_block_count = blocks.len();
-        Self {
-            measurements,
-            serialized_bytes,
-            serialized_block_count,
-        }
-    }
-
-    /// Extend the exact JSON byte count with newly appended context blocks.
-    fn append_blocks(&mut self, blocks: &[tau_proto::ContextBlock]) {
-        for block in blocks {
-            let block_bytes = measurement_json_bytes(block);
-            self.serialized_bytes = self
-                .serialized_bytes
-                .checked_add(block_bytes)
-                .and_then(|bytes| {
-                    bytes.checked_add(tau_proto::ByteCount::new(u64::from(
-                        self.serialized_block_count != 0,
-                    )))
-                })
-                .unwrap_or(tau_proto::ByteCount::MAX);
-            self.serialized_block_count = self.serialized_block_count.saturating_add(1);
-        }
-    }
-
-    /// Record the current prefix size for one canonical transcript node.
-    fn record(&mut self, node_id: tau_core::NodeId) {
-        self.measurements.push((node_id, self.serialized_bytes));
-    }
-}
-
-/// Clone one context block solely for the initial measurement prefix.
-fn clone_measured_block(block: &tau_proto::ContextBlock) -> tau_proto::ContextBlock {
-    #[cfg(test)]
-    PROMPT_MEASURED_BLOCK_CLONE_COUNT
-        .set(PROMPT_MEASURED_BLOCK_CLONE_COUNT.get().saturating_add(1));
-    block.clone()
-}
-
-/// Serialize one measurement-only JSON value and return its exact byte count.
-fn measurement_json_bytes(value: &impl serde::Serialize) -> tau_proto::ByteCount {
-    #[cfg(test)]
-    PROMPT_MEASUREMENT_JSON_SERIALIZATION_COUNT.set(
-        PROMPT_MEASUREMENT_JSON_SERIALIZATION_COUNT
-            .get()
-            .saturating_add(1),
-    );
-    serde_json::to_vec(value)
-        .ok()
-        .and_then(|encoded| u64::try_from(encoded.len()).ok())
-        .map(tau_proto::ByteCount::new)
-        .unwrap_or(tau_proto::ByteCount::MAX)
-}
-
-/// Snapshot the current output block count solely for prefix measurement.
-fn measurement_block_count(blocks: &[tau_proto::ContextBlock]) -> usize {
-    #[cfg(test)]
-    PROMPT_MEASUREMENT_BLOCK_COUNT_SNAPSHOT_COUNT.set(
-        PROMPT_MEASUREMENT_BLOCK_COUNT_SNAPSHOT_COUNT
-            .get()
-            .saturating_add(1),
-    );
-    blocks.len()
 }
 
 /// Apply the provider-only envelope selected by typed prompt provenance.

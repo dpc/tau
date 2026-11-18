@@ -1,19 +1,16 @@
 //! Artifact responses cross the real provider loop before actual adapter
 //! egress.
 
-use std::num::NonZeroU64;
-
 use super::*;
 use crate::image_resolution::tests as images;
 
-/// A reference-backed prefix that fits the published cap must reach Chat with
-/// resolved image bytes even when its expanded inline JSON exceeds that cap.
-/// A genuine canonical overflow must fail before any Artifact RPC or HTTP work.
+/// A closed image round reaches Chat with resolved bytes. A malformed trigger
+/// fails before Artifact RPC or HTTP work.
 #[test]
-fn chat_summary_admits_canonical_prefix_before_private_image_resolution() {
+fn chat_summary_checks_trigger_before_private_image_resolution() {
     use std::io::BufRead as _;
 
-    for fits in [true, false] {
+    for valid_trigger in [true, false] {
         let mut request = prompt();
         request.context = image_context();
         request.context.blocks.insert(
@@ -39,30 +36,15 @@ fn chat_summary_admits_canonical_prefix_before_private_image_resolution() {
                     items: vec![ContextItem::CompactionTrigger],
                 },
             ));
-        let canonical_bytes =
-            tau_provider::local_summary_compaction::historical_prefix_json_bytes(&request.context)
-                .expect("canonical bytes");
-        let mut expanded = request.context.clone();
-        let tau_proto::ContextBlock::ToolResults(results) = &mut expanded.blocks[2] else {
-            panic!("closed image round");
-        };
-        let tau_proto::ToolResultContentPart::ImageReference(reference) =
-            &results.items[0].provider_content[0]
-        else {
-            panic!("reference");
-        };
-        let mut image = reference.metadata_only_image();
-        image.data = images::png().into();
-        results.items[0].provider_content[0] = tau_proto::ToolResultContentPart::Image(image);
-        assert!(
-            tau_provider::local_summary_compaction::historical_prefix_json_bytes(&expanded)
-                .expect("expanded bytes")
-                > canonical_bytes
-        );
-        let cap = canonical_bytes.get() - u64::from(!fits);
+        if !valid_trigger {
+            request
+                .context
+                .blocks
+                .push(request.context.blocks.last().expect("trigger").clone());
+        }
         let listener = path_std_net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let address = listener.local_addr().expect("address");
-        let server = fits.then(|| thread::spawn(move || {
+        let server = valid_trigger.then(|| thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("connect");
             stream.set_read_timeout(Some(Duration::from_secs(5))).expect("deadline");
             let mut reader = BufReader::new(&mut stream);
@@ -86,11 +68,6 @@ fn chat_summary_admits_canonical_prefix_before_private_image_resolution() {
         let mut model = chat_model("model");
         model.input_modalities = vec![tau_proto::InputModality::Image];
         model.tool_result_modalities = vec![tau_proto::InputModality::Image];
-        model.local_summary_compaction =
-            Some(crate::chat_completions::LocalSummaryCompactionConfig {
-                max_input_bytes: NonZeroU64::new(cap),
-                ..Default::default()
-            });
         let mut profiles = BuiltinProviderProfiles::default();
         profiles.providers.insert(
             ProviderName::new("chat"),
@@ -137,7 +114,7 @@ fn chat_summary_admits_canonical_prefix_before_private_image_resolution() {
                 _ => None,
             })
             .expect("terminal");
-        if fits {
+        if valid_trigger {
             assert_eq!(finished.stop_reason, tau_proto::ProviderStopReason::EndTurn);
             assert_eq!(finished.failure_kind, None);
             assert_eq!(seen.len(), 3, "real Open/Read/Close resolution");
@@ -147,6 +124,7 @@ fn chat_summary_admits_canonical_prefix_before_private_image_resolution() {
                 .expect("HTTP request")
                 .to_string();
             assert!(wire.contains("data:image/png;base64,"));
+            assert!(wire.contains("earlier closed prefix"));
             assert!(!wire.contains(images::descriptor(&images::png()).key.as_str()));
             assert!(matches!(
                 finished.output_items.as_slice(),
@@ -159,7 +137,7 @@ fn chat_summary_admits_canonical_prefix_before_private_image_resolution() {
             );
             assert!(
                 seen.is_empty(),
-                "canonical overflow must precede image downloads"
+                "invalid trigger must precede image downloads"
             );
         }
         assert!(

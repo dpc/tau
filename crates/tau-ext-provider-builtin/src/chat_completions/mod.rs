@@ -135,9 +135,6 @@ pub struct ChatCompletionsModel {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalSummaryCompactionConfig {
-    /// Optional canonical historical-prefix JSON byte budget.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_input_bytes: Option<NonZeroU64>,
     /// Optional maximum requested summary output tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<NonZeroU32>,
@@ -158,7 +155,6 @@ impl LocalSummaryCompactionConfig {
     > {
         tau_provider_chat_completions::LocalSummaryCompactionConfig::with_overrides(
             model_context_window.get(),
-            self.max_input_bytes,
             self.max_output_tokens,
             self.max_output_bytes,
         )

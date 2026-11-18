@@ -60,7 +60,6 @@ fn run_attempt(
     run_prompt_attempt(
         &prompt.agent_prompt_id,
         &prompt,
-        None,
         profile,
         model,
         false,

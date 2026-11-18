@@ -72,7 +72,6 @@ fn provider_models_declaration(model: &str, context_window: u64) -> Event {
             supports_standalone_compaction: false,
             standalone_compaction_generation_negative: false,
             standalone_compaction_threshold: None,
-            standalone_compaction_prefix_budget: None,
             cache_policy: None,
             est_uncached_input_cost_1m_usd: Default::default(),
             est_cached_input_cost_1m_usd: Default::default(),
@@ -7674,8 +7673,6 @@ fn intercepted_compaction_start_pins_materialized_model() {
             .expect("model");
         info.supports_standalone_compaction = true;
         info.standalone_compaction_threshold = Some(tau_proto::TokenCount::new(1));
-        info.standalone_compaction_prefix_budget = Some(tau_proto::ByteCount::new(u64::MAX));
-        info.standalone_compaction_prefix_budget = Some(tau_proto::ByteCount::new(u64::MAX));
         let agent = h
             .agent_runtime
             .agent_registry

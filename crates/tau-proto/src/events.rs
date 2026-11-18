@@ -3497,16 +3497,6 @@ pub struct ProviderModelInfo {
     /// harness can reject only that entry; accepted canonical snapshots do not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standalone_compaction_threshold: Option<crate::TokenCount>,
-    /// Exact maximum canonical historical-prefix bytes that one standalone
-    /// compaction request may accept as a local resource/work bound.
-    ///
-    /// The trailing compaction trigger is excluded. Absence means no local byte
-    /// admission check; automatic recovery remains supported and canonical
-    /// typed context rejection may authorize strict-predecessor retreat.
-    /// Raw declarations may carry zero for entrywise harness validation;
-    /// accepted canonical snapshots never do.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standalone_compaction_prefix_budget: Option<crate::ByteCount>,
     /// Optional documented runtime cache contract for this exact route.
     ///
     /// Absence means that no operational cache contract is declared; it does
@@ -3635,7 +3625,7 @@ pub enum ProviderModelDeclarationIssue {
     /// The standalone threshold exceeds a separately published legal input
     /// maximum without exceeding the total context window.
     StandaloneCompactionThresholdExceedsInputLimit,
-    /// The optional standalone historical-prefix byte budget is zero.
+    /// Legacy diagnostic for a zero standalone historical-prefix byte budget.
     StandaloneCompactionPrefixBudgetZero,
     /// The reasoning capability has inconsistent provider-default metadata, or
     /// its mapping is empty, does not start at zero, uses an out-of-range or
@@ -4830,8 +4820,7 @@ pub enum StandaloneCompactionFailureReason {
     StaleBranch,
     /// Replay found a started transaction with no durable outcome.
     Interrupted,
-    /// No indivisible provider-closed historical prefix fits the adapter's
-    /// published standalone compaction prefix budget.
+    /// Legacy terminal reason for a prefix that did not fit a local byte bound.
     PrefixTooLarge,
     /// The provider canonically rejected this compact request for context size.
     ContextWindowExceeded,
@@ -5049,7 +5038,8 @@ impl AgentManualCompactionRequested {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ManualCompactionRequestFailureReason {
-    /// No closed prefix fits the adapter's standalone request byte cap.
+    /// Legacy pre-start reason for a prefix that did not fit a local byte
+    /// bound.
     PrefixTooLarge,
     /// The original background tool call was cancelled.
     Cancelled,
@@ -5114,9 +5104,8 @@ pub enum StandaloneCompactionTrigger {
         /// Failed attempt whose committed plan uniquely authorizes this start.
         failed_transaction_id: CompactionTransactionId,
     },
-    /// Automatic or rolling reactive planning found a deterministic local
-    /// reason not to dispatch provider work. The matching start makes the
-    /// reason replay-stable until its terminal failure commits.
+    /// Legacy start that must settle its recorded failure without provider
+    /// work.
     AutomaticPreflightFailure {
         /// Terminal-owned automatic decision claimed by this failure, when any.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5148,8 +5137,7 @@ pub enum StandaloneCompactionTrigger {
         /// Failed inference prompt uniquely claimed by this transaction.
         failed_agent_prompt_id: AgentPromptId,
     },
-    /// Reactive recovery could not fit one provider-closed prefix and must
-    /// commit this deterministic local failure without provider work.
+    /// Legacy reactive start that must settle without provider work.
     ReactivePreflightFailure {
         /// Failed inference prompt uniquely claimed by this transaction.
         failed_agent_prompt_id: AgentPromptId,

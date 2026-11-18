@@ -79,7 +79,6 @@ fn sol_toolless_route_rejects_history_before_dispatch() {
         let outcome = run_prompt_attempt(
             &prompt.agent_prompt_id,
             &prompt,
-            None,
             &provider,
             &model,
             false,
@@ -181,7 +180,7 @@ fn summary_continuation_assembles_exact_fragments_only_on_success() {
             )],
         );
     }
-    let narrow = SummaryCompactionConfig::with_overrides(8192, None, None, NonZeroU64::new(8))
+    let narrow = SummaryCompactionConfig::with_overrides(8192, None, NonZeroU64::new(8))
         .expect("valid byte bound")
         .expect("summary support");
     assert!(
@@ -425,7 +424,6 @@ fn narrative_output_rejects_text_mixed_with_attempted_tool_call() {
 
 fn narrative_config(max_output_bytes: u64) -> LocalSummaryCompactionConfig {
     LocalSummaryCompactionConfig {
-        max_input_bytes: NonZeroU64::new(4096),
         max_output_tokens: NonZeroU32::new(512),
         max_output_bytes: NonZeroU64::new(max_output_bytes),
     }

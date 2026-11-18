@@ -52,7 +52,6 @@ fn enable_measured_policy(h: &mut Harness) {
     info.supports_compaction = false;
     info.supports_standalone_compaction = true;
     info.standalone_compaction_threshold = None;
-    info.standalone_compaction_prefix_budget = None;
 }
 
 /// Supply actual ordinary provider input usage, independent of compact output

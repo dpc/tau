@@ -360,7 +360,6 @@ fn enable_backend_capacity_compaction(h: &mut Harness) {
     info.supports_compaction = false;
     info.supports_standalone_compaction = true;
     info.standalone_compaction_threshold = None;
-    info.standalone_compaction_prefix_budget = None;
 }
 
 /// Append eligible history without independently starting inference.
