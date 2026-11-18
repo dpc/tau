@@ -178,6 +178,11 @@ allocation; WebP receives a stricter 4,194,304-pixel/32-MiB decoded-output bound
 because its decoder has additional workspace allocations, and only one image
 decode may run concurrently in the utility extension.
 
+The design does not use a separate decoder helper or impose a hard combined
+decoder-allocation budget. The image dimension and decoded-output bounds are
+considered sufficient for inline-image validation and replay. They bound the
+image, not all codec scratch allocations or total process memory.
+
 The native typed-result choice is recorded by
 [GATE-typed-image-tool-results](GATE-typed-image-tool-results.md).
 This behavior refines
