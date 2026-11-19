@@ -766,7 +766,7 @@ pub enum SkillOutputFormat {
 /// Commands that inspect or clear the standard papercut reporter's records.
 #[derive(Subcommand)]
 pub enum PapercutCommand {
-    /// List recorded papercut reports.
+    /// List recorded papercut reports and their snapshot generation.
     List {
         /// Render the reports as copyable Markdown.
         #[arg(long)]
@@ -777,9 +777,12 @@ pub enum PapercutCommand {
         state_dir: PathBuf,
     },
 
-    /// Archive every active papercut report at this command's serialized clear
-    /// boundary and print the preserved file's path.
+    /// Archive the reviewed snapshot if it is still active.
     Clear {
+        /// Snapshot generation printed by `list` for the same state directory.
+        #[arg(long)]
+        expected_generation: String,
+
         /// Tau state directory containing the standard reporter's records.
         #[arg(long, default_value_os_t = default_state_dir())]
         state_dir: PathBuf,

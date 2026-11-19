@@ -55,10 +55,11 @@ credentials. See
 [SPEC-extension-declaration-inspection](../../../specs/SPEC-extension-declaration-inspection.md)
 for output scope, finite collection/cleanup bounds and the cooperative boundary.
 
-`tau dev papercut clear` validates the normal `std-utils` instance's active
-papercut JSONL file under the shared User-scope append lock, then atomically
-renames it to a non-overwriting numbered archive. The command prints the archive
-path; `list` remains active-only, and later appends create a fresh active file.
+`tau dev papercut list` prints the generation of the active `std-utils` snapshot
+it renders. `clear` requires that generation, validates it and the active JSONL
+file under the shared User-scope append lock, then atomically renames the matching
+file to a non-overwriting numbered archive. The command prints the archive path;
+`list` remains active-only, and later appends create a fresh active file.
 Archives preserve the original private bytes indefinitely without enumeration,
 expiration, or automatic deletion. This externally meaningful persistence
 choice was approved under

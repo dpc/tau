@@ -21,6 +21,10 @@ fn store(tempdir: &tempfile::TempDir) -> PapercutStore {
     PapercutStore::new(tempdir.path())
 }
 
+fn list_generation(store: &PapercutStore) -> String {
+    store.list().expect("list reports").generation
+}
+
 fn write_records(store: &PapercutStore, records: &[PapercutRecord]) {
     path_std_fs::create_dir_all(&store.root).expect("create reporter root");
     let contents = records
@@ -64,12 +68,19 @@ fn plain_list_is_timestamp_ordered_and_line_safe() {
         ],
     );
 
-    let output = format_plain(&store.list().expect("list records")).expect("format plain list");
+    let snapshot = store.list().expect("list records");
+    let output = snapshot.render(false).expect("format plain list");
+    let generation = papercut_storage::snapshot_generation(
+        &path_std_fs::read(store.file()).expect("read listed bytes"),
+    );
 
     assert_eq!(
         output,
-        "1970-01-01T00:00:01Z agent-b [session-b] first\n\
+        format!(
+            "generation: {generation}\n\
+1970-01-01T00:00:01Z agent-b [session-b] first\n\
 1970-01-01T00:00:02Z agent-a [session-a] second\\nline\n"
+        )
     );
 }
 
@@ -89,12 +100,13 @@ fn markdown_list_uses_safe_fences_for_same_records() {
         )],
     );
 
-    let output =
-        format_markdown(&store.list().expect("list records")).expect("format Markdown list");
+    let snapshot = store.list().expect("list records");
+    let output = snapshot.render(true).expect("format Markdown list");
 
     assert_eq!(
         output,
-        "# Papercuts\n\n\
+        format!(
+            "# Papercuts\n\n\
 ## 1970-01-01T00:00:01Z\n\n\
 - Agent: `agent-a`\n\
 - Session: `session-a`\n\n\
@@ -102,7 +114,10 @@ fn markdown_list_uses_safe_fences_for_same_records() {
 ```rust\n\
 let answer = 42;\n\
 ```\n\
-````\n\n"
+````\n\n\
+Generation: `{}`\n",
+            snapshot.generation
+        )
     );
 }
 
@@ -113,19 +128,24 @@ fn empty_storage_formats_as_an_empty_history() {
     let tempdir = tempfile::tempdir().expect("tempdir");
     let store = store(&tempdir);
 
-    let records = store.list().expect("list absent records");
+    let snapshot = store.list().expect("list absent records");
 
-    assert!(records.is_empty());
+    assert!(snapshot.records.is_empty());
     assert_eq!(
-        format_plain(&records).expect("format plain"),
-        "no papercut reports\n"
+        snapshot.render(false).expect("format plain"),
+        format!("generation: {}\nno papercut reports\n", snapshot.generation)
     );
     assert_eq!(
-        format_markdown(&records).expect("format Markdown"),
-        "# Papercuts\n\nNo papercut reports.\n"
+        snapshot.render(true).expect("format Markdown"),
+        format!(
+            "# Papercuts\n\nNo papercut reports.\n\nGeneration: `{}`\n",
+            snapshot.generation
+        )
     );
     assert_eq!(
-        store.clear().expect("clear absent records"),
+        store
+            .clear(&snapshot.generation)
+            .expect("clear absent records"),
         PapercutClearResult {
             count: 0,
             archive: None,
@@ -149,10 +169,18 @@ fn clear_archives_listed_records() {
     );
     let original = path_std_fs::read(store.file()).expect("read original records");
 
-    let result = store.clear().expect("clear records");
+    let result = store
+        .clear(&list_generation(&store))
+        .expect("clear records");
 
     assert_eq!(result.count, 2);
-    assert!(store.list().expect("list cleared records").is_empty());
+    assert!(
+        store
+            .list()
+            .expect("list cleared records")
+            .records
+            .is_empty()
+    );
     assert!(!store.file().exists());
     let archive = result.archive.expect("archive path");
     assert_eq!(
@@ -171,10 +199,10 @@ fn clear_archives_listed_records() {
     );
 }
 
-/// Ensures an already-cleared history remains a successful no-op, so scripts
-/// can safely repeat cleanup without overwriting the existing archive.
+/// An old nonempty generation cannot be replayed, but listing the new empty
+/// snapshot allows a no-op without overwriting the archive.
 #[test]
-fn repeated_clear_is_a_successful_no_op_without_overwriting_archive() {
+fn repeated_clear_requires_the_current_empty_generation() {
     let tempdir = tempfile::tempdir().expect("tempdir");
     let store = store(&tempdir);
     write_records(
@@ -182,12 +210,16 @@ fn repeated_clear_is_a_successful_no_op_without_overwriting_archive() {
         &[record(1_000_000, "agent-a", "session-a", "first")],
     );
 
-    let first = store.clear().expect("first clear");
+    let generation = list_generation(&store);
+    let first = store.clear(&generation).expect("first clear");
     let archive = first.archive.expect("first archive");
     let archived = path_std_fs::read(&archive).expect("read first archive");
     assert_eq!(first.count, 1);
+    assert!(store.clear(&generation).is_err());
     assert_eq!(
-        store.clear().expect("second clear"),
+        store
+            .clear(&list_generation(&store))
+            .expect("clear empty snapshot"),
         PapercutClearResult {
             count: 0,
             archive: None,
@@ -197,7 +229,13 @@ fn repeated_clear_is_a_successful_no_op_without_overwriting_archive() {
         path_std_fs::read(&archive).expect("reread first archive"),
         archived
     );
-    assert!(store.list().expect("list cleared records").is_empty());
+    assert!(
+        store
+            .list()
+            .expect("list cleared records")
+            .records
+            .is_empty()
+    );
 }
 
 /// Ensures separate non-empty clears preserve distinct snapshots when a fresh
@@ -210,9 +248,9 @@ fn repeated_non_empty_clears_create_distinct_archives() {
     let second_record = record(2_000_000, "agent-b", "session-b", "second");
     write_records(&store, std::slice::from_ref(&first_record));
 
-    let first = store.clear().expect("first clear");
+    let first = store.clear(&list_generation(&store)).expect("first clear");
     append_report(&store, &second_record);
-    let second = store.clear().expect("second clear");
+    let second = store.clear(&list_generation(&store)).expect("second clear");
 
     let first_archive = first.archive.expect("first archive");
     let second_archive = second.archive.expect("second archive");
@@ -244,7 +282,9 @@ fn clear_never_overwrites_an_existing_archive() {
     path_std_fs::write(&existing, b"historical bytes\n").expect("write existing archive");
     write_records(&store, &[record(1_000_000, "agent-a", "session-a", "new")]);
 
-    let result = store.clear().expect("clear records");
+    let result = store
+        .clear(&list_generation(&store))
+        .expect("clear records");
 
     assert_eq!(
         path_std_fs::read(&existing).expect("read existing archive"),
@@ -279,7 +319,9 @@ fn clear_skips_non_regular_and_dangling_archive_entries() {
         .expect("create dangling archive symlink");
     write_records(&store, &[record(1_000_000, "agent-a", "session-a", "new")]);
 
-    let result = store.clear().expect("clear records");
+    let result = store
+        .clear(&list_generation(&store))
+        .expect("clear records");
 
     assert!(directory.is_dir());
     assert!(path_std_fs::symlink_metadata(&dangling).is_ok());
@@ -309,7 +351,12 @@ fn rejected_records_are_never_cleared() {
         write_raw_records(&store, contents);
 
         assert!(store.list().is_err(), "list must reject {contents:?}");
-        assert!(store.clear().is_err(), "clear must reject {contents:?}");
+        assert!(
+            store
+                .clear(&papercut_storage::snapshot_generation(contents))
+                .is_err(),
+            "clear must reject {contents:?} even with a matching generation"
+        );
         assert_eq!(
             path_std_fs::read(store.file()).expect("read rejected record"),
             contents,
@@ -332,20 +379,21 @@ fn unsafe_or_oversized_record_files_fail_closed() {
         .set_len(tau_harness::EXTENSION_DATA_MAX_FILE_BYTES + 1)
         .expect("extend oversized record");
     assert!(store.list().is_err());
-    assert!(store.clear().is_err());
+    let generation = papercut_storage::snapshot_generation(b"");
+    assert!(store.clear(&generation).is_err());
     assert!(store.file().exists());
 
     path_std_fs::remove_file(store.file()).expect("remove oversized record");
     path_std_fs::create_dir(store.file()).expect("create record directory");
     assert!(store.list().is_err());
-    assert!(store.clear().is_err());
+    assert!(store.clear(&generation).is_err());
     path_std_fs::remove_dir(store.file()).expect("remove record directory");
 
     let target = tempdir.path().join("outside.jsonl");
     path_std_fs::write(&target, b"outside\n").expect("write symlink target");
     path_unix_fs::symlink(&target, store.file()).expect("create records symlink");
     assert!(store.list().is_err());
-    assert!(store.clear().is_err());
+    assert!(store.clear(&generation).is_err());
     assert_eq!(
         path_std_fs::read(target).expect("read symlink target"),
         b"outside\n"
@@ -369,8 +417,10 @@ fn clear_preserves_reports_appended_after_its_lock_boundary() {
         )],
     );
     let midpoint = Arc::new(Barrier::new(2));
+    let generation = list_generation(&store);
     let clear_store = store.clone().with_clear_midpoint(Arc::clone(&midpoint));
-    let clear_thread = thread::spawn(move || clear_store.clear().expect("clear records"));
+    let clear_thread =
+        thread::spawn(move || clear_store.clear(&generation).expect("clear records"));
     midpoint.wait();
     let reporter_store = PapercutStore::new(tempdir.path());
     let reporter_thread = thread::spawn(move || {
@@ -398,7 +448,52 @@ fn clear_preserves_reports_appended_after_its_lock_boundary() {
         )]
     );
     assert_eq!(
-        store.list().expect("list post-boundary record"),
+        store.list().expect("list post-boundary record").records,
         vec![record(2_000_000, "agent-after", "session-after", "after")]
+    );
+}
+
+/// Refuses an append between listing and archival, including when the reviewed
+/// generation was captured before any report existed.
+#[test]
+fn clear_rejects_a_stale_generation_without_changing_active_storage() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let store = store(&tempdir);
+    let absent = list_generation(&store);
+    write_records(
+        &store,
+        &[record(1_000_000, "agent-a", "session-a", "first")],
+    );
+    let reviewed = list_generation(&store);
+    append_report(&store, &record(2_000_000, "agent-b", "session-b", "second"));
+    let contents = path_std_fs::read(store.file()).expect("read current records");
+
+    for stale in [&absent, &reviewed] {
+        assert!(
+            store
+                .clear(stale)
+                .expect_err("stale generation")
+                .to_string()
+                .contains("records changed")
+        );
+        assert_eq!(
+            path_std_fs::read(store.file()).expect("read unchanged file"),
+            contents
+        );
+        assert_eq!(
+            path_std_fs::read_dir(&store.root)
+                .expect("read reporter root")
+                .count(),
+            1
+        );
+    }
+
+    let result = store
+        .clear(&list_generation(&store))
+        .expect("archive current generation");
+    assert_eq!(result.count, 2);
+    assert_eq!(
+        path_std_fs::read(result.archive.expect("archive path")).expect("read archive"),
+        contents
     );
 }

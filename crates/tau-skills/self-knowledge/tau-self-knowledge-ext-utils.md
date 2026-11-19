@@ -1,6 +1,6 @@
 ---
 name: tau-self-knowledge-ext-utils
-description: Use for Tau std-utils timer wakeups, daily reminders, papercut reporting, private report history, and operator papercut inspection.
+description: Use for Tau std-utils timer wakeups, daily reminders, papercut reporting, and private report history.
 advertise: false
 ---
 
@@ -39,6 +39,7 @@ active and archived reports stay indefinitely without automatic filing,
 redaction, rotation, or deletion.
 
 Use `tau-self-knowledge-papercut-triage` to investigate reports, record findings
-durably, and archive reports using the opt-in history tools or local operator CLI.
-For history configuration examples and storage limits, see
-`crates/tau-ext-utils/README.md`.
+durably, and archive reports with the opt-in harness history tools. The
+`tau dev papercut` commands are for operators and scripts outside the harness,
+not an alternative when tool access is denied. For history configuration and
+limits, see `crates/tau-ext-utils/README.md`.

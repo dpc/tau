@@ -976,11 +976,9 @@ pub(super) fn run_papercut_archive(
     root: &Path,
     expected_generation: &str,
 ) -> Result<tau_proto::ExtensionDataValue, ExtensionDataError> {
-    if expected_generation.len() != 64
-        || !expected_generation
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    use crate::papercut_storage::{self, SnapshotArchiveError};
+
+    if !papercut_storage::is_snapshot_generation(expected_generation) {
         return Err(ExtensionDataError::new(
             tau_proto::ExtensionDataErrorKind::InvalidPath,
             "invalid papercut snapshot generation",
@@ -990,41 +988,28 @@ pub(super) fn run_papercut_archive(
         let file =
             checked_extension_data_path(root, Path::new(tau_proto::PAPERCUT_FILE_NAME), false)?;
         let contents = read_papercut_bytes(&file)?;
-        if blake3::hash(&contents).to_hex().as_str() != expected_generation {
-            return Err(ExtensionDataError::new(
+        let archive = papercut_storage::archive_matching_snapshot(
+            root,
+            Some(&contents),
+            expected_generation,
+            rename_extension_data_file_noreplace,
+        )
+        .map_err(|error| match error {
+            SnapshotArchiveError::GenerationMismatch => ExtensionDataError::new(
                 tau_proto::ExtensionDataErrorKind::GenerationMismatch,
                 "papercut records changed since they were validated",
-            ));
-        }
-        for index in 1_u64.. {
-            let name = format!("{}{index:016}.jsonl", tau_proto::PAPERCUT_ARCHIVE_PREFIX);
-            let archive = root.join(&name);
-            match path_std_fs::symlink_metadata(&archive) {
-                Ok(_) => continue,
-                Err(error) if error.kind() == path_std_io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(ExtensionDataError::io(
-                        "failed to inspect papercut archive path",
-                        error,
-                    ));
-                }
+            ),
+            SnapshotArchiveError::Inspect(error) => {
+                ExtensionDataError::io("failed to inspect papercut archive path", error)
             }
-            match rename_extension_data_file_noreplace(&file, &archive) {
-                Ok(()) => {
-                    return Ok(tau_proto::ExtensionDataValue::ArchivePapercuts {
-                        archive: tau_proto::ExtensionDataPath::new(name),
-                    });
-                }
-                Err(error) if error.kind() == path_std_io::ErrorKind::AlreadyExists => continue,
-                Err(error) => {
-                    return Err(ExtensionDataError::io(
-                        "failed to archive papercut records",
-                        error,
-                    ));
-                }
+            SnapshotArchiveError::Rename(error) => {
+                ExtensionDataError::io("failed to archive papercut records", error)
             }
-        }
-        unreachable!("u64 archive namespace cannot be exhausted in practice")
+        })?
+        .expect("an existing snapshot creates an archive");
+        Ok(tau_proto::ExtensionDataValue::ArchivePapercuts {
+            archive: tau_proto::ExtensionDataPath::new(archive),
+        })
     })
 }
 

@@ -945,7 +945,7 @@ fn bounded_papercut_read_response(
     } else {
         tau_proto::ExtensionDataResultPayload::Error {
             kind: tau_proto::ExtensionDataErrorKind::QuotaExceeded,
-            message: "active papercut history exceeds the tool transport limit; use `tau dev papercut list` or `tau dev papercut clear`"
+            message: "active papercut history exceeds the tool transport limit; ask an authorized operator to review it"
                 .to_owned(),
         }
     }

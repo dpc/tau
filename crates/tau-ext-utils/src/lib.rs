@@ -2046,7 +2046,7 @@ fn papercut_history_terminal(
             } else {
                 papercut_history_error(
                     invoke,
-                    "active papercut history exceeds the tool result limit; use `tau dev papercut list` or `tau dev papercut clear`".to_owned(),
+                    "active papercut history exceeds the tool result limit; ask an authorized operator to review it".to_owned(),
                 )
                 .into()
             }

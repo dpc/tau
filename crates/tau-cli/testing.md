@@ -85,8 +85,9 @@ contributions rather than only parsed overrides or child-command construction.
 
 Papercut tests serialize records through `tau_ext_utils::PapercutRecord`, the
 same contract used by the reporter, then exercise the CLI reader's bounded,
-no-follow storage path. They cover plain and Markdown rendering, exact-byte
-archives, empty and repeated clear, non-overwriting archive selection, rejected
+no-follow storage path. They cover plain and Markdown generations, exact-byte
+archives, rejection after an append changes the generation, empty and repeated
+clear, non-overwriting archive selection, rejected
 malformed/unsupported/unsafe storage, and a test-only post-rename midpoint that
 proves a real `clear()` archives the locked snapshot while preserving a waiting
 reporter append in the fresh active file.

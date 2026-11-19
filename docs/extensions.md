@@ -471,9 +471,11 @@ allowlist without receiving or polling.
 can opt out with `papercut.enable: false`. See the
 [std-utils README](../crates/tau-ext-utils/README.md) for its exact JSONL
 record, per-instance User-storage location, limits, privacy, retention, and
-inspection contract. `tau dev papercut list [--markdown]` inspects the normal
-instance's active records; `tau dev papercut clear` atomically renames its
-locked snapshot to a preserved archive and prints that archive's path.
+inspection contract. Agents use the opt-in harness history tools to triage
+reports. For operators and scripts outside the harness, `tau dev papercut list
+[--markdown]` inspects the normal instance's active records and prints their
+generation. `tau dev papercut clear --expected-generation GENERATION` preserves
+that snapshot in a numbered archive only if the generation still matches.
 The model-visible tool is conditional: agents use it only for an incidental
 Tau harness, tooling, environment, confusing, or suspicious problem, never
 merely to state that no problem occurred.

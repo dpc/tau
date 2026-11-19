@@ -891,8 +891,7 @@ and agents must not put secrets in reports. The harness serializes User-scope
 appends across harness processes sharing that state root and instance. This is
 explicitly best-effort diagnostic data: memory-only denial, quota/RPC failure,
 and a final-shutdown race can lose a record; ephemeral sessions intentionally
-use the same durable file. These
-limitations do not expand the configured-local extension boundary or imply
+use the same durable file. These limitations do not expand the configured-local extension boundary or imply
 hostile-process hardening.
 
 `tau dev papercut list [--markdown]` and `clear` form a narrow local operator
@@ -901,7 +900,8 @@ file. They never enumerate arbitrary extension data. List opens the final
 records file without following a symlink, requires one bounded regular UTF-8
 v1 JSONL file with validated harness identifier fields and a renderable
 timestamp, and renders only the recorded report plus its recorded attribution.
-Plain output escapes controls; Markdown uses literal report blocks. Malformed,
+Plain output escapes controls; Markdown uses literal report blocks. Both include
+an opaque generation of the exact snapshot bytes. Malformed,
 unsupported, oversized, symlinked, non-regular, or unrenderable records fail
 closed without exposing raw data.
 
@@ -922,12 +922,14 @@ numbered storage without deleting it. See the
 conditional archive boundary.
 
 Clear takes the same exclusive extension-directory lock as harness User-scope
-appends, validates the same file, and atomically renames it to the first unused
+appends, validates the same file, and requires the generation printed by `list`.
+On a match, it atomically renames the file to the first unused
 `papercuts.archive-NNNNNNNNNNNNNNNN.jsonl` path while holding that lock. It
 reports the number in its locked snapshot and the archive path. List remains
-active-only. An append that completed before the lock boundary is preserved in
-the archive; an appender that waits for or starts after it creates a new active
-file and remains visible. A rejected input is never cleared. Archives retain
+active-only. An append after the listing but before clear acquires its lock
+makes the generation stale and prevents archival; an appender that waits for or
+starts after a successful clear creates a new active file and remains visible.
+A rejected input is never cleared. Archives retain
 the original bytes and access boundary indefinitely; Tau does not enumerate,
 expire, or delete them automatically.
 Review this boundary when changing the papercut record schema, extension-data

@@ -73,17 +73,16 @@ historical artifacts and are not migrated.
 
 The approved narrow operator exception from task 149f lets `tau dev papercut
 list` and `clear` read only the normal `std-utils` instance's canonical file.
-It never
-selects arbitrary extension data or exposes other extension payloads. Both
+It does not select arbitrary extension data or exposes other extension payloads. Both
 commands use the ordinary Tau state root or their explicit `--state-dir`;
-absent standard-instance storage is an empty history and clear is a successful
-zero-record no-op. They take the same extension-directory lock as `AppendFile`.
-Clear validates then atomically renames the complete file to the first unused
-numbered archive while holding that lock. It reports the locked record count and
-archive path; list remains active-only. Records appended before the lock boundary
-remain recoverable in that archive, while appenders released after the boundary
-create a fresh active file. Archives preserve the original private bytes
-indefinitely without enumeration, expiration, or automatic deletion. Malformed,
+absent standard-instance storage is an empty history, and clear with the matching
+generation is a successful zero-record no-op. They take the same extension-directory lock as `AppendFile`.
+List reports the generation of the exact bytes it renders. Clear validates and
+atomically renames the complete file to the first unused numbered archive only
+if the listed generation still matches under the lock. It reports the locked
+record count and archive path; list remains active-only. Appenders released
+after the archive create a fresh active file. Archives preserve the original
+private bytes indefinitely without enumeration, expiration, or automatic deletion. Malformed,
 unsupported, oversized, symlinked, non-regular, or unrenderable active records
 fail closed and remain intact, and clear never replaces an occupied archive path.
 This exception uses the explicit semantics approval in

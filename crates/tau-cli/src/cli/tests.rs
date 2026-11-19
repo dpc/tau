@@ -93,12 +93,15 @@ fn session_commands_parse_session_ids_at_the_clap_boundary() {
 fn papercut_developer_commands_parse_with_their_documented_options() {
     assert!(Cli::try_parse_from(["tau", "dev", "papercut", "list"]).is_ok());
     assert!(Cli::try_parse_from(["tau", "dev", "papercut", "list", "--markdown"]).is_ok());
+    assert!(Cli::try_parse_from(["tau", "dev", "papercut", "clear"]).is_err());
     assert!(
         Cli::try_parse_from([
             "tau",
             "dev",
             "papercut",
             "clear",
+            "--expected-generation",
+            &"a".repeat(64),
             "--state-dir",
             "/tmp/tau-state",
         ])

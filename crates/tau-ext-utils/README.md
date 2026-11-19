@@ -210,30 +210,35 @@ jq -c . "$XDG_STATE_HOME/tau/ext/std-utils/papercuts.jsonl"
 jq -c 'select(.schema == 1)' "$XDG_STATE_HOME/tau/ext/std-utils/papercuts.jsonl"
 ```
 
-For the normal `std-utils` instance, Tau also provides concise operator-facing
-inspection:
+Agents use the opt-in harness history tools. For operators and shell scripts
+outside the harness, Tau provides commands for the normal `std-utils` instance:
 
 ```sh
 tau dev papercut list
 tau dev papercut list --markdown
-tau dev papercut clear
+tau dev papercut clear --expected-generation GENERATION
 ```
 
 Each command accepts `--state-dir DIR`, which defaults to Tau's normal state
 directory. Plain list output escapes control characters into one line per
 report; Markdown retains report line boundaries inside a literal code block.
-Both sort the same v1 records by timestamp, agent, session, and report.
+Both sort the same v1 records by timestamp, agent, session, and report. The
+plain listing begins with `generation: GENERATION`; Markdown puts the same
+generation at the end. Review the reports before passing that generation to
+`clear`, using the same state directory. The generation represents the exact
+active file bytes, not the rendered listing.
 
 `clear` takes the reporter's existing per-instance extension-directory lock,
-reads and atomically renames the canonical JSONL file while holding it, then
+validates the active JSONL file and atomically renames it only if its generation
+matches the supplied value. If it changed, `clear` fails without archiving;
+list and review the current snapshot before retrying. On success, `clear`
 reports the number of records removed from the active listing and the preserved
 archive path. Archives use the first unused
-`papercuts.archive-NNNNNNNNNNNNNNNN.jsonl` name. An append completed before that
-lock boundary is preserved in the archive. An append that waits for or starts
-after it writes a new active file and remains visible to `list`. The command
-does not create storage for an absent reporter, and repeating clear on an empty
-history succeeds with a zero count and no new archive.
-
+`papercuts.archive-NNNNNNNNNNNNNNNN.jsonl` name. An append that completes after
+listing but before clear acquires the lock invalidates the generation; an append
+after the archive creates a new active file. Clearing absent history with the
+current empty generation succeeds with a zero count and does not create storage
+or an archive. An existing zero-byte file is preserved in an archive.
 
 ## Limits and behavior
 

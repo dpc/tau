@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use fs2::FileExt as _;
 use tau_ext_utils::{PAPERCUT_FILE_NAME, PapercutRecord, papercut_history};
+use tau_harness::papercut_storage::{self, SnapshotArchiveError};
 
 use crate::cli::PapercutCommand;
 use crate::{CliError, line_output};
@@ -17,6 +18,7 @@ use crate::{CliError, line_output};
 /// Configured instance name for Tau's standard utility extension.
 const STD_UTILS_INSTANCE: &str = "std-utils";
 /// Prefix for preserved files removed from the active papercut listing.
+#[cfg(test)]
 const PAPERCUT_ARCHIVE_PREFIX: &str = tau_proto::PAPERCUT_ARCHIVE_PREFIX;
 
 /// Runs one `tau dev papercut` command.
@@ -26,17 +28,40 @@ pub(crate) fn run(command: PapercutCommand) -> Result<(), CliError> {
             markdown,
             state_dir,
         } => {
-            let records = PapercutStore::new(&state_dir).list()?;
-            let output = if markdown {
-                format_markdown(&records)?
-            } else {
-                format_plain(&records)?
-            };
-            line_output::write_stdout(&output)
+            let snapshot = PapercutStore::new(&state_dir).list()?;
+            line_output::write_stdout(&snapshot.render(markdown)?)
         }
-        PapercutCommand::Clear { state_dir } => {
-            let result = PapercutStore::new(&state_dir).clear()?;
+        PapercutCommand::Clear {
+            expected_generation,
+            state_dir,
+        } => {
+            let result = PapercutStore::new(&state_dir).clear(&expected_generation)?;
             line_output::write_stdout(&format_clear_result(&result))
+        }
+    }
+}
+
+/// A validated listing and the generation of the exact bytes it represents.
+struct PapercutSnapshot {
+    /// Records in presentation order.
+    records: Vec<PapercutRecord>,
+    /// Opaque generation for conditional archival.
+    generation: String,
+}
+
+impl PapercutSnapshot {
+    /// Renders the chosen report format with a generation at a fixed location.
+    fn render(&self, markdown: bool) -> Result<String, CliError> {
+        if markdown {
+            let reports = format_markdown(&self.records)?;
+            Ok(format!(
+                "{}\n\nGeneration: `{}`\n",
+                reports.trim_end_matches('\n'),
+                self.generation
+            ))
+        } else {
+            let reports = format_plain(&self.records)?;
+            Ok(format!("generation: {}\n{reports}", self.generation))
         }
     }
 }
@@ -79,61 +104,71 @@ impl PapercutStore {
     }
 
     /// Lists records from one lock-consistent snapshot, oldest timestamp first.
-    fn list(&self) -> Result<Vec<PapercutRecord>, CliError> {
-        self.with_existing_lock(|| self.read_records())
-            .map(|records| records.unwrap_or_default())
+    fn list(&self) -> Result<PapercutSnapshot, CliError> {
+        let contents = self
+            .with_existing_lock(|| self.read_contents_from(&self.file()))?
+            .flatten();
+        let contents = contents.as_deref().unwrap_or_default();
+        Ok(PapercutSnapshot {
+            records: papercut_history::parse_records(contents).map_err(CliError::Participant)?,
+            generation: papercut_storage::snapshot_generation(contents),
+        })
     }
 
     /// Archives exactly the records present while holding the reporter's append
     /// lock, removing them from the active listing without deleting their
     /// bytes.
-    fn clear(&self) -> Result<PapercutClearResult, CliError> {
-        self.with_existing_lock(|| {
-            let records = self.read_records()?;
-            let file = self.file();
-            let archive = if file.exists() {
-                let archive = self.archive_active_file(&file)?;
-                sync_parent_dir(&file)?;
-                Some(archive)
-            } else {
-                None
-            };
+    fn clear(&self, expected_generation: &str) -> Result<PapercutClearResult, CliError> {
+        if !papercut_storage::is_snapshot_generation(expected_generation) {
+            return Err(CliError::Participant(
+                "invalid papercut snapshot generation; use the generation printed by list"
+                    .to_owned(),
+            ));
+        }
+        match self.with_existing_lock(|| {
+            let contents = self.read_contents_from(&self.file())?;
+            let result = self.clear_snapshot(contents.as_deref(), expected_generation)?;
             #[cfg(test)]
             self.wait_at_clear_midpoint();
-            Ok(PapercutClearResult {
-                count: records.len(),
-                archive,
-            })
-        })
-        .map(|result| {
-            result.unwrap_or(PapercutClearResult {
-                count: 0,
-                archive: None,
-            })
-        })
+            Ok(result)
+        })? {
+            Some(result) => Ok(result),
+            None => self.clear_snapshot(None, expected_generation),
+        }
     }
 
-    /// Renames the active file to the first unused, lexically ordered archive
-    /// path without replacing an existing archive.
-    fn archive_active_file(&self, file: &Path) -> Result<PathBuf, CliError> {
-        for index in 1_u64.. {
-            let candidate = self
-                .root
-                .join(format!("{PAPERCUT_ARCHIVE_PREFIX}{index:016}.jsonl"));
-            if archive_path_is_occupied(&candidate)
-                .map_err(|error| storage_error("failed to inspect papercut archive path", error))?
-            {
-                continue;
+    /// Validates the locked bytes and conditionally archives them.
+    fn clear_snapshot(
+        &self,
+        contents: Option<&[u8]>,
+        expected_generation: &str,
+    ) -> Result<PapercutClearResult, CliError> {
+        let count = papercut_history::parse_records(contents.unwrap_or_default())
+            .map_err(CliError::Participant)?
+            .len();
+        let archive = papercut_storage::archive_matching_snapshot(
+            &self.root,
+            contents,
+            expected_generation,
+            |file, archive| {
+                rename_no_replace(file, archive)?;
+                path_std_fs::File::open(&self.root)?.sync_all()
+            },
+        )
+        .map_err(|error| match error {
+            SnapshotArchiveError::GenerationMismatch => CliError::Participant(
+                "papercut records changed since they were listed; list and review them again"
+                    .to_owned(),
+            ),
+            SnapshotArchiveError::Inspect(error) => {
+                storage_error("failed to inspect papercut archive path", error)
             }
-            match rename_no_replace(file, &candidate) {
-                Ok(()) => return Ok(candidate),
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-                Err(error) => {
-                    return Err(storage_error("failed to clear the papercut records", error));
-                }
+            SnapshotArchiveError::Rename(error) => {
+                storage_error("failed to archive papercut records", error)
             }
-        }
-        unreachable!("u64 archive namespace cannot be exhausted in practice")
+        })?
+        .map(|name| self.root.join(name));
+        Ok(PapercutClearResult { count, archive })
     }
 
     /// Runs one read or mutation while sharing the reporter's exclusive
@@ -156,16 +191,19 @@ impl PapercutStore {
         result.map(Some)
     }
 
-    /// Parses and stably orders every supported record in the canonical file.
-    fn read_records(&self) -> Result<Vec<PapercutRecord>, CliError> {
-        self.read_records_from(&self.file())
+    /// Parses and stably orders every supported record in one records file.
+    #[cfg(test)]
+    fn read_records_from(&self, file_path: &Path) -> Result<Vec<PapercutRecord>, CliError> {
+        let contents = self.read_contents_from(file_path)?;
+        papercut_history::parse_records(contents.as_deref().unwrap_or_default())
+            .map_err(CliError::Participant)
     }
 
-    /// Parses and stably orders every supported record in one records file.
-    fn read_records_from(&self, file_path: &Path) -> Result<Vec<PapercutRecord>, CliError> {
+    /// Reads the exact bytes of a bounded regular file, or returns absence.
+    fn read_contents_from(&self, file_path: &Path) -> Result<Option<Vec<u8>>, CliError> {
         let mut file = match open_existing_file_no_follow(file_path) {
             Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(storage_error("failed to open papercut records", error)),
         };
         let metadata = file
@@ -186,7 +224,7 @@ impl PapercutStore {
                 "papercut records exceed the extension data file limit".to_owned(),
             ));
         }
-        papercut_history::parse_records(&contents).map_err(CliError::Participant)
+        Ok(Some(contents))
     }
 
     /// Synchronizes a deterministic test at the post-removal clear boundary.
@@ -264,16 +302,6 @@ fn open_existing_directory_no_follow(path: &Path) -> Result<std::fs::File, std::
     path_std_fs::File::open(path)
 }
 
-/// Returns whether any filesystem entry, including a dangling symlink, already
-/// occupies one candidate archive path.
-fn archive_path_is_occupied(path: &Path) -> Result<bool, IoError> {
-    match path_std_fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
 /// Atomically renames one file while refusing to replace an existing
 /// destination on Linux.
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -290,16 +318,6 @@ fn rename_no_replace(source: &Path, destination: &Path) -> Result<(), IoError> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn rename_no_replace(source: &Path, destination: &Path) -> Result<(), IoError> {
     path_std_fs::rename(source, destination)
-}
-
-/// Flushes the parent directory after renaming the canonical records file.
-fn sync_parent_dir(path: &Path) -> Result<(), CliError> {
-    let Some(parent) = path.parent() else {
-        return Ok(());
-    };
-    path_std_fs::File::open(parent)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|error| storage_error("failed to persist archiving papercut records", error))
 }
 
 /// Converts local canonical-storage I/O failures into one CLI diagnostic.
