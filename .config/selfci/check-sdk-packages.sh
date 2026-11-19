@@ -173,6 +173,36 @@ fn main() {
 }
 EOF
 cat >"$tmp/consumer/src/lib.rs" <<'EOF'
+/// Out-of-tree extensions can check registration examples with only their SDK dependency.
+#[test]
+fn packaged_proto_validates_tool_examples() {
+    use tau_proto::{ToolExample, ToolName, ToolSpec, ToolType, json_to_cbor, validate_tool_examples};
+    let mut tool = ToolSpec {
+        name: ToolName::new("consumer"),
+        model_visible_name: None,
+        description: None,
+        tool_type: ToolType::Function,
+        parameters: Some(serde_json::json!({"type": "string"})),
+        format: None,
+        enabled_by_default: true,
+        tags: Vec::new(),
+        background_support: None,
+        provider_scope: None,
+        cancellable: false,
+        examples: vec![ToolExample {
+            id: "valid".to_owned(),
+            title: None,
+            arguments: json_to_cbor(&serde_json::json!("example")),
+            note: None,
+            subcommand: None,
+        }],
+    };
+    validate_tool_examples(&tool).expect("valid example");
+    tool.examples[0].arguments = json_to_cbor(&serde_json::json!(1));
+    let error = validate_tool_examples(&tool).expect_err("wrong argument type");
+    assert!(error.to_string().contains("expected string"));
+}
+
 /// Checks the standalone template archive and its callback context on the SDK MSRV.
 #[test]
 fn packaged_templates_share_strict_rendering_and_identity_helpers() {
@@ -207,7 +237,7 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(28, 1));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(28, 3));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
 }
 

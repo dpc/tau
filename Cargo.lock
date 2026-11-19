@@ -984,7 +984,6 @@ dependencies = [
  "dpc-tau-actions",
  "dpc-tau-artifact",
  "dpc-tau-client",
- "dpc-tau-core",
  "dpc-tau-proto",
  "dpc-tau-shell-interaction",
  "dpc-tau-skills",

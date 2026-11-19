@@ -1770,7 +1770,7 @@ fn startup_registers_schema_valid_tool_examples() {
         let Event::ToolRegistrationDeclared(register) = event else {
             continue;
         };
-        tau_core::validate_tool_examples(&register.tool)
+        tau_proto::validate_tool_examples(&register.tool)
             .unwrap_or_else(|error| panic!("invalid examples for {}: {error}", register.tool.name));
         checked.push(register.tool.name.to_string());
     }

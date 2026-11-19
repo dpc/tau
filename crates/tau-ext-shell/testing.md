@@ -36,7 +36,7 @@ cover ownership, idempotency, interception, UI detach, disconnect, and idle-only
 shutdown inhibition.
 
 Registration tests assert model-visible schemas and validate provider-owned
-examples with `tau_core::validate_tool_examples`; custom/freeform examples receive
+examples with `tau_proto::validate_tool_examples`; custom/freeform examples receive
 separate semantic coverage. Runtime tests lock startup subscriptions and
 publications before `Ready`. UI tests assert `ToolUseState` progress and terminal
 projection, including inferred directory-lock modes.

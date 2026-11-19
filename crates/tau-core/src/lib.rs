@@ -69,9 +69,11 @@ pub use session_store::{
     SessionPersistenceMode, SessionRetentionReferences, SessionStore, SessionStoreError,
     list_session_metas, read_session_ever_loaded_agents, session_is_locked,
 };
-pub use tool_registry::{
-    RegisterToolReport, ToolArgumentRepair, ToolArgumentValidationError, ToolProvider,
-    ToolProviderKind, ToolRegistration, ToolRegistrationError, ToolRegistry, ToolRouteError,
-    ToolRouteReport, ToolRouteTarget, repair_tool_arguments, tool_example_hint,
+pub use tau_proto::{
+    ToolArgumentRepair, ToolArgumentValidationError, repair_tool_arguments, tool_example_hint,
     validate_tool_arguments, validate_tool_examples,
+};
+pub use tool_registry::{
+    RegisterToolReport, ToolProvider, ToolProviderKind, ToolRegistration, ToolRegistrationError,
+    ToolRegistry, ToolRouteError, ToolRouteReport, ToolRouteTarget,
 };

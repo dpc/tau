@@ -112,6 +112,7 @@ mod token_usage;
 mod tool_name_prefix;
 mod tool_output;
 mod tool_output_content;
+mod tool_validation;
 use std::io::{BufReader, Cursor, Read, Write};
 use std::marker::PhantomData;
 
@@ -176,6 +177,10 @@ pub use tool_name_prefix::{
 };
 pub use tool_output::*;
 pub use tool_output_content::*;
+pub use tool_validation::{
+    ToolArgumentRepair, ToolArgumentValidationError, ToolExampleValidationError,
+    repair_tool_arguments, tool_example_hint, validate_tool_arguments, validate_tool_examples,
+};
 
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
