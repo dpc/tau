@@ -1,9 +1,11 @@
 //! Cheap, observational estimates of the ordinary context a boundary replaces.
 //!
-//! The Codex profile uses model-visible UTF-8 bytes / 4 (rounded up), plus four
+//! Both text profiles use model-visible UTF-8 bytes / 4 (rounded up), plus four
 //! tokens per message/tool item and three request framing tokens. These framing
 //! allowances are deliberately coarse, not a claim about provider tokenization.
-//! Opaque normalization follows openai/codex at
+//! Chat Completions counts replayable reasoning as assistant text once, even
+//! when a transport sends it under two aliases. Codex opaque normalization
+//! follows openai/codex at
 //! 1c414e0d6525ea385aeabad32fac252467a6b836,
 //! codex-rs/core/src/context_manager/history.rs and
 //! codex-rs/protocol/src/protocol.rs: reasoning removes the encoded envelope;
@@ -13,16 +15,41 @@
 //! recomputation.
 
 use tau_proto::{
-    AgentHead, AgentPromptCreated, AgentPromptId, CompactionEffectiveness, ContentPart,
-    ContextItem, ProviderBackendKind, ProviderResponseFinished, TokenCount, ToolType,
+    AgentHead, AgentPromptCreated, AgentPromptId, CborValue, CompactionEffectiveness, ContentPart,
+    ContextItem, OpaqueProviderItem, ProviderBackendKind, ProviderResponseFinished,
+    ReasoningTextKind, TokenCount, ToolType,
 };
 
 use super::Harness;
 
-/// Versioned profile for the private Codex Responses family, including Lite.
-const ESTIMATOR: &str = "tau-codex-visible-v1";
 /// Approximate per-message/tool role and delimiter overhead.
 const ITEM_FRAMING: u64 = 4;
+
+/// Backend-specific profiles for estimating projected ordinary context.
+#[derive(Clone, Copy)]
+enum Estimator {
+    /// Private Codex Responses, including Lite, and its opaque artifacts.
+    Codex,
+    /// Chat Completions text, including its replayable full reasoning.
+    ChatCompletions,
+}
+
+impl Estimator {
+    fn for_backend(kind: ProviderBackendKind) -> Option<Self> {
+        match kind {
+            ProviderBackendKind::Responses => Some(Self::Codex),
+            ProviderBackendKind::ChatCompletions => Some(Self::ChatCompletions),
+            _ => None,
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Codex => "tau-codex-visible-v1",
+            Self::ChatCompletions => "tau-chat-completions-visible-v1",
+        }
+    }
+}
 
 impl Harness {
     /// Freeze the comparison at the accepted boundary, without affecting
@@ -38,9 +65,7 @@ impl Harness {
     ) -> Option<CompactionEffectiveness> {
         // Backend identity is observed on this accepted terminal, not guessed
         // from a configurable provider namespace or model spelling.
-        if response.backend.as_ref()?.kind != ProviderBackendKind::Responses {
-            return None;
-        }
+        let estimator = Estimator::for_backend(response.backend.as_ref()?.kind)?;
         let owner = self
             .prompt_coordination
             .standalone_accounting
@@ -71,6 +96,7 @@ impl Harness {
         let suffix = before.strip_prefix(prefix.as_slice())?;
         let replacement = crate::prompt::project_compaction_replacement_items(replacement);
         Some(measure(
+            estimator,
             owner.context_recipe_tokens,
             &prefix,
             suffix,
@@ -115,16 +141,17 @@ pub(super) fn recipe_tokens(prompt: &AgentPromptCreated) -> Option<u64> {
 
 /// Compare additive item contributions with exactly the same suffix and recipe.
 fn measure(
+    estimator: Estimator,
     recipe: Option<u64>,
     prefix: &[ContextItem],
     suffix: &[ContextItem],
     replacement: &[ContextItem],
 ) -> CompactionEffectiveness {
-    let prefix = items_tokens(prefix);
-    let replacement = items_tokens(replacement);
-    let common = recipe.and_then(|recipe| recipe.checked_add(items_tokens(suffix)?));
+    let prefix = items_tokens(estimator, prefix);
+    let replacement = items_tokens(estimator, replacement);
+    let common = recipe.and_then(|recipe| recipe.checked_add(items_tokens(estimator, suffix)?));
     CompactionEffectiveness {
-        estimator: ESTIMATOR.to_owned(),
+        estimator: estimator.id().to_owned(),
         prefix_before: prefix.map(TokenCount::new),
         total_before: common
             .and_then(|common| common.checked_add(prefix?))
@@ -137,18 +164,20 @@ fn measure(
 }
 
 /// Sum complete item contributions, propagating unknown content and overflow.
-fn items_tokens(items: &[ContextItem]) -> Option<u64> {
-    items
-        .iter()
-        .try_fold(0u64, |sum, item| sum.checked_add(item_tokens(item)?))
+fn items_tokens(estimator: Estimator, items: &[ContextItem]) -> Option<u64> {
+    items.iter().try_fold(0u64, |sum, item| {
+        sum.checked_add(item_tokens(estimator, item)?)
+    })
 }
 
 /// Estimate only supported model-visible fields, never outer serialized items.
-fn item_tokens(item: &ContextItem) -> Option<u64> {
+fn item_tokens(estimator: Estimator, item: &ContextItem) -> Option<u64> {
     let bytes = match item {
         ContextItem::Message(message) => {
             // Raw assistant sidecars may contain media or future content parts.
-            if let Some(raw) = &message.responses_raw_json {
+            if matches!(estimator, Estimator::Codex)
+                && let Some(raw) = &message.responses_raw_json
+            {
                 let raw: serde_json::Value = serde_json::from_str(raw).ok()?;
                 if raw.get("content")?.as_array()?.iter().any(|part| {
                     !matches!(
@@ -190,7 +219,21 @@ fn item_tokens(item: &ContextItem) -> Option<u64> {
             }
             u64::try_from(result.render_provider_text().len()).ok()?
         }
-        ContextItem::ReasoningText(_) => return Some(0),
+        ContextItem::ReasoningText(reasoning) => {
+            return if matches!(estimator, Estimator::ChatCompletions)
+                && reasoning.kind == ReasoningTextKind::Full
+            {
+                text_tokens(&reasoning.text)
+            } else {
+                Some(0)
+            };
+        }
+        ContextItem::Reasoning(opaque) if matches!(estimator, Estimator::ChatCompletions) => {
+            return chat_opaque_reasoning_tokens(opaque);
+        }
+        ContextItem::Compaction(_) if matches!(estimator, Estimator::ChatCompletions) => {
+            return None;
+        }
         ContextItem::Reasoning(opaque) | ContextItem::Compaction(opaque) => {
             let raw: serde_json::Value = serde_json::from_str(opaque.raw_json()).ok()?;
             let encoded = u64::try_from(raw.get("encrypted_content")?.as_str()?.len()).ok()?;
@@ -205,6 +248,23 @@ fn item_tokens(item: &ContextItem) -> Option<u64> {
         | ContextItem::UnknownProviderItem(_) => return None,
     };
     bytes.div_ceil(4).checked_add(ITEM_FRAMING)
+}
+
+/// Counts the known legacy Chat reasoning field, never native ciphertext.
+fn chat_opaque_reasoning_tokens(item: &OpaqueProviderItem) -> Option<u64> {
+    let CborValue::Map(fields) = item.value() else {
+        return None;
+    };
+    let text_field = |name| {
+        fields.iter().find_map(|(key, value)| match (key, value) {
+            (CborValue::Text(key), CborValue::Text(value)) if key == name => Some(value.as_str()),
+            _ => None,
+        })
+    };
+    if text_field("type")? != "chat_completions_reasoning" {
+        return None;
+    }
+    text_tokens(text_field("reasoning_content")?)
 }
 
 /// Count model-visible structured arguments/schema, not transcript

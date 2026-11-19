@@ -20,12 +20,13 @@ fn fixed_recipe_and_suffix_preserve_the_same_reduction() {
     let prefix = vec![text(&"p".repeat(400)), text(&"p".repeat(400))];
     let suffix = vec![text(&"s".repeat(4000))];
     let replacement = vec![text(&"r".repeat(40))];
-    let result = measure(Some(100), &prefix, &suffix, &replacement);
+    let result = measure(Estimator::Codex, Some(100), &prefix, &suffix, &replacement);
     assert_eq!(result.prefix_before, Some(TokenCount::new(208)));
     assert_eq!(result.replacement_after, Some(TokenCount::new(14)));
     assert_eq!(result.total_before, Some(TokenCount::new(1312)));
     assert_eq!(result.total_after, Some(TokenCount::new(1118)));
     let arrived = measure(
+        Estimator::Codex,
         Some(100),
         &prefix,
         &[suffix, vec![text("late")]].concat(),
@@ -52,12 +53,13 @@ fn opaque_replacement_uses_versioned_normalization() {
     ))
     .expect("valid compaction");
     let result = measure(
+        Estimator::Codex,
         Some(10),
         &[text(&"p".repeat(4000))],
         &[],
         &[ContextItem::Compaction(opaque)],
     );
-    assert_eq!(result.estimator, ESTIMATOR);
+    assert_eq!(result.estimator, "tau-codex-visible-v1");
     assert_eq!(result.replacement_after, Some(TokenCount::new(104)));
     assert_eq!(result.total_after, Some(TokenCount::new(114)));
     let reasoning = tau_proto::OpaqueProviderItem::from_raw_json(format!(
@@ -65,11 +67,33 @@ fn opaque_replacement_uses_versioned_normalization() {
         "x".repeat(1200)
     ))
     .expect("valid reasoning");
-    assert_eq!(item_tokens(&ContextItem::Reasoning(reasoning)), Some(67));
+    assert_eq!(
+        item_tokens(Estimator::Codex, &ContextItem::Reasoning(reasoning.clone())),
+        Some(67)
+    );
+    assert_eq!(
+        item_tokens(
+            Estimator::ChatCompletions,
+            &ContextItem::Reasoning(reasoning)
+        ),
+        None
+    );
+    let chat_reasoning = OpaqueProviderItem::from_raw_json(
+        r#"{"type":"chat_completions_reasoning","reasoning_content":"a thought"}"#,
+    )
+    .expect("legacy Chat reasoning");
+    assert_eq!(
+        item_tokens(
+            Estimator::ChatCompletions,
+            &ContextItem::Reasoning(chat_reasoning)
+        ),
+        Some(3)
+    );
 }
 
 /// Local generation is measured only after the private narrative becomes the
-/// installed synthetic user message, without charging its private envelope.
+/// installed synthetic user message, with replayable reasoning and the same
+/// suffix on both sides.
 #[test]
 fn local_summary_counts_the_installed_user_replacement() {
     let narrative =
@@ -80,13 +104,27 @@ fn local_summary_counts_the_installed_user_replacement() {
         .expect("accepted narrative")
         .expect("local summary");
     let result = measure(
+        Estimator::ChatCompletions,
         Some(10),
-        &[text(&"p".repeat(400))],
-        &[],
+        &[
+            text(&"p".repeat(400)),
+            ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
+                kind: ReasoningTextKind::Full,
+                text: "t".repeat(80),
+            }),
+            ContextItem::ReasoningText(tau_proto::ReasoningTextItem {
+                kind: ReasoningTextKind::Summary,
+                text: "s".repeat(400),
+            }),
+        ],
+        &[text(&"a".repeat(40))],
         replacement.items(),
     );
+    assert_eq!(result.estimator, "tau-chat-completions-visible-v1");
+    assert_eq!(result.prefix_before, Some(TokenCount::new(124)));
+    assert_eq!(result.total_before, Some(TokenCount::new(148)));
     assert_eq!(result.replacement_after, Some(TokenCount::new(14)));
-    assert_eq!(result.total_after, Some(TokenCount::new(24)));
+    assert_eq!(result.total_after, Some(TokenCount::new(38)));
 }
 
 /// Unknown content and overflow affect only the dependent measurements, never
@@ -97,19 +135,37 @@ fn unsupported_and_overflow_remain_unknown() {
         tau_proto::OpaqueProviderItem::from_raw_json(r#"{"type":"future_media","data":"x"}"#)
             .expect("valid unknown item"),
     );
-    let result = measure(Some(10), std::slice::from_ref(&unknown), &[], &[text("r")]);
+    let result = measure(
+        Estimator::ChatCompletions,
+        Some(10),
+        std::slice::from_ref(&unknown),
+        &[],
+        &[text("r")],
+    );
     assert_eq!(result.prefix_before, None);
     assert_eq!(result.total_before, None);
     assert_eq!(result.total_after, Some(TokenCount::new(15)));
-    let result = measure(Some(10), &[text("p")], &[unknown], &[text("r")]);
+    let result = measure(
+        Estimator::Codex,
+        Some(10),
+        &[text("p")],
+        &[unknown],
+        &[text("r")],
+    );
     assert_eq!(result.total_before, None);
     assert_eq!(result.total_after, None);
     assert_eq!(result.prefix_before, Some(TokenCount::new(5)));
-    let result = measure(Some(u64::MAX), &[text("p")], &[], &[text("r")]);
+    let result = measure(
+        Estimator::Codex,
+        Some(u64::MAX),
+        &[text("p")],
+        &[],
+        &[text("r")],
+    );
     assert_eq!(result.total_before, None);
     assert_eq!(result.total_after, None);
     assert_eq!(
-        measure(Some(0), &[], &[], &[]).total_before,
+        measure(Estimator::Codex, Some(0), &[], &[], &[]).total_before,
         Some(TokenCount::new(0))
     );
 }
