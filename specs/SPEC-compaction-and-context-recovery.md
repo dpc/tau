@@ -87,9 +87,13 @@ cancellation, and timeout/retry classification remain unchanged.
 
 ## Recovery authority
 
-After successful standalone compaction in a durable session and agent, Tau may
-prepare a best-effort searchable archive of exactly the replaced semantic prefix
-before resuming inference. The accepted replacement, cut, retained suffix, and
+Once standalone compaction commits in a durable session and agent, Tau starts
+preparing a best-effort searchable archive of exactly the replaced semantic prefix,
+even without a pending inference. A separate durable archive-ready observation
+reports the locator without changing the compaction outcome or starting inference.
+Canceling inference or materializing another branch does not cancel the newest
+committed archive; a newer successful boundary may supersede it.
+The accepted replacement, cut, retained suffix, and
 provider retry authority remain unchanged. Tau reports the archive locator or
 its unavailability in a separate harness-framed notice, without changing
 replacement bytes or promoting historical payload text into fresh authority.
@@ -97,7 +101,7 @@ Native inline compaction without an exact standalone cut is excluded.
 
 Tau derives recall from retained journal history through bounded off-loop work
 under exact persistent-agent authority. After restart, Tau may rebuild recall
-without repeating compaction or introducing another semantic publication phase.
+without repeating compaction or depending on the archive-ready observation.
 On completion, it resumes only its still-owned checkpoint. The newest window has
 priority over older ancestry: each manifest carries at most one direct parent
 archive link or an explicit gap. Archives follow ordinary artifact retention,

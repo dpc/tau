@@ -1438,6 +1438,7 @@ impl Harness {
                 | Event::AgentRuntimeUnavailable(_)
                 | Event::AgentStarted(_)
                 | Event::AgentPromptStarted(_)
+                | Event::AgentCompactionArchiveReady(_)
                 | Event::AgentPromptFailed(_)
                 | Event::AgentPromptRejected(_)
                 | Event::AgentOuterTurnStarted(_)

@@ -11,6 +11,22 @@ use crate::compaction_recall::{RecallCompleted, RecallFailure, RecallRequest};
 /// Nonrenewable local preparation lifetime, including frontier and queue waits.
 const RECALL_LIFETIME: Duration = Duration::from_secs(30);
 
+/// A newly committed archive and a prompt on a different (or restored) branch
+/// can progress independently, without accumulating work per historical cut.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) enum RecallSlot {
+    Committed(AgentId),
+    Materialized(AgentId),
+}
+
+impl RecallSlot {
+    fn agent(&self) -> &AgentId {
+        match self {
+            Self::Committed(cid) | Self::Materialized(cid) => cid,
+        }
+    }
+}
+
 /// Runtime-only stages; none adds a durable semantic transition.
 enum RecallPhase {
     /// Semantic admission leads physical writing; frontier notifications resume
@@ -31,7 +47,7 @@ pub(super) struct RecallState {
     /// Exact live session binding that owns the parked callback.
     generation: SessionGeneration,
     /// Exact checkpoint allowed to resume when physical work finishes.
-    prompt: AgentPromptId,
+    prompt: Option<AgentPromptId>,
     /// Sticky cancellation and request identity.
     live: Arc<AtomicBool>,
     /// Persistent-agent generation that admitted the work.
@@ -57,17 +73,74 @@ impl Drop for RecallState {
 }
 
 impl Harness {
+    /// Detaches canceled inference without revoking a committed archive.
+    pub(super) fn cancel_prompt_recall(&mut self, cid: &AgentId) {
+        let recall = &mut self.prompt_coordination.prompt_runtime.recall;
+        recall.remove(&RecallSlot::Materialized(cid.clone()));
+        if let Some(state) = recall.get_mut(&RecallSlot::Committed(cid.clone())) {
+            state.prompt = None;
+            state.timing = None;
+        }
+    }
+
+    /// Unloading the agent revokes both slots and their filesystem custody.
+    pub(super) fn retire_agent_recall(&mut self, cid: &AgentId) {
+        self.cancel_prompt_recall(cid);
+        self.prompt_coordination
+            .prompt_runtime
+            .recall
+            .remove(&RecallSlot::Committed(cid.clone()));
+    }
+
+    /// The newest committed window is reused; an unrelated branch gets its
+    /// own materialization slot rather than canceling the idle observation.
+    fn recall_slot_for_boundary(&self, cid: &AgentId, boundary: tau_core::NodeId) -> RecallSlot {
+        let slot = RecallSlot::Committed(cid.clone());
+        if self
+            .prompt_coordination
+            .prompt_runtime
+            .recall
+            .get(&slot)
+            .is_some_and(|s| s.boundary == boundary)
+        {
+            slot
+        } else {
+            RecallSlot::Materialized(cid.clone())
+        }
+    }
+
     /// Returns only a ready archive owned by this materialized checkpoint.
     pub(super) fn compaction_recall_artifact(
         &self,
         cid: &AgentId,
         prompt: &AgentPromptId,
     ) -> Option<tau_proto::CompactionRecallArtifact> {
-        let state = self.prompt_coordination.prompt_runtime.recall.get(cid)?;
-        let agent = self.agent_runtime.agent_registry.agents.get(cid)?;
-        if state.prompt != *prompt
-            || state.incarnation != agent.identity.runtime_incarnation
+        [
+            RecallSlot::Committed(cid.clone()),
+            RecallSlot::Materialized(cid.clone()),
+        ]
+        .into_iter()
+        .find(|slot| {
+            self.prompt_coordination
+                .prompt_runtime
+                .recall
+                .get(slot)
+                .is_some_and(|s| s.prompt.as_ref() == Some(prompt))
+        })
+        .and_then(|slot| self.ready_compaction_archive(&slot))
+    }
+
+    /// Resolves the locator against the same loaded agent and committed
+    /// boundary.
+    fn ready_compaction_archive(
+        &self,
+        slot: &RecallSlot,
+    ) -> Option<tau_proto::CompactionRecallArtifact> {
+        let state = self.prompt_coordination.prompt_runtime.recall.get(slot)?;
+        let agent = self.agent_runtime.agent_registry.agents.get(slot.agent())?;
+        if state.incarnation != agent.identity.runtime_incarnation
             || state.generation != self.session_runtime.current_session_generation
+            || self.session_runtime.shutdown_published
         {
             return None;
         }
@@ -87,6 +160,35 @@ impl Harness {
             transaction_id: transaction_id.clone(),
             key: descriptor.key.clone(),
         })
+    }
+
+    /// Starts best-effort work against the newly committed head, not the
+    /// compact request's (now replaced) context cut. No inference is owed here.
+    pub(super) fn prepare_committed_compaction_archive(
+        &mut self,
+        cid: &AgentId,
+        transaction: &tau_proto::CompactionTransactionId,
+    ) {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
+            return;
+        };
+        let Some(tree) = agent
+            .identity
+            .agent_id
+            .as_ref()
+            .and_then(|id| self.session_runtime.agent_store.agent(id.as_str()))
+        else {
+            return;
+        };
+        let Some((boundary, _)) = tree.active_provider_window_replacement(agent.identity.head)
+        else {
+            return;
+        };
+        if matches!(&tree.node(boundary).expect("indexed boundary").entry,
+            tau_core::AgentEntry::Compaction {transaction_id, ..} if transaction_id == transaction)
+        {
+            self.ensure_compaction_recall(cid, boundary, None, None);
+        }
     }
 
     /// Establishes one source-bound wait before inference materialization.
@@ -118,15 +220,55 @@ impl Harness {
         else {
             return true;
         };
+        let ready =
+            self.ensure_compaction_recall(cid, boundary, Some(agent_prompt_id.clone()), timing);
+        #[cfg(test)]
+        if !ready
+            && self
+                .prompt_coordination
+                .prompt_runtime
+                .recall_eager_test_delivery
+        {
+            self.drain_recall_for_test();
+        }
+        ready
+    }
+
+    /// Shares one worker and deadline between eager preparation and a later
+    /// inference request. Cold materialization can still rebuild from history.
+    fn ensure_compaction_recall(
+        &mut self,
+        cid: &AgentId,
+        boundary: tau_core::NodeId,
+        prompt: Option<AgentPromptId>,
+        timing: Option<super::prompt_materialization_timing::PromptMaterializationTiming>,
+    ) -> bool {
+        let agent = &self.agent_runtime.agent_registry.agents[cid];
+        let agent_id = agent.identity.agent_id.as_ref().expect("loaded agent");
+        let tree = self
+            .session_runtime
+            .agent_store
+            .agent(agent_id.as_str())
+            .expect("indexed boundary");
         let incarnation = agent.identity.runtime_incarnation;
-        let prompt = agent_prompt_id.clone();
-        if let Some(state) = self.prompt_coordination.prompt_runtime.recall.get_mut(cid)
+        let slot = if prompt.is_none() {
+            RecallSlot::Committed(cid.clone())
+        } else {
+            self.recall_slot_for_boundary(cid, boundary)
+        };
+        if let Some(state) = self
+            .prompt_coordination
+            .prompt_runtime
+            .recall
+            .get_mut(&slot)
             && state.boundary == boundary
             && state.incarnation == incarnation
             && state.generation == self.session_runtime.current_session_generation
         {
-            state.prompt = prompt;
-            state.timing = timing;
+            if prompt.is_some() {
+                state.prompt = prompt;
+                state.timing = timing;
+            }
             return state.ready();
         }
         let enabled = self.session_runtime.storage_mode.is_durable()
@@ -146,7 +288,7 @@ impl Harness {
             RecallPhase::Ready(Err(RecallFailure::Disabled))
         };
         self.prompt_coordination.prompt_runtime.recall.insert(
-            cid.clone(),
+            slot.clone(),
             RecallState {
                 boundary,
                 incarnation,
@@ -164,25 +306,13 @@ impl Harness {
         if enabled && let Some(owner) = &self.session_runtime.persistence_owner {
             owner.enable_agent_history_wakes();
         }
-        let ready = self.advance_compaction_recall(cid);
-        #[cfg(test)]
-        if !ready
-            && self
-                .prompt_coordination
-                .prompt_runtime
-                .recall_eager_test_delivery
-        {
-            // Legacy fixtures have no outer event loop. Pump real completions;
-            // their callback owns dispatch, never the original parked caller.
-            self.drain_recall_for_test();
-        }
-        ready
+        self.advance_compaction_recall(&slot)
     }
 
     /// Captures an immutable complete-written prefix, or keeps waiting for its
     /// notification. Never waits on the writer while holding deletion custody.
-    fn advance_compaction_recall(&mut self, cid: &AgentId) -> bool {
-        let Some(state) = self.prompt_coordination.prompt_runtime.recall.get_mut(cid) else {
+    fn advance_compaction_recall(&mut self, slot: &RecallSlot) -> bool {
+        let Some(state) = self.prompt_coordination.prompt_runtime.recall.get_mut(slot) else {
             return false;
         };
         let RecallPhase::AwaitingWritten(through) = state.phase else {
@@ -314,13 +444,25 @@ impl Harness {
         } else {
             Err(RecallFailure::Unavailable)
         });
+        if matches!(&cid, RecallSlot::Committed(_))
+            && let Some(artifact) = self.ready_compaction_archive(&cid)
+        {
+            self.publish_for_agent(
+                cid.agent(),
+                Event::AgentCompactionArchiveReady(tau_proto::AgentCompactionArchiveReady {
+                    agent_id: completed.agent_id.clone(),
+                    artifact,
+                }),
+            );
+        }
         self.resume_compaction_recall(&cid);
     }
 
     /// Revalidates the original callback; normal dispatch still owns every
     /// branch, prompt-start, cancellation and provider-send check.
-    fn resume_compaction_recall(&mut self, cid: &AgentId) {
-        let Some(state) = self.prompt_coordination.prompt_runtime.recall.get_mut(cid) else {
+    fn resume_compaction_recall(&mut self, slot: &RecallSlot) {
+        let cid = slot.agent();
+        let Some(state) = self.prompt_coordination.prompt_runtime.recall.get_mut(slot) else {
             return;
         };
         let matches = self.agent_runtime.agent_registry.agents.get(cid).is_some_and(|agent| {
@@ -331,7 +473,7 @@ impl Harness {
                 && !self.session_runtime.shutdown_published
                 && matches!(&agent.dispatch.activation_dispatch,
                     path_crate_agent::ActivationDispatchState::DispatchUncertain { agent_prompt_id, .. }
-                    if agent_prompt_id == &state.prompt)
+                    if Some(agent_prompt_id) == state.prompt.as_ref())
         });
         let timing = state.timing.take();
         if state.ready() && matches {
@@ -379,7 +521,8 @@ impl Harness {
             .agent(agent_id.as_str())?
             .active_provider_window_replacement(head)?
             .0;
-        let state = self.prompt_coordination.prompt_runtime.recall.get(cid)?;
+        let slot = self.recall_slot_for_boundary(cid, boundary);
+        let state = self.prompt_coordination.prompt_runtime.recall.get(&slot)?;
         if state.boundary != boundary
             || state.incarnation != agent.identity.runtime_incarnation
             || state.generation != self.session_runtime.current_session_generation

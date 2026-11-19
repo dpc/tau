@@ -3974,6 +3974,7 @@ impl Harness {
                 );
                 return;
             };
+            self.prepare_committed_compaction_archive(&cid, &compacted.transaction_id);
             if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                 agent.dispatch.in_flight_prompt = None;
             }
@@ -5549,6 +5550,7 @@ impl Harness {
             Event::UiPromptSubmitted(prompt) => Some(&prompt.agent_id),
             Event::AgentPromptCreated(prompt) => Some(&prompt.agent_id),
             Event::AgentPromptStarted(prompt) => Some(&prompt.agent_id),
+            Event::AgentCompactionArchiveReady(ready) => Some(&ready.agent_id),
             Event::ProviderAttemptFailed(failed) => Some(&failed.agent_id),
             Event::AgentPromptQueued(prompt) => Some(&prompt.agent_id),
             Event::AgentPromptRecalled(prompt) => Some(&prompt.agent_id),
@@ -5668,6 +5670,7 @@ impl Harness {
             Event::AgentPromptTerminated(prompt) => Some(prompt.agent_id.clone()),
             Event::AgentCompactionTriggered(triggered) => Some(triggered.agent_id.clone()),
             Event::AgentCompacted(compacted) => Some(compacted.agent_id.clone()),
+            Event::AgentCompactionArchiveReady(ready) => Some(ready.agent_id.clone()),
             Event::AgentStandaloneCompactionStarted(started) => Some(started.agent_id.clone()),
             Event::AgentManualCompactionRequested(requested) => {
                 Some(requested.target_agent_id.clone())

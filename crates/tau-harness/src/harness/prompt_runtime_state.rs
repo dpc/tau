@@ -57,8 +57,9 @@ impl UncertainInferenceTerminal {
 /// Runtime-only state associated with provider prompts and their continuations.
 #[derive(Default)]
 pub(crate) struct PromptRuntimeState {
-    /// Rebuildable per-agent archive outcome and at most one parked callback.
-    pub(super) recall: HashMap<AgentId, super::compaction_recall::RecallState>,
+    /// Newest committed archive and optional separate branch materialization.
+    pub(super) recall:
+        HashMap<super::compaction_recall::RecallSlot, super::compaction_recall::RecallState>,
     /// Broad synchronous fixtures pump the real worker before returning;
     /// focused ownership tests leave completion delivery explicitly delayed.
     #[cfg(test)]

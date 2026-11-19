@@ -692,7 +692,7 @@ impl Harness {
         {
             return;
         }
-        self.prompt_coordination.prompt_runtime.recall.remove(cid);
+        self.cancel_prompt_recall(cid);
         let dormant_repair_exists = self
             .agent_runtime
             .agent_registry

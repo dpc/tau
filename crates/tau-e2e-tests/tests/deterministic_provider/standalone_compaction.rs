@@ -159,7 +159,8 @@ fn deterministic_opaque_standalone_compaction_replays_after_clean_restart()
     )?;
     let socket_a = fixture.socket_path("opaque-compact-boot-a");
     let server_a = spawn_daemon(&fixture, &socket_a, tau_harness::SessionLaunchStatus::New);
-    let mut peer_a = connect_ui(&socket_a)?;
+    let archive_selector = [tau_proto::EventName::AGENT_COMPACTION_ARCHIVE_READY];
+    let mut peer_a = connect_ui_with_selectors(&socket_a, &archive_selector)?;
     create_agent(
         &mut peer_a,
         "opaque-compact-lane",
@@ -185,6 +186,9 @@ fn deterministic_opaque_standalone_compaction_replays_after_clean_restart()
             if item.raw_json()
                 == tau_e2e_tests::CANONICAL_OPAQUE_COMPACTION_JSON
     ));
+    let archive = recv_idle_archive(&mut peer_a, false)?;
+    assert_eq!(archive.agent_id, first.agent_id);
+    assert_eq!(archive.artifact.transaction_id, compacted.transaction_id);
     disconnect_ui(&mut peer_a)?;
     server_a.finish()?;
     assert_durable_opaque_compaction(&fixture, &first.agent_id)?;
@@ -195,7 +199,8 @@ fn deterministic_opaque_standalone_compaction_replays_after_clean_restart()
         &socket_b,
         tau_harness::SessionLaunchStatus::Resumed,
     );
-    let mut peer_b = connect_ui(&socket_b)?;
+    let mut peer_b = connect_ui_with_selectors(&socket_b, &archive_selector)?;
+    assert_eq!(recv_idle_archive(&mut peer_b, true)?, archive);
     recv_until_session_replay_complete(&mut peer_b)?;
     submit_prompt(
         &mut peer_b,
@@ -786,6 +791,26 @@ fn recv_until_compaction_started(
     loop {
         if let Event::AgentStandaloneCompactionStarted(started) = recv_event(peer)? {
             return Ok(started);
+        }
+    }
+}
+
+/// Requires delivery while idle on the original connection and on cold replay.
+fn recv_idle_archive(
+    peer: &mut tau_socket::SocketPeer,
+    replay: bool,
+) -> Result<tau_proto::AgentCompactionArchiveReady, Box<dyn std::error::Error>> {
+    loop {
+        let observed = recv_observed(peer)?;
+        match observed.event {
+            Event::AgentCompactionArchiveReady(ready) => {
+                assert_eq!(observed.replay, replay);
+                return Ok(ready);
+            }
+            Event::AgentPromptCreated(_) | Event::SessionReplayComplete(_) => {
+                return Err("expected idle archive before inference or replay completion".into());
+            }
+            _ => {}
         }
     }
 }

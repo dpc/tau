@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 28.4 adds a durable compaction archive locator. Peers older than
+28.4 receive no new event tag on live delivery or replay; their existing
+prompt-start locator remains available.
+
 Protocol 28.3 qualifies a planned recovery on a canonical terminal with an
 optional digest of the oversized ordinary input rejected before delivery.
 Older subscribers still see the existing planned disposition and ignore the

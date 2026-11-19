@@ -513,6 +513,8 @@ impl EventName {
     pub const AGENT_COMPACTION_TRIGGERED: Self =
         Self::from_static(EventCategory::Agent, "compaction_triggered");
     pub const AGENT_COMPACTED: Self = Self::from_static(EventCategory::Agent, "compacted");
+    pub const AGENT_COMPACTION_ARCHIVE_READY: Self =
+        Self::from_static(EventCategory::Agent, "compaction_archive_ready");
     pub const AGENT_STANDALONE_COMPACTION_STARTED: Self =
         Self::from_static(EventCategory::Agent, "standalone_compaction_started");
     pub const AGENT_MANUAL_COMPACTION_REQUESTED: Self =

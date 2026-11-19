@@ -2,6 +2,7 @@
 //! paths.
 
 use super::*;
+use crate::agent::ActivationDispatchState;
 use crate::artifact_worker::ArtifactWorker;
 use crate::event::HarnessCommand;
 
@@ -74,6 +75,29 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
     assert!(h.send_prompt_to_agent_for(&cid).is_none());
     let done = completion(&mut h);
     let descriptor = done.result.clone().expect("archive");
+    // Even a matching interceptor on a current peer cannot park inference
+    // behind this passive observation. Older prefix observers cannot decode it.
+    let ready_name = tau_proto::EventName::AGENT_COMPACTION_ARCHIVE_READY;
+    let interceptor = connect_test_tool(&mut h, "archive-interceptor");
+    let current = crate::test_connection_id("archive-interceptor");
+    h.runtime_io
+        .bus
+        .set_protocol_version(&current, tau_proto::PROTOCOL_VERSION);
+    let legacy = connect_test_tool(&mut h, "archive-legacy");
+    let old = crate::test_connection_id("archive-legacy");
+    h.runtime_io
+        .bus
+        .set_protocol_version(&old, tau_proto::ProtocolVersion::new(28, 3));
+    h.complete_subscription(&old, vec![], vec![EventSelector::Prefix("agent.".into())])
+        .expect("subscribe older peer");
+    h.handle_extension_event(
+        "archive-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(ready_name)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register matching interceptor");
     h.handle_harness_command(HarnessCommand::RecallCompleted(done))
         .expect("recall completion");
     let resumed = read_nth_prompt_created(&h, 2);
@@ -92,6 +116,24 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
         .compaction_recall_artifact
         .expect("UI archive locator");
     assert_eq!(locator.key, descriptor.key);
+    assert!(event_log_events(&h).iter().any(|event| matches!(event, Event::AgentCompactionArchiveReady(ready) if ready.artifact == locator)));
+    assert!(
+        interceptor
+            .lock()
+            .expect("interceptor frames")
+            .iter()
+            .all(|f| !matches!(f.frame, HarnessOutputMessage::InterceptRequest(_)))
+    );
+    assert!(
+        legacy
+            .lock()
+            .expect("legacy frames")
+            .iter()
+            .all(|f| !matches!(
+                f.frame.delivered_event(),
+                Some(Event::AgentCompactionArchiveReady(_))
+            ))
+    );
     assert!(event_log_events(&h).iter().any(|event| matches!(
         event,
         Event::AgentCompacted(compacted) if compacted.transaction_id == locator.transaction_id
@@ -137,6 +179,48 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
         3
     );
     assert_eq!(event_log_events(&h).iter().filter(|event| matches!(event, Event::AgentCompacted(event) if event.compact_prompt_id == compact_prompt.agent_prompt_id)).count(), 1);
+}
+
+/// Canceling the parked inference detaches its callback, not the independent
+/// committed-boundary observation, and does not revive provider work.
+#[test]
+fn recall_canceled_prompt_still_reports_its_ready_archive() {
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let (cid, _) = compact(&mut h);
+    let done = completion(&mut h);
+    let key = done.result.as_ref().expect("archive").key.clone();
+    let agent = h
+        .agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent");
+    let ActivationDispatchState::DispatchUncertain {
+        agent_prompt_id, ..
+    } = &agent.dispatch.activation_dispatch
+    else {
+        panic!("parked checkpoint")
+    };
+    agent.dispatch.pending_cancel = Some(crate::agent::PendingCancel {
+        requester_client_id: crate::test_connection_id("ui"),
+        agent_prompt_id: Some(agent_prompt_id.clone()),
+        reason: "cancelled by user".to_owned(),
+    });
+    h.apply_pending_cancel_for_agent(&cid);
+    h.handle_harness_command(HarnessCommand::RecallCompleted(done))
+        .expect("late ready");
+    let events = event_log_events(&h);
+    assert!(events.iter().any(
+        |e| matches!(e, Event::AgentCompactionArchiveReady(ready) if ready.artifact.key == key)
+    ));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::AgentPromptCreated(_)))
+            .count(),
+        2
+    );
 }
 
 /// Cancellation/retirement after physical publication cannot revive the stale

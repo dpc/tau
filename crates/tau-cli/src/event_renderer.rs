@@ -6071,6 +6071,9 @@ impl EventRenderer {
             Event::AgentCompacted(compacted) => {
                 EventAgentIdResolution::Agent(compacted.agent_id.clone())
             }
+            Event::AgentCompactionArchiveReady(ready) => {
+                EventAgentIdResolution::Agent(ready.agent_id.clone())
+            }
             Event::AgentInferenceDispatchStarted(started) => {
                 EventAgentIdResolution::Agent(started.agent_id.clone())
             }
@@ -6183,6 +6186,10 @@ impl EventRenderer {
         recorded_at: UnixMicros,
     ) {
         let event = prepared.event();
+        if let Event::AgentCompactionArchiveReady(ready) = event {
+            self.show_compaction_recall_artifact(&ready.artifact);
+            return;
+        }
         if self.replaying_prompt_start
             && let Event::AgentPromptStarted(prompt) = event
         {

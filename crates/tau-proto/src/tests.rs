@@ -2055,6 +2055,14 @@ fn representative_events() -> Vec<Event> {
             suffix_end: AgentHead::Root,
             replacement_window: vec![user_text_item("summary")],
         }),
+        Event::AgentCompactionArchiveReady(AgentCompactionArchiveReady {
+            agent_id: agent_id("engineer_abcd1234"),
+            artifact: CompactionRecallArtifact {
+                transaction_id: CompactionTransactionId::parse("ct-compacted")
+                    .expect("transaction id"),
+                key: "0123456789abcdef01234567".parse().expect("archive key"),
+            },
+        }),
         Event::AgentStandaloneCompactionStarted(AgentStandaloneCompactionStarted {
             compact_prompt_id: test_agent_prompt_id("ap-legacy-default"),
             operation: PromptOperation::StandaloneCompaction,
@@ -3558,6 +3566,7 @@ fn expected_first_party_event_names() -> std::collections::BTreeSet<String> {
         "action.schema_published",
         "agent.compaction_triggered",
         "agent.compacted",
+        "agent.compaction_archive_ready",
         "agent.display_name_set",
         "agent.head_moved",
         "agent.inference_dispatch_started",

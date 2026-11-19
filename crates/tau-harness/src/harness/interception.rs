@@ -1055,6 +1055,7 @@ const MUST_PASS_BY_DEFAULT: &[EventName] = &[
     EventName::PROVIDER_ATTEMPT_FAILED,
     EventName::AGENT_PROMPT_TERMINATED,
     EventName::AGENT_COMPACTED,
+    EventName::AGENT_COMPACTION_ARCHIVE_READY,
     // Session lifecycle facts drive extension/context-provider setup and
     // teardown. Dropping one can wedge startup or leave stale per-session
     // state.
@@ -1268,6 +1269,7 @@ pub(super) fn immutable_protected_fact_was_modified(original: &Event, replacemen
             | Event::AgentRuntimeUnavailable(_)
             | Event::AgentCompactionTriggered(_)
             | Event::AgentCompacted(_)
+            | Event::AgentCompactionArchiveReady(_)
             | Event::AgentManualCompactionRequested(_)
             | Event::AgentManualCompactionRequestFailed(_)
             | Event::AgentManualCompactionRequestSatisfied(_)
@@ -1489,6 +1491,11 @@ impl InterceptorRegistry {
         event: &Event,
         cursor: Option<&InterceptorCursor>,
     ) -> Option<InterceptorMatch> {
+        // A passive locator cannot park the publication FIFO or delay
+        // inference.
+        if matches!(event, Event::AgentCompactionArchiveReady(_)) {
+            return None;
+        }
         let name = event.name();
         if cursor.is_none_or(|cursor| cursor.set == InterceptorSet::Exact) {
             let exact_cursor = cursor
@@ -1656,7 +1663,7 @@ impl Harness {
     /// agent, suspend an in-flight responder, and resume unrelated FIFO
     /// work.
     pub(crate) fn cancel_agent_synchronized_publications(&mut self, cid: &AgentId) {
-        self.prompt_coordination.prompt_runtime.recall.remove(cid);
+        self.retire_agent_recall(cid);
         self.prompt_coordination
             .context_discovery
             .deferred_folds

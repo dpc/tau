@@ -3496,6 +3496,7 @@ impl AgentTree {
         if matches!(
             &record.event,
             Event::AgentPromptStarted(_)
+                | Event::AgentCompactionArchiveReady(_)
                 | Event::AgentOuterTurnStarted(_)
                 | Event::AgentOuterTurnFinished(_)
                 | Event::ProviderAttemptFailed(_)
@@ -5596,6 +5597,20 @@ impl AgentTree {
             Event::AgentPromptStarted(started) if started.agent_id == self.agent_id => {
                 Some(self.validate_prompt_started(started))
             }
+            Event::AgentCompactionArchiveReady(ready) if ready.agent_id == self.agent_id => Some(
+                if matches!(
+                    self.compaction_transactions
+                        .get(&ready.artifact.transaction_id)
+                        .and_then(|transaction| transaction.outcome.as_ref()),
+                    Some(CompactionTransactionOutcome::Succeeded(_))
+                ) {
+                    Ok(())
+                } else {
+                    Err(AgentEventValidationError::new(
+                        "archive locator requires a successful compaction",
+                    ))
+                },
+            ),
             Event::AgentPromptCreated(prompt) if prompt.agent_id == self.agent_id => {
                 Some(Err(AgentEventValidationError::new(
                     "persisted agent.prompt_created is unsupported; discard or reset this agent journal",

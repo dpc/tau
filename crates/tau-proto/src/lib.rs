@@ -121,7 +121,7 @@ pub use artifact::*;
 pub use bridge_receiver::*;
 pub use byte_count::ByteCount;
 pub use ciborium::value::Value as CborValue;
-pub use compaction_recall_artifact::CompactionRecallArtifact;
+pub use compaction_recall_artifact::{AgentCompactionArchiveReady, CompactionRecallArtifact};
 pub use context::*;
 pub use context_attributes::*;
 pub use context_message::*;
@@ -185,7 +185,7 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(28, 3);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(28, 4);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

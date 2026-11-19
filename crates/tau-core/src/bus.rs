@@ -79,13 +79,14 @@ pub(crate) struct ConnectionEntry {
 
 impl ConnectionEntry {
     fn can_decode(&self, event: &tau_proto::Event) -> bool {
-        !matches!(
-            event,
+        let minimum_minor = match event {
             tau_proto::Event::AgentTimerPresetsApplied(_)
-                | tau_proto::Event::AgentTimerPresetsAbandoned(_)
-        ) || self
-            .protocol_version
-            .is_some_and(|version| version.major == 28 && version.minor >= 1)
+            | tau_proto::Event::AgentTimerPresetsAbandoned(_) => 1,
+            tau_proto::Event::AgentCompactionArchiveReady(_) => 4,
+            _ => return true,
+        };
+        self.protocol_version
+            .is_some_and(|version| version.major == 28 && version.minor >= minimum_minor)
     }
 
     fn can_decode_message(&self, message: &HarnessOutputMessage) -> bool {

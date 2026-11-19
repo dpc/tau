@@ -7816,6 +7816,8 @@ pub enum Event {
     AgentCompactionTriggered(AgentCompactionTriggered),
     #[serde(rename = "agent.compacted")]
     AgentCompacted(AgentCompacted),
+    #[serde(rename = "agent.compaction_archive_ready")]
+    AgentCompactionArchiveReady(crate::AgentCompactionArchiveReady),
     #[serde(rename = "agent.standalone_compaction_started")]
     AgentStandaloneCompactionStarted(AgentStandaloneCompactionStarted),
     #[serde(rename = "agent.manual_compaction_requested")]
@@ -8317,6 +8319,7 @@ impl Event {
             Self::AgentPromptSteered(_) => EventName::AGENT_PROMPT_STEERED,
             Self::AgentCompactionTriggered(_) => EventName::AGENT_COMPACTION_TRIGGERED,
             Self::AgentCompacted(_) => EventName::AGENT_COMPACTED,
+            Self::AgentCompactionArchiveReady(_) => EventName::AGENT_COMPACTION_ARCHIVE_READY,
             Self::AgentStandaloneCompactionStarted(_) => {
                 EventName::AGENT_STANDALONE_COMPACTION_STARTED
             }

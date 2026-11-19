@@ -403,6 +403,10 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   inline compaction request. Providers fold it into inline context management;
   standalone compaction instead begins with
   `agent.standalone_compaction_started`.
+- **`agent.compaction_archive_ready`** — Durable, harness-authored locator for
+  one successful standalone transaction's searchable transcript. It updates the
+  compact row even while idle and on replay; it does not pin the artifact or
+  start, resume, or repeat inference. This observation is not interceptable.
 - **`agent.compacted`** — Durable standalone compaction boundary. Its validated
   ordered replacement window replaces history through its recorded cut while
   the model-visible suffix through `suffix_end` and later branch nodes survive

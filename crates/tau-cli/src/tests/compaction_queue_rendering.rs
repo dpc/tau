@@ -39,6 +39,13 @@ fn compaction_archive_locator_survives_cold_attach_without_prompt_activity() {
                 compaction_output_tokens: None,
                 replacement_window: Vec::new(),
             }),
+            Event::AgentCompactionArchiveReady(tau_proto::AgentCompactionArchiveReady {
+                agent_id: agent_id("main"),
+                artifact: prompt
+                    .compaction_recall_artifact
+                    .clone()
+                    .expect("ready artifact"),
+            }),
             Event::AgentPromptStarted(prompt),
         ];
         for (index, event) in events.iter().enumerate() {
