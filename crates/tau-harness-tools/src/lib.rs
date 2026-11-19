@@ -98,14 +98,18 @@ impl BuiltinState {
     ) -> Option<ToolUseState> {
         let (args, status_text, payload) = match call.name.as_str() {
             SKILL_TOOL_NAME => {
-                let needles = extract_skill_search_queries(&call.arguments).unwrap_or_default();
-                let search_content = extract_optional_bool(&call.arguments, "search_content")
-                    .ok()
-                    .flatten()
-                    .unwrap_or(false);
+                let query = extract_skill_search_query(&call.arguments).ok();
+                let terms = query
+                    .as_ref()
+                    .map_or(&[][..], |query| query.terms.as_slice());
+                let search_content = query.as_ref().is_some_and(|query| {
+                    query
+                        .extract_search_content(&call.arguments)
+                        .unwrap_or(false)
+                });
                 let scope = if search_content { " [content]" } else { "" };
                 (
-                    format!("{}{scope}", needles.join(" ")),
+                    format!("{}{scope}", terms.join(" ")),
                     tau_proto::PROGRESS_INDICATOR_TEXT,
                     None,
                 )
@@ -908,22 +912,20 @@ fn handle_skill_query(
             Some(skill_ok_display(path)),
         ));
     }
-    let needles = extract_skill_search_queries(arguments).map_err(|message| {
+    let query = extract_skill_search_query(arguments).map_err(|message| {
         (
             message.clone(),
             Some(skill_error_display("search:", &message)),
         )
     })?;
-    let search_content = extract_optional_bool(arguments, "search_content")
-        .map_err(|message| {
-            (
-                message.clone(),
-                Some(skill_error_display("search:", &message)),
-            )
-        })?
-        .unwrap_or(false);
+    let search_content = query.extract_search_content(arguments).map_err(|message| {
+        (
+            message.clone(),
+            Some(skill_error_display("search:", &message)),
+        )
+    })?;
     let skills = host.discovered_skills(conversation_id);
-    let outcome = search_discovered_skills(&skills, &needles, search_content);
+    let outcome = search_discovered_skills(&skills, &query, search_content);
     for warning in &outcome.warnings {
         host.emit_info_important(warning);
     }
@@ -933,7 +935,7 @@ fn handle_skill_query(
     if let Some(name) = outcome.auto_load_name.clone() {
         return read_skill_by_name(host, &skills, &name);
     }
-    Ok(skill_search_result(&needles, search_content, outcome))
+    Ok(skill_search_result(&query, search_content, outcome))
 }
 
 #[allow(clippy::result_large_err)]
@@ -1011,7 +1013,7 @@ struct SkillSearchOutcome {
 
 fn search_discovered_skills(
     skills: &[InternalSkill],
-    needles: &[String],
+    query: &SkillSearchQuery,
     search_content: bool,
 ) -> SkillSearchOutcome {
     let mut warnings = Vec::new();
@@ -1026,7 +1028,14 @@ fn search_discovered_skills(
         let mut body: Option<String> = None;
         let mut matched_fields = Vec::new();
         let mut matched_terms = 0;
-        for needle in needles {
+        for needle in &query.terms {
+            if query.is_name_prefix {
+                if lower_name.starts_with(needle) {
+                    matched_terms += 1;
+                    push_matched_field(&mut matched_fields, "name");
+                }
+                continue;
+            }
             let mut matched = false;
             if lower_name.contains(needle) {
                 matched = true;
@@ -1070,7 +1079,7 @@ fn search_discovered_skills(
         } else {
             None
         };
-        if needles.len() == 1 && skill.name == needles[0] {
+        if skill.name == query.trimmed_name {
             exact_hit_name = Some(skill.name.clone());
         }
         hits.push(SkillSearchHit {
@@ -1099,12 +1108,12 @@ fn search_discovered_skills(
 }
 
 fn skill_search_result(
-    needles: &[String],
+    query: &SkillSearchQuery,
     search_content: bool,
     outcome: SkillSearchOutcome,
 ) -> (CborValue, Option<ToolUseState>) {
     let scope_label = if search_content { " [content]" } else { "" };
-    let display_args = format!("{}{scope_label}", needles.join(" "));
+    let display_args = format!("{}{scope_label}", query.terms.join(" "));
     let mut display = skill_ok_display(&display_args);
     display.stats = skill_search_stats(&outcome.hits);
     let total_matches = outcome.total_matches;
@@ -1141,9 +1150,15 @@ fn skill_search_result(
             .collect(),
     );
     if total_matches == 0 {
+        let guidance = if query.is_name_prefix {
+            "No skill names matched the prefix. Try a shorter prefix or search by keyword."
+                .to_owned()
+        } else {
+            skill_search_guidance(total_matches, search_content)
+        };
         return (
             tau_proto::ToolOutput::new()
-                .body(skill_search_guidance(total_matches, search_content))
+                .body(guidance)
                 .into_cbor()
                 .expect("valid skill search guidance"),
             Some(display),
@@ -1153,7 +1168,7 @@ fn skill_search_result(
         CborValue::Map(vec![
             (
                 CborValue::Text("queries".to_owned()),
-                CborValue::Array(needles.iter().cloned().map(CborValue::Text).collect()),
+                CborValue::Array(query.terms.iter().cloned().map(CborValue::Text).collect()),
             ),
             (
                 CborValue::Text("search_content".to_owned()),
@@ -1269,17 +1284,52 @@ fn error_chip_text(message: &str) -> String {
         .unwrap_or("")
         .to_owned()
 }
-fn extract_skill_search_queries(arguments: &CborValue) -> Result<Vec<String>, String> {
+#[derive(Debug)]
+struct SkillSearchQuery {
+    /// Deduplicated keywords, or one literal name prefix.
+    terms: Vec<String>,
+    /// The case-folded input, with punctuation intact for exact-name selection.
+    trimmed_name: String,
+    /// Match only the start of skill names, not descriptions or bodies.
+    is_name_prefix: bool,
+}
+
+impl SkillSearchQuery {
+    fn parse(raw_query: &str) -> Result<Self, String> {
+        let trimmed_name = raw_query.trim().to_ascii_lowercase();
+        let prefix = trimmed_name.strip_suffix('*').unwrap_or(&trimmed_name);
+        // Recognize only a standalone `name-` or `name-*`, not a glob.
+        let is_name_prefix = prefix
+            .strip_suffix('-')
+            .is_some_and(tau_skills::is_valid_skill_name);
+        let terms = if is_name_prefix {
+            vec![prefix.to_owned()]
+        } else {
+            normalized_skill_query_terms(raw_query)
+        };
+        if terms.is_empty() {
+            return Err("query must include at least one non-empty term".to_owned());
+        }
+        Ok(Self {
+            terms,
+            trimmed_name,
+            is_name_prefix,
+        })
+    }
+
+    fn extract_search_content(&self, arguments: &CborValue) -> Result<bool, String> {
+        let requested = extract_optional_bool(arguments, "search_content")?.unwrap_or(false);
+        Ok(requested && !self.is_name_prefix)
+    }
+}
+
+fn extract_skill_search_query(arguments: &CborValue) -> Result<SkillSearchQuery, String> {
     let raw = cbor_map_field(arguments, "query")
         .ok_or_else(|| "missing required argument: query".to_owned())?;
     let CborValue::Text(raw_query) = raw else {
         return Err("query must be a string".to_owned());
     };
-    let needles = normalized_skill_query_terms(raw_query);
-    if needles.is_empty() {
-        return Err("query must include at least one non-empty term".to_owned());
-    }
-    Ok(needles)
+    SkillSearchQuery::parse(raw_query)
 }
 fn extract_optional_bool(arguments: &CborValue, key: &str) -> Result<Option<bool>, String> {
     let Some(value) = cbor_map_field(arguments, key) else {
@@ -2161,9 +2211,9 @@ fn skill_tool_spec() -> ToolSpec {
         provider_scope: None,
         name: ToolName::new(SKILL_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Discover available skills, or reread an eligible AGENTS.md by exact agents_md_path instead of query. If the search resolves to one skill, the full skill is loaded; otherwise matching skill names and descriptions are returned with guidance. Query terms are split on punctuation, lowercased, and deduplicated; hyphenated skill names are preserved.".to_owned()),
+        description: Some("Discover available skills, or reread an eligible AGENTS.md by exact agents_md_path instead of query. If the search resolves to one skill, the full skill is loaded; otherwise matching skill names and descriptions are returned with guidance. Query terms are split on punctuation, lowercased, and deduplicated; hyphenated skill names are preserved. Use a trailing hyphen (such as `name-` or `name-*`) to search only for skill names with that prefix.".to_owned()),
         tool_type: ToolType::Function,
-        parameters: Some(serde_json::json!({"type":"object","properties":{"agents_md_path":{"type":"string","description":"Exact path from an AGENTS.md envelope; use instead of a search."},"query":{"type":"string","description":"Keywords matched case-insensitively against skill names and descriptions."},"search_content":{"type":"boolean","description":"When true, also search the first 64 KiB of the skill file (except the frontmatter). Default false."}},"additionalProperties":false})),
+        parameters: Some(serde_json::json!({"type":"object","properties":{"agents_md_path":{"type":"string","description":"Exact path from an AGENTS.md envelope; use instead of a search."},"query":{"type":"string","description":"Keywords matched case-insensitively against skill names and descriptions."},"search_content":{"type":"boolean","description":"When true, also search the first 64 KiB of the skill file (except the frontmatter) for keywords. Default false."}},"additionalProperties":false})),
         format: None,
         tags: Vec::new(),
         enabled_by_default: true,

@@ -276,7 +276,7 @@ fn hidden_repository_tool_verification_skills_load_by_exact_query() {
         .collect();
 
     for skill in &skills {
-        let outcome = search_discovered_skills(&skills, std::slice::from_ref(&skill.name), false);
+        let outcome = search_skill_query_for_test(&skills, &skill.name, false);
         assert_eq!(outcome.auto_load_name.as_deref(), Some(skill.name.as_str()));
         let selected = skills
             .iter()
@@ -287,6 +287,134 @@ fn hidden_repository_tool_verification_skills_load_by_exact_query() {
         let prepared = prepare_skill_content(read).expect("prepare exact-name skill");
         assert!(prepared.model_body.contains("# Tau Tool Verification"));
     }
+}
+
+#[test]
+fn skill_prefix_search_lists_only_suffixed_names() {
+    let skills: Vec<_> = [
+        "multipart-review",
+        "multipart-review-coordinator",
+        "multipart-review-worker",
+        "multipart-reviewing",
+        "intro-to-multipart-review-workflow",
+        "unrelated",
+    ]
+    .into_iter()
+    .map(|name| InternalSkill {
+        name: name.to_owned(),
+        description: "Mentions multipart-review-worker.".to_owned(),
+        source: InternalSkillSource::BuiltIn {
+            content: "Mentions multipart-review-coordinator.".into(),
+        },
+    })
+    .collect();
+
+    for (query, search_content) in [
+        ("multipart-review-", false),
+        ("multipart-review-*", false),
+        ("  MULTIPART-REVIEW-*  ", true),
+    ] {
+        let arguments = skill_query_arguments(query, search_content);
+        let parsed = extract_skill_search_query(&arguments).expect("valid prefix");
+        let search_content = parsed
+            .extract_search_content(&arguments)
+            .expect("valid search scope");
+        let outcome = search_discovered_skills(&skills, &parsed, search_content);
+        assert_eq!(outcome.auto_load_name, None, "{query:?}");
+        assert_eq!(outcome.total_matches, 2, "{query:?}");
+        assert_eq!(
+            outcome
+                .hits
+                .iter()
+                .map(|hit| hit.name.as_str())
+                .collect::<Vec<_>>(),
+            ["multipart-review-coordinator", "multipart-review-worker"],
+            "{query:?}"
+        );
+        let (result, display) = skill_search_result(&parsed, search_content, outcome);
+        assert_eq!(cbor_map_bool(&result, "search_content"), Some(false));
+        assert_eq!(
+            display.expect("search result display").args,
+            "multipart-review-"
+        );
+        let call = AgentToolCall {
+            call_ref: None,
+            id: ToolCallId::from("skill-call"),
+            name: ToolName::new(SKILL_TOOL_NAME),
+            tool_type: ToolType::Function,
+            arguments,
+        };
+        let display = BuiltinState::default()
+            .initial_display(&call)
+            .expect("initial search display");
+        assert_eq!(display.args, "multipart-review-");
+    }
+
+    let query = SkillSearchQuery::parse("multipart-review-worker-").expect("valid empty prefix");
+    let outcome = search_discovered_skills(&skills, &query, false);
+    assert_eq!(outcome.total_matches, 0);
+    assert_eq!(outcome.auto_load_name, None);
+    let (result, _) = skill_search_result(&query, false, outcome);
+    let guidance = cbor_map_text(&result, "output").expect("guidance payload");
+    assert!(guidance.contains("shorter prefix"));
+    assert!(!guidance.contains("search_content"));
+}
+
+#[test]
+fn skill_search_autoloads_exact_names_and_unique_hits() {
+    let skills: Vec<_> = ["multipart-review", "multipart-review-worker"]
+        .into_iter()
+        .map(|name| InternalSkill {
+            name: name.to_owned(),
+            description: "Review workflows.".to_owned(),
+            source: InternalSkillSource::BuiltIn {
+                content: "Review instructions.".into(),
+            },
+        })
+        .collect();
+
+    for (query, expected_matches, expected_autoload) in [
+        ("multipart-review", 2, Some("multipart-review")),
+        ("  MULTIPART-REVIEW  ", 2, Some("multipart-review")),
+        ("multipart-review?", 2, None),
+        ("multipart*worker", 2, None),
+        ("multipart-review-", 1, Some("multipart-review-worker")),
+        ("worker", 1, Some("multipart-review-worker")),
+    ] {
+        let outcome = search_skill_query_for_test(&skills, query, false);
+        assert_eq!(outcome.total_matches, expected_matches, "{query:?}");
+        assert_eq!(
+            outcome.auto_load_name.as_deref(),
+            expected_autoload,
+            "{query:?}"
+        );
+    }
+}
+
+fn search_skill_query_for_test(
+    skills: &[InternalSkill],
+    query: &str,
+    search_content: bool,
+) -> SkillSearchOutcome {
+    let arguments = skill_query_arguments(query, search_content);
+    let query = extract_skill_search_query(&arguments).expect("valid query");
+    let search_content = query
+        .extract_search_content(&arguments)
+        .expect("valid search scope");
+    search_discovered_skills(skills, &query, search_content)
+}
+
+fn skill_query_arguments(query: &str, search_content: bool) -> CborValue {
+    CborValue::Map(vec![
+        (
+            CborValue::Text("query".to_owned()),
+            CborValue::Text(query.to_owned()),
+        ),
+        (
+            CborValue::Text("search_content".to_owned()),
+            CborValue::Bool(search_content),
+        ),
+    ])
 }
 
 /// Exercises model search and bounded loading against the real packaged guide,
@@ -380,7 +508,7 @@ fn installed_guide_search_and_load(
         (description_query, false),
         (content_query, true),
     ] {
-        let outcome = search_discovered_skills(&skills, &[query.to_lowercase()], content);
+        let outcome = search_skill_query_for_test(&skills, query, content);
         assert_eq!(
             outcome.auto_load_name.as_deref(),
             Some(skills[0].name.as_str())
@@ -427,17 +555,17 @@ fn context_live_skill_body_recovery_does_not_resample_visibility() {
         source,
     }];
     for query in ["frozen-visible", "sampled"] {
-        let outcome = search_discovered_skills(&skills, &[query.to_owned()], false);
+        let outcome = search_skill_query_for_test(&skills, query, false);
         assert_eq!(outcome.auto_load_name.as_deref(), Some("frozen-visible"));
     }
-    let outcome = search_discovered_skills(&skills, &["needle".to_owned()], true);
+    let outcome = search_skill_query_for_test(&skills, "needle", true);
     assert_eq!(outcome.auto_load_name.as_deref(), Some("frozen-visible"));
     let raw = "---\ninvalid: [\nRAW NEEDLE";
     skills[0].source = InternalSkillSource::BuiltIn {
         content: raw.into(),
     };
     for (query, hits) in [("needle", 1), ("absent", 0)] {
-        let outcome = search_discovered_skills(&skills, &[query.to_owned()], true);
+        let outcome = search_skill_query_for_test(&skills, query, true);
         assert_eq!(outcome.total_matches, hits);
         assert_eq!(outcome.frontmatter_warnings.len(), 1);
     }
@@ -451,7 +579,7 @@ fn context_live_skill_body_recovery_does_not_resample_visibility() {
         content: "---\nname: [bad]\ndescription: live\nuser-invocable: maybe\n---\nSCALAR NEEDLE"
             .into(),
     };
-    let outcome = search_discovered_skills(&skills, &["needle".to_owned()], true);
+    let outcome = search_skill_query_for_test(&skills, "needle", true);
     assert_eq!(outcome.auto_load_name.as_deref(), Some("frozen-visible"));
     assert!(
         outcome
@@ -1658,7 +1786,7 @@ fn truncated_skill_search_uses_standard_success_status() {
         })
         .collect();
     let (result, display) = skill_search_result(
-        &["common".to_owned()],
+        &SkillSearchQuery::parse("common").expect("valid query"),
         false,
         SkillSearchOutcome {
             frontmatter_warnings: Vec::new(),
@@ -1684,7 +1812,7 @@ fn truncated_skill_search_uses_standard_success_status() {
 fn skill_search_guidance_matches_content_search_branch() {
     for (search_content, suggests_content_search) in [(false, true), (true, false)] {
         let (result, _) = skill_search_result(
-            &["missing".to_owned()],
+            &SkillSearchQuery::parse("missing").expect("valid query"),
             search_content,
             SkillSearchOutcome {
                 frontmatter_warnings: Vec::new(),
@@ -1720,7 +1848,7 @@ fn skill_query_rejects_whitespace_without_echoing_raw_input() {
             CborValue::Text(raw_query.to_owned()),
         )]);
 
-        let err = extract_skill_search_queries(&args).expect_err("empty normalized query");
+        let err = extract_skill_search_query(&args).expect_err("empty normalized query");
 
         assert_eq!(err, "query must include at least one non-empty term");
         assert!(!err.contains(raw_query));
@@ -1730,7 +1858,9 @@ fn skill_query_rejects_whitespace_without_echoing_raw_input() {
         CborValue::Text("tau-tool-verification".to_owned()),
     )]);
     assert_eq!(
-        extract_skill_search_queries(&args).expect("hyphenated exact name"),
+        extract_skill_search_query(&args)
+            .expect("hyphenated exact name")
+            .terms,
         vec!["tau-tool-verification"]
     );
 }

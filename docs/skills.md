@@ -147,19 +147,19 @@ The agent calls `skill` with a `query` string:
 { "query": "rust style" }
 ```
 
-Tau lowercases and deduplicates query terms. Punctuation separates terms, except hyphens inside skill names are preserved.
+Tau lowercases and deduplicates query terms. Punctuation separates terms, except hyphens inside skill names are preserved. A standalone `name-` or `name-*` searches only skill names starting with `name-`; `*` is not a general wildcard.
 
-Search uses the target agent's frozen snapshot with OR semantics: a skill matches
+Keyword search uses the target agent's frozen snapshot with OR semantics: a skill matches
 if any query term matches its name or description. Hits are sorted by
 `matched_terms` descending, then by name. `matched_terms` is the number of
 distinct query terms that matched, not an occurrence count.
 
-By default, Tau does not read skill bodies during search. `search_content: true` also searches the first 64 KiB of the skill file after stripping frontmatter from that prefix.
+By default, Tau does not read skill bodies during search. For keyword queries, `search_content: true` also searches the first 64 KiB of the skill file after stripping frontmatter from that prefix.
 
 If the query is unambiguous, Tau returns `name`, `description`, full available `content` with frontmatter stripped, and truncation metadata:
 
 - exactly one matching skill was found; or
-- the query has one term and one match has exactly that skill name, even if other skills also matched.
+- the whole query matches a skill name, ignoring case and surrounding whitespace, even if other skills also matched.
 
 Otherwise Tau returns matching skill names, descriptions, `matched_terms`, `matched_fields`, and guidance. For ambiguous results, the agent should usually call `skill` again with only the exact skill name. If searching again, use a more distinctive term; adding generic terms may not narrow results because search uses OR semantics.
 
