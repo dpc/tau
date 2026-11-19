@@ -365,7 +365,10 @@ impl Serialize for ProviderResponseFinishedProjection<'_> {
             state.serialize_field("context_limit_telemetry", telemetry)?;
         }
         if recovery_disposition != &tau_proto::ContextRecoveryDisposition::default() {
-            state.serialize_field("recovery_disposition", recovery_disposition)?;
+            state.serialize_field(
+                "recovery_disposition",
+                &recovery_disposition.without_delivery_digest(),
+            )?;
         }
         if output_length_disposition != &tau_proto::OutputLengthDisposition::default() {
             state.serialize_field("output_length_disposition", output_length_disposition)?;

@@ -513,11 +513,19 @@ impl io::Write for EncodedSizeLimit {
     }
 }
 
-fn protocol_message_fits(message: &HarnessOutputMessage) -> bool {
+/// The counting writer is the only source of `FileTooLarge`. A serialization
+/// failure is not evidence that rebuilding a smaller context could help.
+fn check_protocol_message_size(
+    message: &impl serde::Serialize,
+) -> Result<(), tau_proto::EncodeError> {
     let mut encoded_size = EncodedSizeLimit {
         remaining: tau_proto::MAX_SEMANTIC_MESSAGE_BYTES,
     };
-    tau_proto::encode_message(&mut encoded_size, message).is_ok()
+    tau_proto::encode_message(&mut encoded_size, message)
+}
+
+fn protocol_message_fits(message: &HarnessOutputMessage) -> bool {
+    check_protocol_message_size(message).is_ok()
 }
 
 /// A durable terminal must fit both live delivery (with harness attribution)
@@ -1695,6 +1703,7 @@ mod message_pending;
 mod notification_delivery;
 mod operator_agent_unload;
 mod output_length_continuation_reducer;
+mod oversized_delivery;
 mod passive_context;
 mod peer_messaging;
 mod peer_reports;

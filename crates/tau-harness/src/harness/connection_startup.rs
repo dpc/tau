@@ -620,6 +620,13 @@ impl Harness {
             HarnessCommand::SemanticPersistenceActivationRetry => {
                 self.retry_capacity_rejected_activations();
             }
+            HarnessCommand::ResumeLocalCapacityRetreat {
+                cid,
+                incarnation,
+                prompt_id,
+            } => {
+                self.resume_local_capacity_retreat(&cid, incarnation, &prompt_id);
+            }
             HarnessCommand::ConnectExtension(command) => self.connect_extension(*command)?,
             HarnessCommand::ExternalMessageToolCompleted(command) => {
                 let current_attempt = self

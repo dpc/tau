@@ -44,6 +44,12 @@ pub(crate) enum HarnessCommand {
     SemanticPersistenceProgress,
     /// Retry exact ordinary activations after the recovery observation returns.
     SemanticPersistenceActivationRetry,
+    /// Continue a committed pre-send rejection on a fresh event-loop stack.
+    ResumeLocalCapacityRetreat {
+        cid: tau_proto::AgentId,
+        incarnation: u64,
+        prompt_id: tau_proto::AgentPromptId,
+    },
     /// Install a spawned extension connection and release its reader.
     ConnectExtension(Box<ExtensionConnectCommand>),
     /// Complete an asynchronous external message tool delivery attempt.

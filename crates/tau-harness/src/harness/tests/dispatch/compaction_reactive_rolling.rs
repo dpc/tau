@@ -384,6 +384,66 @@ fn append_capacity_history(h: &mut Harness, cid: &AgentId, text: &str) {
     );
 }
 
+/// Actual (not provider-reported) CBOR overflow authorizes one compaction;
+/// its oversized whole-history delivery retreats to a closed prefix and the
+/// resumed inference still contains the excluded suffix.
+#[test]
+fn oversized_delivery_recovers_real_history_without_losing_suffix() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("start");
+    enable_backend_capacity_compaction(&mut h);
+    let cid = ensure_test_user_agent(&mut h);
+    let half = tau_proto::MAX_SEMANTIC_MESSAGE_BYTES as usize / 2;
+    append_capacity_history(&mut h, &cid, &"a".repeat(half));
+    append_capacity_history(&mut h, &cid, &"b".repeat(half));
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("preserved activation".into()))
+        .expect("inference");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut served = 0;
+    while h.provider_runtime.pending_prompts.is_empty() {
+        let event = h
+            .runtime_io
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("strict-prefix wake");
+        let event = h.expand_component_ingress_wake(event);
+        h.handle_runtime_event(event, &mut served)
+            .expect("live harness");
+    }
+    let live_prompt = |h: &Harness| {
+        let id = h
+            .provider_runtime
+            .pending_prompts
+            .keys()
+            .next()
+            .expect("sent prompt");
+        h.read_agent_prompt_created(&h.session_runtime.current_session_id, id)
+            .expect("materialized")
+    };
+    let compact = live_prompt(&h);
+    assert_eq!(
+        compact.operation,
+        tau_proto::PromptOperation::StandaloneCompaction
+    );
+    h.handle_provider_response_finished(provider_text_response(
+        &compact.agent_prompt_id,
+        compact.agent_id.clone(),
+        "small summary",
+    ))
+    .expect("summary");
+    let resumed = live_prompt(&h);
+    assert_eq!(resumed.operation, tau_proto::PromptOperation::Inference);
+    let resumed_context = serde_json::to_string(&resumed.context).expect("resumed context");
+    for marker in ["small summary", "bbbbbbbb", "preserved activation"] {
+        assert!(resumed_context.contains(marker), "missing {marker}");
+    }
+    let events = event_log_events(&h);
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::ProviderResponseFinished(r)
+        if matches!(r.recovery_disposition, tau_proto::ContextRecoveryDisposition::OversizedDeliveryCompactionPlanned(_)))).count(), 1);
+    assert!(events.iter().any(|e| matches!(e, Event::AgentStandaloneCompactionFailed(f)
+        if f.reason == tau_proto::StandaloneCompactionFailureReason::MessageTooLarge && f.context_retreat.is_some())));
+}
+
 /// Without a byte cap, the first attempt includes all eligible current input,
 /// rather than protecting the activation or an obsolete original target.
 #[test]

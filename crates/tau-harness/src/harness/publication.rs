@@ -1264,6 +1264,16 @@ impl Harness {
         &mut self,
         agent_prompt_id: &AgentPromptId,
     ) -> Option<AgentId> {
+        self.dispose_undelivered_prompt(agent_prompt_id, false)
+    }
+
+    /// Undo the unsent attempt without dropping an exact cancellation owner
+    /// that must arbitrate an already selected recovery terminal.
+    pub(super) fn dispose_undelivered_prompt(
+        &mut self,
+        agent_prompt_id: &AgentPromptId,
+        retain_cancel_owner: bool,
+    ) -> Option<AgentId> {
         self.release_provider_attempt_tracking(agent_prompt_id);
         self.prompt_coordination
             .prompt_runtime
@@ -1332,7 +1342,8 @@ impl Harness {
                 counts.requests = counts.requests.saturating_sub(1);
             }
         }
-        if let Some(cid) = cid.as_ref()
+        if !retain_cancel_owner
+            && let Some(cid) = cid.as_ref()
             && let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid)
         {
             if conv.dispatch.in_flight_prompt.as_ref() == Some(agent_prompt_id) {
@@ -1482,6 +1493,7 @@ impl Harness {
                 self.terminalize_undelivered_owned_dispatch(
                     &cid,
                     format!("provider prompt was not sent: {reason}"),
+                    None,
                 );
             } else {
                 self.set_agent_turn_state(&cid, AgentTurnState::Idle);
@@ -3118,16 +3130,25 @@ impl Harness {
                 );
                 return;
             };
-            let provider_frame = peer_context.live_delivery(recorded_at, execution_event);
-            if !protocol_message_fits(&provider_frame) {
-                self.fail_prompt_dispatch_continuation(
-                    sync_head_for.as_ref(),
-                    &format!(
-                        "encoded provider prompt exceeds the {} byte protocol limit; \
-                         no model request was made; use a fresh bounded agent context",
-                        tau_proto::MAX_SEMANTIC_MESSAGE_BYTES,
-                    ),
-                );
+            let mut provider_frame = peer_context.live_delivery(recorded_at, execution_event);
+            if let Err(error) = check_protocol_message_size(&provider_frame) {
+                if matches!(error, tau_proto::EncodeError::Io(e) if e.kind() == io::ErrorKind::FileTooLarge)
+                {
+                    let authority = sync_head_for
+                        .as_ref()
+                        .and_then(ConversationHeadSync::prompt_dispatch)
+                        .expect("directed delivery requires prompt authority");
+                    self.reject_oversized_provider_delivery(
+                        &sync_head_for.as_ref().expect("authorized sync").cid,
+                        authority,
+                        &mut provider_frame,
+                    );
+                } else {
+                    self.fail_prompt_dispatch_continuation(
+                        sync_head_for.as_ref(),
+                        "provider prompt could not be encoded; no model request was made",
+                    );
+                }
                 return;
             }
             if let Event::AgentPromptCreated(prompt) = &event {

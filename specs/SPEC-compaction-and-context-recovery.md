@@ -201,6 +201,15 @@ not claim token overflow or invent usage. Accepted semantic output revokes recov
 authority, including private compact output discarded before terminal delivery.
 Neither local size rejection nor 1009 authorizes an unchanged-request retry.
 
+Before provider dispatch, the harness may also establish size rejection from
+the actual encoded directed delivery. No model request or usage is attributed
+to that rejection. If even a history-free ordinary envelope exceeds admission,
+automatic compaction cannot repair it. Otherwise the same recovery rules
+apply, with one additional stop: if a successful reactive compaction leaves
+the effective oversized ordinary input identical to the input that authorized
+it, do not schedule another automatic summary. Equal byte counts alone are
+not identity. This stop survives replay and does not block manual compaction.
+
 UI, self, cross-agent, and automatic standalone compaction initially select the
 whole eligible provider-closed window: the installed summary, remaining
 conversation, and newly committed eligible inputs. A cut never splits a

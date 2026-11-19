@@ -2074,7 +2074,23 @@ impl Harness {
         cid: &AgentId,
         reducer: CommittedStandaloneContextRejection,
     ) {
-        let CommittedStandaloneContextRejection { response, source } = reducer;
+        let CommittedStandaloneContextRejection {
+            response,
+            source,
+            yield_before_retreat,
+        } = reducer;
+        if yield_before_retreat {
+            let _ = self.runtime_io.tx.send(HarnessEvent::Command(
+                HarnessCommand::ResumeLocalCapacityRetreat {
+                    cid: cid.clone(),
+                    incarnation: self.agent_runtime.agent_registry.agents[cid]
+                        .identity
+                        .runtime_incarnation,
+                    prompt_id: response.agent_prompt_id.clone(),
+                },
+            ));
+            return;
+        }
         self.fail_standalone_compaction(
             cid,
             &response,
@@ -2275,6 +2291,7 @@ impl Harness {
                 response,
                 Some(AgentPublishCompletion::StandaloneContextRejection {
                     reducer: CommittedStandaloneContextRejection {
+                        yield_before_retreat: false,
                         response: Box::new(retained_response),
                         source: source.cloned(),
                     },
@@ -4856,9 +4873,7 @@ impl Harness {
             .agents
             .get(cid)
             .is_some_and(|agent| !agent.turn.lifecycle_notification_only_turn);
-        if response.recovery_disposition
-            != tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned
-        {
+        if !response.recovery_disposition.plans_compaction() {
             match self.classify_side_conversation_terminal(SideConversationTerminalClassification {
                 cid,
                 response: &response,

@@ -482,8 +482,7 @@ impl Harness {
                     )
             });
         if cancellation_owns_output_length_terminal
-            && response.recovery_disposition
-                == tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned
+            && response.recovery_disposition.plans_compaction()
             && response.output_length_disposition == tau_proto::OutputLengthDisposition::None
             && let Some(owner) =
                 self.agent_runtime
@@ -4298,7 +4297,7 @@ impl Harness {
                     &cid,
                     response.agent_prompt_id.clone(),
                     tau_proto::AgentWatchProviderState::TerminalError {
-                        failure_kind: tau_proto::ProviderFailureKind::Unknown,
+                        failure_kind: response.failure_kind.unwrap_or(tau_proto::ProviderFailureKind::Unknown),
                         attempt: 1,
                     },
                 );

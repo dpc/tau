@@ -2050,6 +2050,33 @@ impl AgentTree {
         })
     }
 
+    /// Matches only the failed ordinary input that authorized the successful
+    /// compaction behind this checkpoint, including strict-prefix retreats.
+    pub fn repeats_oversized_delivery(
+        &self,
+        prompt: &tau_proto::AgentPromptId,
+        digest: [u8; 32],
+    ) -> bool {
+        let Some(id) = self
+            .inference_dispatches
+            .get(prompt)
+            .and_then(|dispatch| dispatch.checkpoint.transaction_id.as_ref())
+        else {
+            return false;
+        };
+        let Some(source) = self.reactive_compaction_source_prompt(id) else {
+            return false;
+        };
+        self.inference_dispatches
+            .get(source)
+            .is_some_and(|dispatch| {
+                dispatch.recovery_disposition
+                    == tau_proto::ContextRecoveryDisposition::OversizedDeliveryCompactionPlanned(
+                        digest,
+                    )
+            })
+    }
+
     /// Returns recovery state for the latest durable inference checkpoint.
     #[must_use]
     pub fn inference_dispatch_recovery(&self) -> Option<InferenceDispatchRecovery> {
@@ -2057,7 +2084,11 @@ impl AgentTree {
         let dispatch = self.inference_dispatches.get(prompt_id)?;
         let checkpoint = &dispatch.checkpoint;
         match (dispatch.finished, &dispatch.recovery_disposition) {
-            (true, tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned) => {
+            (
+                true,
+                tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned
+                | tau_proto::ContextRecoveryDisposition::OversizedDeliveryCompactionPlanned(_),
+            ) => {
                 let claimed = self.compaction_transactions.values().any(|transaction| {
                     matches!(
                         &transaction.started.trigger,
@@ -2156,8 +2187,7 @@ impl AgentTree {
                     .is_some_and(|failed| {
                         failed.agent_prompt_id == previous.checkpoint.agent_prompt_id
                     });
-            let reactive = previous.recovery_disposition
-                == tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned;
+            let reactive = previous.recovery_disposition.plans_compaction();
             let compaction_link = checkpoint.transaction_id.is_some()
                 && self.inference_checkpoint_allows_interrupted_retry(checkpoint)
                 && previous.finished
@@ -3888,8 +3918,7 @@ impl AgentTree {
                             response.output_length_disposition,
                             tau_proto::OutputLengthDisposition::ContinuationTerminal { .. }
                         )
-                        || response.recovery_disposition
-                            == tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned)
+                        || response.recovery_disposition.plans_compaction())
                         && self
                             .output_length_lineage_owner_for_prompt(&response.agent_prompt_id)
                             .is_some()
@@ -6153,8 +6182,7 @@ impl AgentTree {
             };
             let checkpoint = &dispatch.checkpoint;
             if !dispatch.finished
-                || dispatch.recovery_disposition
-                    != tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned
+                || !dispatch.recovery_disposition.plans_compaction()
                 || checkpoint.operation != tau_proto::PromptOperation::Inference
                 || checkpoint.model != started.model
                 || !self.active_provider_window_contains(head, started.cut)
@@ -6686,9 +6714,7 @@ impl AgentTree {
             return None;
         };
         let failed = self.inference_dispatches.get(failed_agent_prompt_id)?;
-        if failed.recovery_disposition
-            != tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned
-        {
+        if !failed.recovery_disposition.plans_compaction() {
             return None;
         }
         failed.checkpoint.output_length_continuation.clone()
@@ -7904,8 +7930,7 @@ impl AgentTree {
         // Planned recovery cannot also settle or continue an output-length
         // owner. A growth stop grants no recovery authority: its error terminal
         // must still settle that owner under the validation below.
-        if response.recovery_disposition
-            == tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned
+        if response.recovery_disposition.plans_compaction()
             && response.output_length_disposition != tau_proto::OutputLengthDisposition::None
         {
             return Err(AgentEventValidationError::new(
@@ -8072,9 +8097,17 @@ impl AgentTree {
                 }
             }
         }
-        if response.recovery_disposition
-            == tau_proto::ContextRecoveryDisposition::ReactiveCompactionPlanned
+        if let tau_proto::ContextRecoveryDisposition::OversizedDeliveryCompactionPlanned(digest) =
+            response.recovery_disposition
+            && (response.failure_kind
+                != Some(tau_proto::ProviderFailureKind::EncodedMessageTooLarge)
+                || self.repeats_oversized_delivery(&response.agent_prompt_id, digest))
         {
+            return Err(AgentEventValidationError::new(
+                "local capacity recovery requires a new oversized input",
+            ));
+        }
+        if response.recovery_disposition.plans_compaction() {
             let eligible_checkpoint = self
                 .inference_dispatches
                 .get(&response.agent_prompt_id)

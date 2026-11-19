@@ -13,6 +13,44 @@ use super::*;
 mod tool_backing;
 use tool_backing::{RankedBacking, select_backing, select_ordinary_backings};
 
+/// No provider received this prompt. Preserve the exact local failure without
+/// attributing response identity, usage, or any billable work to the provider.
+pub(super) fn undelivered_response(
+    agent_prompt_id: AgentPromptId,
+    agent_id: AgentId,
+    originator: tau_proto::PromptOriginator,
+    message: String,
+    kind: tau_proto::ProviderFailureKind,
+) -> ProviderResponseFinished {
+    ProviderResponseFinished {
+        agent_prompt_id,
+        agent_id,
+        originator,
+        output_items: Vec::new(),
+        stop_reason: ProviderStopReason::Error,
+        error: Some(message),
+        failure_kind: Some(kind),
+        context_limit_telemetry: None,
+        interrupted_retry: false,
+        streamed_tool_items: Vec::new(),
+        final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
+        recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
+        output_length_disposition: tau_proto::OutputLengthDisposition::None,
+        usage: None,
+        compaction_original_input_tokens: None,
+        compaction_output_tokens: None,
+        compaction_input_bytes: None,
+        backend: None,
+        provider_attempt: Default::default(),
+        provider_response_id: None,
+        ws_pool_delta: None,
+        error_category: None,
+        automatic_compaction_decision: None,
+        estimated_api_cost_rates: None,
+        estimated_api_cost_increment: None,
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static DISPATCH_PROVIDER_SORT_COUNT: std::cell::Cell<usize> =
@@ -905,7 +943,7 @@ impl Harness {
             || "checkpoint has no provider-qualified model".to_owned(),
             |model| format!("checkpointed model `{model}` is unavailable"),
         );
-        self.terminalize_undelivered_owned_dispatch(cid, message);
+        self.terminalize_undelivered_owned_dispatch(cid, message, None);
     }
 
     /// Terminalizes an owned request that never reached a provider, preserving
@@ -914,6 +952,7 @@ impl Harness {
         &mut self,
         cid: &AgentId,
         message: String,
+        prepared_response: Option<ProviderResponseFinished>,
     ) {
         if self.terminalize_output_length_before_prompt_start(cid, message.clone()) {
             return;
@@ -964,34 +1003,17 @@ impl Harness {
                             outer_turn_finish_owed: true,
                         }
                     });
-                Event::ProviderResponseFinished(ProviderResponseFinished {
-                    compaction_input_bytes: None,
-                    error_category: None,
-                    automatic_compaction_decision: None,
-                    estimated_api_cost_rates: None,
-                    estimated_api_cost_increment: None,
-
-                    agent_prompt_id: agent_prompt_id.clone(),
-                    agent_id,
-                    output_items: Vec::new(),
-                    stop_reason: ProviderStopReason::Error,
-                    error: Some(message),
-                    failure_kind: Some(tau_proto::ProviderFailureKind::Unknown),
-                    context_limit_telemetry: None,
-                    interrupted_retry: false,
-                    streamed_tool_items: Vec::new(),
-                    final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
-                    recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
-                    output_length_disposition,
-                    originator,
-                    usage: None,
-                    compaction_original_input_tokens: None,
-                    compaction_output_tokens: None,
-                    backend: None,
-                    provider_attempt: Default::default(),
-                    provider_response_id: None,
-                    ws_pool_delta: None,
-                })
+                let mut response = prepared_response.unwrap_or_else(|| {
+                    undelivered_response(
+                        agent_prompt_id.clone(),
+                        agent_id,
+                        originator,
+                        message,
+                        tau_proto::ProviderFailureKind::Unknown,
+                    )
+                });
+                response.output_length_disposition = output_length_disposition;
+                Event::ProviderResponseFinished(response)
             }),
             _ => None,
         };

@@ -13,6 +13,7 @@
 //! `SPEC-tau-proto-provider-updates`.
 
 use std::collections::HashSet;
+mod canonical_recovery_fields;
 use std::fmt;
 use std::num::{NonZeroU8, NonZeroU32};
 
@@ -6666,6 +6667,27 @@ pub enum ContextRecoveryDisposition {
     /// Renewed capacity need stopped recursion because the preceding accepted
     /// replacement grew in the provider's ordinary-input byte encoding.
     CompactionGrowthStopped,
+    /// A local, unsent oversized delivery authorized compaction. Its digest
+    /// identifies effective ordinary input, not transport/attempt identity.
+    #[serde(skip)]
+    OversizedDeliveryCompactionPlanned([u8; 32]),
+}
+
+impl ContextRecoveryDisposition {
+    /// Disposition visible to observers independently of private loop evidence.
+    pub const fn without_delivery_digest(self) -> Self {
+        match self {
+            Self::OversizedDeliveryCompactionPlanned(_) => Self::ReactiveCompactionPlanned,
+            other => other,
+        }
+    }
+    /// Whether the failed inference owes a uniquely correlated compact start.
+    pub fn plans_compaction(self) -> bool {
+        matches!(
+            self,
+            Self::ReactiveCompactionPlanned | Self::OversizedDeliveryCompactionPlanned(_)
+        )
+    }
 }
 
 /// Harness-authored disposition for an output-length terminal.
@@ -7022,7 +7044,7 @@ impl From<ProviderResponseFinished> for ProviderResponseFinishedReport {
             failure_kind: response.failure_kind,
             error_category: response.error_category,
             context_limit_telemetry: response.context_limit_telemetry,
-            recovery_disposition: response.recovery_disposition,
+            recovery_disposition: response.recovery_disposition.without_delivery_digest(),
             output_length_disposition: response.output_length_disposition,
             provider_attempt: response.provider_attempt,
             automatic_compaction_decision: response.automatic_compaction_decision,
@@ -7127,7 +7149,7 @@ pub struct ProviderResponseFinished {
     /// Harness-authored recovery decision on canonical responses. Provider
     /// reports may carry an untrusted value, which the terminal pipeline
     /// discards and rederives before canonical publication.
-    #[serde(default, skip_serializing_if = "ContextRecoveryDisposition::is_none")]
+    #[serde(flatten, with = "canonical_recovery_fields")]
     pub recovery_disposition: ContextRecoveryDisposition,
     /// Harness-owned output-length continuation decision. Provider reports may
     /// carry an untrusted value, which the terminal pipeline clears and

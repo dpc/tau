@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 28.3 qualifies a planned recovery on a canonical terminal with an
+optional digest of the oversized ordinary input rejected before delivery.
+Older subscribers still see the existing planned disposition and ignore the
+digest. Provider reports cannot author this proof.
+
 Protocol 28.2 retires the optional standalone historical byte budget in
 provider model metadata. Older harnesses can read declarations without it;
 newer harnesses ignore the old field and send the full provider-closed history

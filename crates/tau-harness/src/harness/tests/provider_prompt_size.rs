@@ -143,6 +143,171 @@ fn provider_prompt_encoded_boundary_includes_complete_envelope() {
     assert!(super::super::protocol_message_fits(&frame(prompt)));
 }
 
+fn recoverable_oversized_prompt(h: &mut Harness) -> (AgentId, AgentPromptCreated) {
+    super::dispatch::enable_remote_compaction_for_test_model(h);
+    let info = h
+        .provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("test model");
+    info.supports_compaction = false;
+    info.supports_standalone_compaction = true;
+    info.standalone_compaction_threshold = None;
+    let cid = ensure_test_user_agent(h);
+    let mut first = park_prompt(h, &cid);
+    let block = tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {
+        items: vec![tau_proto::ContextItem::Message(tau_proto::MessageItem {
+            role: tau_proto::ContextRole::User,
+            phase: None,
+            responses_raw_json: None,
+            content: vec![tau_proto::ContentPart::Text {
+                text: "x".repeat(tau_proto::MAX_SEMANTIC_MESSAGE_BYTES as usize),
+            }],
+        })],
+    });
+    first.context.blocks.push(block);
+    (cid, first)
+}
+
+/// A cancellation while local recovery's exact terminal is parked must still
+/// own the rejected attempt and preclude any paid compact execution.
+#[test]
+fn oversized_delivery_cancel_parked_reactive_terminal() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let (cid, first) = recoverable_oversized_prompt(&mut h);
+    h.runtime_io
+        .publication
+        .interceptors
+        .replace_for_connection(
+            &crate::test_connection_id("size-interceptor"),
+            crate::test_extension_name("size-interceptor"),
+            vec![EventSelector::Exact(
+                tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
+            )],
+            InterceptionPriority::new(0),
+        );
+    release_prompt(&mut h, first.clone());
+    h.handle_cancel_prompt(
+        crate::harness::harness_connection_id(),
+        &tau_proto::UiCancelPrompt {
+            session_id: first.session_id.clone(),
+            target_agent_id: Some(first.agent_id.clone()),
+            agent_prompt_id: Some(first.agent_prompt_id.clone()),
+        },
+    );
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_cancel
+            .is_some()
+    );
+    h.handle_extension_event(
+        "size-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release terminal");
+    assert!(h.provider_runtime.pending_prompts.is_empty());
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_cancel
+            .is_none()
+    );
+    assert!(event_log_events(&h).iter().all(|e| !matches!(e, Event::AgentPromptCreated(p) if p.operation == tau_proto::PromptOperation::StandaloneCompaction)));
+}
+
+/// The exact same effective input after a successful summary must not buy
+/// another summary. An equal-length but changed input remains eligible.
+#[test]
+fn oversized_delivery_recurrence_compares_input_not_size_or_attempt_id() {
+    for changed in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let (_, mut first) = recoverable_oversized_prompt(&mut h);
+        release_prompt(&mut h, first.clone());
+        let parked = |h: &Harness| match &h
+            .runtime_io
+            .publication
+            .pending_intercept
+            .as_ref()
+            .expect("parked")
+            .event
+        {
+            Event::AgentPromptCreated(prompt) => prompt.clone(),
+            _ => panic!("expected materialized prompt"),
+        };
+        let compact = parked(&h);
+        assert_eq!(
+            compact.operation,
+            tau_proto::PromptOperation::StandaloneCompaction
+        );
+        release_prompt(&mut h, compact.clone());
+        h.handle_provider_response_finished(super::dispatch::provider_text_response(
+            &compact.agent_prompt_id,
+            compact.agent_id.clone(),
+            "summary",
+        ))
+        .expect("summary");
+        let resumed = parked(&h);
+        assert_eq!(resumed.operation, tau_proto::PromptOperation::Inference);
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(first.agent_id.as_str())
+            .expect("journal");
+        let bytes = tau_proto::encode_message_to_vec(&records).expect("encode journal events");
+        let records: Vec<tau_core::PersistedAgentEvent> =
+            tau_proto::decode_message_from_slice(&bytes).expect("cold records");
+        let cold = tau_core::AgentTree::from_events(first.agent_id.clone(), &records);
+        let terminal = records
+            .iter()
+            .find_map(|record| match &record.event {
+                Event::ProviderResponseFinished(r)
+                    if r.agent_prompt_id == first.agent_prompt_id =>
+                {
+                    Some(r)
+                }
+                _ => None,
+            })
+            .expect("canonical rejection");
+        let tau_proto::ContextRecoveryDisposition::OversizedDeliveryCompactionPlanned(digest) =
+            terminal.recovery_disposition
+        else {
+            panic!("missing local proof")
+        };
+        assert!(cold.repeats_oversized_delivery(&resumed.agent_prompt_id, digest));
+        #[derive(serde::Deserialize)]
+        struct LegacyTerminal {
+            recovery_disposition: String,
+        }
+        let old: LegacyTerminal = tau_proto::decode_message_from_slice(
+            &tau_proto::encode_message_to_vec(terminal).expect("wire terminal"),
+        )
+        .expect("older reader");
+        assert_eq!(old.recovery_disposition, "reactive_compaction_planned");
+        first.agent_prompt_id = resumed.agent_prompt_id.clone();
+        if changed {
+            first.system_prompt.replace_range(0..1, "Z");
+        }
+        release_prompt(&mut h, first);
+        let events = event_log_events(&h);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::AgentStandaloneCompactionStarted(_)))
+                .count(),
+            if changed { 2 } else { 1 }
+        );
+        if !changed {
+            assert!(events.iter().any(|e| matches!(e, Event::ProviderResponseFinished(r)
+                if r.agent_prompt_id == resumed.agent_prompt_id && r.error.as_deref().is_some_and(|s| s.contains("unchanged")))));
+        }
+    }
+}
+
 /// Both accumulated typed images and non-image prompt data must fail only their
 /// exact dispatch, without retrying, charging usage, or losing the transcript.
 #[test]
@@ -213,7 +378,7 @@ fn oversized_provider_prompts_settle_without_killing_shared_transport() {
         );
         assert_eq!(
             failure.failure_kind,
-            Some(tau_proto::ProviderFailureKind::Unknown)
+            Some(tau_proto::ProviderFailureKind::EncodedMessageTooLarge)
         );
         assert!(failure.usage.is_none());
         assert!(failure.output_items.is_empty());
@@ -626,6 +791,15 @@ fn oversized_provider_prompt_after_tool_result_settles_once() {
 /// through backpressure, and never charge or send a compact request.
 #[test]
 fn oversized_provider_compaction_retains_one_local_failure() {
+    check_oversized_provider_compaction(false);
+}
+
+#[test]
+fn oversized_provider_compaction_cancel_before_retreat_wake() {
+    check_oversized_provider_compaction(true);
+}
+
+fn check_oversized_provider_compaction(cancel: bool) {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     super::dispatch::enable_remote_compaction_for_test_model(&mut h);
@@ -698,12 +872,70 @@ fn oversized_provider_compaction_retains_one_local_failure() {
         h.session_runtime.current_session_state.token_usage,
         usage_before
     );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut served = 0;
+    let expected = if cancel {
+        h.runtime_io
+            .publication
+            .interceptors
+            .replace_for_connection(
+                &crate::test_connection_id("size-interceptor"),
+                crate::test_extension_name("size-interceptor"),
+                vec![EventSelector::Exact(
+                    tau_proto::EventName::AGENT_STANDALONE_COMPACTION_FAILED,
+                )],
+                InterceptionPriority::new(0),
+            );
+        h.handle_cancel_prompt(
+            crate::harness::harness_connection_id(),
+            &tau_proto::UiCancelPrompt {
+                session_id: h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(cid.clone()),
+                agent_prompt_id: Some(prompt_id.clone()),
+            },
+        );
+        let incarnation = h.agent_runtime.agent_registry.agents[&cid]
+            .identity
+            .runtime_incarnation;
+        h.resume_local_capacity_retreat(&cid, incarnation, &prompt_id);
+        assert!(
+            matches!(h.runtime_io.publication.pending_intercept.as_ref().map(|parked| &parked.event),
+            Some(Event::AgentStandaloneCompactionFailed(f)) if f.reason == tau_proto::StandaloneCompactionFailureReason::Cancelled)
+        );
+        h.handle_extension_event(
+            "size-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("release cancellation");
+        assert!(
+            h.runtime_io.publication.pending_intercept.is_none(),
+            "wake queued a competing standalone outcome"
+        );
+        tau_proto::StandaloneCompactionFailureReason::Cancelled
+    } else {
+        tau_proto::StandaloneCompactionFailureReason::ContextIrreducible
+    };
+    while !event_log_events(&h).iter().any(|event| {
+        matches!(event,
+        Event::AgentStandaloneCompactionFailed(f) if f.transaction_id == transaction_id)
+    }) {
+        let event = h
+            .runtime_io
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("local rejection wake");
+        let event = h.expand_component_ingress_wake(event);
+        h.handle_runtime_event(event, &mut served)
+            .expect("live harness");
+    }
     assert_eq!(
         event_log_events(&h)
             .iter()
             .filter(|event| matches!(event,
         Event::AgentStandaloneCompactionFailed(failed) if failed.transaction_id == transaction_id
-            && failed.reason == tau_proto::StandaloneCompactionFailureReason::RouteFailed))
+            && failed.reason == expected))
             .count(),
         1
     );

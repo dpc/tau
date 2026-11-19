@@ -20,6 +20,8 @@ pub(crate) struct EagerStandaloneCompactionTerminal<'a> {
 /// provider rejection commits.
 #[derive(Clone)]
 pub(crate) struct CommittedStandaloneContextRejection {
+    /// Local pre-send rejection can recursively reject its own successor.
+    pub(super) yield_before_retreat: bool,
     /// Exact canonical response used to derive the post-commit failure.
     pub(super) response: Box<ProviderResponseFinished>,
     /// Provider connection retained for derived-failure attribution.
