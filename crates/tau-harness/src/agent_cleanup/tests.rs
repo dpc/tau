@@ -312,9 +312,9 @@ fn recent_journal_mtime_preserves_old_semantic_timestamp() {
     assert!(temp.path().join("agents/recent-journal").exists());
 }
 
-/// Corrupt checkpoint JSON cannot become deletion authority.
+/// Unreadable checkpoint formats do not pin an old, unused journal.
 #[test]
-fn corrupt_checkpoint_preserves_candidate() {
+fn corrupt_checkpoint_does_not_pin_candidate() {
     let temp = TempDir::new().expect("temp state");
     write_old_agent(temp.path(), "corrupt-agent");
     path_std_fs::write(
@@ -330,8 +330,8 @@ fn corrupt_checkpoint_preserves_candidate() {
         SystemTime::now() + Duration::from_secs(60),
     );
 
-    assert_eq!(summary.skipped_invalid, 1);
-    assert!(temp.path().join("agents/corrupt-agent").exists());
+    assert_eq!(summary.removed, 1);
+    assert!(!temp.path().join("agents/corrupt-agent").exists());
 }
 
 /// A symlinked agent artifact is retained rather than followed as age
@@ -358,10 +358,9 @@ fn symlinked_checkpoint_preserves_candidate_and_target() {
     assert!(external.exists());
 }
 
-/// A structurally valid checkpoint with a false next sequence is corrupt and
-/// cannot authorize deletion.
+/// A stale checkpoint cursor is not a usage signal.
 #[test]
-fn wrong_checkpoint_next_sequence_preserves_candidate() {
+fn wrong_checkpoint_next_sequence_does_not_pin_candidate() {
     let temp = TempDir::new().expect("temp state");
     write_old_agent(temp.path(), "wrong-seq");
     let checkpoint_path = temp.path().join("agents/wrong-seq/meta.json");
@@ -382,14 +381,13 @@ fn wrong_checkpoint_next_sequence_preserves_candidate() {
         SystemTime::now() + Duration::from_secs(60),
     );
 
-    assert_eq!(summary.skipped_invalid, 1);
-    assert!(temp.path().join("agents/wrong-seq").exists());
+    assert_eq!(summary.removed, 1);
+    assert!(!temp.path().join("agents/wrong-seq").exists());
 }
 
-/// Bytes beyond the exact checkpoint boundary retain the agent rather than
-/// letting cleanup ignore an invalid or uncheckpointed suffix.
+/// A torn journal tail does not pin an otherwise expired orphan.
 #[test]
-fn journal_suffix_beyond_checkpoint_preserves_candidate() {
+fn journal_suffix_beyond_checkpoint_does_not_pin_candidate() {
     let temp = TempDir::new().expect("temp state");
     write_old_agent(temp.path(), "suffix-agent");
     let journal = temp.path().join("agents/suffix-agent/events.cbor");
@@ -404,8 +402,8 @@ fn journal_suffix_beyond_checkpoint_preserves_candidate() {
         SystemTime::now() + Duration::from_secs(60),
     );
 
-    assert_eq!(summary.skipped_invalid, 1);
-    assert!(temp.path().join("agents/suffix-agent").exists());
+    assert_eq!(summary.removed, 1);
+    assert!(!temp.path().join("agents/suffix-agent").exists());
 }
 
 /// The candidate-specific scan observes a new ownership edge added after the
@@ -915,4 +913,212 @@ fn unreadable_session_manifest_aborts_agent_deletion() {
     path_std_fs::set_permissions(&manifest, original).expect("restore manifest permissions");
     assert_eq!(summary.failures, 1);
     assert!(temp.path().join("agents/possibly-referenced").exists());
+}
+
+/// Repeated startup sweeps neither rewrite unrecognized history nor extend its
+/// lease. Even a recent nested file delays retirement until the exact cutoff.
+#[test]
+fn unknown_history_expires_across_repeated_sweeps() {
+    let temp = TempDir::new().expect("state");
+    let id = write_old_agent(temp.path(), "unknown-agent");
+    let agents = temp.path().join("agents");
+    let path = agents.join(id.as_str());
+    path_std_fs::write(path.join("events.cbor"), b"unknown format").expect("write unknown journal");
+    path_std_fs::remove_file(path.join("meta.json")).expect("remove checkpoint");
+    path_std_fs::create_dir(path.join("extra")).expect("create nested directory");
+    let nested = path.join("extra/state");
+    let fresh = path_std_fs::File::create(&nested).expect("create nested file");
+    let age = Duration::from_secs(60);
+    let start = SystemTime::now() + age;
+    fresh.set_modified(start).expect("touch nested file");
+    drop(fresh);
+    // Reading bytes here is neither necessary nor always permitted.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        path_std_fs::set_permissions(&nested, path_std_fs::Permissions::from_mode(0o000))
+            .expect("unreadable regular file");
+    }
+    let mtimes = || {
+        [
+            path.clone(),
+            path.join("events.cbor"),
+            path.join("lock"),
+            nested.clone(),
+        ]
+        .map(|file| {
+            path_std_fs::symlink_metadata(file)
+                .expect("read no-follow metadata")
+                .modified()
+                .expect("read mtime")
+        })
+    };
+    let initial = mtimes();
+    let sweep = |now| super::cleanup_agents(&agents, &temp.path().join("sessions"), age, now);
+    for now in [start, start + age - Duration::from_secs(1)] {
+        assert_eq!(sweep(now).removed, 0);
+        assert_eq!(mtimes(), initial);
+        assert!(!path.join("meta.json").exists());
+    }
+    assert_eq!(sweep(start + age).removed, 1);
+    assert!(tau_core::retired_agent_tombstone(&agents, &id).exists());
+}
+
+/// Recognizable timestamps still protect history whose event schema cannot
+/// replay, including timestamped frames following an undecodable payload.
+#[test]
+fn future_record_time_in_unknown_journal_delays_retirement() {
+    let temp = TempDir::new().expect("state");
+    write_old_agent(temp.path(), "future-agent");
+    let agents = temp.path().join("agents");
+    let now = SystemTime::now() + Duration::from_secs(60);
+    let future = now + Duration::from_secs(3600);
+    let micros = future
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("convert timestamp")
+        .as_micros() as u64;
+    let mut bytes = vec![1, 0, 0, 0, 0, 0, 0, 0, 0xff];
+    // A map prefix followed by garbage is not a recognizable timestamp.
+    let mut damaged =
+        tau_proto::encode_message_to_vec(&serde_json::json!({"recorded_at": u64::MAX}))
+            .expect("encode damaged record");
+    damaged.push(0xff);
+    bytes.extend_from_slice(&(damaged.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&damaged);
+    let payload =
+        tau_proto::encode_message_to_vec(&serde_json::json!({"recorded_at":micros,"legacy":true}))
+            .expect("encode legacy record");
+    bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    path_std_fs::write(agents.join("future-agent/events.cbor"), bytes)
+        .expect("write framed journal");
+    let sweep = |now| {
+        super::cleanup_agents(
+            &agents,
+            &temp.path().join("sessions"),
+            Duration::from_secs(1),
+            now,
+        )
+    };
+    assert_eq!(sweep(now).removed, 0);
+    assert_eq!(sweep(future + Duration::from_secs(1)).removed, 1);
+}
+
+/// A replacement lock inode does not inherit exclusive ownership, even when
+/// it is installed inside the same (still old enough) directory.
+#[test]
+fn lock_replacement_during_refresh_prevents_retirement() {
+    let temp = TempDir::new().expect("state");
+    let id = write_old_agent(temp.path(), "lock-swap");
+    let agents = temp.path().join("agents");
+    let lock = agents.join("lock-swap/lock");
+    let summary = super::cleanup_agents_with_before_rescan(
+        &agents,
+        &temp.path().join("sessions"),
+        Duration::from_secs(1),
+        SystemTime::now() + Duration::from_secs(60),
+        |_| {
+            path_std_fs::rename(&lock, temp.path().join("displaced")).expect("displace lock");
+            path_std_fs::File::create(&lock).expect("install new lock");
+        },
+    );
+    assert_eq!(summary.removed, 0);
+    assert!(!tau_core::retired_agent_tombstone(&agents, &id).exists());
+}
+
+/// A new mtime observed at the usage-refresh cut protects an otherwise
+/// unreadable history before cleanup commits a permanent ID reservation.
+#[test]
+fn racing_touch_delays_unknown_history() {
+    let temp = TempDir::new().expect("state");
+    let id = write_old_agent(temp.path(), "touched-agent");
+    let agents = temp.path().join("agents");
+    let journal = agents.join("touched-agent/events.cbor");
+    path_std_fs::write(&journal, b"unknown").expect("write opaque journal");
+    let now = SystemTime::now() + Duration::from_secs(120);
+    let summary = super::cleanup_agents_with_before_rescan(
+        &agents,
+        &temp.path().join("sessions"),
+        Duration::from_secs(60),
+        now,
+        |_| {
+            path_std_fs::File::open(&journal)
+                .expect("open journal")
+                .set_modified(now)
+                .expect("touch journal");
+        },
+    );
+    assert_eq!(summary.detached, 0);
+    assert!(!tau_core::retired_agent_tombstone(&agents, &id).exists());
+}
+
+/// A missing journal is not an agent ID reservation; after the journal
+/// reappears even opaque bytes can age out without checkpoint repair.
+#[test]
+fn missing_journal_is_visible_and_retried() {
+    let temp = TempDir::new().expect("state");
+    let id = write_old_agent(temp.path(), "retry-agent");
+    let agents = temp.path().join("agents");
+    let journal = agents.join("retry-agent/events.cbor");
+    path_std_fs::remove_file(&journal).expect("remove journal");
+    let now = SystemTime::now() + Duration::from_secs(60);
+    let sweep = || {
+        super::cleanup_agents(
+            &agents,
+            &temp.path().join("sessions"),
+            Duration::from_secs(1),
+            now,
+        )
+    };
+    assert_eq!(sweep().skipped_invalid, 1);
+    assert!(!tau_core::retired_agent_tombstone(&agents, &id).exists());
+    path_std_fs::write(journal, b"unknown").expect("restore journal");
+    assert_eq!(sweep().removed, 1);
+}
+
+/// Backdated replacement bytes do not inherit timestamps read from the old
+/// inode.
+#[test]
+fn backdated_journal_replacement_survives_final_refresh() {
+    let temp = TempDir::new().expect("state");
+    let id = write_old_agent(temp.path(), "journal-swap");
+    let agents = temp.path().join("agents");
+    let journal = agents.join("journal-swap/events.cbor");
+    let summary = super::cleanup_agents_with_before_rescan(
+        &agents,
+        &temp.path().join("sessions"),
+        Duration::from_secs(1),
+        SystemTime::now() + Duration::from_secs(60),
+        |_| {
+            path_std_fs::rename(&journal, temp.path().join("original")).expect("displace journal");
+            path_std_fs::write(&journal, b"replacement").expect("replace journal");
+        },
+    );
+    assert_eq!(summary.detached, 0);
+    assert!(!tau_core::retired_agent_tombstone(&agents, &id).exists());
+}
+
+/// A substituted subtree is not followed to collect apparently old mtimes.
+#[cfg(unix)]
+#[test]
+fn symlinked_subtree_during_refresh_retains_history() {
+    let temp = TempDir::new().expect("state");
+    let id = write_old_agent(temp.path(), "subtree-swap");
+    let agents = temp.path().join("agents");
+    let nested = agents.join("subtree-swap/nested");
+    let outside = temp.path().join("outside");
+    path_std_fs::create_dir(&nested).expect("create subtree");
+    let summary = super::cleanup_agents_with_before_rescan(
+        &agents,
+        &temp.path().join("sessions"),
+        Duration::from_secs(1),
+        SystemTime::now() + Duration::from_secs(60),
+        |_| {
+            path_std_fs::rename(&nested, &outside).expect("displace subtree");
+            unix_fs::symlink(&outside, &nested).expect("replace subtree with link");
+        },
+    );
+    assert_eq!(summary.skipped_invalid, 1);
+    assert!(outside.exists());
+    assert!(!tau_core::retired_agent_tombstone(&agents, &id).exists());
 }

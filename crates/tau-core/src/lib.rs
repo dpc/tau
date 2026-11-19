@@ -6,6 +6,7 @@
 
 mod action_registry;
 mod agent_checkpoint;
+mod agent_retention;
 mod agent_store;
 mod bus;
 mod compaction_chain_view;
@@ -26,8 +27,9 @@ pub use action_registry::{
 };
 pub use agent_checkpoint::{
     AgentCheckpoint, AgentJournalCheckpoint, AgentListEntry, AgentListIdentity, AgentListStatus,
-    AgentRetentionEvidence, AgentSummary, inspect_agent_retention_evidence, list_agent_entries,
+    AgentSummary, list_agent_entries,
 };
+pub use agent_retention::latest_agent_record_timestamp;
 pub use agent_store::{
     AgentAppendOutcome, AgentCreationFacts, AgentCreationFactsBudget,
     AgentCreationFactsBudgetExceeded, AgentJournalLocks, AgentJournalReader, AgentJournalSnapshot,

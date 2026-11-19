@@ -234,30 +234,35 @@ missing or torn final line, and restart neither repairs nor salvages that line.
 At Tau startup, one detached best-effort retention pass uses a single wall-clock
 snapshot and an inclusive cutoff. It first finalizes committed detached trees,
 then removes expired sessions, derives every durable agent ever loaded by each
-surviving canonical session, removes only exact old unreferenced agent
+surviving canonical session, removes only expired unreferenced agent
 transcripts, and finally removes expired `events.jsonl` regular files and
 recognized compressed `.json.zst` provider captures below
 `debug/provider-requests`. Session and agent deletion are nullable and disabled
 by default; diagnostic deletion defaults to thirty days. A canonical session
 with an uncertain manifest or journal aborts agent deletion for that pass,
 while missing or malformed manifests remain noncanonical. Reference authority
-streams each journal once, retains only durable loaded-agent IDs, and
-candidate-specific refreshes consume only newly appended validated suffixes.
+streams each journal once and retains only durable loaded-agent IDs.
+Candidate-specific refreshes consume only newly appended validated suffixes.
 Any failure while finalizing or deleting whole sessions also aborts agent
-eligibility deletion, because a detached session without a durable rename
+deletion for that pass, because a detached session without a durable rename
 boundary may return after a crash. Unload does not remove historical protection
 needed for cold accounting restore.
 
-Agent deletion requires an exclusive existing lock, a fresh checkpoint bound to
-the exact journal EOF, a nonzero expired semantic timestamp, and an independently
-expired journal mtime. Before atomic detach it durably publishes a permanent
+Agent deletion requires an existing regular journal and exclusive ownership of
+the existing lock. The candidate directory, all descendant files and directories,
+and every recognizable journal record timestamp must be at least the configured
+age. Unknown record formats, torn tails and missing or corrupt checkpoints do
+not by themselves preserve an unused history. Inspection does not repair any
+files or advance their mtimes. Under the lock, cleanup refreshes references and
+rechecks identity and age. Before atomic detach it durably publishes a permanent
 content-free retired-ID tombstone. Successful rename commits logical deletion;
 recursive removal begins only after the staging name and canonical-source
 removal are durably synchronized in that order. Staging removal is itself
 directory-synchronized, and later startups re-establish the same committed
-boundary before finishing recursive removal independent of the current policy.
-Locked, future, stale, corrupt, missing, replaced, symlinked, or otherwise
-uncertain state is retained. Per-file diagnostic cleanup skips the current and
+boundary before finishing recursive removal, regardless of the current policy.
+A recent or future timestamp, lock contention, a replaced candidate, an unsafe
+file type, or an incomplete filesystem or reference check prevents retirement
+on that pass. Per-file diagnostic cleanup skips the current and
 locked sessions, does not follow symlinks, and never removes canonical CBOR
 journals, whole session directories, unrelated JSONL, stderr logs, or other
 debug files.

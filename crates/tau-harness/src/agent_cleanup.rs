@@ -1,5 +1,6 @@
 //! Best-effort startup cleanup for expired unreferenced durable agents.
 
+mod age;
 #[cfg(test)]
 mod tests;
 
@@ -296,7 +297,7 @@ fn consider_agent(
     summary: &mut AgentCleanupSummary,
     hooks: &mut AgentCleanupHooks<'_>,
 ) -> Result<(), tau_core::SessionStoreError> {
-    let _lock = match try_lock_existing(&agent_dir.join("lock")) {
+    let lock = match try_lock_existing(&agent_dir.join("lock")) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
             summary.skipped_locked += 1;
@@ -312,30 +313,15 @@ fn consider_agent(
         summary.skipped_invalid += 1;
         return Ok(());
     }
-    let evidence = match tau_core::inspect_agent_retention_evidence(agent_dir, agent_id) {
-        Ok(evidence) => evidence,
+    let old = |time| expired(context.now, time, context.retention);
+    let evidence = match age::AgeEvidence::capture(agent_dir, old) {
+        Ok(Some(evidence)) => evidence,
+        Ok(None) => return Ok(()),
         Err(error) => {
-            summary.skipped_invalid += 1;
-            tracing::warn!(target: "tau_harness::retention_cleanup", %agent_id, %error, "agent checkpoint is not exact cleanup authority");
+            note_inspection_error(agent_id, error, summary);
             return Ok(());
         }
     };
-    if let Err(error) =
-        tau_core::AgentJournalSnapshot::capture(context.agents_dir, [agent_id.clone()])
-    {
-        summary.skipped_invalid += 1;
-        tracing::warn!(target: "tau_harness::retention_cleanup", %agent_id, %error, "agent journal failed strict retention replay");
-        return Ok(());
-    }
-    if !path_still_names_directory(agent_dir, directory_metadata) {
-        summary.skipped_invalid += 1;
-        return Ok(());
-    }
-    if !expired(context.now, evidence.last_touched, context.retention)
-        || !expired(context.now, evidence.journal_modified, context.retention)
-    {
-        return Ok(());
-    }
     (hooks.before_rescan)(agent_id);
     references.refresh()?;
     if references.contains(agent_id) {
@@ -346,12 +332,26 @@ fn consider_agent(
         summary.skipped_invalid += 1;
         return Ok(());
     }
+    match evidence.still_expired(agent_dir, old) {
+        Ok(true) => {}
+        Ok(false) => return Ok(()),
+        Err(error) => {
+            note_inspection_error(agent_id, error, summary);
+            return Ok(());
+        }
+    }
+    if !lock_still_named(agent_dir, &lock) {
+        summary.skipped_invalid += 1;
+        return Ok(());
+    }
     if let Err(error) = (hooks.create_tombstone)(context.agents_dir, agent_id) {
         summary.failures += 1;
         tracing::warn!(target: "tau_harness::retention_cleanup", %agent_id, %error, "failed to commit retired agent id");
         return Ok(());
     }
-    if !path_still_names_directory(agent_dir, directory_metadata) {
+    if !path_still_names_directory(agent_dir, directory_metadata)
+        || !lock_still_named(agent_dir, &lock)
+    {
         summary.skipped_invalid += 1;
         return Ok(());
     }
@@ -393,6 +393,21 @@ fn consider_agent(
     Ok(())
 }
 
+fn note_inspection_error(id: &AgentId, error: io::Error, summary: &mut AgentCleanupSummary) {
+    summary.skipped_invalid += 1;
+    tracing::warn!(target: "tau_harness::retention_cleanup", %id, %error, "could not inspect agent age; retrying next pass");
+}
+
+fn lock_still_named(agent_dir: &Path, lock: &File) -> bool {
+    let Ok(opened) = lock.metadata() else {
+        return false;
+    };
+    let Ok(current) = fs::symlink_metadata(agent_dir.join("lock")) else {
+        return false;
+    };
+    current.is_file() && same_identity(&opened, &current)
+}
+
 fn expired(now: SystemTime, timestamp: SystemTime, retention: Duration) -> bool {
     now.duration_since(timestamp)
         .is_ok_and(|age| retention <= age)
@@ -427,6 +442,10 @@ fn path_still_names_directory(path: &Path, opened: &fs::Metadata) -> bool {
     if current.file_type().is_symlink() || !current.is_dir() {
         return false;
     }
+    same_identity(opened, &current)
+}
+
+fn same_identity(opened: &fs::Metadata, current: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
