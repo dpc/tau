@@ -3136,7 +3136,6 @@ impl Harness {
         &mut self,
         source: Option<&tau_proto::ConnectionId>,
         event: &Event,
-        persist: bool,
         append_outcome: Option<&tau_core::AgentAppendOutcome>,
         received_at: Option<Instant>,
         tool_cancellation_expiry: bool,
@@ -4586,10 +4585,6 @@ impl Harness {
         }
         if let Event::SessionAgentLoaded(loaded) = event {
             self.enter_history_load_reaction(loaded);
-            self.pin_history_roster_agent(&loaded.agent_id);
-            if persist {
-                self.replay_loaded_agent_history_to_subscribers(&loaded.agent_id);
-            }
             if loaded.main && self.main_agent_id() == Some(&loaded.agent_id) {
                 self.publish_pending_timer_presets(&loaded.agent_id);
             }

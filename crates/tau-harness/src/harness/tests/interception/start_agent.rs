@@ -24,6 +24,66 @@ fn request_event(query_id: &str, instruction: &str) -> Event {
     Event::StartAgentRequest(request(query_id, instruction))
 }
 
+/// An attached UI must not see the live delegated task again in load replay.
+#[test]
+fn delegated_start_prompt_is_delivered_once_to_live_and_late_subscribers() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let subscribe = || {
+        let selectors = vec![EventSelector::Exact(
+            tau_proto::EventName::AGENT_PROMPT_SUBMITTED,
+        )];
+        TestMessage::Subscribe(Subscribe {
+            historical_selectors: selectors.clone(),
+            live_selectors: selectors,
+        })
+    };
+    let live = connect_test_client(&mut h, "live-ui", tau_proto::ClientKind::Ui);
+    h.handle_extension_message(&crate::test_connection_id("live-ui"), subscribe())
+        .expect("subscribe live UI");
+    let requester = connect_ready_configured_extension(
+        &mut h,
+        "requester",
+        "requester",
+        tau_proto::ClientKind::Action,
+    );
+    let instruction = "Do this delegated task once";
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("requester"),
+        request_event("delegated-once", instruction),
+    )
+    .expect("start delegate");
+    let accepted = directed_acceptance(&requester, "delegated-once").expect("accepted");
+    let delegated_deliveries = |sink: &Arc<Mutex<Vec<RoutedFrame>>>| {
+        sink.lock()
+            .expect("sink")
+            .iter()
+            .filter_map(|routed| match &routed.frame {
+                HarnessOutputMessage::Deliver(delivery) => Some(delivery),
+                _ => None,
+            })
+            .filter_map(|delivery| match delivery.event() {
+                Event::AgentPromptSubmitted(prompt)
+                    if prompt.agent_id == accepted.agent_id
+                        && prompt.submission_source
+                            == tau_proto::PromptSubmissionSource::DelegatedTask =>
+                {
+                    assert_eq!(prompt.text, instruction);
+                    Some(delivery.is_replay())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(delegated_deliveries(&live), [false]);
+
+    let late = connect_test_client(&mut h, "late-ui", tau_proto::ClientKind::Ui);
+    h.handle_extension_message(&crate::test_connection_id("late-ui"), subscribe())
+        .expect("subscribe late UI");
+    drive_harness_until_history_complete(&mut h);
+    assert_eq!(delegated_deliveries(&late), [true]);
+}
+
 /// A required-skill rejection at committed load must close the accepted start
 /// exactly once rather than dispatching, killing the harness, or leaking waits.
 #[test]

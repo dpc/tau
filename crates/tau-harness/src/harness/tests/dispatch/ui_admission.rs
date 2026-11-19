@@ -3353,7 +3353,6 @@ fn shared_agent_navigation_mode_writes_are_ui_only_and_absolute() {
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id: agent_id.clone(),
         }),
-        true,
         None,
         Some(Instant::now()),
         false,

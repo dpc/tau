@@ -1741,7 +1741,7 @@ impl Harness {
             self.activate_projected_message_fact(&agent_id, outcome, &event, received_at);
         }
         self.with_derived_publish_source(source.cloned(), |harness| {
-            harness.react_to_committed_event(source, &event, true, None, Some(received_at), false);
+            harness.react_to_committed_event(source, &event, None, Some(received_at), false);
         });
         true
     }
@@ -3341,6 +3341,7 @@ impl Harness {
             return;
         }
         self.process_committed_peer_event(source, peer_context, &event);
+        self.replay_committed_agent_load(&event, persist);
         if let Some(owner) = start_owner.take()
             && let Some((event, owner)) =
                 self.commit_start_phase(owner, &event, append_outcome.as_ref())
@@ -3351,7 +3352,6 @@ impl Harness {
             harness.react_to_committed_event(
                 source,
                 &event,
-                persist,
                 append_outcome.as_ref(),
                 peer_context.received_at,
                 peer_context.tool_cancellation_expiry,

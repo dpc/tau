@@ -8722,7 +8722,6 @@ fn model_tool_terminal_with_equal_local_id_keeps_other_agent_owner() {
             output_length_continuation: None,
             incomplete_response: None,
         }),
-        true,
         None,
         Some(Instant::now()),
         false,

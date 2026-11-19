@@ -516,11 +516,19 @@ impl Harness {
         );
     }
 
-    /// Replays one newly loaded existing agent to already-live subscribers.
-    pub(crate) fn replay_loaded_agent_history_to_subscribers(
-        &mut self,
-        agent_id: &tau_proto::AgentId,
-    ) {
+    /// Pins and replays loaded history before a startup successor can publish
+    /// new live facts that would otherwise also appear in this replay.
+    pub(super) fn replay_committed_agent_load(&mut self, event: &Event, persist: bool) {
+        if let Event::SessionAgentLoaded(loaded) = event {
+            self.pin_history_roster_agent(&loaded.agent_id);
+            if persist {
+                self.replay_loaded_agent_history_to_subscribers(&loaded.agent_id);
+            }
+        }
+    }
+
+    /// Replays one newly loaded agent to already-live subscribers.
+    fn replay_loaded_agent_history_to_subscribers(&mut self, agent_id: &tau_proto::AgentId) {
         let subscribers: Vec<(
             tau_proto::ConnectionId,
             tau_proto::ClientKind,
