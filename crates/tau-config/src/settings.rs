@@ -1629,10 +1629,10 @@ struct HarnessAliasesWire {
 ///
 /// Profiles deliberately expose only the session inter-session policy, startup
 /// default role, role metadata, the global extension Tau-state access default,
-/// extension enablement, arbitrary extension-owned config patches, and additive
-/// canonical-main tool restrictions. This avoids making a profile a second copy
-/// of the complete harness schema while
-/// allowing supported settings to compose through their normal layering rules.
+/// extension enablement, arbitrary extension-owned config patches, preset
+/// timers, and additive canonical-main tool restrictions. Supported settings
+/// compose through their normal layering rules without making a profile a
+/// second copy of the complete harness schema.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct HarnessProfile {
@@ -1644,6 +1644,9 @@ struct HarnessProfile {
     agents: HarnessProfileAgentOverrides,
     /// Startup-only provider/model aliases changed by this profile.
     aliases: ModelReferenceAliases,
+    /// Timer fields merge before the effective preset map is deserialized and
+    /// validated.
+    timers: serde_json::Map<String, serde_json::Value>,
     /// Enablement and extension-owned config patches for normally resolved
     /// extensions, including built-ins.
     extensions: BTreeMap<String, HarnessProfileExtension>,
@@ -4918,6 +4921,12 @@ fn profile_config_source(
         "extensions".to_owned(),
         serde_json::Value::Object(extensions),
     );
+    if !profile.timers.is_empty() {
+        values.insert(
+            "timers".to_owned(),
+            serde_json::Value::Object(profile.timers.clone()),
+        );
+    }
     let value = serde_json::Value::Object(values);
     let yaml = serde_yaml_ng::to_string(&value).map_err(|error| {
         SettingsError::Config(config::ConfigError::Message(format!(

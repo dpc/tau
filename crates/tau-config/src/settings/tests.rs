@@ -41,6 +41,143 @@ fn harness_timer_presets_validate_at_load() {
     }
 }
 
+/// Only selected profiles contribute timer fields, in ordinary layer order.
+#[test]
+fn harness_profile_timer_presets_compose_only_when_selected() {
+    let td = TempDir::new().expect("tempdir");
+    let dirs = dirs_with_config(td.path());
+    std::fs::write(
+        td.path().join("harness.yaml"),
+        r#"
+timers:
+  shared: { daily_time: '09:15', message: Global reminder. }
+  global-only: { delay_seconds: 60, message: Keep this reminder. }
+profiles:
+  ordinary: {}
+  tau-zulip-bot:
+    timers:
+      shared: { message: Bot reminder. }
+  later:
+    timers:
+      shared: { daily_time: '12:00' }
+"#,
+    )
+    .expect("write harness config");
+    std::fs::create_dir(td.path().join("harness.d")).expect("create drop-ins");
+    std::fs::write(
+        td.path().join("harness.d/10-bot.yaml"),
+        r#"
+profiles:
+  tau-zulip-bot:
+    timers:
+      shared: { message: Drop-in reminder., utc: true }
+      bot-only: { daily_time: '08:30', message: Check the bot queue. }
+"#,
+    )
+    .expect("write profile drop-in");
+
+    let base = load_harness_settings_in(&dirs).expect("load without a profile");
+    assert_eq!(base.timers.len(), 2);
+    assert_eq!(base.timers["shared"].message, "Global reminder.");
+    let load = |selection, overrides| {
+        let selection = ProfileSelection::parse(selection).expect("parse profile selection");
+        load_harness_settings_with_profile_and_cli_overrides_in(
+            &dirs,
+            Some(&selection),
+            &[],
+            overrides,
+        )
+        .expect("load with profile selection")
+    };
+    assert_eq!(load("ordinary", &[]).timers, base.timers);
+    let bot = load("tau-zulip-bot", &[]);
+    assert_eq!(bot.timers.len(), 3);
+    assert_eq!(bot.timers["global-only"], base.timers["global-only"]);
+    assert_eq!(bot.timers["shared"].message, "Drop-in reminder.");
+    assert_eq!(bot.timers["shared"].daily_time.as_deref(), Some("09:15"));
+    assert_eq!(bot.timers["shared"].utc, Some(true));
+    assert_eq!(bot.timers["bot-only"].daily_time.as_deref(), Some("08:30"));
+
+    let combined = load("tau-zulip-bot,later", &[]);
+    assert_eq!(
+        combined.timers["shared"].daily_time.as_deref(),
+        Some("12:00")
+    );
+    let cli = ["timers.shared.utc=null"
+        .parse()
+        .expect("parse CLI override")];
+    let overridden = load("tau-zulip-bot,later", &cli);
+    assert_eq!(overridden.timers["shared"].utc, None);
+    assert_eq!(
+        overridden.timers["shared"].daily_time,
+        combined.timers["shared"].daily_time
+    );
+}
+
+/// An invalid effective timer fails only when its profile is selected.
+#[test]
+fn harness_profile_timer_presets_validate_the_selected_overlay() {
+    let td = TempDir::new().expect("tempdir");
+    let dirs = dirs_with_config(td.path());
+    std::fs::write(
+        td.path().join("harness.yaml"),
+        r#"
+timers:
+  shared: { delay_seconds: 60, message: Global reminder. }
+profiles:
+  broken:
+    timers:
+      shared: { daily_time: '10:00' }
+  clock:
+    timers:
+      shared: { daily_time: '10:00', delay_seconds: null }
+"#,
+    )
+    .expect("write harness config");
+    let base = load_harness_settings_in(&dirs).expect("load without profile");
+    assert_eq!(base.timers["shared"].delay_seconds, Some(60));
+    let load = |selection| {
+        let selection = ProfileSelection::parse(selection).expect("parse selection");
+        load_harness_settings_with_profile_and_cli_overrides_in(&dirs, Some(&selection), &[], &[])
+    };
+    let error = load("broken").expect_err("combined scheduling modes must fail");
+    assert!(
+        error
+            .to_string()
+            .contains("timers.shared: daily_time cannot be combined with a relative schedule"),
+        "{error}"
+    );
+    let clock = load("clock").expect("explicit null clears the inherited delay");
+    assert_eq!(clock.timers["shared"].delay_seconds, None);
+    assert_eq!(clock.timers["shared"].daily_time.as_deref(), Some("10:00"));
+}
+
+/// Profiles without timer changes must not mask a malformed base timer map.
+#[test]
+fn harness_profiles_with_no_timers_preserve_base_timer_errors() {
+    let td = TempDir::new().expect("tempdir");
+    let dirs = dirs_with_config(td.path());
+    std::fs::write(
+        td.path().join("harness.yaml"),
+        "timers: []\nprofiles:\n  omitted: {}\n  empty: { timers: {} }\n",
+    )
+    .expect("write harness config");
+    let base_error = load_harness_settings_in(&dirs)
+        .expect_err("invalid base timer map")
+        .to_string();
+    for name in ["omitted", "empty"] {
+        let selection = ProfileSelection::parse(name).expect("parse selection");
+        let error = load_harness_settings_with_profile_and_cli_overrides_in(
+            &dirs,
+            Some(&selection),
+            &[],
+            &[],
+        )
+        .expect_err("no-op timer patch must not mask an invalid map");
+        assert_eq!(error.to_string(), base_error);
+    }
+}
+
 /// Built-in logical web policy selects cached exact-route search first and
 /// keeps caller-directed fetch external.
 #[test]

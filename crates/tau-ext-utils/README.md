@@ -74,6 +74,28 @@ timers:
     message: Check the queue.
 ```
 
+To restrict a timer to a profile, put it under `profiles.<name>.timers`.
+For example, add this to `harness.d/tau-zulip-bot.yaml`:
+
+```yaml
+profiles:
+  tau-zulip-bot:
+    timers:
+      queue-check:
+        daily_time: '08:30'
+        message: Check the bot queue.
+```
+
+This timer applies only to sessions that select `tau-zulip-bot`, for example
+with `--profile tau-zulip-bot`. Top-level timers apply with or without a profile.
+Tau merges timer fields by ID, so a profile can add a timer or override one
+field of an inherited timer. Within each profile, later drop-ins win. Tau applies
+multiple selected profiles left to right, then applies `--harness-config`
+overrides last. Omitted fields inherit, including schedule fields. When switching
+schedule types, set incompatible optional fields to `null`, such as
+`delay_seconds` when changing to `daily_time`. Tau validates the merged timers.
+The base timers must also be valid without profile or CLI overrides.
+
 By default, Tau installs presets at session start and resume, replacing any
 active timer with the same ID. Set `on_start: false`, `on_resume: false`,
 or `replace: false` on an individual timer to opt out. A preserved timer
