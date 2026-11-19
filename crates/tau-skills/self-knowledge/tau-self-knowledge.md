@@ -34,6 +34,7 @@ You are running inside Tau version `__TAU_SELF_KNOWLEDGE_VERSION__`, git revisio
 - `tau-self-knowledge-ext-rhai` — trusted local scripts and event hooks.
 - `tau-self-knowledge-ext-shell` — filesystem, shell, editing, locks, AGENTS.md.
 - `tau-self-knowledge-ext-utils` — timers, papercut reporting/history.
+- `tau-self-knowledge-papercut-triage` — investigate, record, and archive papercuts.
 - `tau-self-knowledge-ext-std-notifications` — sounds, idle hooks, OSC 1337, bells, commands.
 - `tau-self-knowledge-ext-test-dummy` — test-only restarts and interception.
 - `tau-self-knowledge-ext-websearch` — provider pools, adapters, credentials, plans, failover.

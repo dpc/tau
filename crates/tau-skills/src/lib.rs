@@ -302,6 +302,10 @@ const BUILT_IN_SKILL_SOURCES: &[BuiltInSkillSource] = &[
         content: include_str!("../self-knowledge/tau-self-knowledge-ext-utils.md"),
     },
     BuiltInSkillSource {
+        diagnostic_path: "tau-self-knowledge-papercut-triage.md",
+        content: include_str!("../self-knowledge/tau-self-knowledge-papercut-triage.md"),
+    },
+    BuiltInSkillSource {
         diagnostic_path: "tau-self-knowledge-ext-std-notifications.md",
         content: include_str!("../self-knowledge/tau-self-knowledge-ext-std-notifications.md"),
     },

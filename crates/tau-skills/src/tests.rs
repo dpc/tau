@@ -984,6 +984,7 @@ const BUILT_IN_SKILL_NAMES: &[&str] = &[
     "tau-self-knowledge-ext-rhai",
     "tau-self-knowledge-ext-shell",
     "tau-self-knowledge-ext-utils",
+    "tau-self-knowledge-papercut-triage",
     "tau-self-knowledge-ext-std-notifications",
     "tau-self-knowledge-ext-test-dummy",
     "tau-self-knowledge-ext-websearch",
@@ -1099,6 +1100,10 @@ fn context_cache_and_utilities_self_knowledge_has_searchable_routes() {
             &["offline", "cache", "continuity"][..],
         ),
         ("tau-self-knowledge-ext-utils", &["timer", "papercut"][..]),
+        (
+            "tau-self-knowledge-papercut-triage",
+            &["triage papercuts", "archive"][..],
+        ),
     ] {
         let skill = skills.iter().find(|skill| skill.name == name).expect(name);
         for term in terms {
