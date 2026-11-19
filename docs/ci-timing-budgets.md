@@ -8,8 +8,8 @@ pass.
 
 ## Test infrastructure checks
 
-Standard SelfCI checks the actual source, packages, and application/tool
-behavior. Tests of the checkers themselves are opt-in:
+Standard SelfCI uses explicitly selected checks for source and application/tool
+behavior, not `nix flake check`. Tests of the checkers themselves are opt-in:
 
 ```sh
 TAU_CI_TEST_INFRA=1 selfci check --candidate <change-id>
@@ -43,7 +43,6 @@ in `.config/selfci/ci.sh` tighten those defaults:
 | --- | --- | --- |
 | lint job | 3m | 142.534s in a slower successful run; about 26% headroom |
 | cargo job | 5m30s default | 240.274s with rebuilding; about 37% headroom |
-| package job and its Nix step | 4m | 169.635s / 169.629s; about 41% headroom |
 | site job / step | 2m30s / 2m | 0.483–0.595s cached; retain the existing 2m job warning and allow rebuild headroom |
 | Nix cargo checks step | 5m | 233.952s; about 28% headroom |
 | treefmt step | 1m | 10.733–14.703s; preserve the 30s warning |

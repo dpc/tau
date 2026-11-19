@@ -61,7 +61,7 @@ including `TAU_CI_FULL=true` and transitive builds. Standalone development
 utilities supplied by the dev shell are tooling, not product builds.
 
 Run the package version and provenance checks before a release. They are not
-part of normal CI or `nix flake check`:
+part of normal CI or `nix flake check`, which CI does not run:
 
 ```console
 nix build -L --no-link .#release-check-tau-version \

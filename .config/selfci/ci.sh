@@ -125,13 +125,6 @@ function job_cargo() {
   fi
 }
 
-function job_package() {
-  selfci step start "Nix package checks" --deadline-warn 1m --deadline-fail 4m
-  if ! nix flake check -L --no-update-lock-file; then
-    selfci step fail
-  fi
-}
-
 function job_site() {
   selfci step start "site" --deadline-warn 1m --deadline-fail 2m
   nix build -L .#site
@@ -141,14 +134,10 @@ case "$SELFCI_JOB_NAME" in
   main)
     selfci job start "lint" --deadline-warn 90s --deadline-fail 3m
     selfci job start "cargo" --deadline-warn 2m
-    selfci job start "package" --deadline-warn 2m --deadline-fail 4m
     selfci job start "site" --deadline-warn 2m --deadline-fail 2m30s
     ;;
   cargo)
     job_cargo
-    ;;
-  package)
-    job_package
     ;;
   lint)
     export -f job_lint

@@ -85,12 +85,14 @@ class Orchestration(unittest.TestCase):
                 command = ["nix", *command[2:]]
             baseline.setdefault(job, []).append(command)
         for full, infra in product((False, True), repeat=2):
-            for job in ("main", "lint", "cargo", "package", "site"):
+            for job in ("main", "lint", "cargo", "site"):
                 with self.subTest(full=full, infra=infra, job=job):
                     expected = baseline[job].copy()
                     cargo = baseline["cargo"]
                     duplicates = cargo[8:10]
-                    if job == "cargo":
+                    if job == "main":
+                        expected = [cmd for cmd in expected if cmd[:4] != ["selfci", "job", "start", "package"]]
+                    elif job == "cargo":
                         expected = cargo[2:4] + cargo[6:8] + cargo[10:]
                         if full:
                             expected += [

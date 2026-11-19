@@ -716,7 +716,7 @@
             ;
         };
 
-        # Normal CI builds flake checks; keep Tau package validation release-only.
+        # CI selects checks explicitly; adding a flake check does not add a CI gate.
         checks = {
           inherit vale;
           linked-specs-skills = projectSkills.check;
