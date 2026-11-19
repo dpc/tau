@@ -6,7 +6,7 @@ advertise: false
 
 # Tau CLI UI Review
 
-Before starting, read the `multipart-review` skill.
+Before starting, read the `multipart-review-common` skill.
 
 - **Informative, concise tools:** Check that tool headers identify the operation
   and outcome using nearby tools' wording and compact fields: `…` while running,

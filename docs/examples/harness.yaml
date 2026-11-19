@@ -295,16 +295,16 @@ agents:
         reviewer:
           effort: increase:0.20
           description: The default reviewer agent.
-          # Require the multipart-review skill for this reviewer role.
+          # Require the multipart-review-common skill for this reviewer role.
           required_skills:
-            - multipart-review
+            - multipart-review-common
           prompt_fragments:
             - name: reviewer.default-multipart-review
               priority: 45
               text: |-
                 ## Multipart review
 
-                Unless you were explicitly asked otherwise, default to the review system described in the `multipart-review` skill.
+                Unless you were explicitly asked otherwise, default to the review system described in the `multipart-review-common` skill.
 
                 ## Review only
 
