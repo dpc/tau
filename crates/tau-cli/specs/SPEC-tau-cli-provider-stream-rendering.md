@@ -6,6 +6,14 @@ This record owns the non-local streaming-to-settled frame contract shared by pro
 
 Constrained by [SPEC-provider-response-streaming](../../../specs/SPEC-provider-response-streaming.md).
 
+The live `provider.prompt_submitted` receipt opens an ordinary response's
+elapsed-only marker, independently of `provider.response_updated`; Tau-side
+admission or queueing does not start that clock. The built-in provider reports
+receipt when it accepts the materialized execution request, not while preparing
+admission. Later samples retain the receipt-to-sample elapsed time when
+available, while byte counts, interval throughput, and first-semantic-output
+duration remain provider-owned.
+
 Terminal streaming accumulates `provider.response_updated.deltas` per prompt and provider output index. If a UI sees a delta for an unknown in-flight prompt, it may create a live block with an ellipsis prefix to indicate missed earlier transient deltas; the final `provider.response_finished` replaces live content with complete durable output. Provider status updates are rendered as transient status text and do not enter assistant response accumulation.
 Typed provider-native tool status uses the generic `ToolUseState` renderer and
 labels the row `<name> (native)`, with the qualifier visually subdued. A started

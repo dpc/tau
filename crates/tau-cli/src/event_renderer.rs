@@ -250,6 +250,9 @@ pub(crate) struct ToolTimerNotifier {
 
 pub(crate) struct ToolTimerState {
     pub(crate) active_tool_ids: HashSet<tau_proto::ToolCallId>,
+    /// Whether the visible transcript has a provider waiting for its first
+    /// sample.
+    pub(crate) provider_wait_active: bool,
     /// Whether quota pacing currently needs minute-boundary repainting.
     pub(crate) quota_active: bool,
     pub(crate) done: bool,
@@ -261,6 +264,7 @@ impl ToolTimerNotifier {
             inner: Arc::new((
                 path_std_sync::Mutex::new(ToolTimerState {
                     active_tool_ids: HashSet::new(),
+                    provider_wait_active: false,
                     quota_active: false,
                     done: false,
                 }),
@@ -293,6 +297,17 @@ impl ToolTimerNotifier {
         let (mutex, cv) = &*self.inner;
         if let Ok(mut state) = mutex.lock() {
             state.active_tool_ids.clear();
+            state.provider_wait_active = false;
+            cv.notify_all();
+        }
+    }
+
+    fn set_provider_wait_active(&self, active: bool) {
+        let (mutex, cv) = &*self.inner;
+        if let Ok(mut state) = mutex.lock()
+            && state.provider_wait_active != active
+        {
+            state.provider_wait_active = active;
             cv.notify_all();
         }
     }
@@ -827,8 +842,7 @@ struct PromptState {
     model: Option<tau_proto::ModelId>,
     /// Exact model controls selected for this prompt, when available.
     model_params: Option<tau_proto::ModelParams>,
-    /// Live agent-response block. `None` until the first provider update
-    /// allocates a response/progress block.
+    /// Live agent-response block, opened by provider receipt or progress.
     response_block_id: Option<tau_cli_term::BlockId>,
     /// Live thinking block. Lazy-created the first time the agent emits
     /// non-empty `thinking`, so backends that don't return reasoning
@@ -853,6 +867,10 @@ struct PromptState {
     /// Latest provider-owned response stats received directly on
     /// `provider.response_updated` for repainting the live indicator.
     provider_response_stats: Option<tau_proto::ProviderResponseStats>,
+    /// Monotonic local timer and canonical event time of provider receipt.
+    provider_receipt: Option<(Instant, UnixMicros)>,
+    /// Receipt-to-last-sample duration, including provider-side preparation.
+    provider_sample_elapsed_micros: Option<u64>,
     /// Whether the live response block is the pending indicator rather than
     /// response or status text.
     live_response_is_pending_indicator: bool,
@@ -1121,14 +1139,20 @@ fn format_ui_io_scaled_rate(bytes_per_sec: u64, divisor: u64, suffix: &str) -> S
     }
 }
 
-fn response_stats_indicator_suffix(stats: &tau_proto::ProviderResponseStats) -> String {
+fn response_stats_indicator_suffix(
+    stats: &tau_proto::ProviderResponseStats,
+    receipt_elapsed_micros: Option<u64>,
+) -> String {
     let current = stats.current;
     let previous = stats.previous;
     // This widget is intentionally stateless with respect to rates. Do not use
     // `Instant::now()` here. The provider owns sampling cadence; the CLI only
     // renders the latest current/previous sample it received.
     let total_bytes = current.response_bytes_received;
-    let elapsed_seconds = current.elapsed_micros / 1_000_000;
+    let elapsed_micros = receipt_elapsed_micros
+        .unwrap_or_default()
+        .max(current.elapsed_micros);
+    let elapsed_seconds = elapsed_micros / 1_000_000;
     let bytes = format_progress_bytes(total_bytes);
     let delta_micros = current
         .elapsed_micros
@@ -1137,7 +1161,7 @@ fn response_stats_indicator_suffix(stats: &tau_proto::ProviderResponseStats) -> 
         .response_bytes_received
         .saturating_sub(previous.response_bytes_received);
     let delta_bytes_per_sec = delta_bytes.saturating_mul(1_000_000) / delta_micros.max(1);
-    let total_bytes_per_sec = total_bytes.saturating_mul(1_000_000) / current.elapsed_micros.max(1);
+    let total_bytes_per_sec = total_bytes.saturating_mul(1_000_000) / elapsed_micros.max(1);
     let delta_rate = format!("{}/s", format_progress_bytes(delta_bytes_per_sec));
     let total_rate = format!("{}/s", format_progress_bytes(total_bytes_per_sec));
     let first_output = stats
@@ -1163,7 +1187,12 @@ fn response_stats_indicator_for_prompt(state: &PromptState) -> String {
     state
         .provider_response_stats
         .as_ref()
-        .map(response_stats_indicator_suffix)
+        .map(|stats| response_stats_indicator_suffix(stats, state.provider_sample_elapsed_micros))
+        .or_else(|| {
+            state
+                .provider_receipt
+                .map(|(at, _)| format!(" ({}s)", at.elapsed().as_secs()))
+        })
         .unwrap_or_default()
 }
 
@@ -1562,6 +1591,7 @@ impl EventRenderer {
 
     pub(crate) fn set_tool_timer(&mut self, timer: ToolTimerNotifier) {
         self.activity.tool_timer = Some(timer);
+        self.sync_provider_wait_timer();
     }
 
     /// Installs a deterministic ordinary-final staging midpoint for frame
@@ -2529,6 +2559,7 @@ impl EventRenderer {
             transcript.status.main_tools_visible && transcript.status.main_agent_turn_active;
         self.transcript = transcript;
         if matches!(mode, AgentUiRestoreMode::Visible) {
+            self.sync_provider_wait_timer();
             self.publish_editor_conversation_context();
         }
     }
@@ -3267,7 +3298,7 @@ impl EventRenderer {
             );
         }
         self.rerender_live_thinking();
-        self.rerender_live_response_stat_indicators();
+        self.repaint_provider_indicators(false);
         let live_tool_blocks = self
             .transcript
             .runtime
@@ -3344,37 +3375,6 @@ impl EventRenderer {
             .collect::<Vec<_>>();
         for prompt_id in missing {
             self.update_live_thinking_block(&prompt_id, MarkdownStreamUpdate::Replace);
-        }
-    }
-
-    /// Reprojects in-progress response-stat suffixes for the current transcript
-    /// mode without disturbing live assistant response or status text.
-    fn rerender_live_response_stat_indicators(&mut self) {
-        use tau_themes::names;
-
-        let updates = self
-            .transcript
-            .runtime
-            .prompts
-            .values()
-            .filter(|state| state.live_response_is_pending_indicator)
-            .filter_map(|state| {
-                Some((
-                    state.response_block_id?,
-                    response_stats_indicator_for_prompt(state),
-                ))
-            })
-            .collect::<Vec<_>>();
-        for (block_id, suffix) in updates {
-            self.resources.handle.set_block(
-                block_id,
-                streaming_block_with_indicator_suffix(
-                    &self.resources.theme,
-                    names::AGENT_PENDING,
-                    STREAMING_AGENT_RESPONSE_PREFIX.trim_end(),
-                    suffix,
-                ),
-            );
         }
     }
 
@@ -4855,6 +4855,14 @@ impl EventRenderer {
         {
             return;
         }
+        if let Event::ProviderPromptSubmitted(submitted) = event
+            && self
+                .watches
+                .finished_provider_prompts
+                .contains(&submitted.agent_prompt_id)
+        {
+            return;
+        }
         let prepared = PreparedRendererEvent::new(event);
         if let Some((_, calls)) = prepared.finished() {
             let work = calls.work();
@@ -4963,6 +4971,7 @@ impl EventRenderer {
             replay_selection_guard,
             suppress_auto_selection,
         );
+        self.sync_provider_wait_timer();
         let Some((delivery_id, class)) = observation else {
             return;
         };
@@ -7546,20 +7555,11 @@ impl EventRenderer {
         }
     }
 
-    fn handle_provider_prompt_submitted(&mut self, submitted: &tau_proto::ProviderPromptSubmitted) {
-        self.retire_retry_predecessors(&submitted.agent_prompt_id);
-        self.watches
-            .finished_provider_prompts
-            .remove(&submitted.agent_prompt_id);
-        self.transcript
-            .runtime
-            .prompts
-            .entry(submitted.agent_prompt_id.clone())
-            .or_default()
-            .started_at = Some(Instant::now());
-    }
-
-    fn handle_provider_response_updated(&mut self, update: &tau_proto::ProviderResponseUpdated) {
+    fn handle_provider_response_updated(
+        &mut self,
+        update: &tau_proto::ProviderResponseUpdated,
+        recorded_at: UnixMicros,
+    ) {
         let spid = &update.agent_prompt_id;
         if self.watches.finished_provider_prompts.contains(spid) {
             return;
@@ -7651,18 +7651,26 @@ impl EventRenderer {
             return;
         }
         self.ensure_live_response_block_for_update(update);
+        if update
+            .status
+            .as_ref()
+            .is_some_and(|status| status.clear_response)
+        {
+            self.clear_live_response_accumulators(spid);
+        }
         if let Some(stats) = update.response_stats {
-            self.transcript
+            let state = self
+                .transcript
                 .runtime
                 .prompts
                 .entry(spid.clone())
-                .or_default()
-                .provider_response_stats = Some(stats);
+                .or_default();
+            state.provider_sample_elapsed_micros = state
+                .provider_receipt
+                .and_then(|(_, receipt_at)| recorded_at.get().checked_sub(receipt_at.get()));
+            state.provider_response_stats = Some(stats);
         }
         if let Some(status) = &update.status {
-            if status.clear_response {
-                self.clear_live_response_accumulators(spid);
-            }
             self.update_editor_current_response(update, "");
             self.update_live_compaction_block(spid, update_compaction_status(update));
             if update.deltas.is_empty() {
@@ -7734,11 +7742,13 @@ impl EventRenderer {
             state.missing_response_prefix = true;
             state.missing_thinking_prefix = true;
         }
-        let block = streaming_block(
+        let block = streaming_block_with_indicator_suffix(
             &self.resources.theme,
             names::AGENT_PENDING,
             STREAMING_AGENT_RESPONSE_PREFIX.trim_end(),
+            response_stats_indicator_for_prompt(state),
         );
+        state.live_response_is_pending_indicator = true;
         let id = self
             .resources
             .handle
@@ -8318,7 +8328,7 @@ impl EventRenderer {
     }
 
     pub(crate) fn handle_tool_timer_tick(&mut self) {
-        let mut changed = false;
+        let mut changed = self.repaint_provider_indicators(true);
         let mut updates = Vec::new();
         for (call_id, state) in &self.transcript.runtime.tool_calls {
             let (Some(block_id), Some(display)) = (state.block_id, state.live_display.as_ref())

@@ -432,6 +432,7 @@ fn fold_provider_update(
         delivery_id,
         queue_bytes,
         enqueued_at,
+        recorded_at: next_recorded_at,
         ..
     } = next
     else {
@@ -443,6 +444,7 @@ fn fold_provider_update(
     let RendererCmd::Remote {
         event,
         folded_frames,
+        recorded_at,
         ..
     } = &mut current
     else {
@@ -452,6 +454,9 @@ fn fold_provider_update(
         unreachable!("validated current provider response update");
     };
     update.deltas.append(&mut next_update.deltas);
+    if next_update.response_stats.is_some() {
+        *recorded_at = next_recorded_at;
+    }
     fold_response_stats(&mut update.response_stats, next_update.response_stats);
     folded_frames.push(super::RendererQueueFrame {
         delivery_id,

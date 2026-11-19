@@ -104,7 +104,7 @@ fn folds_adjacent_pure_updates_in_exact_order() {
     let memory = Arc::new(DeliveryMemoryTracker::new());
     memory.force_enable_for_test();
     let encoded = tau_proto::ProtocolMessageBytes::new(1).expect("encoded byte");
-    for id in 1..=3 {
+    for id in 1..=4 {
         memory.observe_decode(
             RendererDeliveryId::new(id),
             &tau_proto::HarnessOutputMessage::deliver(Event::TermBell(tau_proto::TermBell {})),
@@ -114,7 +114,7 @@ fn folds_adjacent_pure_updates_in_exact_order() {
     }
     let (admitted, remote_tx, _local_tx, mut receiver) =
         scheduler_with_memory(Some(Arc::clone(&memory)));
-    admitted.store(3, Ordering::Release);
+    admitted.store(4, Ordering::Release);
     remote_tx
         .send(update(
             1,
@@ -132,10 +132,14 @@ fn folds_adjacent_pure_updates_in_exact_order() {
     remote_tx
         .send(update(3, "prompt-1", "c", Some(stats(2, 3, 99))))
         .expect("third update");
+    remote_tx
+        .send(update(4, "prompt-1", "d", None))
+        .expect("deltas without a new sample");
 
     let RendererCmd::Remote {
         event,
         folded_frames,
+        recorded_at,
         ..
     } = receiver
         .recv_timeout(Duration::ZERO)
@@ -154,9 +158,10 @@ fn folds_adjacent_pure_updates_in_exact_order() {
             _ => panic!("expected message delta"),
         })
         .collect();
-    assert_eq!(text, "abc");
+    assert_eq!(text, "abcd");
     assert_eq!(update.response_stats, Some(stats(0, 3, 99)));
-    assert_eq!(folded_frames.len(), 2);
+    assert_eq!(recorded_at, UnixMicros::new(3));
+    assert_eq!(folded_frames.len(), 3);
     assert_eq!(
         memory.cut_for_test(RendererDeliveryId::new(1)),
         Some(DeliveryMemoryCut::Scheduler)
@@ -174,14 +179,14 @@ fn folds_adjacent_pure_updates_in_exact_order() {
             .iter()
             .map(|RendererQueueFrame { delivery_id, .. }| delivery_id.get())
             .collect::<Vec<_>>(),
-        vec![2, 3]
+        vec![2, 3, 4]
     );
     assert_eq!(
         folded_frames
             .iter()
             .map(|frame| frame.queue_bytes)
             .collect::<Vec<_>>(),
-        vec![2, 3]
+        vec![2, 3, 4]
     );
     let receipts = begin_remote_memory_handler(
         Some(memory.as_ref()),

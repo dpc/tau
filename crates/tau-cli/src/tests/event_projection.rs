@@ -924,6 +924,143 @@ fn compact_mode_reprojects_extension_lifecycle_diagnostic() {
     assert_rendered_ansi_foreground(&vt, 80, "extension core-shell", 9);
 }
 
+/// Renders a silent provider at receipt, not at Tau prompt creation, and
+/// keeps that receipt as the elapsed-time origin after the first sample.
+#[test]
+fn silent_provider_receipt_starts_progress_before_first_update() {
+    let (_term, handle, vt) = setup(80, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    let started = Event::AgentPromptCreated(agent_prompt_created("sp-silent", "s1"));
+    renderer.handle_recorded_at(&started, tau_proto::UnixMicros::new(1_000_000));
+    sync(&handle);
+    assert!(!vt.screen_contains(80, "◇ …"));
+
+    let receipt = Event::ProviderPromptSubmitted(tau_proto::ProviderPromptSubmitted {
+        agent_prompt_id: test_agent_prompt_id("sp-silent"),
+        originator: tau_proto::PromptOriginator::User,
+    });
+    renderer.handle_recorded_at(&receipt, tau_proto::UnixMicros::new(5_000_000));
+    sync(&handle);
+    assert!(vt.screen_contains(80, "◇ … (0s)"));
+    assert!(!vt.screen_contains(80, "B/s"));
+
+    // A repeated receipt neither creates a second row nor resets its clock.
+    renderer.handle_recorded_at(&receipt, tau_proto::UnixMicros::new(8_000_000));
+    let update = Event::ProviderResponseUpdated(provider_response_stats_update(
+        "sp-silent",
+        agent_id("main"),
+        12 * 1024,
+        0,
+        1_000_000,
+        0,
+    ));
+    renderer.handle_recorded_at(&update, tau_proto::UnixMicros::new(9_000_000));
+    sync(&handle);
+    assert!(vt.screen_contains(80, "… (4s, 12KB, Δ12KB/s, 3KB/s)"));
+    assert!(!vt.screen_contains(80, "… (0s)"));
+}
+
+/// A terminal failure or cancellation before any response retires the
+/// waiting marker, including after a tick or a repeated receipt.
+#[test]
+fn silent_provider_progress_clears_on_pre_response_cancel_and_error() {
+    for canceled in [true, false] {
+        let (_term, handle, vt) = setup(80, 24);
+        let mut renderer = EventRenderer::new(
+            handle.clone(),
+            tau_cli_term::CompletionData::new(),
+            cli_test_theme(),
+        );
+        renderer.handle(&Event::AgentPromptCreated(agent_prompt_created(
+            "sp-silent",
+            "s1",
+        )));
+        let receipt = Event::ProviderPromptSubmitted(tau_proto::ProviderPromptSubmitted {
+            agent_prompt_id: test_agent_prompt_id("sp-silent"),
+            originator: tau_proto::PromptOriginator::User,
+        });
+        renderer.handle(&receipt);
+        sync(&handle);
+        assert!(vt.screen_contains(80, "◇ … (0s)"));
+
+        if canceled {
+            renderer.handle(&Event::AgentPromptTerminated(
+                tau_proto::AgentPromptTerminated {
+                    automatic_compaction_decision: None,
+                    agent_id: agent_id("main"),
+                    agent_prompt_id: test_agent_prompt_id("sp-silent"),
+                    reason: tau_proto::AgentPromptTerminationReason::Canceled,
+                    originator: tau_proto::PromptOriginator::User,
+                },
+            ));
+        } else {
+            let mut failed = finished_response("sp-silent", Vec::new());
+            failed.stop_reason = ProviderStopReason::Error;
+            failed.error = Some("provider rejected the request".to_owned());
+            renderer.handle(&Event::ProviderResponseFinished(failed));
+        }
+        renderer.handle(&receipt);
+        renderer.handle_tool_timer_tick();
+        sync(&handle);
+        assert!(!vt.screen_contains(80, "◇ …"));
+    }
+}
+
+/// Only a visible receipt starts periodic repaints, and a hidden terminal
+/// cannot leave the timer active when its transcript is opened again.
+#[test]
+fn silent_provider_wait_timer_tracks_selected_transcript() {
+    use crate::event_renderer::ToolTimerNotifier;
+
+    let (_term, handle, vt) = setup(80, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    let timer = ToolTimerNotifier::new();
+    let state = timer.inner();
+    let active = || state.0.lock().expect("timer state").provider_wait_active;
+    renderer.set_tool_timer(timer);
+    renderer.switch_agent(agent_id("worker"));
+    renderer.handle(&Event::AgentPromptCreated(agent_prompt_created(
+        "sp-silent",
+        "s1",
+    )));
+    renderer.handle(&Event::ProviderPromptSubmitted(
+        tau_proto::ProviderPromptSubmitted {
+            agent_prompt_id: test_agent_prompt_id("sp-silent"),
+            originator: tau_proto::PromptOriginator::User,
+        },
+    ));
+    assert!(!active(), "off-screen provider must not wake the timer");
+
+    renderer.switch_agent(agent_id("main"));
+    assert!(active());
+    sync(&handle);
+    assert!(vt.screen_contains(80, "◇ … ("));
+    renderer.switch_agent(agent_id("worker"));
+    assert!(!active());
+
+    renderer.handle(&Event::AgentPromptTerminated(
+        tau_proto::AgentPromptTerminated {
+            automatic_compaction_decision: None,
+            agent_id: agent_id("main"),
+            agent_prompt_id: test_agent_prompt_id("sp-silent"),
+            reason: tau_proto::AgentPromptTerminationReason::Canceled,
+            originator: tau_proto::PromptOriginator::User,
+        },
+    ));
+    renderer.switch_agent(agent_id("main"));
+    assert!(!active());
+    sync(&handle);
+    assert!(!vt.screen_contains(80, "◇ …"));
+}
+
 /// Ensures provider response stats make the standalone live indicator
 /// look active without entering the final transcript.
 #[test]

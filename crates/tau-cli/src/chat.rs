@@ -2604,13 +2604,17 @@ fn tool_timer_loop(state: Arc<(Mutex<ToolTimerState>, Condvar)>, renderer_tx: Lo
     let (mutex, cv) = &*state;
     let mut guard = locked(mutex);
     loop {
-        while guard.active_tool_ids.is_empty() && !guard.quota_active && !guard.done {
+        while guard.active_tool_ids.is_empty()
+            && !guard.provider_wait_active
+            && !guard.quota_active
+            && !guard.done
+        {
             guard = cv.wait(guard).expect(MUTEX_POISONED);
         }
         if guard.done {
             return;
         }
-        let interval = if guard.active_tool_ids.is_empty() {
+        let interval = if guard.active_tool_ids.is_empty() && !guard.provider_wait_active {
             Duration::from_secs(60)
         } else {
             Duration::from_secs(1)
@@ -2620,7 +2624,7 @@ fn tool_timer_loop(state: Arc<(Mutex<ToolTimerState>, Condvar)>, renderer_tx: Lo
         if guard.done {
             return;
         }
-        if (!guard.active_tool_ids.is_empty() || guard.quota_active)
+        if (!guard.active_tool_ids.is_empty() || guard.provider_wait_active || guard.quota_active)
             && timeout.timed_out()
             && renderer_tx.send(RendererCmd::ToolTimerTick).is_err()
         {
@@ -2697,7 +2701,8 @@ enum RendererCmd {
         presentation: cold_attach_stager::RendererPresentation,
         /// Presentation-only shell starts disproved by the attach snapshot.
         abandoned_shell_starts: Vec<cold_attach_stager::ShellStartPresentation>,
-        /// Harness-provided observation time.
+        /// Harness-provided observation time; folded progress uses the newest
+        /// contributing statistics sample's time.
         recorded_at: UnixMicros,
         /// Process-local content-free stage correlation.
         delivery_id: RendererDeliveryId,
