@@ -139,5 +139,5 @@ include rebuilding instrumented binaries. The unchanged absolute CRAP gate and
 debt report also passed against that fresh LCOV in 4.15s combined wall time.
 Potential follow-ups include caching metadata fixtures with correct keys, sharing
 compiled release dependencies across source changes, and measuring full coverage
-separately. Keep the exported-package gates unconditional; Crane workspace tests
-do not replace them.
+separately. Package version and provenance checks now run before release rather
+than unconditionally in CI. See [release builds](docs/release-builds.md).

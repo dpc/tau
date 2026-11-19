@@ -60,9 +60,17 @@ excludes release compilation of Tau product Rust code from every SelfCI lane,
 including `TAU_CI_FULL=true` and transitive builds. Standalone development
 utilities supplied by the dev shell are tooling, not product builds.
 
-The flake's package checks use the same Nixpkgs packaging and provenance
-stamping recipe with a debug build. The normal and dirty variants share that
-compilation. They do not validate the exported release executable.
+Run the package version and provenance checks before a release. They are not
+part of normal CI or `nix flake check`:
+
+```console
+nix build -L --no-link .#release-check-tau-version \
+  .#release-check-tau-provenance .#release-check-tau-dirty-provenance
+```
+
+These checks use the Nixpkgs packaging and provenance stamping recipe with a
+debug build. The normal and dirty variants share that compilation; neither
+validates the exported release executable.
 The no-release rule is written policy, not a per-build derivation preflight.
 SelfCI's time budgets flag unexpectedly expensive work. Check the rules in
 `.config/selfci/ci.sh` before increasing a budget. Direct diagnostic

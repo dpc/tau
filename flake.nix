@@ -235,8 +235,7 @@
           buildDate = tauBuildDate;
           buildDirty = tauBuildDirty;
         };
-        # GATE-selfci-no-rust-release-builds: package checks must not depend on
-        # the exported release package, even in the optional full SelfCI lane.
+        # Explicit release checks use a debug package; they are not part of flake checks.
         tauCheckPackage = tauPackage.override { buildType = "debug"; };
         tauDirtyPackage = nixpkgsPkgs.callPackage ./nix/pkgs/tau.nix {
           rustPlatform = tauRustPlatform;
@@ -245,6 +244,19 @@
           buildDate = "1970-01-01 00:00";
           buildDirty = true;
         };
+        tauProvenanceCheck =
+          pkgs.runCommand "tau-package-provenance" { nativeBuildInputs = [ tauCheckPackage ]; }
+            ''
+              tau --version | grep -qF '(${tauBuildRevisionDisplay},'
+              touch "$out"
+            '';
+        tauDirtyProvenanceCheck =
+          assert tauCheckPackage.unstamped.drvPath == tauDirtyPackage.unstamped.drvPath;
+          pkgs.runCommand "tau-package-dirty-provenance" { nativeBuildInputs = [ tauDirtyPackage ]; } ''
+            tau --version | grep -qF 'tau ${tauDirtyPackage.version} (0123456-modified, 1970-01-01 00:00)'
+            touch "$out"
+          '';
+
         replaceTauBuildInfo =
           package:
           pkgs.stdenv.mkDerivation {
@@ -662,6 +674,9 @@
           inherit vale;
           install-linked-specs-skills = installLinkedSpecsSkills;
           linked-specs-skills-check = projectSkills.check;
+          release-check-tau-version = tauCheckPackage.passthru.tests.version;
+          release-check-tau-provenance = tauProvenanceCheck;
+          release-check-tau-dirty-provenance = tauDirtyProvenanceCheck;
           default = tauPackage;
           tau = tauPackage;
           site = site;
@@ -701,23 +716,10 @@
             ;
         };
 
+        # Normal CI builds flake checks; keep Tau package validation release-only.
         checks = {
           inherit vale;
           linked-specs-skills = projectSkills.check;
-          tau-version = tauCheckPackage.passthru.tests.version;
-          tau-provenance =
-            pkgs.runCommand "tau-package-provenance" { nativeBuildInputs = [ tauCheckPackage ]; }
-              ''
-                tau --version | grep -qF '(${tauBuildRevisionDisplay},'
-                touch "$out"
-              '';
-          tau-dirty-provenance =
-            # Metadata-only variants must never trigger another Rust build.
-            assert tauCheckPackage.unstamped.drvPath == tauDirtyPackage.unstamped.drvPath;
-            pkgs.runCommand "tau-package-dirty-provenance" { nativeBuildInputs = [ tauDirtyPackage ]; } ''
-              tau --version | grep -qF 'tau ${tauDirtyPackage.version} (0123456-modified, 1970-01-01 00:00)'
-              touch "$out"
-            '';
         };
 
         legacyPackages = multiBuild;

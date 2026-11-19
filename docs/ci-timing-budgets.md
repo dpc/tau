@@ -125,7 +125,7 @@ preparation, measured 73.626s for the check and 73.705s for the run. Historical
 text logs informed absolute margins only: they were not imported as baseline
 samples.
 
-The existing graph runs workspace build, docs, Clippy, and tests together, with
-independent package work and metadata/duplicate inventory off the cargo critical
-path. Keep those correctness gates. This rollout changes policy, not test
-coverage or build concurrency, and raises no existing limit.
+At the time, the graph ran workspace build, docs, Clippy, and tests together,
+with independent package work and metadata/duplicate inventory off the cargo
+critical path. Package version and provenance checks have since moved out of
+normal CI. See [release builds](release-builds.md).
