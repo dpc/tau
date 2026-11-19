@@ -90,4 +90,15 @@ if grep -q 'test_only_complex' production.txt; then
   echo "Production CRAP gate included external test helpers" >&2
   exit 1
 fi
+grep -q '^::warning file=member/src/helpers.rs,' production.txt
+
+# A missing explicitly requested LCOV file is a runtime error, not a violation.
+status=0
+"$cargo_crap" --workspace --min 100 --format github --fail-above \
+  --lcov missing.info >runtime.txt 2>&1 || status=$?
+if [[ $status -ne 2 ]]; then
+  echo "Expected CRAP runtime error (exit 2), got $status" >&2
+  cat runtime.txt >&2
+  exit 1
+fi
 echo "cargo-crap production-only exclusion fixtures passed"

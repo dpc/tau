@@ -10,9 +10,9 @@ and Clippy remain independent required gates.
 
 The cargo-crap duplicate inventory runs separately in regular SelfCI without
 coverage: `nix build .#ci.crapDuplicates -o result-crap-duplicates` produces
-`duplicates.txt` for reading and `duplicates.json` for sorting candidate
-pairs. It excludes test-only source files, not ordinary production helpers;
-similarity alone is not evidence that two functions should be merged. A
+`duplicates.txt` for reading and `duplicates.json` for working with candidate
+pairs and groups. It excludes test-only source files, not ordinary production
+helpers; similarity alone is not evidence that functions should be merged. A
 nonzero candidate count is advisory, while a failed analysis fails CI. The
 blocking CRAP gate still uses the coverage run under `TAU_CI_FULL=true`; its
 separate Markdown debt report now shows uncovered instrumented line ranges.

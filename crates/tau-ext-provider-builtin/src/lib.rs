@@ -1289,7 +1289,7 @@ fn login_profile(
     store: &setup_store::SetupStore,
     name: &ProviderName,
 ) -> Result<(), Box<dyn Error>> {
-    use credential_record::{ApiKeyCredential, ChatGptOAuthCredential};
+    use credential_record::ChatGptOAuthCredential;
 
     let snapshot = store.snapshot(extension_instance)?;
     let matching = snapshot
@@ -1355,24 +1355,7 @@ fn login_profile(
         BuiltinProviderProfile::ChatCompletions(_)
         | BuiltinProviderProfile::OpenRouter(_)
         | BuiltinProviderProfile::Responses(_) => {
-            let named_source = reference
-                .named_source()
-                .map(|source_name| configured_named_secret(extension_instance, source_name))
-                .transpose()?;
-            let value = if named_source.is_some() {
-                String::new()
-            } else {
-                Password::new().with_prompt("API key").interact()?
-            };
-            (
-                setup_store::SecretWrite {
-                    path: reference.path().clone(),
-                    contents: setup_store::SecretBytes::new(serde_json::to_vec(
-                        &ApiKeyCredential::new(value),
-                    )?),
-                },
-                named_source,
-            )
+            prepare_api_key_login(extension_instance, &reference)?
         }
     };
     store.publish_credential(
@@ -1387,6 +1370,36 @@ fn login_profile(
         "Authenticated provider '{name}' for extension '{extension_instance}'; settings were unchanged."
     );
     Ok(())
+}
+
+/// Prepares a direct API key or identifies the named source that publication
+/// must resolve.
+fn prepare_api_key_login(
+    extension_instance: &tau_proto::ExtensionName,
+    reference: &ProviderCredentialReference,
+) -> Result<
+    (
+        setup_store::SecretWrite,
+        Option<setup_store::NamedSecretSource>,
+    ),
+    Box<dyn Error>,
+> {
+    let named_source = reference
+        .named_source()
+        .map(|source_name| configured_named_secret(extension_instance, source_name))
+        .transpose()?;
+    let value = if named_source.is_some() {
+        String::new()
+    } else {
+        Password::new().with_prompt("API key").interact()?
+    };
+    let secret = setup_store::SecretWrite {
+        path: reference.path().clone(),
+        contents: setup_store::SecretBytes::new(serde_json::to_vec(
+            &credential_record::ApiKeyCredential::new(value),
+        )?),
+    };
+    Ok((secret, named_source))
 }
 
 fn configured_named_secret(

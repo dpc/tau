@@ -6,7 +6,7 @@
 
     flake-utils.url = "github:numtide/flake-utils";
     flakebox = {
-      url = "git+https://radicle.dpc.pw/z3fAWfQ8mDt5eVELtCN9iMFKr8cYb.git?rev=713dabe2d07a812395af34fb74d8eaaf5dcd5d93";
+      url = "git+https://radicle.dpc.pw/z3fAWfQ8mDt5eVELtCN9iMFKr8cYb.git?rev=cea512f1db3531e8078cddc9e39f28253f4bbd6d";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     linked-specs-skills = {
@@ -62,7 +62,7 @@
         };
 
         projectName = "tau";
-        cargoCrap = pkgs.callPackage ./nix/pkgs/cargo-crap.nix { };
+        cargoCrap = flakebox.packages.${system}.cargo-crap;
         installLinkedSpecsSkills = pkgs.callPackage ./nix/pkgs/install-linked-specs-skills.nix { };
         projectSkills = pkgs.callPackage ./nix/pkgs/linked-specs-skills.nix {
           installer = installLinkedSpecsSkills;
@@ -106,8 +106,7 @@
 
         flakeboxLib = flakebox.lib.mkLib pkgs {
           config = {
-            # Tau's cargo-crap derivations use a locally pinned package and
-            # project-specific CI gates rather than Flakebox's integration.
+            # Use Flakebox's package, but keep Tau's own cargo-crap CI gates.
             cargo-crap.enable = false;
             # Tau uses ast-grep and has no Semgrep configuration.
             semgrep.enable = false;
@@ -554,9 +553,6 @@
                   --format human --output $out/duplicates.txt
                 ${cargoCrap}/bin/cargo-crap "''${args[@]}" \
                   --format json --output $out/duplicates.json
-                # Workspace locations are absolute; /build/source disappears
-                # after Nix finishes. Make both reports navigable from repo root.
-                sed -i "s|$PWD/||g" $out/duplicates.txt $out/duplicates.json
               '';
               doInstallCargoArtifacts = false;
               nativeBuildInputs = [ cargoCrap ];
