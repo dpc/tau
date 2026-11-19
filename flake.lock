@@ -2022,11 +2022,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1794806511,
-        "narHash": "sha256-8eUnZQ/+TJG2tRXl8YNIwRenxqePsbi9une/ViRD/Ic=",
+        "lastModified": 1795058935,
+        "narHash": "sha256-hpBbZampC09lxEQkf/d2uQJ58e75LhA7Cy9oGY31vqM=",
         "ref": "main",
-        "rev": "11b55789e9a6cc7e0a7f6e1cf9ef22ad13f72779",
-        "revCount": 51,
+        "rev": "882a7cba976fbe4067cc36362aab07c593ba1ddb",
+        "revCount": 56,
         "type": "git",
         "url": "https://radicle.dpc.pw/z4FCuiVzFns5iTquhsYCntZyVWCqi.git"
       },
@@ -2086,11 +2086,11 @@
         "nixpkgs": "nixpkgs_5"
       },
       "locked": {
-        "lastModified": 1794806884,
-        "narHash": "sha256-IRDfxADVUxlX7M+oHgB0wKWFRkzQtl3JHuC/2F8Vu9g=",
+        "lastModified": 1795058784,
+        "narHash": "sha256-wmKA5fBlRYUSB0j1+/q8ib78jKBIJJtClcGT6DaslMI=",
         "ref": "master",
-        "rev": "aeef2f8dbc8eff970e552e36eb1b3d87da59123b",
-        "revCount": 190,
+        "rev": "9a75aae4cbfcaddc6eccc3cfd35eb1a92e669919",
+        "revCount": 193,
         "type": "git",
         "url": "https://radicle.dpc.pw/z3NJhEtKWCbHPa28wDQSYJ8eEfBjg.git"
       },
@@ -2128,11 +2128,11 @@
         "nixpkgs": "nixpkgs_7"
       },
       "locked": {
-        "lastModified": 1794806524,
-        "narHash": "sha256-1eNiBsnWnUjGMQjX6tuWUnH9LvRLkqiG9M73CmSlNiQ=",
+        "lastModified": 1795058832,
+        "narHash": "sha256-acLmVG1qwtRqQ0So8ZdvwzSyuCggsTLuncggk+I3N6U=",
         "ref": "main",
-        "rev": "19c3a0c1eaced7c57f599b96c7072c999946b643",
-        "revCount": 161,
+        "rev": "64c199bf3989aaf5969c5eae3e328c51a2a76fb5",
+        "revCount": 165,
         "type": "git",
         "url": "https://radicle.dpc.pw/z3sPdSePnxtBvP9pTLwUwVgpMU68r.git"
       },
@@ -2149,11 +2149,11 @@
         "nixpkgs": "nixpkgs_8"
       },
       "locked": {
-        "lastModified": 1794806499,
-        "narHash": "sha256-6fJaiG4ru1kCvfCoqwUgA5mnPSeeSNmDPeWS9WR4COI=",
+        "lastModified": 1795058823,
+        "narHash": "sha256-g6Z0BVWK86a8fx4UGSmOw3Oy2FVK7RM9GBxRMhCgIg4=",
         "ref": "master",
-        "rev": "7fa57214b5e665e9131c3b7914e8c44e4e480799",
-        "revCount": 115,
+        "rev": "fa8d7f865713214316e96616a1f770b136ca2f42",
+        "revCount": 118,
         "type": "git",
         "url": "https://radicle.dpc.pw/zpN6uwkd6ok9qRAX5yZaF7w8xzDd.git"
       },
