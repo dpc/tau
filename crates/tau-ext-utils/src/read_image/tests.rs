@@ -135,10 +135,12 @@ fn high_mode_preserves_existing_geometry() {
     for (source, expected) in [
         ((1920, 1080), (1920, 1080)),
         ((2560, 1440), (2048, 1152)),
+        ((2560, 1600), (2007, 1248)),
         ((3840, 2160), (2048, 1152)),
         ((2048, 2048), (1600, 1600)),
+        ((8192, 1), (2048, 1)),
     ] {
-        let target = ImageMode::High.dimensions(source.0, source.1).target;
+        let target = ImageMode::High.dimensions(source.0, source.1);
         assert_eq!((target.width, target.height), expected);
     }
 }
@@ -152,9 +154,11 @@ fn overview_fixture_geometry_is_deterministic_and_bounded() {
         ((1920, 1080), (1024, 576), 576),
         ((2560, 1440), (1024, 576), 576),
         ((2048, 2048), (768, 768), 576),
+        ((1280, 900), (913, 640), 580),
         ((1440, 6000), (245, 1024), 256),
+        ((1, 8192), (1, 1024), 32),
     ] {
-        let resized = ImageMode::Overview.dimensions(source.0, source.1).target;
+        let resized = ImageMode::Overview.dimensions(source.0, source.1);
         assert_eq!((resized.width, resized.height), expected);
         assert_eq!(patch_count(resized.width, resized.height), expected_patches);
         assert!(resized.width.max(resized.height) <= MAX_OVERVIEW_SIDE);
@@ -267,6 +271,48 @@ fn crop_precedes_mode_resize() {
         patch_count(prepared.content.width, prepared.content.height),
         325
     );
+}
+
+/// Fine strokes and a crop-edge border must be sampled directly from the crop,
+/// even when patch rounding reduces the proportional output several times.
+#[test]
+fn patch_bounded_crop_samples_fine_detail_once() {
+    let region = ImageRegion {
+        x: 1,
+        y: 1,
+        width: 1280,
+        height: 900,
+    };
+    let source = DynamicImage::ImageRgba8(image::RgbaImage::from_fn(1282, 902, |x, y| {
+        let rgba = match (x, y) {
+            (0 | 1281, _) | (_, 0 | 901) => [0, 255, 0, 255],
+            (1 | 1280, _) | (_, 1 | 900) => [0, 0, 255, 255],
+            (x, 400..420) if x % 4 == 0 => [0, 0, 0, 255],
+            (x, 400..420) if x % 4 == 1 => [0, 0, 0, 128],
+            _ => [255, 255, 255, 255],
+        };
+        image::Rgba(rgba)
+    }));
+    let mut bytes = Cursor::new(Vec::new());
+    source
+        .write_to(&mut bytes, ImageFormat::Png)
+        .expect("encode fine-detail fixture");
+
+    let prepared = prepare_image(bytes.get_ref(), ImageMode::Overview, Some(region))
+        .expect("prepare patch-bounded crop");
+    let expected = source.crop_imm(1, 1, 1280, 900).resize_exact(
+        913,
+        640,
+        path_image_imageops::FilterType::Triangle,
+    );
+    let actual = image::load_from_memory_with_format(&prepared.content.data, ImageFormat::Png)
+        .expect("decode prepared crop");
+
+    assert_eq!(
+        (prepared.content.width, prepared.content.height),
+        (913, 640)
+    );
+    assert_eq!(actual.into_rgba8(), expected.into_rgba8());
 }
 
 /// Ensures an explicit full-source region is a semantic no-op and therefore

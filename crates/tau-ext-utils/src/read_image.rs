@@ -55,14 +55,14 @@ impl ImageMode {
         }
     }
 
-    /// Calculate the initial proportional resize and final patch-bounded size.
-    fn dimensions(self, width: u32, height: u32) -> ResizePlan {
+    /// Calculate the compatible patch-bounded size without resampling pixels.
+    fn dimensions(self, width: u32, height: u32) -> ImageDimensions {
         let (max_side, max_patches) = self.bounds();
         let side_scale = f64::from(max_side) / f64::from(width.max(height));
         let patches = patch_count(width, height);
         let patch_scale = (max_patches as f64 / patches as f64).sqrt();
         let scale = 1.0_f64.min(side_scale).min(patch_scale);
-        let initial = if scale < 1.0 {
+        let mut target = if scale < 1.0 {
             ImageDimensions {
                 width: (f64::from(width) * scale).floor().max(1.0) as u32,
                 height: (f64::from(height) * scale).floor().max(1.0) as u32,
@@ -70,12 +70,13 @@ impl ImageMode {
         } else {
             ImageDimensions { width, height }
         };
-        let mut target = initial;
+        // Rounded-up patches can still exceed the budget after proportional
+        // scaling. Keep the existing one-pixel reductions in geometry only.
         while max_patches < patch_count(target.width, target.height) {
             target.width = target.width.saturating_sub(1).max(1);
             target.height = target.height.saturating_sub(1).max(1);
         }
-        ResizePlan { initial, target }
+        target
     }
 }
 
@@ -86,14 +87,6 @@ struct ImageDimensions {
     width: u32,
     /// Raster height in pixels.
     height: u32,
-}
-
-/// Compatibility-preserving initial and final dimensions for one resize.
-struct ResizePlan {
-    /// First proportional resize performed by the historical algorithm.
-    initial: ImageDimensions,
-    /// Final dimensions after any one-pixel patch-budget reductions.
-    target: ImageDimensions,
 }
 
 /// Half-open crop rectangle in pixels of the EXIF-oriented source raster.
@@ -480,24 +473,17 @@ fn validate_source_dimensions(
     Ok(())
 }
 
-fn resize_for_mode(mut image: DynamicImage, mode: ImageMode) -> DynamicImage {
+fn resize_for_mode(image: DynamicImage, mode: ImageMode) -> DynamicImage {
     let (width, height) = image.dimensions();
-    let plan = mode.dimensions(width, height);
-    if plan.initial != (ImageDimensions { width, height }) {
-        image = image.resize_exact(
-            plan.initial.width,
-            plan.initial.height,
-            path_image_imageops::FilterType::Triangle,
-        );
+    let target = mode.dimensions(width, height);
+    if target == (ImageDimensions { width, height }) {
+        return image;
     }
-    // Preserve the high profile's existing sequence of one-pixel resamples so
-    // bare calls retain byte-for-byte preparation behavior.
-    while (image.width(), image.height()) != (plan.target.width, plan.target.height) {
-        let width = image.width().saturating_sub(1).max(1);
-        let height = image.height().saturating_sub(1).max(1);
-        image = image.resize_exact(width, height, path_image_imageops::FilterType::Triangle);
-    }
-    image
+    image.resize_exact(
+        target.width,
+        target.height,
+        path_image_imageops::FilterType::Triangle,
+    )
 }
 
 fn patch_count(width: u32, height: u32) -> u64 {
