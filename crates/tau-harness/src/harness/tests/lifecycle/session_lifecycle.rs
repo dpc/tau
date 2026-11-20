@@ -1,6 +1,7 @@
 //! Tests for session lifecycle behavior.
 
 use super::*;
+use crate::artifact_store::{ArtifactStore, put_fixture};
 use crate::harness::HarnessCommand;
 
 #[test]
@@ -419,12 +420,16 @@ fn artifact_cleanup_corruption_warning_is_visible_after_startup() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = quiet_provider_harness(&sp).expect("start");
-    let offending = sp.join("artifacts/operations/corrupt/receipt.json");
+    let mut store = ArtifactStore::new(td.path());
+    put_fixture(&mut store, "tool", "connection", b"data", 1);
+    let operation = td.path().join("artifacts/operations/corrupt");
+    std::fs::create_dir(&operation).expect("operation");
+    let offending = operation.join("receipt.json");
+    std::fs::write(&offending, b"{broken").expect("corrupt receipt");
+    let report = store.cleanup_reporting(None, 10);
 
-    h.handle_harness_command(HarnessCommand::ArtifactCleanupCorruption(vec![
-        offending.clone(),
-    ]))
-    .expect("nonfatal cleanup warning");
+    h.handle_harness_command(HarnessCommand::ArtifactCleanupCorruption(report))
+        .expect("nonfatal cleanup warning");
 
     assert!(event_log_contains_source_event(
         &h,
@@ -437,7 +442,7 @@ fn artifact_cleanup_corruption_warning_is_visible_after_startup() {
                     && info.purpose == tau_proto::NoticePurpose::Alert
                     && !info.message.contains(&offending.display().to_string())
                     && info.message.contains("transfer bookkeeping")
-                    && info.message.contains("cleanup continued")
+                    && info.message.contains("completed with preserved entries")
         )
     ));
 

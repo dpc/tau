@@ -494,16 +494,11 @@ fn corrupt_prepared_object_notice_omits_digest_and_path() {
         .join("meta.json");
     std::fs::write(&path, b"corrupt metadata").expect("corrupt");
     let store = ArtifactStore::new(&fixture.h.session_runtime.state_dir);
-    let mut paths = Vec::new();
-    assert_eq!(
-        store.cleanup_reporting(Some(Duration::from_secs(1)), 100, |path| paths
-            .push(path.to_owned())),
-        Err(ArtifactError::Integrity)
-    );
-    assert_eq!(paths.as_slice(), std::slice::from_ref(&path));
+    let report = store.cleanup_reporting(Some(Duration::from_secs(1)), 100);
+    assert_eq!(report.result(), Err(ArtifactError::Integrity));
     fixture
         .h
-        .handle_harness_command(HarnessCommand::ArtifactCleanupCorruption(paths))
+        .handle_harness_command(HarnessCommand::ArtifactCleanupCorruption(report))
         .expect("notice");
     let notices = event_log_events(&fixture.h).into_iter().filter(|event| {
         matches!(event, Event::HarnessNotice(notice) if notice.message.contains("shared artifact cleanup"))

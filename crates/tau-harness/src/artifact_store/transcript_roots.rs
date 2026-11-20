@@ -178,9 +178,8 @@ impl ArtifactStore {
     pub(super) fn retained_transcript_artifacts(
         &self,
         candidates: &HashSet<ArtifactKey>,
-        report_corrupt: &mut impl FnMut(&Path),
     ) -> Result<HashSet<ArtifactKey>, ArtifactError> {
-        self.scan_transcript_roots(candidates, report_corrupt, SCAN_BUDGET)
+        self.scan_transcript_roots(candidates, SCAN_BUDGET)
     }
 
     /// The explicit budget permits deterministic exhausted-scan regression
@@ -188,16 +187,10 @@ impl ArtifactStore {
     fn scan_transcript_roots(
         &self,
         candidates: &HashSet<ArtifactKey>,
-        report_corrupt: &mut impl FnMut(&Path),
         budget: Duration,
     ) -> Result<HashSet<ArtifactKey>, ArtifactError> {
-        let registry = match self.transcript_registry() {
-            Ok(Some(registry)) => registry,
-            Ok(None) => return Ok(HashSet::new()),
-            Err(error) => {
-                report_corrupt(&self.root.join("transcript-roots"));
-                return Err(error);
-            }
+        let Some(registry) = self.transcript_registry()? else {
+            return Ok(HashSet::new());
         };
         let started = Instant::now();
         let mut retained = HashSet::new();
@@ -206,16 +199,9 @@ impl ArtifactStore {
                 return Err(ArtifactError::Busy);
             }
             let entry = entry.map_err(io_error)?;
-            let result = AgentId::parse(entry.file_name().to_string_lossy())
+            let roots = AgentId::parse(entry.file_name().to_string_lossy())
                 .map_err(|_| ArtifactError::Integrity)
-                .and_then(|owner| read_roots(&entry.path(), &owner));
-            let roots = match result {
-                Ok(roots) => roots,
-                Err(error) => {
-                    report_corrupt(&entry.path());
-                    return Err(error);
-                }
-            };
+                .and_then(|owner| read_roots(&entry.path(), &owner))?;
             // Public identities protect their full private storage locators.
             retained.extend(
                 candidates

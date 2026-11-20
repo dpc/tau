@@ -488,7 +488,7 @@ fn cleanup_preserves_future_and_corrupt_metadata() {
 }
 
 /// A corrupt receipt must not obstruct original retention in the later cleanup
-/// domain, and the preserved receipt path remains available for diagnostics.
+/// domain, and the warning counts the skipped receipt without its locator.
 #[test]
 fn corrupt_receipt_reports_integrity_after_expired_original_cleanup() {
     let temp = tempfile::tempdir().expect("private root");
@@ -498,16 +498,12 @@ fn corrupt_receipt_reports_integrity_after_expired_original_cleanup() {
     private_dir(&corrupt_operation).expect("corrupt operation directory");
     let receipt_path = corrupt_operation.join("receipt.json");
     fs::write(&receipt_path, b"{broken").expect("corrupt receipt");
-    let mut reported = Vec::new();
-
+    let report = store.cleanup_reporting(Some(Duration::from_secs(1)), 10);
+    assert_eq!(report.result(), Err(ArtifactError::Integrity));
     assert_eq!(
-        store.cleanup_reporting(Some(Duration::from_secs(1)), 10, |path| {
-            reported.push(path.to_path_buf());
-        }),
-        Err(ArtifactError::Integrity)
+        report.to_string(),
+        "shared artifact cleanup completed with preserved entries; skipped transfer bookkeeping: 1"
     );
-
-    assert_eq!(reported, vec![receipt_path.clone()]);
     assert!(receipt_path.exists());
     assert_eq!(
         store.descriptor(&descriptor.key),
@@ -524,16 +520,9 @@ fn missing_receipt_stops_before_original_cleanup() {
     let (_, descriptor) = put(&mut store, "tool/one", "one", b"expired", 1);
     private_dir(&store.root.join("operations").join(new_id()))
         .expect("incomplete operation directory");
-    let mut reported = Vec::new();
-
-    assert_eq!(
-        store.cleanup_reporting(Some(Duration::from_secs(1)), 10, |path| {
-            reported.push(path.to_path_buf());
-        }),
-        Err(ArtifactError::Unavailable)
-    );
-
-    assert!(reported.is_empty());
+    let report = store.cleanup_reporting(Some(Duration::from_secs(1)), 10);
+    assert_eq!(report.result(), Err(ArtifactError::Unavailable));
+    assert!(!report.has_findings());
     assert!(store.descriptor(&descriptor.key).is_ok());
 }
 
@@ -571,16 +560,12 @@ fn corrupt_original_continues_to_later_expired_sibling() {
         .join(corrupt_name)
         .join("meta.json");
     fs::write(&metadata_path, b"{broken").expect("corrupt metadata");
-    let mut reported = Vec::new();
-
+    let report = store.cleanup_reporting(Some(Duration::from_secs(1)), 10);
+    assert_eq!(report.result(), Err(ArtifactError::Integrity));
     assert_eq!(
-        store.cleanup_reporting(Some(Duration::from_secs(1)), 10, |path| {
-            reported.push(path.to_path_buf());
-        }),
-        Err(ArtifactError::Integrity)
+        report.to_string(),
+        "shared artifact cleanup completed with preserved entries; skipped object metadata: 1"
     );
-
-    assert_eq!(reported, vec![metadata_path.clone()]);
     assert!(metadata_path.exists());
     assert_eq!(
         store.descriptor(&expired_key.key),

@@ -17,6 +17,7 @@ use tau_proto::{
 };
 
 mod cleanup;
+pub(crate) use cleanup::ArtifactCleanupReport;
 mod filesystem;
 #[cfg(test)]
 mod identity_tests;

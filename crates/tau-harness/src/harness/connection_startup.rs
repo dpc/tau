@@ -596,19 +596,13 @@ impl Harness {
             HarnessCommand::ImageVerificationCompleted(completed) => {
                 self.complete_image_admission(*completed);
             }
-            HarnessCommand::ArtifactCleanupCorruption(paths) => {
-                for path in paths {
-                    self.emit_notice(
-                        tau_proto::notice_kind::HARNESS_INTERNAL_WARNING,
-                        tau_proto::NoticeLevel::Warning,
-                        tau_proto::NoticePurpose::Alert,
-                        &format!(
-                            "shared artifact cleanup preserved corrupt {}; \
-                             startup cleanup continued; inspect private artifact storage locally",
-                            artifact_corruption_category(&path)
-                        ),
-                    );
-                }
+            HarnessCommand::ArtifactCleanupCorruption(report) => {
+                self.emit_notice(
+                    tau_proto::notice_kind::HARNESS_INTERNAL_WARNING,
+                    tau_proto::NoticeLevel::Warning,
+                    tau_proto::NoticePurpose::Alert,
+                    &report.to_string(),
+                );
             }
             HarnessCommand::Shutdown(_) => {}
             HarnessCommand::SemanticPersistenceProgress => {
@@ -908,18 +902,5 @@ impl Harness {
             );
         }
         Ok(())
-    }
-}
-
-/// Object paths contain known-key read authority, so generic notices expose
-/// only closed bookkeeping categories, never filenames or digest components.
-fn artifact_corruption_category(path: &std::path::Path) -> &'static str {
-    match path.file_name().and_then(|name| name.to_str()) {
-        Some("meta.json") => "object metadata",
-        Some("receipt.json") => "transfer bookkeeping",
-        Some("roots.json" | "transcript-roots" | ".transcript-roots-v1") => {
-            "transcript retention metadata"
-        }
-        _ => "artifact retention bookkeeping",
     }
 }

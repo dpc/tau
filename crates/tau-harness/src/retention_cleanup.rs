@@ -3,7 +3,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::thread;
@@ -70,18 +69,16 @@ fn run_retention_cleanup(cleanup: RetentionCleanup, now: SystemTime) {
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let mut corrupt_paths = BTreeSet::new();
-        match store.cleanup_reporting(cleanup.artifact_retention, seconds, |path| {
-            corrupt_paths.insert(path.to_path_buf());
-        }) {
+        let report = store.cleanup_reporting(cleanup.artifact_retention, seconds);
+        match report.result() {
             Ok(()) | Err(tau_proto::ArtifactError::Busy) => {}
             Err(error) => {
-                tracing::warn!(target: "tau_harness::retention_cleanup", %error, "shared artifact cleanup did not complete")
+                tracing::warn!(target: "tau_harness::retention_cleanup", %error, "{report}")
             }
         }
-        if !corrupt_paths.is_empty() {
+        if report.has_findings() {
             let _ = cleanup.harness_tx.send(HarnessEvent::Command(
-                HarnessCommand::ArtifactCleanupCorruption(corrupt_paths.into_iter().collect()),
+                HarnessCommand::ArtifactCleanupCorruption(report),
             ));
         }
     }

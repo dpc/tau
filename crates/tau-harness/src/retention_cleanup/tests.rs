@@ -73,9 +73,9 @@ fn artifact_cleanup_runs_with_ephemeral_session_and_agent_persistence() {
 }
 
 /// Artifact corruption produces one bounded internal warning command carrying
-/// only the preserved bookkeeping path while later cleanup domains continue.
+/// only aggregate counts, rather than a notice per private receipt.
 #[test]
-fn artifact_cleanup_reports_corrupt_bookkeeping_path() {
+fn artifact_cleanup_aggregates_preserved_receipts() {
     let temp = TempDir::new().expect("temp state");
     let operation = temp.path().join("artifacts/operations/corrupt");
     std::fs::create_dir_all(&operation).expect("operation directory");
@@ -83,6 +83,9 @@ fn artifact_cleanup_reports_corrupt_bookkeeping_path() {
     std::fs::create_dir_all(temp.path().join("artifacts/.cleanup")).expect("cleanup directory");
     let receipt = operation.join("receipt.json");
     std::fs::write(&receipt, b"{broken").expect("corrupt receipt");
+    let other = operation.with_file_name("other");
+    std::fs::create_dir(&other).expect("second operation");
+    std::fs::write(other.join("receipt.json"), b"{").expect("second corrupt receipt");
     let (tx, rx) = mpsc::channel();
 
     super::run_retention_cleanup(
@@ -102,12 +105,15 @@ fn artifact_cleanup_reports_corrupt_bookkeeping_path() {
         SystemTime::UNIX_EPOCH + Duration::from_secs(100),
     );
 
-    let HarnessEvent::Command(HarnessCommand::ArtifactCleanupCorruption(paths)) =
+    let HarnessEvent::Command(HarnessCommand::ArtifactCleanupCorruption(report)) =
         rx.try_recv().expect("corruption warning command")
     else {
         panic!("artifact cleanup warning");
     };
-    assert_eq!(paths, vec![receipt]);
+    assert_eq!(
+        report.to_string(),
+        "shared artifact cleanup completed with preserved entries; skipped transfer bookkeeping: 2"
+    );
     assert!(
         temp.path()
             .join("artifacts/operations/corrupt/receipt.json")

@@ -37,7 +37,7 @@ pub(crate) enum HarnessCommand {
     /// Complete verified image preparation after all physical custody is gone.
     ImageVerificationCompleted(Box<crate::image_verification::ImageVerificationCompleted>),
     /// Surface corrupt artifact bookkeeping preserved by startup cleanup.
-    ArtifactCleanupCorruption(Vec<std::path::PathBuf>),
+    ArtifactCleanupCorruption(crate::artifact_store::ArtifactCleanupReport),
     /// Stop the foreground daemon after retiring listener admission.
     Shutdown(ShutdownCause),
     /// Observe persistence transitions and retry exact retained publications.

@@ -199,16 +199,17 @@ fn malformed_missing_and_duplicate_root_metadata_fail_closed() {
                 fs::write(&path, serde_json::to_vec(&json).expect("encode")).expect("replace");
             }
         }
-        let mut reports = Vec::new();
-        assert!(
-            store
-                .cleanup_reporting(Some(Duration::from_secs(1)), 100, |path| {
-                    reports.push(path.to_owned());
-                })
-                .is_err(),
+        // Earlier receipt skips must not mask the later fail-closed root error.
+        let operation = store.root.join("operations").join(new_id());
+        private_dir(&operation).expect("operation directory");
+        fs::write(operation.join("receipt.json"), b"{").expect("corrupt receipt");
+        let report = store.cleanup_reporting(Some(Duration::from_secs(1)), 100);
+        assert!(report.result().is_err(), "{damage}");
+        assert_eq!(
+            report.to_string(),
+            "shared artifact cleanup stopped before object deletion: transcript retention metadata could not be verified; skipped transfer bookkeeping: 1",
             "{damage}"
         );
-        assert_eq!(reports.len(), 1, "{damage}");
         assert!(store.descriptor(&descriptor.key).is_ok(), "{damage}");
     }
 }
@@ -225,11 +226,7 @@ fn missing_registry_and_exhausted_scan_preserve_objects() {
         .retain_transcript_artifact(&id, &descriptor)
         .expect("root");
     assert_eq!(
-        store.scan_transcript_roots(
-            &HashSet::from([descriptor.key.clone()]),
-            &mut |_| {},
-            Duration::ZERO
-        ),
+        store.scan_transcript_roots(&HashSet::from([descriptor.key.clone()]), Duration::ZERO),
         Err(ArtifactError::Busy)
     );
     fs::remove_dir_all(store.root.join("transcript-roots")).expect("lost registry");

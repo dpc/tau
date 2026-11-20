@@ -5,6 +5,59 @@ use super::*;
 /// Bound work in a single startup maintenance pass.
 const CLEANUP_LIMIT: usize = 1024;
 
+/// Path-free summary shared by the startup log and harness notice.
+#[derive(Debug, Default)]
+pub(crate) struct ArtifactCleanupReport {
+    /// Malformed receipts preserved during operation cleanup.
+    receipts: usize,
+    /// Malformed object records preserved during the candidate scan.
+    objects: usize,
+    /// A non-contention failure prevented an authoritative transcript root
+    /// scan.
+    root_scan_failed: bool,
+    /// First fail-fast error, distinct from a completed pass with skips.
+    stopped: Option<ArtifactError>,
+}
+
+impl ArtifactCleanupReport {
+    /// Whether bookkeeping problems merit a nonfatal harness notice.
+    pub(crate) fn has_findings(&self) -> bool {
+        self.receipts != 0 || self.objects != 0 || self.root_scan_failed
+    }
+
+    /// Preserve the first terminal error, or Integrity for a completed scan
+    /// with skips.
+    pub(crate) fn result(&self) -> Result<(), ArtifactError> {
+        if let Some(error) = self.stopped {
+            Err(error)
+        } else if self.has_findings() {
+            Err(ArtifactError::Integrity)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl std::fmt::Display for ArtifactCleanupReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("shared artifact cleanup ")?;
+        if self.root_scan_failed {
+            f.write_str("stopped before object deletion: transcript retention metadata could not be verified")?;
+        } else if self.stopped.is_some() {
+            f.write_str("did not complete")?;
+        } else {
+            f.write_str("completed with preserved entries")?;
+        }
+        if self.receipts != 0 {
+            write!(f, "; skipped transfer bookkeeping: {}", self.receipts)?;
+        }
+        if self.objects != 0 {
+            write!(f, "; skipped object metadata: {}", self.objects)?;
+        }
+        Ok(())
+    }
+}
+
 impl ArtifactStore {
     /// Runs a bounded opportunistic cleanup pass; busy readers skip this pass.
     ///
@@ -16,22 +69,31 @@ impl ArtifactStore {
         retention: Option<Duration>,
         now: u64,
     ) -> Result<(), ArtifactError> {
-        self.cleanup_reporting(retention, now, |_| {})
+        self.cleanup_reporting(retention, now).result()
     }
 
-    /// Runs cleanup while reporting each corrupt bookkeeping file that was
-    /// preserved so startup can surface a nonfatal warning.
+    /// Runs cleanup and records its outcome without carrying private storage
+    /// paths.
     pub(crate) fn cleanup_reporting(
         &self,
         retention: Option<Duration>,
         now: u64,
-        mut report_corrupt: impl FnMut(&Path),
+    ) -> ArtifactCleanupReport {
+        let mut report = ArtifactCleanupReport::default();
+        report.stopped = self.cleanup_pass(retention, now, &mut report).err();
+        report
+    }
+
+    fn cleanup_pass(
+        &self,
+        retention: Option<Duration>,
+        now: u64,
+        report: &mut ArtifactCleanupReport,
     ) -> Result<(), ArtifactError> {
         if !self.root.exists() {
             return Ok(());
         }
         let _lock = self.lock(true)?;
-        let mut found_corruption = false;
         let cleanup = self.root.join(".cleanup");
         // Recover a detach whose process may have died before parent sync.
         sync_dir(&self.root.join("operations"))?;
@@ -68,8 +130,7 @@ impl ArtifactStore {
                 let receipt: Receipt = match read_json::<Receipt>(&receipt_path) {
                     Ok(receipt) if receipt.version == 1 => receipt,
                     Ok(_) | Err(ArtifactError::Integrity) => {
-                        found_corruption = true;
-                        report_corrupt(&receipt_path);
+                        report.receipts += 1;
                         continue;
                     }
                     Err(error) => return Err(error),
@@ -104,7 +165,11 @@ impl ArtifactStore {
             .collect();
         // Never detach from a partial root scan. This includes malformed or
         // missing manifests and exhausted scan budgets.
-        let retained = self.retained_transcript_artifacts(&candidates, &mut report_corrupt)?;
+        let retained = self
+            .retained_transcript_artifacts(&candidates)
+            .inspect_err(|error| {
+                report.root_scan_failed = *error != ArtifactError::Busy;
+            })?;
         for entry in entries {
             if !entry.file_type().map_err(io_error)?.is_dir() {
                 continue;
@@ -122,12 +187,10 @@ impl ArtifactStore {
             if retained.contains(&key) {
                 continue;
             }
-            let metadata_path = entry.path().join("meta.json");
             let metadata = match self.metadata_at_digest(&digest) {
                 Ok(metadata) => metadata,
                 Err(ArtifactError::Integrity) => {
-                    found_corruption = true;
-                    report_corrupt(&metadata_path);
+                    report.objects += 1;
                     continue;
                 }
                 Err(error) => return Err(error),
@@ -141,11 +204,7 @@ impl ArtifactStore {
                 self.detach(&entry.path())?;
             }
         }
-        if found_corruption {
-            Err(ArtifactError::Integrity)
-        } else {
-            Ok(())
-        }
+        Ok(())
     }
 
     pub(super) fn detach(&self, path: &Path) -> Result<(), ArtifactError> {
