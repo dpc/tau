@@ -114,6 +114,12 @@
             cargo-crap.enable = false;
             # Tau uses ast-grep and has no Semgrep configuration.
             semgrep.enable = false;
+            # Use the same cached Markdown scope in the Git hook, Just, and CI.
+            vale.just.enable = false;
+            vale.pre-commit.enable = false;
+            git.pre-commit.hooks.vale = ''
+              nix build -L --no-link --no-update-lock-file .#vale
+            '';
             github.ci.buildOutputs = [
               ".#ci.workspace"
               ".#ci.workspaceDocs"
@@ -649,9 +655,11 @@
                 -czf $out/$archive_dir.tar.gz \
                 "$archive_dir"
             '';
+        vale = pkgs.callPackage ./nix/pkgs/vale-check.nix { };
       in
       {
         packages = {
+          inherit vale;
           install-linked-specs-skills = installLinkedSpecsSkills;
           linked-specs-skills-check = projectSkills.check;
           default = tauPackage;
@@ -694,6 +702,7 @@
         };
 
         checks = {
+          inherit vale;
           linked-specs-skills = projectSkills.check;
           tau-version = tauCheckPackage.passthru.tests.version;
           tau-provenance =

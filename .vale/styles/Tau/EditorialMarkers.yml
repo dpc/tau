@@ -1,0 +1,7 @@
+extends: existence
+message: "Resolve or remove '%s' before publishing this guide."
+level: error
+tokens:
+  - 'TODO'
+  - 'FIXME'
+  - 'TBD'

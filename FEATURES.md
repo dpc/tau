@@ -69,9 +69,9 @@ for the UI's component boundary.
 
 The UI, harness, provider backends, and extensions are separate POSIX processes.
 They communicate through a typed CBOR protocol over stdio or a local Unix
-socket. This makes components independently replaceable, supervisable, and
-sandboxable; an extension may even run behind `ssh`, a container command, or
-another stdio wrapper.
+socket. You can replace, supervise, and sandbox each component independently.
+An extension may even run behind `ssh`, a container command, or another stdio
+wrapper.
 
 The `tau` binary bundles the first-party components for convenient daily use,
 while configuration still controls which extensions run and which executable
@@ -81,7 +81,7 @@ Trusted local automation can also be written with the disabled-by-default Rhai
 extension.
 
 For the system shape and ownership boundaries, see
-[ARCH-tau](specs/ARCH-tau.md). The [event](docs/events.md),
+[`ARCH-tau`](specs/ARCH-tau.md). The [event](docs/events.md),
 [message](docs/messages.md), and [interceptor](docs/interceptors.md) references
 describe the extension-facing protocol. The
 [extension configuration guide](docs/extensions.md) covers enabling, replacing,
@@ -153,8 +153,9 @@ format are documented in [Listing and picking session agents](docs/list-agents.m
 
 Each configured shell extension instance provides everyday filesystem, command,
 patch, search, and image-inspection tools and remembers an independent per-agent
-workdir. Optional advisory directory locks coordinate mutations by concurrent
-agents and can enforce read-only isolation for inferred read-only shell calls.
+working directory. Optional advisory directory locks coordinate mutations by
+concurrent agents and can enforce read-only isolation for inferred read-only
+shell calls.
 
 Tau discovers layered `AGENTS.md` instructions and reusable skills from project,
 local, and user configuration roots. Roles can require skills and can shape the
@@ -317,7 +318,7 @@ extensions own those guides and records in their standalone projects.
 - [`docs/`](docs/) — focused guides and protocol references.
 - [`crates/*/README.md`](crates/) — component-specific setup and usage where
   available.
-- [ARCH-tau](specs/ARCH-tau.md) and scoped
+- [`ARCH-tau`](specs/ARCH-tau.md) and scoped
   [`specs/`](specs/) directories — current architecture, specifications, and
   major design decisions.
 

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.svg" width="200" alt="tau logo">
+  <img src="docs/logo.svg" width="200" alt="Tau logo">
 </p>
 
 
@@ -49,7 +49,7 @@ Recent overview video: [The State of Tau #1](https://www.youtube.com/watch?v=v2E
 
 Terminal demo:
 
-[![asciicast](https://asciinema.org/a/1265333.svg)](https://asciinema.org/a/1265333)
+[![Terminal demo](https://asciinema.org/a/1265333.svg)](https://asciinema.org/a/1265333)
 
 ## Installing
 
@@ -141,7 +141,7 @@ project's README for the full setup.
 
 ### Third-party extensions
 
-- [tau-ext-searxng-search](https://github.com/akohlsmith/tau-searxng-search),
+- [`tau-ext-searxng-search`](https://github.com/akohlsmith/tau-searxng-search),
   maintained by akohlsmith, provides a standalone `searxng_search` tool that queries
   a configured SearXNG instance over HTTP, with configurable engines and
   categories plus optional local-category prioritization. See the project's
@@ -189,8 +189,12 @@ To explore other entry points, run `tau -h`.
 * [`#support:dpc.pw` Matrix channel](https://matrix.to/#/#support:dpc.pw)
 * [Rostra p2p social network profile](https://rostra.me/profile/rse1okfyp4yj75i6riwbz86mpmbgna3f7qr66aj1njceqoigjabegy)
 * [GitHub Discussions](https://github.com/dpc/tau/discussions) — questions, ideas, general conversation
-* [Security policy](SECURITY.md) — private vulnerability reporting; see [ARCH-tau](specs/ARCH-tau.md) for system architecture
+* [Security policy](SECURITY.md) — private vulnerability reporting; see [`ARCH-tau`](specs/ARCH-tau.md) for system architecture
 * [I don't want your PRs anymore](https://dpc.pw/posts/i-dont-want-your-prs-anymore/) — I do not accept pull requests
+
+Run `just vale` to lint the README, feature tour, first-task guide, and trust and
+data guide. Without Just, run `nix build -L --no-link --no-update-lock-file .#vale`.
+The Git hook and CI run the same check.
 
 
 ## License

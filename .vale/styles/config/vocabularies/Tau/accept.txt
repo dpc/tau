@@ -1,0 +1,14 @@
+akohlsmith
+bubblewrap
+dpc
+Exa
+Firecrawl
+Landlock
+metapackage
+papercut
+Patchmark
+Rhai
+Rostra
+Tavily
+Tau
+Zulip

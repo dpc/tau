@@ -164,16 +164,7 @@ export -f check_typos
 function check_vale() {
     set -euo pipefail
 
-    if [ ! -s .vale.ini ]; then
-      return 0
-    fi
-
-    mapfile -d "" -t vale_paths < <(git ls-files -z -- '*.md')
-    if [[ "${#vale_paths[@]}" -eq 0 ]]; then
-      return 0
-    fi
-
-    vale --config .vale.ini  -- "${vale_paths[@]}"
+    nix build -L --no-link --no-update-lock-file .#vale
 }
 export -f check_vale
 
