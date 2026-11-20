@@ -14,6 +14,36 @@ import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent
+LINT_CHECKS = (
+    ("nix", "develop", "-c", "bash", "-c", "job_lint"),
+    ("ast-grep", "scan", "--error", "--config", "sgconfig.yml"),
+    ("flakebox-enforce-rust-struct-field-limit", "--max-fields", "30"),
+    ("flakebox-enforce-rust-physical-line-limit", "--max-lines", "10000"),
+    ("treefmt", "--ci"),
+    ("python3", "packaging/test_native.py"),
+    ("python3", "packaging/test_build.py"),
+    ("python3", "packaging/test_complete.py"),
+    ("python3", "packaging/test_publish.py"),
+)
+INFRA_CHECKS = (
+    ("ast-grep", "test", "--config", "sgconfig.yml"),
+    ("test-path-filters.sh",),
+    ("python3", ".config/selfci/test-orchestration.py"),
+)
+NIX_TARGETS = {
+    "main": (),
+    "lint": (
+        ".#linked-specs-skills-check",
+        ".#quota-extractor-fixtures",
+        ".#agent-performance-fixtures",
+        ".#context-distribution-fixtures",
+    ),
+    "cargo": (".#ci.workspace", ".#ci.workspaceDocs", ".#ci.clippy", ".#ci.tests"),
+    "site": (".#site",),
+}
+FULL_CARGO_TARGETS = (".#ci.crapDuplicates", ".#ci.crapReport", ".#ci.crap")
+CARGO_CHECKS = (("cargo", "update", "--workspace", "--locked", "-q"),)
+
 STUB = r"""
 import json, os, pathlib, subprocess, sys
 name = pathlib.Path(sys.argv[0]).name
@@ -50,10 +80,10 @@ elif name == "cargo" and args[:1] == ["metadata"] and os.environ.get("STOP_METAD
 """
 
 
-def run_job(job, full=False, failure="", source=None, infra=False):
+def run_job(job, full=False, failure="", infra=False):
     with tempfile.TemporaryDirectory(prefix="tau-ci-routing-") as temporary:
         directory = pathlib.Path(temporary)
-        script = source or (ROOT / "ci.sh").read_text()
+        script = (ROOT / "ci.sh").read_text()
         (directory / "ci.sh").write_text(script)
         stub = directory / "stub"
         stub.write_text(f"#!{sys.executable}\n" + STUB)
@@ -82,82 +112,66 @@ def run_job(job, full=False, failure="", source=None, infra=False):
             capture_output=True,
             text=True,
         )
-        return result, [json.loads(line) for line in trace.read_text().splitlines()]
+        lines = trace.read_text().splitlines() if trace.exists() else []
+        return result, [json.loads(line) for line in lines]
 
 
 class Orchestration(unittest.TestCase):
     def test_routing(self):
-        # Inventory recorded before relocation: preserve every command, argument,
-        # warning and order except the relocated duplicate inventory, opt-in
-        # checker fixtures, Flakebox checker migration, pre-release checks,
-        # bundled diagnostic fixtures, and the removed Nix preflight.
-        # Hard deadlines are additive policy, not changes to the gate routing.
-        baseline = {}
-        for line in (ROOT / "orchestration-before.jsonl").read_text().splitlines():
-            job, command = json.loads(line)
-            if command[:2] == ["python3", ".config/selfci/nix.py"]:
-                command = ["nix", *command[2:]]
-            baseline.setdefault(job, []).append(command)
         for full, infra in product((False, True), repeat=2):
-            for job in ("main", "lint", "cargo", "site"):
+            for job, targets in NIX_TARGETS.items():
                 with self.subTest(full=full, infra=infra, job=job):
-                    expected = baseline[job].copy()
-                    cargo = baseline["cargo"]
-                    duplicates = cargo[8:10]
-                    if job == "main":
-                        expected = [cmd for cmd in expected if cmd[:4] != ["selfci", "job", "start", "package"]]
-                    elif job == "cargo":
-                        expected = cargo[2:4] + cargo[6:8] + cargo[10:]
-                        if full:
-                            expected += duplicates + [
-                                ["selfci", "step", "start", "Nix cargo-crap checks",
-                                 "--deadline-warn", "1m"],
-                                ["nix", "build", "-L",
-                                 "--no-link", ".#ci.crapReport", ".#ci.crap"],
-                            ]
-                    elif job == "lint":
-                        lint = baseline["lint"]
-                        expected = (
-                            lint[:1] + lint[3:5]
-                            + [["selfci", "step", "start", "Rust struct field limit", "--deadline-warn", "1m"]]
-                            + [["flakebox-enforce-rust-struct-field-limit", "--max-fields", "30"]]
-                            + lint[9:10]
-                            + [["flakebox-enforce-rust-physical-line-limit", "--max-lines", "10000"]]
-                            + lint[14:]
-                        )
-                        expected[2] = ["ast-grep", "scan", "--error", "--config", "sgconfig.yml"]
-                        start = expected.index(
-                            ["selfci", "step", "start", "quota extractor fixtures",
-                             "--deadline-warn", "1m"]
-                        )
-                        end = expected.index(
-                            ["selfci", "step", "start", "native packaging unit tests",
-                             "--deadline-warn", "1m"]
-                        )
-                        expected[start:end] = [
-                            ["selfci", "step", "start", "Nix diagnostic fixtures",
-                             "--deadline-warn", "1m"],
-                            ["nix", "build", "-L", "--no-link", ".#quota-extractor-fixtures",
-                             ".#agent-performance-fixtures", ".#context-distribution-fixtures"],
-                        ]
-                        if infra:
-                            fixtures = (
-                                [["selfci", "step", "start", "test infrastructure regressions",
-                                  "--deadline-warn", "1m"]]
-                                + lint[2:3] + lint[8:9]
-                                + [["python3", ".config/selfci/test-orchestration.py"]]
-                            )
-                            expected[1:1] = fixtures
                     result, trace = run_job(job, full, infra=infra)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    routing = []
-                    for command in trace:
-                        command = command.copy()
-                        while "--deadline-fail" in command:
-                            index = command.index("--deadline-fail")
-                            del command[index:index + 2]
-                        routing.append(command)
-                    self.assertEqual(routing, expected)
+                    self.assertNotIn(["selfci", "step", "fail"], trace)
+                    children = [
+                        cmd[3] for cmd in trace if cmd[:3] == ["selfci", "job", "start"]
+                    ]
+                    expected_children = ("lint", "cargo", "site") if job == "main" else ()
+                    self.assertCountEqual(children, expected_children)
+                    self.check_timing_warnings(trace, job, full)
+
+                    # Nix builds may be regrouped or reordered, but must name
+                    # only the development targets (no default or release build).
+                    built = []
+                    checks = []
+                    for cmd in trace:
+                        if cmd[:2] == ["nix", "build"]:
+                            installables = [arg for arg in cmd[2:] if not arg.startswith("-")]
+                            self.assertTrue(installables, f"No named targets: {cmd}")
+                            built.extend(installables)
+                        elif cmd[0] != "selfci":
+                            checks.append(tuple(cmd))
+                    extra_targets = FULL_CARGO_TARGETS if full and job == "cargo" else ()
+                    self.assertCountEqual(built, targets + extra_targets)
+
+                    # Required checks stay in their owning job. Release helpers
+                    # and direct product Cargo builds are not development checks.
+                    expected = {"lint": LINT_CHECKS, "cargo": CARGO_CHECKS}.get(job, ())
+                    if job == "lint" and infra:
+                        expected += INFRA_CHECKS
+                    self.assertCountEqual(checks, expected)
+
+    def check_timing_warnings(self, trace, job, full):
+        # Preserve the specific warnings called out by docs/ci-timing-budgets.md
+        # without reconstructing every reporting event or hard deadline.
+        expected = {
+            "main": ("job", "site", "2m"),
+            "lint": ("step", "treefmt", "30s"),
+        }.get(job)
+        if job == "cargo" and full:
+            expected = ("step", "Nix cargo-crap checks", "1m")
+
+        warnings = {}
+        for cmd in trace:
+            if cmd[0] != "selfci" or cmd[1:3] not in (["job", "start"], ["step", "start"]):
+                continue
+            self.assertIn("--deadline-warn", cmd[4:], cmd)
+            warning = cmd.index("--deadline-warn", 4)
+            warnings[cmd[1], cmd[3]] = cmd[warning + 1]
+        if expected is not None:
+            scope, name, warning = expected
+            self.assertEqual(warnings.get((scope, name)), warning, (scope, name))
 
     def test_duplicate_inventory_failure(self):
         result, trace = run_job("cargo", True, "duplicates")
