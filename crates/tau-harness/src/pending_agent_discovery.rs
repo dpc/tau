@@ -16,8 +16,10 @@ pub(crate) struct PendingAgentDiscovery {
     /// next installed view rather than abandoned with a held reservation.
     pub(crate) superseded_refreshes: Vec<tau_proto::DiscoveryRefreshOutcome>,
     /// Sampled loadability retained for unchanged user and other-source inputs.
-    pub(crate) validated_skills:
-        std::collections::HashMap<(tau_proto::ConnectionId, tau_proto::SkillName, String), bool>,
+    pub(crate) validated_skills: std::collections::HashMap<
+        (tau_proto::ConnectionId, tau_proto::SkillName, String),
+        Option<blake3::Hash>,
+    >,
     /// Source-local workdir bindings with retained user-only fallbacks.
     pub(crate) workdir_sources: std::collections::HashMap<
         tau_proto::ConnectionId,

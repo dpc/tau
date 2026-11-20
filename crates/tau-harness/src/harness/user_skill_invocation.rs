@@ -38,6 +38,17 @@ pub(super) struct LoadedSkillBody {
     pub(super) total_bytes: u64,
 }
 
+impl LoadedSkillBody {
+    /// Hash exactly the bounded body and any model-visible truncation metadata.
+    pub(super) fn discovery_fingerprint(&self) -> blake3::Hash {
+        let mut hash = blake3::Hasher::new();
+        let truncated_size = if self.truncated { self.total_bytes } else { 0 };
+        hash.update(&truncated_size.to_le_bytes());
+        hash.update(self.body.as_bytes());
+        hash.finalize()
+    }
+}
+
 pub(super) fn read_user_invoked_skill_body(
     source: &DiscoveredSkillSource,
 ) -> Result<LoadedSkillBody, String> {

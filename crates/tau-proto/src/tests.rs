@@ -2521,6 +2521,7 @@ fn representative_events() -> Vec<Event> {
             ],
         }),
         Event::HarnessAgentDiscoveryRefreshRequested(HarnessAgentDiscoveryRefreshRequested {
+            full_refresh: false,
             session_id: test_session_id("s1"),
             agent_id: agent_id("agent-1"),
             agent_initialization_id: AgentInitializationId::parse("init-1").expect("load"),

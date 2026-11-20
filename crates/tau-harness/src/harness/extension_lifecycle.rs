@@ -38,11 +38,7 @@ impl Harness {
             .map(|(agent, _)| agent.clone())
             .collect::<Vec<_>>();
         for agent_id in refresh_agents {
-            self.fail_discovery_refresh(
-                &agent_id,
-                &disconnected,
-                "project discovery source disconnected; retained user context only",
-            );
+            self.fail_discovery_refresh(&agent_id, &disconnected, "discovery source disconnected");
         }
         for (agent_id, pending) in &mut self.prompt_coordination.context_discovery.pending_agents {
             if pending.workdir_sources.contains_key(&disconnected) {

@@ -350,6 +350,9 @@ struct AgentTreeIndexes {
     /// Typed discovery receipts keyed by their canonical injected occurrence.
     /// Replacement text cannot create these receipts.
     discovery_by_event_seq: HashMap<PersistedAgentEventSeq, tau_proto::DiscoveryContextDelivery>,
+    /// Last version announced to this agent regardless of subsequent
+    /// compaction.
+    announced_discovery_versions: HashMap<String, String>,
     /// Retained worker receipts, independent of branch and provider context.
     released_peer_reviews: HashSet<tau_proto::PeerMessageReviewReference>,
     /// Immutable decisions retained in the owning main journal.
@@ -2257,6 +2260,13 @@ impl AgentTree {
     #[must_use]
     pub fn initialization_context(&self) -> Option<&tau_proto::AgentInitializationContextSet> {
         self.initialization_context.as_ref()
+    }
+
+    /// Latest version announced to this agent, independent of the provider's
+    /// retained context window. Workdir delivery uses the surviving window.
+    #[must_use]
+    pub fn announced_discovery_versions(&self) -> &HashMap<String, String> {
+        &self.indexes.announced_discovery_versions
     }
 
     /// Discovery receipts still represented by original context occurrences.
@@ -4376,6 +4386,12 @@ impl AgentTree {
             ),
             Event::AgentUserMessageInjected(injected) => {
                 if let Some(delivery) = &injected.discovery_context {
+                    self.indexes.announced_discovery_versions.extend(
+                        delivery
+                            .items
+                            .iter()
+                            .map(|item| (item.identity.clone(), item.version.clone())),
+                    );
                     self.indexes
                         .discovery_by_event_seq
                         .insert(durable_event_seq, delivery.clone());

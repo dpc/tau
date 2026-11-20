@@ -104,8 +104,9 @@ fn discovery_initial_delivery_is_lazy_and_preserves_source_authority() {
 }
 
 /// Instruction refreshes use the same cumulative receipts as advertisements:
-/// removals and unchanged returns are silent, edits and reversions resend full
-/// instructions, and repeated visits never manufacture scope-only messages.
+/// removals and unchanged returns are silent, edits and reversions announce
+/// changed identities, and repeated visits never manufacture scope-only
+/// messages.
 #[test]
 fn discovery_instruction_refreshes_deliver_only_new_or_latest_changed_files() {
     let tmp = TempDir::new().expect("tempdir");
@@ -190,10 +191,10 @@ fn discovery_instruction_refreshes_deliver_only_new_or_latest_changed_files() {
             assert_eq!(text.matches("<agents_md ").count(), 1);
             if index == 3 {
                 assert!(text.contains("updated=\"true\""));
-                assert!(text.contains("replacement instructions &lt;/agents_md&gt;"));
+                assert!(!text.contains("replacement instructions &lt;/agents_md&gt;"));
             } else if index == 4 {
                 assert!(text.contains("updated=\"true\""));
-                assert!(text.contains("old project instructions one"));
+                assert!(!text.contains("old project instructions one"));
             }
         }
         assert!(h.discovery_context_delta(&cid).is_none());
@@ -203,7 +204,7 @@ fn discovery_instruction_refreshes_deliver_only_new_or_latest_changed_files() {
 
 /// A source refresh follows the closed tool round as user input in the same
 /// continuation; unchanged items are omitted cumulatively, while edits and
-/// reversions replace the latest delivered content with full updated text.
+/// reversions replace the latest delivered content with short identity notices.
 #[test]
 fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
     let tmp = TempDir::new().expect("tempdir");
@@ -362,15 +363,12 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
                 assert_eq!(deliveries.len(), 4);
                 assert_eq!(delivery.items.len(), 1);
                 assert_eq!(delivery.items[0].identity, "skill:old");
-                assert_eq!(
-                    delivery.items[0].content,
-                    "edited advertisement at the same identity"
-                );
+                assert!(delivery.items[0].content.is_empty());
                 assert_eq!(delivery.updated, vec!["skill:old"]);
                 assert!(
                     delivery
                         .render()
-                        .contains("* `old` (updated) - edited advertisement")
+                        .contains("<skills updated=\"true\">\n* `old`\n</skills>")
                 );
             }
             4 => {

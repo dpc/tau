@@ -91,7 +91,8 @@ selected-agent `:skill` expansion, and the protected transient
 `harness.agent_context_initialized` projection all consume that frozen state.
 Non-literal `:skill` commands wait for pending discovery before expansion.
 Unsolicited session/source updates do not mutate an already-frozen agent;
-canonical workdir mutations explicitly replace only their bound source.
+canonical workdir mutations and correlated due-on-use scans replace only their
+bound source.
 
 Skill advertisements and AGENTS.md instructions never enter system/developer
 templates or a replaceable provider prefix. Before the first already-authorized
@@ -107,31 +108,23 @@ Each item has a kind-qualified identity (skill name or canonical AGENTS.md path)
 and a digest of its exact model-facing content and authority. Loader scope and
 actual built-in identity survive frozen snapshots and durable projections.
 Deliveries include only items that are new or whose content or authority differs
-from their latest delivery across surviving cumulative receipts in the selected
-context. Returning to an unchanged item omits it even after visiting other
-directories. Changed or reverted content is delivered
-in full with an updated marker. Removal alone causes no injection.
-No visible scope inventory, versions, or discovery wrapper is rendered.
-Role filtering, frontmatter stripping, collision selection, and advertisement
-truncation happen before versioning. Advertisements never include loaded skill
-bodies.
+from the latest version announced to that agent, even across compaction, branch
+selection or restart. First exposures remain full; changed or reverted versions
+get one notice each. Removal alone causes no injection. Versioning includes the
+bounded model-readable body of each eligible advertised skill, without exposing
+that body or its digest. Legacy full updates retain their original rendering.
 
-Receipts derive from typed canonical occurrences, not text matching, process
-flags, or a lifetime delivered set. Branch selection and cold replay reconstruct
-the same receipts. Compaction drops authority for consumed originals; replacement
-narrative or opaque content cannot claim a receipt. Retained original suffix
-occurrences keep authority. The next writable authorized inference redelivers
-needed versions after compaction. Protected continuation cuts are unchanged;
-discovery waits for the next writable continuation. Attaching a UI does not append
-discovery.
+Only canonical delivery facts establish announcement history, not text matching
+or whether the model read the item. Shell workdir receipts separately follow the
+surviving selected context. Protected continuation cuts are unchanged.
 
 ## Replay and current state
 
 Cold resume refreshes session discovery and starts a new correlated initialization
 for every restored live agent before replay activations or prompts dispatch. Each
-refresh replaces the durable initialization side state. Loading or inspecting an
+load replaces the durable initialization side state. Loading or inspecting an
 agent alone does not append a discovery message; delivery waits for authorized
-inference and consults the surviving context receipts.
+inference and consults canonical announcement history.
 
 Raw declarations and readiness have no historical replay. Late subscribers receive
 one current `harness.session_skills_available` snapshot and one

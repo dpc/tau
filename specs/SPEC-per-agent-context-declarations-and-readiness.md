@@ -61,11 +61,11 @@ in [`SECURITY.md`](../SECURITY.md).
 
 A source may bind its initial discovery to its instance metadata key and supply
 retained user-only fallback inputs, complete user candidate identities, and an
-opaque source-owned capture of the original user scope. Eligibility of every
+opaque source-owned capture of the latest accepted user scope. Eligibility of every
 supplied source candidate and captured user candidate is sampled at acceptance,
 including global collision losers; another source's refresh cannot resample it.
-Only the moving source's project eligibility is refreshed; later invocation still
-reads live skill bodies. A canonical mutation of that key starts a
+A workdir setter refreshes only the moving source's project eligibility. Later
+invocation still reads live skill bodies. A canonical mutation of that key starts a
 new discovery revision under the same load identity. The protected transient
 `harness.agent_discovery_refresh_requested` carries the actual committed value
 and source-local token, not the setter's requested path. Only a current-generation,
@@ -80,11 +80,19 @@ outcomes rather than retaining their reservations indefinitely. A scan deadline
 or source disconnect settles with the retained user-only fallback and degraded
 diagnostic. Supervisor replacement rebinds only the replaced configured source's
 retained ownership, preserving the load identity and enabling later repair.
-Refresh requests carry the original user capture so replacement scanners restore
-its exact ordering, metadata, paths and instructions without rereading user
-files. Unsolicited replay snapshots cannot replace an accepted same-load binding.
+Workdir requests carry the latest accepted user capture, so replacement scanners
+restore its exact ordering, metadata, paths and instructions without rereading
+user files. Unsolicited replay snapshots cannot replace an accepted same-load binding.
 An invalid restored capture degrades to the retained user fallback, never an
 ambient recapture.
+
+Ordinary active use reconciles both user and project scopes after about ten
+minutes. The source recaptures its own roots under its original environment
+policy. A current reply atomically replaces the source contribution, eligibility
+and user fallback. A failed soft scan keeps the last good contribution and
+retries after a bounded delay. A newer committed cwd supersedes the scan.
+An unchanged effective view needs no durable replacement; source-local inputs
+still advance. Freshness alone never activates an agent.
 
 Definite persistence-capacity rejection retains only the exact already-intercepted
 initialization replacement. Capacity recovery retries that fact without another

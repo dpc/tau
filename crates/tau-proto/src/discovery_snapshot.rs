@@ -304,6 +304,9 @@ pub struct DiscoveryWorkdirBinding {
 /// Harness request to scan one source after its canonical workdir changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HarnessAgentDiscoveryRefreshRequested {
+    /// Recapture this source's user inputs as well as its project inputs.
+    #[serde(default)]
+    pub full_refresh: bool,
     /// Session owning this transient request.
     pub session_id: SessionId,
     /// Loaded agent whose source contribution must be replaced.

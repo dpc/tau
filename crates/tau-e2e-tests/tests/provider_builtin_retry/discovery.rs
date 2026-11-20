@@ -10,6 +10,7 @@ pub(super) fn expected_message() -> String {
         content: content.to_owned(),
     };
     tau_proto::DiscoveryContextDelivery {
+        notice_only: false,
         workdirs: vec![],
         scope: vec![item.reference()],
         items: vec![item],

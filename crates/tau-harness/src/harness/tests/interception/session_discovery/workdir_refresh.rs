@@ -8,6 +8,109 @@ use crate::harness::tests::dispatch::{
 };
 use crate::harness::tests::lifecycle::reasoning_only_length_response;
 
+/// A due scan joins existing activity, notices body-only edits, atomically
+/// replaces the user fallback, and suppresses unchanged durable installs.
+#[test]
+fn discovery_due_scan_replaces_both_scopes_without_a_wake() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
+    register_discovery_test_provider(&mut h, "one");
+    let role = h.config.selected_role.clone();
+    let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let source = crate::test_connection_id("one");
+    let user = skill(&tmp.path().join("user.md"), "user", None);
+    let project = skill(&tmp.path().join("project.md"), "project", None);
+    initialize_source(&mut h, &id, "one", user.clone(), project.clone());
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("first".into()))
+        .expect("initial prompt");
+    let first = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_text_response(
+        &first.agent_prompt_id,
+        first.agent_id,
+        "done",
+    ))
+    .expect("settle first dispatch");
+    assert!(!h.refresh_discovery_if_due(&cid));
+    std::fs::write(&user.file_path, "new body only").expect("edit user body");
+    let file = tau_proto::DiscoveryAgentsFile {
+        scope: tau_proto::DiscoveryScope::User,
+        display_path: None,
+        file_path: user.file_path.with_file_name("AGENTS.user.md"),
+        content: "---\ndescription: test\n---\nupdated instruction".into(),
+    };
+    let installs = |h: &Harness| {
+        event_log_events(h)
+            .into_iter()
+            .filter(|e| matches!(e, Event::AgentInitializationContextSet(_)))
+            .count()
+    };
+    let before = installs(&h);
+    for _ in 0..2 {
+        h.prompt_coordination
+            .context_discovery
+            .frozen_agents
+            .get_mut(&id)
+            .expect("loaded agent")
+            .inputs
+            .workdir_sources
+            .get_mut(&source)
+            .expect("bound source")
+            .next_scan = Instant::now();
+        assert!(h.refresh_discovery_if_due(&cid));
+        assert!(!h.refresh_discovery_if_due(&cid));
+        let pending = &h.prompt_coordination.context_discovery.pending_agents[&id];
+        h.apply_agent_discovery_snapshot(
+            &source,
+            tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                session_id: h.session_runtime.current_session_id.clone(),
+                agent_id: id.clone(),
+                agent_initialization_id: pending.initialization_id.clone(),
+                refresh_id: Some(pending.revision),
+                workdir_binding: Some(tau_proto::DiscoveryWorkdirBinding {
+                    metadata_key: pending.workdir_sources[&source].metadata_key.clone(),
+                    user_skills: vec![user.clone()],
+                    user_candidates: vec![user.clone()],
+                    user_agents_files: vec![file.clone()],
+                    retained_user_state: vec![9],
+                }),
+                discovery_error: None,
+                frontmatter_diagnostics: vec![],
+                skills: vec![user.clone(), project.clone()],
+                agents_files: vec![file.clone()],
+            },
+        );
+        assert!(h.agent_context_ready_for(&cid));
+        assert_eq!(installs(&h), before + 1);
+        assert_eq!(prompt_created_count(&h), 1);
+    }
+    let delta = h
+        .discovery_context_delta(&cid)
+        .expect("changed identities")
+        .render();
+    assert!(delta.contains("<skills updated=\"true\">\n* `user`\n</skills>"));
+    assert!(delta.contains("updated=\"true\"/>"));
+    assert!(!delta.contains("updated instruction"));
+    let host = InternalToolHost::new(&mut h);
+    assert_eq!(
+        host.discovered_instruction(&cid, file.file_path.to_str().expect("test path")),
+        Some("updated instruction")
+    );
+    assert!(
+        host.discovered_instruction(&cid, "/another/AGENTS.md")
+            .is_none()
+    );
+    let revision = commit_cwd(&mut h, &id, "one", "after-full-scan");
+    assert_eq!(
+        h.prompt_coordination.context_discovery.pending_agents[&id].workdir_sources[&source]
+            .retained_user_state,
+        vec![9]
+    );
+    refresh_reply(&mut h, &id, "one", revision, vec![user]);
+    h.shutdown().expect("shutdown");
+}
+
 /// Clearing an ordinary canceled FIFO invalidates its deferred fold, while
 /// teardown removes the retained callback so a later installation cannot revive
 /// discarded work.
@@ -290,6 +393,15 @@ fn workdir_discovery_preserves_ready_output_length_cut_before_restore_notices() 
             PendingPrompt::user("after restart".to_owned()),
         ]);
     h.queue_restore_notice_for_resumed_session(&h.session_runtime.current_session_id.clone());
+    h.prompt_coordination
+        .context_discovery
+        .pending_agents
+        .get_mut(&agent)
+        .expect("pending setter")
+        .workdir_sources
+        .get_mut(&crate::test_connection_id("one"))
+        .expect("bound shell")
+        .next_scan = Instant::now();
     refresh_reply(&mut h, &agent, "one", revision, vec![user]);
     assert_eq!(prompt_created_count(&h), 2);
     let successor = read_nth_prompt_created(&h, 1);
@@ -778,6 +890,23 @@ fn workdir_refresh_is_source_local_revisioned_and_agent_local() {
         initialize_source(&mut h, target, "one", user.clone(), old.clone());
         initialize_source(&mut h, target, "two", user.clone(), foreign.clone());
     }
+    // The two configured sources contribute different contents for the same
+    // canonical path. Only the first source slot can be announced or reread.
+    let path = tmp.path().join("AGENTS.project.md");
+    let path = path.to_str().expect("test path");
+    assert_eq!(
+        InternalToolHost::new(&mut h).discovered_instruction(&cid, path),
+        Some("old project instructions one")
+    );
+    let initial = h.discovery_context_delta(&cid).expect("initial discovery");
+    assert_eq!(
+        initial
+            .items
+            .iter()
+            .filter(|i| i.identity.strip_prefix("agents:") == Some(path))
+            .count(),
+        1
+    );
     let load = h.prompt_coordination.context_discovery.frozen_agents[&agent]
         .initialization_id
         .clone();

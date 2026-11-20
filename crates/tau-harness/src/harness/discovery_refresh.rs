@@ -4,6 +4,7 @@ use super::*;
 
 /// A missing or disconnected scanner must not permanently block model recovery.
 const DISCOVERY_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const DISCOVERY_FRESHNESS: Duration = Duration::from_secs(600);
 
 impl Harness {
     /// Follow the supervisor's configured-instance replacement mapping, never a
@@ -34,6 +35,52 @@ impl Harness {
         key: &tau_proto::AgentMetadataKey,
         value: Option<tau_proto::CborValue>,
         mutation_id: Option<tau_proto::AgentMetadataMutationId>,
+    ) {
+        self.request_discovery_scan(agent_id, key, value, mutation_id, false);
+    }
+
+    /// Join normal activity, never adding an activation or an idle timer.
+    pub(super) fn refresh_discovery_if_due(&mut self, cid: &AgentId) -> bool {
+        if self.discovery_checkpoint_is_protected(cid) {
+            return false;
+        }
+        let Some(id) = self.target_agent_id_for_agent(cid) else {
+            return false;
+        };
+        let state = &self.prompt_coordination.context_discovery;
+        if state.pending_agents.contains_key(&id) {
+            return false;
+        }
+        let Some(frozen) = state.frozen_agents.get(&id) else {
+            return false;
+        };
+        let now = Instant::now();
+        let keys = frozen
+            .inputs
+            .workdir_sources
+            .values()
+            .filter(|s| s.next_scan <= now)
+            .map(|s| s.metadata_key.clone())
+            .collect::<HashSet<_>>();
+        for key in &keys {
+            let value = self
+                .session_runtime
+                .agent_store
+                .agent(&id)
+                .and_then(|tree| tree.metadata().get(key))
+                .map(|entry| entry.value.clone());
+            self.request_discovery_scan(&id, key, value, None, true);
+        }
+        !keys.is_empty()
+    }
+
+    fn request_discovery_scan(
+        &mut self,
+        agent_id: &AgentId,
+        key: &tau_proto::AgentMetadataKey,
+        value: Option<tau_proto::CborValue>,
+        mutation_id: Option<tau_proto::AgentMetadataMutationId>,
+        full_refresh: bool,
     ) {
         let state = &mut self.prompt_coordination.context_discovery;
         if !state.pending_agents.contains_key(agent_id) {
@@ -97,15 +144,21 @@ impl Harness {
                 error: None,
             });
             source.deadline = Some(Instant::now() + DISCOVERY_REFRESH_TIMEOUT);
+            source.full_refresh = full_refresh;
             pending.waiting_on.insert(source_id);
             requests.push(tau_proto::HarnessAgentDiscoveryRefreshRequested {
+                full_refresh,
                 session_id: self.session_runtime.current_session_id.clone(),
                 agent_id: agent_id.clone(),
                 agent_initialization_id: initialization_id.clone(),
                 metadata_key: key.clone(),
                 metadata_value: value.clone(),
                 refresh_id,
-                retained_user_state: source.retained_user_state.clone(),
+                retained_user_state: if full_refresh {
+                    Vec::new()
+                } else {
+                    source.retained_user_state.clone()
+                },
             });
         }
         for request in requests {
@@ -153,14 +206,18 @@ impl Harness {
         if let Some(refresh) = &mut source.refresh {
             refresh.error = Some(error.to_owned());
         }
-        replace_discovery_source(
-            &mut pending.skill_candidates,
-            &mut pending.skills,
-            &mut pending.agents_files,
-            source_id,
-            source.user_skills.clone(),
-            source.user_agents_files.clone(),
-        );
+        if source.full_refresh {
+            source.next_scan = Instant::now() + DISCOVERY_REFRESH_TIMEOUT;
+        } else {
+            replace_discovery_source(
+                &mut pending.skill_candidates,
+                &mut pending.skills,
+                &mut pending.agents_files,
+                source_id,
+                source.user_skills.clone(),
+                source.user_agents_files.clone(),
+            );
+        }
         pending.waiting_on.remove(source_id);
         if let Err(error) = self.finalize_agent_discovery(agent_id) {
             self.fail_agent_initialization(agent_id, &error.to_string());
@@ -183,11 +240,7 @@ impl Harness {
             })
             .collect::<Vec<_>>();
         for (agent, source) in expired {
-            self.fail_discovery_refresh(
-                &agent,
-                &source,
-                "project discovery timed out after cwd commit; retained user context only",
-            );
+            self.fail_discovery_refresh(&agent, &source, "discovery scan timed out");
         }
     }
 

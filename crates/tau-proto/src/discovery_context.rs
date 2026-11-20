@@ -41,6 +41,9 @@ impl DiscoveryContextItem {
 /// One passive discovery update, delivered within an existing agent turn.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DiscoveryContextDelivery {
+    /// Updated identities are notices rather than the historical full updates.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notice_only: bool,
     /// Shell state newly visible at this inference, independent of file
     /// discovery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -135,9 +138,14 @@ impl DiscoveryContextDelivery {
             crate::ContextAuthority::ToolData,
         ] {
             let mut skills = String::from("\n");
+            let mut notices = String::from("\n");
             for item in self.items.iter().filter(|item| item.authority == authority) {
                 let updated = self.updated.contains(&item.identity);
                 if let Some(name) = item.identity.strip_prefix("skill:") {
+                    if self.notice_only && updated {
+                        let _ = writeln!(notices, "* `{name}`");
+                        continue;
+                    }
                     let marker = if updated { " (updated)" } else { "" };
                     let _ = writeln!(skills, "* `{name}`{marker} - {}", item.content);
                 }
@@ -150,6 +158,17 @@ impl DiscoveryContextDelivery {
                         .with_time(crate::SKILLS_PAYLOAD_ENVELOPE.render(&skills), time),
                 });
             }
+            if notices.len() > 1 {
+                let family = crate::SKILLS_PAYLOAD_ENVELOPE;
+                let text = family
+                    .render_attributed(&[("updated", "true".into())], &notices)
+                    .expect("registered skills update");
+                envelopes.push(RenderedDiscoveryEnvelope {
+                    authority,
+                    source: DiscoveryEnvelopeSource::Skills,
+                    text: family.with_time(text, time),
+                });
+            }
         }
         for item in &self.items {
             if let Some(path) = item.identity.strip_prefix("agents:") {
@@ -160,6 +179,9 @@ impl DiscoveryContextDelivery {
                 let mut body = format!("\n{}", item.content);
                 if !body.ends_with('\n') {
                     body.push('\n');
+                }
+                if self.notice_only && self.updated.contains(&item.identity) {
+                    body.clear();
                 }
                 envelopes.push(RenderedDiscoveryEnvelope {
                     authority: item.authority,

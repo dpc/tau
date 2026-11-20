@@ -207,6 +207,7 @@ impl Harness {
                                 .cloned()
                                 .collect::<Vec<_>>();
                             tau_proto::DiscoveryContextDelivery {
+                                notice_only: false,
                                 workdirs: self.visible_shell_workdirs(agent_id, &specs),
                                 scope: items
                                     .iter()

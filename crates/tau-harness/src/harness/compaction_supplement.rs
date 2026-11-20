@@ -62,6 +62,7 @@ fn is_reserved_whole_provenance_envelope(narrative: &str) -> bool {
         })
         || [
             ("<user>", "</user>"),
+            ("<skills>", "</skills>"),
             ("<message>", "</message>"),
             ("<response>", "</response>"),
             ("<prompt>", "</prompt>"),

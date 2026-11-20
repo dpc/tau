@@ -487,6 +487,10 @@ impl Harness {
                 timing.set_runnable_selection(started.elapsed());
             }
             let agent_id = selected.agent_id;
+            if self.refresh_discovery_if_due(&agent_id) {
+                deferred_agents.insert(agent_id);
+                continue;
+            }
             let session_id = self
                 .agent_runtime
                 .agent_registry

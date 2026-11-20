@@ -139,8 +139,8 @@ for control of the emit/intercept pipeline.
 - **`harness.agent_discovery_refresh_requested`** — Protected transient request
   to scan one bound shell source from its actual committed cwd value, correlated
   by session, agent, stable load identity, metadata key, and refresh token. It
-  echoes the source-owned original user capture for same-load replacement
-  processes, without recapturing user files.
+  echoes the latest accepted user capture for cwd-only scans. A due-on-use
+  full refresh instead recaptures both scopes and replaces that user binding.
 - **`harness.session_skills_available`** — Protected transient complete
   validated session skill snapshot for role preflight and manual completion.
   Effective skill sources are tagged as file-backed absolute paths or a
@@ -287,18 +287,19 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   like user input. It uses the same immutable harness-owned, default-false
   activation marker: false is passive/legacy context and cannot independently
   wake replay. Optional typed `discovery_context` carries a passive current-scope
-  listing and content versions absent from surviving context receipts; `text` is
-  empty in that case. Core renders the user envelope and derives delivery receipts
-  from the canonical occurrence.
+  listing, initial items, and notices of changed versions since the last
+  announcement to this agent. In that case, `text` is empty. Core renders the user
+  envelope and derives delivery receipts from the canonical occurrence.
 - **`agent.initialization_context_set`** — Durable harness-authored replacement
   DTO carrying model-facing discovery items, frozen effective skills, ordered
   AGENTS.md summaries, and the initialization ID that produced the replacement.
-  Every finalization appends one exact-ID replacement, including unchanged
+  Every load appends one exact-ID replacement, including unchanged
   effective content refreshed during cold restore. The reducer folds the fact
   into replaceable side state without adding a transcript node. The snapshot is
   not a provider prefix. Lazy passive delivery records only the versions needed
-  in the selected current context. Tau still decodes legacy `agents_message` but
-  no longer produces or materializes it.
+  since the last announcement, independent of compaction. An unchanged soft
+  scan does not append another replacement. Tau still decodes legacy
+  `agents_message` but no longer produces or materializes it.
 - **`agent.prompt_recalled`** — A queued prompt was recalled for editing.
 - **`agent.prompt_rejected`** — Harness-authored transient terminal for one
   ordinary queued prompt that cannot dispatch because provider initialization

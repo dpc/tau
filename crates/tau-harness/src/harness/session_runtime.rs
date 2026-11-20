@@ -2017,15 +2017,16 @@ impl Harness {
                     .or_insert_with(|| {
                         match user_skill_invocation::read_user_invoked_skill_body(&winner.source) {
                             Ok(loaded) => {
+                                let digest = loaded.discovery_fingerprint();
                                 if let Some(warning) = loaded.frontmatter_warning {
                                     frontmatter_warnings.push((winner.source.label(), warning));
                                 }
-                                true
+                                Some(digest)
                             }
-                            Err(_) => false,
+                            Err(_) => None,
                         }
                     });
-                if loadable {
+                if loadable.is_some() {
                     pending.skills.insert(name.clone(), winner);
                     break;
                 }
@@ -2047,6 +2048,10 @@ impl Harness {
         pending
             .skills
             .retain(|_, skill| skill.visibility.allows(&role, &group));
+        // Overlapping sources may capture the same canonical file at different
+        // times. Expose the first eligible source slot, never competing
+        // versions.
+        let mut visible_paths = HashSet::new();
         let filtered_agents_files = pending
             .agents_files
             .iter()
@@ -2055,6 +2060,7 @@ impl Harness {
                     .visibility
                     .allows(&role, &group)
             })
+            .filter(|file| visible_paths.insert(file.file_path.as_path()))
             .cloned()
             .collect::<Vec<_>>();
         let mut discovery_diagnostics = pending
@@ -2124,11 +2130,27 @@ impl Harness {
                 bytes: file.content.len() as u64,
             })
             .collect();
+        let mut discovery_items = crate::prompt::discovery_context_items(
+            &effective_skills(&pending.skills),
+            &filtered_agents_files,
+        );
+        for item in &mut discovery_items {
+            if let Some(name) = item.identity.strip_prefix("skill:")
+                && let Some((name, skill)) = pending.skills.get_key_value(name)
+                && let path = skill.source.label()
+                && let Some(Some(body)) = pending.validated_skills.get(&(
+                    skill.source_id.clone(),
+                    name.clone(),
+                    path.clone(),
+                ))
+            {
+                let data = serde_json::to_vec(&(&item.version, path, body.to_hex().as_str()))
+                    .expect("discovery version serializes");
+                item.version = blake3::hash(&data).to_hex().to_string();
+            }
+        }
         let context = tau_proto::AgentInitializationContextSet {
-            discovery_items: crate::prompt::discovery_context_items(
-                &effective_skills(&pending.skills),
-                &filtered_agents_files,
-            ),
+            discovery_items,
             discovery_revision: pending.revision,
             discovery_refreshes,
             discovery_diagnostics,
@@ -2140,11 +2162,35 @@ impl Harness {
             agents_files,
         };
         pending.publishing_revision = Some(pending.revision);
+        // Only a soft refresh can settle without a durable replacement.
+        // Still install new hidden candidates and source-owned fallback inputs.
+        let unchanged = pending.superseded_refreshes.is_empty()
+            && !context.discovery_refreshes.is_empty()
+            && pending
+                .workdir_sources
+                .values()
+                .all(|s| s.refresh.is_none() || s.full_refresh)
+            && self
+                .session_runtime
+                .agent_store
+                .agent(agent_id)
+                .and_then(|tree| tree.initialization_context())
+                .is_some_and(|old| {
+                    old.agent_initialization_id == context.agent_initialization_id
+                        && old.effective_skills == context.effective_skills
+                        && old.agents_files == context.agents_files
+                        && old.discovery_items == context.discovery_items
+                        && old.discovery_diagnostics == context.discovery_diagnostics
+                });
         for diagnostic in diagnostics {
             self.emit_info_important(&diagnostic);
         }
         for (source, warning) in frontmatter_warnings {
             self.emit_context_frontmatter_warning(Path::new(&source), &warning);
+        }
+        if unchanged {
+            self.apply_finalized_agent_initialization_context(&context);
+            return Ok(());
         }
         let event = Event::AgentInitializationContextSet(context);
         let cid = self

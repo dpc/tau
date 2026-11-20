@@ -698,7 +698,25 @@ impl Harness {
             // Only a correlated scan may replace an already accepted binding.
             return;
         }
-        let binding = if snapshot.refresh_id.is_none() {
+        let full_refresh = snapshot.refresh_id.is_some()
+            && pending
+                .workdir_sources
+                .get(source_id)
+                .is_some_and(|source| source.full_refresh);
+        if full_refresh && let Some(error) = &snapshot.discovery_error {
+            self.fail_discovery_refresh(&snapshot.agent_id, source_id, error);
+            return;
+        }
+        if full_refresh
+            && snapshot.workdir_binding.as_ref().map(|b| &b.metadata_key)
+                != pending
+                    .workdir_sources
+                    .get(source_id)
+                    .map(|s| &s.metadata_key)
+        {
+            return;
+        }
+        let binding = if snapshot.refresh_id.is_none() || full_refresh {
             if let Some(binding) = snapshot.workdir_binding {
                 let Some((user_candidates, _)) = self.validate_discovery_candidates(
                     source_id,
@@ -718,6 +736,8 @@ impl Harness {
                     return;
                 };
                 Some(crate::discovery_workdir_source::DiscoveryWorkdirSource {
+                    next_scan: Instant::now() + super::discovery_refresh::DISCOVERY_FRESHNESS,
+                    full_refresh,
                     metadata_key: binding.metadata_key,
                     user_skills,
                     user_candidates,
@@ -749,7 +769,10 @@ impl Harness {
         else {
             return;
         };
-        if let Some(binding) = binding {
+        if let Some(mut binding) = binding {
+            if let Some(old) = pending.workdir_sources.get_mut(source_id) {
+                binding.refresh = old.refresh.take();
+            }
             pending.workdir_sources.insert(source_id.clone(), binding);
         }
         if snapshot.discovery_error.is_some()
@@ -774,7 +797,7 @@ impl Harness {
             .unwrap_or_default();
         pending
             .validated_skills
-            .retain(|key, _| &key.0 != source_id || user_keys.contains(key));
+            .retain(|key, _| &key.0 != source_id || (!full_refresh && user_keys.contains(key)));
         // Sample every supplied candidate, not only global collision winners:
         // another source's later refresh can expose any of these slots without
         // granting permission to resample this source's eligibility.
@@ -792,12 +815,13 @@ impl Harness {
                 .or_insert_with(|| {
                     match user_skill_invocation::read_user_invoked_skill_body(&skill.source) {
                         Ok(loaded) => {
+                            let digest = loaded.discovery_fingerprint();
                             if let Some(warning) = loaded.frontmatter_warning {
                                 frontmatter_warnings.push((skill.source.label(), warning));
                             }
-                            true
+                            Some(digest)
                         }
-                        Err(_) => false,
+                        Err(_) => None,
                     }
                 });
         }

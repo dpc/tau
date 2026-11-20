@@ -3,7 +3,8 @@
 use super::*;
 
 impl Harness {
-    /// Compute a delta only from canonical receipts surviving in this branch.
+    /// Deduplicate discovery per agent and workdirs within the selected
+    /// context.
     pub(super) fn discovery_context_delta(
         &self,
         cid: &AgentId,
@@ -35,24 +36,27 @@ impl Harness {
             .collect::<Vec<_>>();
         let mut items = Vec::new();
         let mut updated = Vec::new();
+        let announced = tree.announced_discovery_versions();
         for item in current {
-            let previous = receipts
-                .iter()
-                .rev()
-                .flat_map(|receipt| receipt.items.iter())
-                .find(|seen| seen.identity == item.identity);
-            if previous == Some(item) {
+            let previous = announced.get(item.identity.as_str()).map(String::as_str);
+            if previous == Some(item.version.as_str()) {
                 continue;
             }
             if previous.is_some() {
                 updated.push(item.identity.clone());
+                items.push(tau_proto::DiscoveryContextItem {
+                    content: String::new(),
+                    ..item.clone()
+                });
+            } else {
+                items.push(item.clone());
             }
-            items.push(item.clone());
         }
         if items.is_empty() && workdirs.is_empty() {
             return None;
         }
         Some(tau_proto::DiscoveryContextDelivery {
+            notice_only: !updated.is_empty(),
             workdirs,
             scope,
             items,
@@ -117,8 +121,16 @@ impl Harness {
         &self,
         cid: &AgentId,
     ) -> Option<tau_proto::DiscoveryContextDelivery> {
-        if self
-            .runtime_io
+        if self.discovery_checkpoint_is_protected(cid) {
+            return None;
+        }
+        self.discovery_context_delta(cid)
+    }
+
+    /// Neither refreshing nor appending new guidance may delay or rebuild a
+    /// checkpoint retry or a successor with a captured through cut.
+    pub(super) fn discovery_checkpoint_is_protected(&self, cid: &AgentId) -> bool {
+        self.runtime_io
             .publication
             .capacity_rejected_activations
             .contains_key(cid)
@@ -136,14 +148,6 @@ impl Harness {
                         path_crate_agent::OutputLengthContinuationState::OwnerReady(_)
                     )
                 })
-        {
-            // A retained checkpoint retry or successor owns an immutable
-            // through cut. Its original discovery was admitted
-            // before that checkpoint. New discovery can join
-            // its next writable continuation, never invalidate that cut.
-            return None;
-        }
-        self.discovery_context_delta(cid)
     }
 
     /// Append passive guidance immediately before an already-authorized

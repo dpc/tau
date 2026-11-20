@@ -55,6 +55,7 @@ fn workdir_discovery_reconnect_restores_original_user_scope() {
         .discovery_sources
         .insert(agent_id.clone(), DiscoverySource::new(Some(home.clone())));
     let mut request = tau_proto::HarnessAgentDiscoveryRefreshRequested {
+        full_refresh: false,
         session_id,
         agent_id: agent_id.clone(),
         agent_initialization_id: initialization_id,
@@ -74,6 +75,24 @@ fn workdir_discovery_reconnect_restores_original_user_scope() {
             .agents_files
             .iter()
             .any(|file| file.content == "original user instructions")
+    );
+    let full = tau_proto::HarnessAgentDiscoveryRefreshRequested {
+        full_refresh: true,
+        retained_user_state: vec![],
+        ..request.clone()
+    };
+    runtime
+        .handle_discovery_refresh_with_home(full, || Some(home.clone()))
+        .expect("full refresh");
+    let fresh = take_snapshot(&rx);
+    assert!(fresh.skills.is_empty());
+    assert!(
+        fresh
+            .workdir_binding
+            .expect("refreshed user binding")
+            .user_agents_files
+            .iter()
+            .any(|f| f.content == "replacement user instructions")
     );
     std::fs::remove_dir(&project).expect("remove project");
     request.refresh_id += 1;
@@ -183,6 +202,7 @@ fn workdir_discovery_scans_explicit_initial_and_committed_paths() {
         // Deliberately leave the local cwd fold at `first`: the harness request
         // owns the actual committed scan value even when delivery is reordered.
         let request = tau_proto::HarnessAgentDiscoveryRefreshRequested {
+            full_refresh: false,
             session_id,
             agent_id: agent_id.clone(),
             agent_initialization_id: initialization_id,

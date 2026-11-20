@@ -13,6 +13,7 @@ fn discovery_delivery(identity: &str, content: &str) -> tau_proto::DiscoveryCont
         content: content.to_owned(),
     };
     tau_proto::DiscoveryContextDelivery {
+        notice_only: false,
         workdirs: vec![tau_proto::ShellWorkdirContext {
             publisher: "local-shell".into(),
             tool: "workdir".into(),
@@ -46,6 +47,10 @@ fn discovery_receipts_follow_live_replay_and_compaction_suffix() {
         tree.apply_persisted_record(&record).expect("live append");
         records.push(record);
         let cold = AgentTree::try_from_events(agent.clone(), &records).expect("cold prefix");
+        assert_eq!(
+            tree.announced_discovery_versions(),
+            cold.announced_discovery_versions(),
+        );
         assert_eq!(
             tree.discovery_context_receipts(tree.head()),
             cold.discovery_context_receipts(cold.head()),
@@ -171,6 +176,10 @@ fn discovery_receipts_follow_live_replay_and_compaction_suffix() {
                     .expect("opaque"),
                 )],
             }),
+        );
+        assert_eq!(
+            live.announced_discovery_versions()[&second.items[0].identity],
+            second.items[0].version
         );
         let receipts = live.discovery_context_receipts(live.head());
         if name == "ct-discovery-prefix" {

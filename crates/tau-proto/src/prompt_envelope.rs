@@ -366,9 +366,14 @@ impl RegisteredPayloadEnvelope {
         }
         let body = match self.opening {
             PayloadEnvelopeOpening::Fixed(open) => text.strip_prefix(open),
+            PayloadEnvelopeOpening::Attributed(_)
+                if self == SKILLS_PAYLOAD_ENVELOPE && text.starts_with("<skills>") =>
+            {
+                text.strip_prefix("<skills>")
+            }
             PayloadEnvelopeOpening::Attributed(prefix) => text
                 .strip_prefix(prefix)
-                .and_then(|rest| rest.find('>').map(|end| &rest[end + 1..])),
+                .and_then(|rest| rest.split_once('>').map(|(_, body)| body)),
         };
         body.and_then(|body| body.strip_suffix(self.exact_close))
             .is_some_and(|body| !body.contains(self.exact_close))
@@ -420,7 +425,14 @@ impl RegisteredPayloadEnvelope {
 
         let escaped_body = self.escape_body(body);
         let mut output = String::new();
-        output.push_str(opening);
+        if attributes.is_empty()
+            && custom.iter().next().is_none()
+            && self == SKILLS_PAYLOAD_ENVELOPE
+        {
+            output.push_str(opening.trim_end());
+        } else {
+            output.push_str(opening);
+        }
         let attributes = attributes
             .iter()
             .map(|(name, value)| (*name, value.as_str()));
@@ -673,8 +685,11 @@ pub const DISCOVERY_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = semantic_famil
 );
 
 /// Catalog advertisements grouped into one discovery envelope.
-pub const SKILLS_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope =
-    semantic_family("skills", "<skills>", "</skills>", "&lt;/skills&gt;");
+pub const SKILLS_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayloadEnvelope {
+    opening: PayloadEnvelopeOpening::Attributed("<skills "),
+    ordered_attributes: &["updated"],
+    ..semantic_family("skills", "<skills>", "</skills>", "&lt;/skills&gt;")
+};
 
 /// Current remembered cwd of a visible shell tool, not a command or file scan.
 pub const WORKDIR_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayloadEnvelope {

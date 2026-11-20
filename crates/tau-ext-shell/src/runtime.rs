@@ -691,6 +691,7 @@ impl ShellRuntime {
             initialization_id.clone(),
             cwd,
             None,
+            true,
         )?;
         if let Some(cwd) = self.cwd_state.get(&done.agent_id) {
             self.tx
@@ -740,6 +741,7 @@ impl ShellRuntime {
         initialization_id: tau_proto::AgentInitializationId,
         cwd: Result<PathBuf, String>,
         refresh_id: Option<u64>,
+        include_binding: bool,
     ) -> tau_client::ClientResult<()> {
         let Some(source) = self.discovery_sources.get(&agent_id) else {
             return Ok(());
@@ -760,7 +762,7 @@ impl ShellRuntime {
             None
         };
         let scan = source.scan_project(session_id.clone(), project);
-        let binding = refresh_id.is_none().then(|| {
+        let binding = include_binding.then(|| {
             let user = source.scan_project(session_id.clone(), None).snapshot;
             tau_proto::DiscoveryWorkdirBinding {
                 metadata_key: self.cwd_state.key(),
@@ -792,6 +794,15 @@ impl ShellRuntime {
         &mut self,
         request: tau_proto::HarnessAgentDiscoveryRefreshRequested,
     ) -> tau_client::ClientResult<()> {
+        self.handle_discovery_refresh_with_home(request, dirs::home_dir)
+    }
+
+    /// Resolve the current source environment only for a full scan.
+    fn handle_discovery_refresh_with_home(
+        &mut self,
+        request: tau_proto::HarnessAgentDiscoveryRefreshRequested,
+        home: impl FnOnce() -> Option<PathBuf>,
+    ) -> tau_client::ClientResult<()> {
         if request.metadata_key != self.cwd_state.key()
             || self.cwd_state.initialization(&request.agent_id)
                 != Some((
@@ -801,7 +812,15 @@ impl ShellRuntime {
         {
             return Ok(());
         }
-        let restored = DiscoverySource::from_retained_user_state(&request.retained_user_state);
+        let restored = if request.full_refresh {
+            Ok(if self.discovery_policy.reads_environment() {
+                DiscoverySource::new(home())
+            } else {
+                DiscoverySource::empty()
+            })
+        } else {
+            DiscoverySource::from_retained_user_state(&request.retained_user_state)
+        };
         let cwd = match request.metadata_value {
             Some(CborValue::Text(path)) => Ok(PathBuf::from(path)),
             _ => Err("committed cwd is absent or malformed; retained user context only".to_owned()),
@@ -817,6 +836,7 @@ impl ShellRuntime {
             request.agent_initialization_id,
             cwd,
             Some(request.refresh_id),
+            request.full_refresh,
         )
     }
 

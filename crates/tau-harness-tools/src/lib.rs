@@ -888,6 +888,26 @@ fn handle_skill_query(
     conversation_id: &AgentId,
     arguments: &CborValue,
 ) -> Result<(CborValue, Option<ToolUseState>), (String, Option<ToolUseState>)> {
+    if let Some(selector) = cbor_map_field(arguments, "agents_md_path") {
+        let CborValue::Text(path) = selector else {
+            return Err(("agents_md_path must be a string".into(), None));
+        };
+        if cbor_map_field(arguments, "query").is_some()
+            || cbor_map_field(arguments, "search_content").is_some()
+        {
+            return Err((
+                "agents_md_path cannot be combined with a skill search".into(),
+                None,
+            ));
+        }
+        let content = host
+            .discovered_instruction(conversation_id, path)
+            .ok_or_else(|| ("no eligible AGENTS.md at that path".to_owned(), None))?;
+        return Ok((
+            CborValue::Text(content.to_owned()),
+            Some(skill_ok_display(path)),
+        ));
+    }
     let needles = extract_skill_search_queries(arguments).map_err(|message| {
         (
             message.clone(),
@@ -2141,9 +2161,9 @@ fn skill_tool_spec() -> ToolSpec {
         provider_scope: None,
         name: ToolName::new(SKILL_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Discover available skills. If the search resolves to one skill, the full skill is loaded; otherwise matching skill names and descriptions are returned with guidance. Query terms are split on punctuation, lowercased, and deduplicated; hyphenated skill names are preserved.".to_owned()),
+        description: Some("Discover available skills, or reread an eligible AGENTS.md by exact agents_md_path instead of query. If the search resolves to one skill, the full skill is loaded; otherwise matching skill names and descriptions are returned with guidance. Query terms are split on punctuation, lowercased, and deduplicated; hyphenated skill names are preserved.".to_owned()),
         tool_type: ToolType::Function,
-        parameters: Some(serde_json::json!({"type":"object","properties":{"query":{"type":"string","description":"Keywords matched case-insensitively against skill names and descriptions."},"search_content":{"type":"boolean","description":"When true, also search the first 64 KiB of the skill file (except the frontmatter). Default false."}},"required":["query"],"additionalProperties":false})),
+        parameters: Some(serde_json::json!({"type":"object","properties":{"agents_md_path":{"type":"string","description":"Exact path from an AGENTS.md envelope; use instead of a search."},"query":{"type":"string","description":"Keywords matched case-insensitively against skill names and descriptions."},"search_content":{"type":"boolean","description":"When true, also search the first 64 KiB of the skill file (except the frontmatter). Default false."}},"additionalProperties":false})),
         format: None,
         tags: Vec::new(),
         enabled_by_default: true,

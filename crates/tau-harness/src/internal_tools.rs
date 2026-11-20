@@ -512,6 +512,28 @@ impl<'a> InternalToolHost<'a> {
         self.harness.wait_target_tool_name(owner, target)
     }
 
+    /// Reread only the role-filtered instruction installed for this agent.
+    pub fn discovered_instruction(&self, cid: &AgentId, path: &str) -> Option<&str> {
+        let id = self
+            .harness
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(cid)?
+            .identity
+            .agent_id
+            .as_ref()?;
+        self.harness
+            .session_runtime
+            .agent_store
+            .agent(id)?
+            .initialization_context()?
+            .discovery_items
+            .iter()
+            .find(|item| item.identity.strip_prefix("agents:") == Some(path))
+            .map(|item| item.content.as_str())
+    }
+
     /// Return a cloned snapshot of skills discovered by the harness.
     pub fn discovered_skills(&self, conversation_id: &AgentId) -> Vec<InternalSkill> {
         let role = self

@@ -2522,7 +2522,7 @@ impl Harness {
             self.defer_prompt_dispatch(cid.clone());
             return;
         }
-        if !self.agent_context_ready_for(cid) {
+        if self.refresh_discovery_if_due(cid) || !self.agent_context_ready_for(cid) {
             self.defer_prompt_dispatch(cid.clone());
             return;
         }
@@ -2532,10 +2532,7 @@ impl Harness {
         // A direct post-tool continuation can bypass the idle queue. When it
         // owes shell state, let that queue retain the dispatch until the
         // passive receipt commits; an interceptor may park publication.
-        if self
-            .writable_discovery_delta(cid)
-            .is_some_and(|delta| !delta.workdirs.is_empty())
-        {
+        if self.writable_discovery_delta(cid).is_some() {
             self.defer_prompt_dispatch(cid.clone());
             self.drain_publish_idle_dispatches();
             return;
@@ -4124,6 +4121,10 @@ impl Harness {
                 continue;
             }
             let before = self.selected_head_for_agent(&cid);
+            if self.refresh_discovery_if_due(&cid) {
+                attempted.push(deferred);
+                continue;
+            }
             if self.deliver_discovery_for_activation(&cid) {
                 if self.selected_head_for_agent(&cid) == before {
                     attempted.push(deferred);
