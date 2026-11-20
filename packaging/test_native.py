@@ -358,7 +358,13 @@ class RepositoryOracleTests(unittest.TestCase):
         }
         lock = json.loads(native.source_file(repo, sha, "flake.lock"))
         roots = lock["nodes"][lock["root"]]["inputs"]
-        self.assertEqual({name for name in roots if name.startswith("tau-ext-")}, set(expected))
+        # These extensions are re-exported by Nix but not shipped in Tau's
+        # native release bundles.
+        nix_only = {"tau-ext-discord", "tau-ext-github-standalone"}
+        self.assertEqual(
+            {name for name in roots if name.startswith("tau-ext-")},
+            set(expected) | nix_only,
+        )
         inventory = native.inventory(repo, sha)["external"]
         self.assertEqual({p["input"]: p["binaries"] for p in inventory}, expected)
         for item in inventory:

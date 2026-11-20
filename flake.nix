@@ -13,6 +13,8 @@
       url = "git+https://radicle.dpc.pw/z2HR882B4c4mTdAgdt4SozpdeTuMf.git";
       flake = false;
     };
+    tau-ext-discord.url = "git+https://radicle.dpc.pw/z3xEMWxFEWv7fKYLRhYVCpytsrcSd.git?rev=c438486c018a0d5b799c7648822818a1ae1a2808";
+    tau-ext-github-standalone.url = "git+https://radicle.dpc.pw/zeY514sMfgDNMC8czs3C1V1MFsaH.git?rev=2995c24614f631c7f80f6926128fd3ed1450c077";
     tau-ext-rostra.url = "git+https://radicle.dpc.pw/z4LrrRivcgNjJii5wzbjTvA8ttt6o.git?ref=main";
     tau-ext-slack.url = "git+https://radicle.dpc.pw/z3NJhEtKWCbHPa28wDQSYJ8eEfBjg.git?ref=master";
     tau-ext-telegram.url = "git+https://radicle.dpc.pw/z3sPdSePnxtBvP9pTLwUwVgpMU68r.git?ref=main";
@@ -30,6 +32,8 @@
       flake-utils,
       flakebox,
       linked-specs-skills,
+      tau-ext-discord,
+      tau-ext-github-standalone,
       tau-ext-pim,
       tau-ext-rhai,
       tau-ext-rostra,
@@ -656,6 +660,8 @@
           "cargo-crap" = cargoCrap;
           inherit diagnostics;
           context-diagnostics = contextDiagnostics;
+          inherit (tau-ext-discord.packages.${system}) tau-ext-discord;
+          tau-ext-github-standalone = tau-ext-github-standalone.packages.${system}.default;
           inherit (tau-ext-pim.packages.${system}) tau-ext-pim;
           inherit (tau-ext-rhai.packages.${system}) tau-ext-rhai;
           inherit (tau-ext-rostra.packages.${system}) tau-ext-rostra;
