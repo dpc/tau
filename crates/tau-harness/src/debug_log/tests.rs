@@ -611,7 +611,6 @@ fn published_line_preserves_enriched_token_usage() {
             prompt_cache_read_ceiling_tokens: None,
             cache: None,
             response_received_tokens: 42,
-            stats: tau_proto::TokenUsageStats::default(),
         }),
         compaction_original_input_tokens: None,
         compaction_output_tokens: None,

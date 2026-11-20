@@ -848,15 +848,6 @@ fn finished_response_with_usage(
             prompt_cache_read_ceiling_tokens: None,
             cache: None,
             response_received_tokens,
-            stats: tau_proto::TokenUsageStats {
-                total: tau_proto::TokenUsageCounts {
-                    sent_tokens: prompt_sent_tokens,
-                    cached_tokens: prompt_cached_tokens,
-                    received_tokens: response_received_tokens,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
             ..Default::default()
         }),
         ..finished_response(agent_prompt_id, vec![assistant_message_item(text)])

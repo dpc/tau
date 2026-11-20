@@ -24,7 +24,6 @@ fn partial_response(prompt: &AgentPromptCreated) -> ProviderResponseFinished {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 7,
-        stats: Default::default(),
     });
     response
 }

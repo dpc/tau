@@ -81,7 +81,7 @@ fn standalone_preparation_matches_accounting_and_outcome_publication() {
             .dispatch
             .next_prompt_index;
         let mut candidate = raw.clone();
-        let _accounting = h.prepare_provider_accounting(&mut candidate, false);
+        let _accounting = h.prepare_provider_accounting(&mut candidate);
         let prepared_accounting = h
             .prepare_standalone_accounting(&candidate, !length)
             .expect("accounting");
@@ -235,7 +235,7 @@ fn standalone_correction_preparation_does_not_consume_accounting_owner() {
         response_received_tokens: 3,
         ..Default::default()
     });
-    let _accounting = h.prepare_provider_accounting(&mut response, false);
+    let _accounting = h.prepare_provider_accounting(&mut response);
     let before_events = event_log_events(&h).len();
     let first = h
         .prepare_standalone_accounting(&response, false)

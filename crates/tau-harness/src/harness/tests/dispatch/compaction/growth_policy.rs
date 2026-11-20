@@ -69,7 +69,6 @@ fn usage_terminal(prompt: &tau_proto::AgentPromptCreated) -> ProviderResponseFin
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 1,
-        stats: Default::default(),
     });
     response
 }

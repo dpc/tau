@@ -5575,7 +5575,6 @@ fn compact_finished_response_preserves_native_cache_usage() {
             ..Default::default()
         })),
         response_received_tokens: 7,
-        stats: Default::default(),
     };
     let finished = compact_finished_response(
         &prompt.agent_prompt_id,
@@ -5650,7 +5649,6 @@ fn complete_nonzero_standalone_usage(model: &tau_proto::ModelId) -> tau_proto::P
             ..Default::default()
         })),
         response_received_tokens: 7,
-        stats: Default::default(),
     }
 }
 

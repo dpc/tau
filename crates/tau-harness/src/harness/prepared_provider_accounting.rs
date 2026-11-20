@@ -21,7 +21,6 @@ impl Harness {
     pub(super) fn prepare_provider_accounting(
         &self,
         response: &mut ProviderResponseFinished,
-        update_live_totals: bool,
     ) -> PreparedProviderAccounting {
         let usage = response.usage.as_ref();
         let reported_cache_read_ceiling =
@@ -31,7 +30,6 @@ impl Harness {
             usage.map(|usage| usage.prompt_sent_tokens),
             usage.map(|usage| usage.prompt_cached_tokens),
             usage.map(|usage| usage.response_received_tokens),
-            update_live_totals,
         );
         let usage_prepared = prepared.is_some();
         let reported_usage = prepared.and_then(|usage| response.usage.replace(usage));

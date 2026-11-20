@@ -290,7 +290,6 @@ fn linear_agent_prompts_strictly_extend_previous_messages() {
                 prompt_cache_read_ceiling_tokens: None,
                 cache: None,
                 response_received_tokens: output_tokens.unwrap_or(0),
-                stats: Default::default(),
             }),
         },
         originator: tau_proto::PromptOriginator::User,

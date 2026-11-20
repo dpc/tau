@@ -538,8 +538,7 @@ impl Harness {
         if reactive_recovery {
             Self::prepare_reactive_context_recovery_fields(&mut response);
         }
-        let prepared_accounting =
-            self.prepare_provider_accounting(&mut response, !standalone_compaction);
+        let prepared_accounting = self.prepare_provider_accounting(&mut response);
         let prepared_ordinary = (!standalone_compaction && !reactive_recovery)
             .then(|| self.prepare_ordinary_provider_terminal(&cid, &mut response, &mut projection));
         let prepared_standalone_accounting = standalone_compaction
@@ -598,13 +597,6 @@ impl Harness {
         // Every immediately output-bearing canonical field is now fixed.
         // Applying the prepared effects preserves their established source
         // order.
-        if response.failure_kind == Some(tau_proto::ProviderFailureKind::OutputTooLarge)
-            && let Some(usage) = &mut response.usage
-        {
-            // The canonical response retains its exact local accounting and
-            // total. Session-wide per-model snapshots have no finite bound.
-            usage.stats.by_model.clear();
-        }
         let fits = match &prepared_standalone_terminal {
             Some(prepared_standalone_terminal::PreparedStandaloneTerminal::Accepted(Some((
                 _,
@@ -1181,7 +1173,7 @@ impl Harness {
         response.provider_attempt = tau_proto::ProviderAttempt::new(terminal_attempt)
             .expect("standalone terminal attempt is one-based");
         normalize_finished_response_cached_usage(response);
-        let accounting = self.prepare_provider_accounting(response, false);
+        let accounting = self.prepare_provider_accounting(response);
         let prepared = match self.admit_standalone_accounting(response, false) {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -3125,7 +3117,6 @@ impl Harness {
             input_tokens,
             cached_tokens,
             output_tokens,
-            update_live_totals,
         );
         let reported_cache_read_ceiling = response
             .usage
@@ -3188,21 +3179,17 @@ impl Harness {
         }
     }
 
-    /// Prepare the exact usage payload, including projected cumulative
-    /// counters, without consuming dispatch identity, changing totals, or
-    /// emitting warnings.
+    /// Prepare response-local usage without consuming dispatch identity,
+    /// changing totals, or emitting warnings.
     ///
     /// `None` means the existing attachment path must leave reported usage
     /// alone: no dispatch model or no observed counters were available.
-    /// Standalone accounting passes `false` because its committed fact owns
-    /// the live totals.
     pub(super) fn prepare_finished_response_usage(
         &self,
         response: &ProviderResponseFinished,
         input_tokens: Option<u64>,
         cached_tokens: Option<u64>,
         output_tokens: Option<u64>,
-        update_live_totals: bool,
     ) -> Option<ProviderTokenUsage> {
         let model = self
             .prompt_coordination
@@ -3236,15 +3223,6 @@ impl Harness {
                 .as_ref()
                 .and_then(|usage| usage.prompt_cache_read_ceiling_tokens),
         );
-        let mut stats = self
-            .session_runtime
-            .current_session_state
-            .token_usage
-            .clone();
-        if update_live_totals {
-            stats.add_sent(model, sent_tokens, cached_tokens);
-            stats.add_received(model, received_tokens);
-        }
         Some(ProviderTokenUsage {
             model: Some(model.clone()),
             prompt_sent_tokens: sent_tokens,
@@ -3252,7 +3230,6 @@ impl Harness {
             prompt_cache_read_ceiling_tokens: cache_read_ceiling,
             cache,
             response_received_tokens: received_tokens,
-            stats,
         })
     }
 

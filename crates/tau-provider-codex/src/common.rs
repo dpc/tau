@@ -1777,7 +1777,6 @@ impl StreamState {
                 .flatten(),
             cache,
             response_received_tokens: output,
-            stats: Default::default(),
         })
     }
 }

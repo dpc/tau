@@ -81,7 +81,7 @@ fn complete_ordinary_preparation_matches_canonical_publication_without_effects()
         let before_status = h.agent_runtime.agent_registry.agents[&cid]
             .turn
             .terminal_status_was_available;
-        let accounting = h.prepare_provider_accounting(&mut candidate, true);
+        let accounting = h.prepare_provider_accounting(&mut candidate);
         let prepared = h.prepare_ordinary_provider_terminal(&cid, &mut candidate, &mut projection);
         assert!(accounting.usage_prepared);
         assert!(!prepared.requested_tool_calls);

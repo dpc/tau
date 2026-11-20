@@ -264,7 +264,6 @@ fn parse(bytes: &[u8]) -> Result<Success, ()> {
             prompt_cache_read_ceiling_tokens: None,
             cache: None,
             response_received_tokens: output,
-            stats: Default::default(),
         })
     });
     Ok(Success {

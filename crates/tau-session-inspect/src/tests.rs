@@ -1286,6 +1286,8 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
         "private prompt body sentinel",
         11,
     );
+    let journal_path = temp.path().join("agent-root/events.cbor");
+    let terminal_offset = path_std_fs::metadata(&journal_path).expect("journal").len() as usize;
     append_trace_provider_terminal(
         temp.path(),
         "agent-root",
@@ -1301,6 +1303,21 @@ fn agent_performance_is_content_free_exact_and_per_agent() {
         }),
         Some(987_654_321),
     );
+    // Reopen an old usage-bearing terminal and append new records to it. The
+    // replayed totals below must ignore its conflicting runtime snapshot.
+    let mut journal = path_std_fs::read(&journal_path).expect("journal with terminal");
+    let mut legacy: serde_json::Value =
+        ciborium::from_reader(&journal[terminal_offset + 8..]).expect("terminal CBOR");
+    let usage = &mut legacy["event"]["payload"]["usage"];
+    assert!(usage.get("stats").is_none());
+    usage["stats"] = serde_json::json!({"total": {"requests": 42, "sent_tokens": 99_999},
+        "by_model": {"provider/model": {"received_tokens": 777}}});
+    let mut frame = Vec::new();
+    ciborium::into_writer(&legacy, &mut frame).expect("encode old terminal");
+    journal.truncate(terminal_offset);
+    journal.extend_from_slice(&(frame.len() as u64).to_le_bytes());
+    journal.extend(frame);
+    path_std_fs::write(&journal_path, journal).expect("legacy journal");
     append_trace_prompt_lifecycle(temp.path(), "agent-root", "prompt-missing", 35);
     append_trace_provider_terminal(temp.path(), "agent-root", "prompt-missing", 40, None, None);
     append_trace_prompt_lifecycle(temp.path(), "agent-root", "prompt-zero", 42);
@@ -2313,7 +2330,6 @@ fn cache_report_projects_only_canonical_facts_and_preserves_unknowns() {
             prompt_cache_read_ceiling_tokens: None,
             cache: None,
             response_received_tokens: 10,
-            stats: Default::default(),
         }),
         Some(123),
     );

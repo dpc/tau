@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 28.5 and source SDK 0.45.0 remove `ProviderTokenUsage.stats`.
+Usage records describe one response at a time. Older peers read a missing
+snapshot as zero totals and an empty model map. Newer peers ignore the old
+field. Older journals and journals with both record shapes need no migration.
+Readers that need cumulative token or cost totals sum the relevant accounting
+facts. That calculation does not recover the former runtime request counts.
+
 Protocol 28.4 adds a durable compaction archive locator. Peers older than
 28.4 receive no new event tag on live delivery or replay; their existing
 prompt-start locator remains available.

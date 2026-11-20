@@ -3955,7 +3955,7 @@ fn render_shell_block_abbreviates_inline_command_and_status_but_preserves_output
 #[test]
 fn format_turn_stats_line_shows_zero_hit_when_no_prompt_sent() {
     let usage = tau_proto::ProviderTokenUsage::default();
-    let line = format_turn_stats_line(&usage, None, None, None);
+    let line = format_turn_stats_line(&usage, &Default::default(), None, None, None);
 
     assert_eq!(line, "Δ—? 0/0? ↑0 ↓0 Σ↑0/0 ↓0");
 }
@@ -7737,14 +7737,6 @@ fn format_turn_stats_line_formats_short_latencies_as_millis() {
         prompt_cached_tokens: 16_896,
         prompt_cache_read_ceiling_tokens: Some(17_341),
         response_received_tokens: 29,
-        stats: tau_proto::TokenUsageStats {
-            total: tau_proto::TokenUsageCounts {
-                sent_tokens: 100_000,
-                cached_tokens: 50_000,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
         ..Default::default()
     };
     let previous_usage = tau_proto::ProviderTokenUsage {
@@ -7754,6 +7746,11 @@ fn format_turn_stats_line_formats_short_latencies_as_millis() {
     };
     let line = format_turn_stats_line(
         &usage,
+        &tau_proto::TokenUsageCounts {
+            sent_tokens: 100_000,
+            cached_tokens: 50_000,
+            ..Default::default()
+        },
         Some(&previous_usage),
         Some(Duration::from_millis(1_240)),
         Some(Duration::from_millis(4_560)),
@@ -7766,17 +7763,14 @@ fn format_turn_stats_line_formats_short_latencies_as_millis() {
 fn format_turn_stats_line_formats_long_latencies_compactly() {
     let usage = tau_proto::ProviderTokenUsage {
         prompt_cache_read_ceiling_tokens: Some(0),
-        stats: tau_proto::TokenUsageStats {
-            total: tau_proto::TokenUsageCounts {
-                sent_tokens: 1_000,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
         ..Default::default()
     };
     let line = format_turn_stats_line(
         &usage,
+        &tau_proto::TokenUsageCounts {
+            sent_tokens: 1_000,
+            ..Default::default()
+        },
         None,
         Some(Duration::from_millis(18_723)),
         Some(Duration::from_secs(5 * 60 + 1)),
@@ -7791,21 +7785,23 @@ fn format_turn_stats_line_uses_previous_turn_for_hit_percent() {
         prompt_sent_tokens: 20_100,
         prompt_cached_tokens: 19_000,
         prompt_cache_read_ceiling_tokens: Some(20_000),
-        stats: tau_proto::TokenUsageStats {
-            total: tau_proto::TokenUsageCounts {
-                sent_tokens: 40_100,
-                cached_tokens: 19_000,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
         ..Default::default()
     };
     let previous_usage = tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 20_000,
         ..Default::default()
     };
-    let line = format_turn_stats_line(&usage, Some(&previous_usage), None, None);
+    let line = format_turn_stats_line(
+        &usage,
+        &tau_proto::TokenUsageCounts {
+            sent_tokens: 40_100,
+            cached_tokens: 19_000,
+            ..Default::default()
+        },
+        Some(&previous_usage),
+        None,
+        None,
+    );
 
     assert_eq!(line, "Δ95% 19k/20k ↑100 ↓0 Σ↑19k/40.1k ↓0");
 }
@@ -7825,7 +7821,13 @@ fn format_turn_stats_line_estimates_unknown_cache_ceiling() {
         ..Default::default()
     };
 
-    let line = format_turn_stats_line(&usage, Some(&previous_usage), None, None);
+    let line = format_turn_stats_line(
+        &usage,
+        &Default::default(),
+        Some(&previous_usage),
+        None,
+        None,
+    );
 
     assert_eq!(line, "Δ99%? 120.3k/121.3k? ↑0 ↓0 Σ↑0/0 ↓0");
 }
@@ -7984,7 +7986,13 @@ fn format_turn_stats_line_marks_estimated_zero_cache_read() {
         ..Default::default()
     };
 
-    let line = format_turn_stats_line(&usage, Some(&previous_usage), None, None);
+    let line = format_turn_stats_line(
+        &usage,
+        &Default::default(),
+        Some(&previous_usage),
+        None,
+        None,
+    );
 
     assert_eq!(line, "Δ0%? 0/121.3k? ↑0 ↓0 Σ↑0/0 ↓0");
 }
@@ -8005,7 +8013,13 @@ fn format_turn_stats_line_caps_cache_possible_after_chain_reset() {
         response_received_tokens: 31,
         ..Default::default()
     };
-    let line = format_turn_stats_line(&usage, Some(&previous_usage), None, None);
+    let line = format_turn_stats_line(
+        &usage,
+        &Default::default(),
+        Some(&previous_usage),
+        None,
+        None,
+    );
 
     assert_eq!(line, "Δ28% 3.8k/13.6k ↑0 ↓116 Σ↑0/0 ↓0");
 }
@@ -8014,16 +8028,18 @@ fn format_turn_stats_line_caps_cache_possible_after_chain_reset() {
 fn format_turn_stats_line_shows_zero_hit_when_nothing_could_be_cached() {
     let usage = tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 1_000,
-        stats: tau_proto::TokenUsageStats {
-            total: tau_proto::TokenUsageCounts {
-                sent_tokens: 1_000,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
         ..Default::default()
     };
-    let line = format_turn_stats_line(&usage, None, None, None);
+    let line = format_turn_stats_line(
+        &usage,
+        &tau_proto::TokenUsageCounts {
+            sent_tokens: 1_000,
+            ..Default::default()
+        },
+        None,
+        None,
+        None,
+    );
 
     assert_eq!(line, "Δ—? 0/0? ↑1k ↓0 Σ↑0/1k ↓0");
 }
@@ -8334,11 +8350,17 @@ fn format_turn_stats_line_rejects_invalid_or_inconsistent_cache_counts() {
     };
 
     assert_eq!(
-        format_turn_stats_line(&malformed, None, None, None),
+        format_turn_stats_line(&malformed, &Default::default(), None, None, None),
         "Δ! 1k/? ↑1k ↓0 Σ↑0/0 ↓0"
     );
     assert_eq!(
-        format_turn_stats_line(&inconsistent, Some(&previous_usage), None, None),
+        format_turn_stats_line(
+            &inconsistent,
+            &Default::default(),
+            Some(&previous_usage),
+            None,
+            None
+        ),
         "Δ! 15k/? ↑9.9k ↓0 Σ↑0/0 ↓0"
     );
 }
@@ -8358,6 +8380,12 @@ fn format_turn_stats_line_rejects_cache_without_reusable_prefix() {
         prompt_cache_read_ceiling_tokens: Some(1_000),
         ..Default::default()
     };
-    assert!(format_turn_stats_line(&unknown, None, None, None).starts_with("Δ! 1.5k/?"));
-    assert!(format_turn_stats_line(&invalid, None, None, None).starts_with("Δ! 1.5k/?"));
+    assert!(
+        format_turn_stats_line(&unknown, &Default::default(), None, None, None)
+            .starts_with("Δ! 1.5k/?")
+    );
+    assert!(
+        format_turn_stats_line(&invalid, &Default::default(), None, None, None)
+            .starts_with("Δ! 1.5k/?")
+    );
 }

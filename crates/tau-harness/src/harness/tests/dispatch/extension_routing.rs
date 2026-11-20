@@ -677,7 +677,6 @@ fn agent_prompt_created_uses_refs_for_linear_extension() {
                 prompt_cache_read_ceiling_tokens: None,
                 cache: None,
                 response_received_tokens: output_tokens.unwrap_or(0),
-                stats: Default::default(),
             }),
         },
         originator: tau_proto::PromptOriginator::User,

@@ -1526,7 +1526,6 @@ impl StreamState {
             prompt_cache_read_ceiling_tokens: None,
             cache,
             response_received_tokens: output,
-            stats: Default::default(),
         })
     }
 

@@ -144,7 +144,6 @@ fn reserve_policy_uses_dispatch_time_context_window_after_model_update() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 1,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response)
         .expect("finish inference");
@@ -472,7 +471,6 @@ fn zero_named_policy_does_not_suppress_positive_outer_turn_sibling() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 1,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response)
         .expect("finish inference");

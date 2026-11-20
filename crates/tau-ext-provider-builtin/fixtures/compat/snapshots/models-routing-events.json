@@ -81,17 +81,7 @@
           "usage": {
             "prompt_cached_tokens": 0,
             "prompt_sent_tokens": 10,
-            "response_received_tokens": 2,
-            "stats": {
-              "by_model": {},
-              "total": {
-                "cached_tokens": 0,
-                "in_progress_received_tokens": 0,
-                "received_tokens": 0,
-                "requests": 0,
-                "sent_tokens": 0
-              }
-            }
+            "response_received_tokens": 2
           }
         }
       }
@@ -183,17 +173,7 @@
             },
             "prompt_cached_tokens": 4,
             "prompt_sent_tokens": 10,
-            "response_received_tokens": 2,
-            "stats": {
-              "by_model": {},
-              "total": {
-                "cached_tokens": 0,
-                "in_progress_received_tokens": 0,
-                "received_tokens": 0,
-                "requests": 0,
-                "sent_tokens": 0
-              }
-            }
+            "response_received_tokens": 2
           }
         }
       }
@@ -265,17 +245,7 @@
             },
             "prompt_cached_tokens": 4,
             "prompt_sent_tokens": 10,
-            "response_received_tokens": 2,
-            "stats": {
-              "by_model": {},
-              "total": {
-                "cached_tokens": 0,
-                "in_progress_received_tokens": 0,
-                "received_tokens": 0,
-                "requests": 0,
-                "sent_tokens": 0
-              }
-            }
+            "response_received_tokens": 2
           },
           "ws_pool_delta": {
             "silent_reconnects": 0,

@@ -236,8 +236,6 @@ fn finite_failure_preserves_normalized_accounting_and_unknown_absence() {
         let cid = f.ordinary();
         let request = f.request(&cid);
         f.admit(&request);
-        let mut bogus_stats = tau_proto::TokenUsageStats::default();
-        bogus_stats.add_sent(&"wrong/model".into(), u64::MAX, u64::MAX);
         let report = tau_proto::ProviderAttemptFailedReport {
             agent_prompt_id: request.agent_prompt_id.clone(),
             agent_id: request.agent_id.clone(),
@@ -256,7 +254,6 @@ fn finite_failure_preserves_normalized_accounting_and_unknown_absence() {
                     ..Default::default()
                 })),
                 response_received_tokens: 7,
-                stats: bogus_stats,
             }),
             backend: None,
             provider_response_id: Some("accounting-only-id".into()),
@@ -284,7 +281,6 @@ fn finite_failure_preserves_normalized_accounting_and_unknown_absence() {
             assert_eq!(usage.model.as_ref(), Some(&request.model));
             assert_eq!(usage.prompt_cached_tokens, 30);
             assert_eq!(usage.prompt_cache_read_ceiling_tokens, None);
-            assert_ne!(usage.stats.total.sent_tokens, u64::MAX);
             assert_eq!(
                 failed.estimated_api_cost_increment,
                 Some(tau_proto::EstimatedApiCost::for_usage(
@@ -825,30 +821,28 @@ fn oversized_manual_probe_does_not_release_shared_cooldown() {
     f.admit(&parked);
     let deadline = f.deadline(&peer);
     let prompt = f.executions(&owner).pop().expect("executing probe");
-    let mut response = standalone_compaction_success_response(&prompt, "valid model output");
+    // Leave room for the report envelope, but not the captured model ID that
+    // the harness attaches to the canonical usage. The compact failure fits.
+    const HEADROOM: usize = 8 * 1024;
+    let mut response = standalone_compaction_success_response(
+        &prompt,
+        &"x".repeat(tau_proto::MAX_SEMANTIC_MESSAGE_BYTES as usize - HEADROOM),
+    );
     response.usage = Some(tau_proto::ProviderTokenUsage {
         response_received_tokens: 7,
         ..Default::default()
     });
-    // A raw response that fits can overflow only after harness enrichment.
-    f.h.session_runtime
-        .current_session_state
-        .token_usage
-        .by_model
-        .insert(
-            format!(
-                "test/{}",
-                "x".repeat(tau_proto::MAX_SEMANTIC_MESSAGE_BYTES as usize)
-            )
+    f.h.prompt_coordination.prompt_runtime.models.insert(
+        prompt.agent_prompt_id.clone(),
+        format!("test/{}", "m".repeat(2 * HEADROOM))
             .parse()
             .expect("model"),
-            Default::default(),
-        );
-    f.h.handle_extension_event_inner(
-        &f.source,
-        Event::ProviderResponseFinishedReported(response.into()),
-    )
-    .expect("finish probe");
+    );
+    let report = Event::ProviderResponseFinishedReported(response.into());
+    let (report, fits) = crate::harness::measure_provider_terminal(report);
+    assert!(fits, "the provider report itself must fit");
+    f.h.handle_extension_event_inner(&f.source, report)
+        .expect("finish probe");
     assert!(f.cooling());
     assert_eq!(f.deadline(&peer), deadline);
     assert!(f.executions(&peer).is_empty());

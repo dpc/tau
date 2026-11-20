@@ -1889,7 +1889,7 @@ fn turn_stats_and_session_stats_keep_token_scopes_separate() {
     renderer.apply_setting("show-turn-stats", "true");
     renderer.switch_agent(agent_id("worker-1"));
 
-    let mut first = finished_response_with_usage(
+    let first = finished_response_with_usage(
         "worker-1-sp-0",
         "worker-1",
         100,
@@ -1897,15 +1897,9 @@ fn turn_stats_and_session_stats_keep_token_scopes_separate() {
         10,
         "first worker response",
     );
-    first.usage.as_mut().expect("usage").stats.total = tau_proto::TokenUsageCounts {
-        sent_tokens: 100,
-        cached_tokens: 50,
-        received_tokens: 10,
-        ..Default::default()
-    };
     renderer.handle(&Event::ProviderResponseFinished(first));
 
-    let mut other_agent = finished_response_with_usage(
+    let other_agent = finished_response_with_usage(
         "worker-2-sp-0",
         "worker-2",
         700,
@@ -1913,15 +1907,9 @@ fn turn_stats_and_session_stats_keep_token_scopes_separate() {
         80,
         "other worker response",
     );
-    other_agent.usage.as_mut().expect("usage").stats.total = tau_proto::TokenUsageCounts {
-        sent_tokens: 800,
-        cached_tokens: 650,
-        received_tokens: 90,
-        ..Default::default()
-    };
     renderer.handle(&Event::ProviderResponseFinished(other_agent));
 
-    let mut second = finished_response_with_usage(
+    let second = finished_response_with_usage(
         "worker-1-sp-1",
         "worker-1",
         50,
@@ -1929,12 +1917,6 @@ fn turn_stats_and_session_stats_keep_token_scopes_separate() {
         5,
         "second worker response",
     );
-    second.usage.as_mut().expect("usage").stats.total = tau_proto::TokenUsageCounts {
-        sent_tokens: 850,
-        cached_tokens: 670,
-        received_tokens: 95,
-        ..Default::default()
-    };
     renderer.handle(&Event::ProviderResponseFinished(second));
     sync(&handle);
 
@@ -1949,9 +1931,8 @@ fn turn_stats_and_session_stats_keep_token_scopes_separate() {
     assert!(vt.screen_contains(80, "session token totals: ↑670/850 ↓95"));
 }
 
-/// Large per-model maps must die at event admission while the allocation-free
-/// retained projection reproduces the legacy DTO renderer across live, hidden,
-/// toggle, and cold-replay paths.
+/// The allocation-free retained projection reproduces turn stats across live,
+/// hidden, toggle, and cold-replay paths.
 #[test]
 fn turn_stats_retain_only_scalar_projection_with_exact_legacy_rendering() {
     fn usage(
@@ -1959,42 +1940,18 @@ fn turn_stats_retain_only_scalar_projection_with_exact_legacy_rendering() {
         cached: u64,
         ceiling: Option<u64>,
         received: u64,
-        model_count: usize,
     ) -> tau_proto::ProviderTokenUsage {
-        let mut usage = tau_proto::ProviderTokenUsage {
+        tau_proto::ProviderTokenUsage {
             prompt_sent_tokens: sent,
             prompt_cached_tokens: cached,
             prompt_cache_read_ceiling_tokens: ceiling,
             response_received_tokens: received,
-            stats: tau_proto::TokenUsageStats {
-                total: tau_proto::TokenUsageCounts {
-                    sent_tokens: sent,
-                    cached_tokens: cached,
-                    received_tokens: received,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
             ..Default::default()
-        };
-        for index in 0..model_count {
-            usage.stats.by_model.insert(
-                format!("provider/model-{index}")
-                    .parse()
-                    .expect("valid model id"),
-                tau_proto::TokenUsageCounts {
-                    requests: index as u64,
-                    sent_tokens: u64::MAX - index as u64,
-                    in_progress_received_tokens: index as u64,
-                    ..Default::default()
-                },
-            );
         }
-        usage
     }
 
-    let first_usage = usage(0, 0, None, 0, 1_024);
-    let second_usage = usage(1_500, 1_000, None, 250, 2_048);
+    let first_usage = usage(0, 0, None, 0);
+    let second_usage = usage(1_500, 1_000, None, 250);
     let cumulative = tau_proto::TokenUsageCounts {
         sent_tokens: 1_500,
         cached_tokens: 1_000,
@@ -3771,15 +3728,6 @@ fn render_turn_stats_block_uses_dedicated_styles() {
         prompt_cached_tokens: 900,
         prompt_cache_read_ceiling_tokens: Some(1_000),
         response_received_tokens: 42,
-        stats: tau_proto::TokenUsageStats {
-            total: tau_proto::TokenUsageCounts {
-                sent_tokens: 2_000,
-                cached_tokens: 1_000,
-                received_tokens: 100,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
         ..Default::default()
     };
     let previous_usage = tau_proto::ProviderTokenUsage {
@@ -3810,14 +3758,6 @@ fn render_turn_stats_block_warns_for_exact_99_percent_efficiency() {
         prompt_sent_tokens: 20_100,
         prompt_cached_tokens: 19_456,
         prompt_cache_read_ceiling_tokens: Some(19_500),
-        stats: tau_proto::TokenUsageStats {
-            total: tau_proto::TokenUsageCounts {
-                sent_tokens: 40_100,
-                cached_tokens: 19_456,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
         ..Default::default()
     };
     let previous_usage = tau_proto::ProviderTokenUsage {
@@ -3839,14 +3779,6 @@ fn render_turn_stats_block_warns_cache_hit_above_90_percent() {
         prompt_sent_tokens: 10_100,
         prompt_cached_tokens: 9_100,
         prompt_cache_read_ceiling_tokens: Some(10_000),
-        stats: tau_proto::TokenUsageStats {
-            total: tau_proto::TokenUsageCounts {
-                sent_tokens: 20_100,
-                cached_tokens: 9_100,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
         ..Default::default()
     };
     let previous_usage = tau_proto::ProviderTokenUsage {
@@ -3868,14 +3800,6 @@ fn render_turn_stats_block_highlights_cache_hit_at_or_below_90_percent() {
         prompt_sent_tokens: 10_100,
         prompt_cached_tokens: 9_000,
         prompt_cache_read_ceiling_tokens: Some(10_000),
-        stats: tau_proto::TokenUsageStats {
-            total: tau_proto::TokenUsageCounts {
-                sent_tokens: 20_100,
-                cached_tokens: 9_000,
-                ..Default::default()
-            },
-            ..Default::default()
-        },
         ..Default::default()
     };
     let previous_usage = tau_proto::ProviderTokenUsage {

@@ -8465,7 +8465,6 @@ fn eager_automatic_decision_replays_terminal_finish_and_start_cuts() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 0,
-        stats: Default::default(),
     });
     terminal.automatic_compaction_decision = Some(tau_proto::AutomaticCompactionDecision {
         transaction_id: transaction_id.clone(),
@@ -8925,7 +8924,6 @@ fn automatic_policy_tool_trace(rounds: usize) -> AutomaticPolicyToolTrace {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 0,
-        stats: Default::default(),
     });
     terminal.automatic_compaction_decision = Some(tau_proto::AutomaticCompactionDecision {
         transaction_id: transaction_id.clone(),

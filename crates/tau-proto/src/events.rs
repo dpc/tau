@@ -6997,7 +6997,6 @@ impl ProviderResponseFinishedReport {
         self.ws_pool_delta = None;
         if let Some(usage) = &mut self.usage {
             usage.model = None;
-            usage.stats = Default::default();
         }
     }
 

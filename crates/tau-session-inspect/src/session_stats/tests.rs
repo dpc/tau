@@ -161,13 +161,6 @@ fn aggregation_uses_response_local_usage_and_captured_dispatch_fields() {
                     prompt_cache_read_ceiling_tokens: None,
                     cache: None,
                     response_received_tokens: 20,
-                    stats: tau_proto::TokenUsageStats {
-                        total: tau_proto::TokenUsageCounts {
-                            sent_tokens: 99_999,
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    },
                 }),
                 estimated_api_cost_rates: Some(rates),
                 estimated_api_cost_increment: Some(EstimatedApiCost::from_picodollars(123)),

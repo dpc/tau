@@ -111,7 +111,6 @@ fn automatic_replacement_only_with_fresh_usage_dispatches() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 0,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response)
         .expect("fresh usage");

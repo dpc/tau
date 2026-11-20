@@ -4340,7 +4340,6 @@ fn resumed_harness_replays_context_size_alert_at_delivery_position() {
             prompt_cache_read_ceiling_tokens: None,
             cache: None,
             response_received_tokens: 2,
-            stats: Default::default(),
         });
         h.handle_provider_response_finished(response)
             .expect("finish threshold-crossing response");

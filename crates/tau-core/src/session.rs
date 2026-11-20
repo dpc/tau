@@ -176,6 +176,10 @@ pub enum AgentMessageDirection {
 
 /// One persisted chat, tool, or cross-agent-message entry belonging to an
 /// agent.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "preserve the public entry shape; shrinking response usage did not grow any variant"
+)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum AgentEntry {
     /// User-style model input recorded in the transcript.

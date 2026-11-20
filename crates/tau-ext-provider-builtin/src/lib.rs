@@ -5190,7 +5190,6 @@ fn validate_worker_output_for_commit(
     report.backend = None;
     if let Some(usage) = &mut report.usage {
         usage.model = None;
-        usage.stats = Default::default();
     }
     Ok(Some(tau_client::PeerOutput::prepare(message)?))
 }

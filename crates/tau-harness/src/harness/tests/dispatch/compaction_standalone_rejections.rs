@@ -359,7 +359,6 @@ fn standalone_rejections_do_not_mutate_context_or_compaction_authority() {
                 prompt_cache_read_ceiling_tokens: None,
                 cache: None,
                 response_received_tokens: 2,
-                stats: Default::default(),
             }),
             originator: tau_proto::PromptOriginator::User,
             compaction_original_input_tokens: None,

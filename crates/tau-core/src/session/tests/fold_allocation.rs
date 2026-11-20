@@ -503,53 +503,46 @@ fn incomplete_opaque_preflight_counts_structure_discarded_by_duplicate_keys() {
 }
 
 /// Opaque carriers bypass the generic event walk to avoid unreserved JSON
-/// parsing. Their usage models and per-model map keys still need formatting
+/// parsing. Their response-local model IDs still need formatting
 /// scratch, including the nested incomplete-response carrier.
 #[test]
 fn opaque_carrier_usage_models_reserve_formatting_before_size_counting() {
     let model_text = format!("provider/{}", "m".repeat(256 * 1024));
     let model: tau_proto::ModelId = model_text.clone().into();
-    for map_key in [false, true] {
-        let mut usage = tau_proto::ProviderTokenUsage::default();
-        if map_key {
-            usage
-                .stats
-                .by_model
-                .insert(model.clone(), Default::default());
-        } else {
-            usage.model = Some(model.clone());
-        }
-        let mut response = tool_calling_response(&agent_id(), "ap-model-scratch", vec![]);
-        response.usage = Some(usage.clone());
-        let reported = Event::ProviderResponseFinishedReported(response.clone().into());
-        let started = compaction_start("ct-model-scratch");
-        let mut incomplete = incomplete_failure(&started, r#"{"type":"reasoning"}"#.to_owned());
-        let Event::AgentStandaloneCompactionFailed(failed) = &mut incomplete else {
-            unreachable!("failure fixture");
-        };
-        failed
-            .incomplete_response
-            .as_mut()
-            .expect("incomplete")
-            .usage = Some(usage);
-        for event in [
-            Event::ProviderResponseFinished(response),
-            reported,
-            incomplete,
-        ] {
-            assert!(
-                serialization_scratch(&event) >= 64 * 1024 + 4 * model_text.len(),
-                "{} must reserve nested usage formatting (map key: {map_key})",
-                event.name(),
-            );
-            let mut encoded = Vec::new();
-            ciborium::into_writer(&event, &mut encoded).expect("encode usage carrier");
-            let decoded: Event =
-                ciborium::from_reader(encoded.as_slice()).expect("decode usage carrier");
-            assert_eq!(
-                decoded, event,
-                "formatting accounting preserves wire meaning"
-            );
-        }
+    let usage = tau_proto::ProviderTokenUsage {
+        model: Some(model),
+        ..Default::default()
+    };
+    let mut response = tool_calling_response(&agent_id(), "ap-model-scratch", vec![]);
+    response.usage = Some(usage.clone());
+    let reported = Event::ProviderResponseFinishedReported(response.clone().into());
+    let started = compaction_start("ct-model-scratch");
+    let mut incomplete = incomplete_failure(&started, r#"{"type":"reasoning"}"#.to_owned());
+    let Event::AgentStandaloneCompactionFailed(failed) = &mut incomplete else {
+        unreachable!("failure fixture");
+    };
+    failed
+        .incomplete_response
+        .as_mut()
+        .expect("incomplete")
+        .usage = Some(usage);
+    for event in [
+        Event::ProviderResponseFinished(response),
+        reported,
+        incomplete,
+    ] {
+        assert!(
+            serialization_scratch(&event) >= 64 * 1024 + 4 * model_text.len(),
+            "{} must reserve nested usage formatting",
+            event.name(),
+        );
+        let mut encoded = Vec::new();
+        ciborium::into_writer(&event, &mut encoded).expect("encode usage carrier");
+        let decoded: Event =
+            ciborium::from_reader(encoded.as_slice()).expect("decode usage carrier");
+        assert_eq!(
+            decoded, event,
+            "formatting accounting preserves wire meaning"
+        );
     }
 }

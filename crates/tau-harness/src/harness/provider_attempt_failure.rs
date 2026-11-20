@@ -476,7 +476,6 @@ impl Harness {
                 Some(usage.prompt_sent_tokens),
                 Some(usage.prompt_cached_tokens),
                 Some(usage.response_received_tokens),
-                false,
             );
         }
         let mut delay = cadence.next_delay(class, episode_id.as_str(), Duration::from_secs(10));

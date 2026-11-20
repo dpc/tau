@@ -311,7 +311,6 @@ pub(crate) fn usage(read: u64, write: u64) -> tau_proto::ProviderTokenUsage {
             ..Default::default()
         })),
         response_received_tokens: 0,
-        stats: Default::default(),
     }
 }
 

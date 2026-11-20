@@ -34,7 +34,6 @@ fn navigation_reconciles_usage_from_selected_branch_response() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 10,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response)
         .expect("finish measured response");

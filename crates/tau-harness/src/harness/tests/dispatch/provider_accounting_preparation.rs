@@ -6,9 +6,10 @@ use super::*;
 use crate::harness::context_limit_telemetry::PromptContextLimitSnapshot;
 use crate::harness::standalone_execution_accounting_state::StandaloneExecutionAccountingOwner;
 
-/// Preparation must project the same saturated counters as attachment without
-/// charging the session or consuming the model. Standalone facts, not their
-/// terminal preparation, remain responsible for committing their usage.
+/// Preparation must normalize usage without charging the session or consuming
+/// the model. Attachment saturates counters only when it owns the update.
+/// Standalone facts, not their terminal preparation, remain responsible for
+/// committing their usage.
 #[test]
 fn provider_usage_preparation_is_read_only_and_matches_attachment() {
     let td = TempDir::new().expect("tempdir");
@@ -44,22 +45,10 @@ fn provider_usage_preparation_is_read_only_and_matches_attachment() {
             .models
             .insert(prompt.clone(), model.clone());
         let prepared = h
-            .prepare_finished_response_usage(
-                &response,
-                Some(20),
-                Some(2),
-                Some(7),
-                update_live_totals,
-            )
+            .prepare_finished_response_usage(&response, Some(20), Some(2), Some(7))
             .expect("known usage");
         assert_eq!(
-            h.prepare_finished_response_usage(
-                &response,
-                Some(20),
-                Some(2),
-                Some(7),
-                update_live_totals
-            ),
+            h.prepare_finished_response_usage(&response, Some(20), Some(2), Some(7)),
             Some(prepared.clone()),
             "repeated preparation must not consume or account anything"
         );
@@ -76,19 +65,6 @@ fn provider_usage_preparation_is_read_only_and_matches_attachment() {
             prepared.cache.as_ref().expect("cache").write_tokens,
             Some(4)
         );
-        assert_eq!(
-            prepared.stats.by_model[&other_model],
-            before.by_model[&other_model]
-        );
-        if update_live_totals {
-            assert_eq!(prepared.stats.total.sent_tokens, u64::MAX);
-            assert_eq!(prepared.stats.total.received_tokens, u64::MAX);
-            assert_eq!(prepared.stats.total.cached_tokens, 20);
-            assert_eq!(prepared.stats.by_model[&model].cached_tokens, 19);
-            assert_eq!(prepared.stats.total.requests, 2);
-        } else {
-            assert_eq!(prepared.stats, before);
-        }
         let mut attached = response.clone();
         h.attach_finished_response_usage(
             &mut attached,
@@ -104,10 +80,17 @@ fn provider_usage_preparation_is_read_only_and_matches_attachment() {
                 .contains_key(&prompt)
         );
         assert_eq!(attached.usage.as_ref(), Some(&prepared));
-        assert_eq!(
-            h.session_runtime.current_session_state.token_usage,
-            prepared.stats
-        );
+        let live = &h.session_runtime.current_session_state.token_usage;
+        assert_eq!(live.by_model[&other_model], before.by_model[&other_model]);
+        if update_live_totals {
+            assert_eq!(live.total.sent_tokens, u64::MAX);
+            assert_eq!(live.total.received_tokens, u64::MAX);
+            assert_eq!(live.total.cached_tokens, 20);
+            assert_eq!(live.by_model[&model].cached_tokens, 19);
+            assert_eq!(live.total.requests, 2);
+        } else {
+            assert_eq!(*live, before);
+        }
         assert_eq!(event_log_events(&h).len(), events_before);
     }
     h.shutdown().expect("shutdown");
@@ -128,7 +111,7 @@ fn provider_usage_preparation_preserves_absence_zero_and_missing_model() {
         .models
         .insert(prompt.clone(), model.clone());
     assert!(
-        h.prepare_finished_response_usage(&response, None, None, None, true)
+        h.prepare_finished_response_usage(&response, None, None, None)
             .is_none()
     );
     assert!(
@@ -163,18 +146,21 @@ fn provider_usage_preparation_preserves_absence_zero_and_missing_model() {
         ..Default::default()
     });
     let prepared = h
-        .prepare_finished_response_usage(&response, None, Some(0), None, true)
+        .prepare_finished_response_usage(&response, None, Some(0), None)
         .expect("zero is observed");
     assert_eq!(prepared.model, Some(model));
     assert_eq!(prepared.prompt_cache_read_ceiling_tokens, Some(0));
     assert_eq!(prepared.cache.as_ref().expect("cache").read_tokens, Some(0));
-    assert_eq!(prepared.stats.total, tau_proto::TokenUsageCounts::default());
+    assert_eq!(
+        h.session_runtime.current_session_state.token_usage.total,
+        tau_proto::TokenUsageCounts::default()
+    );
     h.attach_finished_response_usage(&mut response, None, Some(0), None, true);
     assert_eq!(response.usage.as_ref(), Some(&prepared));
 
     let before = h.session_runtime.current_session_state.token_usage.clone();
     assert!(
-        h.prepare_finished_response_usage(&response, Some(12), None, None, true)
+        h.prepare_finished_response_usage(&response, Some(12), None, None)
             .is_none()
     );
     h.attach_finished_response_usage(&mut response, Some(12), None, None, true);

@@ -1204,7 +1204,6 @@ fn response_id_anchors_next_prompt_with_previous_response() {
                 prompt_cache_read_ceiling_tokens: None,
                 cache: None,
                 response_received_tokens: output_tokens.unwrap_or(0),
-                stats: Default::default(),
             }),
         },
         originator: tau_proto::PromptOriginator::User,
@@ -1286,7 +1285,6 @@ fn system_prompt_drift_invalidates_chain_anchor() {
                 prompt_cache_read_ceiling_tokens: None,
                 cache: None,
                 response_received_tokens: output_tokens.unwrap_or(0),
-                stats: Default::default(),
             }),
         },
         originator: tau_proto::PromptOriginator::User,
@@ -1398,7 +1396,6 @@ fn queued_prompt_extends_completed_first_prompt() {
                 prompt_cache_read_ceiling_tokens: None,
                 cache: None,
                 response_received_tokens: output_tokens.unwrap_or(0),
-                stats: Default::default(),
             }),
         },
         originator: tau_proto::PromptOriginator::User,
@@ -1930,7 +1927,6 @@ fn recursive_delegate_prompt_contains_only_leaf_instruction() {
                 prompt_cache_read_ceiling_tokens: None,
                 cache: None,
                 response_received_tokens: output_tokens.unwrap_or(0),
-                stats: Default::default(),
             }),
         },
         originator: tau_proto::PromptOriginator::User,
@@ -2001,7 +1997,6 @@ fn recursive_delegate_prompt_contains_only_leaf_instruction() {
                 prompt_cache_read_ceiling_tokens: None,
                 cache: None,
                 response_received_tokens: output_tokens.unwrap_or(0),
-                stats: Default::default(),
             }),
         },
         originator: tau_proto::PromptOriginator::Extension {
@@ -2946,7 +2941,6 @@ fn context_size_alert_uses_prompt_owned_role_snapshot() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 2,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response)
         .expect("finish response");

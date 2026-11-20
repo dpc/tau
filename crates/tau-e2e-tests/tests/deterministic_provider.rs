@@ -2054,18 +2054,10 @@ fn assert_output_length_provider_sequence(events: &[Event], reasoning: &str, ans
     assert_eq!(source_usage.prompt_sent_tokens, 10);
     assert_eq!(source_usage.prompt_cached_tokens, 2);
     assert_eq!(source_usage.response_received_tokens, 3);
-    assert_eq!(source_usage.stats.total.requests, 1);
-    assert_eq!(source_usage.stats.total.sent_tokens, 10);
-    assert_eq!(source_usage.stats.total.cached_tokens, 2);
-    assert_eq!(source_usage.stats.total.received_tokens, 3);
     let successor_usage = successor.usage.as_ref().expect("successor usage");
     assert_eq!(successor_usage.prompt_sent_tokens, 20);
     assert_eq!(successor_usage.prompt_cached_tokens, 5);
     assert_eq!(successor_usage.response_received_tokens, 7);
-    assert_eq!(successor_usage.stats.total.requests, 2);
-    assert_eq!(successor_usage.stats.total.sent_tokens, 30);
-    assert_eq!(successor_usage.stats.total.cached_tokens, 7);
-    assert_eq!(successor_usage.stats.total.received_tokens, 10);
     for response in [source, successor] {
         let rates = response
             .estimated_api_cost_rates

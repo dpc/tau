@@ -138,7 +138,6 @@ fn reply_for_prompt(prompt: &AgentPromptCreated) -> StrictProviderReply {
             prompt_cache_read_ceiling_tokens: None,
             cache: None,
             response_received_tokens: 1,
-            stats: Default::default(),
         }),
         control: ReplyControl::Continue,
     }

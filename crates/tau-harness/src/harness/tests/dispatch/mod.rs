@@ -569,7 +569,6 @@ fn seed_agent_context_usage(state_dir: &Path, model: Option<&str>, input_tokens:
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 10,
-        stats: Default::default(),
     });
     append_seed_agent_event(&mut store, Event::ProviderResponseFinished(response));
 }

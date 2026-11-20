@@ -1107,7 +1107,6 @@ fn self_info_uses_prompt_authority_and_current_runtime_status() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 10,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response)
         .expect("run self-info call");

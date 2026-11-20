@@ -99,8 +99,6 @@ pub struct ProviderTokenUsage {
     pub cache: Option<Box<crate::ProviderCacheUsage>>,
     /// Output tokens received for this response.
     pub response_received_tokens: u64,
-    /// Session-total and per-model token counters after this response.
-    pub stats: TokenUsageStats,
 }
 
 /// Deserializer for `Option<ModelId>` that maps a literal `""` to

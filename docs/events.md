@@ -586,8 +586,9 @@ their selected models.
   Usage is absent when every provider counter is unavailable; an explicitly
   reported all-zero usage record remains present zero. Harness-selected
   estimated cost rates and increment are present only with usage, and a
-  calculated zero increment remains present zero. The nested cumulative usage
-  snapshot is presentation state, not durable accounting input. Optional
+  calculated zero increment remains present zero. Usage covers only this
+  response. For totals, sum token counts and cost increments across accounting
+  facts. A single terminal does not expose runtime request counts. Optional
   privacy-redacted cache usage carries read/write/miss and token-time storage
   observations, cacheable-prefix and avoided-prefill estimates, refresh reason,
   and expiry confidence, but never prompt content or cache keys. Contradictory

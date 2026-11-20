@@ -3080,7 +3080,6 @@ fn parse_usage(value: Option<&Value>) -> Option<ProviderTokenUsage> {
         prompt_cache_read_ceiling_tokens: None,
         cache,
         response_received_tokens: value["output_tokens"].as_u64()?,
-        stats: Default::default(),
     })
 }
 

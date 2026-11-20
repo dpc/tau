@@ -107,8 +107,9 @@ side-conversation, prompt-route, and turn effects from harness state. The canoni
 response preserves response-local usage only when at least one provider counter
 was available. Present all-zero counters remain present zero. Effective rates
 and response-local cost increment are present exactly when usage is present;
-otherwise all three accounting fields remain absent. The nested cumulative
-usage snapshot is never durable accounting input.
+otherwise all three accounting fields remain absent. Usage records contain no
+cumulative session or per-model counters. Consumers combine accounting facts
+from individual responses to compute totals.
 The shared report shape also carries `provider_attempt`, but provider input is
 untrusted. The harness overwrites it with the finite transport attempt that
 produced the canonical terminal. The default is one; zero is invalid canonical

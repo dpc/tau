@@ -658,13 +658,13 @@ fn standalone_success_preserves_multi_attempt_accounting_without_backend() {
     assert!(!row.to_string().contains("transport"));
 }
 
-/// Distillation drops model attribution, cache observations, cache ceilings,
-/// and cumulative per-model stats before the performance fact is retained.
+/// Distillation drops model attribution, cache observations, and cache ceilings
+/// before the performance fact is retained.
 #[test]
 fn standalone_usage_distillation_discards_excluded_metadata() {
     let private_model: tau_proto::ModelId = "provider/private-model".parse().expect("model");
-    let mut usage = tau_proto::ProviderTokenUsage {
-        model: Some(private_model.clone()),
+    let usage = tau_proto::ProviderTokenUsage {
+        model: Some(private_model),
         prompt_sent_tokens: 10,
         prompt_cached_tokens: 20,
         prompt_cache_read_ceiling_tokens: Some(999),
@@ -674,11 +674,7 @@ fn standalone_usage_distillation_discards_excluded_metadata() {
             ..Default::default()
         })),
         response_received_tokens: 7,
-        ..Default::default()
     };
-    usage.stats.start_request(&private_model);
-    usage.stats.add_sent(&private_model, 50_000, 40_000);
-    usage.stats.add_received(&private_model, 30_000);
 
     let distilled = AttemptUsage::from(StandaloneExecutionUsage::Known(usage));
     assert!(matches!(

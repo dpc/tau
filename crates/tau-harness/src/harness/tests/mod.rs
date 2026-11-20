@@ -2859,7 +2859,6 @@ fn establish_exact_provider_usage(
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 1,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response)
         .expect("accept exact usage baseline");

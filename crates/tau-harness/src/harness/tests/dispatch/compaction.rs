@@ -355,7 +355,6 @@ fn newest_missing_or_zero_usage_blocks_older_compaction_authority() {
             prompt_cache_read_ceiling_tokens: None,
             cache: None,
             response_received_tokens: 1,
-            stats: Default::default(),
         });
         h.handle_provider_response_finished(response)
             .expect("finish newest response");
@@ -599,7 +598,6 @@ fn ordinary_inference_rejects_private_compaction_output_before_persistence() {
             prompt_cache_read_ceiling_tokens: None,
             cache: None,
             response_received_tokens: 2,
-            stats: Default::default(),
         }),
         originator: tau_proto::PromptOriginator::User,
         compaction_original_input_tokens: None,
@@ -1025,7 +1023,6 @@ fn outer_turn_finished_done_policy_persists_and_starts_one_compaction() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 1,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response)
         .expect("finish inference");
@@ -6667,7 +6664,6 @@ fn inline_compaction_response_resets_context_size_alerts_without_injection() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 1,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response)
         .expect("finish response");
@@ -6734,7 +6730,6 @@ fn inline_compaction_discards_other_queued_context_size_alerts() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 1,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(work_response)
         .expect("finish work");

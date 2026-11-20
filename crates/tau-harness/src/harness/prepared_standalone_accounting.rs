@@ -31,19 +31,12 @@ impl StandaloneAccountingFact {
         };
         let (mut event, fits) = measure_provider_terminal(event);
         if !fits {
-            let (backend, usage) = match &mut event {
-                Event::ProviderStandaloneExecutionAccounted(fact) => {
-                    (&mut fact.backend, &mut fact.usage)
-                }
-                Event::ProviderStandaloneExecutionAccountingCorrected(fact) => {
-                    (&mut fact.backend, &mut fact.usage)
-                }
+            let backend = match &mut event {
+                Event::ProviderStandaloneExecutionAccounted(fact) => &mut fact.backend,
+                Event::ProviderStandaloneExecutionAccountingCorrected(fact) => &mut fact.backend,
                 _ => unreachable!(),
             };
             *backend = None;
-            if let tau_proto::StandaloneExecutionUsage::Known(usage) = usage {
-                usage.stats.by_model.clear();
-            }
             let (measured, fits) = measure_provider_terminal(event);
             if !fits {
                 return Err(HarnessError::Participant(

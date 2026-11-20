@@ -367,7 +367,6 @@ fn compaction_images_cancellation_revokes_io_and_preserves_accounting() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 2,
-        stats: Default::default(),
     });
     let pause = Pause::install(&mut f.h);
     f.report();
@@ -472,7 +471,6 @@ fn compaction_images_disconnect_preserves_known_backend_usage() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 2,
-        stats: Default::default(),
     });
     let source = f.h.provider_runtime.pending_prompts[&f.response.agent_prompt_id].clone();
     let pause = Pause::install(&mut f.h);
@@ -504,7 +502,6 @@ fn compaction_images_shutdown_preserves_known_usage_before_generation_revocation
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 2,
-        stats: Default::default(),
     });
     f.report();
     let completed = next_completion(&mut f.h);

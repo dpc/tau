@@ -16,14 +16,6 @@ fn bounded_record_preserves_null_and_zero() {
         prompt_sent_tokens: 10,
         prompt_cached_tokens: 8,
         response_received_tokens: 2,
-        stats: tau_proto::TokenUsageStats {
-            total: tau_proto::TokenUsageCounts {
-                requests: 99,
-                sent_tokens: 999,
-                ..tau_proto::TokenUsageCounts::default()
-            },
-            ..tau_proto::TokenUsageStats::default()
-        },
         ..tau_proto::ProviderTokenUsage::default()
     };
     let bytes = record(

@@ -19,37 +19,17 @@ use crate::turn_stats_projection::{
 #[cfg(test)]
 pub(crate) fn format_turn_stats_line(
     usage: &tau_proto::ProviderTokenUsage,
+    cumulative: &tau_proto::TokenUsageCounts,
     previous_usage: Option<&tau_proto::ProviderTokenUsage>,
-    turn_latency: Option<Duration>,
-    total_latency: Option<Duration>,
-) -> String {
-    format_turn_stats_line_with_context(
-        usage,
-        CacheEstimateContext::default(),
-        previous_usage,
-        CacheEstimateContext::default(),
-        turn_latency,
-        total_latency,
-    )
-}
-
-/// Formats one turn-stat line with explicit cache-estimate contexts for focused
-/// presentation tests.
-#[cfg(test)]
-pub(crate) fn format_turn_stats_line_with_context(
-    usage: &tau_proto::ProviderTokenUsage,
-    cache_estimate_context: CacheEstimateContext,
-    previous_usage: Option<&tau_proto::ProviderTokenUsage>,
-    previous_cache_estimate_context: CacheEstimateContext,
     turn_latency: Option<Duration>,
     total_latency: Option<Duration>,
 ) -> String {
     turn_stats_parts_from_provider(
         usage,
-        &usage.stats.total,
-        cache_estimate_context,
+        cumulative,
+        CacheEstimateContext::default(),
         previous_usage,
-        previous_cache_estimate_context,
+        CacheEstimateContext::default(),
         turn_latency,
         total_latency,
     )
@@ -67,7 +47,7 @@ pub(crate) fn format_turn_stats_line_with_projection(
 ) -> String {
     turn_stats_parts(
         TurnStatsUsageProjection::from(usage).with_estimate_context(cache_estimate_context),
-        CumulativeTurnUsageProjection::from(usage.stats.total),
+        CumulativeTurnUsageProjection::default(),
         previous_usage,
         None,
         None,
@@ -88,7 +68,7 @@ pub(crate) fn render_turn_stats_block(
     render_provider_turn_stats_block_with_cumulative_usage(
         theme,
         usage,
-        &usage.stats.total,
+        &Default::default(),
         previous_usage,
         turn_latency,
         total_latency,

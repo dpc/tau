@@ -2359,7 +2359,6 @@ fn agent_stats_accumulate_runtime_estimated_api_cost_by_serving_model() {
             prompt_cache_read_ceiling_tokens: None,
             cache: None,
             response_received_tokens: 0,
-            stats: Default::default(),
         }),
         ..provider_text_response(
             &test_agent_prompt_id("cost-prompt"),
@@ -2458,7 +2457,6 @@ fn accepted_provider_usage_updates_creator_cost_stats() {
             ..Default::default()
         })),
         response_received_tokens: 0,
-        stats: Default::default(),
     };
     let mut response = provider_text_response(&prompt_id, child_id.clone(), "charged");
     response.usage = Some(usage.clone());
@@ -2496,7 +2494,14 @@ fn accepted_provider_usage_updates_creator_cost_stats() {
             .and_then(|cache| cache.read_tokens),
         Some(100_000)
     );
-    assert_eq!(canonical_usage.stats.total.cached_tokens, 100_000);
+    assert_eq!(
+        h.session_runtime
+            .current_session_state
+            .token_usage
+            .total
+            .cached_tokens,
+        100_000
+    );
     assert_eq!(canonical.estimated_api_cost_rates, Some(captured_rates));
     assert_eq!(canonical.estimated_api_cost_increment, Some(expected));
     assert!(
@@ -2693,7 +2698,6 @@ fn finished_response_injects_crossed_context_size_alert() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 2,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response)
         .expect("finish response");
@@ -2782,7 +2786,6 @@ fn failed_response_does_not_inject_context_size_alert() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 7,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response.clone())
         .expect("finish response");
@@ -2830,7 +2833,6 @@ fn failed_response_does_not_inject_context_size_alert() {
                 .response_received_tokens,
             7
         );
-        assert_eq!(terminals[0].usage.as_ref().expect("usage").stats, accounted);
     };
     assert_terminal(&h);
 
@@ -3362,7 +3364,6 @@ fn finished_response_normalizes_cached_usage_before_context_update() {
         prompt_cache_read_ceiling_tokens: None,
         cache: None,
         response_received_tokens: 1,
-        stats: Default::default(),
     });
     h.handle_provider_response_finished(response)
         .expect("finish response");
@@ -3542,7 +3543,6 @@ fn chained_sub_chunk_cacheable_tokens_does_not_emit_diagnostic() {
                 prompt_cache_read_ceiling_tokens: None,
                 cache: None,
                 response_received_tokens: output_tokens.unwrap_or(0),
-                stats: Default::default(),
             }),
         },
         originator: tau_proto::PromptOriginator::User,
@@ -3597,7 +3597,6 @@ fn chained_sub_chunk_cacheable_tokens_does_not_emit_diagnostic() {
                 prompt_cache_read_ceiling_tokens: None,
                 cache: None,
                 response_received_tokens: output_tokens.unwrap_or(0),
-                stats: Default::default(),
             }),
         },
         originator: tau_proto::PromptOriginator::User,
