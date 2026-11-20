@@ -544,8 +544,13 @@ fn build_compact_request(
     request: &PromptPayload<'_>,
 ) -> Result<serde_json::Value, LlmError> {
     require_resolved_images(config, request.context)?;
-    let cached_response_anchor = CachedResponseAnchor::latest_from_context(request.context);
-    let ordinary = build_request(config, request, cached_response_anchor.as_ref());
+    // The retired unary schema carries its prompt separately from input.
+    let history = PromptPayload {
+        system_prompt: "",
+        ..*request
+    };
+    let cached_response_anchor = CachedResponseAnchor::latest_from_context(&history);
+    let ordinary = build_request(config, &history, cached_response_anchor.as_ref());
     let mut input = serde_json::to_value(ordinary.input)
         .map_err(LlmError::Json)?
         .as_array()
@@ -2537,7 +2542,7 @@ fn bounded_remote_text(value: &str, max_chars: usize) -> String {
 struct ResponsesRequest {
     // Serde emits declaration order, including when flattened into
     // response.create. Keep routing fields ahead of potentially multi-megabyte
-    // instructions/input so incremental gateways need not buffer the prompt
+    // input so incremental gateways need not buffer the prompt
     // before routing.
     model: String,
     /// Optional upstream service tier (`fast` for Fast mode, `flex` for
@@ -2547,8 +2552,6 @@ struct ResponsesRequest {
     /// Per-request transport metadata used by Responses-over-WebSocket.
     #[serde(skip_serializing_if = "Option::is_none")]
     client_metadata: Option<ResponsesClientMetadata>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    instructions: Option<String>,
     input: Vec<ResponsesInputItem>,
     /// Always `Some(false)` on the ChatGPT Codex Responses endpoint —
     /// it rejects `store: true` even when chaining (see `build_request`).
@@ -2788,8 +2791,8 @@ fn borrowed_context_items<'a>(
 pub(super) struct CachedResponseAnchor {
     /// Provider response id valid on the socket that produced it.
     response_id: String,
-    /// Domain-separated BLAKE3 over the LE-`u64` item count followed by each
-    /// item's LE-`u64` byte length and type-preserving Tau CBOR bytes.
+    /// Digest of the length-framed durable prompt and ordered canonical
+    /// history.
     represented_prefix_fingerprint: blake3::Hash,
     /// Provider-reported input tokens represented by this successful response.
     prompt_input_tokens: Option<u64>,
@@ -2797,15 +2800,20 @@ pub(super) struct CachedResponseAnchor {
 
 impl CachedResponseAnchor {
     /// Versioned domain for count- and length-framed CBOR item fingerprints.
-    const FINGERPRINT_DOMAIN: &'static [u8] = b"tau-provider-codex:response-prefix:cbor:v1\0";
+    const FINGERPRINT_DOMAIN: &'static [u8] = b"tau-provider-codex:response-prefix:cbor:v2\0";
 
     /// Captures one response id and the exact canonical prefix represented by
     /// it.
     ///
     /// Encoding failure makes the response ineligible for chaining; callers
     /// keep serving the prompt by sending full context instead.
-    fn new(response_id: String, represented_prefix: &[ContextItem]) -> Option<Self> {
+    fn new(
+        system_prompt: &str,
+        response_id: String,
+        represented_prefix: &[ContextItem],
+    ) -> Option<Self> {
         Self::new_with_input_tokens_from_items(
+            system_prompt,
             response_id,
             represented_prefix.len(),
             represented_prefix.iter().map(BorrowedContextItem::Context),
@@ -2815,11 +2823,12 @@ impl CachedResponseAnchor {
 
     /// Captures an anchor and its provider-token input length.
     fn new_with_input_tokens(
+        system_prompt: &str,
         response_id: String,
         represented_prefix: &[ContextItem],
         prompt_input_tokens: Option<u64>,
     ) -> Option<Self> {
-        let mut anchor = Self::new(response_id, represented_prefix)?;
+        let mut anchor = Self::new(system_prompt, response_id, represented_prefix)?;
         anchor.prompt_input_tokens = prompt_input_tokens;
         Some(anchor)
     }
@@ -2827,6 +2836,7 @@ impl CachedResponseAnchor {
     /// Captures an anchor from borrowed canonical items without materializing
     /// another represented-prefix vector.
     fn new_with_input_tokens_from_items<'a>(
+        system_prompt: &str,
         response_id: String,
         item_count: usize,
         represented_prefix: impl IntoIterator<Item = BorrowedContextItem<'a>>,
@@ -2835,6 +2845,7 @@ impl CachedResponseAnchor {
         Some(Self {
             response_id,
             represented_prefix_fingerprint: Self::fingerprint_items(
+                system_prompt,
                 item_count,
                 represented_prefix,
             )?,
@@ -2845,12 +2856,14 @@ impl CachedResponseAnchor {
     /// Captures an anchor from an owned canonical prefix and one borrowed
     /// suffix item.
     fn new_with_input_tokens_and_suffix(
+        system_prompt: &str,
         response_id: String,
         represented_prefix: &[ContextItem],
         suffix: &ContextItem,
         prompt_input_tokens: Option<u64>,
     ) -> Option<Self> {
         Self::new_with_input_tokens_from_items(
+            system_prompt,
             response_id,
             represented_prefix.len().checked_add(1)?,
             represented_prefix
@@ -2862,7 +2875,9 @@ impl CachedResponseAnchor {
     }
 
     /// Reconstructs the latest transcript-derived anchor for VCR matching.
-    fn latest_from_context(context: &tau_proto::PromptContext) -> Option<Self> {
+    fn latest_from_context(request: &PromptPayload<'_>) -> Option<Self> {
+        let context = request.context;
+        let system_prompt = request.system_prompt;
         let item_count = borrowed_context_items(context).count();
         let mut prefix_len = item_count;
         for block in context.blocks.iter().rev() {
@@ -2870,6 +2885,7 @@ impl CachedResponseAnchor {
                 tau_proto::ContextBlock::AssistantResponse(response) => {
                     if let Some(response_id) = response.provider_response_id.clone() {
                         return Self::new_with_input_tokens_from_items(
+                            system_prompt,
                             response_id,
                             prefix_len,
                             borrowed_context_items(context).take(prefix_len),
@@ -2890,8 +2906,9 @@ impl CachedResponseAnchor {
     }
 
     /// Checks an exact ordered prefix using type-preserving CBOR item encoding.
-    fn matches(&self, represented_prefix: &[ContextItem]) -> bool {
+    fn matches(&self, system_prompt: &str, represented_prefix: &[ContextItem]) -> bool {
         Self::fingerprint_items(
+            system_prompt,
             represented_prefix.len(),
             represented_prefix.iter().map(BorrowedContextItem::Context),
         )
@@ -2900,11 +2917,14 @@ impl CachedResponseAnchor {
 
     /// Digests a known number of borrowed items without collecting them.
     fn fingerprint_items<'a>(
+        system_prompt: &str,
         item_count: usize,
         items: impl IntoIterator<Item = BorrowedContextItem<'a>>,
     ) -> Option<blake3::Hash> {
         let mut hasher = blake3::Hasher::new();
         hasher.update(Self::FINGERPRINT_DOMAIN);
+        hasher.update(&u64::try_from(system_prompt.len()).ok()?.to_le_bytes());
+        hasher.update(system_prompt.as_bytes());
         hasher.update(&u64::try_from(item_count).ok()?.to_le_bytes());
         for item in items {
             #[cfg(test)]
@@ -2968,12 +2988,6 @@ fn build_request(
     request: &PromptPayload<'_>,
     cached_response_anchor: Option<&CachedResponseAnchor>,
 ) -> ResponsesRequest {
-    let instructions = if request.system_prompt.is_empty() {
-        None
-    } else {
-        Some(request.system_prompt.to_owned())
-    };
-
     // Stateful chaining is valid only when the current canonical prefix through
     // the cached response is exactly what that response represented upstream.
     // Async input may commit before an in-flight response even though the
@@ -3004,6 +3018,7 @@ fn build_request(
                             return None;
                         }
                         let matches = CachedResponseAnchor::fingerprint_items(
+                            request.system_prompt,
                             next_item_index,
                             borrowed_context_items(request.context).take(next_item_index),
                         )
@@ -3070,29 +3085,26 @@ fn build_request(
         (tau_proto::ToolChoice::Auto, false) => Some("auto".to_owned()),
         (tau_proto::ToolChoice::Auto, true) => None,
     };
-    let (instructions, tools, parallel_tool_calls) = if responses_lite {
-        if previous_response_id.is_none() {
-            let mut prefix = vec![ResponsesInputItem::json(serde_json::json!({
-                "type": "additional_tools",
-                "role": "developer",
-                "tools": tools,
-            }))];
-            if let Some(instructions) = instructions {
-                prefix.push(ResponsesInputItem::json(serde_json::json!({
-                    "type": "message",
-                    "role": "developer",
-                    "content": [{
-                        "type": "input_text",
-                        "text": instructions,
-                    }],
-                })));
-            }
-            input.splice(0..0, prefix);
+    // A chained response already represents this developer prefix. Replays,
+    // including fresh standalone compact requests, must carry it in full.
+    if previous_response_id.is_none() {
+        let mut prefix = Vec::new();
+        if responses_lite {
+            prefix.push(ResponsesInputItem::json(serde_json::json!({
+                "type": "additional_tools", "role": "developer", "tools": tools,
+            })));
         }
-        (None, Vec::new(), Some(false))
-    } else {
-        (instructions, tools, Some(true))
-    };
+        if !request.system_prompt.is_empty() {
+            prefix.push(ResponsesInputItem::json(serde_json::json!({
+                "type": "message", "role": "developer",
+                "content": [{"type": "input_text", "text": request.system_prompt}],
+            })));
+        }
+        input.splice(0..0, prefix);
+    }
+    if responses_lite {
+        tools.clear();
+    }
 
     let effort = if config.supports_reasoning_effort {
         request
@@ -3151,14 +3163,13 @@ fn build_request(
 
     ResponsesRequest {
         model: config.model_id.clone(),
-        instructions,
         input,
         // ChatGPT/Codex rejects `store: true`, even when chaining with a
         // `previous_response_id`, so the provider owns this endpoint quirk.
         store: Some(false),
         tools,
         tool_choice,
-        parallel_tool_calls,
+        parallel_tool_calls: Some(!responses_lite),
         reasoning,
         text,
         include,

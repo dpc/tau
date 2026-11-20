@@ -496,6 +496,9 @@ struct PrewarmBaseline {
     response_id: String,
     /// Canonical non-input request fields, excluding the prewarm-only flag.
     fingerprint: serde_json::Value,
+    /// The warmed developer prompt must match even when the input prefix was
+    /// empty.
+    system_prompt_hash: blake3::Hash,
     /// Exact lowered input prefix represented by `response_id`.
     input_prefix: Vec<serde_json::Value>,
 }
@@ -799,7 +802,7 @@ impl WsConn {
             && let Some(baseline) = self.prewarm_baseline.take()
         {
             let full = build_ws_envelope(config, request, None, None);
-            if prewarm_compatible(&baseline, &full) {
+            if prewarm_compatible(&baseline, &full, request.system_prompt) {
                 envelope = full;
                 envelope.body.previous_response_id = Some(baseline.response_id);
                 envelope.body.input.drain(..baseline.input_prefix.len());
@@ -924,6 +927,7 @@ impl WsConn {
                 state
                     .with_single_compaction_context_item(|compaction| {
                         CachedResponseAnchor::new_with_input_tokens_and_suffix(
+                            request.system_prompt,
                             response_id,
                             &represented_prefix,
                             compaction,
@@ -935,6 +939,7 @@ impl WsConn {
                 let mut represented_prefix = request.context.flatten();
                 represented_prefix.extend(state.output_items_snapshot());
                 CachedResponseAnchor::new_with_input_tokens(
+                    request.system_prompt,
                     response_id,
                     &represented_prefix,
                     response_input_tokens,
@@ -1038,6 +1043,7 @@ impl WsConn {
             Box::new(PrewarmBaseline {
                 response_id,
                 fingerprint: baseline_shape.0,
+                system_prompt_hash: blake3::hash(request.system_prompt.as_bytes()),
                 input_prefix: baseline_shape.1,
             })
         });
@@ -1462,7 +1468,14 @@ fn prewarm_shape(
     (value, input)
 }
 
-fn prewarm_compatible(baseline: &PrewarmBaseline, envelope: &super::WsResponseCreate) -> bool {
+fn prewarm_compatible(
+    baseline: &PrewarmBaseline,
+    envelope: &super::WsResponseCreate,
+    system_prompt: &str,
+) -> bool {
+    if baseline.system_prompt_hash != blake3::hash(system_prompt.as_bytes()) {
+        return false;
+    }
     let (fingerprint, input) = prewarm_shape(envelope);
     fingerprint == baseline.fingerprint
         && input.len() >= baseline.input_prefix.len()
@@ -1713,7 +1726,7 @@ pub(super) fn run_vcr_replay_turn(
     // causal mismatch/fresh socket sent full context, while a compatible warm
     // socket sent a transcript-derived chained delta.
     let full = build_replay_request_body(config, request, None)?;
-    let replay_anchor = CachedResponseAnchor::latest_from_context(request.context);
+    let replay_anchor = CachedResponseAnchor::latest_from_context(request);
     let chained = build_replay_request_body(config, request, replay_anchor.as_ref())?;
     let request_bodies = if chained == full {
         vec![full]

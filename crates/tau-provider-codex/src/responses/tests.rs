@@ -592,9 +592,10 @@ fn context_with_response_id(
 }
 
 fn response_anchor_from_context(
-    context: &tau_proto::PromptContext,
+    request: &PromptPayload<'_>,
     response_id: &str,
 ) -> Option<CachedResponseAnchor> {
+    let context = request.context;
     let context_items = context.flatten();
     let mut prefix_len = context_items.len();
     for block in context.blocks.iter().rev() {
@@ -602,6 +603,7 @@ fn response_anchor_from_context(
             tau_proto::ContextBlock::AssistantResponse(response) => {
                 if response.provider_response_id.as_deref() == Some(response_id) {
                     return CachedResponseAnchor::new(
+                        request.system_prompt,
                         response_id.to_owned(),
                         &context_items[..prefix_len],
                     );
@@ -789,10 +791,10 @@ fn build_request_sends_astra_native_compaction_on_unchanged_standard_surface() {
         assert!(body.get("context_management").is_none());
         assert!(body.get("previous_response_id").is_none());
         let input = body["input"].as_array().expect("input");
-        assert_eq!(input.len(), 3, "no historical prefix is pruned");
-        assert_eq!(input[0]["content"][0]["text"], "first");
-        assert_eq!(input[1]["content"][0]["text"], "answer");
-        assert_eq!(input[2]["type"], "compaction_trigger");
+        assert_eq!(input.len(), 4, "no historical prefix is pruned");
+        assert_eq!(input[1]["content"][0]["text"], "first");
+        assert_eq!(input[2]["content"][0]["text"], "answer");
+        assert_eq!(input[3]["type"], "compaction_trigger");
     }
 }
 
@@ -895,8 +897,7 @@ fn request_serializes_routing_fields_before_large_input() {
         request.params.service_tier = tier;
         let mut expected = serde_json::json!({
             "model": "gpt-5-codex",
-            "instructions": "sys",
-            "input": [{
+            "input": [{"type":"message", "role":"developer", "content":[{"type":"input_text", "text":"sys"}]}, {
                 "role": "user",
                 "content": [{"type": "input_text", "text": text}],
             }],
@@ -911,9 +912,7 @@ fn request_serializes_routing_fields_before_large_input() {
         };
         let body = serde_json::to_string(&build_request(&config, &request, None))
             .expect("serialize shared body");
-        assert!(body.starts_with(&format!(
-            "{{{routing_prefix}\"instructions\":\"sys\",\"input\":["
-        )));
+        assert!(body.starts_with(&format!("{{{routing_prefix}\"input\":[")));
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&body).expect("parse body"),
             expected,
@@ -943,7 +942,7 @@ fn request_serializes_routing_fields_before_large_input() {
                 serde_json::to_string(&build_ws_envelope(&config, &request, None, generate))
                     .expect("serialize WebSocket envelope");
             assert!(envelope.starts_with(&format!(
-                "{{\"type\":\"response.create\",{generate_prefix}{routing_prefix}\"client_metadata\":{{\"originator\":\"tau\",\"x-codex-routing-hint\":\"{hint}\"}},\"instructions\":\"sys\",\"input\":["
+                "{{\"type\":\"response.create\",{generate_prefix}{routing_prefix}\"client_metadata\":{{\"originator\":\"tau\",\"x-codex-routing-hint\":\"{hint}\"}},\"input\":["
             )));
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&envelope).expect("parse envelope"),
@@ -1154,7 +1153,7 @@ fn build_request_first_turn_replays_full_history_without_chain() {
     // Two messages → two `input` items (one user text, one assistant message).
     assert_eq!(
         input.len(),
-        2,
+        3,
         "full history must be replayed when chain is absent"
     );
 }
@@ -1205,21 +1204,21 @@ fn build_request_full_replay_serializes_restored_tool_error_before_next_user_mes
     let input = body["input"].as_array().expect("input array");
     assert_eq!(
         input.len(),
-        3,
+        4,
         "restored full replay must keep the repaired tool round balanced"
     );
-    assert_eq!(input[0]["type"], "function_call");
-    assert_eq!(input[0]["id"], "fc_call-restored");
-    assert_eq!(input[0]["call_id"], "call-restored");
-    assert_eq!(input[0]["arguments"], "{\"command\":\"sleep 30\"}");
-    assert_eq!(input[1]["type"], "function_call_output");
+    assert_eq!(input[1]["type"], "function_call");
+    assert_eq!(input[1]["id"], "fc_call-restored");
     assert_eq!(input[1]["call_id"], "call-restored");
-    let output = input[1]["output"].as_str().expect("tool output");
+    assert_eq!(input[1]["arguments"], "{\"command\":\"sleep 30\"}");
+    assert_eq!(input[2]["type"], "function_call_output");
+    assert_eq!(input[2]["call_id"], "call-restored");
+    let output = input[2]["output"].as_str().expect("tool output");
     assert!(output.contains("error: internal: true"));
     assert!(output.contains("Tool call `call-restored` was interrupted"));
     assert!(output.contains("partial stdout before restart"));
-    assert_eq!(input[2]["role"], "user");
-    assert_eq!(input[2]["content"][0]["text"], "after restart");
+    assert_eq!(input[3]["role"], "user");
+    assert_eq!(input[3]["content"][0]["text"], "after restart");
 }
 
 /// Responses replay must use the provider's original function-call argument
@@ -1270,8 +1269,8 @@ fn build_request_full_replay_preserves_raw_function_call_arguments() {
     let body = serde_json::to_value(build_request(&chain_test_config(), &request, None))
         .expect("serialize request");
     let input = body["input"].as_array().expect("input array");
-    assert_eq!(input[0]["type"], "function_call");
-    assert_eq!(input[0]["arguments"], raw_arguments);
+    assert_eq!(input[1]["type"], "function_call");
+    assert_eq!(input[1]["arguments"], raw_arguments);
 }
 
 /// Responses replay must keep provider output item ids and envelope fields
@@ -1328,15 +1327,15 @@ fn build_request_full_replay_preserves_responses_tool_call_envelope() {
     let body = serde_json::to_value(build_request(&chain_test_config(), &request, None))
         .expect("serialize request");
     let input = body["input"].as_array().expect("input array");
-    assert_eq!(input[0]["type"], "function_call");
-    assert_eq!(input[0]["id"], "fc_provider_item");
-    assert_eq!(input[0]["call_id"], "call_semantic");
-    assert_eq!(input[0]["status"], "completed");
-    assert_eq!(input[0]["provider_future"], true);
-    assert_eq!(input[1]["type"], "custom_tool_call");
-    assert_eq!(input[1]["id"], "ctc_provider_item");
-    assert_eq!(input[1]["call_id"], "call_custom_semantic");
-    assert_eq!(input[1]["status"], "in_progress");
+    assert_eq!(input[1]["type"], "function_call");
+    assert_eq!(input[1]["id"], "fc_provider_item");
+    assert_eq!(input[1]["call_id"], "call_semantic");
+    assert_eq!(input[1]["status"], "completed");
+    assert_eq!(input[1]["provider_future"], true);
+    assert_eq!(input[2]["type"], "custom_tool_call");
+    assert_eq!(input[2]["id"], "ctc_provider_item");
+    assert_eq!(input[2]["call_id"], "call_custom_semantic");
+    assert_eq!(input[2]["status"], "in_progress");
 }
 
 /// Inference-owned placement supplies `H, R, Q`; the exact anchor at `R`
@@ -1372,8 +1371,7 @@ fn build_request_inference_deferred_placement_sends_exact_suffix_and_previous_re
         debug_provider_requests: false,
     };
 
-    let anchor =
-        response_anchor_from_context(request.context, "resp_abc").expect("response anchor");
+    let anchor = response_anchor_from_context(&request, "resp_abc").expect("response anchor");
     let body =
         serde_json::to_value(build_request(&config, &request, Some(&anchor))).expect("serialize");
 
@@ -1414,7 +1412,7 @@ fn response_anchor_fingerprint_accepts_non_string_cbor_map_keys() {
     );
 
     assert!(
-        CachedResponseAnchor::new("resp_cbor".to_owned(), &[item]).is_some(),
+        CachedResponseAnchor::new("", "resp_cbor".to_owned(), &[item]).is_some(),
         "type-preserving CBOR encoding must accept non-string keys",
     );
 }
@@ -1432,11 +1430,13 @@ fn response_anchor_fingerprint_distinguishes_cbor_map_key_types() {
         )
     };
     let integer_key = CachedResponseAnchor::new(
+        "",
         "resp_key".to_owned(),
         &[item_with_key(tau_proto::CborValue::Integer(1.into()))],
     )
     .expect("integer-key fingerprint");
     let text_key = CachedResponseAnchor::new(
+        "",
         "resp_key".to_owned(),
         &[item_with_key(tau_proto::CborValue::Text("1".to_owned()))],
     )
@@ -1456,6 +1456,8 @@ fn response_anchor_streaming_fingerprint_matches_owned_reference_for_all_item_va
     fn reference(items: &[ContextItem]) -> blake3::Hash {
         let mut hasher = blake3::Hasher::new();
         hasher.update(CachedResponseAnchor::FINGERPRINT_DOMAIN);
+        hasher.update(&3u64.to_le_bytes());
+        hasher.update(b"sys");
         hasher.update(
             &u64::try_from(items.len())
                 .expect("fixture item count")
@@ -1506,6 +1508,7 @@ fn response_anchor_streaming_fingerprint_matches_owned_reference_for_all_item_va
     ];
 
     let streamed = CachedResponseAnchor::fingerprint_items(
+        "sys",
         variants.len(),
         variants.iter().map(BorrowedContextItem::Context),
     )
@@ -1524,9 +1527,12 @@ fn response_anchor_streaming_fingerprint_matches_owned_reference_for_all_item_va
         ],
     };
     let owned = context.flatten();
-    let streamed =
-        CachedResponseAnchor::fingerprint_items(owned.len(), borrowed_context_items(&context))
-            .expect("streamed block fingerprint");
+    let streamed = CachedResponseAnchor::fingerprint_items(
+        "sys",
+        owned.len(),
+        borrowed_context_items(&context),
+    )
+    .expect("streamed block fingerprint");
     assert_eq!(streamed, reference(&owned));
 }
 
@@ -1558,8 +1564,7 @@ fn response_anchor_large_prefix_work_is_bounded_to_hash_depth_and_suffix_lowerin
         agent_id: &tau_proto::AgentId::parse("large-prefix-agent").expect("agent id"),
         debug_provider_requests: false,
     };
-    let anchor =
-        response_anchor_from_context(request.context, "resp_large").expect("response anchor");
+    let anchor = response_anchor_from_context(&request, "resp_large").expect("response anchor");
     let fingerprint_visits = path_std_sync::Arc::new(path_std_sync_atomic::AtomicUsize::new(0));
     let observed_visits = path_std_sync::Arc::clone(&fingerprint_visits);
     let body = with_fingerprint_item_observer(
@@ -1619,7 +1624,7 @@ fn build_request_compaction_response_anchor_falls_back_to_full_replay() {
         agent_id: &tau_proto::AgentId::parse("test-agent").expect("agent id"),
         debug_provider_requests: false,
     };
-    let anchor = response_anchor_from_context(request.context, "resp_compacted")
+    let anchor = response_anchor_from_context(&request, "resp_compacted")
         .expect("compaction response anchor");
 
     let body =
@@ -1627,7 +1632,7 @@ fn build_request_compaction_response_anchor_falls_back_to_full_replay() {
     assert!(body.get("previous_response_id").is_none());
     assert_eq!(
         body["input"].as_array().map(Vec::len),
-        Some(3),
+        Some(4),
         "compaction response must force the complete transcript onto the wire",
     );
 }
@@ -1654,7 +1659,7 @@ fn build_request_cached_response_missing_from_context_falls_back_to_full_replay(
         debug_provider_requests: false,
     };
 
-    let anchor = CachedResponseAnchor::new("missing".to_owned(), &[]).expect("empty prefix");
+    let anchor = CachedResponseAnchor::new("", "missing".to_owned(), &[]).expect("empty prefix");
     let body =
         serde_json::to_value(build_request(&config, &request, Some(&anchor))).expect("serialize");
 
@@ -1666,7 +1671,7 @@ fn build_request_cached_response_missing_from_context_falls_back_to_full_replay(
             .is_none()
     );
     let input = body["input"].as_array().expect("input array");
-    assert_eq!(input.len(), 1);
+    assert_eq!(input.len(), 2);
 }
 
 /// Replay-only matching must accept a recorded full request for `C, A, R` even
@@ -1762,8 +1767,7 @@ fn websocket_vcr_replays_recorded_compatible_chained_request() {
         agent_id: &tau_proto::AgentId::parse("test-agent").expect("agent id"),
         debug_provider_requests: false,
     };
-    let anchor =
-        response_anchor_from_context(request.context, "resp_old").expect("response anchor");
+    let anchor = response_anchor_from_context(&request, "resp_old").expect("response anchor");
     let agent_prompt_id = "prompt-compatible-chain";
     let recorded_request =
         serde_json::to_value(build_ws_envelope(&config, &request, Some(&anchor), None))
@@ -1831,8 +1835,7 @@ fn build_request_chain_turn_still_emits_prompt_cache_key() {
         debug_provider_requests: false,
     };
 
-    let anchor =
-        response_anchor_from_context(request.context, "resp_abc").expect("response anchor");
+    let anchor = response_anchor_from_context(&request, "resp_abc").expect("response anchor");
     let body =
         serde_json::to_value(build_request(&config, &request, Some(&anchor))).expect("serialize");
     assert_eq!(body["previous_response_id"], "resp_abc");
@@ -1962,9 +1965,9 @@ fn build_request_extension_matches_user_wire_body_for_same_context() {
     };
 
     let user_anchor =
-        response_anchor_from_context(user_request.context, "resp_parent").expect("user anchor");
+        response_anchor_from_context(&user_request, "resp_parent").expect("user anchor");
     let ext_anchor =
-        response_anchor_from_context(ext_request.context, "resp_parent").expect("extension anchor");
+        response_anchor_from_context(&ext_request, "resp_parent").expect("extension anchor");
     let user_body = serde_json::to_value(build_request(&config, &user_request, Some(&user_anchor)))
         .expect("serialize");
     let ext_body = serde_json::to_value(build_request(&config, &ext_request, Some(&ext_anchor)))
@@ -1976,45 +1979,85 @@ fn build_request_extension_matches_user_wire_body_for_same_context() {
     assert_eq!(ext_body["previous_response_id"], "resp_parent");
 }
 
-/// A chained Lite delta must not resend the developer-owned tools/instructions
-/// prefix already represented by `previous_response_id`.
+/// The parent task stays user input, after the child's durable guidance and
+/// trusted bootstrap. Only a matching response can inherit that prefix.
 #[test]
-fn build_request_lite_chain_omits_owned_developer_prefix() {
-    let config = ResponsesConfig {
-        profile_namespace: tau_proto::ProviderName::new("chatgpt"),
-        mode: ResponsesMode::LiteCompatibility,
-        model_id: "gpt-5.6-terra".to_owned(),
-        ..chain_test_config()
+fn delegated_prefix_replays_only_when_not_represented_by_chain() {
+    let mut bootstrap = user_text("trusted bootstrap");
+    let ContextItem::Message(message) = &mut bootstrap else {
+        unreachable!()
     };
+    message.role = ContextRole::System;
     let request = PromptPayload {
-        system_prompt: "system",
+        system_prompt: "child role",
         context: context_with_response_id(
             "resp_parent",
-            vec![user_text("first")],
+            vec![
+                bootstrap,
+                user_text("parent assignment"),
+                tool_data("passive discovery"),
+            ],
             vec![assistant_text("answer")],
-            vec![user_text("second")],
+            vec![user_text("follow-up")],
         ),
-        hosted_tools: &[],
-        tools: &[],
-        params: tau_proto::ModelParams::default(),
-        tool_choice: tau_proto::ToolChoice::Auto,
-        compaction: None,
-        originator: &tau_proto::PromptOriginator::User,
-        session_id: &tau_proto::SessionId::parse("test-session")
-            .expect("known-safe SessionId must be valid"),
-        agent_id: &tau_proto::AgentId::parse("test-agent").expect("agent id"),
-        debug_provider_requests: false,
+        ..basic_prompt_payload()
     };
-
-    let anchor =
-        response_anchor_from_context(request.context, "resp_parent").expect("response anchor");
-    let body =
-        serde_json::to_value(build_request(&config, &request, Some(&anchor))).expect("serialize");
-    let input = body["input"].as_array().expect("input");
-    assert_eq!(body["previous_response_id"], "resp_parent");
-    assert!(input.iter().all(|item| item["role"] != "developer"));
-    assert!(input.iter().all(|item| item["type"] != "additional_tools"));
-    assert_eq!(body["parallel_tool_calls"], false);
+    let anchor = response_anchor_from_context(&request, "resp_parent").expect("response anchor");
+    for mode in [ResponsesMode::Standard, ResponsesMode::LiteCompatibility] {
+        let config = ResponsesConfig {
+            mode,
+            ..chain_test_config()
+        };
+        let body = |request: &PromptPayload<'_>, anchor: Option<&CachedResponseAnchor>| {
+            let body = serde_json::to_value(build_request(&config, request, anchor)).expect("wire");
+            assert!(body.get("instructions").is_none());
+            body
+        };
+        let chained = body(&request, Some(&anchor));
+        assert_eq!(chained["previous_response_id"], "resp_parent");
+        assert_eq!(
+            chained["input"],
+            serde_json::json!([{"role":"user", "content":[{"type":"input_text", "text":"follow-up"}]}])
+        );
+        for (prompt, anchor) in [
+            ("child role", None),
+            ("updated role", Some(&anchor)),
+            ("", Some(&anchor)),
+        ] {
+            let full = body(
+                &PromptPayload {
+                    system_prompt: prompt,
+                    ..request
+                },
+                anchor,
+            );
+            assert!(full.get("previous_response_id").is_none());
+            let mut input = full["input"].as_array().expect("input").iter();
+            if mode.is_lite_compatibility() {
+                assert_eq!(
+                    input.next().expect("Lite declarations")["type"],
+                    "additional_tools"
+                );
+            }
+            if !prompt.is_empty() {
+                let role = input.next().expect("role prompt");
+                assert_eq!(role["role"], "developer");
+                assert_eq!(role["content"][0]["text"], prompt);
+            }
+            for (role, text) in [
+                ("developer", "trusted bootstrap"),
+                ("user", "parent assignment"),
+            ] {
+                let message = input.next().expect("startup message");
+                assert_eq!(message["role"], role);
+                assert_eq!(message["content"][0]["text"], text);
+            }
+            assert_eq!(
+                input.next().expect("discovery output")["type"],
+                "function_call_output"
+            );
+        }
+    }
 }
 
 /// Standalone Lite compaction must use the compact schema while retaining the
@@ -2993,13 +3036,17 @@ fn standard_responses_advertise_parallel_tool_call_emission() {
     let body = serde_json::to_value(build_request(&config, &request, None)).expect("serialize");
     let object = body.as_object().expect("request object");
 
-    assert_eq!(body["instructions"], "system instructions");
+    assert!(body.get("instructions").is_none());
+    assert_eq!(
+        body["input"][0]["content"][0]["text"],
+        "system instructions"
+    );
     assert_eq!(body["tools"][0]["name"], "shell");
     assert_eq!(body["parallel_tool_calls"], true);
     assert!(body["reasoning"].get("context").is_none());
     assert!(!object.contains_key("context_management"));
     assert!(!object.contains_key("client_metadata"));
-    assert_eq!(body["input"][0]["role"], "user");
+    assert_eq!(body["input"][1]["role"], "user");
 }
 
 /// Ensures standard WebSocket requests carry truthful identity and routing
@@ -3303,7 +3350,7 @@ fn build_request_sends_compaction_context_management_and_trigger_item() {
 
     assert_eq!(body["context_management"][0]["type"], "compaction");
     assert_eq!(body["context_management"][0]["compact_threshold"], 1200);
-    assert_eq!(body["input"][0]["type"], "compaction_trigger");
+    assert_eq!(body["input"][1]["type"], "compaction_trigger");
 }
 
 /// GPT-5.6 v2 standalone compaction sends the complete window and final trigger
@@ -3381,9 +3428,9 @@ fn build_request_trims_full_replay_before_latest_compaction_item() {
     let body = serde_json::to_value(build_request(&config, &request, None)).expect("serialize");
     let input = body["input"].as_array().expect("input array");
 
-    assert_eq!(input.len(), 2);
-    assert_eq!(input[0]["type"], "compaction");
-    assert_eq!(input[1]["content"][0]["text"], "new");
+    assert_eq!(input.len(), 3);
+    assert_eq!(input[1]["type"], "compaction");
+    assert_eq!(input[2]["content"][0]["text"], "new");
     assert_eq!(body["context_management"][0]["compact_threshold"], 232560);
 }
 
@@ -3779,7 +3826,7 @@ fn responses_request_appends_context_after_existing_provider_input() {
     let stable_input = stable["input"].as_array().expect("stable input");
     let next_input = next["input"].as_array().expect("next input");
     assert_eq!(&next_input[..stable_input.len()], stable_input);
-    assert_eq!(next["instructions"], stable["instructions"]);
+    assert!(next.get("instructions").is_none());
     assert_eq!(next["tools"], stable["tools"]);
 }
 
@@ -4391,7 +4438,7 @@ fn build_request_strips_phase_from_raw_assistant_message_when_unsupported() {
         .as_array()
         .expect("input")
         .iter()
-        .find(|item| item["type"].as_str() == Some("message"))
+        .find(|item| item["role"] == "assistant")
         .expect("assistant message");
 
     assert_eq!(message["id"], "msg_raw");
@@ -4419,7 +4466,7 @@ fn build_request_strips_non_string_phase_from_raw_assistant_message_when_unsuppo
         .as_array()
         .expect("input")
         .iter()
-        .find(|item| item["type"].as_str() == Some("message"))
+        .find(|item| item["role"] == "assistant")
         .expect("assistant message");
 
     assert_eq!(message["id"], "msg_raw");
@@ -4446,7 +4493,7 @@ fn build_request_rebases_raw_assistant_message_text_and_phase() {
     let input = body["input"].as_array().expect("input");
     let message = input
         .iter()
-        .find(|item| item["type"].as_str() == Some("message"))
+        .find(|item| item["role"] == "assistant")
         .expect("assistant message");
 
     assert_eq!(message["id"], "msg_raw");
@@ -4516,13 +4563,13 @@ fn build_request_emits_custom_tool_definition_and_round_trips_custom_tool_output
     assert_eq!(tools[0]["format"]["definition"], "(?s).+");
 
     let input = body["input"].as_array().expect("input");
-    assert_eq!(input[0]["type"], "custom_tool_call");
-    assert_eq!(input[0]["id"], "ctc_call-patch");
-    assert_eq!(input[0]["call_id"], "call-patch");
-    assert_eq!(input[0]["input"], "*** Begin Patch\n*** End Patch");
-    assert_eq!(input[1]["type"], "custom_tool_call_output");
+    assert_eq!(input[1]["type"], "custom_tool_call");
+    assert_eq!(input[1]["id"], "ctc_call-patch");
     assert_eq!(input[1]["call_id"], "call-patch");
-    assert_eq!(input[1]["output"], "ok");
+    assert_eq!(input[1]["input"], "*** Begin Patch\n*** End Patch");
+    assert_eq!(input[2]["type"], "custom_tool_call_output");
+    assert_eq!(input[2]["call_id"], "call-patch");
+    assert_eq!(input[2]["output"], "ok");
 }
 
 /// Provider item ids are separate from Tau call ids and must be prefixed for
@@ -4563,14 +4610,14 @@ fn build_request_preserves_existing_provider_tool_call_id_prefixes() {
 
     let body = serde_json::to_value(build_request(&config, &request, None)).expect("serialize");
     let input = body["input"].as_array().expect("input");
-    assert_eq!(input[0]["type"], "function_call");
-    assert_eq!(input[0]["id"], "fc_existing");
-    assert_eq!(input[0]["call_id"], "fc_existing");
-    assert_ne!(input[0]["id"], "fc_fc_existing");
-    assert_eq!(input[1]["type"], "custom_tool_call");
-    assert_eq!(input[1]["id"], "ctc_existing");
-    assert_eq!(input[1]["call_id"], "ctc_existing");
-    assert_ne!(input[1]["id"], "ctc_ctc_existing");
+    assert_eq!(input[1]["type"], "function_call");
+    assert_eq!(input[1]["id"], "fc_existing");
+    assert_eq!(input[1]["call_id"], "fc_existing");
+    assert_ne!(input[1]["id"], "fc_fc_existing");
+    assert_eq!(input[2]["type"], "custom_tool_call");
+    assert_eq!(input[2]["id"], "ctc_existing");
+    assert_eq!(input[2]["call_id"], "ctc_existing");
+    assert_ne!(input[2]["id"], "ctc_ctc_existing");
 }
 
 /// Cancelled tool results are replayed as provider output items rather than
@@ -4607,10 +4654,10 @@ fn build_request_replays_cancelled_tool_result_with_header() {
 
     let body = serde_json::to_value(build_request(&config, &request, None)).expect("serialize");
     let input = body["input"].as_array().expect("input");
-    assert_eq!(input.len(), 1);
-    assert_eq!(input[0]["type"], "function_call_output");
-    assert_eq!(input[0]["call_id"], "call-cancelled");
-    assert_eq!(input[0]["output"], "canceled: user interrupted");
+    assert_eq!(input.len(), 2);
+    assert_eq!(input[1]["type"], "function_call_output");
+    assert_eq!(input[1]["call_id"], "call-cancelled");
+    assert_eq!(input[1]["output"], "canceled: user interrupted");
 }
 
 #[test]
@@ -4706,8 +4753,7 @@ fn build_request_chain_keeps_custom_tool_output_type_from_prior_history() {
         debug_provider_requests: false,
     };
 
-    let anchor =
-        response_anchor_from_context(request.context, "resp_custom").expect("response anchor");
+    let anchor = response_anchor_from_context(&request, "resp_custom").expect("response anchor");
     let body =
         serde_json::to_value(build_request(&config, &request, Some(&anchor))).expect("serialize");
     let input = body["input"].as_array().expect("input");
@@ -4858,7 +4904,7 @@ fn partial_answer_survives_streaming_and_cold_history_replay() {
             let request = request_for_items(&items);
             let body =
                 serde_json::to_value(build_request(&config, &request, None)).expect("request");
-            assert_eq!(body["input"][0]["phase"], "partial_answer");
+            assert_eq!(body["input"][1]["phase"], "partial_answer");
         }
     }
 }

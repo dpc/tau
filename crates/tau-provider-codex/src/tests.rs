@@ -1810,7 +1810,16 @@ fn assert_compaction_bytes_match_ordinary_inputs(
             None,
         ))
         .expect("ordinary request");
-        serde_json::to_vec(&envelope["input"])
+        let input = envelope["input"].as_array().expect("input");
+        let prompt_index = usize::from(config.wire().mode.is_lite_compatibility());
+        if prompt_index != 0 {
+            assert_eq!(input[0]["type"], "additional_tools");
+        }
+        assert_eq!(
+            input[prompt_index]["content"][0]["text"],
+            ordinary.system_prompt
+        );
+        serde_json::to_vec(&input[prompt_index + 1..])
             .expect("input array")
             .len() as u64
     };

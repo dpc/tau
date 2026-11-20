@@ -211,8 +211,12 @@ use crate::{NeverAbort, TurnAbortWaker};
 fn warm_anchor_does_not_synthesize_cache_read_ceiling() {
     for compaction in [false, true] {
         let (mut conn, inbound_tx, _outbound_rx) = test_ws_conn();
-        conn.cached_response_anchor =
-            CachedResponseAnchor::new_with_input_tokens("resp_prev".to_owned(), &[], Some(2_000));
+        conn.cached_response_anchor = CachedResponseAnchor::new_with_input_tokens(
+            "",
+            "resp_prev".to_owned(),
+            &[],
+            Some(2_000),
+        );
         let mut config = test_responses_config();
         config.model_id = "gpt-5.6-sol".to_owned();
         if compaction {
@@ -615,8 +619,9 @@ fn websocket_preflight_admits_delta_but_rejects_oversized_full_fallback() {
         })
     };
     let history = message("x".repeat(MAX_ENCODED_REQUEST_BYTES));
-    let anchor = CachedResponseAnchor::new("resp-old".to_owned(), std::slice::from_ref(&history))
-        .expect("anchor");
+    let anchor =
+        CachedResponseAnchor::new("", "resp-old".to_owned(), std::slice::from_ref(&history))
+            .expect("anchor");
     let mut fixture = PromptFixture::new();
     fixture.context.blocks = vec![
         tau_proto::ContextBlock::UserInput(tau_proto::UserInputBlock {

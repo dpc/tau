@@ -1313,12 +1313,12 @@ fn response_anchor_replays_async_input_before_in_flight_response() {
             "causally incompatible response id must not anchor a delta",
         );
         let input = request["input"].as_array().expect("full replay input");
-        assert_eq!(input.len(), 4, "C, both async inputs, and R must replay");
+        assert_eq!(input.len(), 5, "C, both async inputs, and R must replay");
         assert_eq!(
-            input[1]["content"][0]["text"],
+            input[2]["content"][0]["text"],
             "reviewer architecture: PASS"
         );
-        assert_eq!(input[2]["content"][0]["text"], "reviewer reliability: PASS");
+        assert_eq!(input[3]["content"][0]["text"], "reviewer reliability: PASS");
     }
 
     let second_response_id = second_state
@@ -1405,8 +1405,8 @@ fn response_anchor_keeps_compatible_incremental_reuse() {
         "the first request has no response anchor"
     );
     let first_input = first_request["input"].as_array().expect("first input");
-    assert_eq!(first_input.len(), 1);
-    assert_eq!(first_input[0]["content"][0]["text"], "H");
+    assert_eq!(first_input.len(), 2);
+    assert_eq!(first_input[1]["content"][0]["text"], "H");
     let request = &state.requests[1];
     assert_eq!(request["previous_response_id"], response_id);
     let input = request["input"].as_array().expect("delta input");
@@ -1571,10 +1571,10 @@ fn prewarm_fingerprint_divergence_discards_chain_anchor() {
         .expect("known-safe SessionId must be valid");
     let agent_id = tau_proto::AgentId::parse("test-agent").expect("agent id");
     let originator = tau_proto::PromptOriginator::User;
-    let prefix = vec![user_msg("stable prefix")];
+    // An empty warmed input would prefix-match any newly supplied role prompt.
     let prewarm = PromptPayload {
-        system_prompt: "old instructions",
-        context: context(&prefix),
+        system_prompt: "",
+        context: context(&[]),
         hosted_tools: &[],
         tools: &[],
         params: tau_proto::ModelParams::default(),
@@ -1610,12 +1610,12 @@ fn prewarm_fingerprint_divergence_discards_chain_anchor() {
         assert!(turn.get("previous_response_id").is_none());
         assert_eq!(
             turn["input"].as_array().map(Vec::len),
-            Some(2),
+            Some(3),
             "divergent fingerprint must send full input",
         );
     }
     let compatible_after_mismatch = PromptPayload {
-        system_prompt: "old instructions",
+        system_prompt: "",
         context: context(&full),
         ..prewarm
     };
@@ -1689,6 +1689,7 @@ fn cold_canonical_replay_omits_historical_anchor_then_reuses_new_ws_anchor() {
         assert_eq!(
             first_request["input"],
             serde_json::json!([
+                {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":"sys"}]},
                 {
                     "role": "user",
                     "content": [{"type": "input_text", "text": "historical user"}],
@@ -1803,6 +1804,7 @@ fn cold_canonical_replay_preserves_compaction_replacement_item() {
     assert_eq!(
         request["input"],
         serde_json::json!([
+            {"type":"message", "role":"developer", "content":[{"type":"input_text", "text":"sys"}]},
             {
                 "role": "user",
                 "content": [{"type": "input_text", "text": "before compaction"}],

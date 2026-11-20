@@ -6,6 +6,16 @@
     {
       "content": [
         {
+          "text": "Compatibility system instructions.",
+          "type": "input_text"
+        }
+      ],
+      "role": "developer",
+      "type": "message"
+    },
+    {
+      "content": [
+        {
           "text": "legacy user input",
           "type": "input_text"
         }
@@ -36,7 +46,6 @@
       "type": "message"
     }
   ],
-  "instructions": "Compatibility system instructions.",
   "model": "gpt-5.6-sol",
   "parallel_tool_calls": true,
   "prompt_cache_key": "0ae4d9fb-ebc4-8371-bdfd-fc73d944ea77",

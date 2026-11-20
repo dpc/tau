@@ -301,10 +301,12 @@ anchor, while an exact match retains suffix-only incremental reuse.
 
 The surface choice follows
 [GATE-tau-provider-codex-responses-surface-selection](GATE-tau-provider-codex-responses-surface-selection.md).
-Each profile captures an explicit mode at startup. Standard mode uses top-level
-instructions/tools, requests parallel tool calls, omits forced all-turn reasoning
+Each profile captures an explicit mode at startup. Both modes send the durable
+system prompt as a developer input message before transcript history, not as
+per-request `instructions`. Chaining omits the prefix only while the represented
+prompt still matches. Standard mode uses top-level tools, requests parallel tool calls, omits forced all-turn reasoning
 context, preserves image detail, and carries no Lite marker. Lite compatibility
-moves declarations and instructions into developer input items, requests serial
+places tool declarations before the prompt in developer input, requests serial
 tool calls, forces all-turn reasoning context, omits image detail, and carries the
 HTTP header or per-request WebSocket metadata marker. Retries, reconnect, replay,
 and previous-response chaining retain the selected mode; there is no mode fallback.
