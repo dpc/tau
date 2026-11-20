@@ -11,6 +11,7 @@ import resource
 import shutil
 import subprocess
 import tempfile
+from time import monotonic
 import uuid
 
 import native
@@ -150,6 +151,7 @@ def container(image, mounts, command, log, timeout, network=True,
 
 def build(repo, source_sha, workflow_sha, arch, output, maintainer, run_id, run_attempt,
           release_tag=None):
+    build_start = monotonic()
     native.require_sha(source_sha)
     native.require_sha(workflow_sha)
     if release_tag is not None and source_sha != workflow_sha:
@@ -168,6 +170,7 @@ def build(repo, source_sha, workflow_sha, arch, output, maintainer, run_id, run_
         sources = root / "sources"
         sources.mkdir()
         source = sources / "tau"
+        snapshot_start = monotonic()
         snapshot(repo, source_sha, source)
         manifest = native.inventory(source, source_sha)
         if release_tag is not None:
@@ -180,6 +183,7 @@ def build(repo, source_sha, workflow_sha, arch, output, maintainer, run_id, run_
             raise ValueError("selected source distribution differs from trusted tooling")
         for project in manifest["external"]:
             snapshot(project["url"], project["source_sha"], sources / project["input"])
+        snapshot_elapsed = monotonic() - snapshot_start
         logs = root / "logs"
         logs.mkdir()
         try:
@@ -189,7 +193,9 @@ def build(repo, source_sha, workflow_sha, arch, output, maintainer, run_id, run_
             container_user = docker_container_user()
             # The image ID comes from this invocation, never a shared mutable tag.
             iidfile = root / "builder.iid"
+            image_start = monotonic()
             execute(image_command(pins, selected, iidfile), logs / "image.log", 1800)
+            image_elapsed = monotonic() - image_start
             image_id = iidfile.read_text().strip()
             if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
                 raise ValueError("Docker did not return an immutable derived image ID")
@@ -197,6 +203,7 @@ def build(repo, source_sha, workflow_sha, arch, output, maintainer, run_id, run_
                 raise ValueError("need at least 8 GiB free after preparing builder (not a capacity guarantee)")
             builds = root / "builds"
             builds.mkdir()
+            project_timings = []
             for project in distribution.projects():
                 name = project["name"]
                 work = builds / name
@@ -205,22 +212,30 @@ def build(repo, source_sha, workflow_sha, arch, output, maintainer, run_id, run_
                           (TOOLS, "/tooling", True)]
                 # cargo-about's metadata pass needs the complete locked source
                 # graph, even though its emitted notice is target-filtered.
+                fetch_start = monotonic()
                 container(image_id, mounts, ["cargo", "fetch", "--locked"],
                           logs / f"fetch-{name}.log", 900, user=container_user)
+                cargo_start = monotonic()
                 container(image_id, mounts,
                           ["env", f"SOURCE_DATE_EPOCH={manifest['source_date_epoch']}",
                            "/opt/rust/bin/cargo", "build", "--locked", "--release",
                            "-p", project["package"], "--bins"],
                           logs / f"cargo-{name}.log", 5400, user=container_user)
+                finish_start = monotonic()
                 container(image_id, mounts,
                           ["python3", "/tooling/finish_project.py", "--project-name", name,
                            "--target", selected["rust_target"]],
                           logs / f"licenses-{name}.log", 300, network=False,
                           user=container_user)
+                project_timings.append((
+                    name, cargo_start - fetch_start, finish_start - cargo_start,
+                    monotonic() - finish_start,
+                ))
             assembly = root / "assembly"
             assembly.mkdir()
             package_work = root / "package-work"
             package_work.mkdir()
+            assembly_start = monotonic()
             container(image_id, [
                 (sources, "/sources", True), (builds, "/builds", True),
                 (TOOLS, "/tooling", True), (package_work, "/work", False),
@@ -229,6 +244,7 @@ def build(repo, source_sha, workflow_sha, arch, output, maintainer, run_id, run_
                   "--arch", arch, "--maintainer", maintainer]
                  + (["--release-tag", release_tag] if release_tag else []),
                        logs / "package.log", 900, network=False, user=container_user)
+            finalize_start = monotonic()
             assets = assembly / "packages"
             expected = distribution.package_assets(manifest["core"]["version"], arch,
                                                    release_tag is not None) | {"source-manifest.json"}
@@ -283,6 +299,7 @@ def build(repo, source_sha, workflow_sha, arch, output, maintainer, run_id, run_
                 for p in sorted(assets.iterdir()) if p.name != "SHA256SUMS"
             ))
             assets.rename(output)
+            finalize_elapsed = monotonic() - finalize_start
         except (OSError, ValueError, subprocess.SubprocessError):
             # Escape arbitrary source output: never emit active terminal/Actions commands.
             for log in sorted(logs.glob("*.log")):
@@ -290,6 +307,15 @@ def build(repo, source_sha, workflow_sha, arch, output, maintainer, run_id, run_
                     stream.seek(max(0, log.stat().st_size - 2048))
                     print(f"{log.name} tail: {stream.read()!r}")
             raise
+    # Use only host measurements and trusted inventory labels, never subprocess logs.
+    total_elapsed = monotonic() - build_start
+    print(
+        f"Native timings ({arch}): snapshots_s={snapshot_elapsed:.2f} image_s={image_elapsed:.2f} "
+        f"assembly_s={finalize_start - assembly_start:.2f} finalize_s={finalize_elapsed:.2f} "
+        f"total_s={total_elapsed:.2f}"
+    )
+    for name, fetch, cargo, finish in project_timings:
+        print(f"  {name}: fetch_s={fetch:.2f} cargo_s={cargo:.2f} notices_cleanup_s={finish:.2f}")
 
 
 if __name__ == "__main__":

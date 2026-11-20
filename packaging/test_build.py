@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Native build orchestration tests; Docker/native execution is not simulated proof."""
 
+from contextlib import contextmanager, redirect_stdout
+import io
 import json
 from pathlib import Path
 import re
@@ -176,10 +178,27 @@ class OrchestrationTests(SourceFixture, unittest.TestCase):
         output = self.repo / "output"
         workflow_sha = self.sha if release else "c" * 40
         calls = []
+        now = 0
         real_run = native.run
         real_snapshot = build.snapshot
+        real_write_json = native.write_json
+        real_temp_dir = tempfile.TemporaryDirectory
+
+        @contextmanager
+        def scratch(*args, **kwargs):
+            nonlocal now
+            with real_temp_dir(*args, **kwargs) as path:
+                yield path
+            now += 7
+
+        def write_json(*args):
+            nonlocal now
+            now += 6
+            real_write_json(*args)
 
         def snapshot(repo, sha, destination):
+            nonlocal now
+            now += 1
             if isinstance(repo, Path):
                 real_snapshot(repo, sha, destination)
             else:
@@ -195,6 +214,8 @@ class OrchestrationTests(SourceFixture, unittest.TestCase):
             return real_run(*args)
 
         def image_execute(command, log, timeout):
+            nonlocal now
+            now += 10
             self.assertEqual(command[:2], ["docker", "build"])
             log.write_text("trusted image fixture")
             # A concurrent invocation may move any shared tag to another image;
@@ -205,9 +226,11 @@ class OrchestrationTests(SourceFixture, unittest.TestCase):
             iidfile.write_text("sha256:" + "b" * 64)
 
         def container(image, mounts, command, log, timeout, **kwargs):
+            nonlocal now
             self.assertEqual(image, "sha256:" + "b" * 64)
             calls.append((mounts, command, kwargs))
-            log.write_text("container fixture")
+            log.write_text("::warning::untrusted container fixture")
+            now += {"fetch": 2, "cargo": 3, "licenses": 4, "package": 5}[log.stem.split("-")[0]]
             paths = {dst: src for src, dst, _ in mounts}
             if "/output" in paths:
                 packages = paths["/output"] / "packages"
@@ -219,7 +242,12 @@ class OrchestrationTests(SourceFixture, unittest.TestCase):
                     (packages / "tau-test-amd64.tar.gz").unlink()
             self.assertFalse(any(dst == "/probe" for _, dst, _ in mounts))
 
-        with patch.object(build, "verify_tooling"), \
+        stdout = io.StringIO()
+        with redirect_stdout(stdout), \
+                patch.object(build, "monotonic", side_effect=lambda: now), \
+                patch.object(build.tempfile, "TemporaryDirectory", side_effect=scratch), \
+                patch.object(native, "write_json", side_effect=write_json), \
+                patch.object(build, "verify_tooling"), \
                 patch.object(build, "snapshot", side_effect=snapshot), \
                 patch.object(build.platform, "system", return_value="Linux"), \
                 patch.object(build.platform, "machine", return_value="x86_64"), \
@@ -255,6 +283,17 @@ class OrchestrationTests(SourceFixture, unittest.TestCase):
                 for line in (output / "SHA256SUMS").read_text().splitlines():
                     digest, name = line.split("  ")
                     self.assertEqual(digest, native.sha256((output / name).read_bytes()))
+        if missing_asset:
+            self.assertNotIn("Native timings", stdout.getvalue())
+        else:
+            self.assertEqual(stdout.getvalue().splitlines(), [
+                "Native timings (amd64): snapshots_s=9.00 image_s=10.00 "
+                "assembly_s=5.00 finalize_s=6.00 total_s=118.00",
+                *[
+                    f"  {project['name']}: fetch_s=2.00 cargo_s=3.00 notices_cleanup_s=4.00"
+                    for project in build.distribution.projects()
+                ],
+            ])
         self.assertFalse(list(self.repo.glob(".tau-native-*")))
         self.assertEqual(len(calls), 28)
         self.assertTrue(all(call[2]["user"] == "0:0" for call in calls))
