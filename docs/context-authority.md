@@ -52,7 +52,7 @@ content, so a scope-only change is delivered again.
 
 | Backend | Chronological System | User | Standalone ToolData |
 | --- | --- | --- | --- |
-| Public Responses | `system` (`developer` retained for existing Developer content) | `user` | Enveloped `user` fallback |
+| Public Responses | `system` (`developer` retained for existing Developer content) | `user` | Enveloped `user` by default; named `agent.tool_data` output when the profile enables `standalone_tool_outputs` |
 | ChatGPT Responses | `developer` | `user` | Enveloped `user` fallback |
 | Codex Responses (Standard and Lite), including native compact input | `developer` | `user` | Named `function_call_output` with no `call_id` |
 | Grok Responses | Shared Responses `system` | `user` | Enveloped `user` fallback |

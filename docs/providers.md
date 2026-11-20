@@ -1552,6 +1552,10 @@ API-key HTTP/SSE or WebSocket for the `responses` profile. The
 Completions` and `OpenAI Responses API`.
 Responses profiles require a base URL, explicit models, and a `transport` value
 spelled `sse` or `websocket`; omitted values from older profiles mean `sse`.
+By default, Tau sends standalone tool data as enveloped user messages. Set
+`standalone_tool_outputs: true` on a `responses` profile only if its endpoint
+accepts named `function_call_output` items without a `call_id`. Real tool
+results keep their call IDs in either mode.
 For API-key profiles, the wizard first selects `Enter API key now`, `Use named
 secret`, or `No API key` where keyless operation is supported. Existing
 declarations appear before `Enter secret name for deferred binding…`; selecting

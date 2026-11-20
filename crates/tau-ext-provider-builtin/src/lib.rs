@@ -1092,6 +1092,7 @@ fn cmd_add_responses(
         extension_instance,
         &name,
         &BuiltinProviderProfile::Responses(ResponsesProvider {
+            standalone_tool_outputs: false,
             cache_diagnostics: Default::default(),
             base_url,
             api_key,

@@ -39,6 +39,7 @@ fn rejected_http(transport: Transport, status: u16, body: String, headers: &str)
             api_key: String::new(),
             max_output_tokens: 0,
             transport,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {

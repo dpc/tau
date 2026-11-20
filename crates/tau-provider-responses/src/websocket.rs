@@ -188,6 +188,7 @@ impl<'a> WebSocketRequestBody<'a> {
                     serde_json::from_str(raw.get()).map(WebSocketInputItem::Raw)
                 }
                 super::ResponsesInputItem::Json(value)
+                | super::ResponsesInputItem::TauStandaloneOutput(value)
                 | super::ResponsesInputItem::TauInputMessage(value) => {
                     Ok(WebSocketInputItem::Json(value))
                 }

@@ -109,6 +109,7 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
         api_key: String::new(),
         transport: tau_provider_responses::Transport::Sse,
         max_output_tokens: 0,
+        standalone_tool_outputs: false,
         prompt_cache: None,
     };
     let model = tau_provider_responses::AttemptModel {

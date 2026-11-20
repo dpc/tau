@@ -94,6 +94,7 @@ fn config() -> AttemptConfig {
         api_key: "credential-canary".into(),
         max_output_tokens: 0,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: None,
     }
 }

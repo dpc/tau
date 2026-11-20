@@ -54,6 +54,7 @@ fn responses_transport_failure_preserves_hint_and_classification() {
                     api_key: String::new(),
                     max_output_tokens: 0,
                     transport,
+                    standalone_tool_outputs: false,
                     prompt_cache: None,
                 },
                 &tau_provider_responses::AttemptModel {

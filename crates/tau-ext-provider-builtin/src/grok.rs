@@ -298,6 +298,7 @@ impl GrokProfile {
     /// generic wire lowering or OpenAI cache controls.
     pub(crate) fn responses(&self) -> ResponsesProvider {
         ResponsesProvider {
+            standalone_tool_outputs: false,
             base_url: "https://api.x.ai/v1".into(),
             api_key: self
                 .credential

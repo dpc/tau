@@ -194,6 +194,9 @@ pub enum Transport {
 /// Resolved endpoint configuration for one public Responses attempt.
 #[derive(Clone)]
 pub struct AttemptConfig {
+    /// Whether this endpoint accepts unpaired `agent.tool_data` function
+    /// outputs.
+    pub standalone_tool_outputs: bool,
     /// Base URL without the `/responses` suffix.
     pub base_url: String,
     /// Optional bearer credential.
@@ -3212,6 +3215,8 @@ enum ResponsesInputItem {
     Json(Value),
     /// Tau-constructed non-assistant message eligible for a cache breakpoint.
     TauInputMessage(Value),
+    /// Tau-constructed standalone output with cache-eligible input text.
+    TauStandaloneOutput(Value),
 }
 
 /// Exact cache policy accepted by the public Responses wire API.
@@ -3229,7 +3234,7 @@ fn build_request(
     model: &AttemptModel,
 ) -> Result<RequestBody, Error> {
     let mut input = borrowed_context_items(&prompt.context)
-        .map(lower_borrowed_item)
+        .map(|item| lower_borrowed_item(item, config.standalone_tool_outputs))
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .flatten()
@@ -3314,7 +3319,10 @@ fn effort_wire(effort: NativeReasoningEffort) -> &'static str {
     }
 }
 
-fn lower_borrowed_item(item: BorrowedContextItem<'_>) -> Result<Option<ResponsesInputItem>, Error> {
+fn lower_borrowed_item(
+    item: BorrowedContextItem<'_>,
+    standalone_tool_outputs: bool,
+) -> Result<Option<ResponsesInputItem>, Error> {
     let item = match item {
         BorrowedContextItem::Context(item) => item,
         BorrowedContextItem::ToolResult(result) => {
@@ -3322,6 +3330,25 @@ fn lower_borrowed_item(item: BorrowedContextItem<'_>) -> Result<Option<Responses
         }
     };
     match item {
+        ContextItem::Message(message)
+            if standalone_tool_outputs && message.role == ContextRole::ToolData =>
+        {
+            let output: Vec<_> = message
+                .content
+                .iter()
+                .filter_map(|part| match part {
+                    ContentPart::Text { text }
+                    | ContentPart::SyntheticCompactionSummary { text }
+                    | ContentPart::HarnessInternalText { text, .. } => {
+                        Some(serde_json::json!({"type": "input_text", "text": text}))
+                    }
+                    ContentPart::UrlCitation { .. } | ContentPart::CitationMetadataInvalid => None,
+                })
+                .collect();
+            Ok((!output.is_empty()).then(|| ResponsesInputItem::TauStandaloneOutput(serde_json::json!({
+                "type": "function_call_output", "namespace": "agent", "name": "tool_data", "output": output,
+            }))))
+        }
         ContextItem::Message(message) => {
             if message.role == ContextRole::Assistant
                 && let Some(raw) = &message.responses_raw_json
@@ -3412,7 +3439,7 @@ fn lower_borrowed_item(item: BorrowedContextItem<'_>) -> Result<Option<Responses
 /// Test-facing direct-item lowering adapter.
 #[cfg(test)]
 fn lower_item(item: &ContextItem) -> Result<Option<ResponsesInputItem>, Error> {
-    lower_borrowed_item(BorrowedContextItem::Context(item))
+    lower_borrowed_item(BorrowedContextItem::Context(item), false)
 }
 
 /// Lowers one borrowed tool result without constructing a temporary
@@ -3432,10 +3459,12 @@ fn lower_tool_result(
 
 fn mark_first_input_text(input: &mut [ResponsesInputItem]) -> bool {
     for item in input {
-        let ResponsesInputItem::TauInputMessage(message) = item else {
-            continue;
+        let parts = match item {
+            ResponsesInputItem::TauInputMessage(message) => &mut message["content"],
+            ResponsesInputItem::TauStandaloneOutput(output) => &mut output["output"],
+            ResponsesInputItem::Raw(_) | ResponsesInputItem::Json(_) => continue,
         };
-        let Some(content) = message["content"].as_array_mut() else {
+        let Some(content) = parts.as_array_mut() else {
             continue;
         };
         let Some(part) = content.iter_mut().find(|part| {

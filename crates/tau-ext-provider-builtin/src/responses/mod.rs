@@ -49,6 +49,9 @@ thread_local! {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResponsesProvider {
+    /// Accepts standalone named function outputs for canonical tool data.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub standalone_tool_outputs: bool,
     /// Startup-frozen scalar diagnostics, independent of exact capture policy.
     #[serde(
         default,
@@ -392,6 +395,7 @@ pub(crate) fn run_selected_prompt_attempt<S: ProviderReportSink>(
     let effective_prompt = compact_prompt.as_ref().unwrap_or(prompt);
     let compat = model.compat.unwrap_or(provider.compat);
     let config = tau_provider_responses::AttemptConfig {
+        standalone_tool_outputs: provider.standalone_tool_outputs,
         base_url: provider.base_url.clone(),
         api_key: provider.api_key.clone(),
         max_output_tokens: if matches!(route, Route::ChatGptPlan) {

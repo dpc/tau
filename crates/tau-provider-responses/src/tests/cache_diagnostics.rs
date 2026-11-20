@@ -91,6 +91,7 @@ fn captured_attempt(
                     api_key: "credential-canary".into(),
                     max_output_tokens: 0,
                     transport,
+                    standalone_tool_outputs: false,
                     prompt_cache: None,
                 },
                 &AttemptModel {
@@ -344,6 +345,7 @@ fn cache_diagnostics_pre_dispatch_exits_have_identity_without_dispatch() {
                         api_key: String::new(),
                         max_output_tokens: 0,
                         transport: Transport::Sse,
+                        standalone_tool_outputs: false,
                         prompt_cache: None,
                     },
                     &AttemptModel {
@@ -418,6 +420,7 @@ fn cache_diagnostics_oversized_exact_request_retains_null_correlation() {
         api_key: String::new(),
         max_output_tokens: 0,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: None,
     };
     let model = AttemptModel {
@@ -465,6 +468,7 @@ fn cache_diagnostics_short_credentials_cannot_rewrite_correlation() {
                 api_key: credential.into(),
                 max_output_tokens: 0,
                 transport: Transport::Sse,
+                standalone_tool_outputs: false,
                 prompt_cache: None,
             };
             let model = AttemptModel {
@@ -546,6 +550,7 @@ fn cache_diagnostics_cache_ttl_uses_approved_seconds_schema() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: policy,
         };
         let body = build_request(&prompt, &config, &model).expect("valid request");

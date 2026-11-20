@@ -185,6 +185,7 @@ fn debug_capture_policy_and_pre_dispatch_failures_use_real_attempt_path() {
         api_key: " exact-secret ".to_owned(),
         max_output_tokens: 0,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: None,
     };
 
@@ -337,6 +338,7 @@ fn successful_public_sse_captures(
                 api_key: String::new(),
                 max_output_tokens: 0,
                 transport: Transport::Sse,
+                standalone_tool_outputs: false,
                 prompt_cache: None,
             },
             &AttemptModel {
@@ -380,6 +382,7 @@ fn sse_auth_rejection_is_retryable() {
                 api_key: "stale-key".to_owned(),
                 max_output_tokens: 0,
                 transport: Transport::Sse,
+                standalone_tool_outputs: false,
                 prompt_cache: None,
             },
             &AttemptModel {
@@ -430,6 +433,7 @@ fn sse_request_rejection_identifier_overrides_auth_status() {
             api_key: "stale-key".to_owned(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -476,6 +480,7 @@ fn http_context_rejection_exposes_recovery_terminal_facts() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -1299,6 +1304,7 @@ fn sse_repetition_is_nonretryable_and_requests_clear_after_progress() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -1387,6 +1393,7 @@ fn terminal_output_retains_exact_raw_message_sidecar() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -1695,6 +1702,7 @@ fn incomplete_reasoning_attempt_rejects_terminal_sentinel() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -1745,6 +1753,7 @@ fn sse_done_orders_out_of_order_indices_and_rejects_sparse_output() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -1813,6 +1822,7 @@ fn sse_done_rejects_sparse_output_indices() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -2465,6 +2475,7 @@ fn http_sse_attempt_posts_responses_and_completes() {
             api_key: " capture-secret ".to_owned(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: Some(PromptCachePolicy {
                 mode: PromptCacheMode::Explicit,
                 ttl: PromptCacheTtl::Minutes30,
@@ -2558,6 +2569,7 @@ fn sse_suppressed_progress_samples_do_not_materialize_display_slots() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -2633,6 +2645,7 @@ fn terminal_only_success_reports_semantic_timing_before_transport_return() {
                 api_key: String::new(),
                 max_output_tokens: 0,
                 transport,
+                standalone_tool_outputs: false,
                 prompt_cache: None,
             },
             &AttemptModel {
@@ -2735,6 +2748,7 @@ fn request_lowers_every_reasoning_effort_to_exact_wire_spelling() {
         api_key: String::new(),
         max_output_tokens: 0,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: None,
     };
     let model = AttemptModel {
@@ -2814,6 +2828,7 @@ fn message_route_context_omits_outbound_body_from_assistant_wire_content() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -2857,6 +2872,7 @@ fn request_lowers_implicit_prompt_cache_without_a_boundary_marker() {
         api_key: String::new(),
         max_output_tokens: 0,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: Some(PromptCachePolicy {
             mode: PromptCacheMode::Implicit,
             ttl: PromptCacheTtl::Minutes30,
@@ -2894,6 +2910,7 @@ fn request_lowers_explicit_prompt_cache_at_first_input_text() {
         api_key: String::new(),
         max_output_tokens: 0,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: Some(PromptCachePolicy {
             mode: PromptCacheMode::Explicit,
             ttl: PromptCacheTtl::Minutes30,
@@ -2929,6 +2946,7 @@ fn explicit_prompt_cache_rejects_missing_input_text() {
         api_key: String::new(),
         max_output_tokens: 0,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: Some(PromptCachePolicy {
             mode: PromptCacheMode::Explicit,
             ttl: PromptCacheTtl::Minutes30,
@@ -2994,6 +3012,7 @@ fn explicit_prompt_cache_marks_only_earliest_constructed_input() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: Some(PromptCachePolicy {
                 mode: PromptCacheMode::Explicit,
                 ttl: PromptCacheTtl::Minutes30,
@@ -3145,6 +3164,7 @@ fn sse_dispatch_callback_precedes_request_bytes_and_runs_once() {
                 api_key: String::new(),
                 max_output_tokens: 0,
                 transport: Transport::Sse,
+                standalone_tool_outputs: false,
                 prompt_cache: None,
             },
             &AttemptModel {
@@ -3207,6 +3227,7 @@ fn sse_capture_cancellation_skips_final_dispatch_observation() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -3291,6 +3312,7 @@ fn websocket_attempt_uses_response_create_protocol() {
             api_key: "test-key".to_owned(),
             max_output_tokens: 0,
             transport: Transport::Websocket,
+            standalone_tool_outputs: false,
             prompt_cache: Some(PromptCachePolicy {
                 mode: PromptCacheMode::Explicit,
                 ttl: PromptCacheTtl::Minutes30,
@@ -3374,6 +3396,7 @@ fn websocket_dispatch_callback_precedes_response_create_and_runs_once() {
                 api_key: String::new(),
                 max_output_tokens: 0,
                 transport: Transport::Websocket,
+                standalone_tool_outputs: false,
                 prompt_cache: None,
             },
             &AttemptModel {
@@ -3438,6 +3461,7 @@ fn websocket_capture_cancellation_skips_final_dispatch_observation() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Websocket,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -3508,6 +3532,7 @@ fn websocket_auth_rejected_upgrade_is_retryable() {
                 api_key: "bad-key".to_owned(),
                 max_output_tokens: 0,
                 transport: Transport::Websocket,
+                standalone_tool_outputs: false,
                 prompt_cache: None,
             },
             &AttemptModel {
@@ -3704,6 +3729,7 @@ fn run_sse_terminal_event(event: &str) -> AttemptOutcome {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -3928,6 +3954,7 @@ fn websocket_stalled_peer_cancels_without_close_wait() {
                 api_key: String::new(),
                 max_output_tokens: 0,
                 transport: Transport::Websocket,
+                standalone_tool_outputs: false,
                 prompt_cache: None,
             },
             &AttemptModel {
@@ -4061,6 +4088,7 @@ fn run_websocket_messages_captured(
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Websocket,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -4126,6 +4154,7 @@ fn websocket_suppressed_progress_samples_do_not_materialize_display_slots() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Websocket,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -4273,6 +4302,7 @@ fn stalled_header_observes_cancellation() {
                 api_key: String::new(),
                 max_output_tokens: 0,
                 transport: Transport::Sse,
+                standalone_tool_outputs: false,
                 prompt_cache: None,
             },
             &AttemptModel {
@@ -4326,6 +4356,7 @@ fn proxy_407_is_typed_as_auth_retry() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -4419,6 +4450,7 @@ fn compressed_sse_line_uses_decoded_limits_and_statistics() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -4504,6 +4536,7 @@ fn sse_cancellation_after_first_accepted_line_preserves_accepted_output() {
             api_key: String::new(),
             max_output_tokens: 0,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         },
         &AttemptModel {
@@ -4983,6 +5016,7 @@ fn public_gpt62_developer_prefix_preserves_current_prompt_and_history() {
         api_key: String::new(),
         max_output_tokens: 0,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: None,
     };
     let user = serde_json::json!({
@@ -5053,6 +5087,7 @@ fn responses_request_keeps_stable_lowering_for_local_changes() {
         api_key: String::new(),
         max_output_tokens: 0,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: None,
     };
     let model = AttemptModel {
@@ -5117,6 +5152,7 @@ fn local_compaction_request_extends_the_actual_ordinary_wire_prefix() {
         api_key: String::new(),
         max_output_tokens: 4096,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: Some(PromptCachePolicy {
             mode: PromptCacheMode::Explicit,
             ttl: PromptCacheTtl::Minutes30,
@@ -5200,6 +5236,7 @@ fn responses_request_exposes_provider_visible_identity_changes() {
         api_key: String::new(),
         max_output_tokens: 0,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: None,
     };
     let model = AttemptModel {

@@ -42,6 +42,7 @@ impl<'a> CompactDiagnostics<'a> {
             api_key,
             max_output_tokens: 0,
             transport: crate::Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         };
         let mut capture = DebugCapture::new(debug_provider_requests);

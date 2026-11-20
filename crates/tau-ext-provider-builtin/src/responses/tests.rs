@@ -1345,6 +1345,7 @@ fn backend_metadata_matches_profile_transport() {
 #[test]
 fn profile_publishes_default_responses_efforts() {
     let provider = ResponsesProvider {
+        standalone_tool_outputs: false,
         cache_diagnostics: Default::default(),
         base_url: "https://example.test/v1".to_owned(),
         api_key: String::new(),
@@ -2087,6 +2088,30 @@ fn profile_publishes_configured_runtime_cache_contract() {
             seconds: std::num::NonZeroU64::new(1_800).expect("positive test duration")
         }
     );
+}
+
+/// Generic profiles opt into standalone outputs explicitly, not by model or
+/// URL.
+#[test]
+fn standalone_tool_outputs_profile_opt_in() {
+    for (profile, expected) in [
+        (
+            r#"{"base_url":"https://api.openai.com/v1","models":[{"id":"gpt-6.2-sol"}]}"#,
+            false,
+        ),
+        (r#"{"standalone_tool_outputs":false}"#, false),
+        (r#"{"standalone_tool_outputs":true}"#, true),
+    ] {
+        let provider: ResponsesProvider = serde_json::from_str(profile).expect("profile");
+        assert_eq!(provider.standalone_tool_outputs, expected);
+        let saved = serde_json::to_value(&provider).expect("serialize profile");
+        assert_eq!(
+            saved
+                .get("standalone_tool_outputs")
+                .and_then(serde_json::Value::as_bool),
+            expected.then_some(true)
+        );
+    }
 }
 
 /// A configured Responses mapping publishes its exact asymmetric cut points

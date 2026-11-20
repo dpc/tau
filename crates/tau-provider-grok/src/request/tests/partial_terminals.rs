@@ -68,6 +68,7 @@ fn attempt(event: Value) -> AttemptOutcome {
         api_key: "synthetic".into(),
         max_output_tokens: 0,
         transport: Transport::Sse,
+        standalone_tool_outputs: false,
         prompt_cache: None,
     };
     let policy = tau_provider::OutboundNetworkPolicy::from_environment(Default::default(), None);

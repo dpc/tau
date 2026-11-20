@@ -46,6 +46,10 @@ Use `--extension <instance>` when multiple built-in instances exist.
 | `openrouter` | Chat Completions with explicit or discovered models |
 | `responses` | Generic public `/responses`, explicit model list and `sse` or `websocket` transport |
 
+Only enable `standalone_tool_outputs: true` on a `responses` profile whose
+endpoint accepts named `function_call_output` items without a `call_id`.
+Otherwise standalone tool data uses the default enveloped user-message carrier.
+
 Settings contain no credentials; typed credentials live in private Secret state.
 Add defaults to mutable XDG state. `--config` targets portable XDG config;
 `--config --output -` emits credential-free JSON while storing required

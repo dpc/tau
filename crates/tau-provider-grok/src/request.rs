@@ -56,6 +56,7 @@ impl Request {
             api_key: String::new(),
             max_output_tokens,
             transport: Transport::Sse,
+            standalone_tool_outputs: false,
             prompt_cache: None,
         };
         let baseline = PreparedSseRequest::lower(prompt, &config, model)?;
