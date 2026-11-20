@@ -126,9 +126,9 @@ fn local_compaction_narrative_is_not_provider_lowerable() {
 }
 
 /// Codex Responses must lower a typed synthetic compaction summary as the
-/// exact accepted bytes under the existing provider-facing user role.
+/// exact accepted bytes without treating the summary as user input.
 #[test]
-fn synthetic_compaction_summary_lowers_as_exact_user_message() {
+fn synthetic_compaction_summary_lowers_as_exact_unpaired_output() {
     let item = ContextItem::Message(MessageItem {
         role: ContextRole::ToolData,
         content: vec![ContentPart::SyntheticCompactionSummary {
@@ -149,8 +149,10 @@ fn synthetic_compaction_summary_lowers_as_exact_user_message() {
     assert_eq!(
         serde_json::to_value(lowered).expect("wire JSON"),
         serde_json::json!([{
-            "role": "user",
-            "content": [{
+            "type": "function_call_output",
+            "name": "tool_data",
+            "namespace": "agent",
+            "output": [{
                 "type": "input_text",
                 "text": "exact <summary> bytes",
             }],
@@ -1349,16 +1351,14 @@ fn build_request_full_replay_preserves_responses_tool_call_envelope() {
 #[test]
 fn build_request_inference_deferred_placement_sends_exact_suffix_and_previous_response_id() {
     let config = chain_test_config();
-    // Full transcript: 1 user, 1 assistant response, 1 user.
-    // The cached response id was captured after the assistant turn, so only
-    // the trailing user message should make it into the request.
+    // Only the unpaired data and user input after the anchor should be sent.
     let request = PromptPayload {
         system_prompt: "sys",
         context: context_with_response_id(
             "resp_abc",
             vec![user_text("first turn")],
             vec![assistant_text("first response")],
-            vec![user_text("second turn")],
+            vec![tool_data("deferred output"), user_text("second turn")],
         ),
         hosted_tools: &[],
         tools: &[],
@@ -1385,10 +1385,17 @@ fn build_request_inference_deferred_placement_sends_exact_suffix_and_previous_re
     let input = body["input"].as_array().expect("input array");
     assert_eq!(
         input.len(),
-        1,
+        2,
         "only messages after the anchor should be sent"
     );
-    assert_eq!(input[0]["content"][0]["text"], "second turn");
+    assert_eq!(
+        input[0],
+        serde_json::json!({
+            "type": "function_call_output", "name": "tool_data", "namespace": "agent",
+            "output": [{"type": "input_text", "text": "deferred output"}],
+        })
+    );
+    assert_eq!(input[1]["content"][0]["text"], "second turn");
 }
 
 /// Canonical CBOR with a non-string map key is valid provider context and must
@@ -3816,6 +3823,15 @@ fn compact_abort_rechecks_cancellation_after_waker_registration() {
 fn user_text(text: &str) -> ContextItem {
     ContextItem::Message(MessageItem {
         role: ContextRole::User,
+        content: vec![ContentPart::Text { text: text.into() }],
+        phase: None,
+        responses_raw_json: None,
+    })
+}
+
+fn tool_data(text: &str) -> ContextItem {
+    ContextItem::Message(MessageItem {
+        role: ContextRole::ToolData,
         content: vec![ContentPart::Text { text: text.into() }],
         phase: None,
         responses_raw_json: None,

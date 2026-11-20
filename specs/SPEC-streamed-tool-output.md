@@ -47,7 +47,9 @@ Source already assigned to the background lane never moves back to native output
 Historical committed stream-receipt terminals keep their original projection.
 
 Background source and historical stream-receipt source use the registered
-`tool_output` generic user-role envelope. Its ordered attributes identify
+`tool_output` envelope as standalone ToolData; the
+[provider mapping](../docs/context-authority.md#provider-mapping) determines
+its wire carrier. Its ordered attributes identify
 the call and whether the occurrence is terminal (`terminal` boolean), followed
 by `omitted_bytes` only when nonzero.
 Tool-output status belongs in the canonical text headers, not envelope attributes.

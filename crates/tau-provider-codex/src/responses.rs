@@ -3205,6 +3205,26 @@ pub(crate) fn compaction_input_bytes(
     })
 }
 
+/// Lower an assembled harness context through the production Standard Codex
+/// input builder without opening a provider connection.
+#[cfg(feature = "test-support")]
+#[must_use]
+pub fn test_context_input(context: &tau_proto::PromptContext) -> serde_json::Value {
+    let config = crate::config_for_model_mode(
+        &tau_proto::ModelName::new("gpt-5.6-sol"),
+        "test-token".into(),
+        None,
+        ResponsesMode::Standard,
+    );
+    serde_json::to_value(build_input_items(
+        &config,
+        borrowed_context_items(context),
+        false,
+        false,
+    ))
+    .expect("serialize test context input")
+}
+
 fn build_input_items<'a>(
     config: &ResponsesConfig,
     input_items: impl Clone + Iterator<Item = BorrowedContextItem<'a>>,
@@ -3487,7 +3507,7 @@ fn convert_borrowed_context_item(
     };
     match item {
         ContextItem::Message(msg) if msg.role != ContextRole::Assistant => {
-            convert_user_message(msg, out);
+            convert_input_message(msg, out);
         }
         ContextItem::Message(msg) if msg.role == ContextRole::Assistant => {
             convert_assistant_message(msg, supports_phase, out);
@@ -3522,8 +3542,7 @@ fn convert_opaque_provider_item(
     out.push(raw_item);
 }
 
-fn convert_user_message(msg: &MessageItem, out: &mut Vec<ResponsesInputItem>) {
-    // Collect text blocks into one user message, emit tool results separately.
+fn convert_input_message(msg: &MessageItem, out: &mut Vec<ResponsesInputItem>) {
     let text_items: Vec<serde_json::Value> = msg
         .content
         .iter()
@@ -3537,16 +3556,25 @@ fn convert_user_message(msg: &MessageItem, out: &mut Vec<ResponsesInputItem>) {
             ContentPart::UrlCitation { .. } | ContentPart::CitationMetadataInvalid => None,
         })
         .collect();
-    if !text_items.is_empty() {
-        out.push(ResponsesInputItem::json(serde_json::json!({
-            "role": match msg.role {
-                ContextRole::System | ContextRole::Developer => "developer",
-                ContextRole::User | ContextRole::ToolData => "user",
-                ContextRole::Assistant => unreachable!("assistant has a separate lowering path"),
-            },
-            "content": text_items,
-        })));
+    if text_items.is_empty() {
+        return;
     }
+    // The name labels the carrier, not a callable tool or a producer inferred
+    // from the payload. Paired results take the separate ToolResultItem path.
+    let item = match msg.role {
+        ContextRole::ToolData => serde_json::json!({
+            "type": "function_call_output",
+            "namespace": "agent",
+            "name": "tool_data",
+            "output": text_items,
+        }),
+        ContextRole::System | ContextRole::Developer => {
+            serde_json::json!({"role": "developer", "content": text_items})
+        }
+        ContextRole::User => serde_json::json!({"role": "user", "content": text_items}),
+        ContextRole::Assistant => unreachable!("assistant has a separate lowering path"),
+    };
+    out.push(ResponsesInputItem::json(item));
 }
 
 fn convert_assistant_message(

@@ -54,10 +54,18 @@ content, so a scope-only change is delivered again.
 | --- | --- | --- | --- |
 | Public Responses | `system` (`developer` retained for existing Developer content) | `user` | Enveloped `user` fallback |
 | ChatGPT Responses | `developer` | `user` | Enveloped `user` fallback |
-| Codex Responses, including native compact input | `developer` | `user` | Enveloped `user` fallback |
+| Codex Responses (Standard and Lite), including native compact input | `developer` | `user` | Named `function_call_output` with no `call_id` |
 | Grok Responses | Shared Responses `system` | `user` | Enveloped `user` fallback |
 | Chat Completions | `system`; existing Developer also lowers to `system` | `user` | Enveloped `user` fallback |
 | Chat Completions with `single_initial_system_message` | Later scoped instructions use chronological enveloped `user` fallback | `user` | Enveloped `user` fallback |
+
+In both Codex modes, standalone ToolData, including background updates and
+finals, uses `agent.tool_data` rather than a user-role carrier. Codex preserves
+its rendered content parts in order. The label identifies the carrier, not a
+callable tool or a source inferred from the payload. This follows upstream Codex's
+[`AdditionalContextToolOutput` conversion](https://github.com/openai/codex/blob/bb5b9c6240136de8ff4d30215e2341c44559aa04/codex-rs/context-fragments/src/additional_context.rs#L34-L44)
+and [unpaired-output protocol test](https://github.com/openai/codex/blob/bb5b9c6240136de8ff4d30215e2341c44559aa04/codex-rs/protocol/src/models.rs#L3356-L3377).
+Tau's fixtures check request construction, not live endpoint acceptance.
 
 No adapter fabricates calls for unsolicited data. Native tool output continues
 to use the provider's linked result shape. Fallback changes the request-local

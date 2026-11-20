@@ -78,6 +78,8 @@ pub use quota::{
     FullQuotaSnapshot, QuotaWindowObservation, RollingQuotaObservation, UsageFetchError,
 };
 pub use response_accounting::ResponseAccounting;
+#[cfg(feature = "test-support")]
+pub use responses::test_context_input;
 
 /// Parses one synthetic WebSocket quota event for cross-crate tests.
 #[cfg(feature = "test-support")]
@@ -1855,7 +1857,7 @@ pub(crate) fn config_for_model(
 
 /// Returns a Responses backend config for a startup-selected profile mode.
 #[must_use]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn config_for_model_mode(
     model: &ModelName,
     access_token: String,

@@ -1082,6 +1082,7 @@ dependencies = [
  "dpc-tau-ext-shell",
  "dpc-tau-proto",
  "dpc-tau-provider",
+ "dpc-tau-provider-codex",
  "dpc-tau-provider-responses",
  "dpc-tau-session-inspect",
  "dpc-tau-skills",

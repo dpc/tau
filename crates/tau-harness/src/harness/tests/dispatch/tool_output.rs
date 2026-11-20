@@ -93,7 +93,82 @@ fn partial_delivery_batches_without_debouncing_or_duplicate_activation() {
     );
     assert_eq!(text.matches("first accepted frame").count(), 1);
     assert_eq!(text.matches("second accepted frame").count(), 1);
+    let active = active_prompt_for(&h, &cid);
+    h.handle_provider_response_finished(provider_text_response(
+        &active,
+        agent.clone(),
+        "updates acknowledged",
+    ))
+    .expect("finish update turn");
+    h.handle_extension_event_inner(
+        &connection,
+        Event::ToolResultReported(final_tool_result(
+            "batched-stream",
+            "streaming",
+            "final frame",
+        )),
+    )
+    .expect("complete background call");
+    h.process_notification_delivery_deadlines_at(
+        h.next_notification_delivery_deadline()
+            .expect("terminal wake"),
+    );
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("records");
+    let cold = tau_core::AgentTree::try_from_events(agent.clone(), &records).expect("cold replay");
+    for tree in [
+        h.session_runtime
+            .agent_store
+            .agent(agent.as_str())
+            .expect("live"),
+        &cold,
+    ] {
+        let assembled = crate::prompt::assemble_prompt_context_from(tree, tree.head()).context;
+        assert_background_codex_outputs(&assembled);
+    }
     h.shutdown().expect("shutdown");
+}
+
+/// The placeholder closes the real call. Later observations of that same call
+/// keep its ID in the envelope, not in a second linked result.
+fn assert_background_codex_outputs(context: &tau_proto::PromptContext) {
+    let wire = tau_provider_codex::test_context_input(context);
+    let outputs: Vec<_> = wire
+        .as_array()
+        .expect("input")
+        .iter()
+        .filter(|item| item["type"] == "function_call_output")
+        .collect();
+    let [placeholder, first, second, terminal] = outputs.as_slice() else {
+        panic!("expected one placeholder, two updates, and one terminal: {wire}");
+    };
+    assert_eq!(placeholder["call_id"], "batched-stream");
+    assert!(
+        placeholder["output"]
+            .as_str()
+            .expect("placeholder")
+            .contains("running-in-background")
+    );
+    for (item, terminal, payload) in [
+        (first, false, "first accepted frame"),
+        (second, false, "second accepted frame"),
+        (terminal, true, "final frame"),
+    ] {
+        let text = item["output"][0]["text"].as_str().expect("output text");
+        assert!(
+            text.contains(&format!(
+                "call_id=\"batched-stream\" terminal=\"{terminal}\""
+            )),
+            "{text}"
+        );
+        assert!(text.contains(payload), "{text}");
+        assert_eq!(item["name"], "tool_data");
+        assert!(item.get("call_id").is_none());
+        assert_eq!(wire.to_string().matches(payload).count(), 1);
+    }
 }
 
 /// Background output already carries completion. Its control notice must still

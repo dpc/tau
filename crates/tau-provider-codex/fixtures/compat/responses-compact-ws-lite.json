@@ -65,6 +65,17 @@
       "role": "user"
     },
     {
+      "name": "tool_data",
+      "namespace": "agent",
+      "output": [
+        {
+          "text": "standalone data",
+          "type": "input_text"
+        }
+      ],
+      "type": "function_call_output"
+    },
+    {
       "content": [
         {
           "annotations": [],

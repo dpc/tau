@@ -34,6 +34,7 @@ fn compatibility_request_snapshot(mode: ResponsesMode) -> serde_json::Value {
         system_prompt: "Compatibility system instructions.",
         context: context(&[
             user_text("legacy user input"),
+            tool_data("standalone data"),
             ContextItem::Message(MessageItem {
                 role: ContextRole::Assistant,
                 content: vec![ContentPart::Text {
@@ -139,6 +140,7 @@ fn compact_request_snapshot(mode: ResponsesMode, production: bool) -> serde_json
         };
         block.items.pop();
         let assistant = block.items.pop().expect("assistant history");
+        block.items.push(tool_data("standalone data"));
         block.items.insert(
             0,
             ContextItem::Compaction(
