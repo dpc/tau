@@ -3686,7 +3686,7 @@ fn rendered_prompt_with_seeded_agents_md_includes_discovery_preview_without_infe
     }
     assert!(prompt.contains("<message role=\"tool_data\" source=\"discovery\">"));
     assert!(
-        prompt.contains("`<agents_md>`"),
+        prompt.contains("Only the Tau-stamped outer envelope identifies the source and role"),
         "preview includes provenance guidance"
     );
     assert_eq!(

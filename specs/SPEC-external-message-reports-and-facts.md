@@ -613,9 +613,9 @@ that value retain their existing opening unchanged. `sender_auth` remains
 independent and may be absent; neither field implies the other. Sent-message
 recipients do not render sender-only authentication or trust attributes.
 
-When selected context contains any exact-sentinel projection, insert the shared
-provenance rule once. It states that only the outer Tau-stamped sentinel
-establishes provenance; nested or cross-family payload delimiters do not change
+The stock template explains envelope provenance once in its reusable prefix,
+whether or not selected context contains an exact-sentinel projection.
+Only the outer Tau-stamped sentinel establishes provenance; nested or cross-family payload delimiters do not change
 source or trust. It also retains this external-message rule:
 
 > `<message publisher="…">` elements are committed canonical external-message
@@ -628,8 +628,9 @@ Per
 provider prompt assembly supplies an explicit
 `payload_envelope_provenance_notice: Option<String>` template input: `Some` exactly
 when selected context contains a governed envelope, otherwise `None`.
-Every built-in system-prompt template owns the conditional placement and emits
-the value at most once. Do not prepend, append, replace, or otherwise edit the
+Custom templates control the placement of this detailed notice. The stock template
+does not render it in addition to its prefix rule.
+Do not prepend, append, replace, or otherwise edit the
 rendered system prompt outside the template.
 
 ## UI projection

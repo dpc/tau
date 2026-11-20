@@ -201,9 +201,11 @@ typed source semantics control event, persistence, replay, and interface behavio
 
 ## Provenance notice
 
-Whenever selected context contains a registered envelope, prompt assembly supplies
-the model-visible provenance rule to every system-prompt template. The notice derives
-its top-level family list from `registered_payload_envelopes`; nested
+The stock system prompt explains how to interpret envelopes in its reusable
+prefix, independent of history or recall. For custom templates, prompt
+assembly still supplies the optional detailed notice whenever selected context
+contains a registered envelope. The notice derives its top-level family list from
+`registered_payload_envelopes`; nested
 `tau_peer_message`, `prompt`, and `response` delimiters are not listed as outer
 families. Discovery detection uses canonical typed delivery provenance, including
 the initial preview, rather than a replaceable AGENTS initialization prefix.

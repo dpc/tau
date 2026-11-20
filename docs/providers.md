@@ -1305,8 +1305,9 @@ per-agent, multi-turn cost control, not cross-agent reuse. For `gpt-6.2-astra`
 and `gpt-6.2-sol` at `https://api.openai.com/v1`, Tau sends the reusable first
 section of its built-in prompt as the first developer message, making that
 section eligible for prefix reuse without guaranteeing a cache hit. The
-rest stays in top-level `instructions` so a turn-specific provenance notice
-does not rewrite history. Custom templates without a known boundary stay
+prefix includes the stock envelope interpretation rule regardless of history
+or recall. The remaining template text stays in top-level `instructions`.
+Custom templates without a known boundary stay
 entirely in `instructions`.
 `chatgpt-plan` uses the same placement before tool declarations and history,
 without sending explicit cache options. Other models and compatible endpoints

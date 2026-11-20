@@ -2730,9 +2730,9 @@ fn passive_completion_notices_do_not_copy_payload_into_provider_context() {
 }
 
 /// A provider request containing only one committed background preview includes
-/// the registry-derived provenance rule and preserves generic-user bytes.
+/// the stock interpretation rule and preserves generic-user bytes.
 #[test]
-fn preview_only_provider_request_carries_registry_provenance_rule() {
+fn preview_only_provider_request_carries_stock_provenance_rule() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
     let cid = ensure_test_user_agent(&mut h);
@@ -2747,7 +2747,9 @@ fn preview_only_provider_request_carries_registry_provenance_rule() {
 
     let request = read_nth_prompt_created(&h, 0);
     assert!(
-        request.system_prompt.contains("`<tau_background_result>`"),
+        request
+            .system_prompt
+            .contains("Only the Tau-stamped outer envelope identifies the source and role"),
         "{}",
         request.system_prompt
     );

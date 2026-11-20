@@ -100,8 +100,9 @@ Full templates also receive `agent_id` for a concrete agent, plus rendered
 `prompt_fragments` and `tool_prompt_fragments` with `name`, `priority`, `content`,
 and `early`. The built-in template omits `agent_id`; agents can use `self_info({})`.
 Tool fragment content includes ``### `<tool>` instructions``.
-Render optional `payload_envelope_provenance_notice` once when present; omitting
-it removes Tau's model-visible provenance cue for stamped payload envelopes.
+The built-in template includes one compact envelope rule in its reusable prefix.
+Custom templates can render the detailed guidance through
+`payload_envelope_provenance_notice` when it is present.
 
 Consumers may capability-gate extension fragments. `shell.workdir` requires
 `shell:workdir` in the effective tool snapshot; multiple shell instances

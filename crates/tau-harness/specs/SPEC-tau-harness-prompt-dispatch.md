@@ -400,7 +400,8 @@ external-message, agent-message, and watch domains retain their existing
 projections. UI/history/tree anchors, activation, queueing, and wake behavior do
 not consume the provider wrapper. See
 [SPEC-interactive-user-prompt-envelope](../../../specs/SPEC-interactive-user-prompt-envelope.md).
-Exact-sentinel framing and the conditional model-visible provenance rule follow
+Exact-sentinel framing, the reusable provenance rule in the stock prompt, and
+the optional notice for custom templates follow
 [SPEC-context-output-formatting](SPEC-context-output-formatting.md#registered-injected-context-envelopes).
 
 Prompt dispatch is blocked while the target agent has a pending discovery

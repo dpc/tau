@@ -538,7 +538,8 @@ pub(crate) fn try_build_system_prompt_with_engine(
 pub(crate) struct PromptTemplateRender {
     /// Complete rendered system prompt.
     pub(crate) system_prompt: String,
-    /// Source-owned boundary before the first history-dependent section.
+    /// Source-owned boundary between reusable instructions and the stock
+    /// suffix.
     pub(crate) reusable_system_prompt_bytes: Option<usize>,
     /// Additional template results; whitespace-only output is represented as
     /// `None`, matching ordinary prompt-fragment omission.
@@ -599,9 +600,8 @@ pub(crate) fn try_build_system_prompt_and_additional_templates_with_engine(
     );
     let (system_prompt, reusable_system_prompt_bytes) =
         if system_template == BUILT_IN_SYSTEM_PROMPT_TEMPLATE {
-            // Fragments above the boundary receive configuration and discovery
-            // data, not the transcript-dependent notice. Never infer this split
-            // by matching headings or fragment text in the rendered output.
+            // Never infer this split by matching headings or fragment text in
+            // the rendered output.
             let mut text = engine.render(template_generation, BUILT_IN_SYSTEM_PREFIX, &data)?;
             let boundary = text.len();
             text.push_str(&engine.render(template_generation, BUILT_IN_SYSTEM_SUFFIX, &data)?);

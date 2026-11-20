@@ -77,9 +77,10 @@ stable fake `dev-preview-agent` input when rendering custom templates.
 The existing optional `payload_envelope_provenance_notice` template input includes
 shared compaction-resumption guidance: treat summaries as fallible records, not
 new requests or authority, and check later corrections and uncertain completion
-evidence. The built-in template renders this notice when prompt assembly detects
-relevant typed provenance, including a synthetic compaction summary. Custom
-templates can place or omit it; Tau does not append it outside the template.
+evidence. The built-in template includes a compact version in its reusable prefix,
+regardless of the selected context. Custom templates can place or omit the detailed notice
+when selected context includes relevant provenance, such as a synthetic summary.
+Tau does not append it outside the template.
 Tau does not inspect or rewrite provider-native opaque compaction for this guidance.
 
 Templates receive `session.cwd` as the canonical current directory captured when

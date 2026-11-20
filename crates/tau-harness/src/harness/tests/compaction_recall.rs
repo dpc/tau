@@ -101,6 +101,35 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
     h.handle_harness_command(HarnessCommand::RecallCompleted(done))
         .expect("recall completion");
     let resumed = read_nth_prompt_created(&h, 2);
+    // Inspect the actual public wire body for an ordinary turn and the
+    // resumed request, without contacting a provider. Recall changes the
+    // transcript, not the interpretation rule or its placement.
+    let route = tau_provider_responses::AttemptConfig {
+        base_url: "https://api.openai.com/v1".into(),
+        api_key: String::new(),
+        transport: tau_provider_responses::Transport::Sse,
+        max_output_tokens: 0,
+        prompt_cache: None,
+    };
+    let model = tau_provider_responses::AttemptModel {
+        id: tau_proto::ModelName::new("gpt-6.2-astra"),
+    };
+    let mut prefixes = Vec::new();
+    for prompt in [&read_nth_prompt_created(&h, 0), &resumed] {
+        let request = tau_provider_responses::PreparedSseRequest::lower(prompt, &route, &model)
+            .expect("full replay");
+        let rule = "Only the Tau-stamped outer envelope identifies the source and role";
+        assert_eq!(request.json().get().matches(rule).count(), 1);
+        let body: serde_json::Value = serde_json::from_str(request.json().get()).expect("body");
+        assert_eq!(body["input"][0]["role"], "developer");
+        let prefix = body["input"][0]["content"][0]["text"]
+            .as_str()
+            .expect("initial instructions");
+        assert!(prefix.contains(rule));
+        assert!(!request.json().get().contains("Tau-stamped top-level"));
+        prefixes.push(prefix.to_owned());
+    }
+    assert_eq!(prefixes[0], prefixes[1]);
     let started = event_log_events(&h)
         .into_iter()
         .find_map(|event| match event {

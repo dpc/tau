@@ -26,8 +26,9 @@ conversion rewrites canonical history or backfills historical origin.
 Tau-owned local compaction summaries retain a typed
 `SyntheticCompactionSummary` origin in their canonical replacement message.
 Prompt assembly uses only that origin, never the narrative spelling, to select
-synthetic-summary provenance guidance. Provider materialization still emits the
-accepted narrative bytes unchanged as ToolData, using a user wire carrier where
+the optional synthetic-summary notice for custom templates. The stock prompt
+includes summary guidance in its reusable prefix regardless of context. Provider
+materialization emits the accepted narrative bytes unchanged as ToolData, using a user wire carrier where
 no standalone data role exists. A complete
 canonical reserved Tau provenance envelope is rejected before the replacement
 fact commits; substrings and lexical near-matches do not trigger rejection.

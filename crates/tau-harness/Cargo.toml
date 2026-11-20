@@ -78,4 +78,5 @@ image.workspace = true
 proptest.workspace = true
 tau-core = { workspace = true, features = ["test-persistence"] }
 tau-ext-shell = { workspace = true, features = ["echo-agent"] }
+tau-provider-responses.workspace = true
 tracing-subscriber.workspace = true
