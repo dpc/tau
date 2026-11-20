@@ -1924,6 +1924,7 @@ fn local_summary_rejects_reasoning_refusal_before_projection() {
 #[test]
 fn summary_prompt_appends_instruction_to_ordinary_prefix() {
     let mut prompt = tau_proto::AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: "responses-summary".parse().expect("prompt id"),
         agent_id: tau_proto::AgentId::parse("responses-summary").expect("agent id"),
         session_id: "responses-summary".parse().expect("session id"),
@@ -2233,6 +2234,7 @@ fn plain_reasoning_progress_emits_append_only_full_thinking() {
 #[test]
 fn debug_capture_policy_is_forwarded_to_generic_responses() {
     let prompt = tau_proto::AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: "responses-forwarding".parse().expect("prompt id"),
         agent_id: tau_proto::AgentId::parse("responses-forwarding").expect("agent id"),
         session_id: "responses-forwarding".parse().expect("session id"),

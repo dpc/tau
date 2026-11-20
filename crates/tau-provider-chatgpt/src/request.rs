@@ -58,7 +58,9 @@ pub fn lower(
                 ("role", raw(&"developer")?),
                 ("tools", tools),
             ]);
-            input.insert(0, raw(&additional)?);
+            // Tools precede the entire transcript, but not the reusable prompt.
+            let history_start = usize::from(config.developer_prompt_parts(model, prompt).is_some());
+            input.insert(history_start, raw(&additional)?);
         }
     }
     fields.insert("input".into(), raw(&input)?);

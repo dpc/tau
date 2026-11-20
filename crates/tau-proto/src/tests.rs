@@ -2096,6 +2096,7 @@ fn representative_events() -> Vec<Event> {
             output_length_continuation: None,
         }),
         Event::AgentPromptCreated(AgentPromptCreated {
+            reusable_system_prompt_bytes: None,
             agent_prompt_id: test_agent_prompt_id("sp-1"),
             agent_id: agent_id("engineer_abcd1234"),
             session_id: test_session_id("session_123"),

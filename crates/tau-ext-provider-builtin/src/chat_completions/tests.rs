@@ -1248,6 +1248,7 @@ fn run_scripted_summary_attempt(
 /// trigger.
 fn summary_test_prompt(model: &ChatCompletionsModel) -> tau_proto::AgentPromptCreated {
     tau_proto::AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: tau_proto::AgentPromptId::parse("ap-summary-test").expect("prompt id"),
         agent_id: tau_proto::AgentId::parse("agent-summary-test").expect("agent id"),
         session_id: tau_proto::SessionId::parse("session-summary-test").expect("session id"),

@@ -1734,6 +1734,7 @@ fn sse_framing_distinguishes_comments_from_provider_data() {
 }
 fn prompt() -> tau_proto::AgentPromptCreated {
     tau_proto::AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: "ap-test"
             .parse::<tau_proto::AgentPromptId>()
             .expect("known-safe AgentPromptId must be valid"),

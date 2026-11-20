@@ -11,6 +11,7 @@ use super::*;
 /// Minimal destination-projected prompt without inferred model capabilities.
 fn prompt() -> AgentPromptCreated {
     AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: "grok-test".parse().expect("prompt id"),
         agent_id: AgentId::parse("agent-test").expect("agent id"),
         session_id: "session-test".parse().expect("session id"),

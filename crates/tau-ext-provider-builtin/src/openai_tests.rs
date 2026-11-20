@@ -346,6 +346,7 @@ fn model_id(provider: &str, model: &str) -> ModelId {
 
 pub(super) fn prompt() -> tau_proto::AgentPromptCreated {
     tau_proto::AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: "sp-1"
             .parse::<tau_proto::AgentPromptId>()
             .expect("known-safe AgentPromptId must be valid"),

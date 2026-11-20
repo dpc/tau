@@ -1872,6 +1872,7 @@ fn v2_dummy_mismatch_leaves_cursor_and_binding_unconsumed() {
     let checkpoint = tempdir.path().join("cursor.json");
     state.checkpoint = Some(checkpoint.clone());
     let mut prompt = tau_proto::AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: "ap-test-0"
             .parse::<tau_proto::AgentPromptId>()
             .expect("known-safe AgentPromptId must be valid"),
@@ -2146,6 +2147,7 @@ fn prompt_for(
     ctx_id: Option<&str>,
 ) -> tau_proto::AgentPromptCreated {
     tau_proto::AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: "ap-test"
             .parse::<tau_proto::AgentPromptId>()
             .expect("known-safe AgentPromptId must be valid"),

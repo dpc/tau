@@ -398,6 +398,7 @@ fn lazy_event_broadcast_skips_payload_without_candidate() {
     bus.publish_event_from_excluding_kinds_lazy_without_report(
         None,
         HarnessOutputMessage::deliver(Event::AgentPromptCreated(tau_proto::AgentPromptCreated {
+            reusable_system_prompt_bytes: None,
             agent_prompt_id: "ap-lazy".parse().expect("prompt"),
             agent_id: tau_proto::AgentId::parse("agent-lazy").expect("agent"),
             session_id: tau_proto::SessionId::parse("session-lazy").expect("session"),

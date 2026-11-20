@@ -378,8 +378,11 @@ Route-local OpenAI cache controls:
   `options: { mode: explicit, ttl: 30m, boundary: system_prompt }`.
 - Public Responses explicit mode:
   `options: { mode: explicit, ttl: 30m, boundary: first_input_text }`.
-  This marks the first eligible non-assistant text block, not a system boundary
-  or cross-agent cache; no eligible block fails locally.
+  This marks the first eligible non-assistant text block. On OpenAI's public
+  GPT-6.2 Astra and Sol routes, the reusable prefix of Tau's built-in prompt
+  supplies that block in an initial developer message when the renderer identifies
+  the prefix. This is not a cross-agent cache. If no eligible block exists, the
+  request fails locally.
 
 Implicit mode may write volatile suffixes at a premium. Retired
 `compat.prompt_cache_key: bool` and `retention: in_memory` / `"24h"` settings are

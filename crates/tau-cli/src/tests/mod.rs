@@ -471,6 +471,7 @@ fn assistant_message_item(text: impl Into<String>) -> ContextItem {
 
 fn agent_prompt_created(agent_prompt_id: &str, session_id: &str) -> AgentPromptCreated {
     AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: test_agent_prompt_id(agent_prompt_id),
         agent_id: tau_proto::AgentId::parse("main").expect("agent id"),
         session_id: test_session_id(session_id),

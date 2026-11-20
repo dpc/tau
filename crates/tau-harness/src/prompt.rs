@@ -69,7 +69,12 @@ pub(crate) fn prompt_template_render_count() -> usize {
 
 use crate::discovery::{DiscoveredAgentsFile, DiscoveredSkill};
 pub(crate) const BUILT_IN_SYSTEM_TEMPLATE_NAME: &str = "built-in";
-const BUILT_IN_SYSTEM_PROMPT_TEMPLATE: &str = include_str!("../prompts/system.hbs");
+const BUILT_IN_SYSTEM_PREFIX: &str = include_str!("../prompts/system-prefix.hbs");
+const BUILT_IN_SYSTEM_SUFFIX: &str = include_str!("../prompts/system.hbs");
+const BUILT_IN_SYSTEM_PROMPT_TEMPLATE: &str = concat!(
+    include_str!("../prompts/system-prefix.hbs"),
+    include_str!("../prompts/system.hbs")
+);
 const MESSAGE_CLOSE: &str = "</message>";
 const PEER_MESSAGE_CLOSE: &str = "</tau_peer_message>";
 const PEER_MESSAGE_CLOSE_VISIBLE: &str = "&lt;/tau_peer_message&gt;";
@@ -533,6 +538,8 @@ pub(crate) fn try_build_system_prompt_with_engine(
 pub(crate) struct PromptTemplateRender {
     /// Complete rendered system prompt.
     pub(crate) system_prompt: String,
+    /// Source-owned boundary before the first history-dependent section.
+    pub(crate) reusable_system_prompt_bytes: Option<usize>,
     /// Additional template results; whitespace-only output is represented as
     /// `None`, matching ordinary prompt-fragment omission.
     pub(crate) additional: Vec<Option<String>>,
@@ -590,9 +597,24 @@ pub(crate) fn try_build_system_prompt_and_additional_templates_with_engine(
         serde_json::to_value(payload_envelope_provenance_notice)
             .expect("optional payload-envelope provenance notice serializes"),
     );
-    let system_prompt = engine.render(template_generation, system_template, &data)?;
+    let (system_prompt, reusable_system_prompt_bytes) =
+        if system_template == BUILT_IN_SYSTEM_PROMPT_TEMPLATE {
+            // Fragments above the boundary receive configuration and discovery
+            // data, not the transcript-dependent notice. Never infer this split
+            // by matching headings or fragment text in the rendered output.
+            let mut text = engine.render(template_generation, BUILT_IN_SYSTEM_PREFIX, &data)?;
+            let boundary = text.len();
+            text.push_str(&engine.render(template_generation, BUILT_IN_SYSTEM_SUFFIX, &data)?);
+            (text, Some(boundary))
+        } else {
+            (
+                engine.render(template_generation, system_template, &data)?,
+                None,
+            )
+        };
     Ok(PromptTemplateRender {
         system_prompt,
+        reusable_system_prompt_bytes,
         additional,
     })
 }

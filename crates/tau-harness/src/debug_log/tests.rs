@@ -1117,6 +1117,7 @@ fn full_prompt_debug_projection_is_fixed_shape_and_content_free() {
         )],
     };
     let event = Event::AgentPromptCreated(tau_proto::AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: "ap-main-1"
             .parse::<tau_proto::AgentPromptId>()
             .expect("known-safe AgentPromptId must be valid"),

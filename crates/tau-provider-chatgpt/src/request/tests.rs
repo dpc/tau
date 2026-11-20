@@ -9,6 +9,7 @@ use super::*;
 /// Complete portable prompt with no implicit provider capabilities.
 fn prompt() -> AgentPromptCreated {
     AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: "chatgpt-test".parse().expect("prompt"),
         agent_id: AgentId::parse("agent-test").expect("agent"),
         session_id: "session-test".parse().expect("session"),
@@ -97,5 +98,46 @@ fn restricted_request_uses_additional_tools_and_preserves_raw_history() {
         "top_p",
     ] {
         assert!(value.get(field).is_none(), "{field}");
+    }
+
+    // Only the harness prefix moves. Replay (including translated trusted
+    // context and lexical provider output) and tool availability stay intact.
+    for (prefix, tail) in [
+        ("trusted instructions", ""),
+        ("trusted instructions", " per-turn\n"),
+        ("", " \n"),
+    ] {
+        prompt.system_prompt = format!("{prefix}{tail}");
+        prompt.reusable_system_prompt_bytes = Some(prefix.len());
+        let request = lower(
+            &prompt,
+            &AttemptModel {
+                id: ModelName::new("gpt-6.2-sol"),
+            },
+        )
+        .expect("public plan request");
+        assert!(request.json().get().contains(raw));
+        let mut expected = value.clone();
+        expected["model"] = json!("gpt-6.2-sol");
+        if tail.trim().is_empty() {
+            expected
+                .as_object_mut()
+                .expect("object")
+                .remove("instructions");
+        } else {
+            expected["instructions"] = json!(tail);
+        }
+        if !prefix.is_empty() {
+            expected["input"].as_array_mut().expect("input").insert(
+                0,
+                json!({
+                    "role":"developer", "content":[{"type":"input_text","text":prefix}]
+                }),
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(request.json().get()).expect("JSON"),
+            expected
+        );
     }
 }

@@ -5619,6 +5619,11 @@ pub struct AgentPromptCreated {
     pub session_id: SessionId,
     /// System prompt sent alongside the item timeline.
     pub system_prompt: String,
+    /// Byte length of the reusable leading section certified by the template
+    /// renderer. Absent for unpartitioned prompts. The full text remains
+    /// authoritative for every provider and for undelivered request refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reusable_system_prompt_bytes: Option<usize>,
     /// Fully materialized prompt context for this turn.
     pub context: PromptContext,
     /// Tool definitions, or empty when [`Self::tools_ref`] is set.

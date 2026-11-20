@@ -206,6 +206,26 @@ pub struct AttemptConfig {
     pub prompt_cache: Option<PromptCachePolicy>,
 }
 
+impl AttemptConfig {
+    /// Split the prompt at its renderer-certified boundary on supported public
+    /// routes. Missing or invalid metadata preserves the unsplit instructions.
+    pub fn developer_prompt_parts<'a>(
+        &self,
+        model: &AttemptModel,
+        prompt: &'a tau_proto::AgentPromptCreated,
+    ) -> Option<(&'a str, &'a str)> {
+        if self.base_url.trim_end_matches('/') != "https://api.openai.com/v1"
+            || !matches!(model.id.as_str(), "gpt-6.2-astra" | "gpt-6.2-sol")
+        {
+            return None;
+        }
+        prompt
+            .system_prompt
+            .split_at_checked(prompt.reusable_system_prompt_bytes?)
+            .filter(|(prefix, _)| !prefix.trim().is_empty())
+    }
+}
+
 /// Exact OpenAI prompt-cache controls supported by public Responses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PromptCachePolicy {
@@ -3214,6 +3234,18 @@ fn build_request(
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
+    let tail = if let Some((prefix, tail)) = config.developer_prompt_parts(model, prompt) {
+        input.insert(
+            0,
+            ResponsesInputItem::TauInputMessage(serde_json::json!({
+                "role": "developer",
+                "content": [{"type": "input_text", "text": prefix}],
+            })),
+        );
+        tail
+    } else {
+        &prompt.system_prompt
+    };
     let tools = prompt
         .tools
         .iter()
@@ -3242,8 +3274,7 @@ fn build_request(
                 .selector()
                 .map(effort_wire),
         },
-        instructions: (!prompt.system_prompt.trim().is_empty())
-            .then(|| prompt.system_prompt.clone()),
+        instructions: (!tail.trim().is_empty()).then(|| tail.to_owned()),
         prompt_cache_key: config
             .prompt_cache
             .is_some()

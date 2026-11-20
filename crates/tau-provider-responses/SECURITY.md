@@ -126,7 +126,11 @@ explicit first-input-text caching is opt-in per-agent multi-turn cost control,
 not cross-agent reuse. Tau rejects retired `prompt_cache_retention` rather than
 equating its former `24h` retention with the current `30m` TTL.
 
-The backend preserves top-level `instructions`, never rewrites it into input
-content, and rejects explicit mode locally when no Tau-constructed
+Only for exact GPT-6.2 Astra and Sol on OpenAI's public `/v1`, the backend
+places a renderer-identified prefix in a trusted initial developer message.
+The backend never infers a boundary from rendered text or promotes transcript
+text. The remainder stays in top-level `instructions`, as does the entire
+prompt on other routes or when no boundary is known.
+The backend rejects explicit mode locally when no Tau-constructed
 non-assistant input-text block exists. Implicit mode supplies no content marker.
 HTTP/SSE and WebSocket serialize the same cache policy fields.

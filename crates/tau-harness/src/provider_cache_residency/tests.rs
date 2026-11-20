@@ -177,6 +177,7 @@ pub(crate) fn model(provider: &str) -> ProviderModelInfo {
 /// Build one exact-prefix inference prompt fixture.
 pub(crate) fn prompt(provider: &str, id: &str) -> AgentPromptCreated {
     AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: AgentPromptId::parse(id).expect("prompt"),
         agent_id: AgentId::parse("agent").expect("agent"),
         session_id: tau_proto::SessionId::parse("session").expect("session"),

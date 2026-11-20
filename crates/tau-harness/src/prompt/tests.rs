@@ -1841,6 +1841,57 @@ fn built_in_prompt_places_payload_envelope_provenance_notice_between_tools_and_s
     assert!(empty_prompt.contains(skills_heading));
 }
 
+/// A transcript-dependent notice changes only the request tail. A refreshed
+/// configuration changes the actual prefix rather than reusing stale text.
+#[test]
+fn built_in_reusable_section_excludes_turn_guidance() {
+    let engine = PromptTemplateEngine::default();
+    let render = |template, early, notice| {
+        try_build_system_prompt_and_additional_templates_with_engine(
+            &engine,
+            template,
+            &Default::default(),
+            &[tau_proto::PromptFragment::new(
+                "role",
+                tau_proto::PromptPriority::new(10),
+                early,
+            )],
+            &[],
+            serde_json::json!({}),
+            RolePromptTemplateContext::for_role("engineer")
+                .with_payload_envelope_provenance_notice(notice),
+            PromptCapabilities::default(),
+            &[],
+        )
+        .expect("render")
+    };
+    let parts = |render: PromptTemplateRender| {
+        let mut prefix = render.system_prompt;
+        let tail = prefix.split_off(render.reusable_system_prompt_bytes.expect("stock boundary"));
+        (prefix, tail)
+    };
+    let (first, tail) = parts(render(BUILT_IN_SYSTEM_PROMPT_TEMPLATE, "original", None));
+    let (next, with_notice) = parts(render(
+        BUILT_IN_SYSTEM_PROMPT_TEMPLATE,
+        "original",
+        Some("turn notice"),
+    ));
+    assert_eq!(first, next);
+    assert!(first.contains("original"));
+    assert!(!tail.contains("turn notice"));
+    assert!(with_notice.contains("turn notice"));
+    let (refreshed, _) = parts(render(BUILT_IN_SYSTEM_PROMPT_TEMPLATE, "refreshed", None));
+    assert!(refreshed.contains("refreshed"));
+    assert!(!refreshed.contains("original"));
+    let custom = render(
+        "{{payload_envelope_provenance_notice}} first",
+        "original",
+        Some("turn"),
+    );
+    assert_eq!(custom.system_prompt, "turn first");
+    assert_eq!(custom.reusable_system_prompt_bytes, None);
+}
+
 /// The final tool instruction and skills heading must remain separate Markdown
 /// blocks even when no payload-boundary section appears between them.
 #[test]

@@ -436,6 +436,7 @@ fn daemon_trace_correlation_requires_created_agent_and_binds_once() {
     };
     let make_prompt =
         |agent_id: tau_proto::AgentId, prompt_id: &str| tau_proto::AgentPromptCreated {
+            reusable_system_prompt_bytes: None,
             agent_prompt_id: prompt_id.parse().expect("prompt id"),
             agent_id,
             session_id: tau_proto::SessionId::parse("session-1").expect("session id"),

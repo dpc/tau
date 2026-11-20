@@ -144,6 +144,7 @@ fn successor_lookup_avoids_quadratic_prefix_comparisons() {
 #[test]
 fn unique_prompt_handoff_moves_constituent_allocations() {
     let prompt = tau_proto::AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: "ap-move-owned".parse().expect("prompt id"),
         agent_id: tau_proto::AgentId::parse("agent-move-owned").expect("agent id"),
         session_id: tau_proto::SessionId::parse("session-move-owned").expect("session id"),

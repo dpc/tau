@@ -4843,6 +4843,7 @@ fn sse_line_buffer_cursor_work_scales_linearly() {
 
 fn minimal_prompt() -> tau_proto::AgentPromptCreated {
     tau_proto::AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: "responses-test".parse().expect("prompt id"),
         agent_id: tau_proto::AgentId::parse("agent-test").expect("agent id"),
         session_id: "session-test".parse().expect("session id"),
@@ -4940,6 +4941,7 @@ fn compact_diagnostics_preserve_private_policy_and_redact_provider_content() {
 fn cache_prefix_prompt() -> tau_proto::AgentPromptCreated {
     let mut prompt = minimal_prompt();
     prompt.system_prompt = "stable system authority".to_owned();
+    prompt.reusable_system_prompt_bytes = Some(prompt.system_prompt.len());
     prompt.tools.push(tau_proto::ToolDefinition {
         name: tau_proto::ToolName::new("lookup"),
         model_visible_name: None,
@@ -4969,6 +4971,77 @@ fn cache_prefix_prompt() -> tau_proto::AgentPromptCreated {
             },
         ));
     prompt
+}
+
+/// The current prompt is rebuilt as a trusted prefix on the exact public
+/// routes only. No previous prompt or server-side response anchor is needed.
+#[test]
+fn public_gpt62_developer_prefix_preserves_current_prompt_and_history() {
+    let mut prompt = cache_prefix_prompt();
+    let mut config = AttemptConfig {
+        base_url: "https://api.openai.com/v1/".into(),
+        api_key: String::new(),
+        max_output_tokens: 0,
+        transport: Transport::Sse,
+        prompt_cache: None,
+    };
+    let user = serde_json::json!({
+        "role":"user", "content":[{"type":"input_text","text":"first stable turn"}]
+    });
+    for (base_url, slug, prefix) in [
+        ("https://api.openai.com/v1/", "gpt-6.2-sol", true),
+        ("https://api.openai.com/v1", "gpt-6.2-astra", true),
+        ("https://proxy.test/v1", "gpt-6.2-sol", false),
+        ("https://api.openai.com/other", "gpt-6.2-sol", false),
+        ("https://api.openai.com/v1", "gpt-6.1-terra", false),
+        ("https://api.openai.com/v1", "gpt-6.2-sol-preview", false),
+    ] {
+        config.base_url = base_url.into();
+        let model = AttemptModel {
+            id: ModelName::new(slug),
+        };
+        for (current, boundary, split) in [
+            ("stable", Some(6), Some(("stable", ""))),
+            (
+                "stable\nper-turn notice",
+                Some(6),
+                Some(("stable", "\nper-turn notice")),
+            ),
+            (
+                " refreshed\nnotice",
+                Some(11),
+                Some((" refreshed\n", "notice")),
+            ),
+            ("custom", None, None),
+            ("é", Some(1), None),
+            (" \n", Some(2), None),
+        ] {
+            prompt.system_prompt = current.into();
+            prompt.reusable_system_prompt_bytes = boundary;
+            let body =
+                serde_json::to_value(build_request(&prompt, &config, &model).expect("request"))
+                    .expect("JSON");
+            assert!(body.get("previous_response_id").is_none());
+            if let Some((first, tail)) = split.filter(|_| prefix) {
+                assert_eq!(
+                    body.get("instructions").and_then(Value::as_str),
+                    (!tail.is_empty()).then_some(tail)
+                );
+                assert_eq!(
+                    body["input"],
+                    serde_json::json!([
+                        {"role":"developer","content":[{"type":"input_text","text":first}]}, user
+                    ])
+                );
+            } else {
+                assert_eq!(body["input"], serde_json::json!([user]));
+                assert_eq!(
+                    body.get("instructions").and_then(Value::as_str),
+                    (!current.trim().is_empty()).then_some(current)
+                );
+            }
+        }
+    }
 }
 
 /// Ensures local correlation changes, appended history, and call suppression
@@ -5040,7 +5113,7 @@ fn responses_request_keeps_stable_lowering_for_local_changes() {
 #[test]
 fn local_compaction_request_extends_the_actual_ordinary_wire_prefix() {
     let config = AttemptConfig {
-        base_url: "https://example.test/v1".to_owned(),
+        base_url: "https://api.openai.com/v1".to_owned(),
         api_key: String::new(),
         max_output_tokens: 4096,
         transport: Transport::Sse,
@@ -5050,7 +5123,7 @@ fn local_compaction_request_extends_the_actual_ordinary_wire_prefix() {
         }),
     };
     let model = AttemptModel {
-        id: ModelName::new("test-model"),
+        id: ModelName::new("gpt-6.2-astra"),
     };
     let ordinary_prompt = cache_prefix_prompt();
     let ordinary = serde_json::to_value(
@@ -5089,6 +5162,16 @@ fn local_compaction_request_extends_the_actual_ordinary_wire_prefix() {
         assert_eq!(compact.get(field), ordinary.get(field), "{field}");
     }
     let ordinary_input = ordinary["input"].as_array().expect("ordinary input");
+    assert_eq!(
+        ordinary_input[0],
+        serde_json::json!({
+            "role": "developer",
+            "content": [{
+                "type": "input_text", "text": ordinary_prompt.system_prompt,
+                "prompt_cache_breakpoint": {"mode": "explicit"},
+            }],
+        })
+    );
     let compact_input = compact["input"].as_array().expect("compact input");
     assert_eq!(
         &compact_input[..ordinary_input.len()],

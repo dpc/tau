@@ -191,9 +191,12 @@ The adapter sends an agent-derived `prompt_cache_key` and
 `prompt_cache_options: { mode, ttl }` in the shared HTTP/SSE and WebSocket
 request body. Implicit mode sends no Tau content marker and accepts the
 provider's automatic breakpoint behavior and any associated volatile-suffix/write
-premium risk. Explicit mode keeps top-level `instructions` unchanged and marks
-only the earliest Tau-constructed non-assistant `input_text` block. It is
-per-agent multi-turn cost control, not a system-prompt boundary or cross-agent
-reuse; no eligible input fails before egress. The retired legacy
+premium risk. Explicit mode marks only the earliest Tau-constructed
+non-assistant `input_text` block for per-agent, multi-turn cost control, not
+cross-agent reuse. If no eligible input exists, the request fails before egress.
+On OpenAI's public GPT-6.2 Astra and Sol routes, the harness can identify a
+reusable prompt prefix for an initial developer message. The remaining
+instructions (or the whole prompt without a known boundary) stay top-level.
+Other endpoints and models retain top-level `instructions`. The retired legacy
 `prompt_cache_retention` control is rejected rather than translating its `24h`
 retention contract into the distinct `30m` TTL.

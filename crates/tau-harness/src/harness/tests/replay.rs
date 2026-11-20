@@ -3589,6 +3589,7 @@ fn ui_observer_replays_requested_durable_facts_but_not_transient_progress() {
     h.publish_event(
         None,
         Event::AgentPromptCreated(AgentPromptCreated {
+            reusable_system_prompt_bytes: None,
             agent_id: crate::parse_agent_id(&agent_id),
             agent_prompt_id: spid.clone(),
             session_id: session_id.clone(),

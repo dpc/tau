@@ -315,8 +315,9 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   consumes the matching user/internal queue front.
 - **`agent.prompt_created`** — The harness assembled a provider prompt and
   assigned it an `agent_prompt_id`; payload carries `agent_id`, `session_id`,
-  `system_prompt`, materialized `context`, tools or `tools_ref`, model, model
-  params, tool choice, originator/provenance, legacy cache-sharing flag,
+  `system_prompt`, its optional renderer-identified prefix length
+  `reusable_system_prompt_bytes`, materialized `context`, tools or `tools_ref`,
+  model, model params, tool choice, originator/provenance, legacy cache-sharing flag,
   optional UI correlation id, optional inline compaction summary, and an explicit
   inference or standalone-compaction operation. First-party
   ChatGPT/Codex cache routing is stable per target agent and does not split on

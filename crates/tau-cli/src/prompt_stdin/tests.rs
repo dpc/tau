@@ -144,6 +144,7 @@ fn create_result(
 
 fn prompt_created(agent_id: &str, prompt_id: &str, ctx_id: &str) -> AgentPromptCreated {
     AgentPromptCreated {
+        reusable_system_prompt_bytes: None,
         agent_prompt_id: prompt_id.parse().expect("prompt id"),
         agent_id: tau_proto::AgentId::parse(agent_id).expect("agent id"),
         session_id: tau_proto::SessionId::parse("session-1").expect("session id"),

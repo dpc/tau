@@ -187,6 +187,8 @@ pub(super) struct MaterializedPromptSurface {
     invocation_policies: HashMap<ToolName, tau_proto::ToolInvocationPolicy>,
     /// Rendered system prompt based on the selected surface.
     system_prompt: String,
+    /// Optional reusable prefix in that same render.
+    reusable_system_prompt_bytes: Option<usize>,
     /// Prompt-owned context-size alerts rendered from the same dynamic
     /// template inputs as prompt fragments.
     context_size_alerts: BTreeMap<String, tau_config::settings::ContextSizeAlert>,
@@ -197,6 +199,8 @@ pub(super) struct MaterializedPromptSurface {
 struct RenderedRolePrompt {
     /// Complete rendered system prompt.
     system_prompt: String,
+    /// Optional reusable prefix in that same render.
+    reusable_system_prompt_bytes: Option<usize>,
     /// Enabled alerts whose rendered messages are not whitespace-only.
     context_size_alerts: BTreeMap<String, tau_config::settings::ContextSizeAlert>,
 }
@@ -1458,6 +1462,7 @@ impl Harness {
             hosted_tools,
             invocation_policies: tool_invocation_policies,
             system_prompt,
+            reusable_system_prompt_bytes,
             context_size_alerts,
         } = surface;
         discovery_render.history_provenance = history_provenance;
@@ -1620,6 +1625,7 @@ impl Harness {
                 agent_id,
                 session_id,
                 system_prompt,
+                reusable_system_prompt_bytes,
                 context,
                 tools,
                 tools_ref: None,
@@ -1671,6 +1677,7 @@ impl Harness {
             )
             .map_err(|error| format!("failed to refresh discovery prompt content: {error}"))?;
         prompt.system_prompt = rendered.system_prompt;
+        prompt.reusable_system_prompt_bytes = rendered.reusable_system_prompt_bytes;
         self.prompt_coordination
             .prompt_runtime
             .context_size_alerts
@@ -2277,6 +2284,7 @@ impl Harness {
             hosted_tools,
             invocation_policies,
             system_prompt: rendered.system_prompt,
+            reusable_system_prompt_bytes: rendered.reusable_system_prompt_bytes,
             context_size_alerts: rendered.context_size_alerts,
         })
     }
@@ -2550,6 +2558,7 @@ impl Harness {
             }
             RenderedRolePrompt {
                 system_prompt,
+                reusable_system_prompt_bytes: rendered.reusable_system_prompt_bytes,
                 context_size_alerts,
             }
         });

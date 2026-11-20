@@ -1300,12 +1300,20 @@ compat:
 
 Public Responses also accepts implicit
 `options: { mode: implicit, ttl: 30m }` without a boundary or marker. Explicit
-mode leaves top-level `instructions` unchanged and marks the earliest
-Tau-constructed non-assistant `input_text` block. It is per-agent, multi-turn
-cost control, not a system-prompt boundary or cross-agent reuse. A request
-without that block fails locally rather than sending explicit options without a
-marker. HTTP/SSE and WebSocket serialize the same cache fields; neither public
-route emits legacy `prompt_cache_retention`.
+mode marks the earliest Tau-constructed non-assistant `input_text` block for
+per-agent, multi-turn cost control, not cross-agent reuse. For `gpt-6.2-astra`
+and `gpt-6.2-sol` at `https://api.openai.com/v1`, Tau sends the reusable first
+section of its built-in prompt as the first developer message, making that
+section eligible for prefix reuse without guaranteeing a cache hit. The
+rest stays in top-level `instructions` so a turn-specific provenance notice
+does not rewrite history. Custom templates without a known boundary stay
+entirely in `instructions`.
+`chatgpt-plan` uses the same placement before tool declarations and history,
+without sending explicit cache options. Other models and compatible endpoints
+keep the harness prompt in top-level `instructions`. In explicit mode, if no
+eligible block exists, Tau rejects the request locally rather than sending
+explicit options without a marker. HTTP/SSE and WebSocket serialize the same
+cache fields; neither public route emits legacy `prompt_cache_retention`.
 
 ### Scoped provider credentials
 
