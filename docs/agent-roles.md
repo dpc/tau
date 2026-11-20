@@ -68,7 +68,7 @@ tool enables that may now remain authorized. The nullable `tools` allow-list
 and unrelated lists retain their replacement semantics.
 
 System prompt templates receive `agent_id` when Tau dispatches a prompt for a
-concrete agent. Tau's built-in templates intentionally omit it because agents
+concrete agent. Tau's built-in template intentionally omits it because agents
 can query authoritative runtime identity with `self_info`; custom templates
 selected with `prompt_override` can still place or word `{{agent_id}}` however
 they want. `tau dev print-prompt` and `tau dev print-system-prompt` use the
@@ -702,7 +702,7 @@ identity only when several applicable windows require disambiguation; it does no
 infer billing limits or make a pacing policy decision. Before the first `status`
 call, it reports `status: unreported` and
 `status_task_name: (none)`. An unavailable session directory is also `(none)`.
-The built-in prompt templates omit agent identity; custom templates retain the
+The built-in prompt template omits agent identity; custom templates retain the
 explicit `agent_id` input.
 
 ## Discovery tool opt-in

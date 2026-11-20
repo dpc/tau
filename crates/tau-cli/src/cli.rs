@@ -690,7 +690,7 @@ pub enum DevCommand {
     /// Print only the rendered system prompt for a role.
     ///
     /// Uses a stable fake agent id as the explicit `agent_id` input for custom
-    /// templates; built-in templates intentionally omit agent identity.
+    /// templates; the built-in template intentionally omits agent identity.
     PrintSystemPrompt,
 
     /// Print the effective tool definitions.

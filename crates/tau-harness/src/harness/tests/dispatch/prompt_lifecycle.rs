@@ -3291,7 +3291,7 @@ fn user_prompt_mints_first_agent_for_empty_startup() {
 
 /// Regression: `agent_id` is a first-class system prompt template variable, not
 /// a harness-level post-render prefix. A role `prompt_override` can therefore
-/// place the id in custom wording even though built-in templates omit it.
+/// place the id in custom wording even though the built-in template omits it.
 #[test]
 fn prompt_override_template_can_place_agent_id_without_default_duplication() {
     let td = TempDir::new().expect("tempdir");

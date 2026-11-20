@@ -70,8 +70,6 @@ pub(crate) fn prompt_template_render_count() -> usize {
 use crate::discovery::{DiscoveredAgentsFile, DiscoveredSkill};
 pub(crate) const BUILT_IN_SYSTEM_TEMPLATE_NAME: &str = "built-in";
 const BUILT_IN_SYSTEM_PROMPT_TEMPLATE: &str = include_str!("../prompts/system.hbs");
-const BIG_SYSTEM_TEMPLATE_NAME: &str = "big";
-const BIG_SYSTEM_PROMPT_TEMPLATE: &str = include_str!("../prompts/big.hbs");
 const MESSAGE_CLOSE: &str = "</message>";
 const PEER_MESSAGE_CLOSE: &str = "</tau_peer_message>";
 const PEER_MESSAGE_CLOSE_VISIBLE: &str = "&lt;/tau_peer_message&gt;";
@@ -218,16 +216,10 @@ impl PromptTemplateEngine {
 }
 
 pub(crate) fn built_in_system_prompt_templates() -> std::collections::HashMap<String, String> {
-    path_std_collections::HashMap::from([
-        (
-            BUILT_IN_SYSTEM_TEMPLATE_NAME.to_owned(),
-            BUILT_IN_SYSTEM_PROMPT_TEMPLATE.to_owned(),
-        ),
-        (
-            BIG_SYSTEM_TEMPLATE_NAME.to_owned(),
-            BIG_SYSTEM_PROMPT_TEMPLATE.to_owned(),
-        ),
-    ])
+    path_std_collections::HashMap::from([(
+        BUILT_IN_SYSTEM_TEMPLATE_NAME.to_owned(),
+        BUILT_IN_SYSTEM_PROMPT_TEMPLATE.to_owned(),
+    )])
 }
 
 /// Tool-scoped prompt fragment plus the model-visible tool name used for its
