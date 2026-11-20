@@ -134,6 +134,11 @@ fn mixed_current_captures_include_timing_inventory_without_payload_export() {
         "timing.json.zst",
         &current_attempt_timing("TIMING_PRIVATE_MODEL", "TIMING_PRIVATE_PROFILE"),
     );
+    capture_json(
+        root.path(),
+        "reported-timing.json.zst",
+        &json!({"schema":"tau.codex_reported_timing","schema_version":1,"provider_reported":{"num_engine_calls":2}}),
+    );
     let mut inventory = Inventory::default();
     inventory.scan(
         root.path(),

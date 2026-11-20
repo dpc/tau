@@ -216,7 +216,14 @@ async reader forwards bounded raw text through one queued provider-event slot,
 so a faster upstream is backpressured without dropping or reordering events.
 The synchronous turn owner parses each event once and lexically indexes the
 same bounded raw bytes for exact replay sidecars without a second JSON
-interpretation. One finite attempt admits at
+interpretation. Only during eligible ordinary inference may the raw reader offer
+bounded `responsesapi.websocket_timing` candidates it has already read to a lossy
+private diagnostic worker before sending the text unchanged. Only the worker
+decodes these candidates for diagnostics. It can submit provider-reported scalars
+only after matching the accepted terminal response ID for that socket dispatch.
+The worker does not drain the lane or extend the lifetime of the socket or
+request. See [Codex provider-reported timing](../../../docs/providers.md#codex-provider-reported-timing).
+One finite attempt admits at
 most 64 MiB of cumulative received text, including a discarded transparent
 repair dispatch, and separately admits at most 64 MiB of logical retained
 semantic state. The retained-state model charges output slots and retained

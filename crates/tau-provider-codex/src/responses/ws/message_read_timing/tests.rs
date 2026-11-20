@@ -25,7 +25,7 @@ fn observations_are_scoped_to_one_selected_owner() {
 fn exhausted_generation_stays_unavailable() {
     let timing = Arc::new(MessageReadTiming {
         generation: AtomicU64::new(u64::MAX - 1),
-        controls: Mutex::default(),
+        ..MessageReadTiming::default()
     });
     assert!(timing.activate().is_none());
     assert!(timing.observe().is_none());

@@ -1647,6 +1647,8 @@ pub enum ProviderDebugCaptureClass {
     CacheDiagnostic,
     /// Bounded private scalar timings for one finite provider attempt.
     ProviderAttemptTiming,
+    /// Response-associated scalars reported by Codex, not local elapsed time.
+    CodexReportedTiming,
 }
 
 /// One opaque zstd-compressed Provider debug artifact attributed to a harness

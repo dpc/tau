@@ -607,6 +607,8 @@ The closed `provider_attempt_timing` class similarly carries one bounded scalar
 record per eligible finite attempt. The provider owns its schema and metric
 definitions; the harness still treats the compressed body as opaque and supplies
 only authenticated attribution, path selection, admission, and retention.
+The prompt-only `codex_reported_timing` class uses the same opaque transport for
+response-associated provider scalars, separate from local attempt timing records.
 Operation attribution is allowed only for `cache_diagnostic`, not exact/raw
 classes. Its strictly validated lowercase-hex identity is private and has no
 prompt, routing or terminal authority; generic Debug redacts it.

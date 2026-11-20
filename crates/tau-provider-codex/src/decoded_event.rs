@@ -65,6 +65,19 @@ enum RawIndexError {
     Invalid,
 }
 
+/// Speculatively select a unique top-level type without decoding a JSON tree.
+/// Malformed input can pass the index; the diagnostic consumer must validate
+/// it.
+pub(crate) fn has_raw_event_type(raw: &str, expected: &str) -> bool {
+    object_member(raw, "type")
+        .ok()
+        .flatten()
+        .is_some_and(|range| {
+            let value = &raw[range];
+            value.starts_with('"') && value.ends_with('"') && json_key_matches(value, expected)
+        })
+}
+
 fn object_member(raw: &str, target: &str) -> Result<Option<Range<usize>>, RawIndexError> {
     let bytes = raw.as_bytes();
     let mut cursor = skip_ws(bytes, 0);

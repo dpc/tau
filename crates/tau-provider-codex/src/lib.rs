@@ -70,7 +70,6 @@ pub(crate) mod quota;
 mod request_rejection_reason;
 mod response_accounting;
 pub(crate) mod responses;
-
 pub use attempt_failure::{LogicalAttempt, RedactedProviderDetail};
 pub use common::{ProviderTokenCounts, StreamDeltaEmitter, StreamState};
 pub use compact_prompt::CompactPrompt;
@@ -80,6 +79,7 @@ pub use quota::{
 pub use response_accounting::ResponseAccounting;
 #[cfg(feature = "test-support")]
 pub use responses::test_context_input;
+use responses::ws::reported_timing;
 
 /// Parses one synthetic WebSocket quota event for cross-crate tests.
 #[cfg(feature = "test-support")]
@@ -976,6 +976,7 @@ impl CodexRuntime {
     /// policy.
     #[must_use]
     pub fn new(network: std::sync::Arc<tau_provider::OutboundNetworkPolicy>) -> Self {
+        reported_timing::initialize();
         Self {
             cache_diagnostics: path_std_sync::OnceLock::new(),
             ws_pool: path_responses_pool::SharedWsPool::new(path_std_sync::Arc::clone(&network)),

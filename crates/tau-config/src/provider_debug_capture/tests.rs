@@ -42,6 +42,10 @@ fn filename_round_trips_every_supported_compressed_class_only() {
             ProviderDebugCaptureClass::ProviderAttemptTiming,
             "123-sp-6-provider-attempt-timing.json.zst",
         ),
+        (
+            ProviderDebugCaptureClass::CodexReportedTiming,
+            "123-sp-6-codex-reported-timing.json.zst",
+        ),
     ] {
         let filename = ProviderDebugCaptureFilename::new(123, &prompt, class);
         assert_eq!(filename.as_str(), expected);

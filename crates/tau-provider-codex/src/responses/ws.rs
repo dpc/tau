@@ -293,7 +293,7 @@ enum WsCommand {
 /// Events surfaced from the reader task to sync land.
 ///
 /// The reader forwards bounded raw text. The synchronous turn owner performs
-/// the sole full-event JSON decode and reports malformed text.
+/// the sole semantic event decode and reports malformed text.
 enum InboundEvent {
     /// One bounded raw upstream text event.
     Event {
@@ -321,6 +321,7 @@ enum InboundEvent {
 }
 
 mod message_read_timing;
+pub(crate) mod reported_timing;
 
 const CONTROL_ABORT: u8 = 1;
 const CONTROL_WRITER_SEND_FAILURE: u8 = 2;
@@ -446,6 +447,8 @@ impl InboundSender {
 /// `run_turn` is a thin sync wrapper that pushes the envelope onto
 /// the outbound channel and pulls events off the inbound one.
 pub struct WsConn {
+    /// Sole lifetime owner of the selected reported-timing dispatch.
+    reported_window: Option<Arc<reported_timing::Window>>,
     /// Optional owner-scoped read observations on the existing reader channel.
     message_read_timing: Arc<message_read_timing::MessageReadTiming>,
     /// Process-local diagnostic socket epoch, allocated lazily without routing
@@ -619,6 +622,7 @@ impl WsConn {
             .abort_handle();
 
         Ok(Self {
+            reported_window: None,
             message_read_timing,
             diagnostic_epoch,
             outbound_tx,
@@ -845,6 +849,14 @@ impl WsConn {
                 ),
             })
         });
+        let tap = &self.message_read_timing.reported;
+        tap.select(
+            &mut self.reported_window,
+            request,
+            agent_prompt_id,
+            response_mode,
+            correlation.as_ref(),
+        );
         let mut request_captured = false;
         let mut response_capture = ResponseCapture::selected(request.debug_provider_requests);
         let mut on_transport_dispatch = |bytes| {
@@ -919,6 +931,16 @@ impl WsConn {
                 &mut capture_submit,
             );
         }
+        // Give exact response evidence first admission to the shared FIFO.
+        if let Some(window) = &self.reported_window {
+            if let Ok(state) = &result {
+                window.bind(state);
+            } else {
+                self.message_read_timing
+                    .reported
+                    .disable(&mut self.reported_window);
+            }
+        }
         let mut state = result?;
         let response_input_tokens = state.input_tokens;
         self.cached_response_anchor = state.response_id.clone().and_then(|response_id| {
@@ -978,6 +1000,9 @@ impl WsConn {
         observation: Option<&mut WarmObservation>,
     ) -> Result<StreamState, LlmError> {
         super::require_resolved_images(config, request.context)?;
+        self.message_read_timing
+            .reported
+            .disable(&mut self.reported_window);
         let envelope = build_ws_envelope(config, request, None, Some(false));
         let baseline_shape = prewarm_shape(&envelope);
         let response_timeout = deadline
@@ -1839,13 +1864,11 @@ async fn read_loop(
 ) {
     while let Some(item) = stream.next().await {
         let (event, terminal) = match item {
-            Ok(Message::Text(text)) => (
-                InboundEvent::Event {
-                    text,
-                    read: timing.observe(),
-                },
-                false,
-            ),
+            Ok(Message::Text(text)) => {
+                let read = timing.observe();
+                timing.reported.observe(text.as_str());
+                (InboundEvent::Event { text, read }, false)
+            }
             Ok(Message::Close(frame)) => {
                 tracing::info!(
                     target: crate::LOG_TARGET,

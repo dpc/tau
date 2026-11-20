@@ -233,6 +233,13 @@ impl Inventory {
         limits: &CacheScanLimits,
     ) {
         let schema = value.get("schema").and_then(Value::as_str);
+        // Remote logical-turn timings are not local attempt inventory or cache
+        // evidence. Recognize the current envelope without exporting its body.
+        if schema == Some("tau.codex_reported_timing")
+            && value["schema_version"].as_u64() == Some(1)
+        {
+            return;
+        }
         let cache_diagnostic = schema == Some("tau.cache_diagnostic")
             && value.get("schema_version").and_then(Value::as_u64) == Some(0);
         let attempt_timing = schema == Some("tau.provider_attempt_timing")

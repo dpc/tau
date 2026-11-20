@@ -335,11 +335,11 @@ Codex additionally records these optional boundaries in version 2:
   custom-tool item, **not execution of that tool or its result**.
 
 An owner generation gates reader timestamps and prevents queued prior-owner
-samples from becoming current-owner measurements. Samples before dispatch are
-rejected rather than clamped to zero. No timing is collected while the gate is
-inactive, no additional messages are read, and exiting the owner deactivates the
-gate on success, error, or cancellation. A concurrent exit invalidates a sampled
-timestamp. Unobserved messages stay unobserved; a later eligible message may
+samples from becoming current-owner measurements. Tau rejects samples from before
+dispatch rather than clamping them to zero. The reader collects owner-local timing
+only while the gate is active and reads no extra messages for these measurements.
+The owner deactivates the gate on success, error, or cancellation. A concurrent
+exit invalidates a sampled timestamp. A later eligible message may
 provide the first observed read. The existing first-owner-dequeue and
 first-associated-event fields keep their original, potentially different
 message boundaries.
@@ -359,8 +359,7 @@ dispatch while preserving dispatch count, connection state, and repair reason.
 The record is capped at 8 KiB before shared queue admission. Queue saturation,
 worker failure, process exit, and retention cleanup may omit it, and the extra
 record competes with exact captures under the existing FIFO admission policy.
-No reader waits after terminal, so queued Codex idle-tail frames are outside
-coverage.
+The local attempt record closes when the owner returns. It excludes idle-tail messages.
 
 For direct owner-private inspection:
 
@@ -394,6 +393,48 @@ semantic transcript. Only private Responses stale-anchor repair can replace
 suffix chaining with full replay, and it does so only after its exact upstream
 anchor proof fails. Tau does not add cache keepalive requests, scheduling, or
 cache persistence to obtain a hit.
+
+## Codex provider-reported timing
+
+For ordinary Codex WebSocket inference in an eligible durable session, Tau may
+write separate `*-codex-reported-timing.json.zst` files in the same private debug
+directory as local attempt timing, with the same FIFO admission and retention.
+Each file uses schema `tau.codex_reported_timing`, version 1, and records
+`logical_attempt`, `wire_dispatch` (both one-based), and the provider's
+`timing_scope` (`logical_turn`). The filename names the prompt whose accepted
+terminal response ID matched `timing_metrics.response_id` on that socket dispatch.
+Tau does not write the response ID to the report. The match does not attribute
+the entire logical turn to that prompt or to a Tau outer turn.
+
+`provider_reported` contains only these provider scalars:
+
+- `pre_inference_ms`, `engine_queue_max_ms`, `first_sampled_message_ttft_ms`,
+  and `client_tool_pause_total_ms`: durations in milliseconds;
+- `total_turn_time_s`: duration in seconds;
+- `num_engine_calls`: an unsigned integer count.
+
+Tau records absent values, null values, and negative durations as null. It may
+drop invalid reports. Codex supplies these values; they are neither local Tau
+measurements nor token usage. Do not sum overlapping fields or repeated reports.
+The cache inspector ignores these reports. For each dispatch, Tau attempts to
+submit the exact response capture before submitting any timing reports. It
+submits at most four timing reports per dispatch. Those reports compete with
+other captures for space in the shared FIFO. Exact capture contents and
+retention stay the same.
+
+The reader can offer text it has already read to a bounded worker before
+forwarding the text unchanged. The worker can match a report that arrives before
+terminal publication. Tau uses no second receive loop, extra read, or completion
+grace period. A full one-message semantic lane can block later reads, leaving
+the rest of the tail unobserved.
+
+Tau selects each eligible dispatch on its own; a subsequent prompt, compaction,
+or prewarm does not inherit selection. The process admits at most 256 binding
+windows and 32 outstanding candidates, each up to 64 KiB (2 MiB raw total).
+Only scalars can wait for an unpublished binding, for up to five seconds from
+observation. Tau may omit a file if the report is unmatched, oversized, or
+expired, or if diagnostic admission is overloaded. A missing report tells you neither
+that latency was zero nor that the provider did no work.
 
 ## Proxy and certificate policy
 

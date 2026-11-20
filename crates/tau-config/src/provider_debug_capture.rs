@@ -16,6 +16,7 @@ fn class_label(class: ProviderDebugCaptureClass) -> &'static str {
         ProviderDebugCaptureClass::ResponsesAttemptFailure => "responses-attempt-failure",
         ProviderDebugCaptureClass::CompactHttpFailure => "compact-http-failure",
         ProviderDebugCaptureClass::CacheDiagnostic => "cache-diagnostic",
+        ProviderDebugCaptureClass::CodexReportedTiming => "codex-reported-timing",
         ProviderDebugCaptureClass::ProviderAttemptTiming => "provider-attempt-timing",
     }
 }
@@ -95,6 +96,7 @@ impl ProviderDebugCaptureFilename {
             ProviderDebugCaptureClass::CompactHttpFailure,
             ProviderDebugCaptureClass::CacheDiagnostic,
             ProviderDebugCaptureClass::ProviderAttemptTiming,
+            ProviderDebugCaptureClass::CodexReportedTiming,
         ]
         .into_iter()
         .find_map(|class| {

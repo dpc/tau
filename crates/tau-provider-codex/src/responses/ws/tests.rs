@@ -12,6 +12,7 @@ use crate::common::OutputItemAccumulator;
 mod connection_diagnostics;
 mod direct_target_canary;
 mod owner_timing;
+mod reported;
 mod response_capture;
 mod scripted_tcp_server;
 mod test_ca;
@@ -1050,6 +1051,7 @@ fn test_ws_conn() -> (WsConn, InboundSender, UnboundedReceiver<WsCommand>) {
     let writer_abort = runtime.spawn(std::future::pending::<()>()).abort_handle();
     (
         WsConn {
+            reported_window: None,
             message_read_timing: Arc::default(),
             diagnostic_epoch: Some(999),
             outbound_tx,
@@ -3447,6 +3449,7 @@ fn async_control_ping_write_failure_wakes_blocked_response_reader() {
         ))
         .abort_handle();
     let mut conn = WsConn {
+        reported_window: None,
         message_read_timing: Arc::default(),
         diagnostic_epoch: Some(1001),
         outbound_tx,

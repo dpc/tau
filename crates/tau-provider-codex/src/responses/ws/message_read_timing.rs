@@ -7,6 +7,8 @@ use std::time::Instant;
 /// Connection-local observation gate, independent of transport ownership.
 #[derive(Default)]
 pub(super) struct MessageReadTiming {
+    /// Separate diagnostic gate that can remain selected after terminal.
+    pub(super) reported: super::reported_timing::Tap,
     /// Odd generations enable observations; even generations are inactive.
     generation: AtomicU64,
     /// Constant-size received control-frame evidence for the active owner.
