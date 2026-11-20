@@ -10,6 +10,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -32,7 +33,19 @@ if os.environ.get("FAIL_COMMAND") in (
     sys.exit(1)
 if name == "nix" and args[:1] == ["develop"]:
     sys.exit(subprocess.call(args[2:]))
-if name == "cargo" and args[:1] == ["metadata"] and os.environ.get("STOP_METADATA"):
+if sdk_metadata := os.environ.get("SDK_METADATA"):
+    if name == "cargo" and args[:1] == ["metadata"]:
+        print(sdk_metadata)
+    elif name == "python3" and args[:1] == ["-c"]:
+        os.execv(sys.executable, [sys.executable, *args])
+    elif name == "nix" and args[:1] == ["shell"]:
+        consumer = pathlib.Path(args[-1])
+        pathlib.Path(os.environ["SDK_MANIFEST"]).write_text(
+            (consumer / "Cargo.toml").read_text()
+        )
+    else:
+        sys.exit(f"unexpected registry command: {name} {args}")
+elif name == "cargo" and args[:1] == ["metadata"] and os.environ.get("STOP_METADATA"):
     sys.exit(71)
 """
 
@@ -212,9 +225,21 @@ class Orchestration(unittest.TestCase):
                     stub = directory / "stub"
                     stub.write_text(f"#!{sys.executable}\n" + STUB)
                     stub.chmod(0o755)
-                    for command in ("python3", "cargo"):
+                    for command in ("python3", "cargo", "tar", "nix"):
                         (directory / command).symlink_to(stub)
                     trace = directory / "trace"
+                    manifest_file = directory / "consumer.toml"
+                    pins = {
+                        "actions": "1.0.0",
+                        "blocking-notify-channel": "2.0.0",
+                        "proto": "3.0.0",
+                        "client": "4.0.0",
+                        "template": "5.0.0",
+                    }
+                    sdk_metadata = {"packages": [
+                        {"name": f"dpc-tau-{name}", "version": version}
+                        for name, version in pins.items()
+                    ]}
                     result = subprocess.run(
                         ["bash", str(script), *(["--registry"] if registry else [])],
                         env={
@@ -223,6 +248,8 @@ class Orchestration(unittest.TestCase):
                             "TRACE": str(trace),
                             "FAIL_COMMAND": failure,
                             "STOP_METADATA": "1",
+                            "SDK_METADATA": json.dumps(sdk_metadata) if registry else "",
+                            "SDK_MANIFEST": str(manifest_file),
                         },
                         capture_output=True,
                         text=True,
@@ -231,7 +258,22 @@ class Orchestration(unittest.TestCase):
                     packages = ["python3", ".config/selfci/check-crates-io-packages.py"]
                     matrix = ["python3", ".config/selfci/check-build-metadata.py"]
                     metadata = ["cargo", "metadata", "--format-version", "1", "--no-deps"]
-                    expected = [metadata] if registry else [packages, matrix, metadata]
+                    if registry:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(commands[0], metadata)
+                        self.assertEqual(commands[-1][:2], ["nix", "shell"])
+                        consumer = tomllib.loads(manifest_file.read_text())
+                        self.assertNotIn("patch", consumer)
+                        for name, version in pins.items():
+                            self.assertEqual(
+                                consumer["dependencies"][f"tau-{name}"],
+                                {"package": f"dpc-tau-{name}", "version": f"={version}"},
+                            )
+                        self.assertEqual(consumer["build-dependencies"]["tau-client"], {
+                            **consumer["dependencies"]["tau-client"], "features": ["build"],
+                        })
+                        continue
+                    expected = [packages, matrix, metadata]
                     if failure == "packages":
                         expected = [packages]
                     elif failure == "metadata":

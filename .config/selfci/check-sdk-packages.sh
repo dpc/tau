@@ -53,21 +53,22 @@ print(matches[0])
   )
 done
 
-cargo package \
-  --locked \
-  --allow-dirty \
-  --no-verify \
-  "${packages[@]/#/-p}"
+if [[ "$registry_consumer" == false ]]; then
+  cargo package \
+    --locked \
+    --allow-dirty \
+    --no-verify \
+    "${packages[@]/#/-p}"
 
-mkdir "$tmp/packages"
-for package in "${packages[@]}"; do
-  version=${versions["$package"]}
-  archive="$CARGO_TARGET_DIR/package/${package}-${version}.crate"
-  test -f "$archive"
-  tar -xzf "$archive" -C "$tmp/packages"
+  mkdir "$tmp/packages"
+  for package in "${packages[@]}"; do
+    version=${versions["$package"]}
+    archive="$CARGO_TARGET_DIR/package/${package}-${version}.crate"
+    test -f "$archive"
+    tar -xzf "$archive" -C "$tmp/packages"
 
-  manifest="$tmp/packages/${package}-${version}/Cargo.toml"
-  python3 - "$package" "$manifest" <<'PY'
+    manifest="$tmp/packages/${package}-${version}/Cargo.toml"
+    python3 - "$package" "$manifest" <<'PY'
 import pathlib
 import sys
 import tomllib
@@ -131,8 +132,9 @@ if actual_internal_dependency_names != set(expected):
         f"expected exact closure {sorted(expected)!r}"
     )
 PY
-  test -f "$tmp/packages/${package}-${version}/README.md"
-done
+    test -f "$tmp/packages/${package}-${version}/README.md"
+  done
+fi
 
 mkdir -p "$tmp/consumer/src"
 cat >"$tmp/consumer/Cargo.toml" <<EOF
