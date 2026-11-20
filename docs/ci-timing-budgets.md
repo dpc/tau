@@ -15,8 +15,8 @@ behavior, not `nix flake check`. Tests of the checkers themselves are opt-in:
 TAU_CI_TEST_INFRA=1 selfci check --candidate <change-id>
 ```
 
-Use this only when changing test infrastructure: ast-grep rules and suppression
-checks, field/line limit checkers, package literal-include parser fixtures, or
+Use this only when changing test infrastructure: ast-grep rule and path-filter
+tests, field/line limit checkers, package literal-include parser fixtures, or
 SelfCI routing. `TAU_CI_FULL=true` does not enable these fixture/selftests.
 Actual source enforcement remains unconditional.
 

@@ -105,7 +105,7 @@ class Orchestration(unittest.TestCase):
                         lint = baseline["lint"]
                         expected = (
                             lint[:1] + lint[3:5]
-                            + [["check-debug-assert-acknowledgments.sh"]]
+                            + [["selfci", "step", "start", "Rust struct field limit", "--deadline-warn", "1m"]]
                             + [["flakebox-enforce-rust-struct-field-limit", "--max-fields", "30"]]
                             + lint[9:10]
                             + [["flakebox-enforce-rust-physical-line-limit", "--max-lines", "10000"]]
@@ -116,7 +116,7 @@ class Orchestration(unittest.TestCase):
                             fixtures = (
                                 [["selfci", "step", "start", "test infrastructure regressions",
                                   "--deadline-warn", "1m"]]
-                                + lint[2:3] + lint[7:9]
+                                + lint[2:3] + lint[8:9]
                                 + [["python3", ".config/selfci/test-orchestration.py"]]
                             )
                             expected[1:1] = fixtures

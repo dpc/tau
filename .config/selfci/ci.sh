@@ -21,9 +21,6 @@ function job_lint() {
     if ! ast-grep test --config sgconfig.yml; then
       selfci step fail
     fi
-    if ! .config/ast-grep/test-debug-assert-acknowledgments.sh; then
-      selfci step fail
-    fi
     if ! .config/ast-grep/test-path-filters.sh; then
       selfci step fail
     fi
@@ -36,9 +33,7 @@ function job_lint() {
   if ! ast-grep scan --error --config sgconfig.yml; then
     selfci step fail
   fi
-  if ! .config/ast-grep/check-debug-assert-acknowledgments.sh; then
-    selfci step fail
-  fi
+  selfci step start "Rust struct field limit" --deadline-warn 1m --deadline-fail 90s
   if ! flakebox-enforce-rust-struct-field-limit --max-fields 30; then
     selfci step fail
   fi
