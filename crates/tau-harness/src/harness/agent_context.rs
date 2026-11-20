@@ -25,6 +25,31 @@ pub(crate) struct AgentContextStore {
 }
 
 impl AgentContextStore {
+    /// Read a shell's correlated declaration without deriving its identity from
+    /// the contributor-supplied payload.
+    pub(super) fn workdir(
+        &self,
+        agent: &tau_proto::AgentId,
+        source: &tau_proto::ConnectionId,
+        tool: &tau_proto::ToolName,
+    ) -> Option<tau_proto::ShellWorkdirContext> {
+        let contribution = self.by_agent.get(agent)?.get("workdir")?.get(source)?;
+        let value = &contribution.value.0;
+        Some(tau_proto::ShellWorkdirContext {
+            publisher: contribution.extension_name.clone(),
+            tool: tool.to_string(),
+            path: value.get("path")?.as_str()?.to_owned(),
+            status: value.get("status")?.as_str()?.to_owned(),
+        })
+    }
+
+    /// Avoid resolving a capability surface when no shell contributed state.
+    pub(super) fn has_workdirs(&self, agent: &tau_proto::AgentId) -> bool {
+        self.by_agent
+            .get(agent)
+            .is_some_and(|keys| keys.contains_key("workdir"))
+    }
+
     /// Store or replace one contributor's value for an agent context key.
     pub(crate) fn publish(
         &mut self,

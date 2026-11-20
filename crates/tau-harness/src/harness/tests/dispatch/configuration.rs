@@ -118,7 +118,7 @@ fn configured_role_group_reaches_fragment_and_system_template_contexts() {
         .system_prompt_templates
         .insert(
             "role-group-test".to_owned(),
-            "SYSTEM {{role.group}}/{{role.name}} {{#each prompt_fragments}}{{content}}{{/each}}"
+            "SYSTEM {{role.group}}/{{role.name}} {{#each prompt_fragments}}{{#if (eq name \"role-group-fragment\")}}{{content}}{{/if}}{{/each}}"
                 .to_owned(),
         );
 

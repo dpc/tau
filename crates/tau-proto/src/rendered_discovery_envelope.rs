@@ -14,6 +14,8 @@ pub struct RenderedDiscoveryEnvelope {
 /// Source information useful when presenting a rendered discovery envelope.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DiscoveryEnvelopeSource {
+    /// Current per-agent state reported by one configured shell.
+    ShellWorkdir,
     /// Skill advertisements grouped by authority.
     Skills,
     /// Instructions from one canonical AGENTS.md source.

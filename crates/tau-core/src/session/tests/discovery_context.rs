@@ -13,6 +13,12 @@ fn discovery_delivery(identity: &str, content: &str) -> tau_proto::DiscoveryCont
         content: content.to_owned(),
     };
     tau_proto::DiscoveryContextDelivery {
+        workdirs: vec![tau_proto::ShellWorkdirContext {
+            publisher: "local-shell".into(),
+            tool: "workdir".into(),
+            path: format!("/{content}"),
+            status: "available".into(),
+        }],
         scope: vec![item.reference()],
         items: vec![item],
         updated: Vec::new(),

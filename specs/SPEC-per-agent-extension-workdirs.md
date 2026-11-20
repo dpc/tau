@@ -52,8 +52,12 @@ instance's remembered persistent path. Sibling calls in one provider batch have
 no causal ordering, so a persistent setter must complete before a dependent
 call in a later turn.
 
-Dynamic prompt context reports only the current path/status associated with the
-visible default or configured tool prefix. It does not enumerate configured
+At the first writable inference, passive ToolData reports each visible shell's
+path and status before any discovery advertisements. Later inferences append
+only states that differ from the last surviving receipt for that agent and
+instance; returning from B to A therefore reports A again. An opaque summary
+does not count as a receipt. The static guidance does not contain the paths.
+The update identifies the visible workdir tool. It does not enumerate configured
 instance identities or repeat tool discovery. When the effective role/model hides
 the workdir capability, its shell-workdir guidance is also absent. The guidance
 explains that each visible shell family has independent state, that a setter

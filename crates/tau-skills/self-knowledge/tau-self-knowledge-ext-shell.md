@@ -70,6 +70,8 @@ Set the matching instance's `workdir` to the project root before project work.
 Run dependent calls in a later tool turn after success: sibling calls have no
 workdir-first ordering. Each instance has independent, inheritable/restored
 per-agent state (`ext_core-shell_cwd` for the built-in instance).
+The harness includes each visible instance's remembered cwd as early tool
+data, then reports changes without repeating the path in system instructions.
 
 Every call snapshots its cwd at admission, including queued/lock-waiting calls.
 Call-local overrides never change persistent state. Stale paths fail closed;

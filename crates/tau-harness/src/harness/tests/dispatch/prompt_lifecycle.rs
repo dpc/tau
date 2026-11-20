@@ -3890,8 +3890,9 @@ fn eager_initial_prompt_waits_for_agent_context_before_strict_render() {
 
     let prompt = read_nth_prompt_created(&h, 0);
     assert_eq!(prompt.ctx_id.as_deref(), Some("prompt-context-race"));
-    assert!(prompt.system_prompt.contains("/srv/context-ready"));
+    assert!(!prompt.system_prompt.contains("/srv/context-ready"));
     let context = serde_json::to_string(&prompt.context).expect("serialize provider context");
+    assert!(context.contains(">/srv/context-ready</workdir>"));
     for message in ["later durable message wake", "second durable message wake"] {
         assert_eq!(context.match_indices(message).count(), 1);
     }

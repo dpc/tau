@@ -235,6 +235,7 @@ impl Transcript<'_> {
     ) -> Result<(), ArtifactError> {
         for envelope in delivery.described_envelopes() {
             let kind = match envelope.source {
+                tau_proto::DiscoveryEnvelopeSource::ShellWorkdir => "shell workdir".to_owned(),
                 tau_proto::DiscoveryEnvelopeSource::Skills => "skills".to_owned(),
                 tau_proto::DiscoveryEnvelopeSource::AgentsMd { path } => {
                     format!("agents_md path={}", metadata_value(&path)?)

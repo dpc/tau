@@ -181,10 +181,9 @@ The extension-level `shell.workdir` fragment is prompt-visible only when the
 effective snapshot contains a tool tagged `shell:workdir`. This keeps persistent
 workdir guidance aligned with role, model, and global tool hiding. The existing
 cross-source collision rule still emits at most one copy when several shell
-instances publish the shared fragment. Workdir context contributions are also
-filtered to the connections that own an effective `shell:workdir` tool, so
-hiding one prefixed instance does not expose its path through another instance's
-shared fragment.
+instances publish the shared static fragment. Only connections that own an
+effective `shell:workdir` tool contribute their current state to passive ToolData.
+Hiding one prefixed instance does not expose its path through another.
 
 The built-in available-agent-roles-for-`agent_start` catalog is prompt-visible
 only when the effective snapshot contains `agent_start`. It applies across role

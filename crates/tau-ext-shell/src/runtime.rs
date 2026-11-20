@@ -17,11 +17,10 @@ use tracing::debug;
 
 use super::{
     DiscoverySourcePolicy, UiShellScheduleContext, UiShellShutdownGenerationCounter,
-    apply_started_cwd_metadata, apply_working_directory, cwd_context_event, cwd_notice_event,
-    dir_lock_tool_spec, dispatch_action_invoke, dispatch_session_agent_loaded,
-    dispatch_session_started, invalid_cwd_context_event, is_shell_tool, schedule_tool_started,
-    schedule_ui_shell_command, send_identity_failure, send_ui_shell_saturated_failure,
-    with_lock_wait_duration,
+    apply_started_cwd_metadata, apply_working_directory, cwd_context_event, dir_lock_tool_spec,
+    dispatch_action_invoke, dispatch_session_agent_loaded, dispatch_session_started,
+    invalid_cwd_context_event, is_shell_tool, schedule_tool_started, schedule_ui_shell_command,
+    send_identity_failure, send_ui_shell_saturated_failure, with_lock_wait_duration,
 };
 use crate::Output;
 use crate::artifact_transfer::ArtifactTransferManager;
@@ -477,12 +476,6 @@ impl ShellRuntime {
         let pending_workdir =
             self.cwd_state
                 .committed_pending_workdir_result(&agent_id, &cwd, mutation_id);
-        if pending_workdir.is_some() {
-            let _ = self.tx.send(HarnessInputMessage::emit(cwd_notice_event(
-                agent_id.clone(),
-                &cwd,
-            )));
-        }
         // Loaded agents settle only after the correlated replacement is
         // durable. The old direct path remains for standalone
         // fixture/tool lifecycles.

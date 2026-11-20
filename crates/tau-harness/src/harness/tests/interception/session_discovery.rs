@@ -790,6 +790,7 @@ fn agents_display_paths_preserve_canonical_identity_and_prompt() {
     );
     let items = crate::prompt::discovery_context_items(&[], files);
     let prompt = tau_proto::DiscoveryContextDelivery {
+        workdirs: vec![],
         scope: items
             .iter()
             .map(tau_proto::DiscoveryContextItem::reference)

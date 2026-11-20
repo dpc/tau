@@ -210,10 +210,11 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
     register_discovery_test_provider(&mut h, "one");
-    h.tool_routing.registry.register(
-        &crate::test_connection_id("one"),
-        shared_test_tool_spec("workdir"),
-    );
+    let mut setter = shared_test_tool_spec("workdir");
+    setter.tags.push(tau_proto::ToolTag::new("shell:workdir"));
+    h.tool_routing
+        .registry
+        .register(&crate::test_connection_id("one"), setter);
     h.tool_routing.registry.register(
         &crate::test_connection_id("one"),
         shared_test_tool_spec("other"),
@@ -227,9 +228,49 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
     let mut edited = old.clone();
     edited.description = "edited advertisement at the same identity".to_owned();
     initialize_source(&mut h, &agent, "one", user.clone(), old.clone());
+    let declare_workdir = |h: &mut Harness, path: &str| {
+        h.prompt_coordination
+            .context_discovery
+            .agent_context
+            .publish(
+                agent.clone(),
+                tau_proto::AgentContextKey::new("workdir"),
+                crate::test_connection_id("one"),
+                "one".into(),
+                tau_proto::AgentContextValue(
+                    serde_json::json!({"path": path, "status": "available"}),
+                ),
+            );
+    };
+    declare_workdir(&mut h, "/project-a");
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("move directories".to_owned()))
         .expect("initial");
     let mut prompt = read_nth_prompt_created(&h, 0);
+    let initial = prompt.context.flatten_iter().collect::<Vec<_>>();
+    let first_state = initial.iter().position(|item| matches!(item,
+        tau_proto::ContextItem::Message(m) if m.role == tau_proto::ContextRole::ToolData &&
+        matches!(&m.content[..], [tau_proto::ContentPart::Text {text}] if text.ends_with(">/project-a</workdir>"))));
+    assert!(
+        first_state.is_some_and(|index| index <= 1),
+        "initial workdir precedes catalog: {initial:?}"
+    );
+    assert!(!prompt.system_prompt.contains("/project-a"));
+    // A preference change during the tool round must not replace the model
+    // that owns its continuation or hide that owner's visible shell state.
+    let other = tau_proto::ModelId::from("test/no-tools");
+    let mut info = h.provider_runtime.model_info[&prompt.model].clone();
+    info.id = other.clone();
+    info.supported_tool_types.clear();
+    h.provider_runtime.model_info.insert(other.clone(), info);
+    let route = h.provider_runtime.model_routes[&prompt.model].clone();
+    h.provider_runtime.model_routes.insert(other.clone(), route);
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .identity
+        .model_override = Some(other);
     for (index, project) in [new, old.clone(), old.clone(), edited, old.clone(), old]
         .into_iter()
         .enumerate()
@@ -244,7 +285,13 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
         );
         h.handle_provider_response_finished(response)
             .expect("parallel tool round");
-        let revision = commit_cwd(&mut h, &agent, "one", &format!("move-{index}"));
+        let path = if index == 0 {
+            "/project-b"
+        } else {
+            "/project-a"
+        };
+        let revision = commit_cwd(&mut h, &agent, "one", path);
+        declare_workdir(&mut h, path);
         refresh_reply(&mut h, &agent, "one", revision, vec![user.clone(), project]);
         assert_eq!(
             prompt_created_count(&h),
@@ -304,9 +351,15 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
                 assert_eq!(delivery.items.len(), 1);
                 assert_eq!(delivery.items[0].identity, "skill:new");
             }
-            1 | 2 => assert_eq!(deliveries.len(), 2),
-            3 => {
+            1 | 2 => {
                 assert_eq!(deliveries.len(), 3);
+                assert!(
+                    delivery.items.is_empty(),
+                    "a return without catalog edits sends only the cwd"
+                );
+            }
+            3 => {
+                assert_eq!(deliveries.len(), 4);
                 assert_eq!(delivery.items.len(), 1);
                 assert_eq!(delivery.items[0].identity, "skill:old");
                 assert_eq!(
@@ -321,7 +374,7 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
                 );
             }
             4 => {
-                assert_eq!(deliveries.len(), 4);
+                assert_eq!(deliveries.len(), 5);
                 assert_eq!(
                     delivery.items.len(),
                     1,
@@ -330,10 +383,19 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
                 assert_eq!(delivery.updated, vec!["skill:old"]);
                 assert!(!delivery.render().contains("edited advertisement"));
             }
-            5 => assert_eq!(deliveries.len(), 4),
+            5 => assert_eq!(deliveries.len(), 5),
             other => panic!("unexpected discovery delivery: {other:?}"),
         }
-        if matches!(index, 0 | 3 | 4) {
+        let paths = deliveries
+            .iter()
+            .flat_map(|d| &d.workdirs)
+            .map(|w| w.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            &["/project-a", "/project-b", "/project-a"][..if index == 0 { 2 } else { 3 }]
+        );
+        if matches!(index, 0 | 1 | 3 | 4) {
             let blocks = &prompt.context.blocks;
             assert!(matches!(
                 blocks.last(),
@@ -368,6 +430,6 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
     );
     assert_eq!(events.iter().filter(|event| matches!(
         event, Event::AgentUserMessageInjected(injected) if injected.discovery_context.is_some()
-    )).count(), 4);
+    )).count(), 5);
     h.shutdown().expect("shutdown");
 }

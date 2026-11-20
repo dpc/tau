@@ -175,6 +175,7 @@ fn write_discovery(
     agents_md: bool,
 ) -> Result<(), CliError> {
     let prefix = if agents_md { "agents:" } else { "skill:" };
+    delivery.workdirs.clear();
     delivery
         .items
         .retain(|item| item.identity.starts_with(prefix));

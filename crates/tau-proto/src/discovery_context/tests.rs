@@ -22,6 +22,7 @@ fn discovery_envelopes_are_compact_separate_and_escaped() {
     })
     .to_vec();
     let delivery = DiscoveryContextDelivery {
+        workdirs: vec![],
         scope: items.iter().map(DiscoveryContextItem::reference).collect(),
         items,
         updated: vec![

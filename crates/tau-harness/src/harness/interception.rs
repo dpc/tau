@@ -2529,6 +2529,17 @@ impl Harness {
         if self.try_start_queued_ui_compaction(cid) {
             return;
         }
+        // A direct post-tool continuation can bypass the idle queue. When it
+        // owes shell state, let that queue retain the dispatch until the
+        // passive receipt commits; an interceptor may park publication.
+        if self
+            .writable_discovery_delta(cid)
+            .is_some_and(|delta| !delta.workdirs.is_empty())
+        {
+            self.defer_prompt_dispatch(cid.clone());
+            self.drain_publish_idle_dispatches();
+            return;
+        }
         self.checkpoint_or_send_prompt(cid, None);
     }
 

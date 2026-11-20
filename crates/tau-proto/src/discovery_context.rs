@@ -41,6 +41,10 @@ impl DiscoveryContextItem {
 /// One passive discovery update, delivered within an existing agent turn.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DiscoveryContextDelivery {
+    /// Shell state newly visible at this inference, independent of file
+    /// discovery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workdirs: Vec<ShellWorkdirContext>,
     /// Complete current applicability, including references to earlier text.
     pub scope: Vec<DiscoveryContextVersion>,
     /// New or changed items relative to their latest surviving delivery.
@@ -48,6 +52,20 @@ pub struct DiscoveryContextDelivery {
     /// Item identities that replace previously delivered content.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub updated: Vec<String>,
+}
+
+/// Remembered cwd of one configured shell instance, never a call-local
+/// override.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ShellWorkdirContext {
+    /// Authenticated configured extension identity, stable across reconnects.
+    pub publisher: String,
+    /// Effective tool name identifying this shell instance to the model.
+    pub tool: String,
+    /// Path as reported by the correlated context declaration.
+    pub path: String,
+    /// Shell-reported availability, including invalid remembered metadata.
+    pub status: String,
 }
 
 impl DiscoveryContextDelivery {
@@ -93,6 +111,24 @@ impl DiscoveryContextDelivery {
         use crate::{DiscoveryEnvelopeSource, RenderedDiscoveryEnvelope};
 
         let mut envelopes = Vec::new();
+        for workdir in &self.workdirs {
+            let text = crate::WORKDIR_PAYLOAD_ENVELOPE
+                .render_attributed(
+                    &[
+                        ("tool", workdir.tool.clone()),
+                        ("status", workdir.status.clone()),
+                    ],
+                    &crate::visible_escape_metadata(&workdir.path),
+                )
+                .expect("workdir fields follow the shared registry");
+            envelopes.push(RenderedDiscoveryEnvelope {
+                authority: crate::ContextAuthority::ToolData,
+                source: DiscoveryEnvelopeSource::ShellWorkdir,
+                // The configured identity keys receipts, but only the visible
+                // tool alias belongs in model context.
+                text: crate::WORKDIR_PAYLOAD_ENVELOPE.with_time(text, time),
+            });
+        }
         for authority in [
             crate::ContextAuthority::System,
             crate::ContextAuthority::User,

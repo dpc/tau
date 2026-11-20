@@ -3596,12 +3596,14 @@ impl FakeState {
         if !context.contains(&format!("before:{nonce}")) {
             return Err(self.mismatch(cursor, "resumed provider context lacks old sentinel"));
         }
-        let workdirs = prompt
-            .system_prompt
-            .lines()
-            .filter(|line| line.starts_with("- default shell tools (`workdir`):"))
-            .collect::<Vec<_>>();
-        if workdirs.len() != 1 || !workdirs[0].contains("/shell-base/project") {
+        let restored_workdirs = prompt.context.flatten_iter().filter(|item| matches!(
+            item, ContextItem::Message(message)
+                if message.role == ContextRole::ToolData && message.content.iter().any(|part|
+                    matches!(part, ContentPart::Text { text }
+                        if tau_proto::WORKDIR_PAYLOAD_ENVELOPE.matches_whole(text)
+                            && text.contains("tool=\"workdir\" status=\"available\"") && text.ends_with("/shell-base/project</workdir>")))
+        )).count();
+        if restored_workdirs != 1 || prompt.system_prompt.contains("/shell-base/project") {
             return Err(self.mismatch(
                 cursor,
                 "resumed provider context lacks restored core-shell workdir",

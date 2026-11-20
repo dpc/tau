@@ -13,11 +13,22 @@ impl Harness {
             .session_runtime
             .agent_store
             .agent(agent.identity.agent_id.as_deref()?)?;
-        let current = &tree.initialization_context()?.discovery_items;
+        let current = tree
+            .initialization_context()
+            .map_or(&[][..], |init| init.discovery_items.as_slice());
         let receipts = tree.discovery_context_receipts(agent.identity.head);
-        if current.is_empty() && receipts.is_empty() {
-            return None;
-        }
+        let workdirs = self
+            .workdirs_for_inference(cid, agent)
+            .into_iter()
+            .filter(|current| {
+                receipts
+                    .iter()
+                    .rev()
+                    .flat_map(|r| &r.workdirs)
+                    .find(|seen| seen.publisher == current.publisher)
+                    != Some(current)
+            })
+            .collect::<Vec<_>>();
         let scope = current
             .iter()
             .map(tau_proto::DiscoveryContextItem::reference)
@@ -38,20 +49,74 @@ impl Harness {
             }
             items.push(item.clone());
         }
-        if items.is_empty() {
+        if items.is_empty() && workdirs.is_empty() {
             return None;
         }
         Some(tau_proto::DiscoveryContextDelivery {
+            workdirs,
             scope,
             items,
             updated,
         })
     }
 
-    /// Append passive guidance immediately before an already-authorized
-    /// inference. The existing activation remains its sole wake and
-    /// dispatch owner.
-    pub(super) fn deliver_discovery_for_activation(&mut self, cid: &AgentId) -> bool {
+    fn workdirs_for_inference(
+        &self,
+        cid: &AgentId,
+        agent: &Agent,
+    ) -> Vec<tau_proto::ShellWorkdirContext> {
+        let Some(id) = agent.identity.agent_id.as_ref() else {
+            return Vec::new();
+        };
+        let store = &self.prompt_coordination.context_discovery.agent_context;
+        if !store.has_workdirs(id) || Self::agent_uses_non_tool_prompt_surface(agent) {
+            return Vec::new();
+        }
+        let role = self.role_name_for_agent(agent);
+        let Ok(owner) = self.select_inference_dispatch(cid, None) else {
+            return Vec::new();
+        };
+        let specs = self.gather_effective_tool_specs_for_role_model(&role, Some(&owner.model));
+        self.visible_shell_workdirs(id, &specs)
+    }
+
+    /// Match correlated cwd declarations to the capability surface of this
+    /// agent.
+    pub(super) fn visible_shell_workdirs(
+        &self,
+        id: &tau_proto::AgentId,
+        specs: &[tau_proto::ToolSpec],
+    ) -> Vec<tau_proto::ShellWorkdirContext> {
+        let store = &self.prompt_coordination.context_discovery.agent_context;
+        let mut workdirs = Vec::new();
+        for spec in specs {
+            if !spec.tags.iter().any(|t| t.as_str() == "shell:workdir")
+                || !self.tool_identity_is_authorized(&spec.name, Some(id))
+            {
+                continue;
+            }
+            if let Some(provider) = self
+                .tool_routing
+                .registry
+                .resolve_provider(spec.name.as_str())
+                && let Some(workdir) = store.workdir(
+                    id,
+                    &provider.connection_id,
+                    self.tool_model_visible_name(spec),
+                )
+            {
+                workdirs.push(workdir);
+            }
+        }
+        workdirs.sort_by(|a, b| a.publisher.cmp(&b.publisher));
+        workdirs
+    }
+
+    /// Only a writable checkpoint can accept new chronological items.
+    pub(super) fn writable_discovery_delta(
+        &self,
+        cid: &AgentId,
+    ) -> Option<tau_proto::DiscoveryContextDelivery> {
         if self
             .runtime_io
             .publication
@@ -76,9 +141,16 @@ impl Harness {
             // through cut. Its original discovery was admitted
             // before that checkpoint. New discovery can join
             // its next writable continuation, never invalidate that cut.
-            return false;
+            return None;
         }
-        let Some(delivery) = self.discovery_context_delta(cid) else {
+        self.discovery_context_delta(cid)
+    }
+
+    /// Append passive guidance immediately before an already-authorized
+    /// inference. The existing activation remains its sole wake and dispatch
+    /// owner.
+    pub(super) fn deliver_discovery_for_activation(&mut self, cid: &AgentId) -> bool {
+        let Some(delivery) = self.writable_discovery_delta(cid) else {
             return false;
         };
         let Some(agent_id) = self

@@ -32,6 +32,7 @@ classification, not a new permission system.
 | `compaction_result` | ToolData describing the result |
 | Generated local summary | ToolData, retaining exact accepted narrative bytes and typed summary provenance |
 | `extension_output` | ToolData for passive extension output or explicit Data requests; System for explicit Notice requests |
+| `workdir` | ToolData reporting a visible shell's remembered cwd and availability |
 | `tool_output`, `tau_background_result` | ToolData, regardless of activation or deferred delivery |
 | Native foreground, placeholder and `wait` results | ToolData with valid native call linkage; no extra envelope |
 | `tau_internal` | Explicit producer-selected span authority, independent of presentation |

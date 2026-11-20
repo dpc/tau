@@ -678,7 +678,7 @@ fn relative_path_tools_use_admission_workdir() {
 
 /// A setter remains pending until the requested canonical value is committed.
 #[test]
-fn workdir_setter_waits_for_committed_metadata_before_notice_and_result() {
+fn workdir_setter_waits_for_committed_metadata_without_a_separate_notice() {
     let temp = TempDir::new().expect("tempdir");
     let start = temp.path().join("start");
     let next = temp.path().join("next");
@@ -731,12 +731,6 @@ fn workdir_setter_waits_for_committed_metadata_before_notice_and_result() {
         .expect("commit cwd");
     writer.flush().expect("flush commit");
 
-    let notice = reader.read_event().expect("read notice").expect("notice");
-    let Event::AgentUserMessageInjected(notice) = notice else {
-        panic!("expected cwd notice");
-    };
-    assert_eq!(notice.agent_id, agent_id);
-    assert!(notice.text.contains(next.to_str().expect("utf8 next")));
     let result = reader.read_event().expect("read result").expect("result");
     assert!(
         matches!(result, Event::ToolResult(result) if result.call_id.as_str() == "call-cd-order")
@@ -823,7 +817,6 @@ fn overlapping_same_agent_workdir_setter_is_rejected_until_first_commit() {
         .write_event(&Event::AgentMetadataSet(first_metadata))
         .expect("commit first cwd");
     writer.flush().expect("flush commit");
-    let _ = reader.read_event().expect("read notice").expect("notice");
     let result = reader.read_event().expect("read result").expect("result");
     assert!(
         matches!(result, Event::ToolResult(result) if result.call_id.as_str() == "call-cd-one")
@@ -3289,7 +3282,7 @@ fn startup_registers_shell_workdir_prompt_fragment() {
                     tau_proto::PromptPriority::new(900)
                 );
                 assert!(
-                    publish
+                    !publish
                         .fragment
                         .template
                         .as_str()
@@ -3301,7 +3294,6 @@ fn startup_registers_shell_workdir_prompt_fragment() {
                 assert!(template.contains("direnv exec ."));
                 assert!(template.contains("later tool turn"));
                 assert!(template.contains("sibling calls have no workdir-first ordering"));
-                assert!(template.contains("{{value.label}}_workdir"));
                 assert!(
                     !template.contains("### Shell command allowlist"),
                     "disabled enforcement must leave the established fragment unchanged"

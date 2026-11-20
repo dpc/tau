@@ -6385,7 +6385,7 @@ fn shell_workdir_prompt_guides_one_default_instance() {
 
     let prompt = render_shell_workdir_prompt(&h, &agent_id);
     assert!(prompt.contains("### Shell workdirs"));
-    assert!(prompt.contains("default shell tools (`workdir`): `/srv/project` [available]"));
+    assert!(!prompt.contains("/srv/project"));
     assert!(prompt.contains("there is no global shell cwd"));
     assert!(prompt.contains("project root before project work"));
     assert!(prompt.contains("configured directory-scoped wrappers"));
@@ -6441,9 +6441,18 @@ fn shell_workdir_prompt_renders_prefixed_instances_independently() {
     let prompt = render_shell_workdir_prompt(&h, &agent_id);
     assert_eq!(prompt.matches("### Shell workdirs").count(), 1);
     assert_eq!(prompt.matches("there is no global shell cwd").count(), 1);
-    assert!(prompt.contains("default shell tools (`workdir`): `/srv/default-project` [available]"));
-    assert!(
-        prompt.contains("`prod_*` shell tools (`prod_workdir`): `/srv/prod-project` [available]")
+    assert!(!prompt.contains("/srv/default-project"));
+    assert!(!prompt.contains("/srv/prod-project"));
+    let specs = h.gather_effective_tool_specs_for_role_model(&h.config.selected_role, None);
+    let dirs = h.visible_shell_workdirs(&agent_id, &specs);
+    assert_eq!(dirs.len(), 2);
+    assert_eq!(
+        (&*dirs[0].tool, &*dirs[0].path),
+        ("workdir", "/srv/default-project")
+    );
+    assert_eq!(
+        (&*dirs[1].tool, &*dirs[1].path),
+        ("prod_workdir", "/srv/prod-project")
     );
 
     h.config
@@ -6454,7 +6463,8 @@ fn shell_workdir_prompt_renders_prefixed_instances_independently() {
         .push(ToolName::new("prod_workdir"));
     let prompt = render_shell_workdir_prompt(&h, &agent_id);
     assert_eq!(prompt.matches("### Shell workdirs").count(), 1);
-    assert!(prompt.contains("/srv/default-project"));
+    let specs = h.gather_effective_tool_specs_for_role_model(&h.config.selected_role, None);
+    assert_eq!(h.visible_shell_workdirs(&agent_id, &specs), dirs[..1]);
     assert!(!prompt.contains("/srv/prod-project"));
 }
 
@@ -6513,9 +6523,11 @@ fn shell_workdir_prompt_marks_unavailable_state() {
         "unavailable",
     );
 
-    let prompt = render_shell_workdir_prompt(&h, &agent_id);
-    assert!(
-        prompt.contains("default shell tools (`workdir`): `/srv/missing-project` [unavailable]")
+    let specs = h.gather_effective_tool_specs_for_role_model(&h.config.selected_role, None);
+    let dirs = h.visible_shell_workdirs(&agent_id, &specs);
+    assert_eq!(
+        (&*dirs[0].path, &*dirs[0].status),
+        ("/srv/missing-project", "unavailable")
     );
 }
 

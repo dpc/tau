@@ -2852,16 +2852,6 @@ fn invalid_cwd_context_event(
     })
 }
 
-fn cwd_notice_event(agent_id: tau_proto::AgentId, cwd: &Path) -> Event {
-    Event::AgentUserMessageInjected(tau_proto::AgentUserMessageInjected {
-        discovery_context: None,
-        inference_activation: false,
-        agent_id,
-        text: format!("Your working directory changed to {}.", cwd.display()),
-        message_class: tau_proto::PromptMessageClass::Internal,
-    })
-}
-
 fn is_shell_tool(name: &str) -> bool {
     matches!(
         name,
@@ -3036,17 +3026,14 @@ fn agent_discovery_message(
 
 fn shell_workdir_prompt_fragment(shell: &config::ShellConfig) -> PromptFragment {
     let mut template = String::from(
-        "{{#if agent_context.workdir}}### Shell workdirs\n\nEach shell extension instance \
+        "### Shell workdirs\n\nEach shell extension instance \
          has its own persistent workdir; there is no global shell cwd.\n\
-         {{#each agent_context.workdir}}- {{#if (eq value.label \"default\")}}default shell \
-         tools (`workdir`){{else}}`{{value.label}}_*` shell tools \
-         (`{{value.label}}_workdir`){{/if}}: `{{value.path}}` \
-         [{{value.status}}]\n{{/each}}\nNormally set the matching workdir tool to the project \
+         Normally set the matching workdir tool to the project \
          root before project work. It sets the cwd/base for later shell and filesystem calls \
          in that same instance. The cwd can select configured directory-scoped wrappers, \
          notably `direnv exec .`, and affect other cwd-sensitive wrappers/tools. After \
          changing it, make dependent calls only in a later tool turn after success; sibling \
-         calls have no workdir-first ordering.{{/if}}",
+         calls have no workdir-first ordering.",
     );
     if let Some(allowlist) = shell.allowlist_prompt_fragment() {
         template.push_str(&allowlist);

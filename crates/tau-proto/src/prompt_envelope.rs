@@ -676,6 +676,16 @@ pub const DISCOVERY_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = semantic_famil
 pub const SKILLS_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope =
     semantic_family("skills", "<skills>", "</skills>", "&lt;/skills&gt;");
 
+/// Current remembered cwd of a visible shell tool, not a command or file scan.
+pub const WORKDIR_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayloadEnvelope {
+    name: "workdir",
+    opening: PayloadEnvelopeOpening::Attributed("<workdir "),
+    ordered_attributes: &["tool", "status"],
+    exact_close: "</workdir>",
+    visible_close: "&lt;/workdir&gt;",
+    carrier: PayloadEnvelopeCarrier::GenericUserText,
+};
+
 /// One discovered instruction file, optionally replacing earlier instructions.
 pub const AGENTS_MD_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayloadEnvelope {
     name: "agents_md",
@@ -693,6 +703,7 @@ pub const fn registered_payload_envelopes() -> &'static [RegisteredPayloadEnvelo
         EXTENSION_OUTPUT_PAYLOAD_ENVELOPE,
         DISCOVERY_PAYLOAD_ENVELOPE,
         SKILLS_PAYLOAD_ENVELOPE,
+        WORKDIR_PAYLOAD_ENVELOPE,
         AGENTS_MD_PAYLOAD_ENVELOPE,
         SEMANTIC_PAYLOAD_ENVELOPES[0],
         SEMANTIC_PAYLOAD_ENVELOPES[1],

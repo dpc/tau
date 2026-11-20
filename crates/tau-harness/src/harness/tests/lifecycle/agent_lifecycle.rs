@@ -65,6 +65,7 @@ fn agents_context_is_injected_when_agent_is_created() {
                 );
                 Some(
                     tau_proto::DiscoveryContextDelivery {
+                        workdirs: vec![],
                         scope: context
                             .discovery_items
                             .iter()

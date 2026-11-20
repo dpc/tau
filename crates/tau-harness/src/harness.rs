@@ -2211,7 +2211,8 @@ where
                 !matches!(item, ContextItem::Message(message)
                     if message.role == ContextRole::ToolData
                         && matches!(message.content.first(), Some(ContentPart::Text { text })
-                            if tau_proto::TAU_TOOL_OUTPUT_PAYLOAD_ENVELOPE.matches_whole(text)))
+                            if tau_proto::TAU_TOOL_OUTPUT_PAYLOAD_ENVELOPE.matches_whole(text)
+                                || tau_proto::WORKDIR_PAYLOAD_ENVELOPE.matches_whole(text)))
             });
             if let Some(ContextItem::ToolResult(result)) = last_command_item {
                 let text = result.output.render();
@@ -2266,6 +2267,7 @@ where
                                 if tau_proto::DISCOVERY_PAYLOAD_ENVELOPE.matches_whole(text)
                                     || tau_proto::TAU_DISCOVERY_PAYLOAD_ENVELOPE.matches_whole(text)
                                     || tau_proto::SKILLS_PAYLOAD_ENVELOPE.matches_whole(text)
+                                    || tau_proto::WORKDIR_PAYLOAD_ENVELOPE.matches_whole(text)
                                     || tau_proto::AGENTS_MD_PAYLOAD_ENVELOPE.matches_whole(text))
                             {
                                 return None;
