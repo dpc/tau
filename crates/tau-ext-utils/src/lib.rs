@@ -2258,7 +2258,7 @@ fn papercut_tool_spec() -> ToolSpec {
         provider_scope: None,
         name: tau_proto::ToolName::new(PAPERCUT_TOOL_NAME),
         model_visible_name: None,
-        description: Some(PAPERCUT_MODEL_GUIDANCE.to_owned()),
+        description: Some("Append a report to the local papercut log.".to_owned()),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
