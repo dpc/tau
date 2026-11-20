@@ -96,7 +96,7 @@ class Orchestration(unittest.TestCase):
                     elif job == "cargo":
                         expected = cargo[2:4] + cargo[6:8] + cargo[10:]
                         if full:
-                            expected += [
+                            expected += duplicates + [
                                 ["selfci", "step", "start", "Nix cargo-crap checks",
                                  "--deadline-warn", "1m"],
                                 ["nix", "build", "-L",
@@ -110,7 +110,7 @@ class Orchestration(unittest.TestCase):
                             + [["flakebox-enforce-rust-struct-field-limit", "--max-fields", "30"]]
                             + lint[9:10]
                             + [["flakebox-enforce-rust-physical-line-limit", "--max-lines", "10000"]]
-                            + lint[14:] + duplicates
+                            + lint[14:]
                         )
                         expected[2] = ["ast-grep", "scan", "--error", "--config", "sgconfig.yml"]
                         start = expected.index(
@@ -146,13 +146,17 @@ class Orchestration(unittest.TestCase):
                         routing.append(command)
                     self.assertEqual(routing, expected)
 
+    def test_duplicate_inventory_failure(self):
+        result, trace = run_job("cargo", True, "duplicates")
+        self.assertEqual(trace.count(["selfci", "step", "fail"]), 1)
+
     def test_lint_build_failures(self):
-        for full, failure in product((False, True), ("duplicates", "diagnostics")):
-            with self.subTest(full=full, failure=failure):
-                result, trace = run_job("lint", full, failure)
-                # SelfCI records failure independently of the shell exit:
-                # the existing dev-shell dispatch does not enable errexit.
+        for full in (False, True):
+            with self.subTest(full=full):
+                result, trace = run_job("lint", full, "diagnostics")
+                # The dev-shell dispatch records failure independently of exit.
                 self.assertEqual(trace.count(["selfci", "step", "fail"]), 1)
+
 
     def test_flakebox_checker_failures(self):
         for checker in (

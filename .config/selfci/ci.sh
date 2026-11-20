@@ -73,13 +73,6 @@ function job_lint() {
   if ! python3 packaging/test_publish.py; then
     selfci step fail
   fi
-
-  # Source-only duplicate inventory; candidate counts are advisory, but a
-  # failed analysis must fail the job rather than silently drop the report.
-  selfci step start "Nix cargo-crap duplicate inventory" --deadline-warn 1m --deadline-fail 90s
-  if ! nix build -L --no-link .#ci.crapDuplicates; then
-    selfci step fail
-  fi
 }
 
 function job_cargo() {
@@ -100,6 +93,13 @@ function job_cargo() {
   fi
 
   if [[ "${TAU_CI_FULL:-false}" == "true" ]]; then
+    # Source-only duplicate inventory; candidate counts are advisory, but a
+    # failed analysis must fail the job rather than silently drop the report.
+    selfci step start "Nix cargo-crap duplicate inventory" --deadline-warn 1m --deadline-fail 90s
+    if ! nix build -L --no-link .#ci.crapDuplicates; then
+      selfci step fail
+    fi
+
     # The report inventories current debt while the aggregate applies the
     # blocking absolute CRAP gate.
     selfci step start "Nix cargo-crap checks" --deadline-warn 1m

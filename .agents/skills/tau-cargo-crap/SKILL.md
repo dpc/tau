@@ -32,25 +32,25 @@ nix build -L .#ci.crapDuplicates -o result-crap-duplicates
 sed -n '1,100p' result-crap-duplicates/duplicates.txt
 ```
 
-SelfCI builds this source-only report even without `TAU_CI_FULL=true`. Its
+Full SelfCI (`TAU_CI_FULL=true`) builds this source-only report. Its
 `duplicates.txt` reports candidate pairs and groups. `duplicates.json` keeps
 the flat `duplicates` array and adds a `duplicate_groups` array. Report paths
 are relative to the repository root. The Nix build fails if analysis fails, but
 a nonzero candidate count does not fail CI.
 For a local run without Nix output, use the pinned
-`cargo crap --workspace --duplicates --top 0 --format human` with the same
-shared defaults in `.cargo-crap.toml`; `--top 0` hides meaningless CRAP scores
-when no LCOV is supplied, without filtering duplicate candidates. The human
-report's `No functions found.` refers to that suppressed CRAP table; read the
-separate `duplicate candidates` section below it.
+`cargo crap --workspace --duplicates --top 0 --format human` with the shared
+defaults in `.cargo-crap.toml`. Without LCOV, `--top 0` hides meaningless CRAP
+scores without filtering duplicate candidates. The human report's
+`No functions found.` refers to the suppressed CRAP table; read the separate
+`duplicate candidates` section below it.
 
 The inventory skips root-level Cargo test/bench/example directories and
 `src/**/tests/`, `src/**/tests.rs`, and `src/**/*_tests.rs` files. It keeps
-production files, including their ordinary helpers; `#[cfg(test)]` modules
-are skipped by cargo-crap itself. Treat matches as leads for inspecting the
-reported functions and their callers, not refactoring instructions: renamed enum
-accessors, trait implementations, and macro-heavy bodies often share structure
-without sharing behavior. To investigate one area, rerun
+production files, including their ordinary helpers; cargo-crap itself skips
+`#[cfg(test)]` modules. Use matches to inspect the reported functions and their
+callers, not as refactoring instructions: renamed enum accessors, trait
+implementations, and macro-heavy bodies often share structure without sharing
+behavior. To investigate one area, rerun
 `cargo crap -p <crate> --duplicates --top 0` with the same exclusions. Keep
 duplicate detection opt-in for the source-only inventory so the Markdown debt
 report and GitHub gate stay focused on CRAP scores. Do not enable external

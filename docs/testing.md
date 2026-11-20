@@ -8,14 +8,15 @@ check, so docs can reuse check-mode external dependencies. The actual-source
 build produces the artifact consumed by tests, while rustdoc with warning denial
 and Clippy remain independent required gates.
 
-The cargo-crap duplicate inventory runs separately in regular SelfCI without
-coverage: `nix build .#ci.crapDuplicates -o result-crap-duplicates` produces
-`duplicates.txt` for reading and `duplicates.json` for working with candidate
-pairs and groups. It excludes test-only source files, not ordinary production
-helpers; similarity alone is not evidence that functions should be merged. A
-nonzero candidate count is advisory, while a failed analysis fails CI. The
-blocking CRAP gate still uses the coverage run under `TAU_CI_FULL=true`; its
-separate Markdown debt report now shows uncovered instrumented line ranges.
+Full SelfCI runs the cargo-crap duplicate inventory without coverage. To run it
+on demand, use `nix build .#ci.crapDuplicates -o result-crap-duplicates`. The
+build produces `duplicates.txt` for reading and `duplicates.json` for working
+with candidate pairs and groups. The inventory excludes test-only source files
+but keeps ordinary production helpers. Similarity alone does not mean functions
+should be merged. A nonzero candidate count is advisory; a failed analysis fails
+CI. The blocking CRAP gate still uses the coverage run under
+`TAU_CI_FULL=true`; its separate Markdown debt report shows uncovered
+instrumented line ranges.
 See `.agents/skills/tau-cargo-crap/SKILL.md` for scope and triage guidance.
 
 Isolated CLI and E2E subprocess fixtures clear their environment, then restore
