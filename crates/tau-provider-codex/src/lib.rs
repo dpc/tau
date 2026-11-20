@@ -1929,6 +1929,7 @@ fn model_info(
         id: ModelId::new(provider.clone(), ModelName::new(model)),
         display_name: None,
         tags: vec![
+            ModelTag::new("backend:codex"),
             ModelTag::new("shell:chatgpt"),
             ModelTag::new("tools:custom-text"),
         ],

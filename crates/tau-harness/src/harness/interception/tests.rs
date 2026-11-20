@@ -1,5 +1,5 @@
 use super::*;
-use crate::harness::prompt_discovery_render::PromptDiscoveryRender;
+use crate::harness::prompt_discovery_render::{PromptDiscoveryRender, PromptModelMetadata};
 
 /// Builds a registration whose full ordering identity is explicit in each
 /// successor-selection oracle.
@@ -169,6 +169,7 @@ fn unique_prompt_handoff_moves_constituent_allocations() {
             discovery_render: PromptDiscoveryRender {
                 revision: 0,
                 role: "test".to_owned(),
+                model_metadata: PromptModelMetadata::capture(None),
                 capabilities: Vec::new(),
                 providers: Vec::new(),
                 effective_names: Default::default(),

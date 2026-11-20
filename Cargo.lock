@@ -1095,6 +1095,7 @@ dependencies = [
  "listenfd",
  "proptest",
  "rand 0.8.6",
+ "regex",
  "rustix 0.38.44",
  "serde",
  "serde_json",

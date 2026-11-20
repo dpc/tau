@@ -3,6 +3,7 @@
 //! This boundary preserves system-template gating and the committed compaction
 //! window authority described by `SPEC-compaction-and-context-recovery`.
 
+use super::prompt_discovery_render::PromptModelMetadata;
 #[cfg(test)]
 use super::prompt_materialization_timing::note_count_work;
 use super::prompt_materialization_timing::{
@@ -1663,6 +1664,7 @@ impl Harness {
                 Some(&prompt.agent_id),
                 &render.capabilities,
                 Some(&prompt.model),
+                &render.model_metadata,
                 provenance,
                 &providers,
                 &render.effective_names,
@@ -2237,6 +2239,8 @@ impl Harness {
                     .elapsed(),
             );
         }
+        let model_metadata =
+            PromptModelMetadata::capture(self.provider_runtime.model_info.get(model));
         let rendered = self
             .try_build_system_prompt_for_role_and_agent_with_snapshot_timed(
                 role_name,
@@ -2244,6 +2248,7 @@ impl Harness {
                 context_agent_id,
                 &capability_specs,
                 Some(model),
+                &model_metadata,
                 contains_payload_envelope_provenance_projection,
                 &providers,
                 &effective_tool_names,
@@ -2261,6 +2266,7 @@ impl Harness {
                     })
                     .map_or(0, |frozen| frozen.inputs.revision),
                 role: role_name.to_owned(),
+                model_metadata,
                 capabilities: capability_specs,
                 providers: providers.into_iter().cloned().collect(),
                 effective_names: effective_tool_names,
@@ -2338,12 +2344,16 @@ impl Harness {
             .iter()
             .map(|spec| spec.name.clone())
             .collect::<HashSet<_>>();
+        let model_metadata = PromptModelMetadata::capture(
+            model.and_then(|id| self.provider_runtime.model_info.get(id)),
+        );
         self.try_build_system_prompt_for_role_and_agent_with_snapshot(
             role_name,
             agent_id,
             context_agent_id,
             tool_specs,
             model,
+            &model_metadata,
             contains_payload_envelope_provenance_projection,
             &providers,
             &effective_tool_names,
@@ -2361,6 +2371,7 @@ impl Harness {
         context_agent_id: Option<&tau_proto::AgentId>,
         tool_specs: &[tau_proto::ToolSpec],
         model: Option<&ModelId>,
+        model_metadata: &PromptModelMetadata,
         contains_payload_envelope_provenance_projection: bool,
         providers: &[&tau_core::ToolProvider],
         effective_tool_names: &HashSet<ToolName>,
@@ -2371,6 +2382,7 @@ impl Harness {
             context_agent_id,
             tool_specs,
             model,
+            model_metadata,
             contains_payload_envelope_provenance_projection,
             providers,
             effective_tool_names,
@@ -2387,6 +2399,7 @@ impl Harness {
         context_agent_id: Option<&tau_proto::AgentId>,
         tool_specs: &[tau_proto::ToolSpec],
         model: Option<&ModelId>,
+        model_metadata: &PromptModelMetadata,
         contains_payload_envelope_provenance_projection: bool,
         providers: &[&tau_core::ToolProvider],
         effective_tool_names: &HashSet<ToolName>,
@@ -2446,6 +2459,7 @@ impl Harness {
         }
         .with_role_group(&role_group)
         .with_session_cwd(&self.session_runtime.project_root)
+        .with_model(model, &model_metadata.tags)
         .with_payload_envelope_provenance_notice(payload_envelope_provenance_notice.as_deref());
         let agent_context = self
             .prompt_coordination
@@ -2470,12 +2484,7 @@ impl Harness {
                 .filter(|entry| entry.state == path_crate_extension::ExtensionState::Ready)
                 .map(|entry| entry.name.to_string()),
         )
-        .with_parallel_tool_calls(
-            !tool_specs.is_empty()
-                && model
-                    .and_then(|model| self.provider_runtime.model_info.get(model))
-                    .is_none_or(|info| info.supports_parallel_tool_calls),
-        );
+        .with_parallel_tool_calls(!tool_specs.is_empty() && model_metadata.parallel_tool_calls);
         if let Some(timing) = timing {
             timing.record(
                 MaterializationStage::FragmentsSkillsContext,

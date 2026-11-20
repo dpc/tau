@@ -2,13 +2,35 @@
 
 use super::*;
 
-/// Captured tool surface needed for a discovery refresh.
+/// Selected route metadata that can affect rendering, frozen at
+/// materialization.
+#[derive(Clone)]
+pub(super) struct PromptModelMetadata {
+    /// Model tags from the declaration that owned the original render.
+    pub(super) tags: Vec<tau_proto::ModelTag>,
+    /// Whether the original route allowed batched tool calls.
+    pub(super) parallel_tool_calls: bool,
+}
+
+impl PromptModelMetadata {
+    /// Capture metadata for an effective or provisional route.
+    pub(super) fn capture(info: Option<&ProviderModelInfo>) -> Self {
+        Self {
+            tags: info.map_or_else(Vec::new, |info| info.tags.clone()),
+            parallel_tool_calls: info.is_none_or(|info| info.supports_parallel_tool_calls),
+        }
+    }
+}
+
+/// Captured render surface needed for a discovery refresh.
 #[derive(Clone)]
 pub(crate) struct PromptDiscoveryRender {
     /// Discovery revision represented by the current request bytes.
     pub(crate) revision: u64,
     /// Original role, without selecting a new dispatch role on refresh.
     pub(crate) role: String,
+    /// Exact route's model metadata, not a later provider declaration.
+    pub(super) model_metadata: PromptModelMetadata,
     /// Exact prompt capability surface, including hidden/hosted distinctions.
     pub(crate) capabilities: Vec<tau_proto::ToolSpec>,
     /// Original sorted provider-fragment inputs, not a new tool registration

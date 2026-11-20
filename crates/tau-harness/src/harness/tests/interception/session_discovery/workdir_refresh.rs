@@ -3,7 +3,8 @@
 use super::*;
 use crate::harness::interception::PostCommitContinuation;
 use crate::harness::tests::dispatch::{
-    enable_remote_compaction_for_test_model, standalone_compaction_success_response,
+    enable_remote_compaction_for_test_model, provider_text_response,
+    standalone_compaction_success_response,
 };
 use crate::harness::tests::lifecycle::reasoning_only_length_response;
 
@@ -915,6 +916,7 @@ fn workdir_refresh_degrades_required_skills_and_repairs_without_reinitialization
 /// rebuilds only current discovery text and resumes the original owner once.
 #[test]
 fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
+    const ROUTE_UPDATE_INSTRUCTIONS: &str = "NEW ROUTE INSTRUCTIONS";
     for selector in [
         tau_proto::EventName::AGENT_PROMPT_STARTED,
         tau_proto::EventName::AGENT_PROMPT_CREATED,
@@ -924,6 +926,18 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
         connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
         register_discovery_test_provider(&mut h, "one");
         let role = h.config.selected_role.clone();
+        h.config
+            .available_roles
+            .get_mut(&role)
+            .expect("role")
+            .prompt_fragments
+            .push(tau_config::settings::RolePromptFragment {
+                name: "test.route-update".to_owned(),
+                priority: tau_proto::PromptPriority::new(90),
+                text: tau_proto::PromptContent::new(format!(
+                    "{{{{#if (array_contains model.tags \"test:route-update\")}}}}{ROUTE_UPDATE_INSTRUCTIONS}{{{{/if}}}}"
+                )),
+            });
         let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
         let agent = durable_agent_id_for_conversation(&h, &cid);
         let user = skill(&tmp.path().join("user.md"), "user", None);
@@ -981,6 +995,12 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
                 .parked_prompts
                 .contains_key(&agent)
         );
+        h.provider_runtime
+            .model_info
+            .get_mut(&original.model)
+            .expect("provider model")
+            .tags
+            .push(tau_proto::ModelTag::new("test:route-update"));
         let new = skill(&tmp.path().join("new.md"), "new", None);
         refresh_reply(&mut h, &agent, "one", revision, vec![user, new]);
         assert!(
@@ -1013,6 +1033,7 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
         );
         assert!(!delivered.system_prompt.contains("<name>new</name>"));
         assert!(!delivered.system_prompt.contains("<name>old</name>"));
+        assert!(!delivered.system_prompt.contains(ROUTE_UPDATE_INSTRUCTIONS));
         assert_eq!(event_log_events(&h).iter().filter(|event| matches!(
             event, Event::AgentPromptStarted(started) if started.agent_prompt_id == original.agent_prompt_id
         )).count(), 1);
@@ -1034,6 +1055,18 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
             event, Event::AgentPromptCreated(created) if created.agent_prompt_id == original.agent_prompt_id
         )).count(), 1);
         drop(interceptor);
+        h.handle_disconnect(&crate::test_connection_id("prompt-holder"));
+        h.handle_provider_response_finished(provider_text_response(
+            &delivered.agent_prompt_id,
+            delivered.agent_id,
+            "response",
+        ))
+        .expect("finish retained prompt");
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("next turn".to_owned()))
+            .expect("next prompt");
+        let next = read_nth_prompt_created(&h, 1);
+        assert_eq!(next.model, original.model);
+        assert!(next.system_prompt.contains(ROUTE_UPDATE_INSTRUCTIONS));
         h.shutdown().expect("shutdown");
     }
 }

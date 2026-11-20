@@ -11,7 +11,7 @@ use std::{
 
 use handlebars::Renderable as _;
 use tau_core::AgentEntry;
-use tau_proto::{ContextItem, PromptFragment, ToolName};
+use tau_proto::{ContextItem, ModelId, ModelTag, PromptFragment, ToolName};
 
 mod incoming_notices;
 mod provider_context_projection;
@@ -262,6 +262,10 @@ pub(crate) struct RolePromptTemplateContext<'a> {
     /// This session-wide path remains separate from per-agent shell workdir
     /// context, which extensions publish under `agent_context`.
     pub(crate) session_cwd: Option<&'a std::path::Path>,
+    /// Exact model selected for this render, if there is a model.
+    model: Option<&'a ModelId>,
+    /// Tags declared for the selected route, not tags from the role's default.
+    model_tags: &'a [ModelTag],
     /// Optional model-visible provenance notice for selected payload envelopes.
     pub(crate) payload_envelope_provenance_notice: Option<&'a str>,
 }
@@ -346,6 +350,8 @@ impl<'a> RolePromptTemplateContext<'a> {
             role_group: role_name,
             agent_id: None,
             session_cwd: None,
+            model: None,
+            model_tags: &[],
             payload_envelope_provenance_notice: None,
         }
     }
@@ -357,6 +363,8 @@ impl<'a> RolePromptTemplateContext<'a> {
             role_group: role_name,
             agent_id: Some(agent_id),
             session_cwd: None,
+            model: None,
+            model_tags: &[],
             payload_envelope_provenance_notice: None,
         }
     }
@@ -371,6 +379,13 @@ impl<'a> RolePromptTemplateContext<'a> {
     /// session.
     pub(crate) fn with_session_cwd(mut self, session_cwd: &'a std::path::Path) -> Self {
         self.session_cwd = Some(session_cwd);
+        self
+    }
+
+    /// Supply the effective model and tags from its selected route.
+    pub(crate) fn with_model(mut self, model: Option<&'a ModelId>, tags: &'a [ModelTag]) -> Self {
+        self.model = model;
+        self.model_tags = tags;
         self
     }
 
@@ -604,6 +619,12 @@ fn prompt_template_data(
         "session": {
             "cwd": context.session_cwd.map(|path| path.display().to_string()),
         },
+        "model": {
+            "present": context.model.is_some(),
+            "provider": context.model.map_or("", |model| model.provider.as_str()),
+            "name": context.model.map_or("", |model| model.model.as_str()),
+            "tags": context.model_tags,
+        },
         "agent_id": context.agent_id.map(ToString::to_string),
         "skills": [],
         "agent_context": agent_context,
@@ -723,6 +744,8 @@ fn prompt_template_renderer() -> handlebars::Handlebars<'static> {
     handlebars.register_helper("sort", Box::new(SortHelper));
     handlebars.register_helper("eq", Box::new(EqHelper));
     handlebars.register_helper("starts_with", Box::new(StartsWithHelper));
+    handlebars.register_helper("array_contains", Box::new(ArrayContainsHelper));
+    handlebars.register_helper("regex_match", Box::new(RegexMatchHelper));
     handlebars.register_helper("trim", Box::new(TrimHelper));
     handlebars.register_helper("xml_escape_lax", Box::new(XmlEscapeLaxHelper));
     handlebars.register_helper("xml_escape", Box::new(XmlEscapeHelper));
@@ -739,6 +762,38 @@ fn prompt_template_renderer() -> handlebars::Handlebars<'static> {
         Box::new(CapabilityMembershipHelper::extension("active")),
     );
     handlebars
+}
+
+handlebars::handlebars_helper!(ArrayContainsHelper: |values: array, value: Json| values.contains(value));
+
+struct RegexMatchHelper;
+
+impl handlebars::HelperDef for RegexMatchHelper {
+    fn call_inner<'reg: 'rc, 'rc>(
+        &self,
+        helper: &handlebars::Helper<'rc>,
+        _: &'reg handlebars::Handlebars<'reg>,
+        _: &'rc handlebars::Context,
+        _: &mut handlebars::RenderContext<'reg, 'rc>,
+    ) -> Result<handlebars::ScopedJson<'rc>, handlebars::RenderError> {
+        let [value, pattern] = helper.params().as_slice() else {
+            return Err(handlebars::RenderErrorReason::Other(
+                "regex_match requires exactly two string arguments".to_owned(),
+            )
+            .into());
+        };
+        let (Some(value), Some(pattern)) = (value.value().as_str(), pattern.value().as_str())
+        else {
+            return Err(handlebars::RenderErrorReason::Other(
+                "regex_match requires exactly two string arguments".to_owned(),
+            )
+            .into());
+        };
+        let regex = regex::Regex::new(pattern).map_err(|error| {
+            handlebars::RenderErrorReason::Other(format!("invalid regex_match pattern: {error}"))
+        })?;
+        Ok(serde_json::Value::Bool(regex.is_match(value)).into())
+    }
 }
 
 struct CapabilityMembershipHelper {

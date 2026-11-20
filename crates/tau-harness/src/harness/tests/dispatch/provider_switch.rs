@@ -445,3 +445,75 @@ fn provider_switch_dispatch_warns_once_and_sends_portable_history() {
     assert_eq!(warnings, 1);
     h.shutdown().expect("shutdown");
 }
+
+/// The built-in fragment follows the effective dispatch model, independent of
+/// account name and without carrying instructions across a same-agent switch.
+#[test]
+fn codex_gpt6_workflow_follows_effective_model_switches() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    let original: ModelId = "test/model".into();
+    let owner = h.provider_runtime.model_routes[&original].clone();
+    let metadata = h.provider_runtime.model_info[&original].clone();
+
+    let cases = [
+        ("arbitrary-account/gpt-6.2-astra", true, true),
+        ("codex/gpt-6.2-astra", false, false),
+        ("work-account/gpt-6-sol", true, true),
+        ("work-account/gpt-6.10-luna", true, true),
+        ("work-account/gpt-6.1-terra", true, true),
+        ("work-account/gpt-60-astra", true, false),
+        ("work-account/gpt-6.x-sol", true, false),
+        ("work-account/gpt-6.2-astra-experimental", true, false),
+        ("work-account/gpt-6.2-other", true, false),
+        ("work-account/gpt-5.6-luna", true, false),
+        ("arbitrary-account/gpt-6.2-astra", true, true),
+    ];
+    for (name, codex_backend, expected) in cases {
+        let model: ModelId = name.into();
+        let mut info = metadata.clone();
+        info.id = model.clone();
+        if codex_backend {
+            info.tags.push(tau_proto::ModelTag::new("backend:codex"));
+        }
+        h.provider_runtime.model_info.insert(model.clone(), info);
+        h.provider_runtime
+            .model_routes
+            .insert(model.clone(), owner.clone());
+        if !h.provider_runtime.available_models.contains(&model) {
+            h.provider_runtime.available_models.push(model.clone());
+        }
+        h.handle_ui_agent_model_select(
+            crate::harness::harness_connection_id(),
+            tau_proto::UiAgentModelSelect {
+                session_id: test_session_id("s1"),
+                target_agent_id: Some(agent_id.clone()),
+                model: model.clone(),
+            },
+        )
+        .expect("select model");
+
+        let index = request_count(&h);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("continue".to_owned()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, index);
+        assert_eq!(prompt.model, model);
+        assert_eq!(
+            prompt
+                .system_prompt
+                .matches("## Follow-through and verification")
+                .count(),
+            usize::from(expected),
+            "{name}"
+        );
+        h.handle_provider_response_finished(provider_text_response(
+            &prompt.agent_prompt_id,
+            prompt.agent_id,
+            "continued",
+        ))
+        .expect("finish");
+    }
+    h.shutdown().expect("shutdown");
+}

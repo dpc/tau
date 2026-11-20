@@ -85,6 +85,16 @@ agents:
   # including role-derived names written by older versions, remain authoritative.
   display_name_template: "{{#if task_name_present}}{{task_name}}{{/if}}"
   prompt_fragments:
+    - name: agent.codex-gpt6-workflow
+      priority: 90
+      text: |-
+        {{#if (array_contains model.tags "backend:codex")~}}
+        {{#if (regex_match model.name "^gpt-6([.][0-9]+)?-(astra|sol|terra|luna)$")~}}
+        ## Follow-through and verification
+
+        Finish authorized, reversible preparation and any independent work before escalating. If blocked, name the exact input, permission, or decision needed. Delegate independent work only when it saves time or improves quality. Run focused checks and all required verification. Once they pass, stop unless new changes, failures, or unresolved concerns justify more.
+        {{/if~}}
+        {{/if~}}
     - name: agent.web-tools
       priority: 790
       text: |-

@@ -80,6 +80,11 @@ Prompt fragments can use:
 - `role.group` — stable configured role-group name from the
   `agents.role_groups.<name>` key containing the current role. For an ungrouped
   role, this equals `role.name`.
+- `model.present`, `model.provider`, `model.name`, `model.tags` — whether a
+  model is selected, its resolved provider account name, model slug, and
+  provider-declared route tags. With no selected model, the names are empty and
+  the tag list is empty. A provisional preview may have names but no tags.
+  The built-in Codex backend declares `backend:codex` regardless of account name.
 - `session.cwd` — canonical current directory captured when the harness started.
   This session-wide startup path does not change when an agent changes its shell
   workdir.
@@ -111,8 +116,21 @@ Tau registers these helpers:
 - `xml_escape` — XML-escapes rendered text.
 - `eq` — returns true when two values compare equal.
 - `starts_with` — returns true when a string starts with a prefix.
+- `array_contains` — tests whether an array contains a value by exact equality.
+- `regex_match` — uses Rust regex syntax to test a string against a pattern.
+  Use `^` and `$` for whole-string matching. Invalid patterns fail rendering.
 
 ## Examples
+
+Match the Codex backend and a GPT-6 model family, regardless of account alias:
+
+```handlebars
+{{#if (array_contains model.tags "backend:codex")~}}
+{{#if (regex_match model.name "^gpt-6([.][0-9]+)?-(astra|sol|terra|luna)$")~}}
+Your instructions here.
+{{/if~}}
+{{/if~}}
+```
 
 Project-specific prompt fragment:
 

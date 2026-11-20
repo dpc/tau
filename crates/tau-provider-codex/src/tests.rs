@@ -3302,6 +3302,11 @@ fn publishes_chatgpt_model_metadata() {
             .iter()
             .all(|model| model.tags.iter().any(|tag| tag.as_str() == "shell:chatgpt"))
     );
+    assert!(
+        models
+            .iter()
+            .all(|model| model.tags.iter().any(|tag| tag.as_str() == "backend:codex"))
+    );
     assert!(models.iter().all(|model| {
         model
             .tags

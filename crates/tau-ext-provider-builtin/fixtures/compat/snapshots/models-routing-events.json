@@ -371,6 +371,7 @@
       "supports_parallel_tool_calls": true,
       "supports_standalone_compaction": true,
       "tags": [
+        "backend:codex",
         "shell:chatgpt",
         "tools:custom-text"
       ],
@@ -444,7 +445,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": true,
       "supports_standalone_compaction": true,
-      "tags": ["shell:chatgpt", "tools:custom-text"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]
@@ -505,7 +506,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": true,
       "supports_standalone_compaction": true,
-      "tags": ["shell:chatgpt", "tools:custom-text"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]
@@ -595,6 +596,7 @@
       "supports_parallel_tool_calls": true,
       "supports_standalone_compaction": true,
       "tags": [
+        "backend:codex",
         "shell:chatgpt",
         "tools:custom-text"
       ],
@@ -688,6 +690,7 @@
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
       "tags": [
+        "backend:codex",
         "shell:chatgpt",
         "tools:custom-text"
       ],
@@ -783,6 +786,7 @@
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
       "tags": [
+        "backend:codex",
         "shell:chatgpt",
         "tools:custom-text"
       ],
@@ -878,6 +882,7 @@
       "supports_parallel_tool_calls": false,
       "supports_standalone_compaction": true,
       "tags": [
+        "backend:codex",
         "shell:chatgpt",
         "tools:custom-text"
       ],
@@ -977,6 +982,7 @@
       "supports_parallel_tool_calls": true,
       "supports_standalone_compaction": true,
       "tags": [
+        "backend:codex",
         "shell:chatgpt",
         "tools:custom-text"
       ],
@@ -1056,6 +1062,7 @@
       "supports_parallel_tool_calls": true,
       "supports_standalone_compaction": true,
       "tags": [
+        "backend:codex",
         "shell:chatgpt",
         "tools:custom-text"
       ],
@@ -1121,7 +1128,7 @@
       "supports_compaction": false,
       "supports_parallel_tool_calls": true,
       "supports_standalone_compaction": true,
-      "tags": ["shell:chatgpt", "tools:custom-text"],
+      "tags": ["backend:codex", "shell:chatgpt", "tools:custom-text"],
       "thinking_summaries": ["off", "auto", "concise", "detailed"],
       "tool_result_modalities": ["text", "image"],
       "verbosities": ["medium"]
@@ -1208,6 +1215,7 @@
       "supports_parallel_tool_calls": true,
       "supports_standalone_compaction": true,
       "tags": [
+        "backend:codex",
         "shell:chatgpt",
         "tools:custom-text"
       ],

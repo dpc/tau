@@ -42,6 +42,7 @@ json5.workspace = true
 libc.workspace = true
 listenfd.workspace = true
 rand.workspace = true
+regex.workspace = true
 rustix = { version = "0.38", default-features = false, features = [
   "event",
   "fs",
