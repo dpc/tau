@@ -52,19 +52,11 @@ function job_lint() {
     selfci step fail
   fi
 
-  selfci step start "quota extractor fixtures" --deadline-warn 1m --deadline-fail 90s
-  if ! nix shell .#diagnostics -c tau-diagnostics-cargo test --profile dev --manifest-path .agents/skills/tau-qodq/extract_quota.rs; then
-    selfci step fail
-  fi
-
-  selfci step start "agent performance chart fixtures" --deadline-warn 1m --deadline-fail 90s
-  if ! nix shell .#diagnostics -c tau-diagnostics-cargo test --profile dev --manifest-path .agents/skills/tau-agent-performance/chart_performance.rs; then
-    selfci step fail
-  fi
-
-  selfci step start "context distribution fixtures and rendering" --deadline-warn 1m --deadline-fail 90s
-  if ! nix shell .#context-diagnostics -c tau-context-diagnostics \
-    -m unittest discover -s .agents/skills/tau-context-distributions -p 'test_*.py'; then
+  selfci step start "Nix diagnostic fixtures" --deadline-warn 1m --deadline-fail 90s
+  if ! nix build -L --no-link \
+    .#quota-extractor-fixtures \
+    .#agent-performance-fixtures \
+    .#context-distribution-fixtures; then
     selfci step fail
   fi
 

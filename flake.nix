@@ -107,6 +107,9 @@
             exec python3 -B "$@"
           '';
         };
+        diagnosticFixtures = pkgs.callPackage ./nix/pkgs/diagnostic-fixtures.nix {
+          inherit diagnostics contextDiagnostics;
+        };
 
         flakeboxLib = flakebox.lib.mkLib pkgs {
           config = {
@@ -697,6 +700,7 @@
           inherit (tau-ext-xmpp.packages.${system}) tau-ext-xmpp;
           inherit (tau-ext-zulip.packages.${system}) tau-ext-zulip;
         }
+        // diagnosticFixtures
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           inherit release-archives;
         };

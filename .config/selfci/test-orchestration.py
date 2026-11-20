@@ -25,6 +25,7 @@ if os.environ.get("FAIL_COMMAND") in (
     "metadata" if args == [".config/selfci/check-build-metadata.py"] else "",
     "packages" if args == [".config/selfci/check-crates-io-packages.py"] else "",
     "duplicates" if ".#ci.crapDuplicates" in args else "",
+    "diagnostics" if ".#quota-extractor-fixtures" in args else "",
     "infra" if args[:1] == ["test"] and name == "ast-grep" else "",
     name if name.startswith("flakebox-enforce-") else "",
 ) and os.environ.get("FAIL_COMMAND"):
@@ -75,8 +76,8 @@ class Orchestration(unittest.TestCase):
     def test_routing(self):
         # Inventory recorded before relocation: preserve every command, argument,
         # warning and order except the relocated duplicate inventory, opt-in
-        # checker fixtures, Flakebox checker migration, pre-release checks, and
-        # the removed Nix preflight.
+        # checker fixtures, Flakebox checker migration, pre-release checks,
+        # bundled diagnostic fixtures, and the removed Nix preflight.
         # Hard deadlines are additive policy, not changes to the gate routing.
         baseline = {}
         for line in (ROOT / "orchestration-before.jsonl").read_text().splitlines():
@@ -112,6 +113,20 @@ class Orchestration(unittest.TestCase):
                             + lint[14:] + duplicates
                         )
                         expected[2] = ["ast-grep", "scan", "--error", "--config", "sgconfig.yml"]
+                        start = expected.index(
+                            ["selfci", "step", "start", "quota extractor fixtures",
+                             "--deadline-warn", "1m"]
+                        )
+                        end = expected.index(
+                            ["selfci", "step", "start", "native packaging unit tests",
+                             "--deadline-warn", "1m"]
+                        )
+                        expected[start:end] = [
+                            ["selfci", "step", "start", "Nix diagnostic fixtures",
+                             "--deadline-warn", "1m"],
+                            ["nix", "build", "-L", "--no-link", ".#quota-extractor-fixtures",
+                             ".#agent-performance-fixtures", ".#context-distribution-fixtures"],
+                        ]
                         if infra:
                             fixtures = (
                                 [["selfci", "step", "start", "test infrastructure regressions",
@@ -131,10 +146,10 @@ class Orchestration(unittest.TestCase):
                         routing.append(command)
                     self.assertEqual(routing, expected)
 
-    def test_duplicate_inventory_failure(self):
-        for full in (False, True):
-            with self.subTest(full=full):
-                result, trace = run_job("lint", full, "duplicates")
+    def test_lint_build_failures(self):
+        for full, failure in product((False, True), ("duplicates", "diagnostics")):
+            with self.subTest(full=full, failure=failure):
+                result, trace = run_job("lint", full, failure)
                 # SelfCI records failure independently of the shell exit:
                 # the existing dev-shell dispatch does not enable errexit.
                 self.assertEqual(trace.count(["selfci", "step", "fail"]), 1)
