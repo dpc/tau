@@ -429,7 +429,7 @@ impl Harness {
         conv.dispatch
             .pending_prompts
             .retain(PendingPrompt::is_output_length_continuation);
-        self.cancel_ui_interactions_for_agent(&cid, "pending UI input was canceled by user");
+        self.cancel_ui_prompt_input_for_agent(&cid);
 
         if let Some(prompt_id) = prompt_id {
             self.publish_event(
@@ -2354,14 +2354,11 @@ impl Harness {
             req.target_agent_id.as_deref(),
             req.target,
         ) {
-            self.publish_event_for_agent(
-                &cid,
-                None,
-                Event::AgentHeadMoved(tau_proto::AgentHeadMoved { agent_id, head }),
-            );
-            self.send_ui_response(
+            self.enqueue_ui_interaction(
                 client_id,
-                format!("navigated to {}", format_agent_head(head)),
+                cid,
+                agent_id,
+                UiInteractionAdmission::Navigate(head),
             );
         }
         Ok(true)

@@ -2078,6 +2078,14 @@ impl Harness {
         self.cancel_ui_interactions_matching(|owner| &owner.cid == cid, reason)
     }
 
+    /// Cancel this agent's prompt input without withdrawing branch navigation.
+    pub(super) fn cancel_ui_prompt_input_for_agent(&mut self, cid: &AgentId) {
+        self.cancel_ui_interactions_matching(
+            |owner| owner.is_prompt_input() && &owner.cid == cid,
+            "pending UI input was canceled by user",
+        );
+    }
+
     /// Reject all unaccepted inputs before shutdown can wait on durable
     /// accounting.
     pub(super) fn cancel_ui_interactions_for_shutdown(&mut self) {
@@ -3161,13 +3169,15 @@ impl Harness {
         sync: ConversationHeadSync,
         owner: super::ui_interaction::PendingUiInteraction,
     ) {
+        // Unlike a prompt admission fact, a requested branch move is droppable.
+        let must_pass = !matches!(event, Event::AgentHeadMoved(_));
         self.enqueue_publish_inner(
             None,
             event,
             EnqueuePublishOptions {
                 ui_interaction: Some(Box::new(owner)),
                 persist: true,
-                must_pass: true,
+                must_pass,
                 sync_head_for: Some(sync),
                 admission: None,
                 prompt_acceptance: None,

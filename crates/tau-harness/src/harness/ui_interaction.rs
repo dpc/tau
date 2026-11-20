@@ -27,8 +27,17 @@ pub(super) struct PendingUiInteraction {
     admission: UiInteractionAdmission,
 }
 
-/// The two UI admission workflows sharing the interaction commit boundary.
+impl PendingUiInteraction {
+    /// Prompt cancellation withdraws input, not unrelated branch navigation.
+    pub(super) fn is_prompt_input(&self) -> bool {
+        !matches!(self.admission, UiInteractionAdmission::Navigate(_))
+    }
+}
+
+/// UI workflows sharing the publication outcome boundary.
 pub(super) enum UiInteractionAdmission {
+    /// Reply only after the validated agent head move commits.
+    Navigate(tau_proto::AgentHead),
     /// Ordinary input to an existing loaded agent.
     Prompt(Box<PendingPrompt>),
     /// Explicit empty submit: activate accepted context without adding text.
@@ -56,6 +65,12 @@ impl Harness {
         admission: UiInteractionAdmission,
     ) {
         let event = match &admission {
+            UiInteractionAdmission::Navigate(head) => {
+                Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                    agent_id: agent_id.clone(),
+                    head: *head,
+                })
+            }
             UiInteractionAdmission::Bootstrap { bootstrap_id, .. } => {
                 Event::AgentMetadataSet(tau_proto::AgentMetadataSet {
                     agent_id: agent_id.clone(),
@@ -104,6 +119,9 @@ impl Harness {
         event: &Event,
     ) -> bool {
         let exact_event = match &owner.admission {
+            UiInteractionAdmission::Navigate(_) => {
+                matches!(event, Event::AgentHeadMoved(moved) if moved.agent_id == owner.agent_id)
+            }
             UiInteractionAdmission::Bootstrap { bootstrap_id, .. } => {
                 matches!(event, Event::AgentMetadataSet(set)
                     if set.agent_id == owner.agent_id
@@ -138,23 +156,26 @@ impl Harness {
                     !agent.dispatch.terminating
                         && agent.identity.session_id == self.session_runtime.current_session_id
                 })
-            && self
-                .agent_runtime
-                .agent_registry
-                .session_loaded
-                .contains(&owner.agent_id)
-            && self
-                .agent_runtime
-                .agent_registry
-                .navigation_modes
-                .contains_key(&owner.agent_id)
+            && (!owner.is_prompt_input()
+                || (self
+                    .agent_runtime
+                    .agent_registry
+                    .session_loaded
+                    .contains(&owner.agent_id)
+                    && self
+                        .agent_runtime
+                        .agent_registry
+                        .navigation_modes
+                        .contains_key(&owner.agent_id)))
     }
 
     /// Reject unaccepted input without changing navigation, ordering, or
     /// prompts.
     pub(super) fn reject_ui_interaction(&mut self, owner: PendingUiInteraction, reason: &str) {
         match owner.admission {
-            UiInteractionAdmission::Prompt(_) | UiInteractionAdmission::Flush => {
+            UiInteractionAdmission::Navigate(_)
+            | UiInteractionAdmission::Prompt(_)
+            | UiInteractionAdmission::Flush => {
                 self.send_ui_error_response(&owner.client_id, reason);
             }
             UiInteractionAdmission::Created(admission)
@@ -172,7 +193,16 @@ impl Harness {
     }
 
     /// Advance acceptance ordering and release the separate prompt lifecycle.
-    pub(super) fn commit_ui_interaction(&mut self, owner: PendingUiInteraction) {
+    pub(super) fn commit_ui_interaction(&mut self, owner: PendingUiInteraction, event: &Event) {
+        if let (UiInteractionAdmission::Navigate(_), Event::AgentHeadMoved(moved)) =
+            (&owner.admission, event)
+        {
+            self.send_ui_response(
+                &owner.client_id,
+                format!("navigated to {}", super::format_agent_head(moved.head)),
+            );
+            return;
+        }
         if let UiInteractionAdmission::Bootstrap { admission, .. } = owner.admission {
             // The committed marker suppresses restart even if the process stops
             // before the separate interaction or prompt transition. Replay must
@@ -236,7 +266,9 @@ impl Harness {
             UiInteractionAdmission::Created(admission) => {
                 self.admit_created_initial_prompt(&owner.client_id, &owner.cid, admission);
             }
-            UiInteractionAdmission::Bootstrap { .. } => unreachable!("handled above"),
+            UiInteractionAdmission::Navigate(_) | UiInteractionAdmission::Bootstrap { .. } => {
+                unreachable!("handled above")
+            }
         }
     }
 }

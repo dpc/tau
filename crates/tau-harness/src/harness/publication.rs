@@ -2755,9 +2755,6 @@ impl Harness {
         let append_outcome = match append_result {
             Ok(append_outcome) => append_outcome,
             Err(error) => {
-                if let Some(owner) = ui_interaction.take() {
-                    self.reject_ui_interaction(*owner, "failed to record visible UI interaction");
-                }
                 let rejected_operator_unload = matches!(&event, Event::SessionAgentUnloaded(unloaded)
                         if self.agent_runtime.agent_registry.pending_operator_unloads
                             .contains_key(&unloaded.agent_id));
@@ -2847,10 +2844,21 @@ impl Harness {
                     %error,
                     "dropping event rejected by session store"
                 );
-                self.emit_harness_failure(&format!(
-                    "event {} rejected by session store: {error}",
-                    event.name()
-                ));
+                let reason = format!("event {} rejected by session store: {error}", event.name());
+                match ui_interaction.take() {
+                    Some(owner) if matches!(&event, Event::AgentHeadMoved(_)) => {
+                        self.reject_ui_interaction(*owner, &reason);
+                    }
+                    owner => {
+                        if let Some(owner) = owner {
+                            self.reject_ui_interaction(
+                                *owner,
+                                "failed to record visible UI interaction",
+                            );
+                        }
+                        self.emit_harness_failure(&reason);
+                    }
+                }
                 self.fail_pending_external_receive(
                     &event,
                     "peer receive projection failed to persist",
@@ -3468,7 +3476,7 @@ impl Harness {
         self.complete_pending_external_receive(&event);
         self.complete_peer_review_update(&event);
         if let Some(owner) = ui_interaction.take() {
-            self.commit_ui_interaction(*owner);
+            self.commit_ui_interaction(*owner, &event);
         }
         commit_timing.post_commit = post_commit_started.elapsed();
         commit_timing.result = CommitEventTimingResult::Ok;

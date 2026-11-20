@@ -786,3 +786,131 @@ fn standalone_shutdown_rejects_ui_interaction_before_accounting_settlement() {
         1
     );
 }
+
+/// Only the initiating UI sees the outcome, and it describes the committed
+/// head rather than the requested one when an interceptor changes it.
+#[test]
+fn ui_tree_navigation_replies_only_for_resolved_head_move() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(tmp.path()).expect("harness");
+    append_user_message_via_event(&mut h, "s1", "first branch");
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let first = h.selected_head_for_agent(&cid).expect("first head");
+    append_user_message_via_event(&mut h, "s1", "second branch");
+    let second = h.selected_head_for_agent(&cid).expect("second head");
+    assert_ne!(first, second);
+    let requester = connect_test_client(&mut h, "navigator", tau_proto::ClientKind::Ui);
+    let observer = connect_test_client(&mut h, "observer", tau_proto::ClientKind::Ui);
+    let responses = |frames: &Arc<Mutex<Vec<RoutedFrame>>>| {
+        frames
+            .lock()
+            .expect("request frames")
+            .drain(..)
+            .filter_map(|frame| match peel_inner_event(&frame.frame) {
+                Some(Event::HarnessNotice(n))
+                    if n.purpose == tau_proto::NoticePurpose::Response
+                        || n.kind == tau_proto::notice_kind::HARNESS_FAILURE =>
+                {
+                    Some((n.level, n.message.clone()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let navigate = |h: &mut Harness| {
+        h.handle_ui_navigate_tree(
+            &crate::test_connection_id("navigator"),
+            tau_proto::UiNavigateTree {
+                session_id: h.session_runtime.current_session_id.clone(),
+                target_agent_id: Some(id.clone()),
+                target: tau_proto::UiTreeNavigationTarget::Root,
+            },
+        )
+        .expect("navigate");
+    };
+    connect_test_tool(&mut h, "gate");
+    h.handle_extension_event(
+        "gate",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(tau_proto::EventName::AGENT_HEAD_MOVED)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register interception");
+    let resolve = |h: &mut Harness, action| {
+        h.handle_extension_event(
+            "gate",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+        )
+        .expect("resolve move");
+    };
+    navigate(&mut h);
+    assert_eq!(h.selected_head_for_agent(&cid), Some(second));
+    assert!(responses(&requester).is_empty());
+    resolve(
+        &mut h,
+        InterceptAction::Pass(Some(Box::new(Event::AgentHeadMoved(
+            tau_proto::AgentHeadMoved {
+                agent_id: id.clone(),
+                head: first,
+            },
+        )))),
+    );
+    let selected = h.selected_head_for_agent(&cid).expect("committed head");
+    assert_eq!(before_discovery_head(&h, &id, selected), first);
+    assert_eq!(
+        responses(&requester),
+        [(
+            tau_proto::NoticeLevel::Info,
+            format!("navigated to {}", crate::harness::format_agent_head(first))
+        )]
+    );
+    navigate(&mut h);
+    assert!(responses(&requester).is_empty());
+    resolve(&mut h, InterceptAction::Drop);
+    assert_eq!(h.selected_head_for_agent(&cid), Some(selected));
+    assert!(matches!(
+        responses(&requester).as_slice(),
+        [(tau_proto::NoticeLevel::Warning, _)]
+    ));
+    navigate(&mut h);
+    resolve(
+        &mut h,
+        InterceptAction::Pass(Some(Box::new(Event::AgentHeadMoved(
+            tau_proto::AgentHeadMoved {
+                agent_id: id.clone(),
+                head: tau_proto::AgentHead::Node(tau_proto::NodeId::new(u64::MAX)),
+            },
+        )))),
+    );
+    assert_eq!(h.selected_head_for_agent(&cid), Some(selected));
+    assert!(matches!(
+        responses(&requester).as_slice(),
+        [(tau_proto::NoticeLevel::Warning, reason)] if reason.contains("unknown node_id")
+    ));
+    assert!(!event_log_events(&h).iter().any(|event| matches!(event, Event::HarnessNotice(n) if n.kind == tau_proto::notice_kind::HARNESS_FAILURE)));
+    // The same owner also resolves before the handler returns without a gate.
+    h.handle_extension_event(
+        "gate",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("remove interception");
+    navigate(&mut h);
+    assert_eq!(
+        responses(&requester),
+        [(tau_proto::NoticeLevel::Info, "navigated to root".to_owned())]
+    );
+    assert_eq!(
+        before_discovery_head(
+            &h,
+            &id,
+            h.selected_head_for_agent(&cid).expect("root branch")
+        ),
+        tau_proto::AgentHead::Root
+    );
+    assert!(responses(&observer).is_empty());
+}
