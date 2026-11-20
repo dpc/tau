@@ -222,6 +222,9 @@ class Orchestration(unittest.TestCase):
                     script = directory / ".config/selfci/check-sdk-packages.sh"
                     script.parent.mkdir(parents=True)
                     script.write_text((ROOT / "check-sdk-packages.sh").read_text())
+                    (script.parent / "sdk-consumer.rs").write_bytes(
+                        (ROOT / "sdk-consumer.rs").read_bytes()
+                    )
                     stub = directory / "stub"
                     stub.write_text(f"#!{sys.executable}\n" + STUB)
                     stub.chmod(0o755)
