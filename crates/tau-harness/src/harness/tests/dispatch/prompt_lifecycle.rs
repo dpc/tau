@@ -1743,8 +1743,100 @@ fn queued_initial_skill_is_resolved_before_steering_drain() {
     assert!(read_nth_prompt_created(&h, 0).ctx_id.is_none());
 }
 
+/// A parked recall owns the removed text: neither another Escape nor the
+/// dispatcher consumes it again, and each subscribed editor gets the original.
+#[test]
+fn parked_recall_preserves_original_editor_text() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    let selector = EventSelector::Exact(tau_proto::EventName::AGENT_PROMPT_RECALLED);
+    let editors = ["ui-a", "ui-b"].map(|name| {
+        let sink = connect_test_client(&mut h, name, tau_proto::ClientKind::Ui);
+        h.complete_subscription(
+            &crate::test_connection_id(name),
+            vec![],
+            vec![selector.clone()],
+        )
+        .expect("subscribe editor");
+        sink
+    });
+    let _sink = connect_test_tool(&mut h, "interceptor");
+    h.handle_extension_event(
+        "interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![selector],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register recall interceptor");
+
+    let recall = tau_proto::UiRecallQueuedPrompt {
+        session_id: h.session_runtime.current_session_id.clone(),
+        target_agent_id: Some(agent_id.clone()),
+    };
+    let recalled = |text: &str| {
+        Event::AgentPromptRecalled(AgentPromptRecalled {
+            agent_id: crate::parse_agent_id(&agent_id),
+            text: text.to_owned(),
+        })
+    };
+    let mut expected = Vec::new();
+    for (text, action) in [
+        ("edit me", InterceptAction::Drop),
+        (
+            "also edit me",
+            InterceptAction::Pass(Some(Box::new(recalled("rewritten")))),
+        ),
+    ] {
+        h.agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(&cid)
+            .expect("agent")
+            .dispatch
+            .pending_prompts
+            .push_back(PendingPrompt::user(text.to_owned()));
+        h.handle_recall_queued_prompt(&recall);
+        assert_eq!(
+            h.runtime_io
+                .publication
+                .pending_intercept
+                .as_ref()
+                .expect("parked recall")
+                .event,
+            recalled(text)
+        );
+        h.handle_recall_queued_prompt(&recall);
+        h.try_advance_queue();
+        h.handle_extension_event(
+            "interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+        )
+        .expect("settle recall");
+        assert!(h.runtime_io.publication.pending_intercept.is_none());
+        expected.push(recalled(text));
+        for editor in &editors {
+            let events = editor.lock().expect("editor");
+            let actual: Vec<_> = events
+                .iter()
+                .filter_map(|frame| peel_inner_event(&frame.frame))
+                .filter(|event| matches!(event, Event::AgentPromptRecalled(_)))
+                .cloned()
+                .collect();
+            assert_eq!(actual, expected);
+        }
+    }
+    assert!(
+        !event_log_events(&h)
+            .iter()
+            .any(|event| matches!(event, Event::AgentPromptCreated(_)))
+    );
+}
+
 /// Recalling an accepted queued initial prompt emits its correlated canceled
-/// terminal before removing the queue entry.
+/// terminal rather than materializing the prompt.
 #[test]
 fn recalled_initial_prompt_publishes_correlated_terminal() {
     let td = TempDir::new().expect("tempdir");

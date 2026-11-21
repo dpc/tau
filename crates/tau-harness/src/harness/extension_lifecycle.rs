@@ -1437,6 +1437,7 @@ impl Harness {
                 | Event::AgentCompactionArchiveReady(_)
                 | Event::AgentPromptFailed(_)
                 | Event::AgentPromptRejected(_)
+                | Event::AgentPromptRecalled(_)
                 | Event::AgentOuterTurnStarted(_)
                 | Event::AgentOuterTurnFinished(_)
                 | Event::AgentPromptCreated(_)

@@ -2637,6 +2637,7 @@ impl Harness {
             | Event::SessionAgentLoaded(_)
             | Event::SessionAgentUnloaded(_)
             | Event::AgentStarted(_)
+            | Event::AgentPromptRecalled(_)
             | Event::AgentMessageSent(_)
             | Event::AgentMessageReceived(_) => None,
             Event::ToolBackgroundResult(_)

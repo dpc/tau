@@ -1106,6 +1106,9 @@ const MUST_PASS_BY_DEFAULT: &[EventName] = &[
     EventName::AGENT_PROMPT_STARTED,
     EventName::AGENT_PROMPT_FAILED,
     EventName::AGENT_PROMPT_REJECTED,
+    // Recall has already removed this text from the live queue. The
+    // notification is how subscribed editors get it back.
+    EventName::AGENT_PROMPT_RECALLED,
     EventName::AGENT_OUTER_TURN_STARTED,
     EventName::AGENT_OUTER_TURN_FINISHED,
     // Agent response: dropping this would wedge `c.head` /
@@ -1281,6 +1284,7 @@ pub(super) fn immutable_protected_fact_was_modified(original: &Event, replacemen
             | Event::AgentPromptStarted(_)
             | Event::AgentPromptFailed(_)
             | Event::AgentPromptRejected(_)
+            | Event::AgentPromptRecalled(_)
             | Event::AgentPromptTerminated(_)
             | Event::AgentOuterTurnStarted(_)
             | Event::AgentOuterTurnFinished(_)
