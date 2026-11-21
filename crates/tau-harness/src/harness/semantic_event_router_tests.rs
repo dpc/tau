@@ -215,11 +215,14 @@ fn custom_extension_events_never_enter_semantic_history() {
     assert!(!should_persist_event(&event, false));
 }
 
-/// UI draft and focus observations are live liveness signals, never semantic
-/// history, for either caller-selected persistence value.
+/// Raw UI inputs never enter semantic history, even with explicit persistence.
 #[test]
-fn ui_liveness_events_never_enter_semantic_history() {
+fn raw_ui_inputs_never_enter_semantic_history() {
     for event in [
+        Event::UiCompactRequest(tau_proto::UiCompactRequest {
+            session_id: "s1".parse().expect("session id"),
+            target_agent_id: None,
+        }),
         Event::UiPromptDraft(tau_proto::UiPromptDraft {
             session_id: "s1"
                 .parse::<tau_proto::SessionId>()

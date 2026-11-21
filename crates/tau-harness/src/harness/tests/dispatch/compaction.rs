@@ -5862,12 +5862,21 @@ fn busy_ui_compaction_queues_and_claims_once_at_idle_boundary() {
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
     seed_agent_thinking(&mut h, &cid, "ap-busy-ui-compact");
 
+    connect_test_client_with_origin(
+        &mut h,
+        "compact-ui",
+        tau_proto::ClientKind::Ui,
+        ConnectionOrigin::Socket,
+    );
     for _ in 0..2 {
-        h.handle_compact_request(
-            crate::harness::harness_connection_id(),
-            test_session_id("s1"),
-            Some(agent_id.as_str()),
-        );
+        h.handle_client_event_inner(
+            &crate::test_connection_id("compact-ui"),
+            Event::UiCompactRequest(tau_proto::UiCompactRequest {
+                session_id: test_session_id("s1"),
+                target_agent_id: Some(agent_id.clone()),
+            }),
+        )
+        .expect("emit UI request");
     }
 
     assert_eq!(

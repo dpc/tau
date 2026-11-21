@@ -81,6 +81,7 @@ pub(crate) fn should_persist_event(event: &Event, persist: bool) -> bool {
                 | Event::ExtensionEvent(_)
                 | Event::UiPromptDraft(_)
                 | Event::UiFocusChanged(_)
+                | Event::UiCompactRequest(_)
         )
         || is_raw_tool_terminal_event(event)
     {

@@ -2,6 +2,143 @@
 
 use super::*;
 
+/// A raw request does no work while parked or dropped. A replacement owns the
+/// session and target, but cannot redirect a rejection to another UI.
+#[test]
+fn raw_ui_compact_uses_only_the_committed_payload() {
+    let (_td, mut h, _, _, _, original) = setup_manual_cross_compaction_test();
+    let (_, replacement) = install_manual_compaction_target(&mut h, "replacement-target");
+    let requester = connect_test_client_with_origin(
+        &mut h,
+        "compact-ui",
+        tau_proto::ClientKind::Ui,
+        ConnectionOrigin::Socket,
+    );
+    let bystander = connect_test_client_with_origin(
+        &mut h,
+        "other-ui",
+        tau_proto::ClientKind::Ui,
+        ConnectionOrigin::Socket,
+    );
+    connect_test_tool(&mut h, "compact-filter");
+    h.handle_extension_event(
+        "compact-filter",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::UI_COMPACT_REQUEST,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register raw request interceptor");
+    let raw = |session, target| {
+        Event::UiCompactRequest(tau_proto::UiCompactRequest {
+            session_id: test_session_id(session),
+            target_agent_id: Some(target),
+        })
+    };
+    let accepted = |h: &Harness| {
+        event_log_events(h)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::AgentManualCompactionRequested(req) => Some(req.target_agent_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for action in [
+        InterceptAction::Drop,
+        InterceptAction::Pass(Some(Box::new(raw("stale", replacement.clone())))),
+        InterceptAction::Pass(Some(Box::new(raw("s1", replacement.clone())))),
+    ] {
+        h.handle_client_event_inner(
+            &crate::test_connection_id("compact-ui"),
+            raw("s1", original.clone()),
+        )
+        .expect("submit UI request");
+        assert!(accepted(&h).is_empty());
+        h.handle_extension_event(
+            "compact-filter",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+        )
+        .expect("resolve raw request");
+    }
+    let committed_raw = event_log_events(&h)
+        .into_iter()
+        .filter(|event| matches!(event, Event::UiCompactRequest(_)))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        committed_raw,
+        [
+            raw("stale", replacement.clone()),
+            raw("s1", replacement.clone())
+        ]
+    );
+    assert_eq!(accepted(&h), std::slice::from_ref(&replacement));
+    for (frames, expected) in [(requester, 1), (bystander, 0)] {
+        assert_eq!(frames.lock().expect("UI frames").iter().filter(|routed|
+            matches!(peel_inner_event(&routed.frame), Some(Event::HarnessNotice(notice))
+                if notice.kind == tau_proto::notice_kind::UI_COMMAND_ERROR && notice.message.contains("stale"))
+        ).count(), expected);
+    }
+    // Shutdown force-passes a parked raw publication, but it can no longer
+    // create work in the closing session.
+    h.handle_client_event_inner(
+        &crate::test_connection_id("compact-ui"),
+        raw("s1", original),
+    )
+    .expect("park request before shutdown");
+    h.shutdown().expect("shutdown");
+    assert_eq!(accepted(&h), [replacement]);
+}
+
+/// Revoking a parked startup acceptance drains the raw request behind it
+/// before the usual shutdown generation bump.
+#[test]
+fn shutdown_drain_cannot_accept_deferred_raw_ui_compact() {
+    let (_td, mut h, _, _, _, target) = setup_manual_cross_compaction_test();
+    connect_test_client_with_origin(
+        &mut h,
+        "compact-ui",
+        tau_proto::ClientKind::Ui,
+        ConnectionOrigin::Socket,
+    );
+    connect_test_tool(&mut h, "startup-filter");
+    h.handle_extension_event(
+        "startup-filter",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_START_ACCEPTED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register startup interceptor");
+    h.handle_start_agent_request(
+        &crate::test_connection_id(HARNESS_CONNECTION_ID),
+        ext_query("parked-start"),
+    )
+    .expect("park startup acceptance");
+    let raw = Event::UiCompactRequest(tau_proto::UiCompactRequest {
+        session_id: test_session_id("s1"),
+        target_agent_id: Some(target),
+    });
+    h.handle_client_event_inner(&crate::test_connection_id("compact-ui"), raw.clone())
+        .expect("queue compaction");
+    assert!(!event_log_events(&h).contains(&raw));
+    h.shutdown().expect("shutdown");
+    let committed = event_log_events(&h);
+    assert!(
+        committed.contains(&raw),
+        "canceling startup must actually drain the request"
+    );
+    assert!(
+        !committed
+            .iter()
+            .any(|event| matches!(event, Event::AgentManualCompactionRequested(_)))
+    );
+}
+
 /// Equal target-local request ids must survive pending-to-accepted commit for
 /// two agents and retain each original self-tool continuation independently.
 #[test]

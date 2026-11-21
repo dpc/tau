@@ -1691,9 +1691,6 @@ impl Harness {
             Event::UiNavigateTree(req) => self
                 .handle_ui_navigate_tree(client_id, req)
                 .map(|keep_going| (keep_going, None)),
-            Event::UiCompactRequest(req) => self
-                .handle_ui_compact_request(client_id, req)
-                .map(|keep_going| (keep_going, None)),
             Event::UiCancelPrompt(req) => {
                 self.handle_cancel_prompt(client_id, &req);
                 Ok((true, None))
@@ -2390,16 +2387,6 @@ impl Harness {
                 UiInteractionAdmission::Navigate(head),
             );
         }
-        Ok(true)
-    }
-
-    pub(super) fn handle_ui_compact_request(
-        &mut self,
-        client_id: &tau_proto::ConnectionId,
-        req: tau_proto::UiCompactRequest,
-    ) -> Result<bool, HarnessError> {
-        self.publish_event(Some(client_id), Event::UiCompactRequest(req.clone()));
-        self.handle_compact_request(client_id, req.session_id, req.target_agent_id.as_deref());
         Ok(true)
     }
 

@@ -2911,6 +2911,9 @@ impl Harness {
         &mut self,
         in_process_cleanup_grace: Duration,
     ) -> Result<(), HarnessError> {
+        // Canceling an unrelated parked publication can drain queued UI
+        // commands synchronously, before the session generation advances.
+        self.ui_runtime.shutdown_requested = true;
         self.tool_routing.tool_runtime.images.revoke_all();
         self.retire_compaction_image_admissions(None);
         self.cancel_ui_interactions_for_shutdown();
@@ -3669,7 +3672,10 @@ impl Harness {
             self.enqueue_attached_socket_ui_publish(client_id, event, persist_override);
             return Ok(true);
         }
-        if matches!(event, Event::UiPromptDraft(_) | Event::UiFocusChanged(_)) {
+        if matches!(
+            event,
+            Event::UiPromptDraft(_) | Event::UiFocusChanged(_) | Event::UiCompactRequest(_)
+        ) {
             self.enqueue_attached_socket_ui_publish(client_id, event, persist_override);
             return Ok(true);
         }

@@ -872,6 +872,18 @@ impl Harness {
             self.discard_peer_activation_reservation(peer_context);
             return;
         }
+        if let Event::UiCompactRequest(request) = event {
+            if let Some(tau_proto::EventPublisher::Ui { connection_id }) = &peer_context.publisher
+                && !self.ui_runtime.shutdown_requested
+            {
+                self.handle_compact_request(
+                    connection_id,
+                    request.session_id.clone(),
+                    request.target_agent_id.as_deref(),
+                );
+            }
+            return;
+        }
         if let Event::AgentRuntimeIndicatorsDeclared(declaration) = event {
             self.process_committed_agent_runtime_indicators(peer_context, declaration);
             return;
