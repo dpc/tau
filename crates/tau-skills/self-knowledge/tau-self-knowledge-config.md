@@ -282,4 +282,4 @@ evidence. They resend the complete previous Provider prefix, including user/tool
 context, only during bounded waits. Real prompts preempt refresh work, and no
 refresh state persists across restart.
 
-- `harness.yaml` can define `custom_prompts` as a map from prompt id to prompt text; in the CLI, `:prompt <id>` replaces the editable prompt buffer with that text without submitting it.
+- In `harness.yaml`, you can define `custom_prompts` as a map from prompt ID to prompt text. In the CLI, run `:prompt import template <id>` to replace the editable prompt buffer with that text without submitting it.

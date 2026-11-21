@@ -1,8 +1,9 @@
 # ARCH-tau-cli: tau-cli architecture
 
-`:artifact-to-clipboard` is UI-local: one coalescing worker discovers whole-store
-artifact keys and downloads selected originals over the existing exact-session
-transport. It verifies complete size/digest and Close before publishing bytes to
+`:blob export clipboard` runs in the UI. A single coalescing worker discovers
+artifact keys across the whole store and downloads selected originals over the
+existing exact-session transport.
+It verifies complete size/digest and Close before publishing bytes to
 a previously reserved raw-terminal export token. Completion callbacks read only
 bounded cached metadata; abbreviated labels never alter insertion keys.
 RPC response, attachment stop, and raw reservation retirement share a bounded,
@@ -11,7 +12,7 @@ against the actual deadline, never periodically polls cancellation.
 Native terminal outcomes stay local and content-free. See
 [SPEC-shared-artifacts](../../../specs/SPEC-shared-artifacts.md).
 
-`:artifact-edit` uses a separate correlation on the same admitted transport.
+`:blob edit` uses a separate correlation on the same admitted transport.
 The input loop owns the local copy and synchronous editor invocation, while the
 socket reader continues to deliver transfer replies. `tau-cli-term` owns editor
 selection, terminal handoff, foreground-process cleanup, and resume. Only a

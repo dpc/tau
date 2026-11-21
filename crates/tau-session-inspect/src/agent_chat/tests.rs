@@ -210,7 +210,7 @@ fn selected_branch_projects_only_human_conversation() {
     assert_eq!(chat.response_relative(0), Some("replacement answer"));
 }
 
-/// Reverse response indexing is stable for `:edit-prompt N`: zero is newest,
+/// Reverse response indexing is stable for `:prompt respond N`: zero is newest,
 /// one is the previous assistant response, and out-of-range values fail closed.
 #[test]
 fn response_relative_indexes_from_newest() {

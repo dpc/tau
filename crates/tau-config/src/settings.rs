@@ -1216,9 +1216,9 @@ pub struct HarnessSettings {
     /// Agent-global named context-size alerts applied to every role.
     pub context_size_alerts: BTreeMap<String, ContextSizeAlert>,
 
-    /// User-configured prompt templates exposed in the CLI as `:prompt <id>`.
-    /// Map keys are non-empty ids with no whitespace so they can be addressed
-    /// unambiguously from the command.
+    /// User-configured prompt templates exposed in the CLI as `:prompt import
+    /// template <id>`. Map keys are non-empty ids with no whitespace so they
+    /// can be addressed unambiguously from the command.
     pub custom_prompts: Vec<CustomPrompt>,
 
     /// Harness-owned declarative policy applied to tool tags before role
@@ -1910,7 +1910,7 @@ impl HarnessAgentRoleOverrides {
     }
 }
 
-/// One saved prompt template exposed through the CLI `:prompt <id>` command.
+/// One saved prompt template exposed through `:prompt import template <id>`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CustomPrompt {
     /// Stable command argument used to select the prompt. Must be non-empty

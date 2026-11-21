@@ -27,8 +27,8 @@ fn dump_initial_prompt_dispatch_rejects_alias_inputs() {
     assert!(error.to_string().contains("--model-alias"), "{error}");
 }
 
-/// Ensures `:prompt <id>` resolves a configured template to editable prompt
-/// text rather than submitting it immediately.
+/// Ensures `:prompt import template <id>` resolves a configured template to
+/// editable prompt text rather than submitting it immediately.
 #[test]
 fn custom_prompt_command_returns_configured_prompt_text() {
     let prompts = vec![tau_proto::HarnessCustomPrompt {
@@ -36,7 +36,7 @@ fn custom_prompt_command_returns_configured_prompt_text() {
         text: "Review this patch carefully".to_owned(),
     }];
 
-    let replacement = custom_prompt_replacement(":prompt review", &prompts)
+    let replacement = custom_prompt_replacement(":prompt import template review", &prompts)
         .expect("prompt command")
         .expect("known prompt");
 
@@ -215,7 +215,7 @@ fn custom_prompt_command_reports_unknown_id() {
         text: "Review this patch carefully".to_owned(),
     }];
 
-    let error = custom_prompt_replacement(":prompt missing", &prompts)
+    let error = custom_prompt_replacement(":prompt import template missing", &prompts)
         .expect("prompt command")
         .expect_err("unknown prompt should fail");
 
@@ -240,11 +240,15 @@ fn ordinary_prose_skips_custom_prompt_payload_work() {
         custom_prompt_replacement_from_snapshot("review this patch carefully", snapshot).is_none()
     );
     assert_eq!(snapshot_count.get(), 0);
-    assert!(custom_prompt_replacement_from_snapshot("::prompt review", snapshot).is_none());
+    assert!(
+        custom_prompt_replacement_from_snapshot("::prompt import template review", snapshot)
+            .is_none()
+    );
     assert_eq!(snapshot_count.get(), 0);
 
     let replacement =
-        custom_prompt_replacement_from_snapshot(" \t:prompt review", snapshot).expect("command");
+        custom_prompt_replacement_from_snapshot(" \t:prompt import  \ttemplate review", snapshot)
+            .expect("command");
     assert_eq!(
         replacement.expect("configured prompt"),
         "Review this patch carefully"
@@ -252,11 +256,11 @@ fn ordinary_prose_skips_custom_prompt_payload_work() {
     assert_eq!(snapshot_count.get(), 1);
 }
 
-/// Ensures `:prompt` remains a local command for command echo/history
+/// Ensures template import remains a local command for command echo/history
 /// routing and does not fall through as a normal user prompt.
 #[test]
 fn prompt_command_is_known_static_command() {
-    assert!(is_known_static_command(":prompt review"));
+    assert!(is_known_static_command(":prompt import template review"));
 }
 
 /// Protects the final command ownership fallback recorded by

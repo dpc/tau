@@ -724,14 +724,20 @@ pub(crate) fn parse_retry_extension_command(
     })
 }
 
+pub(crate) const PROMPT_IMPORT_TEMPLATE: &str = ":prompt import template";
+const PROMPT_RESPOND: &str = ":prompt respond";
+const PROMPT_RESPOND_HISTORY: &str = ":prompt respond-history";
+const BLOB_EXPORT_CLIPBOARD: &str = ":blob export clipboard";
+const BLOB_EDIT: &str = ":blob edit";
+
 const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     (
-        ":artifact-to-clipboard",
-        "Copy artifact as text, native image, or file automatically; override with --raw, --mime TYPE, or --file [--name BASENAME]",
+        BLOB_EXPORT_CLIPBOARD,
+        "Copy a blob as text, native image, or file automatically; override with --raw, --mime TYPE, or --file [--name BASENAME]",
     ),
     (
-        ":artifact-edit",
-        "Edit a local artifact copy in your editor; publish a new artifact only when changed",
+        BLOB_EDIT,
+        "Edit a local blob copy in your editor; publish a new blob only when changed",
     ),
     (":quit", "Quit this UI using the current session policy"),
     (":q", "Alias for :quit"),
@@ -776,15 +782,15 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     (":resume", "Alias for :agent resume on the selected agent"),
     (":role", "Switch, create, edit, or delete an agent role"),
     (
-        ":prompt",
+        PROMPT_IMPORT_TEMPLATE,
         "Replace the editor with a configured custom prompt template",
     ),
     (
-        ":edit-prompt",
+        PROMPT_RESPOND,
         "Edit with a prior response; type a space for previews (response_rel_idx or agent_id/seq)",
     ),
     (
-        ":edit-prompt-chat",
+        PROMPT_RESPOND_HISTORY,
         "Edit the prompt with the complete durable Markdown conversation",
     ),
     (
@@ -1607,7 +1613,7 @@ fn run_chat_session(
         conversation_agents_dir(&dirs),
     );
     completion_data.set_arg_completer(
-        tau_cli_term::CommandName::new(":edit-prompt"),
+        tau_cli_term::CommandName::new(PROMPT_RESPOND),
         edit_prompt_completion.completer(),
     );
     completion_data.set_remote_completer(shell_completion.completer(
@@ -1617,14 +1623,14 @@ fn run_chat_session(
     ));
     let session_completion = SessionCompletion::new(session_id.clone(), handle.clone());
     completion_data.set_arg_completer(
-        tau_cli_term::CommandName::new(":artifact-to-clipboard"),
+        tau_cli_term::CommandName::new(BLOB_EXPORT_CLIPBOARD),
         clipboard_export.completer(
             handle.clone(),
             clipboard_export::supported(harness_protocol_version),
         ),
     );
     completion_data.set_arg_completer(
-        tau_cli_term::CommandName::new(":artifact-edit"),
+        tau_cli_term::CommandName::new(BLOB_EDIT),
         clipboard_export.completer(
             handle.clone(),
             clipboard_export::supported(harness_protocol_version),
@@ -3664,7 +3670,9 @@ impl<'a> TerminalInputSession<'a> {
         let handle = self.term.handle();
         let buffer = handle.get_buffer();
         let before_cursor = buffer.get(..handle.get_cursor()).unwrap_or_default();
-        if !before_cursor.trim_start().starts_with(":edit-prompt ") {
+        if !tau_cli_term::strip_command_path(before_cursor, PROMPT_RESPOND)
+            .is_some_and(|args| !args.is_empty())
+        {
             return false;
         }
         handle.request_completion_refresh_if_generation(handle.completion_refresh_generation());
@@ -3751,22 +3759,20 @@ impl<'a> TerminalInputSession<'a> {
             }
             return Ok(CommandOutcome::Continue);
         }
-        if text == ":edit-prompt-chat" {
-            self.edit_prompt_chat()?;
+        if let Some(args) = tau_cli_term::strip_command_path(text, PROMPT_RESPOND_HISTORY) {
+            if args.trim().is_empty() {
+                self.edit_prompt_chat()?;
+            } else {
+                self.output
+                    .command_feedback("usage: :prompt respond-history");
+            }
             return Ok(CommandOutcome::Continue);
         }
-        if text.starts_with(":edit-prompt-chat ") {
-            self.output.command_feedback("usage: :edit-prompt-chat");
+        if let Some(args) = tau_cli_term::strip_command_path(text, PROMPT_RESPOND) {
+            self.edit_prompt_response(args.trim())?;
             return Ok(CommandOutcome::Continue);
         }
-        if text == ":edit-prompt" || text.starts_with(":edit-prompt ") {
-            self.edit_prompt_response(text)?;
-            return Ok(CommandOutcome::Continue);
-        }
-        if let Some(args) = text
-            .strip_prefix(":artifact-edit")
-            .filter(|args| args.is_empty() || args.starts_with(char::is_whitespace))
-        {
+        if let Some(args) = tau_cli_term::strip_command_path(text, BLOB_EDIT) {
             self.edit_artifact(args)?;
             return Ok(CommandOutcome::Continue);
         }
@@ -3813,10 +3819,7 @@ impl<'a> TerminalInputSession<'a> {
     }
 
     fn handle_clipboard_export_command(&mut self, text: &str) -> bool {
-        let Some(args) = text
-            .strip_prefix(":artifact-to-clipboard")
-            .filter(|args| args.is_empty() || args.starts_with(char::is_whitespace))
-        else {
+        let Some(args) = tau_cli_term::strip_command_path(text, BLOB_EXPORT_CLIPBOARD) else {
             return false;
         };
         if !clipboard_export::supported(self.ctx.harness_protocol_version) {
@@ -4415,11 +4418,10 @@ impl<'a> TerminalInputSession<'a> {
 
     /// Opens the prompt editor with one assistant response selected by index or
     /// occurrence.
-    fn edit_prompt_response(&mut self, text: &str) -> Result<(), CliError> {
-        let argument = text.strip_prefix(":edit-prompt").unwrap_or("").trim();
+    fn edit_prompt_response(&mut self, argument: &str) -> Result<(), CliError> {
         let Some(selector) = ResponseSelector::parse(argument) else {
             self.output
-                .command_feedback("usage: :edit-prompt [response_rel_idx|agent_id/seq]");
+                .command_feedback("usage: :prompt respond [response_rel_idx|agent_id/seq]");
             return Ok(());
         };
         let Some(chat) = self.load_selected_agent_chat() else {
@@ -5652,19 +5654,14 @@ fn parsed_action_arguments(
     )
 }
 
-/// Parses `:prompt <id>` and returns the configured prompt replacement or a
-/// user-visible validation message.
+/// Parses `:prompt import template <id>` and returns the configured prompt
+/// replacement or a user-visible validation message.
 pub(crate) fn custom_prompt_replacement(
     text: &str,
     prompts: &[tau_proto::HarnessCustomPrompt],
 ) -> Option<Result<String, String>> {
-    if !is_custom_prompt_command(text) {
-        return None;
-    }
-    let mut parts = text.split_whitespace();
-    let command = parts.next();
-    debug_assert_eq!(command, Some(":prompt"));
-
+    let mut parts =
+        tau_cli_term::strip_command_path(text, PROMPT_IMPORT_TEMPLATE)?.split_whitespace();
     let id = parts.next();
     let extra = parts.next();
     match (id, extra) {
@@ -5679,17 +5676,17 @@ pub(crate) fn custom_prompt_replacement(
             "no custom prompts are configured".to_owned()
         } else {
             format!(
-                "usage: :prompt <id>; available: {}",
+                "usage: :prompt import template <id>; available: {}",
                 custom_prompt_ids(prompts)
             )
         })),
-        _ => Some(Err("usage: :prompt <id>".to_owned())),
+        _ => Some(Err("usage: :prompt import template <id>".to_owned())),
     }
 }
 
-/// Returns whether the first whitespace-delimited input token is `:prompt`.
+/// Returns whether input starts with the complete template-import command.
 pub(crate) fn is_custom_prompt_command(text: &str) -> bool {
-    text.split_whitespace().next() == Some(":prompt")
+    tau_cli_term::strip_command_path(text, PROMPT_IMPORT_TEMPLATE).is_some()
 }
 
 /// Parses a custom prompt command after taking its payload snapshot only when
@@ -5836,15 +5833,25 @@ fn handle_submitted_line_with_handlers(
 }
 
 pub(crate) fn is_known_static_command(text: &str) -> bool {
+    if [
+        PROMPT_IMPORT_TEMPLATE,
+        PROMPT_RESPOND,
+        PROMPT_RESPOND_HISTORY,
+        BLOB_EXPORT_CLIPBOARD,
+        BLOB_EDIT,
+    ]
+    .into_iter()
+    .any(|path| tau_cli_term::strip_command_path(text, path).is_some())
+    {
+        return true;
+    }
     let command = text.split_whitespace().next().unwrap_or(text);
     if command == ":skill" || command.starts_with(":skill:") {
         return true;
     }
     matches!(
         command,
-        ":artifact-edit"
-            | ":artifact-to-clipboard"
-            | ":quit"
+        ":quit"
             | ":q"
             | ":quit-session"
             | ":cancel"
@@ -5868,9 +5875,6 @@ pub(crate) fn is_known_static_command(text: &str) -> bool {
             | ":set"
             | ":theme"
             | ":role"
-            | ":prompt"
-            | ":edit-prompt"
-            | ":edit-prompt-chat"
             | ":model"
             | ":effort"
             | ":version"

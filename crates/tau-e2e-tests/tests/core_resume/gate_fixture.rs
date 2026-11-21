@@ -295,6 +295,16 @@ impl GateFixture {
         )
     }
 
+    /// Installs a fixture-owned prompt template without altering boot settings.
+    pub(super) fn install_prompt_template(&self) -> Result<(), std::io::Error> {
+        let drop_in = self.config_home.join("tau").join("harness.d");
+        std::fs::create_dir_all(&drop_in)?;
+        std::fs::write(
+            drop_in.join("10-prompt-template.yaml"),
+            "custom_prompts:\n  preview-test: first preview prompt\n",
+        )
+    }
+
     /// Builds a fully scrubbed exact-Tau command for a fresh or resumed boot.
     pub(super) fn command(&self, resume: Option<&str>) -> Command {
         let mut command = Command::new(&self.tau_bin);

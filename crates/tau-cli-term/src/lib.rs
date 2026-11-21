@@ -29,7 +29,7 @@ use bounded_command::{
 };
 pub use completion::{
     ArgCompleter, CommandCompletion, CommandName, CompletionData, CompletionItem, CompletionRule,
-    CompletionRules, RemoteCompleter,
+    CompletionRules, RemoteCompleter, strip_command_path,
 };
 use tau_cli_term_raw::Event as RawEvent;
 mod file_editor;

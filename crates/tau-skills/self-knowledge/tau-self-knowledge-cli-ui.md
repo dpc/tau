@@ -111,9 +111,9 @@ editable artifact reference rather than submitting the text. See
 discard, and retention behavior. `docs/cli-keybindings.md` is the complete
 key reference.
 
-Submitted prompts are kept in the current process and persisted under the state directory as `prompt-history.cbor`. Up/Down navigate prompt history. Built-in key bindings also support prompt undo/redo, Ctrl-R history search, Ctrl-O/Ctrl-G external editor integration, and shell-backed prompt insertion commands. `:edit-prompt [response_rel_idx]` opens the editor with a selected prior response, where zero is newest. `:edit-prompt-chat` and the shifted `C-O` binding place the complete durable Markdown conversation below the existing trailer marker; terminals that report bare `^O` keep ordinary `C-o`.
+Submitted prompts are kept in the current process and persisted under the state directory as `prompt-history.cbor`. Up/Down navigate prompt history. Built-in key bindings also support prompt undo/redo, Ctrl-R history search, Ctrl-O/Ctrl-G external editor integration, and shell-backed prompt insertion commands. Run `:prompt respond [response_rel_idx]` to open the editor with a prior response. Zero selects the newest response. Use `:prompt respond-history` or shifted `C-O` to put the complete durable Markdown conversation below the existing trailer marker. If your terminal reports bare `^O`, you keep ordinary `C-o`.
 
-Type a space after `:edit-prompt` to see previews. Tab cycles the responses, and Enter accepts the selected `agent_id/seq` before a second Enter opens the editor. The selector stays tied to that response even if a newer reply arrives.
+Type a space after `:prompt respond` to see previews. Tab cycles the responses, and Enter accepts the selected `agent_id/seq` before a second Enter opens the editor. The selector stays tied to that response even if a newer reply arrives.
 
 ## Compact and verbose transcript modes
 

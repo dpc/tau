@@ -1,4 +1,4 @@
-//! Response previews for `:edit-prompt`, backed by the editor's durable chat
+//! Response previews for `:prompt respond`, backed by the editor's durable chat
 //! projection.
 
 use std::path::{Path, PathBuf};
@@ -34,7 +34,7 @@ pub(super) enum ResponseSelector {
 }
 
 impl ResponseSelector {
-    /// Parses the optional `:edit-prompt` argument.
+    /// Parses the optional `:prompt respond` argument.
     pub(super) fn parse(argument: &str) -> Option<Self> {
         if argument.is_empty() {
             return Some(Self::Relative(0));
@@ -54,14 +54,16 @@ impl ResponseSelector {
         match self {
             Self::Relative(index) => chat
                 .response_relative(*index)
-                .ok_or_else(|| format!(":edit-prompt: response index {index} is out of range")),
+                .ok_or_else(|| format!(":prompt respond: response index {index} is out of range")),
             Self::Durable { agent_id, seq } if agent_id == &chat.agent_id => {
                 chat.response_by_seq(*seq).ok_or_else(|| {
-                    format!(":edit-prompt: response {agent_id}/{seq} is not on the selected branch")
+                    format!(
+                        ":prompt respond: response {agent_id}/{seq} is not on the selected branch"
+                    )
                 })
             }
             Self::Durable { agent_id, seq } => Err(format!(
-                ":edit-prompt: response {agent_id}/{seq} belongs to a different agent"
+                ":prompt respond: response {agent_id}/{seq} belongs to a different agent"
             )),
         }
     }

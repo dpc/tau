@@ -39,11 +39,13 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
         }],
     );
     let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+    fixture.install_prompt_template()?;
     let editor = fixture.artifact_path("capture-editor.sh");
     let captured = fixture.artifact_path("capture-editor.txt");
     path_std_fs::write(
         &editor,
-        "#!/bin/sh\ncount=1\n[ ! -f \"$EDIT_CAPTURE\" ] || count=2\n\
+        "#!/bin/sh\ncount=0\n[ ! -f \"$EDIT_CAPTURE.count\" ] || read -r count < \"$EDIT_CAPTURE.count\"\n\
+         count=$((count + 1))\nprintf '%s\\n' \"$count\" > \"$EDIT_CAPTURE.count\"\n\
          while IFS= read -r line; do printf '%s\\n' \"$line\"; done < \"$1\" > \"$EDIT_CAPTURE\"\n\
          printf 'editor returned %s\\n' \"$count\" > \"$1\"\n",
     )?;
@@ -66,7 +68,15 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
     term.wait_ready_to_start_role(DUMMY_ROLE, deadline)?;
     term.resize(TerminalSize { rows: 24, cols: 40 })?;
 
-    term.send_line("first preview prompt")?;
+    term.send_text(":prompt import template pre")?;
+    term.wait_for("preview-test", deadline)?;
+    term.send_text("\t\r")?;
+    term.wait_for(":prompt import template preview-test", deadline)?;
+    term.send_line("")?;
+    term.wait_for("first preview prompt", deadline)?;
+    // Submitting the import only replaces the draft. A second submission
+    // sends the configured text through the normal provider path.
+    term.send_line("")?;
     let terminal = observer.recv_until(deadline, |observed| {
         !observed.replay && provider_finished_contains(&observed.event, &older)
     })?;
@@ -79,21 +89,21 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
     let older_ref = format!("{agent_id}/{older_seq}");
     let older_preview = format!("{older_ref} Older response 界");
 
-    term.send_text(":edit-prompt ")?;
+    term.send_text(":prompt respond ")?;
     term.wait_for(&older_preview, deadline)?;
     // Index 1 doesn't match yet. Tab must keep the empty menu interested
     // in publication rather than stranding this unchanged argument.
     let generation = term.read_generation()?;
     term.send_text("1\t")?;
     term.wait_for_frame_after(generation, deadline, |frame| {
-        frame.contains(":edit-prompt 1") && !frame.contains(&older_preview)
+        frame.contains(":prompt respond 1") && !frame.contains(&older_preview)
     })?;
     observer.submit_prompt(&session_id, &agent_id, "second preview prompt")?;
     let newer_seq = wait_for_checkpoint(&agents_dir, &agent_id, newer, deadline)?;
     let newer_preview = format!("{agent_id}/{newer_seq} Newest response newer tail");
 
     let frame = term.wait_for(&older_preview, deadline)?;
-    assert!(frame.contains(":edit-prompt 1"), "{frame}");
+    assert!(frame.contains(":prompt respond 1"), "{frame}");
     assert!(!frame.contains(&newer_preview), "{frame}");
     term.send_backspaces(1)?;
     let frame = term.wait_for(&newer_preview, deadline)?;
@@ -107,7 +117,7 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
     assert!(!older_row.contains("older tail"), "{frame}");
 
     term.send_text("\t\t\r")?; // Preview and accept the older response.
-    term.wait_for(&format!(":edit-prompt {older_ref}"), deadline)?;
+    term.wait_for(&format!(":prompt respond {older_ref}"), deadline)?;
 
     // Relative indexes change before Enter, but the accepted selector must not.
     observer.submit_prompt(&session_id, &agent_id, "concurrent preview prompt")?;
@@ -121,9 +131,23 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
     assert_quoted_response(&captured, &older)?;
 
     term.send_clear_prompt_key()?;
-    term.send_line(":edit-prompt")?;
+    term.send_line(":prompt respond")?;
     term.wait_for("editor returned 2", deadline)?;
     assert_quoted_response(&captured, concurrent)?;
+
+    term.send_clear_prompt_key()?;
+    term.send_line(":prompt respond-history")?;
+    term.wait_for("editor returned 3", deadline)?;
+    let history = path_std_fs::read_to_string(&captured)?;
+    for text in ["first preview prompt", &older, newer, concurrent] {
+        assert!(history.contains(text), "{history}");
+    }
+
+    term.send_clear_prompt_key()?;
+    term.send_line(":blob export clipboard abcdef0123456789abcdef01 --unknown")?;
+    term.wait_for("usage: :blob export clipboard KEY", deadline)?;
+    term.send_line(":blob edit")?;
+    term.wait_for("usage: :blob edit KEY", deadline)?;
 
     drop(observer);
     term.finish()?;

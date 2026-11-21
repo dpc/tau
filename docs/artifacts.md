@@ -22,9 +22,9 @@ or safety. See [SPEC-shared-artifacts](../specs/SPEC-shared-artifacts.md).
 
 ## Edit an artifact locally
 
-Use `:artifact-edit KEY` in the interactive UI to open a private local copy in
-your editor. The command accepts the same complete key, URI, and Markdown
-reference spellings and whole-store key-prefix completion as `:artifact-to-clipboard`.
+In the interactive UI, run `:blob edit KEY` to open a private local copy in
+your editor. As with `:blob export clipboard`, you can enter a complete key,
+URI, or Markdown reference, or complete a key prefix against the whole store.
 Tau verifies and closes the download before opening the copy. It uses
 `$EDITOR`, then `$VISUAL`, then the first available `hx`, `vim`, `vi`, or `nano`,
 resolved when the UI starts, just like prompt editing. Editor arguments work
@@ -49,7 +49,7 @@ time spent in the editor does not consume either budget.
 
 ## Copy an artifact to your clipboard
 
-Use `:artifact-to-clipboard KEY` in the interactive UI. Completion searches the
+In the interactive UI, run `:blob export clipboard KEY`. Completion searches the
 whole shared store by key prefix and suggests up to ten originals, with the
 newest explicit upload first. This makes older originals discoverable. Rows show
 an abbreviated key, original byte size, and recorded MIME when present; they omit
@@ -103,8 +103,8 @@ An explicit `--file --name` always wins. Original directory basenames are not
 rewritten: a directory named `data.tar.zst` exports as `data.tar.zst.tar.zst`.
 
 Use `--raw` to force a raw MIME write even for binary data, retaining inferred
-MIME or `application/octet-stream` for unknown binary. Override both mode and type
-with `:artifact-to-clipboard KEY --mime image/svg+xml`, for example;
+MIME or `application/octet-stream` for unknown binary. To override both mode and
+type, run `:blob export clipboard KEY --mime image/svg+xml`, for example.
 `--raw --mime image/svg+xml` is equivalent.
 The bounded ASCII MIME parser supports `type/subtype` and one optional unquoted
 `;charset=TOKEN` parameter, up to 256 bytes; it rejects wildcards, whitespace and
@@ -121,8 +121,8 @@ target in another application.
 
 ### Copy as a local file
 
-Use `:artifact-to-clipboard KEY --file` to offer a real file for pasting into a
-local file manager, even for text or an image. Automatic binary exports use this
+Run `:blob export clipboard KEY --file` to offer a real file you can paste into
+a local file manager, even for text or an image. Automatic binary exports use this
 same file path. Without a usable recorded name, Tau uses
 `clipboard-paste-YYYY-MM-DD_HH_MM_SS.<extension>` (UTC at the start of the export),
 for example `clipboard-paste-2026-03-04_05_06_07.txt`.

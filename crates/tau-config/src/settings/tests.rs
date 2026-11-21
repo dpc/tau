@@ -6058,7 +6058,7 @@ fn harness_role_groups_load_role_order() {
 }
 
 /// Ensures harness custom prompts parse from map syntax, sort by id, and are
-/// available by stable id for the CLI `:prompt <id>` command.
+/// available by stable id for the CLI `:prompt import template <id>` command.
 #[test]
 fn harness_custom_prompts_parse_from_config() {
     let td = TempDir::new().expect("tempdir");
@@ -6091,7 +6091,7 @@ fn harness_custom_prompts_parse_from_config() {
 }
 
 /// Ensures invalid custom prompt ids fail during config loading instead of
-/// producing ambiguous or unreachable `:prompt <id>` commands.
+/// producing ambiguous or unreachable `:prompt import template <id>` commands.
 #[test]
 fn harness_custom_prompts_reject_empty_and_whitespace_ids() {
     for (yaml, expected) in [

@@ -14,15 +14,13 @@ fn argument_completion_display_label_preserves_full_insertion() {
     let data = CompletionData::new();
     let key = "a".repeat(24);
     data.set_arg_completions(
-        CommandName::new(":artifact-to-clipboard"),
+        CommandName::new(":blob export clipboard"),
         vec![CompletionItem::new(&key, "format unknown 12 bytes").with_label("aaaa…aaaa")],
     );
-    let candidates = completion::build_candidates(&[], &data, ":artifact-to-clipboard ", 23);
+    let buffer = ":blob export\tclipboard ";
+    let candidates = completion::build_candidates(&[], &data, buffer, buffer.len());
     assert_eq!(candidates[0].label, "aaaa…aaaa");
-    assert_eq!(
-        candidates[0].replacement,
-        format!(":artifact-to-clipboard {key}")
-    );
+    assert_eq!(candidates[0].replacement, format!("{buffer}{key}"));
 }
 
 /// Unconfirmed foreground ownership disarms the outer resume guard so the
@@ -779,16 +777,124 @@ fn static_command_descriptions_refresh_root_menu_help() {
     assert_eq!(candidates[1].description, "Alias for :quit");
 }
 
-/// Accepts the complete command-token alphabet.
+/// Completes every command-path position and keeps subsequent arguments intact.
 #[test]
-fn command_name_accepts_one_colon_and_one_token() {
-    assert_eq!(CommandName::new(":a_b-1").as_str(), ":a_b-1");
+fn multiword_command_completion_preserves_arguments() {
+    let data = CompletionData::new();
+    let commands = [
+        CommandCompletion::new(":blob export clipboard", "Copy a blob"),
+        CommandCompletion::new(":blob edit", "Edit a blob"),
+    ];
+    for partial in [
+        ":bl",
+        ":blob ",
+        ":blob ex",
+        ":blob export ",
+        ":blob export clip",
+    ] {
+        let candidates = completion::build_candidates(&commands, &data, partial, partial.len());
+        assert!(
+            candidates.iter().any(|candidate| {
+                candidate.replacement == ":blob export clipboard"
+                    && candidate.cursor == candidate.replacement.len()
+            }),
+            "{partial:?}: {candidates:?}"
+        );
+    }
+    let buffer = " \t:blob export clipboard café --raw";
+    for prior in [" \t:blo", " \t:blob exp", " \t:blob export clip"] {
+        let candidates = completion::build_candidates(&commands, &data, buffer, prior.len());
+        assert!(
+            candidates.iter().any(|candidate| {
+                candidate.replacement == buffer
+                    && candidate.cursor == " \t:blob export clipboard".len()
+            }),
+            "{prior:?}: {candidates:?}"
+        );
+    }
+    let candidates = completion::build_candidates(&commands, &data, buffer, " \t:blob ".len());
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.replacement == " \t:blob edit café --raw")
+    );
+    let candidates = completion::build_candidates(
+        &commands,
+        &data,
+        ":blob export clip café --raw",
+        ":blob ex".len(),
+    );
+    assert_eq!(
+        candidates[0].replacement,
+        ":blob export clipboard café --raw"
+    );
+    assert!(completion::build_candidates(&commands, &data, ":blobber ", 9).is_empty());
+}
+
+/// Offers extension-owned siblings without suggesting paths the CLI owns.
+#[test]
+fn builtin_command_paths_take_precedence_over_dynamic_arguments() {
+    let data = CompletionData::new();
+    let commands = [
+        CommandCompletion::new(":prompt respond", "Edit with a prior response"),
+        CommandCompletion::new(":prompt respond-history", "Edit with the conversation"),
+    ];
+    data.set_arg_completions(
+        CommandName::new(":prompt respond"),
+        vec![CompletionItem::plain("main/42")],
+    );
+    data.set_dynamic_commands_and_arg_completers(
+        vec![CommandCompletion::new(
+            ":prompt",
+            "Configure external prompts",
+        )],
+        vec![(
+            CommandName::new(":prompt"),
+            std::sync::Arc::new(|args| match args {
+                [_] => ["restart", "respond", "respond-history"]
+                    .into_iter()
+                    .map(CompletionItem::plain)
+                    .collect(),
+                _ => vec![CompletionItem::plain("extension-arg")],
+            }),
+        )],
+    );
+    for (buffer, expected) in [
+        (
+            ":prompt ",
+            &[
+                ":prompt respond",
+                ":prompt respond-history",
+                ":prompt restart",
+            ][..],
+        ),
+        (":prompt respond ", &[":prompt respond main/42"][..]),
+        (":prompt respond-history ", &[][..]),
+        (":prompt restart ", &[":prompt restart extension-arg"][..]),
+    ] {
+        let candidates = completion::build_candidates(&commands, &data, buffer, buffer.len());
+        let replacements: Vec<_> = candidates
+            .iter()
+            .map(|candidate| candidate.replacement.as_str())
+            .collect();
+        assert_eq!(replacements, expected, "{buffer:?}");
+    }
 }
 
 /// Rejects missing, doubled, empty, separated, non-ASCII, or punctuated tokens.
 #[test]
 fn command_name_rejects_text_outside_command_token_grammar() {
-    for invalid in ["model", ":", "::literal", ":model arg", ":é", ":model!"] {
+    for invalid in [
+        "model",
+        ":",
+        "::literal",
+        ":model  arg",
+        ":model\targ",
+        ":model ",
+        ":é",
+        ":model!",
+        ":model :arg",
+    ] {
         assert!(
             !completion::is_valid_command_name(invalid),
             "{invalid:?} should be rejected"

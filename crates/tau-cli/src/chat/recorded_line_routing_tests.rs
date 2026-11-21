@@ -489,8 +489,12 @@ fn agent_effort_support_requires_advertised_protocol_7_2() {
 #[test]
 fn history_editor_commands_are_static_and_descriptive() {
     for (name, description_fragment) in [
-        (":edit-prompt", "response_rel_idx"),
-        (":edit-prompt-chat", "complete durable Markdown"),
+        (
+            ":prompt import template",
+            "configured custom prompt template",
+        ),
+        (":prompt respond", "response_rel_idx"),
+        (":prompt respond-history", "complete durable Markdown"),
     ] {
         assert!(BUILTIN_COMMANDS.iter().any(|(candidate, description)| {
             *candidate == name && description.contains(description_fragment)
@@ -505,8 +509,8 @@ fn history_editor_commands_are_static_and_descriptive() {
 #[test]
 fn artifact_commands_are_static_and_descriptive() {
     for (name, description_fragment) in [
-        (":artifact-to-clipboard", "Copy artifact"),
-        (":artifact-edit", "new artifact only when changed"),
+        (":blob export clipboard", "Copy a blob"),
+        (":blob edit", "new blob only when changed"),
     ] {
         assert!(BUILTIN_COMMANDS.iter().any(|(candidate, description)| {
             *candidate == name && description.contains(description_fragment)
@@ -514,7 +518,21 @@ fn artifact_commands_are_static_and_descriptive() {
         assert!(is_known_static_command(name));
         assert!(is_known_static_command(&format!("{name} unexpected")));
     }
-    assert!(!is_known_static_command(":export-to-clipboard"));
+    for command in [
+        ":export-to-clipboard",
+        ":artifact-to-clipboard",
+        ":artifact-edit",
+        ":edit-prompt",
+        ":edit-prompt-chat",
+        ":prompt review",
+        ":prompt responses",
+        ":prompt import templates",
+        ":blob edit-other",
+        ":blob export clipboard-other",
+    ] {
+        assert!(!is_known_static_command(command), "{command}");
+    }
+    assert!(is_known_static_command(" \t:blob\t export   clipboard key"));
 }
 
 /// UI-only quit and global session quit must both be discoverable with help

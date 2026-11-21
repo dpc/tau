@@ -42,7 +42,7 @@ sample `config/cli.yaml`.
 | `C-z` | `prompt-undo` | Undo the last edit in the current prompt/history entry. |
 | `C-y` | `shell-prompt-insert` | Pick a jj change or git commit with `fzf` and insert its id at the cursor. |
 | `C-o`, `C-g` | `shell-prompt-edit` | Edit the current prompt with `$TAU_EDITOR`, falling back through `$EDITOR`, `$VISUAL`, `hx`, `vim`, `vi`, then `nano`. |
-| `C-O` | `shell-prompt-edit-chat` | Edit the prompt with the complete durable Markdown conversation below the trailer marker. Terminals that report bare `^O` without Shift keep ordinary `C-o`; use `:edit-prompt-chat` when the distinction is unavailable. |
+| `C-O` | `shell-prompt-edit-chat` | Edit the prompt with the complete durable Markdown conversation below the trailer marker. If your terminal reports bare `^O` without Shift, you keep ordinary `C-o` and can use `:prompt respond-history` to edit with the conversation. |
 
 Terminals that send byte `0x08` for Backspace may report it as `C-h`, switching
 agents instead of deleting text. Configure Backspace to send DEL (`0x7f`), or

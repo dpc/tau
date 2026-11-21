@@ -3,7 +3,7 @@
 use tau_cli_term::ClipboardFileName;
 use tau_proto::ArtifactKey;
 
-const USAGE: &str = "usage: :artifact-to-clipboard KEY [--raw [--mime TYPE/SUBTYPE[;charset=TOKEN]] | --mime TYPE/SUBTYPE[;charset=TOKEN] | --file [--name BASENAME]]";
+const USAGE: &str = "usage: :blob export clipboard KEY [--raw [--mime TYPE/SUBTYPE[;charset=TOKEN]] | --mime TYPE/SUBTYPE[;charset=TOKEN] | --file [--name BASENAME]]";
 
 /// One validated invocation; raw MIME and file intent are mutually exclusive.
 pub(super) struct Command {

@@ -48,7 +48,7 @@ impl ArtifactEdit {
         editor: impl FnOnce(&Path) -> Result<bool, ExternalProgramError>,
     ) -> Result<String, ExternalProgramError> {
         let key = tau_proto::parse_artifact_reference(args.trim())
-            .map_err(|_| "usage: :artifact-edit KEY".to_owned())?;
+            .map_err(|_| "usage: :blob edit KEY".to_owned())?;
         let (original, identity) = self
             .rpc
             .download(

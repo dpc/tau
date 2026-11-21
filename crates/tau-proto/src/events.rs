@@ -446,10 +446,10 @@ pub struct HarnessRoleGroup {
 }
 
 /// One reusable prompt template configured by the running harness and offered
-/// to UI clients as `:prompt <id>`.
+/// to UI clients as `:prompt import template <id>`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HarnessCustomPrompt {
-    /// Stable prompt id accepted by `:prompt <id>`.
+    /// Stable prompt id accepted by `:prompt import template <id>`.
     pub id: String,
     /// Prompt text inserted into the editable prompt buffer.
     pub text: String,

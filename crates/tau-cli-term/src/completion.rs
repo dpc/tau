@@ -26,22 +26,24 @@ use crate::resolve;
 /// The draft stays in the UI; implementations transmit only the decoded token.
 pub type RemoteCompleter = Arc<dyn Fn(&str, usize, Option<bool>) -> Vec<Candidate> + Send + Sync>;
 
-/// One command-mode token, including its leading `:` (for example, `":model"`).
+/// A command-mode path, including its leading `:` (for example, `":blob
+/// edit"`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CommandName(String);
 
 impl CommandName {
-    /// Creates a command name and asserts it follows the command-token grammar.
+    /// Creates a canonical command path.
     ///
     /// # Panics
     ///
-    /// Panics unless `name` is one colon followed by an ASCII alphanumeric
-    /// character and then only ASCII alphanumeric, `_`, or `-` characters.
+    /// Panics unless `name` starts with `:` and has one or more tokens
+    /// separated by single spaces. Tokens start with an ASCII alphanumeric
+    /// character and contain only ASCII alphanumeric, `_`, or `-` characters.
     pub fn new(name: impl Into<String>) -> Self {
         let s = name.into();
         assert!(
             is_valid_command_name(&s),
-            "CommandName must be ':' followed by one command token"
+            "CommandName must be ':' followed by a canonical command path"
         );
         Self(s)
     }
@@ -61,7 +63,7 @@ impl fmt::Display for CommandName {
 /// One command-mode completion entry with its display description.
 #[derive(Clone, Debug)]
 pub struct CommandCompletion {
-    /// Command token typed by the user, including the leading `:`.
+    /// Command path typed by the user, including the leading `:`.
     pub name: CommandName,
     /// Human-readable description shown in the completion menu.
     pub description: String,
@@ -83,12 +85,29 @@ impl CommandCompletion {
 }
 
 pub(crate) fn is_valid_command_name(name: &str) -> bool {
-    let Some(token) = name.strip_prefix(':') else {
+    let Some(path) = name.strip_prefix(':') else {
         return false;
     };
-    let mut chars = token.chars();
-    chars.next().is_some_and(|ch| ch.is_ascii_alphanumeric())
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+    path.split(' ').all(|token| {
+        let mut chars = token.chars();
+        chars.next().is_some_and(|ch| ch.is_ascii_alphanumeric())
+            && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+    })
+}
+
+/// Matches a complete canonical command path at the start of input and returns
+/// the untouched suffix, including any whitespace separating arguments.
+pub fn strip_command_path<'a>(text: &'a str, path: &str) -> Option<&'a str> {
+    let mut rest = text;
+    for word in path.split(' ') {
+        rest = rest.trim_start();
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        if &rest[..end] != word {
+            return None;
+        }
+        rest = &rest[end..];
+    }
+    Some(rest)
 }
 
 /// A single argument completion candidate.
@@ -278,13 +297,25 @@ impl CompletionData {
             .insert(command, completer);
     }
 
-    fn get_arg_completer(&self, command: &CommandName) -> Option<ArgCompleter> {
+    fn match_arg_completer<'a>(
+        &self,
+        text: &'a str,
+        builtin: Option<(&CommandName, &'a str)>,
+    ) -> Option<(&'a str, ArgCompleter)> {
         let inner = self.inner.lock().expect("completion data lock");
+        if let Some((name, rest)) = builtin {
+            return Some((rest, inner.arg_completers.get(name)?.clone()));
+        }
         inner
             .arg_completers
-            .get(command)
-            .or_else(|| inner.dynamic_arg_completers.get(command))
-            .cloned()
+            .iter()
+            .chain(&inner.dynamic_arg_completers)
+            .filter_map(|(name, completer)| {
+                let rest = strip_command_path(text, name.as_str())?;
+                (!rest.is_empty()).then_some((rest, completer))
+            })
+            .min_by_key(|(rest, _)| rest.len())
+            .map(|(rest, completer)| (rest, completer.clone()))
     }
 
     /// Registers prompt-text completion for active agent mentions typed as
@@ -646,29 +677,7 @@ pub fn build_candidates_with_rules(
         if view_cursor == 0 {
             return Vec::new();
         }
-        let command_token_end = first_whitespace(view)
-            .map(|(index, _)| index)
-            .unwrap_or(view.len());
-        if view_cursor <= command_token_end {
-            let prefix = &view[..view_cursor];
-            let suffix = &view[command_token_end..];
-            let (static_descriptions, dynamic_commands) = data.root_commands();
-            let candidates =
-                build_cmd_candidates(commands, &dynamic_commands, &static_descriptions, prefix);
-            return replace_token_candidates(&buffer[..leading_len], suffix, candidates);
-        }
-
-        if let Some((space_pos, space_ch)) = first_whitespace(view) {
-            let cmd = &view[..space_pos];
-            if cmd.is_empty() {
-                return Vec::new();
-            }
-            let rest_start = space_pos + space_ch.len_utf8();
-            let rest = &view[rest_start..];
-            let rest_cursor = view_cursor.saturating_sub(rest_start).min(rest.len());
-            let candidates = build_arg_candidates(data, cmd, rest, rest_cursor);
-            return prepend_to_replacements(&buffer[..leading_len], candidates);
-        }
+        return build_command_mode_candidates(commands, data, buffer, leading_len, view_cursor);
     }
 
     let Some(token) = word_token(buffer, cursor) else {
@@ -690,53 +699,100 @@ pub fn build_candidates_with_rules(
     }
 }
 
-fn build_cmd_candidates(
-    static_commands: &[CommandCompletion],
-    dynamic_commands: &[CommandCompletion],
-    static_descriptions: &HashMap<CommandName, String>,
-    prefix: &str,
+fn build_command_mode_candidates(
+    commands: &[CommandCompletion],
+    data: &CompletionData,
+    buffer: &str,
+    leading_len: usize,
+    view_cursor: usize,
 ) -> Vec<Candidate> {
-    let mut seen = path_std_collections::HashSet::new();
-    static_commands
+    let view = &buffer[leading_len..];
+    let (prior, partial) = view[..view_cursor]
+        .rsplit_once(char::is_whitespace)
+        .unwrap_or(("", &view[..view_cursor]));
+    let (descriptions, dynamic_commands) = data.root_commands();
+    let after_cursor = &view[view_cursor..];
+    let after_token = after_cursor.trim_start_matches(|ch: char| !ch.is_whitespace());
+    let existing_path_suffix = commands
         .iter()
-        .chain(dynamic_commands)
-        .filter(|cmd| seen.insert(cmd.name.to_string()))
-        .filter(|cmd| cmd.name.as_str().starts_with(prefix))
-        .map(|cmd| Candidate {
-            label: cmd.name.to_string(),
-            description: static_descriptions
-                .get(&cmd.name)
-                .cloned()
-                .unwrap_or_else(|| cmd.description.clone()),
-            replacement: cmd.name.to_string(),
-            cursor: cmd.name.as_str().len(),
-            acceptance: None,
+        .chain(&dynamic_commands)
+        .filter_map(|cmd| strip_command_path(view, cmd.name.as_str()))
+        .filter(|suffix| suffix.len() <= after_token.len())
+        .min_by_key(|suffix| suffix.len());
+    let mut seen = path_std_collections::HashSet::new();
+    let mut candidates = commands
+        .iter()
+        .chain(&dynamic_commands)
+        .filter(|cmd| seen.insert(cmd.name.as_str()))
+        .filter_map(|cmd| {
+            let name = cmd.name.as_str();
+            let suffix = command_completion_suffix(name, prior, partial, after_token)?;
+            Some(replace_candidate(
+                command_candidate(cmd, descriptions.get(&cmd.name)),
+                &buffer[..leading_len],
+                name,
+                existing_path_suffix.unwrap_or(suffix),
+            ))
         })
-        .collect()
-}
-fn prepend_to_replacements(prefix: &str, candidates: Vec<Candidate>) -> Vec<Candidate> {
+        .collect::<Vec<_>>();
+    // Built-ins own a complete path even if they take no arguments. Before a
+    // path is matched, an extension can still own sibling paths at that root.
+    let builtin = match_builtin_path(commands, view);
+    candidates.extend(
+        build_arg_candidates(data, buffer, leading_len + view_cursor, builtin)
+            .into_iter()
+            .filter(|candidate| {
+                builtin.is_some() || match_builtin_path(commands, &candidate.replacement).is_none()
+            }),
+    );
     candidates
-        .into_iter()
-        .map(|candidate| Candidate {
-            replacement: format!("{prefix}{}", candidate.replacement),
-            cursor: prefix.len() + candidate.cursor,
-            ..candidate
-        })
-        .collect()
 }
 
-fn replace_token_candidates(
-    before: &str,
-    after: &str,
-    candidates: Vec<Candidate>,
-) -> Vec<Candidate> {
-    candidates
-        .into_iter()
-        .map(|candidate| {
-            let accepted = candidate.replacement.clone();
-            replace_candidate(candidate, before, &accepted, after)
-        })
-        .collect()
+fn match_builtin_path<'a, 'b>(
+    commands: &'a [CommandCompletion],
+    text: &'b str,
+) -> Option<(&'a CommandName, &'b str)> {
+    commands
+        .iter()
+        .filter_map(|cmd| Some((&cmd.name, strip_command_path(text, cmd.name.as_str())?)))
+        .min_by_key(|(_, suffix)| suffix.len())
+}
+
+// Finish the path while keeping arguments to the right of the cursor.
+fn command_completion_suffix<'a>(
+    name: &str,
+    prior: &str,
+    partial: &str,
+    mut suffix: &'a str,
+) -> Option<&'a str> {
+    let mut words = name.split(' ');
+    for input in prior.split_whitespace() {
+        if words.next()? != input {
+            return None;
+        }
+    }
+    if !words.next()?.starts_with(partial) {
+        return None;
+    }
+    for word in words {
+        let token = suffix.trim_start();
+        let end = token.find(char::is_whitespace).unwrap_or(token.len());
+        if end == 0 || !word.starts_with(&token[..end]) {
+            break;
+        }
+        suffix = &token[end..];
+    }
+    Some(suffix)
+}
+
+fn command_candidate(command: &CommandCompletion, description: Option<&String>) -> Candidate {
+    Candidate {
+        label: command.name.to_string(),
+        description: description.unwrap_or(&command.description).clone(),
+        replacement: command.name.to_string(),
+        cursor: command.name.as_str().len(),
+        acceptance: None,
+    }
 }
 
 fn replace_candidate(candidate: Candidate, before: &str, accepted: &str, after: &str) -> Candidate {
@@ -762,25 +818,27 @@ fn build_action_token_candidates(
     } else {
         format!(":{partial}")
     };
-    build_cmd_candidates(
-        static_commands,
-        dynamic_commands,
-        &HashMap::new(),
-        &lookup_prefix,
-    )
-    .into_iter()
-    .map(|candidate| {
-        let replacement = if trigger_prefix == ":" {
-            candidate.replacement.clone()
-        } else {
-            format!(
-                "{trigger_prefix}{}",
-                candidate.replacement.trim_start_matches(':')
-            )
-        };
-        replace_candidate(candidate, token.before, &replacement, token.after)
-    })
-    .collect()
+    let mut seen = path_std_collections::HashSet::new();
+    static_commands
+        .iter()
+        .chain(dynamic_commands)
+        .filter(|cmd| {
+            let name = cmd.name.as_str();
+            !name.contains(' ') && name.starts_with(&lookup_prefix) && seen.insert(name)
+        })
+        .map(|cmd| command_candidate(cmd, None))
+        .map(|candidate| {
+            let replacement = if trigger_prefix == ":" {
+                candidate.replacement.clone()
+            } else {
+                format!(
+                    "{trigger_prefix}{}",
+                    candidate.replacement.trim_start_matches(':')
+                )
+            };
+            replace_candidate(candidate, token.before, &replacement, token.after)
+        })
+        .collect()
 }
 fn first_non_whitespace_starts_command(buffer: &str) -> bool {
     let trimmed = buffer.trim_start();
@@ -861,22 +919,20 @@ fn clamp_to_char_boundary(text: &str, cursor: usize) -> usize {
     cursor
 }
 
-fn first_whitespace(text: &str) -> Option<(usize, char)> {
-    text.char_indices().find(|(_, ch)| ch.is_whitespace())
-}
-
 fn build_arg_candidates(
     data: &CompletionData,
-    cmd: &str,
-    rest: &str,
-    rest_cursor: usize,
+    buffer: &str,
+    cursor: usize,
+    builtin: Option<(&CommandName, &str)>,
 ) -> Vec<Candidate> {
-    let cmd_name = CommandName::new(cmd);
-    let Some(completer) = data.get_arg_completer(&cmd_name) else {
+    let Some((rest, completer)) = data.match_arg_completer(buffer, builtin) else {
         return Vec::new();
     };
-
-    let rest_cursor = clamp_to_char_boundary(rest, rest_cursor);
+    let rest_start = buffer.len() - rest.len();
+    if cursor <= rest_start {
+        return Vec::new();
+    }
+    let rest_cursor = cursor - rest_start;
     let token_start = rest[..rest_cursor]
         .char_indices()
         .rev()
@@ -890,7 +946,13 @@ fn build_arg_candidates(
     let mut args: Vec<&str> = rest[..token_start].split_whitespace().collect();
     args.push(&rest[token_start..rest_cursor]);
 
-    let replacement_prefix = format!("{cmd} {}", &rest[..token_start]);
+    // Normalize the separator after the command, keeping any other spacing.
+    let separator_len = rest.chars().next().expect("argument separator").len_utf8();
+    let replacement_prefix = format!(
+        "{} {}",
+        &buffer[..rest_start],
+        &rest[separator_len..token_start]
+    );
     let replacement_suffix = &rest[token_end..];
 
     completer(&args)

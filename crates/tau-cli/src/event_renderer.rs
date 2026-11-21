@@ -9807,9 +9807,10 @@ impl EventRenderer {
             .iter()
             .map(|prompt| tau_cli_term::CompletionItem::plain(prompt.id.clone()))
             .collect();
-        self.resources
-            .completion_data
-            .set_arg_completions(tau_cli_term::CommandName::new(":prompt"), prompt_items);
+        self.resources.completion_data.set_arg_completions(
+            tau_cli_term::CommandName::new(crate::chat::PROMPT_IMPORT_TEMPLATE),
+            prompt_items,
+        );
         let new_agent_role_items = Self::role_completion_items(roles, &role_defaults, true)
             .iter()
             .map(|(item, _)| item.clone())
