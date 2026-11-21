@@ -5033,7 +5033,7 @@ profiles:
 }
 
 /// Ensures profiles reject harness and extension process settings outside their
-/// explicit role, extension-enable, and extension-config surface.
+/// explicitly supported settings.
 #[test]
 fn selected_profile_rejects_unsupported_settings_and_extensions() {
     let td = TempDir::new().expect("tempdir");
@@ -5076,6 +5076,78 @@ profiles:
     )
     .expect_err("unsupported extension setting");
     assert!(error.to_string().contains("unknown field"), "{error}");
+}
+
+/// An extension profile can replace or clear the wrapper independently of
+/// extension-owned configuration and the underlying command.
+#[test]
+fn selected_profiles_layer_and_clear_extension_argv_prefix() {
+    let td = TempDir::new().expect("tempdir");
+    let dirs = dirs_with_config(td.path());
+    std::fs::write(
+        td.path().join("harness.yaml"),
+        r#"
+extensions:
+  custom:
+    command: ["my-extension"]
+    prefix: ["base-wrapper", "--base"]
+    config:
+      keep: true
+profiles:
+  config-only:
+    extensions:
+      custom:
+        config:
+          mode: focused
+  wrap:
+    extensions:
+      custom:
+        prefix: ["profile-wrapper"]
+  unwrap:
+    extensions:
+      custom:
+        prefix: null
+  empty:
+    extensions:
+      custom:
+        prefix: []
+"#,
+    )
+    .expect("write profiles");
+
+    let cli_prefix =
+        HarnessConfigCliOverride::from_str(r#"extensions.custom.prefix=["cli-wrapper"]"#)
+            .expect("CLI prefix");
+    for (names, overrides, expected_prefix) in [
+        ("config-only", &[][..], Some(vec!["base-wrapper", "--base"])),
+        ("config-only,wrap", &[][..], Some(vec!["profile-wrapper"])),
+        ("config-only,wrap,unwrap", &[][..], None),
+        ("config-only,wrap,empty", &[][..], Some(vec![])),
+        (
+            "config-only,wrap,unwrap",
+            std::slice::from_ref(&cli_prefix),
+            Some(vec!["cli-wrapper"]),
+        ),
+    ] {
+        let settings = load_harness_settings_with_profile_and_cli_overrides_in(
+            &dirs,
+            Some(&profile_selection(names)),
+            &[],
+            overrides,
+        )
+        .unwrap_or_else(|error| panic!("load {names}: {error}"));
+        let extension = &settings.extensions["custom"];
+        assert_eq!(
+            extension.prefix,
+            expected_prefix.map(|argv| argv.into_iter().map(str::to_owned).collect()),
+            "{names}"
+        );
+        assert_eq!(extension.command, Some(vec!["my-extension".to_owned()]));
+        assert_eq!(
+            extension.config,
+            Some(serde_json::json!({"keep": true, "mode": "focused"}))
+        );
+    }
 }
 
 /// Ensures arbitrary extension config participates in base, selected-profile,

@@ -367,6 +367,13 @@ extensions:
 extension clears its inherited `suffix`; supply `suffix` explicitly too when
 the replacement command still needs those trailing component arguments.
 
+To override the argv wrapper for a built-in or base-configured extension, set
+`profiles.<profile>.extensions.<name>.prefix`. Omit `prefix` to keep the wrapper
+from the previous layer, give a nonempty list to replace it, or set it to `null`
+or `[]` to clear it. This leaves `command`, `suffix`, and `config` unchanged.
+Tau merges profile `config` patches separately. Later profiles can override
+earlier ones, and `--harness-config` overrides apply after all profiles.
+
 `tool_prefix` is unrelated: a prefix of `work` exposes a logical tool such as
 `slack_send` as `work_slack_send`. It applies to tool names, aliases, and groups,
 but not to actions, tags, schemas, or prose. Changing it requires restarting the

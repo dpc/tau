@@ -1774,12 +1774,15 @@ impl From<HarnessProfileAgentOverrides> for HarnessAgentRoleOverrides {
     }
 }
 
-/// One profile's extension enablement and extension-owned config patch.
+/// One profile's overrides for an existing extension.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct HarnessProfileExtension {
     /// Whether the named base extension should run.
     enable: Option<bool>,
+    /// Argv wrapper; omission inherits and explicit null clears.
+    #[serde(deserialize_with = "present_option")]
+    prefix: Option<Option<Vec<String>>>,
     /// Arbitrary extension-owned configuration patch.
     config: Option<serde_json::Value>,
 }
@@ -4882,6 +4885,9 @@ fn profile_config_source(
             if let Some(enable) = patch.enable {
                 value.insert("enable".to_owned(), serde_json::Value::Bool(enable));
             }
+            if let Some(prefix) = &patch.prefix {
+                value.insert("prefix".to_owned(), serde_json::json!(prefix));
+            }
             if let Some(config) = &patch.config {
                 value.insert("config".to_owned(), config.clone());
             }
@@ -4992,7 +4998,7 @@ fn load_harness_profile_layers_for_name(
     Ok(profiles)
 }
 
-/// Returns every extension enablement target from the selected raw profile.
+/// Returns every extension override target from the selected raw profile.
 ///
 /// Harness startup validates these names against its built-in extension set and
 /// the base configured extension table before it applies the profile.
