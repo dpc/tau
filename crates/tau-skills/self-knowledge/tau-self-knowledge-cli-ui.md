@@ -115,6 +115,8 @@ Submitted prompts are kept in the current process and persisted under the state 
 
 Type a space after `:prompt respond` to see previews. Tab cycles the responses, and Enter accepts the selected `agent_id/seq` before a second Enter opens the editor. The selector stays tied to that response even if a newer reply arrives.
 
+Use `:prompt export clipboard [response_rel_idx|agent_id/seq]` to copy exactly what `:prompt respond` would put in the editor, including the formatting and Markdown trailer. You get the same response previews and optional selector, with the newest response as the default. You need native terminal clipboard support. The command copies the text without opening an editor or sending a prompt.
+
 ## Compact and verbose transcript modes
 
 The CLI starts verbose, honoring `:set` choices. Ctrl-V, the configurable

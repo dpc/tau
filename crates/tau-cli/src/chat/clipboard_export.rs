@@ -90,6 +90,25 @@ impl ClipboardExport {
         let _ = self.wake.try_send(());
     }
 
+    /// Offers local UTF-8 text under the same byte limit and terminal authority
+    /// as a downloaded blob, without using the download worker.
+    pub(super) fn copy_local_text(&self, term: &TermHandle, text: String) {
+        let token = match term.reserve_clipboard_export(tau_cli_term::ClipboardExportLimit::new(
+            self.max_bytes.get(),
+        )) {
+            Ok(token) => token,
+            Err(error) => {
+                term.export_notice(error);
+                return;
+            }
+        };
+        if let Err(error) =
+            term.supply_clipboard_export(token, text.into_bytes(), "text/plain;charset=utf-8", true)
+        {
+            term.fail_clipboard_export(token, error);
+        }
+    }
+
     /// Builds a nonblocking prefix-before-limit completion callback.
     pub(super) fn completer(&self, term: TermHandle, supported: bool) -> ArgCompleter {
         let this = self.clone();

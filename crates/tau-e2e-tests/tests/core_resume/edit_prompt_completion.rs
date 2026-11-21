@@ -3,6 +3,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use tau_core::AgentJournalSnapshot;
 use tau_e2e_tests::{ScenarioActionV2, ScenarioLaneV2, ScenarioV2};
 use tau_proto::{AgentId, Event};
@@ -47,6 +49,7 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
         "#!/bin/sh\ncount=0\n[ ! -f \"$EDIT_CAPTURE.count\" ] || read -r count < \"$EDIT_CAPTURE.count\"\n\
          count=$((count + 1))\nprintf '%s\\n' \"$count\" > \"$EDIT_CAPTURE.count\"\n\
          while IFS= read -r line; do printf '%s\\n' \"$line\"; done < \"$1\" > \"$EDIT_CAPTURE\"\n\
+         printf '%s' \"$line\" >> \"$EDIT_CAPTURE\"\n\
          printf 'editor returned %s\\n' \"$count\" > \"$1\"\n",
     )?;
     path_std_fs::set_permissions(&editor, path_std_fs::Permissions::from_mode(0o700))?;
@@ -129,19 +132,32 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
     term.send_line("")?;
     term.wait_for("editor returned 1", deadline)?;
     assert_quoted_response(&captured, &older)?;
+    let older_seed = path_std_fs::read(&captured)?;
 
     term.send_clear_prompt_key()?;
     term.send_line(":prompt respond")?;
     term.wait_for("editor returned 2", deadline)?;
     assert_quoted_response(&captured, concurrent)?;
+    let latest_seed = path_std_fs::read(&captured)?;
 
     term.send_clear_prompt_key()?;
+    let before_editor = term.raw()?.len();
     term.send_line(":prompt respond-history")?;
     term.wait_for("editor returned 3", deadline)?;
     let history = path_std_fs::read_to_string(&captured)?;
     for text in ["first preview prompt", &older, newer, concurrent] {
         assert!(history.contains(text), "{history}");
     }
+    term.wait_for_raw_after(before_editor, deadline, |raw| {
+        raw.windows(b"\x1b[?5522$p".len())
+            .any(|bytes| bytes == b"\x1b[?5522$p")
+            .then_some(())
+    })?;
+    term.send_text("\x1b[?5522;1$y")?;
+    term.resize(TerminalSize {
+        rows: 24,
+        cols: 120,
+    })?;
 
     term.send_clear_prompt_key()?;
     term.send_line(":blob export clipboard abcdef0123456789abcdef01 --unknown")?;
@@ -149,10 +165,105 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
     term.send_line(":blob edit")?;
     term.wait_for("usage: :blob edit KEY", deadline)?;
 
+    assert_prompt_clipboard(&mut term, Some(""), &latest_seed, deadline)?;
+    assert_prompt_clipboard(&mut term, Some(" 2"), &older_seed, deadline)?;
+
+    term.send_text(":prompt export clipboard 2")?;
+    term.wait_for(&older_preview, deadline)?;
+    term.send_text("\t\r")?;
+    term.wait_for(&format!(":prompt export clipboard {older_ref}"), deadline)?;
+    assert_prompt_clipboard(&mut term, None, &older_seed, deadline)?;
+
+    let no_offer = term.raw()?.len();
+    term.send_line(":prompt export clipboard invalid")?;
+    term.wait_for("usage: :prompt export clipboard", deadline)?;
+    term.send_line(&format!(":prompt export clipboard {agent_id}/{}", u64::MAX))?;
+    term.wait_for("is not on the selected branch", deadline)?;
+    assert!(!String::from_utf8_lossy(&term.raw()?[no_offer..]).contains("\x1b]5522;type=write:"));
+    assert_eq!(
+        path_std_fs::read_to_string(captured.with_extension("txt.count"))?,
+        "3\n"
+    );
+
     drop(observer);
-    term.finish()?;
+    quit_with_clipboard_fence(term, deadline)?;
     fixture.require_boot_gone(session_id.as_str())?;
     fixture.complete();
+    Ok(())
+}
+
+/// Reads a committed native write, verifies MIME and exact bytes, and sends a
+/// correlated terminal acknowledgment. The command may already be in the draft.
+fn assert_prompt_clipboard(
+    term: &mut PtyProcess,
+    argument: Option<&str>,
+    expected: &[u8],
+    deadline: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let baseline = term.raw()?.len();
+    if let Some(argument) = argument {
+        term.send_line(&format!(":prompt export clipboard{argument}"))?;
+    } else {
+        term.send_line("")?;
+    }
+    let (id, bytes) = term.wait_for_raw_after(baseline, deadline, committed_clipboard_write)??;
+    assert_eq!(
+        bytes, expected,
+        "clipboard payload differs from editor file"
+    );
+
+    // A new draft typed during acknowledgment remains independent of the copy.
+    let generation = term.read_generation()?;
+    term.send_text("unsent clipboard draft")?;
+    term.send_text(&format!("\x1b]5522;type=write:id={id}:status=DONE\x1b\\"))?;
+    term.wait_for_frame_after(generation, deadline, |frame| {
+        frame.contains("unsent clipboard draft")
+            && frame.contains("Terminal acknowledged clipboard export.")
+    })?;
+    term.send_clear_prompt_key()?;
+    Ok(())
+}
+
+/// Decodes one raw text offer only after seeing the matching commit packet.
+fn committed_clipboard_write(raw: &[u8]) -> Option<Result<(String, Vec<u8>), base64::DecodeError>> {
+    let text = String::from_utf8_lossy(raw);
+    let (_, write) = text.split_once("\x1b]5522;type=write:id=")?;
+    let (id, packets) = write.split_once("\x1b\\")?;
+    let commit = format!("\x1b]5522;type=wdata:id={id}\x1b\\");
+    let (packets, _) = packets.split_once(&commit)?;
+    let mime = STANDARD.encode("text/plain;charset=utf-8");
+    let prefix = format!("\x1b]5522;type=wdata:id={id}:mime={mime};");
+    let data = packets
+        .split(&prefix)
+        .skip(1)
+        .map(|packet| packet.split_once("\x1b\\").expect("complete data packet").0)
+        .collect::<String>();
+    assert!(
+        !data.is_empty(),
+        "expected a nonempty UTF-8 text representation"
+    );
+    Some(STANDARD.decode(data).map(|bytes| (id.to_owned(), bytes)))
+}
+
+/// Completes the native clipboard handoff that guards a clean terminal exit.
+fn quit_with_clipboard_fence(
+    mut term: PtyProcess,
+    deadline: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let baseline = term.raw()?.len();
+    term.send_line(":quit-session")?;
+    let id = term.wait_for_raw_after(baseline, deadline, |raw| {
+        let text = String::from_utf8_lossy(raw);
+        let (_, request) = text.split_once("\x1b]5522;type=read:id=")?;
+        let (id, _) = request.split_once(";Lg==\x1b\\")?;
+        Some(id.to_owned())
+    })?;
+    term.send_text(&format!(
+        "\x1b]5522;type=read:id={id}:status=OK\x1b\\\
+         \x1b]5522;type=read:id={id}:status=DATA:mime=Lg==;dGV4dC9wbGFpbg==\x1b\\\
+         \x1b]5522;type=read:id={id}:status=DONE\x1b\\"
+    ))?;
+    term.finish_exited()?;
     Ok(())
 }
 

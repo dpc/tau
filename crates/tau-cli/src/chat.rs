@@ -727,6 +727,7 @@ pub(crate) fn parse_retry_extension_command(
 pub(crate) const PROMPT_IMPORT_TEMPLATE: &str = ":prompt import template";
 const PROMPT_RESPOND: &str = ":prompt respond";
 const PROMPT_RESPOND_HISTORY: &str = ":prompt respond-history";
+const PROMPT_EXPORT_CLIPBOARD: &str = ":prompt export clipboard";
 const BLOB_EXPORT_CLIPBOARD: &str = ":blob export clipboard";
 const BLOB_EDIT: &str = ":blob edit";
 
@@ -792,6 +793,10 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     (
         PROMPT_RESPOND_HISTORY,
         "Edit the prompt with the complete durable Markdown conversation",
+    ),
+    (
+        PROMPT_EXPORT_CLIPBOARD,
+        "Copy the response editor's text; type a space for previews (response_rel_idx or agent_id/seq)",
     ),
     (
         ":skill",
@@ -1612,10 +1617,12 @@ fn run_chat_session(
         input_routing.clone(),
         conversation_agents_dir(&dirs),
     );
-    completion_data.set_arg_completer(
-        tau_cli_term::CommandName::new(PROMPT_RESPOND),
-        edit_prompt_completion.completer(),
-    );
+    for command in [PROMPT_RESPOND, PROMPT_EXPORT_CLIPBOARD] {
+        completion_data.set_arg_completer(
+            tau_cli_term::CommandName::new(command),
+            edit_prompt_completion.completer(),
+        );
+    }
     completion_data.set_remote_completer(shell_completion.completer(
         shell_client.clone(),
         input_routing.clone(),
@@ -3670,8 +3677,12 @@ impl<'a> TerminalInputSession<'a> {
         let handle = self.term.handle();
         let buffer = handle.get_buffer();
         let before_cursor = buffer.get(..handle.get_cursor()).unwrap_or_default();
-        if !tau_cli_term::strip_command_path(before_cursor, PROMPT_RESPOND)
-            .is_some_and(|args| !args.is_empty())
+        if ![PROMPT_RESPOND, PROMPT_EXPORT_CLIPBOARD]
+            .into_iter()
+            .any(|path| {
+                tau_cli_term::strip_command_path(before_cursor, path)
+                    .is_some_and(|args| !args.is_empty())
+            })
         {
             return false;
         }
@@ -3769,7 +3780,21 @@ impl<'a> TerminalInputSession<'a> {
             return Ok(CommandOutcome::Continue);
         }
         if let Some(args) = tau_cli_term::strip_command_path(text, PROMPT_RESPOND) {
-            self.edit_prompt_response(args.trim())?;
+            if let Some(response) = self.resolve_prompt_response(PROMPT_RESPOND, args) {
+                self.term
+                    .edit_prompt_with_response(response)
+                    .map_err(prompt_editor_error)?;
+                self.update_draft();
+            }
+            return Ok(CommandOutcome::Continue);
+        }
+        if let Some(args) = tau_cli_term::strip_command_path(text, PROMPT_EXPORT_CLIPBOARD) {
+            if let Some(response) = self.resolve_prompt_response(PROMPT_EXPORT_CLIPBOARD, args) {
+                let seed = self.term.prompt_response_editor_seed(response);
+                self.ctx
+                    .clipboard_export
+                    .copy_local_text(self.term.handle(), seed);
+            }
             return Ok(CommandOutcome::Continue);
         }
         if let Some(args) = tau_cli_term::strip_command_path(text, BLOB_EDIT) {
@@ -4415,29 +4440,21 @@ impl<'a> TerminalInputSession<'a> {
         Ok(())
     }
 
-    /// Opens the prompt editor with one assistant response selected by index or
-    /// occurrence.
-    fn edit_prompt_response(&mut self, argument: &str) -> Result<(), CliError> {
-        let Some(selector) = ResponseSelector::parse(argument) else {
+    /// Resolves the same durable response for the editor and clipboard.
+    fn resolve_prompt_response(&self, command: &str, argument: &str) -> Option<String> {
+        let Some(selector) = ResponseSelector::parse(argument.trim()) else {
             self.output
-                .command_feedback("usage: :prompt respond [response_rel_idx|agent_id/seq]");
-            return Ok(());
+                .command_feedback(&format!("usage: {command} [response_rel_idx|agent_id/seq]"));
+            return None;
         };
-        let Some(chat) = self.load_selected_agent_chat() else {
-            return Ok(());
-        };
-        let response = match selector.resolve(&chat) {
-            Ok(response) => response,
+        let chat = self.load_selected_agent_chat()?;
+        match selector.resolve(&chat) {
+            Ok(response) => Some(response.to_owned()),
             Err(error) => {
-                self.output.command_feedback(&error);
-                return Ok(());
+                self.output.command_feedback(&format!("{command}: {error}"));
+                None
             }
-        };
-        self.term
-            .edit_prompt_with_response(response.to_owned())
-            .map_err(prompt_editor_error)?;
-        self.update_draft();
-        Ok(())
+        }
     }
 
     /// Loads the current durable journal without substituting retained UI
@@ -4445,12 +4462,12 @@ impl<'a> TerminalInputSession<'a> {
     fn load_selected_agent_chat(&self) -> Option<tau_session_inspect::AgentChat> {
         let Some(agent_id) = self.selected_agent_id() else {
             self.output
-                .command_feedback("select an agent before editing with conversation history");
+                .command_feedback("select an agent before using conversation history");
             return None;
         };
         if self.ctx.routing.agent_is_ephemeral(&agent_id) {
             self.output.command_feedback(
-                "conversation history editing is unavailable for memory-only agents; ordinary C-o prompt editing remains available",
+                "durable conversation history is unavailable for memory-only agents; ordinary C-o prompt editing remains available",
             );
             return None;
         }
@@ -5836,6 +5853,7 @@ pub(crate) fn is_known_static_command(text: &str) -> bool {
         PROMPT_IMPORT_TEMPLATE,
         PROMPT_RESPOND,
         PROMPT_RESPOND_HISTORY,
+        PROMPT_EXPORT_CLIPBOARD,
         BLOB_EXPORT_CLIPBOARD,
         BLOB_EDIT,
     ]

@@ -497,6 +497,30 @@ impl PtyProcess {
             .clone())
     }
 
+    /// Waits for a match in raw terminal output emitted after a saved offset.
+    pub(super) fn wait_for_raw_after<T>(
+        &self,
+        offset: usize,
+        deadline: Instant,
+        mut find: impl FnMut(&[u8]) -> Option<T>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        let (lock, wake) = &*self.capture;
+        let mut capture = lock.lock().map_err(|_| "PTY capture poisoned")?;
+        loop {
+            if let Some(value) = capture.raw.get(offset..).and_then(&mut find) {
+                return Ok(value);
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || capture.closed || capture.raw.len() == MAX_RAW_BYTES {
+                return Err("did not find expected bytes in bounded PTY output".into());
+            }
+            let (next, _) = wake
+                .wait_timeout(capture, remaining)
+                .map_err(|_| "PTY capture poisoned")?;
+            capture = next;
+        }
+    }
+
     /// Returns the number of terminal bells retained in the bounded raw suffix.
     pub(super) fn retained_bell_count(&self) -> Result<usize, Box<dyn std::error::Error>> {
         Ok(self.raw()?.iter().filter(|byte| **byte == b'\x07').count())

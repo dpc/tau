@@ -495,6 +495,10 @@ fn history_editor_commands_are_static_and_descriptive() {
         ),
         (":prompt respond", "response_rel_idx"),
         (":prompt respond-history", "complete durable Markdown"),
+        (
+            ":prompt export clipboard",
+            "Copy the response editor's text",
+        ),
     ] {
         assert!(BUILTIN_COMMANDS.iter().any(|(candidate, description)| {
             *candidate == name && description.contains(description_fragment)
@@ -527,6 +531,7 @@ fn blob_commands_are_static_and_descriptive() {
         ":prompt review",
         ":prompt responses",
         ":prompt import templates",
+        ":prompt export clipboard-other",
         ":blob edit-other",
         ":blob export clipboard-other",
     ] {

@@ -590,6 +590,17 @@ impl HighTerm {
     /// response context. Existing editor recovery survives the invocation,
     /// and any newly edited trailer text becomes the next recovery value.
     pub fn edit_prompt_with_response(&mut self, response: String) -> io::Result<()> {
+        self.edit_prompt_with_context(self.response_editor_context(response), None)
+    }
+
+    /// Returns exactly what the response editor would write, without opening
+    /// the editor or changing the draft or its trailer recovery.
+    pub fn prompt_response_editor_seed(&self, response: String) -> String {
+        let context = self.response_editor_context(response);
+        render_prompt_trailer(&self.handle.get_buffer(), &context)
+    }
+
+    fn response_editor_context(&self, response: String) -> EditorContext {
         let mut context = self
             .editor_context
             .lock()
@@ -599,7 +610,7 @@ impl HighTerm {
         context.last_response = Some(response);
         context.previous_prompt = None;
         context.chat_markdown = None;
-        self.edit_prompt_with_context(context, None)
+        context
     }
 
     /// Opens the ordinary prompt editor with an exact Markdown chat export
@@ -2045,6 +2056,10 @@ fn append_prompt_trailer(current: &str, editor_context: &Arc<Mutex<EditorContext
         .lock()
         .expect("editor context mutex poisoned")
         .clone();
+    render_prompt_trailer(current, &context)
+}
+
+fn render_prompt_trailer(current: &str, context: &EditorContext) -> String {
     if context.current_response.is_none()
         && context.last_response.is_none()
         && context.previous_prompt.is_none()
@@ -2058,8 +2073,8 @@ fn append_prompt_trailer(current: &str, editor_context: &Arc<Mutex<EditorContext
     out.push_str("\n\n");
     out.push_str(PROMPT_TRAILER_MARKER);
     out.push('\n');
-    if let Some(chat_markdown) = context.chat_markdown {
-        out.push_str(&chat_markdown);
+    if let Some(chat_markdown) = &context.chat_markdown {
+        out.push_str(chat_markdown);
         return out;
     }
     if let Some(text) = context
