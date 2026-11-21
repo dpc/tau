@@ -4298,18 +4298,10 @@ fn queued_first_user_prompt_publishes_replayable_agent_target() {
     client_end
         .set_read_timeout(Some(Duration::from_millis(200)))
         .expect("read timeout");
-    h.accept_client(server_end).expect("accept");
-    let ui_conn = h
-        .runtime_io
-        .bus
-        .connections()
-        .into_iter()
-        .find(|c| c.name == "socket-ui")
-        .expect("ui connection")
-        .id
-        .to_string();
+    let ui_conn = h.accept_client(server_end).expect("accept");
+    admit_test_socket_ui(&mut h, &ui_conn);
     h.handle_client_event(
-        &ui_conn,
+        ui_conn.as_str(),
         TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
             historical_selectors: Vec::new(),
             live_selectors: vec![EventSelector::Prefix("agent.".to_owned())],

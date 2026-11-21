@@ -660,12 +660,26 @@ pub(super) fn connect_socket_ui(
     tau_proto::ConnectionId,
     HarnessOutputReader<BufReader<UnixStream>>,
 ) {
+    let (client_id, mut reader) = connect_pending_socket(h);
+    admit_test_socket_ui(h, &client_id);
+    assert!(matches!(
+        reader.read_message().expect("read admission"),
+        Some(HarnessOutputMessage::SessionAccepted(_))
+    ));
+    (client_id, reader)
+}
+
+pub(super) fn connect_pending_socket(
+    h: &mut Harness,
+) -> (
+    tau_proto::ConnectionId,
+    HarnessOutputReader<BufReader<UnixStream>>,
+) {
     let (server_end, client_end) = UnixStream::pair().expect("pair");
     client_end
         .set_read_timeout(Some(Duration::from_secs(2)))
         .expect("read timeout");
     let client_id = h.accept_client(server_end).expect("accept client");
-    h.ui_runtime.pending_socket_admission.remove(&client_id);
     (
         client_id,
         HarnessOutputReader::new(BufReader::new(client_end)),

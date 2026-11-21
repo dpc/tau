@@ -18,7 +18,7 @@ pub enum ConnectionOrigin {
     InMemory,
 }
 
-/// Immutable metadata describing one live connection.
+/// Metadata describing one live connection.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionMetadata {
     /// Allocated route identity for this live connection.

@@ -435,18 +435,18 @@ not reconstruct or reprice historical usage.
 
 ## Directed agent-roster reads
 
-`get_current_session` is accepted from an attached local socket/control
-connection and returns the event loop's in-memory current session id plus its
-immutable canonical startup project root directly to that requester. Socket
-connections currently retain their accepted UI metadata; the `Hello.client_kind`
-claim does not authorize this same-UID control RPC. Runtime files locate the
-socket but supply neither returned field. The wire contract is specified by
+The harness grants no UI authority to a local socket before accepting its
+first `Hello`, which fixes the socket's role for the life of the connection.
+Non-UI sockets cannot gain UI controls. A dedicated runtime probe can call
+`get_current_session` and disconnect, but has no other controls.
+`get_current_session` returns the event loop's in-memory current session ID
+and canonical startup project root directly to the requesting attached UI or
+runtime probe. Runtime files locate the socket but supply neither field. See
 [SPEC-tau-proto-session-events](../../tau-proto/specs/SPEC-tau-proto-session-events.md).
 
-`get_session_agent_list` uses the same harness-assigned local UI/control
-connection metadata as `get_current_session`; `Hello.client_kind` does not
-authorize it. Its result is correlated and sent only to the requester. It
-bypasses event publication, interception, persistence,
-subscriptions, and replay. The serialized event-loop position supplies one
-coherent membership/runtime/navigation cut, although the result may become stale
-immediately after delivery.
+Only attached UIs, including in-memory UI fixtures, can call
+`get_session_agent_list`. The harness correlates the result with the request
+and sends it only to the requester, bypassing event publication, interception,
+persistence, subscriptions, and replay. The serialized event loop reads
+membership, runtime state, and navigation state at one point, though the
+result may become stale as soon as it arrives.

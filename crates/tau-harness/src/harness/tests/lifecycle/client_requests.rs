@@ -113,7 +113,7 @@ fn quit_projection_follows_exact_ui_admission() {
     let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
     h.ui_runtime.exit_on_disconnect = true;
     h.session_runtime.exact_socket_session_required = true;
-    let (ui_id, mut ui) = connect_socket_ui(&mut h);
+    let (ui_id, mut ui) = connect_pending_socket(&mut h);
     let mut served_clients = 0;
 
     h.handle_runtime_event(
@@ -152,7 +152,7 @@ fn quit_projection_follows_initial_ui_hello() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
     h.ui_runtime.exit_on_disconnect = true;
-    let (ui_id, mut ui) = connect_socket_ui(&mut h);
+    let (ui_id, mut ui) = connect_pending_socket(&mut h);
 
     assert!(
         !h.handle_startup_from_connection(
@@ -181,6 +181,111 @@ fn quit_projection_follows_initial_ui_hello() {
     );
 }
 
+/// Startup requires a Subscribe from an admitted UI, not just any local socket.
+#[test]
+fn initial_ui_subscribe_requires_ui_hello() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
+    let (pending, mut reader) = connect_pending_socket(&mut h);
+    let subscribe = HarnessInputMessage::Subscribe(Subscribe {
+        historical_selectors: Vec::new(),
+        live_selectors: Vec::new(),
+    });
+    h.handle_startup_from_connection(&pending, subscribe.clone())
+        .expect_err("reject subscribe before Hello");
+    assert!(matches!(
+        reader.read_message().expect("read rejection"),
+        Some(HarnessOutputMessage::Disconnect(rejection))
+            if rejection.reason.as_deref().is_some_and(|reason| reason.contains("Hello admission"))
+    ));
+
+    let (peer, mut reader) = connect_pending_socket(&mut h);
+    assert!(
+        !h.handle_startup_from_connection(
+            &peer,
+            HarnessInputMessage::Hello(tau_proto::Hello {
+                declaration_inspection: false,
+                build_identity: None,
+                protocol_version: tau_proto::PROTOCOL_VERSION,
+                client_name: crate::test_extension_name("non-ui-startup-peer"),
+                client_kind: tau_proto::ClientKind::External,
+                expected_session_id: Some(test_session_id("s1")),
+                capabilities: Vec::new(),
+            }),
+        )
+        .expect("admit non-UI peer")
+    );
+    assert!(matches!(
+        reader.read_message().expect("admission"),
+        Some(HarnessOutputMessage::SessionAccepted(_))
+    ));
+    assert!(
+        !h.handle_startup_from_connection(&peer, subscribe)
+            .expect("allow subscription without completing initial UI startup")
+    );
+}
+
+/// Exact-session admission alone does not grant UI controls or keep the daemon
+/// alive. A later Hello cannot turn the same connection into an attached UI.
+#[test]
+fn compatible_non_ui_hello_does_not_grant_ui_authority() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
+    h.session_runtime.exact_socket_session_required = true;
+    h.ui_runtime.exit_on_disconnect = true;
+    let (peer, mut reader) = connect_pending_socket(&mut h);
+    let mut served_clients = 0;
+
+    for client_kind in [tau_proto::ClientKind::Tool, tau_proto::ClientKind::Ui] {
+        h.handle_runtime_event(
+            HarnessEvent::from_connection_for_test(
+                peer.clone(),
+                HarnessInputMessage::Hello(tau_proto::Hello {
+                    declaration_inspection: false,
+                    build_identity: None,
+                    protocol_version: tau_proto::PROTOCOL_VERSION,
+                    client_name: crate::test_extension_name("generic-socket-peer"),
+                    client_kind,
+                    expected_session_id: Some(test_session_id("s1")),
+                    capabilities: Vec::new(),
+                }),
+            ),
+            &mut served_clients,
+        )
+        .expect("compatible Hello");
+        assert!(matches!(
+            reader.read_message().expect("admission"),
+            Some(HarnessOutputMessage::SessionAccepted(accepted))
+                if accepted.session_id == test_session_id("s1")
+        ));
+        for message in [
+            shutdown_request(),
+            quit_request(true),
+            debug_event_stats_request("missing-extension"),
+        ] {
+            h.handle_runtime_event(
+                HarnessEvent::from_connection_for_test(peer.clone(), message),
+                &mut served_clients,
+            )
+            .expect("deny UI control");
+        }
+        let denied = read_notice(&mut reader);
+        assert_eq!(denied.kind, tau_proto::notice_kind::UI_COMMAND_ERROR);
+        assert_eq!(
+            denied.message,
+            "extension event stats are only available to attached local UIs"
+        );
+        assert!(!h.ui_runtime.shutdown_requested);
+        assert!(h.ui_runtime.exit_on_disconnect);
+    }
+
+    let (ui, _reader) = connect_socket_ui(&mut h);
+    h.handle_runtime_disconnect(ui, &mut served_clients)
+        .expect("last UI EOF");
+    assert!(h.ui_runtime.shutdown_requested);
+    assert_eq!(served_clients, 1);
+}
+
 /// The auto-shutdown flag is dormant before the first admitted UI, ignores
 /// partial socket admission, and survives the departure of a non-final UI.
 #[test]
@@ -201,9 +306,6 @@ fn auto_shutdown_waits_for_first_and_last_authenticated_ui() {
 
     let (creator, _creator_reader) = connect_socket_ui(&mut h);
     let (attached, _attached_reader) = connect_socket_ui(&mut h);
-    // This focused loop oracle begins after successful exact Hello admission.
-    h.ui_runtime.pending_socket_admission.remove(&creator);
-    h.ui_runtime.pending_socket_admission.remove(&attached);
     h.update_ui_disconnect_policy();
     assert!(h.ui_runtime.ever_attached);
     h.handle_runtime_disconnect(creator, &mut 0)
@@ -452,7 +554,7 @@ fn runtime_probe_is_quarantined_and_not_counted_as_a_served_ui() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
     h.session_runtime.exact_socket_session_required = true;
-    let (probe_id, mut probe) = connect_socket_ui(&mut h);
+    let (probe_id, mut probe) = connect_pending_socket(&mut h);
     let mut served_clients = 0;
 
     h.handle_runtime_event(
@@ -478,6 +580,22 @@ fn runtime_probe_is_quarantined_and_not_counted_as_a_served_ui() {
             if accepted.session_id == test_session_id("s1")
     ));
     assert!(h.ui_runtime.runtime_probe_peers.contains(&probe_id));
+
+    h.handle_runtime_event(
+        HarnessEvent::from_connection_for_test(
+            probe_id.clone(),
+            HarnessInputMessage::GetCurrentSession(tau_proto::GetCurrentSession {
+                request_id: "probe-current".to_owned(),
+            }),
+        ),
+        &mut served_clients,
+    )
+    .expect("request current session from probe");
+    assert!(matches!(
+        probe.read_message().expect("read current session"),
+        Some(HarnessOutputMessage::CurrentSessionResult(result))
+            if result.request_id == "probe-current" && result.session_id == test_session_id("s1")
+    ));
 
     h.handle_runtime_event(
         HarnessEvent::from_connection_for_test(probe_id.clone(), shutdown_request()),
@@ -782,7 +900,7 @@ fn tree_request_is_silently_denied_for_other_client_origins() {
         ConnectionOrigin::Socket,
     );
     let embedded_ui = connect_test_client(&mut h, "tree-embedded-ui", tau_proto::ClientKind::Ui);
-    let (external_id, mut external) = connect_socket_ui(&mut h);
+    let (external_id, mut external) = connect_pending_socket(&mut h);
     h.handle_client_message(
         &external_id,
         HarnessInputMessage::Hello(tau_proto::Hello {

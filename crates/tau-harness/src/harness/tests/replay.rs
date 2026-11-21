@@ -2625,19 +2625,11 @@ fn late_joining_ui_client_receives_replayed_agent_message_exact_selector() {
     client_end
         .set_read_timeout(Some(Duration::from_secs(1)))
         .expect("read timeout");
-    h.accept_client(server_end).expect("accept");
-    let ui_conn = h
-        .runtime_io
-        .bus
-        .connections()
-        .into_iter()
-        .find(|c| c.name == "socket-ui")
-        .expect("ui connection")
-        .id
-        .to_string();
+    let ui_conn = h.accept_client(server_end).expect("accept");
+    admit_test_socket_ui(&mut h, &ui_conn);
 
     h.handle_client_event(
-        &ui_conn,
+        ui_conn.as_str(),
         TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
             historical_selectors: Vec::new(),
             live_selectors: vec![EventSelector::Exact(
@@ -2711,19 +2703,11 @@ fn late_joining_ui_client_receives_replayed_session_events() {
     client_end
         .set_read_timeout(Some(Duration::from_secs(1)))
         .expect("read timeout");
-    h.accept_client(server_end).expect("accept");
-    let ui_conn = h
-        .runtime_io
-        .bus
-        .connections()
-        .into_iter()
-        .find(|c| c.name == "socket-ui")
-        .expect("ui connection")
-        .id
-        .to_string();
+    let ui_conn = h.accept_client(server_end).expect("accept");
+    admit_test_socket_ui(&mut h, &ui_conn);
 
     h.handle_client_event(
-        &ui_conn,
+        ui_conn.as_str(),
         TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
             historical_selectors: Vec::new(),
             live_selectors: vec![
@@ -3666,19 +3650,11 @@ fn ui_observer_replays_requested_durable_facts_but_not_transient_progress() {
     client_end
         .set_read_timeout(Some(Duration::from_millis(200)))
         .expect("read timeout");
-    h.accept_client(server_end).expect("accept");
-    let ui_conn = h
-        .runtime_io
-        .bus
-        .connections()
-        .into_iter()
-        .find(|c| c.name == "socket-ui")
-        .expect("ui connection")
-        .id
-        .to_string();
+    let ui_conn = h.accept_client(server_end).expect("accept");
+    admit_test_socket_ui(&mut h, &ui_conn);
 
     h.handle_client_event(
-        &ui_conn,
+        ui_conn.as_str(),
         TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
             historical_selectors: vec![
                 EventSelector::Prefix("agent.".to_owned()),
@@ -3736,19 +3712,11 @@ fn late_joining_ui_client_replays_only_current_active_queue() {
     client_end
         .set_read_timeout(Some(Duration::from_millis(200)))
         .expect("read timeout");
-    h.accept_client(server_end).expect("accept");
-    let ui_conn = h
-        .runtime_io
-        .bus
-        .connections()
-        .into_iter()
-        .find(|c| c.name == "socket-ui")
-        .expect("ui connection")
-        .id
-        .to_string();
+    let ui_conn = h.accept_client(server_end).expect("accept");
+    admit_test_socket_ui(&mut h, &ui_conn);
 
     h.handle_client_event(
-        &ui_conn,
+        ui_conn.as_str(),
         TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
             historical_selectors: Vec::new(),
             live_selectors: vec![EventSelector::Prefix("agent.".to_owned())],
@@ -3960,19 +3928,11 @@ fn late_joining_ui_client_replays_terminal_tool_events() {
     client_end
         .set_read_timeout(Some(Duration::from_millis(200)))
         .expect("read timeout");
-    h.accept_client(server_end).expect("accept");
-    let ui_conn = h
-        .runtime_io
-        .bus
-        .connections()
-        .into_iter()
-        .find(|c| c.name == "socket-ui")
-        .expect("ui connection")
-        .id
-        .to_string();
+    let ui_conn = h.accept_client(server_end).expect("accept");
+    admit_test_socket_ui(&mut h, &ui_conn);
 
     h.handle_client_event(
-        &ui_conn,
+        ui_conn.as_str(),
         TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
             historical_selectors: Vec::new(),
             live_selectors: vec![EventSelector::Prefix("tool.".to_owned())],

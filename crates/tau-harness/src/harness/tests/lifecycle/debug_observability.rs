@@ -391,7 +391,7 @@ fn debug_event_stats_request_rejects_dedicated_external_peer_without_leaking_cou
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = quiet_provider_harness(&sp).expect("harness");
-    let (client_id, mut client) = connect_socket_ui(&mut h);
+    let (client_id, mut client) = connect_pending_socket(&mut h);
     let (_other_ui_id, mut other_ui) = connect_socket_ui(&mut h);
     h.handle_client_message(
         &client_id,

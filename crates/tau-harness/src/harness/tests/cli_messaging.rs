@@ -218,7 +218,6 @@ fn caller(
         }),
     )
     .expect("Hello");
-    h.ui_runtime.pending_socket_admission.remove(&connection);
     let mut reader = tau_proto::HarnessOutputReader::new(BufReader::new(client));
     assert!(matches!(
         reader.read_message().expect("admission"),

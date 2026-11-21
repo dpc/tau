@@ -2188,6 +2188,23 @@ impl ConnectionSink for TestSink {
     }
 }
 
+/// Run actual Hello admission for a test UI whose socket is already accepted.
+fn admit_test_socket_ui(h: &mut Harness, client_id: &tau_proto::ConnectionId) {
+    h.handle_client_message(
+        client_id,
+        HarnessInputMessage::Hello(tau_proto::Hello {
+            declaration_inspection: false,
+            build_identity: None,
+            protocol_version: tau_proto::PROTOCOL_VERSION,
+            client_name: crate::test_extension_name("test-socket-ui"),
+            client_kind: tau_proto::ClientKind::Ui,
+            expected_session_id: Some(h.session_runtime.current_session_id.clone()),
+            capabilities: Vec::new(),
+        }),
+    )
+    .expect("admit test socket UI");
+}
+
 fn connect_test_client(
     h: &mut Harness,
     name: &str,

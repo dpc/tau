@@ -1099,51 +1099,6 @@ impl Harness {
             .map(|m| m.origin.clone());
         match origin {
             Some(ConnectionOrigin::Socket) => {
-                if self
-                    .ui_runtime
-                    .pending_socket_admission
-                    .contains(&connection_id)
-                {
-                    if matches!(message.as_ref(), HarnessInputMessage::Disconnect(_)) {
-                        self.handle_disconnect(&connection_id);
-                        *served_clients += 1;
-                        return Ok(());
-                    }
-                    if !matches!(message.as_ref(), HarnessInputMessage::Hello(_)) {
-                        let _ = self.runtime_io.bus.send_to(
-                            &connection_id,
-                            None,
-                            HarnessOutputMessage::Disconnect(Disconnect {
-                                reason: Some(
-                                    "socket clients must complete Hello admission before semantic messages"
-                                        .to_owned(),
-                                ),
-                            }),
-                        );
-                        self.close_rejected_client_writer(&connection_id);
-                        self.handle_disconnect(&connection_id);
-                        *served_clients += 1;
-                        return Ok(());
-                    }
-                    let disposition = self.handle_client_message_disposition_at(
-                        &connection_id,
-                        *message,
-                        received_at,
-                    )?;
-                    if matches!(disposition, ClientMessageDisposition::Continue) {
-                        self.ui_runtime
-                            .pending_socket_admission
-                            .remove(&connection_id);
-                        self.publish_ui_quit_dispositions();
-                    } else {
-                        if matches!(disposition, ClientMessageDisposition::CloseAfterReply) {
-                            self.close_rejected_client_writer(&connection_id);
-                        }
-                        self.handle_disconnect(&connection_id);
-                        *served_clients += 1;
-                    }
-                    return Ok(());
-                }
                 if self.is_authorized_ui_shutdown_request(&connection_id, &message) {
                     self.ui_runtime.shutdown_requested = true;
                     self.ui_runtime.shutdown_cause = Some(ShutdownCause::RemoteKillRequest);
@@ -1408,7 +1363,11 @@ impl Harness {
                 id: Some(conn_id.clone()),
                 name: tau_proto::ExtensionName::parse("socket-ui")
                     .expect("socket UI name must satisfy the extension identifier grammar"),
-                kind: ClientKind::Ui,
+                kind: if socket_origin {
+                    ClientKind::External
+                } else {
+                    ClientKind::Ui
+                },
                 origin,
             },
             Box::new(sink),

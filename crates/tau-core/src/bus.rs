@@ -396,6 +396,15 @@ impl EventBus {
         connection_id
     }
 
+    /// Promote a socket peer to UI routing after the harness admits its Hello.
+    pub fn admit_socket_ui(&mut self, id: &ConnectionId) {
+        if let Some(entry) = self.connections.get_mut(id)
+            && entry.metadata.origin == crate::ConnectionOrigin::Socket
+        {
+            entry.metadata.kind = ClientKind::Ui;
+        }
+    }
+
     /// Record the admitted Hello before installing subscriptions or
     /// interceptors.
     pub fn set_protocol_version(&mut self, id: &ConnectionId, version: tau_proto::ProtocolVersion) {

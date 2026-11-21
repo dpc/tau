@@ -3293,6 +3293,25 @@ impl Harness {
         message: HarnessInputMessage,
         received_at: Instant,
     ) -> Result<ClientMessageDisposition, HarnessError> {
+        let pending_socket = self.ui_runtime.pending_socket_admission.contains(client_id);
+        if pending_socket
+            && !matches!(
+                &message,
+                HarnessInputMessage::Hello(_) | HarnessInputMessage::Disconnect(_)
+            )
+        {
+            let _ = self.runtime_io.bus.send_to(
+                client_id,
+                None,
+                HarnessOutputMessage::Disconnect(Disconnect {
+                    reason: Some(
+                        "socket clients must complete Hello admission before semantic messages"
+                            .to_owned(),
+                    ),
+                }),
+            );
+            return Ok(ClientMessageDisposition::CloseAfterReply);
+        }
         if self.ui_runtime.runtime_probe_peers.contains(client_id)
             && !matches!(
                 &message,
@@ -3317,6 +3336,10 @@ impl Harness {
         }
         match message {
             HarnessInputMessage::Hello(hello) => {
+                let ui_hello = hello.client_kind == ClientKind::Ui;
+                let runtime_probe_hello =
+                    ui_hello && hello.client_name.as_str() == "tau-runtime-probe";
+                let ui_admission = ui_hello && !runtime_probe_hello;
                 let protocol_version_warning = match validate_socket_protocol_version(&hello) {
                     Ok(warning) => warning,
                     Err(error) => {
@@ -3369,7 +3392,10 @@ impl Harness {
                         );
                         return Ok(ClientMessageDisposition::CloseAfterReply);
                     }
-                    if socket_connection && hello.client_kind == ClientKind::Ui {
+                    if socket_connection
+                        && ui_admission
+                        && (pending_socket || self.is_ui_client(client_id))
+                    {
                         self.ui_runtime.exact_session_admissions.insert(
                             client_id.clone(),
                             ui_runtime::UiSessionAdmission {
@@ -3387,7 +3413,10 @@ impl Harness {
                         }),
                     )?;
                 }
-                if hello.client_kind == ClientKind::External
+                // The first accepted Hello fixes a socket's role for its
+                // lifetime.
+                if (pending_socket || !socket_connection)
+                    && hello.client_kind == ClientKind::External
                     && hello.client_name.as_str() == EXTERNAL_AGENT_MESSAGE_CLIENT_NAME
                 {
                     self.peer_messaging
@@ -3397,16 +3426,12 @@ impl Harness {
                         .external_message_peer_versions
                         .insert(client_id.clone(), hello.protocol_version);
                 }
-                if hello.client_kind == ClientKind::Ui
-                    && hello.client_name.as_str() == "tau-runtime-probe"
-                {
+                if (pending_socket || !socket_connection) && runtime_probe_hello {
                     self.ui_runtime
                         .runtime_probe_peers
                         .insert(client_id.clone());
                 }
-                if hello.client_kind == ClientKind::Ui
-                    && let Some(warning) = protocol_version_warning
-                {
+                if ui_hello && let Some(warning) = protocol_version_warning {
                     self.runtime_io.bus.send_to(
                         client_id,
                         None,
@@ -3418,6 +3443,12 @@ impl Harness {
                             ),
                         )),
                     )?;
+                }
+                if pending_socket {
+                    if ui_admission {
+                        self.runtime_io.bus.admit_socket_ui(client_id);
+                    }
+                    self.ui_runtime.pending_socket_admission.remove(client_id);
                 }
                 Ok(ClientMessageDisposition::Continue)
             }
@@ -3471,7 +3502,9 @@ impl Harness {
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::GetCurrentSession(request) => {
-                if self.is_ui_client(client_id) {
+                if self.is_ui_client(client_id)
+                    || self.ui_runtime.runtime_probe_peers.contains(client_id)
+                {
                     let _ = self.runtime_io.bus.send_to(
                         client_id,
                         None,

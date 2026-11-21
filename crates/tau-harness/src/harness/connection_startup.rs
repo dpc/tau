@@ -344,6 +344,10 @@ impl Harness {
         received_at: Instant,
     ) -> Result<bool, HarnessError> {
         if matches!(&message, HarnessInputMessage::UiDebugEventStatsRequest(_))
+            && !self
+                .ui_runtime
+                .pending_socket_admission
+                .contains(connection_id)
             && !self.extensions.entries.contains_key(connection_id)
         {
             let _disposition =
@@ -361,7 +365,8 @@ impl Harness {
                 let shutdown_requested =
                     self.is_authorized_ui_shutdown_request(connection_id, &message);
                 let is_hello = matches!(&message, HarnessInputMessage::Hello(_));
-                let subscribed = matches!(&message, HarnessInputMessage::Subscribe(_));
+                let subscribed = matches!(&message, HarnessInputMessage::Subscribe(_))
+                    && self.is_attached_socket_ui(connection_id);
                 if shutdown_requested {
                     self.ui_runtime.shutdown_requested = true;
                     self.publish_ui_quit_dispositions();
@@ -370,9 +375,6 @@ impl Harness {
                 let disposition =
                     self.handle_client_message_disposition_at(connection_id, message, received_at)?;
                 if is_hello && matches!(disposition, ClientMessageDisposition::Continue) {
-                    self.ui_runtime
-                        .pending_socket_admission
-                        .remove(connection_id);
                     self.publish_ui_quit_dispositions();
                 }
                 let close = match disposition {
