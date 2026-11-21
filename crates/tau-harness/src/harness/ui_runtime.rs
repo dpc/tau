@@ -1756,7 +1756,6 @@ impl Harness {
         client_id: &tau_proto::ConnectionId,
         select: tau_proto::UiRoleSelect,
     ) -> Result<bool, HarnessError> {
-        self.clear_cache_refreshes(tau_proto::ProviderCacheRefreshCancelReason::PolicyChanged);
         if !self.config.available_roles.contains_key(&select.role) {
             let message = self
                 .config
@@ -1768,6 +1767,7 @@ impl Harness {
             return Ok(true);
         }
 
+        self.clear_cache_refreshes(tau_proto::ProviderCacheRefreshCancelReason::PolicyChanged);
         let was_empty = self.config.selected_model.is_none();
         self.config.selected_role = select.role.clone();
         self.reconcile_selected_model_with_available();
@@ -1962,7 +1962,6 @@ impl Harness {
             );
             return Ok(true);
         }
-        self.clear_cache_refreshes(tau_proto::ProviderCacheRefreshCancelReason::PolicyChanged);
         if let Some(reason) = self.config.disabled_role_reasons.get(&req.role) {
             self.send_ui_error_response(
                 client_id,
@@ -1981,6 +1980,9 @@ impl Harness {
             }
             action => {
                 if let Some(next_role) = self.role_after_update(&req.role, action) {
+                    self.clear_cache_refreshes(
+                        tau_proto::ProviderCacheRefreshCancelReason::PolicyChanged,
+                    );
                     self.config
                         .available_roles
                         .insert(req.role.clone(), next_role.clone());
@@ -2026,7 +2028,6 @@ impl Harness {
         role_name: String,
     ) -> Result<bool, HarnessError> {
         let was_selected = self.config.selected_role == role_name;
-        let previous_override = self.config.role_overrides.remove(&role_name);
         let configured_role = self
             .config
             .accepted_harness_settings
@@ -2034,22 +2035,23 @@ impl Harness {
             .get(&role_name)
             .cloned();
 
+        if configured_role.is_none()
+            && (self.config.available_roles.is_empty()
+                || (self.config.available_roles.len() == 1
+                    && self.config.available_roles.contains_key(&role_name)))
+        {
+            self.send_ui_error_response(client_id, ":role: cannot delete the last role");
+            return Ok(false);
+        }
+
+        self.clear_cache_refreshes(tau_proto::ProviderCacheRefreshCancelReason::PolicyChanged);
+        self.config.role_overrides.remove(&role_name);
         if let Some(role) = configured_role {
             self.config.available_roles.insert(role_name, role);
             return Ok(was_selected);
         }
 
-        let removed_role = self.config.available_roles.remove(&role_name);
-        if self.config.available_roles.is_empty() {
-            if let Some(role) = removed_role {
-                self.config.available_roles.insert(role_name.clone(), role);
-            }
-            if let Some(role) = previous_override {
-                self.config.role_overrides.insert(role_name.clone(), role);
-            }
-            self.send_ui_error_response(client_id, ":role: cannot delete the last role");
-            return Ok(false);
-        }
+        self.config.available_roles.remove(&role_name);
         if was_selected {
             self.config.selected_role = fallback_role(&self.config.available_roles);
             return Ok(true);

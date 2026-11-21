@@ -1,8 +1,10 @@
-use tau_config::settings::ProviderCacheMaxIdle;
+use tau_config::settings::{AgentRole, ProviderCacheMaxIdle};
 
 use super::*;
 use crate::harness::provider_terminal_timing::ProviderTerminalTimingSnapshot;
-use crate::harness::{provider_report_ownership, provider_response, terminal_response_projection};
+use crate::harness::{
+    DisabledRoleReason, provider_report_ownership, provider_response, terminal_response_projection,
+};
 use crate::provider_cache_residency::{ProviderCacheResidency, tests as cache_fixtures};
 use crate::{event_log as path_crate_event_log, extension as path_crate_extension};
 
@@ -551,6 +553,143 @@ fn cache_refresh_tool_windows_union_concurrent_cohorts() {
             .provider_runtime
             .cache_refresh_tool_window_calls
             .is_empty()
+    );
+}
+
+/// Rejected role requests neither discard a scheduled refresh nor cancel one
+/// already delivered to its Provider. An accepted edit still invalidates it.
+#[test]
+fn rejected_role_requests_preserve_cache_refresh() {
+    let temp = TempDir::new().expect("temp dir");
+    let mut harness = quiet_provider_harness(temp.path()).expect("harness");
+    harness.provider_runtime.cache_residency =
+        ProviderCacheResidency::runtime(tau_config::settings::ProviderCacheRefresh {
+            enabled: true,
+            max_idle_seconds: ProviderCacheMaxIdle::new(300).expect("valid idle"),
+        });
+    let provider = connect_ready_configured_extension(
+        &mut harness,
+        "provider",
+        "provider",
+        tau_proto::ClientKind::Provider,
+    );
+    let ui = connect_test_client(&mut harness, "ui", tau_proto::ClientKind::Ui);
+    let provider_id = crate::test_connection_id("provider");
+    let ui_id = crate::test_connection_id("ui");
+    let model = cache_fixtures::model("provider");
+    for (prompt_id, usage) in [
+        ("rejected-role-write", cache_fixtures::usage(0, 10)),
+        ("rejected-role-read", cache_fixtures::usage(10, 0)),
+    ] {
+        let prompt = cache_fixtures::prompt("provider", prompt_id);
+        let residency = &mut harness.provider_runtime.cache_residency;
+        residency.track_prompt(provider_id.clone(), &prompt, Some(&model));
+        residency.finish_prompt(&prompt.agent_prompt_id, true, Some(&usage));
+    }
+    harness.extend_cache_refresh_tool_window([tau_proto::ToolCallId::from("role-edit-cohort")]);
+
+    let disabled_role = "disabled".to_owned();
+    harness.config.disabled_role_reasons.insert(
+        disabled_role.clone(),
+        DisabledRoleReason {
+            message: "missing required skill".to_owned(),
+        },
+    );
+    let runtime_role = "last-runtime-role".to_owned();
+    harness.config.available_roles.clear();
+    harness
+        .config
+        .available_roles
+        .insert(runtime_role.clone(), AgentRole::default());
+    harness.config.selected_role = runtime_role.clone();
+    let rejected = [
+        Event::UiRoleSelect(tau_proto::UiRoleSelect {
+            role: "unknown".to_owned(),
+        }),
+        Event::UiRoleSelect(tau_proto::UiRoleSelect {
+            role: disabled_role.clone(),
+        }),
+        Event::UiRoleUpdate(tau_proto::UiRoleUpdate {
+            role: disabled_role,
+            action: tau_proto::UiRoleUpdateAction::SetEffort { effort: None },
+        }),
+        Event::UiRoleUpdate(tau_proto::UiRoleUpdate {
+            role: runtime_role.clone(),
+            action: tau_proto::UiRoleUpdateAction::Delete,
+        }),
+    ];
+    for event in &rejected {
+        ui.lock().expect("UI sink").clear();
+        harness
+            .handle_client_event_inner(&ui_id, event.clone())
+            .expect("reject role request while scheduled");
+        assert!(
+            ui.lock().expect("UI sink").iter().any(|frame| matches!(
+                peel_inner_event(&frame.frame),
+                Some(Event::HarnessNotice(notice))
+                    if notice.kind == tau_proto::notice_kind::UI_COMMAND_ERROR
+            )),
+            "expected an error reply for {event:?}"
+        );
+    }
+    harness
+        .provider_runtime
+        .cache_residency
+        .force_scheduled_due_for_test();
+    harness.process_cache_refresh_deadline();
+    let refresh_id = provider
+        .lock()
+        .expect("provider sink")
+        .iter()
+        .find_map(|routed| match &routed.frame {
+            HarnessOutputMessage::Deliver(delivery) => match delivery.event.as_ref() {
+                Event::AgentCacheRefreshRequested(request) => Some(request.refresh_id.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("scheduled refresh survived rejected role requests");
+
+    for event in rejected {
+        harness
+            .handle_client_event_inner(&ui_id, event)
+            .expect("reject role request while active");
+    }
+    let cancellations = || {
+        provider
+            .lock()
+            .expect("provider sink")
+            .iter()
+            .filter_map(|routed| match &routed.frame {
+                HarnessOutputMessage::Deliver(delivery) => match delivery.event.as_ref() {
+                    Event::AgentCacheRefreshCancelRequested(cancel) => {
+                        Some((cancel.refresh_id.clone(), cancel.reason))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(cancellations().is_empty());
+
+    harness
+        .handle_client_event_inner(
+            &ui_id,
+            Event::UiRoleUpdate(tau_proto::UiRoleUpdate {
+                role: runtime_role,
+                action: tau_proto::UiRoleUpdateAction::SetTools {
+                    tools: Some(vec![]),
+                },
+            }),
+        )
+        .expect("accept role update");
+    assert_eq!(
+        cancellations(),
+        vec![(
+            refresh_id,
+            tau_proto::ProviderCacheRefreshCancelReason::PolicyChanged
+        )]
     );
 }
 
