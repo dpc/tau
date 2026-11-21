@@ -4,11 +4,8 @@ use crate::*;
 /// authority.
 fn reference() -> ToolResultContentPart {
     ToolResultContentPart::ImageReference(ImageReference {
-        blob: ArtifactDescriptor::new(
-            ArtifactKey::from_digest(&"ab".repeat(32)).expect("digest"),
-            3,
-        )
-        .expect("descriptor"),
+        blob: BlobDescriptor::new(BlobKey::from_digest(&"ab".repeat(32)).expect("digest"), 3)
+            .expect("descriptor"),
         media_type: ImageMediaType::Png,
         width: 2,
         height: 3,
@@ -135,7 +132,7 @@ fn prepared_image_storage_defaults_inline_and_round_trips_explicit_authority() {
     assert_eq!(legacy.prepared_image_storage, PreparedImageStorage::Inline);
     assert_eq!(serde_json::to_string(&legacy).expect("inline"), "{}");
     let policy = ToolInvocationPolicy {
-        prepared_image_storage: PreparedImageStorage::Artifact,
+        prepared_image_storage: PreparedImageStorage::Blob,
         ..Default::default()
     };
     let encoded = encode_message_to_vec(&policy).expect("encode");

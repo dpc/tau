@@ -388,7 +388,7 @@ fn audited_models_lower_typed_image_inside_function_output() {
 /// lowering, including native compaction and prewarm sizing.
 #[test]
 fn unresolved_image_reference_rejects_codex_request_admission() {
-    let key = tau_proto::ArtifactKey::from_digest(&"ab".repeat(32)).expect("key");
+    let key = tau_proto::BlobKey::from_digest(&"ab".repeat(32)).expect("key");
     let items = [ContextItem::ToolResult(ToolResultItem {
         call_id: "image".into(),
         tool_type: tau_proto::ToolType::Function,
@@ -397,7 +397,7 @@ fn unresolved_image_reference_rejects_codex_request_admission() {
         presentation: Default::default(),
         provider_content: vec![ToolResultContentPart::ImageReference(
             tau_proto::ImageReference {
-                blob: tau_proto::ArtifactDescriptor::new(key.clone(), 3).expect("descriptor"),
+                blob: tau_proto::BlobDescriptor::new(key.clone(), 3).expect("descriptor"),
                 media_type: ImageMediaType::Png,
                 width: 1,
                 height: 1,

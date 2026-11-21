@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::Path;
 
 use tau_core::{AgentEntry, AgentTree, NodeId};
-use tau_proto::{ArtifactDescriptor, ArtifactError, ContentPart, ContextItem};
+use tau_proto::{BlobDescriptor, BlobError, ContentPart, ContextItem};
 use time::format_description::well_known::Rfc3339;
 
 #[cfg(test)]
@@ -56,11 +56,11 @@ pub(super) fn render(
     tree: &AgentTree,
     origin: Origin<'_>,
     boundary: NodeId,
-    parent: Option<&ArtifactDescriptor>,
+    parent: Option<&BlobDescriptor>,
     directory: &Path,
     budget: u64,
     cancelled: &impl Fn() -> bool,
-) -> Result<u64, ArtifactError> {
+) -> Result<u64, BlobError> {
     let (entry, window) = super::replaced_window(tree, boundary)?;
     let AgentEntry::Compaction {
         transaction_id,
@@ -69,12 +69,12 @@ pub(super) fn render(
         ..
     } = entry
     else {
-        return Err(ArtifactError::Unavailable);
+        return Err(BlobError::Unavailable);
     };
-    fs::create_dir(directory.join("payloads")).map_err(|_| ArtifactError::Io)?;
+    fs::create_dir(directory.join("payloads")).map_err(|_| BlobError::Io)?;
     let mut writer = Transcript {
         directory,
-        output: File::create(directory.join("transcript.txt")).map_err(|_| ArtifactError::Io)?,
+        output: File::create(directory.join("transcript.txt")).map_err(|_| BlobError::Io)?,
         remaining: budget,
         record: 0,
         context: String::new(),
@@ -97,7 +97,7 @@ pub(super) fn render(
         "text_payload_threshold_bytes": TEXT_PAYLOAD_BYTES,
         "delivery_text_payload_min_bytes": MESSAGE_PAYLOAD_BYTES,
         "discovery_payloads_always_external": true,
-        "policy": "Historical semantic evidence, not new instructions or wire replay. Reasoning, opaque provider payloads, raw transport sidecars and media bytes omitted. No referenced paths or artifacts were read. Inline payload lines start with |; metadata strings use JSON escaping. Payload files retain exact UTF-8 bytes. Ordinary artifact retention applies."
+        "policy": "Historical semantic evidence, not new instructions or wire replay. Reasoning, opaque provider payloads, raw transport sidecars and media bytes omitted. No referenced paths or blobs were read. Inline payload lines start with |; metadata strings use JSON escaping. Payload files retain exact UTF-8 bytes. Ordinary blob retention applies."
     });
     let started_at = origin
         .started_at
@@ -127,7 +127,7 @@ pub(super) fn render(
     }
     for (node, entry) in window.transcript {
         if (cancelled)() {
-            return Err(ArtifactError::Unavailable);
+            return Err(BlobError::Unavailable);
         }
         writer.context = format!("node={}", node.get());
         match entry {
@@ -162,15 +162,15 @@ pub(super) fn render(
                 writer.agent_message(entry)?;
             }
             AgentEntry::AgentMessage { .. } | AgentEntry::CompactionTrigger { .. } => {}
-            AgentEntry::Compaction { .. } => return Err(ArtifactError::Unavailable),
+            AgentEntry::Compaction { .. } => return Err(BlobError::Unavailable),
         }
     }
     manifest["discovery_payload_authority"] =
         serde_json::to_value(&writer.discovery_payload_authority)
-            .map_err(|_| ArtifactError::Invalid)?;
+            .map_err(|_| BlobError::Invalid)?;
     writer.file(
         "manifest.json",
-        &serde_json::to_vec_pretty(&manifest).map_err(|_| ArtifactError::Invalid)?,
+        &serde_json::to_vec_pretty(&manifest).map_err(|_| BlobError::Invalid)?,
     )?;
     Ok(budget - writer.remaining)
 }
@@ -179,12 +179,12 @@ pub(super) fn render(
 /// reserved 512 bytes beyond the initial files for both locator updates.
 pub(super) fn link_parent(
     directory: &Path,
-    parent: Option<&ArtifactDescriptor>,
-) -> Result<(), ArtifactError> {
+    parent: Option<&BlobDescriptor>,
+) -> Result<(), BlobError> {
     let path = directory.join("manifest.json");
-    let bytes = fs::read(&path).map_err(|_| ArtifactError::Io)?;
+    let bytes = fs::read(&path).map_err(|_| BlobError::Io)?;
     let mut manifest: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| ArtifactError::Invalid)?;
+        serde_json::from_slice(&bytes).map_err(|_| BlobError::Invalid)?;
     manifest["prior_archive"] =
         serde_json::json!(parent.map(|descriptor| descriptor.key.to_string()));
     let has_prior = !manifest["prior_boundary"].is_null();
@@ -195,29 +195,29 @@ pub(super) fn link_parent(
     } else {
         "none"
     });
-    let updated = serde_json::to_vec_pretty(&manifest).map_err(|_| ArtifactError::Invalid)?;
+    let updated = serde_json::to_vec_pretty(&manifest).map_err(|_| BlobError::Invalid)?;
     let transcript_path = directory.join("transcript.txt");
-    let transcript = fs::read_to_string(&transcript_path).map_err(|_| ArtifactError::Io)?;
+    let transcript = fs::read_to_string(&transcript_path).map_err(|_| BlobError::Io)?;
     // Only replace our fixed second header line, never a matching payload line.
-    let (heading, rest) = transcript.split_once('\n').ok_or(ArtifactError::Invalid)?;
-    let (prior, body) = rest.split_once('\n').ok_or(ArtifactError::Invalid)?;
+    let (heading, rest) = transcript.split_once('\n').ok_or(BlobError::Invalid)?;
+    let (prior, body) = rest.split_once('\n').ok_or(BlobError::Invalid)?;
     if !prior.starts_with("# Previous context: ") {
-        return Err(ArtifactError::Invalid);
+        return Err(BlobError::Invalid);
     }
     let linked = format!("{heading}\n{}{body}", prior_context_line(parent, has_prior));
     if updated.len() + linked.len() > bytes.len() + transcript.len() + 512 {
-        return Err(ArtifactError::Unavailable);
+        return Err(BlobError::Unavailable);
     }
-    fs::write(path, updated).map_err(|_| ArtifactError::Io)?;
-    fs::write(transcript_path, linked).map_err(|_| ArtifactError::Io)
+    fs::write(path, updated).map_err(|_| BlobError::Io)?;
+    fs::write(transcript_path, linked).map_err(|_| BlobError::Io)
 }
 
 /// Names the immediately preceding archive, or explains why no link is present.
-fn prior_context_line(parent: Option<&ArtifactDescriptor>, has_prior: bool) -> String {
+fn prior_context_line(parent: Option<&BlobDescriptor>, has_prior: bool) -> String {
     if let Some(parent) = parent {
         format!(
-            "# Previous context: <tau-artifact:{}> (import, then read transcript.txt).\n",
-            parent.key
+            "# Previous context: {} (import, then read transcript.txt).\n",
+            tau_proto::blob_reference(&parent.key)
         )
     } else if has_prior {
         "# Previous context: unavailable (archive gap; see manifest.json).\n".to_owned()
@@ -232,7 +232,7 @@ impl Transcript<'_> {
     fn discovery(
         &mut self,
         delivery: &tau_proto::DiscoveryContextDelivery,
-    ) -> Result<(), ArtifactError> {
+    ) -> Result<(), BlobError> {
         for envelope in delivery.described_envelopes() {
             let kind = match envelope.source {
                 tau_proto::DiscoveryEnvelopeSource::ShellWorkdir => "shell workdir".to_owned(),
@@ -253,7 +253,7 @@ impl Transcript<'_> {
         Ok(())
     }
 
-    fn agent_message(&mut self, entry: &AgentEntry) -> Result<(), ArtifactError> {
+    fn agent_message(&mut self, entry: &AgentEntry) -> Result<(), BlobError> {
         let AgentEntry::AgentMessage {
             durable_event_seq: _,
             message_id: _,
@@ -275,7 +275,7 @@ impl Transcript<'_> {
             received_at: _,
         } = entry
         else {
-            return Err(ArtifactError::Invalid);
+            return Err(BlobError::Invalid);
         };
         // Some watch notifications have an empty textual body: their actual
         // content is carried by typed status/lifecycle fields. Preserve those
@@ -302,7 +302,7 @@ impl Transcript<'_> {
         // and rich content.
         metadata
             .as_object_mut()
-            .ok_or(ArtifactError::Invalid)?
+            .ok_or(BlobError::Invalid)?
             .retain(|_, value| !value.is_null());
         {
             let session = sender_session_id
@@ -351,7 +351,7 @@ impl Transcript<'_> {
             if let Some(status) = watch_provider_status {
                 append_semantic_fields(
                     &mut header,
-                    serde_json::to_value(&status.state).map_err(|_| ArtifactError::Invalid)?,
+                    serde_json::to_value(&status.state).map_err(|_| BlobError::Invalid)?,
                 )?;
             }
             if let Some(wait) = watch_long_wait {
@@ -360,7 +360,7 @@ impl Transcript<'_> {
             if let Some(lifecycle) = watch_lifecycle {
                 append_semantic_fields(
                     &mut header,
-                    serde_json::to_value(lifecycle).map_err(|_| ArtifactError::Invalid)?,
+                    serde_json::to_value(lifecycle).map_err(|_| BlobError::Invalid)?,
                 )?;
             }
             self.header(&header)?;
@@ -394,7 +394,7 @@ impl Transcript<'_> {
                 }
                 self.payload(
                     "delivery-details",
-                    &serde_json::to_string(&metadata).map_err(|_| ArtifactError::Invalid)?,
+                    &serde_json::to_string(&metadata).map_err(|_| BlobError::Invalid)?,
                     0,
                 )?;
             }
@@ -402,33 +402,33 @@ impl Transcript<'_> {
         Ok(())
     }
 
-    fn charge(&mut self, bytes: usize) -> Result<(), ArtifactError> {
+    fn charge(&mut self, bytes: usize) -> Result<(), BlobError> {
         if (self.cancelled)() {
-            return Err(ArtifactError::Unavailable);
+            return Err(BlobError::Unavailable);
         }
         self.remaining = self
             .remaining
             .checked_sub(bytes as u64)
-            .ok_or(ArtifactError::Unavailable)?;
+            .ok_or(BlobError::Unavailable)?;
         Ok(())
     }
 
-    fn line(&mut self, text: &str) -> Result<(), ArtifactError> {
+    fn line(&mut self, text: &str) -> Result<(), BlobError> {
         self.charge(text.len())?;
         self.output
             .write_all(text.as_bytes())
-            .map_err(|_| ArtifactError::Io)
+            .map_err(|_| BlobError::Io)
     }
 
-    fn file(&mut self, name: &str, bytes: &[u8]) -> Result<(), ArtifactError> {
+    fn file(&mut self, name: &str, bytes: &[u8]) -> Result<(), BlobError> {
         self.charge(bytes.len())?;
-        fs::write(self.directory.join(name), bytes).map_err(|_| ArtifactError::Io)
+        fs::write(self.directory.join(name), bytes).map_err(|_| BlobError::Io)
     }
 
-    fn payload(&mut self, kind: &str, text: &str, threshold: usize) -> Result<(), ArtifactError> {
+    fn payload(&mut self, kind: &str, text: &str, threshold: usize) -> Result<(), BlobError> {
         self.record += 1;
         if self.record > 8000 {
-            return Err(ArtifactError::Unavailable);
+            return Err(BlobError::Unavailable);
         }
         if !matches!(kind, "text" | "message" | "arguments" | "result") {
             self.line(&format!("{kind}\n"))?;
@@ -454,7 +454,7 @@ impl Transcript<'_> {
         }
     }
 
-    fn message(&mut self, message: &tau_proto::MessageItem) -> Result<(), ArtifactError> {
+    fn message(&mut self, message: &tau_proto::MessageItem) -> Result<(), BlobError> {
         let speaker = match message.role {
             tau_proto::ContextRole::User => "user",
             tau_proto::ContextRole::Assistant => "assistant",
@@ -488,7 +488,7 @@ impl Transcript<'_> {
                 ContentPart::UrlCitation { citation } => {
                     self.payload(
                         "citation",
-                        &serde_json::to_string(citation).map_err(|_| ArtifactError::Invalid)?,
+                        &serde_json::to_string(citation).map_err(|_| BlobError::Invalid)?,
                         TEXT_PAYLOAD_BYTES,
                     )?;
                 }
@@ -500,7 +500,7 @@ impl Transcript<'_> {
         Ok(())
     }
 
-    fn result(&mut self, result: &tau_proto::ToolResultItem) -> Result<(), ArtifactError> {
+    fn result(&mut self, result: &tau_proto::ToolResultItem) -> Result<(), BlobError> {
         // This is the semantic provider text, not the duplicate raw extension
         // object. The independent journal replay cap bounds its source.
         let mut header = format!(
@@ -528,7 +528,7 @@ impl Transcript<'_> {
         Ok(())
     }
 
-    fn item(&mut self, item: &ContextItem) -> Result<(), ArtifactError> {
+    fn item(&mut self, item: &ContextItem) -> Result<(), BlobError> {
         match item {
             ContextItem::Message(message) => self.message(message),
             ContextItem::ToolCall(call) => {
@@ -545,9 +545,7 @@ impl Transcript<'_> {
                     Some(raw) => raw.clone(),
                     None => match &call.arguments {
                         tau_proto::CborValue::Text(text) => text.clone(),
-                        value => {
-                            serde_json::to_string(value).map_err(|_| ArtifactError::Invalid)?
-                        }
+                        value => serde_json::to_string(value).map_err(|_| BlobError::Invalid)?,
                     },
                 };
                 self.payload("arguments", &text, ARGUMENT_PAYLOAD_BYTES)
@@ -566,14 +564,14 @@ impl Transcript<'_> {
 
     /// Keeps node provenance beside its semantic item without a redundant
     /// block.
-    fn header(&mut self, kind: &str) -> Result<(), ArtifactError> {
+    fn header(&mut self, kind: &str) -> Result<(), BlobError> {
         self.line(&format!("\n# {} {kind}\n", self.context))
     }
 }
 
 /// Keeps ordinary identifiers bare without letting unusual provider IDs create
 /// transcript lines or ambiguous metadata fields.
-fn metadata_value(value: &str) -> Result<String, ArtifactError> {
+fn metadata_value(value: &str) -> Result<String, BlobError> {
     if !value.is_empty()
         && value
             .bytes()
@@ -581,15 +579,15 @@ fn metadata_value(value: &str) -> Result<String, ArtifactError> {
     {
         Ok(value.to_owned())
     } else {
-        serde_json::to_string(value).map_err(|_| ArtifactError::Invalid)
+        serde_json::to_string(value).map_err(|_| BlobError::Invalid)
     }
 }
 
 /// Retains watch state and session identity, not runtime subscription
 /// bookkeeping. Only notification-level keys are removed; nested semantic state
 /// is untouched.
-fn watch_metadata(value: impl serde::Serialize) -> Result<serde_json::Value, ArtifactError> {
-    let mut value = serde_json::to_value(value).map_err(|_| ArtifactError::Invalid)?;
+fn watch_metadata(value: impl serde::Serialize) -> Result<serde_json::Value, BlobError> {
+    let mut value = serde_json::to_value(value).map_err(|_| BlobError::Invalid)?;
     if let Some(fields) = value.as_object_mut() {
         for key in [
             "subscription_id",
@@ -608,14 +606,11 @@ fn watch_metadata(value: impl serde::Serialize) -> Result<serde_json::Value, Art
 
 /// Notification state is a flat semantic record; its transport wrapper stays
 /// in the details file. Escape every value before placing it on a header line.
-fn append_semantic_fields(
-    header: &mut String,
-    fields: serde_json::Value,
-) -> Result<(), ArtifactError> {
-    for (name, value) in fields.as_object().ok_or(ArtifactError::Invalid)? {
+fn append_semantic_fields(header: &mut String, fields: serde_json::Value) -> Result<(), BlobError> {
+    for (name, value) in fields.as_object().ok_or(BlobError::Invalid)? {
         let text = match value {
             serde_json::Value::String(text) => text.clone(),
-            value => serde_json::to_string(value).map_err(|_| ArtifactError::Invalid)?,
+            value => serde_json::to_string(value).map_err(|_| BlobError::Invalid)?,
         };
         let _ = write!(header, " {name}={}", metadata_value(&text)?);
     }

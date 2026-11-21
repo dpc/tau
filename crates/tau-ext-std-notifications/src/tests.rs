@@ -393,7 +393,7 @@ fn disconnect_frame(reason: Option<String>) -> HarnessOutputMessage {
 fn configure_frame(config: tau_proto::CborValue) -> HarnessOutputMessage {
     HarnessOutputMessage::Configure(tau_proto::Configure {
         purpose: tau_proto::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: None,
         tool_prefix: None,
         instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -613,7 +613,7 @@ fn agent_prompt_terminated_with_reason(
 
 fn agent_prompt_started_for_agent(agent_id: &str, agent_prompt_id: &str) -> Event {
     Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
-        compaction_recall_artifact: None,
+        compaction_recall_blob: None,
         model_params: Some(tau_proto::ModelParams::default()),
         outer_turn_id: None,
 

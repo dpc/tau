@@ -6187,15 +6187,15 @@ impl EventRenderer {
     ) {
         let event = prepared.event();
         if let Event::AgentCompactionArchiveReady(ready) = event {
-            self.show_compaction_recall_artifact(&ready.artifact);
+            self.show_compaction_recall_blob(&ready.blob);
             return;
         }
         if self.replaying_prompt_start
             && let Event::AgentPromptStarted(prompt) = event
         {
             self.retire_retry_predecessors(&prompt.agent_prompt_id);
-            if let Some(artifact) = &prompt.compaction_recall_artifact {
-                self.show_compaction_recall_artifact(artifact);
+            if let Some(blob) = &prompt.compaction_recall_blob {
+                self.show_compaction_recall_blob(blob);
             }
             return;
         }
@@ -7308,10 +7308,10 @@ impl EventRenderer {
         if let Some(key) = tool.transaction_id.as_ref().and_then(|transaction| {
             self.transcript
                 .runtime
-                .compaction_recall_artifacts
+                .compaction_recall_blobs
                 .get(transaction)
         }) {
-            display.args = tau_proto::artifact_uri(key);
+            display.args = tau_proto::blob_uri(key);
         }
         if let Some(duration) = Self::live_tool_duration(state) {
             Self::upsert_tool_duration_suffix(&mut display, duration, state.effective_tool_timeout);
@@ -7326,8 +7326,8 @@ impl EventRenderer {
 
     fn handle_agent_prompt_started(&mut self, prompt: &tau_proto::AgentPromptStarted) {
         self.retire_retry_predecessors(&prompt.agent_prompt_id);
-        if let Some(artifact) = &prompt.compaction_recall_artifact {
-            self.show_compaction_recall_artifact(artifact);
+        if let Some(blob) = &prompt.compaction_recall_blob {
+            self.show_compaction_recall_blob(blob);
         }
         if let Some(ctx_id) = prompt.ctx_id.as_ref()
             && let Some(index) = self
@@ -8607,10 +8607,10 @@ impl EventRenderer {
             if let Some(key) = tool.transaction_id.as_ref().and_then(|transaction| {
                 self.transcript
                     .runtime
-                    .compaction_recall_artifacts
+                    .compaction_recall_blobs
                     .get(transaction)
             }) {
-                display.args = tau_proto::artifact_uri(key);
+                display.args = tau_proto::blob_uri(key);
             }
             if let (Some(transaction), Some(block)) = (&tool.transaction_id, prior.history_block_id)
             {
@@ -9597,10 +9597,10 @@ impl EventRenderer {
                         if let Some(key) = self
                             .transcript
                             .runtime
-                            .compaction_recall_artifacts
+                            .compaction_recall_blobs
                             .get(&compacted.transaction_id)
                         {
-                            display.args = tau_proto::artifact_uri(key);
+                            display.args = tau_proto::blob_uri(key);
                         }
                         let block_id = self.resources.handle.print_output(
                             "standalone-compaction-terminal",

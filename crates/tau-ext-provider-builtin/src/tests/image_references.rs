@@ -28,8 +28,8 @@ fn referenced_context() -> tau_proto::PromptContext {
                     presentation: Default::default(),
                     provider_content: vec![tau_proto::ToolResultContentPart::ImageReference(
                         tau_proto::ImageReference {
-                            blob: tau_proto::ArtifactDescriptor::new(
-                                tau_proto::ArtifactKey::from_digest(&"ab".repeat(32)).expect("key"),
+                            blob: tau_proto::BlobDescriptor::new(
+                                tau_proto::BlobKey::from_digest(&"ab".repeat(32)).expect("key"),
                                 0,
                             )
                             .expect("descriptor"),
@@ -62,7 +62,7 @@ impl TurnAbort for Aborted {
 }
 
 /// Ordinary and standalone dispatch must terminalize unresolved refs, never
-/// retry, emit Artifact RPC, or proceed into the selected backend.
+/// retry, emit Blob RPC, or proceed into the selected backend.
 #[test]
 fn unresolved_image_reference_terminalizes_before_backend_dispatch() {
     for operation in [
@@ -94,7 +94,7 @@ fn unresolved_image_reference_terminalizes_before_backend_dispatch() {
         .expect("terminal report");
         assert!(retry.is_none());
         let frames = decode_frames(&bytes);
-        assert_eq!(frames.len(), 1, "no Artifact or other protocol work");
+        assert_eq!(frames.len(), 1, "no Blob or other protocol work");
         let HarnessInputMessage::Emit(emit) = &frames[0] else {
             panic!("terminal");
         };
@@ -200,7 +200,7 @@ fn unresolved_image_reference_fails_prewarm_without_runtime_work() {
     );
 }
 
-/// A failed real artifact lookup is one non-retryable consuming-request
+/// A failed real blob lookup is one non-retryable consuming-request
 /// terminal, not a backend attempt or a provider-process failure.
 #[test]
 fn missing_referenced_image_terminalizes_without_backend_retry_or_key_disclosure() {
@@ -266,7 +266,7 @@ fn missing_referenced_image_terminalizes_without_backend_retry_or_key_disclosure
                 );
             });
             resolver_fixture::serve(&mut state, &rx, worker, handle, |_| {
-                Err(tau_proto::ArtifactError::Unavailable)
+                Err(tau_proto::BlobError::Unavailable)
             });
         });
     }
@@ -275,7 +275,7 @@ fn missing_referenced_image_terminalizes_without_backend_retry_or_key_disclosure
 /// A text-only route preserves the existing explicit omission without reading
 /// prepared bytes or disclosing their fetchable descriptor upstream.
 #[test]
-fn text_only_route_omits_references_without_artifact_fetch() {
+fn text_only_route_omits_references_without_blob_fetch() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
@@ -353,7 +353,7 @@ fn text_only_route_omits_references_without_artifact_fetch() {
         assert!(retry.is_none());
         assert!(
             rx.try_recv().is_err(),
-            "unsupported route must not fetch artifacts"
+            "unsupported route must not fetch blobs"
         );
         assert!(decode_frames(&bytes).iter().any(|frame| matches!(frame,
             HarnessInputMessage::Emit(emit) if matches!(emit.event.as_ref(),

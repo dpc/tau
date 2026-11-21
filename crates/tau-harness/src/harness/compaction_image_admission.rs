@@ -1,11 +1,11 @@
-//! Generic standalone replacements reuse bounded artifact verification without
+//! Generic standalone replacements reuse bounded blob verification without
 //! becoming a terminal publication reservation.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
-use crate::artifact_worker::ArtifactWorker;
+use crate::blob_worker::BlobWorker;
 use crate::image_verification::{
     ImageVerificationCompleted, ImageVerificationOwner, ImageVerificationRequest,
     ImageVerificationTerminal,
@@ -74,32 +74,32 @@ impl Harness {
         &mut self,
         cid: &AgentId,
         response: &ProviderResponseFinished,
-    ) -> Result<(), tau_proto::ArtifactError> {
-        use tau_proto::ArtifactError;
+    ) -> Result<(), tau_proto::BlobError> {
+        use tau_proto::BlobError;
         if !self.standalone_compaction_response_matches_current_branch(cid, response) {
-            return Err(ArtifactError::Invalid);
+            return Err(BlobError::Invalid);
         }
         let ProviderTerminalPlan::StandaloneCompaction(StandaloneCompactionTerminalPlan::Accepted(
             window,
         )) = self.classify_standalone_compaction_terminal(cid, response)
         else {
-            return Err(ArtifactError::Invalid);
+            return Err(BlobError::Invalid);
         };
         let (_, _, Event::AgentCompacted(mut boundary)) = self
             .standalone_compaction_boundary(cid, response, &window)
-            .ok_or(ArtifactError::Invalid)?
+            .ok_or(BlobError::Invalid)?
         else {
-            return Err(ArtifactError::Invalid);
+            return Err(BlobError::Invalid);
         };
         boundary.replacement_window.clear();
         let source = self
             .provider_runtime
             .pending_prompts
             .get(&response.agent_prompt_id)
-            .ok_or(ArtifactError::Unavailable)?;
+            .ok_or(BlobError::Unavailable)?;
         let owner = self
             .image_verification_owner(cid, source)
-            .ok_or(ArtifactError::Unavailable)?;
+            .ok_or(BlobError::Unavailable)?;
         let retry_attempt = self
             .prompt_coordination
             .standalone_accounting
@@ -130,18 +130,18 @@ impl Harness {
             },
             live: Arc::clone(&live),
         };
-        if self.runtime_io.artifacts.is_none() {
-            self.runtime_io.artifacts = Some(ArtifactWorker::start_with_limit(
+        if self.runtime_io.blobs.is_none() {
+            self.runtime_io.blobs = Some(BlobWorker::start_with_limit(
                 &self.session_runtime.state_dir,
                 self.runtime_io.tx.clone(),
                 self.config
                     .accepted_harness_settings
-                    .artifact_limits
+                    .blob_limits
                     .stored_bytes,
             )?);
         }
         self.runtime_io
-            .artifacts
+            .blobs
             .as_mut()
             .expect("worker initialized")
             .submit_image(request)?;
@@ -287,7 +287,7 @@ impl Harness {
     }
 }
 
-/// Errors contain neither provider-controlled text nor fetchable artifact keys.
+/// Errors contain neither provider-controlled text nor fetchable blob keys.
 pub(super) fn reject_compaction_images(response: &mut ProviderResponseFinished) {
     response.output_items.clear();
     response.stop_reason = tau_proto::ProviderStopReason::Error;

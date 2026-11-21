@@ -5,7 +5,7 @@
 //! tool and prompt facts; papercuts append independent diagnostic JSONL records
 //! through harness-managed per-instance storage.
 
-mod artifact_image;
+mod blob_image;
 mod daily_schedule;
 mod host_timezone;
 pub mod papercut_history;
@@ -45,7 +45,7 @@ pub const PAPERCUT_LIST_TOOL_NAME: &str = "papercut_list";
 pub const PAPERCUT_READ_TOOL_NAME: &str = "papercut_read";
 /// Model-visible validated active papercut archive tool.
 pub const PAPERCUT_ARCHIVE_TOOL_NAME: &str = "papercut_archive";
-/// Model-visible artifact image inspection tool name.
+/// Model-visible blob image inspection tool name.
 pub const READ_IMAGE_TOOL_NAME: &str = "read_image";
 const PAPERCUT_MODEL_GUIDANCE: &str = "Use this tool to report an incidental Tau harness, tooling, environment, confusing, or suspicious problem. Record one concise, best-effort report, then continue the primary task. Do not call it merely to state that no problem occurred, and do not retry.";
 
@@ -221,7 +221,7 @@ struct TimerRuntime {
     papercut_tool_name: Option<tau_proto::ToolName>,
     /// Opt-in history tool wire names, including configured prefix scoping.
     papercut_history_tool_names: Vec<(tau_proto::ToolName, PapercutHistoryAction)>,
-    /// Configured wire name for artifact image reads.
+    /// Configured wire name for blob image reads.
     read_image_tool_name: Option<tau_proto::ToolName>,
     /// Harness-authoritative immutable session identifier for papercut
     /// attribution.
@@ -235,8 +235,8 @@ struct TimerRuntime {
     papercut_history_storage: Option<Box<dyn PapercutHistoryStorage>>,
     /// Whether Configure identified a harness capable of locked history RPC.
     papercut_history_supported: bool,
-    /// Artifact-backed image reads and bounded decoder lifecycle.
-    artifact_images: Option<artifact_image::ArtifactImageManager>,
+    /// Blob-backed image reads and bounded decoder lifecycle.
+    blob_images: Option<blob_image::BlobImageManager>,
 }
 
 /// Closed operator configuration for this extension instance.
@@ -716,7 +716,7 @@ impl TimerRuntime {
             papercut_storage: None,
             papercut_history_storage: None,
             papercut_history_supported: false,
-            artifact_images: Some(artifact_image::ArtifactImageManager::new(handle)),
+            blob_images: Some(blob_image::BlobImageManager::new(handle)),
         }
     }
 
@@ -728,7 +728,7 @@ impl TimerRuntime {
         let waker = runtime.waker();
         runtime
             .state_mut()
-            .artifact_images
+            .blob_images
             .as_mut()
             .expect("production image manager")
             .install_waker(waker);
@@ -742,14 +742,14 @@ impl TimerRuntime {
                 match input {
                     tau_client::ManualRuntimePoll::Message(message) => {
                         if matches!(message, tau_proto::HarnessOutputMessage::Disconnect(_)) {
-                            if let Some(images) = runtime.state_mut().artifact_images.as_mut() {
+                            if let Some(images) = runtime.state_mut().blob_images.as_mut() {
                                 images.shutdown_transport();
                             }
                             let _state = runtime.finish_detached();
                             return Ok(());
                         }
-                        if let tau_proto::HarnessOutputMessage::ArtifactResult(result) = message {
-                            if let Some(images) = runtime.state_mut().artifact_images.as_mut() {
+                        if let tau_proto::HarnessOutputMessage::BlobResult(result) = message {
+                            if let Some(images) = runtime.state_mut().blob_images.as_mut() {
                                 images.handle_result(*result);
                             }
                         } else if let Err(error) = handle_delivery(&mut runtime, message) {
@@ -757,7 +757,7 @@ impl TimerRuntime {
                         }
                     }
                     tau_client::ManualRuntimePoll::InputClosed => {
-                        if let Some(images) = runtime.state_mut().artifact_images.as_mut() {
+                        if let Some(images) = runtime.state_mut().blob_images.as_mut() {
                             images.shutdown_transport();
                         }
                         let _state = runtime.finish()?;
@@ -769,7 +769,7 @@ impl TimerRuntime {
                     }
                 }
             }
-            if let Some(images) = runtime.state_mut().artifact_images.as_mut() {
+            if let Some(images) = runtime.state_mut().blob_images.as_mut() {
                 images.drain();
                 if let Some(error) = images.take_output_error() {
                     return finish_with_error(runtime, error);
@@ -1685,7 +1685,7 @@ fn read_image_registration() -> tau_proto::ToolRegistrationDeclared {
     tau_proto::ToolRegistrationDeclared {
         tool: read_image_tool_spec(),
         tool_group: Some(tau_proto::ToolGroup {
-            name: tau_proto::ToolGroupName::new("artifact"),
+            name: tau_proto::ToolGroupName::new("blob"),
             prompt_fragment: None,
         }),
         prompt_fragment: None,
@@ -1744,7 +1744,7 @@ fn handle_delivery(
                 runtime.state_mut().session_active = true;
                 runtime
                     .state_mut()
-                    .artifact_images
+                    .blob_images
                     .as_mut()
                     .expect("production image manager")
                     .bind_session(event.session_id.clone());
@@ -1846,7 +1846,7 @@ fn handle_delivery(
             report_papercut_history_tool(runtime.state(), runtime.handle(), invoke, action)?;
         }
         Event::ToolStarted(invoke) if runtime.state().is_read_image_tool(&invoke.tool_name) => {
-            if let Some(images) = runtime.state_mut().artifact_images.as_mut() {
+            if let Some(images) = runtime.state_mut().blob_images.as_mut() {
                 images.start(invoke.clone());
             }
         }
@@ -1855,12 +1855,12 @@ fn handle_delivery(
                 .state_mut()
                 .held_timer_calls
                 .retain(|(invoke, _)| invoke.call_id != cancelled.call_id);
-            if let Some(images) = runtime.state_mut().artifact_images.as_mut() {
+            if let Some(images) = runtime.state_mut().blob_images.as_mut() {
                 images.cancel(cancelled);
             }
         }
         Event::ToolCancelRequest(request) => {
-            if let Some(images) = runtime.state_mut().artifact_images.as_mut() {
+            if let Some(images) = runtime.state_mut().blob_images.as_mut() {
                 images.cancel_request(request);
             }
         }
@@ -1872,7 +1872,7 @@ fn handle_delivery(
                 ));
             }
             runtime.state_mut().clear_session_state();
-            if let Some(images) = runtime.state_mut().artifact_images.as_mut() {
+            if let Some(images) = runtime.state_mut().blob_images.as_mut() {
                 images.shutdown_session();
             }
         }
@@ -2288,15 +2288,15 @@ fn read_image_tool_spec() -> ToolSpec {
         provider_scope: None,
         name: tau_proto::ToolName::new(READ_IMAGE_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Read one artifact key for visual inspection. Result size is the delivered raster; source_size, when present, is the full EXIF-oriented source before cropping or resizing.".to_owned()),
+        description: Some("Read one blob key for visual inspection. Result size is the delivered raster; source_size, when present, is the full EXIF-oriented source before cropping or resizing.".to_owned()),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
             "properties": {
                 "key": {
                     "type": "string",
-                    "pattern": tau_proto::ARTIFACT_ARGUMENT_PATTERN,
-                    "description": "24-lowercase-hex-digit artifact key for one PNG, JPEG, or WebP image. Also accepts tau-artifact:KEY or <tau-artifact:KEY>."
+                    "pattern": tau_proto::BLOB_ARGUMENT_PATTERN,
+                    "description": "24-lowercase-hex-digit blob key for one PNG, JPEG, or WebP image. Also accepts tau-blob:KEY or <tau-blob:KEY>."
                 },
                 "mode": {
                     "type": "string",
@@ -2322,7 +2322,7 @@ fn read_image_tool_spec() -> ToolSpec {
         })),
         format: None,
         tags: vec![
-            tau_proto::ToolTag::new("artifact:read:image"),
+            tau_proto::ToolTag::new("blob:read:image"),
             tau_proto::ToolTag::new("provider-content:image"),
             tau_proto::ToolTag::new(tau_proto::TURN_DATA_FETCH_TOOL_TAG),
         ],

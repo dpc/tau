@@ -3,13 +3,13 @@
 This document owns the evolving test catalog for utility tools. Behavioral
 authority remains in the applicable Linked Specs.
 
-## Artifact image inspection
+## Blob image inspection
 
 Deterministic PNG/JPEG/WebP fixtures cover format sniffing, animation rejection,
 allocation and workspace budgets, geometry, EXIF orientation before crop, crop
 failures, high/overview profiles, and typed provider content separated from safe
-display metadata. Protocol coverage drives correlated Artifact Open/Read/Close
-responses through the real extension loop and verifies the artifact-key-only
+display metadata. Protocol coverage drives correlated Blob Open/Read/Close
+responses through the real extension loop and verifies the blob-key-only
 schema and foreground-only image declaration.
 
 Lifecycle tests cover max-eight read admission, stale response rejection,

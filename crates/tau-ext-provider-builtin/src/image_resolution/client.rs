@@ -4,10 +4,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use tau_client::{ArtifactDownload, ManualRuntimeWaker};
+use tau_client::{BlobDownload, ManualRuntimeWaker};
 use tau_proto::{
-    ArtifactError, ArtifactOp, ArtifactValue, ContextBlock, ContextItem, ImageReference,
-    PromptContext, SessionId, ToolResultContentPart,
+    BlobError, BlobOp, BlobValue, ContextBlock, ContextItem, ImageReference, PromptContext,
+    SessionId, ToolResultContentPart,
 };
 use tau_provider_codex::TurnAbort;
 
@@ -17,7 +17,7 @@ use super::{MAX_TRANSFERS, Rpc, Signal};
 /// One non-renewable local resolution budget, independent of upstream
 /// deadlines.
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// Artifact Busy has no external readiness notification. Only this bounded
+/// Blob Busy has no external readiness notification. Only this bounded
 /// retry cadence uses a timer; internal waits use completion/cancellation
 /// wakes.
 const BUSY_BACKOFF: Duration = Duration::from_millis(25);
@@ -52,7 +52,7 @@ impl Client {
         context: &mut PromptContext,
         session: &SessionId,
         abort: &mut impl TurnAbort,
-    ) -> Result<(), ArtifactError> {
+    ) -> Result<(), BlobError> {
         self.resolve_until(context, session, abort, Instant::now() + TIMEOUT)
     }
 
@@ -63,19 +63,19 @@ impl Client {
         session: &SessionId,
         abort: &mut impl TurnAbort,
         deadline: Instant,
-    ) -> Result<(), ArtifactError> {
+    ) -> Result<(), BlobError> {
         let mut total = 0_u64;
         visit_parts(context, |parts| {
             for part in parts {
                 total = total
                     .checked_add(part.encoded_image_bytes())
-                    .ok_or(ArtifactError::Invalid)?;
+                    .ok_or(BlobError::Invalid)?;
                 if MAX_CONTEXT_IMAGE_BYTES < total {
-                    return Err(ArtifactError::Invalid);
+                    return Err(BlobError::Invalid);
                 }
                 if let ToolResultContentPart::ImageReference(reference) = part {
                     tau_core::validate_provider_image_reference(reference)
-                        .map_err(|_| ArtifactError::Invalid)?;
+                        .map_err(|_| BlobError::Invalid)?;
                 }
             }
             Ok(())
@@ -96,7 +96,7 @@ impl Client {
                 })
                 .unwrap_or(false)
                 {
-                    return Err(ArtifactError::Invalid);
+                    return Err(BlobError::Invalid);
                 }
                 self.check(abort, deadline)?;
                 *part = ToolResultContentPart::Image(image);
@@ -113,7 +113,7 @@ impl Client {
         session: &SessionId,
         abort: &mut impl TurnAbort,
         deadline: Instant,
-    ) -> Result<Arc<[u8]>, ArtifactError> {
+    ) -> Result<Arc<[u8]>, BlobError> {
         let key = &reference.blob.key;
         let (waiter, wake, changed) = self.cache.subscribe()?;
         let abort_waker = abort.register_waker(Arc::new(move || {
@@ -125,7 +125,7 @@ impl Client {
                 .cache
                 .inner
                 .lock()
-                .map_err(|_| ArtifactError::Unavailable)?;
+                .map_err(|_| BlobError::Unavailable)?;
             if let Some(bytes) = cache.get(key) {
                 drop(cache);
                 // The same public key is not permission to substitute identity
@@ -139,7 +139,7 @@ impl Client {
             drop(cache);
             changed
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| ArtifactError::Unavailable)?;
+                .map_err(|_| BlobError::Unavailable)?;
         }
         drop(abort_waker);
         drop(waiter);
@@ -154,9 +154,9 @@ impl Client {
             .cache
             .inner
             .lock()
-            .map_err(|_| ArtifactError::Unavailable)?;
+            .map_err(|_| BlobError::Unavailable)?;
         if self.cache.closed.load(Ordering::Acquire) || deadline <= Instant::now() {
-            return Err(ArtifactError::Unavailable);
+            return Err(BlobError::Unavailable);
         }
         cache.insert(key.clone(), Arc::clone(&bytes));
         Ok(bytes)
@@ -169,8 +169,8 @@ impl Client {
         session: &SessionId,
         abort: &mut impl TurnAbort,
         deadline: Instant,
-    ) -> Result<Vec<u8>, ArtifactError> {
-        let mut download = ArtifactDownload::new(reference.blob.key.clone());
+    ) -> Result<Vec<u8>, BlobError> {
+        let mut download = BlobDownload::new(reference.blob.key.clone());
         let result = (|| {
             while let Some(op) = download.next_op() {
                 let value = self.request(session, op, abort, deadline)?;
@@ -179,7 +179,7 @@ impl Client {
                     .descriptor()
                     .is_some_and(|actual| actual != &reference.blob)
                 {
-                    return Err(ArtifactError::Integrity);
+                    return Err(BlobError::Integrity);
                 }
             }
             Ok(())
@@ -197,10 +197,10 @@ impl Client {
     fn request(
         &self,
         session: &SessionId,
-        op: ArtifactOp,
+        op: BlobOp,
         abort: &mut impl TurnAbort,
         deadline: Instant,
-    ) -> Result<ArtifactValue, ArtifactError> {
+    ) -> Result<BlobValue, BlobError> {
         loop {
             self.check(abort, deadline)?;
             let (reply, receive) = mpsc::sync_channel(1);
@@ -221,7 +221,7 @@ impl Client {
                     live,
                 }),
             )
-            .map_err(|_| ArtifactError::Unavailable)?;
+            .map_err(|_| BlobError::Unavailable)?;
             self.check(abort, deadline)?;
             let result =
                 match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -229,9 +229,9 @@ impl Client {
                         self.check(abort, deadline)?;
                         value.take()
                     }
-                    Ok(Signal::Aborted) | Err(_) => return Err(ArtifactError::Unavailable),
+                    Ok(Signal::Aborted) | Err(_) => return Err(BlobError::Unavailable),
                 };
-            if !matches!(result, Err(ArtifactError::Busy)) {
+            if !matches!(result, Err(BlobError::Busy)) {
                 return result;
             }
             // The harness service exposes Busy, not a capacity wake. Preserve
@@ -240,14 +240,14 @@ impl Client {
                 .recv_timeout(BUSY_BACKOFF.min(deadline.saturating_duration_since(Instant::now())))
             {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
-                _ => return Err(ArtifactError::Unavailable),
+                _ => return Err(BlobError::Unavailable),
             }
         }
     }
 
     /// Cleanup is best effort and does not retain a worker waiting for its
     /// reply.
-    fn close(&self, session: &SessionId, op: ArtifactOp) {
+    fn close(&self, session: &SessionId, op: BlobOp) {
         let (reply, _) = mpsc::sync_channel(1);
         let _ = crate::send_worker_message(
             &self.tx,
@@ -262,12 +262,12 @@ impl Client {
     }
 
     /// Checks both owning cancellation and the non-renewable local deadline.
-    fn check(&self, abort: &mut impl TurnAbort, deadline: Instant) -> Result<(), ArtifactError> {
+    fn check(&self, abort: &mut impl TurnAbort, deadline: Instant) -> Result<(), BlobError> {
         if abort.is_aborted()
             || self.cache.closed.load(Ordering::Acquire)
             || deadline <= Instant::now()
         {
-            Err(ArtifactError::Unavailable)
+            Err(BlobError::Unavailable)
         } else {
             Ok(())
         }
@@ -287,8 +287,8 @@ impl Drop for Pending {
 /// opaque data.
 fn visit_parts(
     context: &mut PromptContext,
-    mut visit: impl FnMut(&mut [ToolResultContentPart]) -> Result<(), ArtifactError>,
-) -> Result<(), ArtifactError> {
+    mut visit: impl FnMut(&mut [ToolResultContentPart]) -> Result<(), BlobError>,
+) -> Result<(), BlobError> {
     for block in &mut context.blocks {
         let items = match block {
             ContextBlock::ToolResults(block) => {

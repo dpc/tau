@@ -8,12 +8,12 @@ use image::{
     imageops as path_image_imageops,
 };
 use tau_proto::{
-    ArtifactKey, ArtifactReference, CborValue, ImageContent, ImageDetail, ImageMediaType,
-    ToolResultContentPart, ToolUsePayload, ToolUseState, ToolUseStats, ToolUseStatus, artifact_uri,
+    BlobKey, BlobReference, CborValue, ImageContent, ImageDetail, ImageMediaType,
+    ToolResultContentPart, ToolUsePayload, ToolUseState, ToolUseStats, ToolUseStatus, blob_uri,
 };
 
 pub(crate) const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
-/// Maximum encoded prepared bytes, shared with the optional artifact uploader.
+/// Maximum encoded prepared bytes, shared with the optional blob uploader.
 pub(crate) const MAX_ENCODED_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SOURCE_SIDE: u32 = 8192;
 const MAX_SOURCE_PIXELS: u64 = 16_777_216;
@@ -205,10 +205,10 @@ impl Drop for DecodePermit {
     }
 }
 
-/// Parsed immutable artifact request for one image inspection.
+/// Parsed immutable blob request for one image inspection.
 pub(crate) struct ReadImageRequest {
     /// Canonical original-byte identity requested by the caller.
-    pub(crate) key: ArtifactKey,
+    pub(crate) key: BlobKey,
     /// Local image-preparation profile.
     mode: ImageMode,
     /// Optional crop in oriented-source coordinates.
@@ -219,10 +219,10 @@ impl ReadImageRequest {
     /// Parse the strict model-visible read-image arguments.
     pub(crate) fn from_arguments(arguments: &CborValue) -> Result<Self, String> {
         let key = tau_proto::cbor_field(arguments, "key")
-            .ok_or_else(|| "argument `key` must be an artifact key".to_owned())?
-            .deserialized::<ArtifactReference>()
+            .ok_or_else(|| "argument `key` must be a blob key".to_owned())?
+            .deserialized::<BlobReference>()
             .map_err(|_| {
-                "argument `key` must be a canonical artifact reference or bare key".to_owned()
+                "argument `key` must be a canonical blob reference or bare key".to_owned()
             })?
             .into_key();
         Ok(Self {
@@ -276,7 +276,7 @@ impl ReadImageRequest {
             ));
         }
         let mut display = ToolUseState {
-            args: artifact_uri(&self.key),
+            args: blob_uri(&self.key),
             info_chips: vec![format!("{}x{}", image.width, image.height)],
             payload: (!details.is_empty()).then(|| ToolUsePayload::Text {
                 text: details.join("\n"),

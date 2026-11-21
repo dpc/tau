@@ -94,18 +94,18 @@ fn routed_notice(message: &str) -> tau_core::RoutedFrame {
 /// successful acknowledgement and consumer retirement each release capacity
 /// exactly once.
 #[test]
-fn artifact_egress_is_bounded_until_acknowledgement_or_retirement() {
+fn blob_egress_is_bounded_until_acknowledgement_or_retirement() {
     let log = EventLog::new();
     let consumer = log.register_consumer();
     let target = tau_core::SharedDeliveryTarget::new(log.group(), consumer);
     let frame = || {
         tau_core::RoutedFrame::new(
             None,
-            tau_proto::HarnessOutputMessage::ArtifactResult(Box::new(tau_proto::ArtifactResult {
+            tau_proto::HarnessOutputMessage::BlobResult(Box::new(tau_proto::BlobResult {
                 request_id: "retry".parse().expect("valid request"),
-                result: Ok(tau_proto::ArtifactValue::Chunk {
+                result: Ok(tau_proto::BlobValue::Chunk {
                     offset: 0,
-                    bytes: vec![1; tau_proto::ARTIFACT_CHUNK_BYTES],
+                    bytes: vec![1; tau_proto::BLOB_CHUNK_BYTES],
                     eof: false,
                 }),
             })),
@@ -118,19 +118,19 @@ fn artifact_egress_is_bounded_until_acknowledgement_or_retirement() {
     for _ in 0..32 {
         assert!(log.append_egress(frame(), &[target]).is_empty());
     }
-    assert_eq!(log.inner.lock().expect("log").artifact_egress_count, 8);
+    assert_eq!(log.inner.lock().expect("log").blob_egress_count, 8);
     assert_eq!(log.work().1, (8, 0), "rejected append is silent");
     let pending = log.next_egress(consumer).expect("writer ownership");
     // Merely acquiring a frame does not acknowledge it.
     assert!(log.append_egress(frame(), &[target]).is_empty());
     log.acknowledge_egress(consumer, &pending);
     log.acknowledge_egress(consumer, &pending);
-    assert_eq!(log.inner.lock().expect("log").artifact_egress_count, 7);
+    assert_eq!(log.inner.lock().expect("log").blob_egress_count, 7);
     assert_eq!(log.work().1, (8, 1), "stale acknowledgement is silent");
     assert_eq!(log.append_egress(frame(), &[target]), vec![target]);
     log.retire_consumer(consumer);
     log.retire_consumer(consumer);
-    assert_eq!(log.inner.lock().expect("log").artifact_egress_count, 0);
+    assert_eq!(log.inner.lock().expect("log").blob_egress_count, 0);
     assert_eq!(log.work().1, (10, 2), "repeated retirement is silent");
     assert!(log.inner.lock().expect("log").retained.is_empty());
     let replacement = log.register_consumer();
@@ -703,10 +703,10 @@ fn tied_minimum_prunes_only_after_its_final_owner_advances() {
     assert_eq!(log.work().1, (0, 2));
 }
 
-/// Close retirement must visit post-boundary artifact targets too, but charge
+/// Close retirement must visit post-boundary blob targets too, but charge
 /// release belongs only to the final target even across duplicate cleanup.
 #[test]
-fn close_retirement_releases_shared_artifact_charge_exactly_once() {
+fn close_retirement_releases_shared_blob_charge_exactly_once() {
     let log = EventLog::new();
     let slow = log.register_consumer();
     let _ = log.append_egress(routed_notice("pinned prefix"), &[]);
@@ -716,9 +716,9 @@ fn close_retirement_releases_shared_artifact_charge_exactly_once() {
     let _ = log.append_egress(
         tau_core::RoutedFrame::new(
             None,
-            tau_proto::HarnessOutputMessage::ArtifactResult(Box::new(tau_proto::ArtifactResult {
+            tau_proto::HarnessOutputMessage::BlobResult(Box::new(tau_proto::BlobResult {
                 request_id: "post-close".parse().expect("request ID"),
-                result: Ok(tau_proto::ArtifactValue::Chunk {
+                result: Ok(tau_proto::BlobValue::Chunk {
                     offset: 0,
                     bytes: vec![1],
                     eof: true,
@@ -731,14 +731,14 @@ fn close_retirement_releases_shared_artifact_charge_exactly_once() {
     assert!(log.next_egress(closing).is_none());
     assert_eq!(log.work().0.retirement_position_visits, 1);
     assert_eq!(log.work().0.prune_calls, 0);
-    assert_eq!(log.inner.lock().expect("log").artifact_egress_count, 1);
+    assert_eq!(log.inner.lock().expect("log").blob_egress_count, 1);
     log.retire_consumer_after_io(closing);
     assert_eq!(log.work().0.retirement_position_visits, 1);
-    let pending = log.next_egress(slow).expect("remaining artifact target");
+    let pending = log.next_egress(slow).expect("remaining blob target");
     log.acknowledge_egress(slow, &pending);
-    assert_eq!(log.inner.lock().expect("log").artifact_egress_count, 0);
+    assert_eq!(log.inner.lock().expect("log").blob_egress_count, 0);
     log.retire_consumer_after_io(slow);
-    assert_eq!(log.inner.lock().expect("log").artifact_egress_count, 0);
+    assert_eq!(log.inner.lock().expect("log").blob_egress_count, 0);
 }
 
 /// Reaching a captured close boundary through only non-target positions must

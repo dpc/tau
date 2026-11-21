@@ -174,10 +174,10 @@ pub(super) fn image_result() -> ToolResultItem {
 /// retain explicit omission and never expose a fetchable key.
 #[test]
 fn unresolved_image_reference_rejects_grok_request_admission() {
-    let key = tau_proto::ArtifactKey::from_digest(&"ab".repeat(32)).expect("key");
+    let key = tau_proto::BlobKey::from_digest(&"ab".repeat(32)).expect("key");
     let mut result = image_result();
     result.provider_content = vec![ToolResultContentPart::ImageReference(ImageReference {
-        blob: ArtifactDescriptor::new(key.clone(), 3).expect("descriptor"),
+        blob: BlobDescriptor::new(key.clone(), 3).expect("descriptor"),
         media_type: ImageMediaType::Png,
         width: 1,
         height: 1,

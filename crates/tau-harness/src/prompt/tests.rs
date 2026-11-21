@@ -2144,11 +2144,11 @@ fn build_system_prompt_composes_role_and_prompt_fragments_in_order() {
         .find("ROLE EXTRA")
         .expect("role extra prompt should be rendered");
     let harness = prompt.find("# Tau harness").expect("Tau harness section");
-    let artifacts = prompt
-        .find("## Artifact references")
-        .expect("artifact reference section");
-    assert!(prompt.contains("<tau-artifact:FULL_KEY>"));
-    assert!(harness < artifacts);
+    let blobs = prompt
+        .find("## Blob references")
+        .expect("blob reference section");
+    assert!(prompt.contains("<tau-blob:FULL_KEY>"));
+    assert!(harness < blobs);
     let tool_calling = prompt
         .find("## Tool calling")
         .expect("tool calling section");

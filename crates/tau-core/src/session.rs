@@ -5620,7 +5620,7 @@ impl AgentTree {
             Event::AgentCompactionArchiveReady(ready) if ready.agent_id == self.agent_id => Some(
                 if matches!(
                     self.compaction_transactions
-                        .get(&ready.artifact.transaction_id)
+                        .get(&ready.blob.transaction_id)
                         .and_then(|transaction| transaction.outcome.as_ref()),
                     Some(CompactionTransactionOutcome::Succeeded(_))
                 ) {
@@ -8740,6 +8740,7 @@ pub struct PersistedAgentEvent {
     /// Typed publisher provenance, when known.
     pub source: Option<PersistedEventSource>,
     /// Agent-scoped protocol event.
+    #[serde(deserialize_with = "crate::journal_event::deserialize")]
     pub event: Event,
     /// Explicit fold parent used when replaying this record into the agent
     /// tree.

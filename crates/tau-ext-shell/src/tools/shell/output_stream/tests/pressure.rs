@@ -108,7 +108,7 @@ fn pressure_fixture() -> PressureFixture {
         .write_message(&tau_proto::HarnessOutputMessage::Configure(
             tau_proto::Configure {
                 purpose: tau_proto::ConfigurePurpose::Runtime,
-                artifact_limits: Default::default(),
+                blob_limits: Default::default(),
                 harness_protocol_version: None,
                 tool_prefix: None,
                 instance_name: tau_proto::ExtensionName::parse("output-pressure-fixture")

@@ -125,7 +125,7 @@ Use the cheapest boundary that proves each claim:
    smoke test. It is not a CI oracle or a replacement for typed assertions.
 
 Every automated fixture uses fresh private HOME/XDG, config, runtime, provider
-state, session, and artifact roots; an exact extension allowlist; bounded
+state, session, and blob roots; an exact extension allowlist; bounded
 deadlines; process-group cleanup; and retained bounded artifacts on failure.
 The Nix deterministic lane remains network-denied. Synchronize shutdown or
 forced termination on semantic events and durable reads; never use sleeps as

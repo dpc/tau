@@ -20,7 +20,7 @@ struct FileSpan {
     body: Range<usize>,
 }
 
-/// Fully validated copied files retained for explicit artifact-upload retries.
+/// Fully validated copied files retained for explicit blob-upload retries.
 ///
 /// The terminal resolves workstation files. Tau never opens clipboard paths,
 /// extracts archives, executes content, or infers authority from media hints.
@@ -114,9 +114,9 @@ impl ClipboardFiles {
     }
 
     /// Borrows exact original bytes and untrusted per-use hints.
-    pub fn file(&self, index: usize) -> Option<PasteArtifact<'_>> {
+    pub fn file(&self, index: usize) -> Option<PasteBlob<'_>> {
         let file = self.files.get(index)?;
-        Some(PasteArtifact {
+        Some(PasteBlob {
             bytes: &self.encoded[file.body.clone()],
             filename: Some(
                 std::str::from_utf8(&self.encoded[file.filename.clone()])
@@ -131,7 +131,7 @@ impl ClipboardFiles {
 }
 
 /// One original and its optional untrusted metadata, not filesystem authority.
-pub struct PasteArtifact<'a> {
+pub struct PasteBlob<'a> {
     /// Exact original bytes uploaded without transformation.
     pub bytes: &'a [u8],
     /// Basename hint; consumers must sanitize it before textual presentation.

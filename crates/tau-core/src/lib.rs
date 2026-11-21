@@ -11,6 +11,7 @@ mod agent_store;
 mod bus;
 mod compaction_chain_view;
 mod connection;
+mod journal_event;
 mod memory;
 mod record_log;
 mod semantic_persistence;

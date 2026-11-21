@@ -2,7 +2,7 @@
 
 /// A bounded UTF-8 basename, never a path on either host.
 pub struct ClipboardFileName {
-    /// Validated per-invocation name, not persistent artifact metadata.
+    /// Validated per-invocation name, not persistent blob metadata.
     name: String,
 }
 

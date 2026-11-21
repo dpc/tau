@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::agent::ActivationDispatchState;
-use crate::artifact_worker::ArtifactWorker;
+use crate::blob_worker::BlobWorker;
 use crate::event::HarnessCommand;
 
 /// Starts reactive compaction through its normal provider terminal path.
@@ -87,7 +87,7 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
     let old = crate::test_connection_id("archive-legacy");
     h.runtime_io
         .bus
-        .set_protocol_version(&old, tau_proto::ProtocolVersion::new(28, 3));
+        .set_protocol_version(&old, tau_proto::ProtocolVersion::new(28, 5));
     h.complete_subscription(&old, vec![], vec![EventSelector::Prefix("agent.".into())])
         .expect("subscribe older peer");
     h.handle_extension_event(
@@ -142,11 +142,11 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
             _ => None,
         })
         .expect("materialized continuation");
-    let locator = started
-        .compaction_recall_artifact
-        .expect("UI archive locator");
+    let locator = started.compaction_recall_blob.expect("UI archive locator");
     assert_eq!(locator.key, descriptor.key);
-    assert!(event_log_events(&h).iter().any(|event| matches!(event, Event::AgentCompactionArchiveReady(ready) if ready.artifact == locator)));
+    assert!(event_log_events(&h).iter().any(
+        |event| matches!(event, Event::AgentCompactionArchiveReady(ready) if ready.blob == locator)
+    ));
     assert!(
         interceptor
             .lock()
@@ -199,7 +199,7 @@ fn recall_precedes_resumed_inference_and_completion_is_exactly_once() {
             .family()
             .matches_whole(notice)
     );
-    assert_eq!(notice.matches("<tau-artifact:").count(), 1);
+    assert_eq!(notice.matches("<tau-blob:").count(), 1);
     assert!(h.send_prompt_to_agent_for(&cid).is_none());
     assert_eq!(
         event_log_events(&h)
@@ -241,9 +241,11 @@ fn recall_canceled_prompt_still_reports_its_ready_archive() {
     h.handle_harness_command(HarnessCommand::RecallCompleted(done))
         .expect("late ready");
     let events = event_log_events(&h);
-    assert!(events.iter().any(
-        |e| matches!(e, Event::AgentCompactionArchiveReady(ready) if ready.artifact.key == key)
-    ));
+    assert!(
+        events.iter().any(
+            |e| matches!(e, Event::AgentCompactionArchiveReady(ready) if ready.blob.key == key)
+        )
+    );
     assert_eq!(
         events
             .iter()
@@ -287,8 +289,8 @@ fn recall_ephemeral_session_does_not_persist_transcript() {
             ContentPart::Text { text } if text.contains("recall is disabled")
         ))
     )));
-    assert!(h.runtime_io.artifacts.is_none());
-    assert!(!td.path().join("artifacts").exists());
+    assert!(h.runtime_io.blobs.is_none());
+    assert!(!td.path().join("blobs").exists());
 }
 
 /// A crash-equivalent cut after successful compaction/CAS publication but
@@ -305,7 +307,7 @@ fn recall_restart_rebuilds_missing_object_without_repeating_compaction() {
     drop(done);
     drop(h);
     wait_for_session_unlock(td.path(), "s1");
-    std::fs::remove_dir_all(td.path().join("artifacts")).expect("simulate missing objects");
+    std::fs::remove_dir_all(td.path().join("blobs")).expect("simulate missing objects");
     let restored =
         quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
             .expect("cold restore");
@@ -314,7 +316,7 @@ fn recall_restart_rebuilds_missing_object_without_repeating_compaction() {
     assert!(event_log_events(&restored).iter().any(|event| matches!(
         event,
         Event::AgentPromptStarted(started)
-            if started.compaction_recall_artifact.as_ref().is_some_and(|artifact| artifact.key == original_key)
+            if started.compaction_recall_blob.as_ref().is_some_and(|blob| blob.key == original_key)
     )));
     assert!(resumed.context.flatten().iter().any(|item| matches!(item,
         ContextItem::Message(message) if message.content.iter().any(|part| matches!(part,
@@ -348,21 +350,21 @@ fn recall_restart_rebuilds_missing_object_without_repeating_compaction() {
 fn recall_busy_preserves_summary_and_resumes_with_unavailable_notice() {
     let td = TempDir::new().expect("state");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
-    let mut worker = ArtifactWorker::start(td.path(), h.runtime_io.tx.clone()).expect("worker");
+    let mut worker = BlobWorker::start(td.path(), h.runtime_io.tx.clone()).expect("worker");
     for index in 0..8 {
         worker
             .submit(
                 "test".to_owned(),
                 crate::test_connection_id("test"),
-                tau_proto::ArtifactRequest {
+                tau_proto::BlobRequest {
                     request_id: format!("busy-{index}").parse().expect("request"),
                     expected_session_id: "s1".parse().expect("session"),
-                    op: tau_proto::ArtifactOp::Available,
+                    op: tau_proto::BlobOp::Available,
                 },
             )
             .expect("occupy physical permit");
     }
-    h.runtime_io.artifacts = Some(worker);
+    h.runtime_io.blobs = Some(worker);
     compact(&mut h);
     assert_eq!(
         h.session_runtime
@@ -372,7 +374,7 @@ fn recall_busy_preserves_summary_and_resumes_with_unavailable_notice() {
             .wait_for_latest_durability_for_test(Duration::from_secs(5)),
         tau_core::DurabilityBarrierOutcome::Durable,
     );
-    // Observe the writer frontier without consuming the eight queued artifact
+    // Observe the writer frontier without consuming the eight queued blob
     // completions: their physical permits must still make recall Busy.
     h.observe_semantic_persistence_progress();
     let resumed = read_nth_prompt_created(&h, 2);
@@ -418,7 +420,7 @@ fn pause_writer(h: &mut Harness) -> PausedWriter {
     PausedWriter(owner)
 }
 
-/// An accepted but unwritten compaction parks metadata only: no artifact
+/// An accepted but unwritten compaction parks metadata only: no blob
 /// worker or deletion guard is occupied. The real frontier wake admits exactly
 /// one job, whose completion releases exactly one provider request.
 #[test]
@@ -428,12 +430,12 @@ fn recall_frontier_wakeup_admits_only_after_accepted_prefix_is_written() {
     let pause = pause_writer(&mut h);
     let (cid, _) = compact(&mut h);
     assert!(
-        h.runtime_io.artifacts.is_none(),
+        h.runtime_io.blobs.is_none(),
         "no physical permit before readable frontier"
     );
     h.observe_semantic_persistence_progress();
     assert!(
-        h.runtime_io.artifacts.is_none(),
+        h.runtime_io.blobs.is_none(),
         "unrelated progress cannot fabricate frontier"
     );
     assert_eq!(
@@ -496,7 +498,7 @@ fn recall_deadline_releases_frontier_and_worker_waits_without_retry() {
                 .expect("late completion");
         } else {
             h.observe_semantic_persistence_progress();
-            assert!(h.runtime_io.artifacts.is_none());
+            assert!(h.runtime_io.blobs.is_none());
         }
         assert_eq!(
             event_log_events(&h)

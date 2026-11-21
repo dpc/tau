@@ -8,6 +8,14 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.0 and source SDK 0.46.0 use **blob** for the shared store and its
+directed requests, results, limits, typed references and tool grants. Rebuild
+configured peers together: a Protocol 29 harness rejects 28.x peers before
+configuration. Existing journal provenance rules still apply. By default,
+the harness refuses journals marked with an earlier major version and leaves
+them unchanged. The [offline store move](../docs/blobs.md#upgrade-from-the-old-store)
+preserves stored objects and their keys without making those journals readable.
+
 Protocol 28.5 and source SDK 0.45.0 remove `ProviderTokenUsage.stats`.
 Usage records describe one response at a time. Older peers read a missing
 snapshot as zero totals and an empty model map. Newer peers ignore the old
@@ -494,7 +502,7 @@ Protocol 6.0 adds the directed shared Artifact RPC. Configured peers must rebuil
 together: a 5.x harness cannot answer a 6.0 client's new operations, and no
 best-effort silent-ignore fallback is provided. Major-skew admission rejects
 before Configure/Ready; the existing cooperative cross-harness messaging
-exception below remains unchanged. See [SPEC-shared-artifacts](SPEC-shared-artifacts.md).
+exception below remains unchanged. See [SPEC-shared-blobs](SPEC-shared-blobs.md).
 
 The explicit `{major, minor}` protocol revision covers the shared harness-peer
 wire contract and extension-visible event schemas and behavior. It is independent

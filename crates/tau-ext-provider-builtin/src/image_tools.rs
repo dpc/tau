@@ -1,14 +1,14 @@
-//! Selected-account image production and main-loop-owned artifact publication.
+//! Selected-account image production and main-loop-owned blob publication.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use tau_client::{ArtifactClient, ArtifactUpload, ClientHandle, ClientResult, ToolNameScope};
+use tau_client::{BlobClient, BlobUpload, ClientHandle, ClientResult, ToolNameScope};
 use tau_proto::{
-    ArtifactKey, ArtifactOp, ArtifactRequestId, ArtifactResult, ArtifactValue, CborValue,
-    ProviderName, SessionId, ToolCallId, ToolName, ToolStarted,
+    BlobKey, BlobOp, BlobRequestId, BlobResult, BlobValue, CborValue, ProviderName, SessionId,
+    ToolCallId, ToolName, ToolStarted,
 };
 use tau_provider_codex::image_generation::{
     self, GenerationCancellation, GenerationError, InputImage,
@@ -43,10 +43,10 @@ pub(super) struct ImageTools {
     pub(super) session: Option<SessionId>,
     /// One bounded call state until its ordinary terminal is reported.
     calls: HashMap<ToolCallId, ImageCall>,
-    /// Exactly one outstanding artifact operation per call.
-    requests: HashMap<ArtifactRequestId, ToolCallId>,
+    /// Exactly one outstanding blob operation per call.
+    requests: HashMap<BlobRequestId, ToolCallId>,
     /// Open allocation cleanup survives cancellation; orphan slots bound churn.
-    opens: HashMap<ArtifactRequestId, SessionId>,
+    opens: HashMap<BlobRequestId, SessionId>,
     /// Worker slots survive cancellation until their finite completion arrives.
     workers: HashSet<ToolCallId>,
     /// Backend function; tests replace it without live endpoint access.
@@ -71,14 +71,14 @@ impl Default for ImageTools {
 struct ImageCall {
     /// Ordinary tool identity and terminal reporting authority.
     started: ToolStarted,
-    /// Captured session for directed Artifact operations.
+    /// Captured session for directed Blob operations.
     session: SessionId,
     /// Selected declaration's account namespace.
     provider: ProviderName,
     /// Bounded instruction moved into the finite worker.
     prompt: String,
-    /// Ordered artifact occurrences, consumed after availability.
-    attachments: Vec<ArtifactKey>,
+    /// Ordered blob occurrences, consumed after availability.
+    attachments: Vec<BlobKey>,
     /// Shared latched worker cancellation.
     cancel: Arc<GenerationCancellation>,
     /// Dropping a completed call wakes its deadline thread immediately.
@@ -92,7 +92,7 @@ enum Phase {
     Availability,
     Resolving(Inputs),
     Generating,
-    Uploading(ArtifactUpload),
+    Uploading(BlobUpload),
 }
 
 /// Pure declaration projection also used by credential-free inspection.
@@ -109,15 +109,15 @@ pub(super) fn declarations(
                 name: ToolName::new(format!("codex_image_{index}")),
                 provider_scope: Some(provider.clone()),
                 model_visible_name: Some(ToolName::new("generate_image")),
-                description: Some("Generate one original PNG using the selected ChatGPT account, or edit with optional ordered attachments (up to 5 artifact keys for static PNG, JPEG or WebP originals). Omitted or empty attachments generate a new image. Attached original bytes, including metadata, are disclosed to that account; references can expire. Returns a bare artifact key, size and MIME headers; pass directly to import or read_image. Originals persist independently of this session, including ephemeral sessions. No masks or batches.".to_owned()),
+                description: Some("Generate one original PNG using the selected ChatGPT account, or edit with optional ordered attachments (up to 5 blob keys for static PNG, JPEG or WebP originals). Omitted or empty attachments generate a new image. Attached original bytes, including metadata, are disclosed to that account; references can expire. Returns a bare blob key, size and MIME headers; pass directly to import or read_image. Originals persist independently of this session, including ephemeral sessions. No masks or batches.".to_owned()),
                 tool_type: tau_proto::ToolType::Function,
                 parameters: Some(serde_json::json!({
                     "type": "object",
                     "properties": {
                         "prompt": {"type": "string", "minLength": 1, "maxLength": image_generation::MAX_PROMPT_BYTES},
                         "attachments": {"type": "array", "maxItems": image_generation::MAX_ATTACHMENTS,
-                            "items": {"type": "string", "pattern": tau_proto::ARTIFACT_ARGUMENT_PATTERN},
-                            "description": "Ordered 24-lowercase-hex-digit artifact keys; also accepts tau-artifact:KEY or <tau-artifact:KEY>. Image 1, image 2, etc. No paths, URLs, previews, file IDs or automatic history selection."}
+                            "items": {"type": "string", "pattern": tau_proto::BLOB_ARGUMENT_PATTERN},
+                            "description": "Ordered 24-lowercase-hex-digit blob keys; also accepts tau-blob:KEY or <tau-blob:KEY>. Image 1, image 2, etc. No paths, URLs, previews, file IDs or automatic history selection."}
                     },
                     "required": ["prompt"],
                     "additionalProperties": false
@@ -144,7 +144,7 @@ impl ImageTools {
         abort_transfers(&call, handle);
         report_error(
             &call.started,
-            "image generation or artifact publication timed out; generation will not be retried",
+            "image generation or blob publication timed out; generation will not be retried",
             handle,
         )
     }
@@ -182,12 +182,12 @@ impl ImageTools {
         let Some((prompt, attachments)) = parse_arguments(&started.arguments) else {
             return report_error(
                 &started,
-                "expected a nonempty prompt up to 32 KiB and optional attachments of at most 5 artifact references",
+                "expected a nonempty prompt up to 32 KiB and optional attachments of at most 5 blob references",
                 handle,
             );
         };
         let Some(session) = self.session.clone() else {
-            return report_error(&started, "image artifact session is unavailable", handle);
+            return report_error(&started, "image blob session is unavailable", handle);
         };
         if self.calls.len()
             + self
@@ -211,8 +211,8 @@ impl ImageTools {
             progress: None,
             display: request_display(&started, tau_proto::ToolUseStatus::InProgress, "pending"),
         })?;
-        let request = ArtifactClient::new(handle.clone())
-            .start_request(session.clone(), ArtifactOp::Available)?;
+        let request =
+            BlobClient::new(handle.clone()).start_request(session.clone(), BlobOp::Available)?;
         self.requests.insert(request, started.call_id.clone());
         self.calls.insert(
             started.call_id.clone(),
@@ -252,13 +252,8 @@ impl ImageTools {
             Ok(bytes) => bytes,
             Err(error) => return report_error(&call.started, &error.to_string(), handle),
         };
-        let Ok(upload) = ArtifactUpload::with_metadata(bytes, None, Some("image/png".into()))
-        else {
-            return report_error(
-                &call.started,
-                "generated image exceeds artifact limits",
-                handle,
-            );
+        let Ok(upload) = BlobUpload::with_metadata(bytes, None, Some("image/png".into())) else {
+            return report_error(&call.started, "generated image exceeds blob limits", handle);
         };
         call.phase = Phase::Uploading(upload);
         self.submit_upload(call, handle)
@@ -277,7 +272,7 @@ impl ImageTools {
                 tool_type: tau_proto::ToolType::Function,
                 result: CborValue::Map(vec![
                     (
-                        CborValue::Text("artifact".into()),
+                        CborValue::Text("blob".into()),
                         CborValue::Text(descriptor.key.to_string()),
                     ),
                     (
@@ -296,7 +291,7 @@ impl ImageTools {
                 originator: call.started.originator,
             });
         }
-        let request = ArtifactClient::new(handle.clone()).start_request(
+        let request = BlobClient::new(handle.clone()).start_request(
             call.session.clone(),
             upload.next_op().expect("unfinished upload"),
         )?;
@@ -383,9 +378,9 @@ where
         }
         Ok(())
     }
-    pub(super) fn handle_image_artifact_result(
+    pub(super) fn handle_image_blob_result(
         &mut self,
-        result: ArtifactResult,
+        result: BlobResult,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
         let Some(id) = self.images.tools.requests.remove(&result.request_id) else {
@@ -398,35 +393,29 @@ where
         let Some(mut call) = self.images.tools.calls.remove(&id) else {
             return Ok(());
         };
-        let frame = tau_proto::HarnessOutputMessage::ArtifactResult(Box::new(result.clone()));
-        if !tau_proto::artifact_frame_fits(&frame) {
+        let frame = tau_proto::HarnessOutputMessage::BlobResult(Box::new(result.clone()));
+        if !tau_proto::blob_frame_fits(&frame) {
             if let Some(session) = &opened_session {
                 close_opened(session, &result, handle);
             }
             abort_transfers(&call, handle);
-            return report_error(
-                &call.started,
-                "image artifact response exceeded limits",
-                handle,
-            );
+            return report_error(&call.started, "image blob response exceeded limits", handle);
         }
         // An Open may allocate even if its descriptor fails validation.
         let opened_read = match &result.result {
-            Ok(ArtifactValue::Opened { read, .. }) if opened_session.is_some() => {
-                Some(read.clone())
-            }
+            Ok(BlobValue::Opened { read, .. }) if opened_session.is_some() => Some(read.clone()),
             _ => None,
         };
         let Ok(value) = result.result else {
             abort_transfers(&call, handle);
             return report_error(
                 &call.started,
-                "image artifact storage is unavailable; generation will not be retried",
+                "image blob storage is unavailable; generation will not be retried",
                 handle,
             );
         };
         match &mut call.phase {
-            Phase::Availability if value == ArtifactValue::Done => {
+            Phase::Availability if value == BlobValue::Done => {
                 if call.attachments.is_empty() {
                     self.start_available_image(call, Vec::new(), handle)
                 } else {
@@ -438,7 +427,7 @@ where
             Phase::Resolving(inputs) => {
                 if inputs.accept(value).is_err() {
                     if let Some(read) = opened_read {
-                        close_read(&call.session, ArtifactOp::Close { read }, handle);
+                        close_read(&call.session, BlobOp::Close { read }, handle);
                     }
                     abort_transfers(&call, handle);
                     return report_error(
@@ -454,13 +443,13 @@ where
                     abort_transfers(&call, handle);
                     return report_error(
                         &call.started,
-                        "image artifact publication failed; generation will not be retried",
+                        "image blob publication failed; generation will not be retried",
                         handle,
                     );
                 }
                 self.images.tools.submit_upload(call, handle)
             }
-            _ => report_error(&call.started, "unexpected image artifact response", handle),
+            _ => report_error(&call.started, "unexpected image blob response", handle),
         }
     }
 
@@ -474,9 +463,9 @@ where
             unreachable!("input phase")
         };
         if let Some(op) = inputs.next_op() {
-            let is_open = matches!(op, ArtifactOp::Open { .. });
+            let is_open = matches!(op, BlobOp::Open { .. });
             let request =
-                match ArtifactClient::new(handle.clone()).start_request(call.session.clone(), op) {
+                match BlobClient::new(handle.clone()).start_request(call.session.clone(), op) {
                     Ok(request) => request,
                     Err(error) => {
                         abort_transfers(&call, handle);
@@ -582,7 +571,7 @@ where
     }
 }
 
-fn parse_arguments(arguments: &CborValue) -> Option<(String, Vec<ArtifactKey>)> {
+fn parse_arguments(arguments: &CborValue) -> Option<(String, Vec<BlobKey>)> {
     let CborValue::Map(entries) = arguments else {
         return None;
     };
@@ -608,9 +597,9 @@ fn parse_arguments(arguments: &CborValue) -> Option<(String, Vec<ArtifactKey>)> 
                         .iter()
                         .map(|value| {
                             value
-                                .deserialized::<tau_proto::ArtifactReference>()
+                                .deserialized::<tau_proto::BlobReference>()
                                 .ok()
-                                .map(tau_proto::ArtifactReference::into_key)
+                                .map(tau_proto::BlobReference::into_key)
                         })
                         .collect::<Option<Vec<_>>>()?,
                 );
@@ -634,12 +623,7 @@ fn request_display(
     if !attachments.is_empty() {
         text.push_str("\n\nAttachments:");
         for (index, key) in attachments.iter().enumerate() {
-            let _ = write!(
-                &mut text,
-                "\n{}. {}",
-                index + 1,
-                tau_proto::artifact_uri(key)
-            );
+            let _ = write!(&mut text, "\n{}. {}", index + 1, tau_proto::blob_uri(key));
         }
     }
     Some(tau_proto::ToolUseState {
@@ -674,23 +658,23 @@ fn abort_transfers(call: &ImageCall, handle: &ClientHandle) {
     if let Phase::Uploading(upload) = &call.phase
         && let Some(op) = upload.abort_op()
     {
-        let _ = ArtifactClient::new(handle.clone()).start_request(call.session.clone(), op);
+        let _ = BlobClient::new(handle.clone()).start_request(call.session.clone(), op);
     }
 }
 
 /// Closes only a correlated Open allocation; malformed identifiers are ignored.
-fn close_opened(session: &SessionId, result: &ArtifactResult, handle: &ClientHandle) {
-    if let Ok(ArtifactValue::Opened { read, .. }) = &result.result {
-        close_read(session, ArtifactOp::Close { read: read.clone() }, handle);
+fn close_opened(session: &SessionId, result: &BlobResult, handle: &ClientHandle) {
+    if let Ok(BlobValue::Opened { read, .. }) = &result.result {
+        close_read(session, BlobOp::Close { read: read.clone() }, handle);
     }
 }
 
 /// Best-effort cleanup does not retry paid work or retain more correlations.
-fn close_read(session: &SessionId, op: ArtifactOp, handle: &ClientHandle) {
-    if let ArtifactOp::Close { read } = &op
-        && tau_proto::artifact_identifier(read)
+fn close_read(session: &SessionId, op: BlobOp, handle: &ClientHandle) {
+    if let BlobOp::Close { read } = &op
+        && tau_proto::blob_identifier(read)
     {
-        let _ = ArtifactClient::new(handle.clone()).start_request(session.clone(), op);
+        let _ = BlobClient::new(handle.clone()).start_request(session.clone(), op);
     }
 }
 fn report_error(started: &ToolStarted, message: &str, handle: &ClientHandle) -> ClientResult<()> {

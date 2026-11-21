@@ -34,7 +34,7 @@ use crate::{
 
 mod agents;
 mod argument;
-mod artifact_transfer;
+mod blob_transfer;
 mod config;
 mod cwd_state;
 mod diff;
@@ -63,7 +63,7 @@ mod test_output;
 mod tests;
 
 use crate::agents::ancestor_dirs;
-use crate::artifact_transfer::{ArtifactTransferControl, ArtifactTransferManager};
+use crate::blob_transfer::{BlobTransferControl, BlobTransferManager};
 use crate::config::{ExtConfig, ShellConfig};
 use crate::cwd_state::{CwdState, WorkdirSnapshot};
 use crate::dir_lock::{DIR_LOCK_TOOL_NAME, DirLockManager};
@@ -592,7 +592,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         name: tau_proto::ToolName::new(EXPORT_TOOL_NAME),
         model_visible_name: None,
         description: Some(
-            "Export a local file or directory as a shared artifact and return its bare 24-digit lowercase hex key."
+            "Export a local file or directory as a shared blob and return its bare 24-digit lowercase hex key."
                 .to_owned(),
         ),
         tool_type: tau_proto::ToolType::Function,
@@ -606,11 +606,11 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
             "additionalProperties": false
         })),
         format: None,
-        tags: tool_tags(&["artifact:write", tau_proto::TURN_DATA_FETCH_TOOL_TAG]),
+        tags: tool_tags(&["blob:write", tau_proto::TURN_DATA_FETCH_TOOL_TAG]),
         enabled_by_default: true,
         background_support: None,
         examples: vec![ToolExample {
-            id: "export-artifact".to_owned(),
+            id: "export-blob".to_owned(),
             title: Some("Export an original".to_owned()),
             arguments: CborValue::Map(vec![example_field("path", example_text("output.png"))]),
             note: Some(
@@ -624,22 +624,22 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         provider_scope: None,
         name: tau_proto::ToolName::new(IMPORT_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Import an artifact key as a local path.".to_owned()),
+        description: Some("Import a blob key as a local path.".to_owned()),
         tool_type: tau_proto::ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
             "properties": {
                 "key": {
                     "type": "string",
-                    "pattern": tau_proto::ARTIFACT_ARGUMENT_PATTERN,
-                    "description": "24-lowercase-hex-digit artifact key. Also accepts tau-artifact:KEY or <tau-artifact:KEY>."
+                    "pattern": tau_proto::BLOB_ARGUMENT_PATTERN,
+                    "description": "24-lowercase-hex-digit blob key. Also accepts tau-blob:KEY or <tau-blob:KEY>."
                 }
             },
             "required": ["key"],
             "additionalProperties": false
         })),
         format: None,
-        tags: tool_tags(&["artifact:read", tau_proto::TURN_DATA_FETCH_TOOL_TAG]),
+        tags: tool_tags(&["blob:read", tau_proto::TURN_DATA_FETCH_TOOL_TAG]),
         enabled_by_default: true,
         background_support: None,
         examples: Vec::new(),
@@ -1153,9 +1153,9 @@ where
         initial_config: initial_config.clone(),
     })
     .start_manual_loop_with_state(reader, writer, |handle| match runtime_cwd_source {
-        RuntimeCwdSource::Process => ShellRuntime::new_with_artifacts(
+        RuntimeCwdSource::Process => ShellRuntime::new_with_blobs(
             Output::client(handle.clone()),
-            ArtifactTransferManager::new(tau_client::ArtifactClient::new(handle)),
+            BlobTransferManager::new(tau_client::BlobClient::new(handle)),
             initial_config,
             discovery_policy,
         ),
@@ -1190,12 +1190,12 @@ fn run_shell_manual_loop(
     runtime: &mut tau_client::ManualExtensionRuntime<ShellRuntime>,
 ) -> tau_client::ClientResult<()> {
     loop {
-        runtime.state_mut().drain_artifact_commands()?;
+        runtime.state_mut().drain_blob_commands()?;
         runtime.state().take_mandatory_output_failure()?;
         match runtime.try_recv()? {
             tau_client::ManualRuntimePoll::Message(message) => {
-                if let tau_proto::HarnessOutputMessage::ArtifactResult(result) = message {
-                    runtime.state_mut().handle_artifact_result(*result)?;
+                if let tau_proto::HarnessOutputMessage::BlobResult(result) = message {
+                    runtime.state_mut().handle_blob_result(*result)?;
                     continue;
                 }
                 match runtime.dispatch_one(message)? {
@@ -1350,8 +1350,7 @@ impl tau_client::TauExtension for ShellExtension {
             )
             .configure_raw(|cx| {
                 let cfg = cx.parse_config::<ExtConfig>()?;
-                cx.state
-                    .configure_artifact_limits(cx.configure.artifact_limits);
+                cx.state.configure_blob_limits(cx.configure.blob_limits);
                 cx.state.apply_config(
                     cx.configure.instance_name.clone(),
                     cx.configure.tool_prefix.clone(),
@@ -1635,7 +1634,7 @@ fn set_cbor_text_field(arguments: &mut CborValue, field: &str, value: String) {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "admission receives independently owned scheduler, policy, lifecycle, cwd, and Artifact routes"
+    reason = "admission receives independently owned scheduler, policy, lifecycle, cwd, and Blob routes"
 )]
 fn schedule_tool_started(
     (invoke, local_tool_name): (tau_proto::ToolStarted, &tau_proto::ToolName),
@@ -1645,7 +1644,7 @@ fn schedule_tool_started(
     lock_manager: DirLockManager,
     cancellation: ToolCancellationState,
     cwd_state: CwdState,
-    artifact_control: ArtifactTransferControl,
+    blob_control: BlobTransferControl,
 ) -> Result<
     (),
     Box<(
@@ -1815,13 +1814,13 @@ fn schedule_tool_started(
                 );
             } else if invoke.tool_name == EXPORT_TOOL_NAME || invoke.tool_name == IMPORT_TOOL_NAME {
                 if lifecycle.start_effect()
-                    && artifact_control.prepare(
+                    && blob_control.prepare(
                         invoke,
                         lifecycle.clone(),
                         match &workdir_snapshot {
                             WorkdirSnapshot::Valid(cwd) => cwd,
                             WorkdirSnapshot::Invalid | WorkdirSnapshot::ReplayFailed => {
-                                unreachable!("artifact tools require a valid workdir")
+                                unreachable!("blob tools require a valid workdir")
                             }
                         },
                         &tx_for_job,

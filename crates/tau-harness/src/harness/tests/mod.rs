@@ -90,7 +90,7 @@ enum TestMessage {
     UnloadSessionAgentResult(tau_proto::UnloadSessionAgentResult),
     ExtensionDataResult(Box<tau_proto::ExtensionDataResult>),
     BridgeReceiverResult(tau_proto::BridgeReceiverResult),
-    ArtifactResult(Box<tau_proto::ArtifactResult>),
+    BlobResult(Box<tau_proto::BlobResult>),
     ExternalAgentMessageResult(tau_proto::ExternalAgentMessageResult),
     ExternalAgentMessageAuthResult(tau_proto::ExternalAgentMessageAuthResult),
     PeerSessionProbeResult(tau_proto::PeerSessionProbeResult),
@@ -213,8 +213,8 @@ impl TestProtocolItem {
             | HarnessOutputMessage::MessagePendingResult(_) => {
                 panic!("message acceptance tests inspect directed frames")
             }
-            HarnessOutputMessage::ArtifactResult(message) => {
-                Self::Message(TestMessage::ArtifactResult(message))
+            HarnessOutputMessage::BlobResult(message) => {
+                Self::Message(TestMessage::BlobResult(message))
             }
             HarnessOutputMessage::CliMessageResult(_) => {
                 panic!("CLI messages use their dedicated socket reader in tests")
@@ -292,7 +292,7 @@ impl TestMessage {
             | Self::UnloadSessionAgentResult(_)
             | Self::ExtensionDataResult(_)
             | Self::BridgeReceiverResult(_)
-            | Self::ArtifactResult(_)
+            | Self::BlobResult(_)
             | Self::ExternalAgentMessageResult(_)
             | Self::ExternalAgentMessageAuthResult(_)
             | Self::UiQuitResult(_)
@@ -2955,7 +2955,7 @@ mod agent_delivery_advice;
 mod agent_list;
 mod agent_unload;
 mod agent_watch_wait;
-mod artifacts;
+mod blobs;
 mod bridge_receiver;
 mod canonical_main_capabilities;
 mod cli_messaging;

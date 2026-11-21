@@ -1,8 +1,8 @@
 //! One closed fixed-image upload for the durable-reference acceptance fixture.
 
-use tau_client::{ArtifactClient, ArtifactUpload, ClientHandle, ClientResult};
+use tau_client::{BlobClient, BlobUpload, ClientHandle, ClientResult};
 use tau_proto::{
-    ArtifactRequestId, ArtifactResult, PreparedImageStorage, SessionId, ToolCallId, ToolStarted,
+    BlobRequestId, BlobResult, PreparedImageStorage, SessionId, ToolCallId, ToolStarted,
 };
 
 /// A single bounded fixture invocation, independent of deterministic hold
@@ -12,7 +12,7 @@ pub(super) struct TypedImageUpload {
     /// Current harness session announcement, never a tool argument.
     pub(super) session: Option<SessionId>,
     /// Exact sent request whose reply may advance the upload.
-    request: Option<ArtifactRequestId>,
+    request: Option<BlobRequestId>,
     /// Retained invocation until publication, failure or canceled cleanup.
     active: Option<Active>,
 }
@@ -24,7 +24,7 @@ struct Active {
     /// Session captured before the first upload operation.
     session: SessionId,
     /// Existing verified descriptor-producing uploader.
-    upload: ArtifactUpload,
+    upload: BlobUpload,
     /// Cancellation already owns the tool terminal.
     canceled: bool,
 }
@@ -48,19 +48,15 @@ impl TypedImageUpload {
         self.active = Some(Active {
             invoke,
             session,
-            upload: ArtifactUpload::new(super::TYPED_IMAGE_PNG.to_vec())
-                .expect("compiled image is within the artifact bound"),
+            upload: BlobUpload::new(super::TYPED_IMAGE_PNG.to_vec())
+                .expect("compiled image is within the blob bound"),
             canceled: false,
         });
         self.submit(handle)
     }
 
-    /// Advances only an exact correlated bounded Artifact reply.
-    pub(super) fn result(
-        &mut self,
-        result: ArtifactResult,
-        handle: &ClientHandle,
-    ) -> ClientResult<()> {
+    /// Advances only an exact correlated bounded Blob reply.
+    pub(super) fn result(&mut self, result: BlobResult, handle: &ClientHandle) -> ClientResult<()> {
         if self.request.as_ref() != Some(&result.request_id) {
             return Ok(());
         }
@@ -68,9 +64,9 @@ impl TypedImageUpload {
         let Some(active) = self.active.as_mut() else {
             return Ok(());
         };
-        let bounded = tau_proto::artifact_frame_fits(
-            &tau_proto::HarnessOutputMessage::ArtifactResult(Box::new(result.clone())),
-        );
+        let bounded = tau_proto::blob_frame_fits(&tau_proto::HarnessOutputMessage::BlobResult(
+            Box::new(result.clone()),
+        ));
         let accepted = bounded
             && result
                 .result
@@ -145,7 +141,7 @@ impl TypedImageUpload {
         let active = self.active.as_ref().expect("upload");
         let op = active.upload.next_op().expect("unfinished upload");
         self.request =
-            Some(ArtifactClient::new(handle.clone()).start_request(active.session.clone(), op)?);
+            Some(BlobClient::new(handle.clone()).start_request(active.session.clone(), op)?);
         Ok(())
     }
 }
@@ -153,7 +149,7 @@ impl TypedImageUpload {
 /// Releases only staging, never a finalized shared object.
 fn abort(active: &Active, handle: &ClientHandle) {
     if let Some(op) = active.upload.abort_op() {
-        let _ = ArtifactClient::new(handle.clone()).start_request(active.session.clone(), op);
+        let _ = BlobClient::new(handle.clone()).start_request(active.session.clone(), op);
     }
 }
 
@@ -168,7 +164,7 @@ fn report_error(invoke: &ToolStarted, handle: &ClientHandle) -> ClientResult<()>
         message: "image-publication-unavailable".to_owned(),
         details: Some(
             tau_proto::ToolOutput::new()
-                .body("fixed image artifact publication unavailable")
+                .body("fixed image blob publication unavailable")
                 .into_cbor()
                 .expect("valid image publication diagnostic"),
         ),

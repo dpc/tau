@@ -1218,7 +1218,7 @@ fn preserve_prepared_image_storage(original: &Event, replacement: &mut Event) {
                 original.invocation_policy.prepared_image_storage
             } else {
                 // Identity edits retain their existing meaning but cannot move
-                // an Artifact grant to another invocation. Subsequent chain
+                // a Blob grant to another invocation. Subsequent chain
                 // steps see Inline and cannot regain the discarded grant.
                 tau_proto::PreparedImageStorage::Inline
             };

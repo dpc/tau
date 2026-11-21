@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ArtifactDescriptor, ImageContent, ImageDetail, ImageMediaType};
+use crate::{BlobDescriptor, ImageContent, ImageDetail, ImageMediaType};
 
 #[cfg(test)]
 mod tests;
@@ -19,7 +19,7 @@ mod tests;
 #[serde(deny_unknown_fields)]
 pub struct ImageReference {
     /// BLAKE3 and exact encoded size of the prepared canonical image.
-    pub blob: ArtifactDescriptor,
+    pub blob: BlobDescriptor,
     /// Closed media type validated against the prepared bytes.
     pub media_type: ImageMediaType,
     /// Validated decoded width in pixels.

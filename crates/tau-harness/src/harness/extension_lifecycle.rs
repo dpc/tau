@@ -98,8 +98,8 @@ impl Harness {
         self.ui_runtime
             .exact_session_admissions
             .remove(connection_id);
-        if let Some(artifacts) = &mut self.runtime_io.artifacts {
-            artifacts.disconnect(connection_id);
+        if let Some(blobs) = &mut self.runtime_io.blobs {
+            blobs.disconnect(connection_id);
         }
         self.ui_runtime.quitting_uis.remove(connection_id);
         self.runtime_io
@@ -1770,7 +1770,7 @@ impl Harness {
             );
         }
         let configure = HarnessOutputMessage::Configure(tau_proto::Configure {
-            artifact_limits: self.config.accepted_harness_settings.artifact_limits,
+            blob_limits: self.config.accepted_harness_settings.blob_limits,
             purpose: tau_proto::ConfigurePurpose::Runtime,
             harness_protocol_version: Some(tau_proto::PROTOCOL_VERSION),
             config: tau_proto::json_to_cbor(&config_json),

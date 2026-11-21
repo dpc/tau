@@ -4,8 +4,8 @@
   "scoring_contract": "literal-normalized-facts-v1",
   "corpus_id": "tau-summary-quality",
   "corpus_version": 2,
-  "corpus_sha256": "23d1e49460675b008464f21f64ef8d72a085a853c847f465e59254ab9e9980c7",
-  "candidates_sha256": "e2119bbc9e1a796096d850d30840565aeafcdc0e75d4ee8cecd3ad8dddcbd765",
+  "corpus_sha256": "c0c64890ee193e9c85ef58aeb92abfe27f70ddf83b4c342247eb95df54bcc0a0",
+  "candidates_sha256": "fce597febb39d150b2b8ee7f8b647be4ff6164e72800504d06e5039ba4ea3e80",
   "origin": {
     "kind": "offline",
     "generator": "hand-authored-oracle/v2",

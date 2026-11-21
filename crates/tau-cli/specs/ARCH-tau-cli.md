@@ -1,7 +1,7 @@
 # ARCH-tau-cli: tau-cli architecture
 
 `:blob export clipboard` runs in the UI. A single coalescing worker discovers
-artifact keys across the whole store and downloads selected originals over the
+blob keys across the whole store and downloads selected originals over the
 existing exact-session transport.
 It verifies complete size/digest and Close before publishing bytes to
 a previously reserved raw-terminal export token. Completion callbacks read only
@@ -10,14 +10,14 @@ RPC response, attachment stop, and raw reservation retirement share a bounded,
 coalesced wake; the worker rechecks predicates after each wake and waits only
 against the actual deadline, never periodically polls cancellation.
 Native terminal outcomes stay local and content-free. See
-[SPEC-shared-artifacts](../../../specs/SPEC-shared-artifacts.md).
+[SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md).
 
 `:blob edit` uses a separate correlation on the same admitted transport.
 The input loop owns the local copy and synchronous editor invocation, while the
 socket reader continues to deliver transfer replies. `tau-cli-term` owns editor
 selection, terminal handoff, foreground-process cleanup, and resume. Only a
 successful editor exit with changed bytes starts a metadata-preserving upload.
-Feedback contains a reference, not the artifact body.
+Feedback contains a reference, not the blob body.
 
 ## Declaration collector
 
@@ -293,7 +293,7 @@ Provider stream content remains private, and detachable per-agent correlation
 makes live, late-attach, and cold-replay rendering identical.
 
 When an archive-ready observation or a materialized inference reports an available compaction transcript archive,
-the CLI adds its `tau-artifact:...` locator, without Markdown brackets, to the
+the CLI adds its `tau-blob:...` locator, without Markdown brackets, to the
 existing transaction-owned compact row. For historical prompt starts, the CLI projects only
 archive metadata and does not recreate activity. Missing or unavailable archives
 leave the row unchanged; showing a locator does not pin the archive.

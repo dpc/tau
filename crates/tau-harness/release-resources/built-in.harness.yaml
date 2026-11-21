@@ -4,8 +4,8 @@ session_id_template: "{{cwd_basename}}-{{random_alphanumeric 6}}"
 session_retention: null
 # Disable automatic shutdown until a positive idle duration is configured.
 session_idle_shutdown: null
-artifact_retention: null
-artifact_limits:
+blob_retention: null
+blob_limits:
   stored_bytes: 33554432
   expanded_bytes: 33554432
 agent_retention: null
@@ -48,7 +48,7 @@ tool_policy:
         - shell:*
       enable_tool_tags:
         - shell:edit:apply_patch
-        - artifact:read:image
+        - blob:read:image
         - shell:exec:shell_command
         - shell:workdir
         - shell:lock

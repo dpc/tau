@@ -350,7 +350,7 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   before the matching transient `agent.prompt_created`. Agent-journal replay
   folds it for exact-one materialization and ordinary-inference generation
   authority. Historical subscribers receive it when selected, but replay never
-  recreates provider work. Optional `compaction_recall_artifact` identifies the
+  recreates provider work. Optional `compaction_recall_blob` identifies the
   standalone transaction and its available searchable transcript archive.
   This locator is presentation metadata, not retention or recovery authority.
   The chat UI projects only archive metadata from historical prompt starts; it
@@ -407,7 +407,7 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   `agent.standalone_compaction_started`.
 - **`agent.compaction_archive_ready`** — Durable, harness-authored locator for
   one successful standalone transaction's searchable transcript. It updates the
-  compact row even while idle and on replay; it does not pin the artifact or
+  compact row even while idle and on replay; it does not pin the blob or
   start, resume, or repeat inference. This observation is not interceptable.
 - **`agent.compacted`** — Durable standalone compaction boundary. Its validated
   ordered replacement window replaces history through its recorded cut while

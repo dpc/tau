@@ -1408,7 +1408,7 @@ pub struct ToolInvocationPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_web_domains: Option<Vec<String>>,
     /// Harness-selected prepared image transport for this exact invocation.
-    /// Producers must not infer durable storage from session or artifact
+    /// Producers must not infer durable storage from session or blob
     /// access.
     #[serde(default, skip_serializing_if = "PreparedImageStorage::is_inline")]
     pub prepared_image_storage: PreparedImageStorage,
@@ -1422,7 +1422,7 @@ pub enum PreparedImageStorage {
     #[default]
     Inline,
     /// Upload prepared bytes and report an exact typed reference for admission.
-    Artifact,
+    Blob,
 }
 
 impl PreparedImageStorage {
@@ -6039,7 +6039,7 @@ pub struct AgentPromptStarted {
     /// Available compacted-prefix archive for this materialized inference.
     /// Presentation only; absence does not imply failed compaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compaction_recall_artifact: Option<crate::CompactionRecallArtifact>,
+    pub compaction_recall_blob: Option<crate::CompactionRecallBlob>,
     /// Prompt that was materialized; this does not assert provider receipt.
     pub agent_prompt_id: AgentPromptId,
     /// Agent transcript this prompt belongs to.
@@ -6069,7 +6069,7 @@ pub struct AgentPromptStarted {
 impl From<&AgentPromptCreated> for AgentPromptStarted {
     fn from(prompt: &AgentPromptCreated) -> Self {
         Self {
-            compaction_recall_artifact: None,
+            compaction_recall_blob: None,
             agent_prompt_id: prompt.agent_prompt_id.clone(),
             agent_id: prompt.agent_id.clone(),
             session_id: prompt.session_id.clone(),

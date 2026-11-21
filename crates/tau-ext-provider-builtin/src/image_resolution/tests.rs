@@ -1,4 +1,4 @@
-//! Real Artifact correlation with deterministic byte replies and no live
+//! Real Blob correlation with deterministic byte replies and no live
 //! service.
 
 use std::io::{BufReader, Cursor};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use tau_client::{ExtensionBuilder, TauExtension, TauExtensionRunner};
 use tau_proto::{
-    ArtifactDescriptor, CborValue, ContextBlock, ContextItem, HarnessInputMessage,
+    BlobDescriptor, CborValue, ContextBlock, ContextItem, HarnessInputMessage,
     HarnessOutputMessage, ImageReference, PromptContext, ToolResultContentPart, ToolResultItem,
 };
 
@@ -34,7 +34,7 @@ pub(crate) fn with_transport(
     let mut input = Vec::new();
     tau_proto::HarnessOutputWriter::new(&mut input)
         .write_message(&HarnessOutputMessage::Configure(tau_proto::Configure {
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             purpose: Default::default(),
             harness_protocol_version: None,
             config: CborValue::Map(Vec::new()),
@@ -71,8 +71,8 @@ pub(crate) fn png() -> Vec<u8> {
 }
 
 /// Captures the prepared bytes, independently of metadata used by each result.
-pub(crate) fn descriptor(bytes: &[u8]) -> ArtifactDescriptor {
-    ArtifactDescriptor::new(
+pub(crate) fn descriptor(bytes: &[u8]) -> BlobDescriptor {
+    BlobDescriptor::new(
         blake3::hash(bytes).to_hex()[..24]
             .to_owned()
             .parse()
@@ -125,7 +125,7 @@ fn answer(
     state: &mut State,
     rpc: Rpc,
     handle: &ClientHandle,
-    reply: &mut impl FnMut(&ArtifactOp) -> Result<ArtifactValue, ArtifactError>,
+    reply: &mut impl FnMut(&BlobOp) -> Result<BlobValue, BlobError>,
 ) {
     let live = Arc::clone(&rpc.live);
     state.request(rpc, handle);
@@ -139,7 +139,7 @@ fn answer(
     assert!(
         state
             .result(
-                ArtifactResult {
+                BlobResult {
                     request_id: id,
                     result: reply(&op)
                 },
@@ -150,25 +150,22 @@ fn answer(
 }
 
 /// Supplies normal sequential chunks; the resolver still verifies the digest.
-pub(crate) fn artifact_reply(
-    op: &ArtifactOp,
-    bytes: &[u8],
-) -> Result<ArtifactValue, ArtifactError> {
+pub(crate) fn blob_reply(op: &BlobOp, bytes: &[u8]) -> Result<BlobValue, BlobError> {
     match op {
-        ArtifactOp::Open { .. } => Ok(ArtifactValue::Opened {
+        BlobOp::Open { .. } => Ok(BlobValue::Opened {
             read: "resolver-read".parse().expect("read"),
             descriptor: descriptor(&png()),
         }),
-        ArtifactOp::Read { offset, length, .. } => {
+        BlobOp::Read { offset, length, .. } => {
             let offset = *offset as usize;
             let end = bytes.len().min(offset + *length as usize);
-            Ok(ArtifactValue::Chunk {
+            Ok(BlobValue::Chunk {
                 offset: offset as u64,
                 bytes: bytes[offset..end].to_vec(),
                 eof: end == bytes.len(),
             })
         }
-        ArtifactOp::Close { .. } => Ok(ArtifactValue::Done),
+        BlobOp::Close { .. } => Ok(BlobValue::Done),
         _ => panic!("read-only resolver"),
     }
 }
@@ -179,7 +176,7 @@ pub(crate) fn serve<T>(
     receive: &mpsc::Receiver<crate::WorkerMessage>,
     worker: thread::JoinHandle<T>,
     handle: &ClientHandle,
-    mut reply: impl FnMut(&ArtifactOp) -> Result<ArtifactValue, ArtifactError>,
+    mut reply: impl FnMut(&BlobOp) -> Result<BlobValue, BlobError>,
 ) -> T {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !worker.is_finished() {
@@ -245,12 +242,16 @@ fn resolver_cold_download_and_warm_cache_share_verified_bytes() {
                     .all(|bytes| bytes.as_ref() == png() && Arc::ptr_eq(bytes, &images[0]))
             );
         });
-        serve(&mut state, &rx, worker, handle, |op| {
-            artifact_reply(op, &png())
-        });
+        serve(&mut state, &rx, worker, handle, |op| blob_reply(op, &png()));
     });
-    assert_eq!(frames.iter().filter(|frame| matches!(frame,
-        HarnessInputMessage::ArtifactRequest(request) if matches!(request.op, ArtifactOp::Open { .. }))).count(), 1);
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| matches!(frame,
+        HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Open { .. })))
+            .count(),
+        1
+    );
 }
 
 /// Missing/corrupt backing fails only its consuming request; a healthy request
@@ -272,11 +273,11 @@ fn resolver_failures_do_not_cache_partial_or_unverified_bytes() {
             });
             let error = serve(&mut state, &rx, worker, handle, |op| {
                 if missing {
-                    Err(ArtifactError::Unavailable)
+                    Err(BlobError::Unavailable)
                 } else {
                     let mut bytes = png();
                     bytes[0] ^= 1;
-                    artifact_reply(op, &bytes)
+                    blob_reply(op, &bytes)
                 }
             });
             assert!(error.is_err());
@@ -287,10 +288,8 @@ fn resolver_failures_do_not_cache_partial_or_unverified_bytes() {
                     &mut Abort::default(),
                 )
             });
-            serve(&mut state, &rx, worker, handle, |op| {
-                artifact_reply(op, &png())
-            })
-            .expect("next request");
+            serve(&mut state, &rx, worker, handle, |op| blob_reply(op, &png()))
+                .expect("next request");
         });
     }
 }
@@ -319,11 +318,11 @@ fn resolver_validates_each_cached_occurrence_metadata() {
                 match damage {
                     "size" => {
                         image.blob.size =
-                            tau_proto::ArtifactSize::new(png().len() as u64 + 1).expect("size")
+                            tau_proto::BlobSize::new(png().len() as u64 + 1).expect("size")
                     }
                     "mime" => image.media_type = tau_proto::ImageMediaType::Jpeg,
                     "identity" => {
-                        image.blob.identity = tau_proto::ArtifactIdentity::metadata(
+                        image.blob.identity = tau_proto::BlobIdentity::metadata(
                             Some("substituted.png".into()),
                             Some("image/png".into()),
                         )
@@ -346,9 +345,7 @@ fn resolver_validates_each_cached_occurrence_metadata() {
                         .is_err()
                 );
             });
-            serve(&mut state, &rx, worker, handle, |op| {
-                artifact_reply(op, &png())
-            });
+            serve(&mut state, &rx, worker, handle, |op| blob_reply(op, &png()));
         });
     }
 }
@@ -384,10 +381,10 @@ fn resolver_cancellation_closes_late_and_queued_open_allocations() {
                 // Routing now races the already-observed cancellation flag.
                 let id = state.requests.keys().next().expect("request").clone();
                 state.result(
-                    ArtifactResult {
+                    BlobResult {
                         request_id: id,
-                        result: artifact_reply(
-                            &ArtifactOp::Open {
+                        result: blob_reply(
+                            &BlobOp::Open {
                                 key: descriptor(&png()).key,
                             },
                             &png(),
@@ -400,10 +397,10 @@ fn resolver_cancellation_closes_late_and_queued_open_allocations() {
             let pending: Vec<_> = state.requests.keys().cloned().collect();
             for id in pending {
                 state.result(
-                    ArtifactResult {
+                    BlobResult {
                         request_id: id,
-                        result: artifact_reply(
-                            &ArtifactOp::Open {
+                        result: blob_reply(
+                            &BlobOp::Open {
                                 key: descriptor(&png()).key,
                             },
                             &png(),
@@ -414,14 +411,12 @@ fn resolver_cancellation_closes_late_and_queued_open_allocations() {
             }
             for message in rx.try_iter() {
                 if let crate::WorkerMessage::ImageResolveRpc(rpc) = message {
-                    answer(&mut state, rpc, handle, &mut |op| {
-                        artifact_reply(op, &png())
-                    });
+                    answer(&mut state, rpc, handle, &mut |op| blob_reply(op, &png()));
                 }
             }
         });
         assert_eq!(frames.iter().filter(|frame| matches!(frame,
-            HarnessInputMessage::ArtifactRequest(request) if matches!(request.op, ArtifactOp::Close { .. }))).count(), 1);
+            HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Close { .. }))).count(), 1);
     }
 }
 
@@ -454,12 +449,16 @@ fn resolver_concurrent_consumers_share_one_download() {
                 worker.join().expect("worker").expect("resolved");
             }
         });
-        serve(&mut state, &rx, joined, handle, |op| {
-            artifact_reply(op, &png())
-        });
+        serve(&mut state, &rx, joined, handle, |op| blob_reply(op, &png()));
     });
-    assert_eq!(frames.iter().filter(|frame| matches!(frame,
-        HarnessInputMessage::ArtifactRequest(request) if matches!(request.op, ArtifactOp::Open { .. }))).count(), 1);
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| matches!(frame,
+        HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Open { .. })))
+            .count(),
+        1
+    );
 }
 
 /// Canceled unresolved allocations remain charged against the same eight RPC
@@ -475,7 +474,7 @@ fn resolver_rpc_limit_includes_canceled_allocations_and_preserves_demultiplexing
             state.request(
                 Rpc {
                     session: "s1".parse().expect("session"),
-                    op: ArtifactOp::Open {
+                    op: BlobOp::Open {
                         key: descriptor(&png()).key,
                     },
                     reply,
@@ -490,7 +489,7 @@ fn resolver_rpc_limit_includes_canceled_allocations_and_preserves_demultiplexing
         state.request(
             Rpc {
                 session: "s1".parse().expect("session"),
-                op: ArtifactOp::Open {
+                op: BlobOp::Open {
                     key: descriptor(&png()).key,
                 },
                 reply,
@@ -501,19 +500,19 @@ fn resolver_rpc_limit_includes_canceled_allocations_and_preserves_demultiplexing
         let Signal::Reply(reply) = receive.recv().expect("local overload") else {
             panic!("reply")
         };
-        assert!(matches!(reply.take(), Err(ArtifactError::Unavailable)));
+        assert!(matches!(reply.take(), Err(BlobError::Unavailable)));
         assert_eq!(state.requests.len(), MAX_TRANSFERS);
-        let unowned = ArtifactResult {
+        let unowned = BlobResult {
             request_id: "image-tool-rpc".parse().expect("id"),
-            result: Ok(ArtifactValue::Done),
+            result: Ok(BlobValue::Done),
         };
         assert_eq!(state.result(unowned.clone(), handle), Some(unowned));
         for id in state.requests.keys().cloned().collect::<Vec<_>>() {
             state.result(
-                ArtifactResult {
+                BlobResult {
                     request_id: id,
-                    result: artifact_reply(
-                        &ArtifactOp::Open {
+                    result: blob_reply(
+                        &BlobOp::Open {
                             key: descriptor(&png()).key,
                         },
                         &png(),
@@ -536,7 +535,7 @@ fn resolver_queued_allocation_reply_closes_when_receiver_is_dropped() {
         state.request(
             Rpc {
                 session: "s1".parse().expect("session"),
-                op: ArtifactOp::Open {
+                op: BlobOp::Open {
                     key: descriptor(&png()).key,
                 },
                 reply,
@@ -546,10 +545,10 @@ fn resolver_queued_allocation_reply_closes_when_receiver_is_dropped() {
         );
         let id = state.requests.keys().next().expect("request").clone();
         state.result(
-            ArtifactResult {
+            BlobResult {
                 request_id: id,
-                result: artifact_reply(
-                    &ArtifactOp::Open {
+                result: blob_reply(
+                    &BlobOp::Open {
                         key: descriptor(&png()).key,
                     },
                     &png(),
@@ -559,8 +558,14 @@ fn resolver_queued_allocation_reply_closes_when_receiver_is_dropped() {
         );
         drop(receive);
     });
-    assert_eq!(frames.iter().filter(|frame| matches!(frame,
-        HarnessInputMessage::ArtifactRequest(request) if matches!(request.op, ArtifactOp::Close { .. }))).count(), 1);
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| matches!(frame,
+        HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Close { .. })))
+            .count(),
+        1
+    );
 }
 
 /// Session/transport shutdown revokes both cold workers and previously verified
@@ -579,10 +584,7 @@ fn resolver_shutdown_revokes_cached_consumption() {
                 &mut Abort::default(),
             )
         });
-        serve(&mut state, &rx, worker, handle, |op| {
-            artifact_reply(op, &png())
-        })
-        .expect("cold");
+        serve(&mut state, &rx, worker, handle, |op| blob_reply(op, &png())).expect("cold");
         state.shutdown();
         assert!(
             client
@@ -652,10 +654,10 @@ fn resolver_deadlines_bound_silent_rpc_and_cache_waits() {
             assert!(state.cache.inner.lock().expect("cache").fetching.is_empty());
             for id in state.requests.keys().cloned().collect::<Vec<_>>() {
                 state.result(
-                    ArtifactResult {
+                    BlobResult {
                         request_id: id,
-                        result: artifact_reply(
-                            &ArtifactOp::Open {
+                        result: blob_reply(
+                            &BlobOp::Open {
                                 key: descriptor(&png()).key,
                             },
                             &png(),
@@ -670,7 +672,7 @@ fn resolver_deadlines_bound_silent_rpc_and_cache_waits() {
 }
 
 /// Harness Busy is an external response with no capacity wake; bounded local
-/// backoff retries only the artifact operation, never a provider attempt.
+/// backoff retries only the blob operation, never a provider attempt.
 #[test]
 fn resolver_external_busy_retries_without_losing_correlation() {
     let frames = with_transport(|handle, waker| {
@@ -687,15 +689,21 @@ fn resolver_external_busy_retries_without_losing_correlation() {
         let mut busy = true;
         serve(&mut state, &rx, worker, handle, |op| {
             if std::mem::take(&mut busy) {
-                Err(ArtifactError::Busy)
+                Err(BlobError::Busy)
             } else {
-                artifact_reply(op, &png())
+                blob_reply(op, &png())
             }
         })
         .expect("bounded retry");
     });
-    assert_eq!(frames.iter().filter(|frame| matches!(frame,
-        HarnessInputMessage::ArtifactRequest(request) if matches!(request.op, ArtifactOp::Open { .. }))).count(), 2);
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| matches!(frame,
+        HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Open { .. })))
+            .count(),
+        2
+    );
 }
 
 /// Cancellation interrupts a blocked Read through its registered wake and
@@ -720,15 +728,13 @@ fn resolver_read_cancellation_wakes_and_closes_known_transfer() {
         else {
             panic!("rpc")
         };
-        answer(&mut state, open, handle, &mut |op| {
-            artifact_reply(op, &png())
-        });
+        answer(&mut state, open, handle, &mut |op| blob_reply(op, &png()));
         let crate::WorkerMessage::ImageResolveRpc(read) =
             rx.recv_timeout(Duration::from_secs(2)).expect("read")
         else {
             panic!("rpc")
         };
-        assert!(matches!(read.op, ArtifactOp::Read { .. }));
+        assert!(matches!(read.op, BlobOp::Read { .. }));
         state.request(read, handle);
         abort.cancel();
         assert!(worker.join().expect("worker").is_err());
@@ -737,11 +743,15 @@ fn resolver_read_cancellation_wakes_and_closes_known_transfer() {
         else {
             panic!("rpc")
         };
-        assert!(matches!(close.op, ArtifactOp::Close { .. }));
-        answer(&mut state, close, handle, &mut |op| {
-            artifact_reply(op, &png())
-        });
+        assert!(matches!(close.op, BlobOp::Close { .. }));
+        answer(&mut state, close, handle, &mut |op| blob_reply(op, &png()));
     });
-    assert_eq!(frames.iter().filter(|frame| matches!(frame,
-        HarnessInputMessage::ArtifactRequest(request) if matches!(request.op, ArtifactOp::Close { .. }))).count(), 1);
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|frame| matches!(frame,
+        HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Close { .. })))
+            .count(),
+        1
+    );
 }

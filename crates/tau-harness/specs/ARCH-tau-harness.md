@@ -6,7 +6,7 @@ pool selection. Immutable retained creation facts supply role and age; receiving
 purpose is durable creation metadata, while designation remains extension-owned.
 See [SPEC-bridge-receiver-designation](../../../specs/SPEC-bridge-receiver-designation.md).
 
-Shared original-byte artifacts form a separate persistent domain, not extension
+Shared original-byte blobs form a separate persistent domain, not extension
 data or semantic journal persistence. Configured-extension admission captures
 instance/session authority; authenticated UI admission separately allows
 uploads, known-key reads and bounded whole-store discovery with its exact Hello
@@ -15,16 +15,16 @@ A bounded worker owns all storage I/O and returns
 directed non-event completions. Immutable digest objects and explicit last-new-put
 metadata survive session deletion; independent startup retention skips active
 cross-process-coordinated reads. Memory-only admission and cleanup never access
-the domain. See [SPEC-shared-artifacts](../../../specs/SPEC-shared-artifacts.md).
+the domain. See [SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md).
 
-The artifact store also has transcript-root support for prepared-image references.
+The blob store also has transcript-root support for prepared-image references.
 Root creation verifies bytes and
 publishes a durable private hardlink alias before protecting a transcript;
 root-aware cleanup shares its cross-process lock. Known-key reads can resolve
 protected-only bytes without adding a UI catalog entry. Durable agent cleanup
 releases roots only after its staged history deletion is synchronized.
 Tool-result intake captures harness storage policy before dispatch and verifies
-references through the same eight-operation worker as Artifact RPC. Actual media
+references through the same eight-operation worker as Blob RPC. Actual media
 checks precede root publication under scoped Agent deletion exclusion followed by
 CAS coordination. Completion revalidates exact call, source, session, runtime
 incarnation and persistence lease before normal immutable terminal publication.
@@ -37,7 +37,7 @@ need not match prior source images. Completion rechecks the captured transaction
 attempt and source/lease ownership before ordinary cancellation, branch and
 canonical-boundary handling. Ordinary provider terminals still cannot inject tool
 results, and opaque provider payloads are not scanned for references. Production
-dispatch selects Artifact only for authorized image calls with a durable session,
+dispatch selects Blob only for authorized image calls with a durable session,
 persistent agent and current scoped persistence authority. Other invocations stay
 Inline. Cleanup notices omit digest-bearing paths.
 

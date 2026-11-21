@@ -31,9 +31,9 @@ mod agent;
 mod agent_cleanup;
 mod agent_cost_ledger;
 mod agent_creator_topology;
-mod artifact_store;
-mod artifact_worker;
 mod background_completion_outcome;
+mod blob_store;
+mod blob_worker;
 mod client_writer_lifecycle;
 #[cfg(test)]
 mod client_writer_lifecycle_tests;

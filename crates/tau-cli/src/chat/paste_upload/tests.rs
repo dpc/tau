@@ -4,7 +4,7 @@ use std::os::unix::net::UnixStream;
 use super::*;
 use crate::chat::{UiIoMeter, UiWriter};
 
-/// Arbitrary native audio bytes use the existing artifact wire and carry only
+/// Arbitrary native audio bytes use the existing blob wire and carry only
 /// an untrusted media hint, not an invented source filename.
 #[test]
 fn opaque_audio_uses_existing_original_upload_and_safe_hint() {
@@ -26,13 +26,13 @@ fn opaque_audio_uses_existing_original_upload_and_safe_hint() {
         mime_type: Arc::from("audio/mpeg"),
     };
     control.start_content("s1".parse().expect("session"), 1, content.clone(), handle);
-    reply(&control, read_request(&mut reader), Ok(ArtifactValue::Done));
+    reply(&control, read_request(&mut reader), Ok(BlobValue::Done));
     let key = finish_original(&control, &mut reader, b"\0\xffMP3", "audio");
     assert_eq!(
         paste_reference(&key, &content),
         format!(
             "{} (mime_type: audio/mpeg)",
-            tau_proto::artifact_reference(&key)
+            tau_proto::blob_reference(&key)
         )
     );
     control.stop();
@@ -59,18 +59,16 @@ fn file_source() -> tau_cli_term::PasteContent {
     ))
 }
 
-/// Drives one small original through the real worker's artifact request stream.
+/// Drives one small original through the real worker's blob request stream.
 fn finish_original(
     control: &PasteUpload,
     reader: &mut tau_proto::HarnessInputReader<BufReader<UnixStream>>,
     bytes: &[u8],
     upload: &str,
-) -> tau_proto::ArtifactKey {
+) -> tau_proto::BlobKey {
     let begin = read_request(reader);
-    assert!(
-        matches!(begin.op, ArtifactOp::Begin { ref size, .. } if size.get() == bytes.len() as u64)
-    );
-    let ArtifactOp::Begin { ref identity, .. } = begin.op else {
+    assert!(matches!(begin.op, BlobOp::Begin { ref size, .. } if size.get() == bytes.len() as u64));
+    let BlobOp::Begin { ref identity, .. } = begin.op else {
         panic!("begin")
     };
     let identity = identity.clone();
@@ -78,34 +76,34 @@ fn finish_original(
     reply(
         control,
         begin,
-        Ok(ArtifactValue::Upload {
+        Ok(BlobValue::Upload {
             upload: upload.parse().expect("upload identity"),
         }),
     );
     let write = read_request(reader);
     assert!(
-        matches!(write.op, ArtifactOp::Write { offset: 0, bytes: ref actual, .. } if actual == bytes)
+        matches!(write.op, BlobOp::Write { offset: 0, bytes: ref actual, .. } if actual == bytes)
     );
     reply(
         control,
         write,
-        Ok(ArtifactValue::Written {
+        Ok(BlobValue::Written {
             next_offset: bytes.len() as u64,
         }),
     );
     let finalize = read_request(reader);
-    assert!(matches!(finalize.op, ArtifactOp::Finalize { .. }));
-    let key: tau_proto::ArtifactKey = identity.digest(bytes).to_hex()[..24]
+    assert!(matches!(finalize.op, BlobOp::Finalize { .. }));
+    let key: tau_proto::BlobKey = identity.digest(bytes).to_hex()[..24]
         .to_owned()
         .parse()
         .expect("original key");
     reply(
         control,
         finalize,
-        Ok(ArtifactValue::Descriptor(tau_proto::ArtifactDescriptor {
+        Ok(BlobValue::Descriptor(tau_proto::BlobDescriptor {
             identity,
             key: key.clone(),
-            size: tau_proto::ArtifactSize::new(bytes.len() as u64).expect("original size"),
+            size: tau_proto::BlobSize::new(bytes.len() as u64).expect("original size"),
         })),
     );
     key
@@ -148,29 +146,29 @@ fn copied_files_upload_sequentially_and_retry_without_partial_prompt_insertion()
         handle.clone(),
     );
     let available = read_request(&mut reader);
-    assert!(matches!(available.op, ArtifactOp::Available));
-    reply(&control, available, Ok(ArtifactValue::Done));
+    assert!(matches!(available.op, BlobOp::Available));
+    reply(&control, available, Ok(BlobValue::Done));
     let first_key = finish_original(&control, &mut reader, b"\0\xffMP3", "first-file");
     assert_eq!(handle.get_buffer(), "draft: ");
     let begin = read_request(&mut reader);
-    assert!(matches!(begin.op, ArtifactOp::Begin { ref size, .. } if size.get() == 6));
-    let ArtifactOp::Begin { ref identity, .. } = begin.op else {
+    assert!(matches!(begin.op, BlobOp::Begin { ref size, .. } if size.get() == 6));
+    let BlobOp::Begin { ref identity, .. } = begin.op else {
         panic!("begin")
     };
     let identity = identity.clone();
     reply(
         &control,
         begin,
-        Ok(ArtifactValue::Upload {
+        Ok(BlobValue::Upload {
             upload: "second-file".parse().expect("upload"),
         }),
     );
     let first_write = read_request(&mut reader);
-    assert!(matches!(first_write.op, ArtifactOp::Write { ref bytes, .. } if bytes == b"second"));
+    assert!(matches!(first_write.op, BlobOp::Write { ref bytes, .. } if bytes == b"second"));
     reply(
         &control,
         first_write.clone(),
-        Err(tau_proto::ArtifactError::Busy),
+        Err(tau_proto::BlobError::Busy),
     );
     assert!(matches!(
         term.get_next_event().expect("failure"),
@@ -198,13 +196,9 @@ fn copied_files_upload_sequentially_and_retry_without_partial_prompt_insertion()
         "no repeated first-file upload or second Begin"
     );
     assert_ne!(retry.request_id, first_write.request_id);
-    reply(
-        &control,
-        retry,
-        Ok(ArtifactValue::Written { next_offset: 6 }),
-    );
+    reply(&control, retry, Ok(BlobValue::Written { next_offset: 6 }));
     let finalize = read_request(&mut reader);
-    assert!(matches!(finalize.op, ArtifactOp::Finalize { .. }));
+    assert!(matches!(finalize.op, BlobOp::Finalize { .. }));
     let second_key = identity.digest(b"second").to_hex()[..24]
         .to_owned()
         .parse()
@@ -212,10 +206,10 @@ fn copied_files_upload_sequentially_and_retry_without_partial_prompt_insertion()
     reply(
         &control,
         finalize,
-        Ok(ArtifactValue::Descriptor(tau_proto::ArtifactDescriptor {
+        Ok(BlobValue::Descriptor(tau_proto::BlobDescriptor {
             key: second_key,
             identity: identity.clone(),
-            size: tau_proto::ArtifactSize::new(6).expect("size"),
+            size: tau_proto::BlobSize::new(6).expect("size"),
         })),
     );
     assert!(matches!(
@@ -276,17 +270,17 @@ fn copied_files_cancel_preserves_draft_and_aborts_only_unfinished_original() {
         file_source(),
         handle.clone(),
     );
-    reply(&control, read_request(&mut reader), Ok(ArtifactValue::Done));
+    reply(&control, read_request(&mut reader), Ok(BlobValue::Done));
     finish_original(&control, &mut reader, b"\0\xffMP3", "first-file");
     reply(
         &control,
         read_request(&mut reader),
-        Ok(ArtifactValue::Upload {
+        Ok(BlobValue::Upload {
             upload: "second-file".parse().expect("upload"),
         }),
     );
     let outstanding = read_request(&mut reader);
-    assert!(matches!(outstanding.op, ArtifactOp::Write { .. }));
+    assert!(matches!(outstanding.op, BlobOp::Write { .. }));
     input
         .send(RawEvent::Key(KeyEvent::new(
             KeyCode::Char('c'),
@@ -299,35 +293,41 @@ fn copied_files_cancel_preserves_draft_and_aborts_only_unfinished_original() {
     ));
     control.cancel(id);
     let abort = read_request(&mut reader);
-    assert!(matches!(abort.op, ArtifactOp::Abort { upload } if upload.as_str() == "second-file"));
+    assert!(matches!(abort.op, BlobOp::Abort { upload } if upload.as_str() == "second-file"));
     assert_eq!(handle.get_buffer(), "draft");
     reply(
         &control,
         outstanding,
-        Ok(ArtifactValue::Written { next_offset: 6 }),
+        Ok(BlobValue::Written { next_offset: 6 }),
     );
     control.stop();
     worker.join().expect("worker exit");
 }
 
-/// Both protocol states below 8.1 and absent version knowledge disable uploads.
+/// A mixed-version UI can still attach, but may not upload, list or read blobs.
 #[test]
-fn paste_upload_version_gate() {
+fn ui_blob_rpc_version_gate() {
+    use tau_proto::ProtocolVersion;
+
+    use crate::chat::blob_rpc::supported;
+
     assert!(!supported(None));
-    assert!(!supported(Some(tau_proto::ProtocolVersion::new(8, 0))));
-    assert!(supported(Some(tau_proto::ProtocolVersion::new(8, 1))));
+    assert!(!supported(Some(ProtocolVersion::new(28, u32::MAX))));
+    assert!(supported(Some(ProtocolVersion::new(29, 0))));
+    assert!(supported(Some(ProtocolVersion::new(29, 1))));
+    assert!(!supported(Some(ProtocolVersion::new(30, 0))));
 }
 
-/// Completed clipboard artifacts carry their known media claim beside the
+/// Completed clipboard blobs carry their known media claim beside the
 /// canonical key, without inventing an original filename from permission
 /// labels.
 #[test]
-fn clipboard_artifact_reference_preserves_png_and_normalized_text_hints() {
+fn clipboard_blob_reference_preserves_png_and_normalized_text_hints() {
     let key = blake3::hash(b"original").to_hex()[..24]
         .to_owned()
         .parse()
         .expect("key");
-    let reference = tau_proto::artifact_reference(&key);
+    let reference = tau_proto::blob_reference(&key);
     assert_eq!(
         paste_reference(
             &key,
@@ -347,7 +347,7 @@ fn clipboard_artifact_reference_preserves_png_and_normalized_text_hints() {
 /// PNG bytes traverse the same upload preflight/chunk/digest flow as text;
 /// media bytes do not become provider image messages or a new wire operation.
 #[test]
-fn png_paste_uses_existing_original_byte_artifact_flow() {
+fn png_paste_uses_existing_original_byte_blob_flow() {
     let (ui, peer) = UnixStream::pair().expect("socket pair");
     peer.set_read_timeout(Some(Duration::from_secs(2)))
         .expect("read timeout");
@@ -370,29 +370,27 @@ fn png_paste_uses_existing_original_byte_artifact_flow() {
         handle,
     );
     let available = read_request(&mut reader);
-    assert!(matches!(available.op, ArtifactOp::Available));
-    reply(&control, available, Ok(ArtifactValue::Done));
+    assert!(matches!(available.op, BlobOp::Available));
+    reply(&control, available, Ok(BlobValue::Done));
     let begin = read_request(&mut reader);
     assert!(
-        matches!(begin.op, ArtifactOp::Begin { size: ref actual, .. } if actual.get() == size as u64)
+        matches!(begin.op, BlobOp::Begin { size: ref actual, .. } if actual.get() == size as u64)
     );
     let upload = "png-upload".parse().expect("upload identity");
-    reply(&control, begin, Ok(ArtifactValue::Upload { upload }));
+    reply(&control, begin, Ok(BlobValue::Upload { upload }));
     let write = read_request(&mut reader);
-    assert!(
-        matches!(write.op, ArtifactOp::Write { offset: 0, ref bytes, .. } if bytes == &*source)
-    );
+    assert!(matches!(write.op, BlobOp::Write { offset: 0, ref bytes, .. } if bytes == &*source));
     reply(
         &control,
         write,
-        Ok(ArtifactValue::Written {
+        Ok(BlobValue::Written {
             next_offset: size as u64,
         }),
     );
     let finalize = read_request(&mut reader);
-    assert!(matches!(finalize.op, ArtifactOp::Finalize { .. }));
-    let identity = tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into()))
-        .expect("valid PNG artifact identity");
+    assert!(matches!(finalize.op, BlobOp::Finalize { .. }));
+    let identity = tau_proto::BlobIdentity::metadata(None, Some("image/png".into()))
+        .expect("valid PNG blob identity");
     let key = identity.digest(&source).to_hex()[..24]
         .to_owned()
         .parse()
@@ -400,9 +398,9 @@ fn png_paste_uses_existing_original_byte_artifact_flow() {
     reply(
         &control,
         finalize,
-        Ok(ArtifactValue::Descriptor(tau_proto::ArtifactDescriptor {
+        Ok(BlobValue::Descriptor(tau_proto::BlobDescriptor {
             key,
-            size: tau_proto::ArtifactSize::new(size as u64).expect("bounded original size"),
+            size: tau_proto::BlobSize::new(size as u64).expect("bounded original size"),
             identity,
         })),
     );
@@ -431,36 +429,36 @@ fn paste_upload_correlates_retries_and_cancel_without_closing_ui() {
     let text: Arc<str> = "x".repeat(8192).into();
     control.start(session, 1, text, handle);
     let available = read_request(&mut reader);
-    assert!(matches!(available.op, ArtifactOp::Available));
-    control.deliver(ArtifactResult {
+    assert!(matches!(available.op, BlobOp::Available));
+    control.deliver(BlobResult {
         request_id: "unrelated".parse().expect("request id"),
-        result: Ok(ArtifactValue::Done),
+        result: Ok(BlobValue::Done),
     });
     assert_eq!(
         *control.expected.lock().expect("correlation lock"),
         Some(available.request_id.clone())
     );
-    control.deliver(ArtifactResult {
+    control.deliver(BlobResult {
         request_id: available.request_id,
-        result: Ok(ArtifactValue::Done),
+        result: Ok(BlobValue::Done),
     });
     let begin = read_request(&mut reader);
-    assert!(matches!(begin.op, ArtifactOp::Begin { .. }));
-    let upload_id: tau_proto::ArtifactUploadId = "upload-1".parse().expect("upload id");
-    control.deliver(ArtifactResult {
+    assert!(matches!(begin.op, BlobOp::Begin { .. }));
+    let upload_id: tau_proto::BlobUploadId = "upload-1".parse().expect("upload id");
+    control.deliver(BlobResult {
         request_id: begin.request_id,
-        result: Ok(ArtifactValue::Upload {
+        result: Ok(BlobValue::Upload {
             upload: upload_id.clone(),
         }),
     });
     let write = read_request(&mut reader);
-    assert!(matches!(write.op, ArtifactOp::Write { offset: 0, .. }));
+    assert!(matches!(write.op, BlobOp::Write { offset: 0, .. }));
     control.cancel(1);
     let abort = read_request(&mut reader);
-    assert!(matches!(abort.op, ArtifactOp::Abort { upload } if upload == upload_id));
-    control.deliver(ArtifactResult {
+    assert!(matches!(abort.op, BlobOp::Abort { upload } if upload == upload_id));
+    control.deliver(BlobResult {
         request_id: write.request_id,
-        result: Ok(ArtifactValue::Written { next_offset: 8192 }),
+        result: Ok(BlobValue::Written { next_offset: 8192 }),
     });
     send_frame(
         &writer,
@@ -508,11 +506,11 @@ fn paste_upload_retry_preserves_identity_and_inserts_only_verified_reference() {
         panic!("paste")
     };
     control.start("s1".parse().expect("session"), id, source, handle.clone());
-    reply(&control, read_request(&mut reader), Ok(ArtifactValue::Done));
+    reply(&control, read_request(&mut reader), Ok(BlobValue::Done));
     reply(
         &control,
         read_request(&mut reader),
-        Ok(ArtifactValue::Upload {
+        Ok(BlobValue::Upload {
             upload: "retry-upload".parse().expect("upload id"),
         }),
     );
@@ -520,7 +518,7 @@ fn paste_upload_retry_preserves_identity_and_inserts_only_verified_reference() {
     reply(
         &control,
         first_write.clone(),
-        Err(tau_proto::ArtifactError::Busy),
+        Err(tau_proto::BlobError::Busy),
     );
     assert!(matches!(
         term.get_next_event().expect("failure notice"),
@@ -544,26 +542,25 @@ fn paste_upload_retry_preserves_identity_and_inserts_only_verified_reference() {
     reply(
         &control,
         retry,
-        Ok(ArtifactValue::Written {
+        Ok(BlobValue::Written {
             next_offset: text.len() as u64,
         }),
     );
     let finalize = read_request(&mut reader);
-    assert!(matches!(finalize.op, ArtifactOp::Finalize { .. }));
-    let identity =
-        tau_proto::ArtifactIdentity::metadata(None, Some("text/plain;charset=utf-8".into()))
-            .expect("valid UTF-8 text artifact identity");
+    assert!(matches!(finalize.op, BlobOp::Finalize { .. }));
+    let identity = tau_proto::BlobIdentity::metadata(None, Some("text/plain;charset=utf-8".into()))
+        .expect("valid UTF-8 text blob identity");
     let key = identity.digest(text.as_bytes()).to_hex()[..24]
         .to_owned()
         .parse()
         .expect("digest key");
-    let reference = tau_proto::artifact_reference(&key);
+    let reference = tau_proto::blob_reference(&key);
     reply(
         &control,
         finalize,
-        Ok(ArtifactValue::Descriptor(tau_proto::ArtifactDescriptor {
+        Ok(BlobValue::Descriptor(tau_proto::BlobDescriptor {
             key,
-            size: tau_proto::ArtifactSize::new(text.len() as u64).expect("object size"),
+            size: tau_proto::BlobSize::new(text.len() as u64).expect("object size"),
             identity,
         })),
     );
@@ -583,23 +580,21 @@ fn paste_upload_retry_preserves_identity_and_inserts_only_verified_reference() {
 /// demultiplexer.
 fn reply(
     control: &PasteUpload,
-    request: ArtifactRequest,
-    result: Result<ArtifactValue, tau_proto::ArtifactError>,
+    request: BlobRequest,
+    result: Result<BlobValue, tau_proto::BlobError>,
 ) {
-    control.deliver(ArtifactResult {
+    control.deliver(BlobResult {
         request_id: request.request_id,
         result,
     });
 }
 
-/// Reads one artifact request from the same writer used for ordinary UI frames.
-fn read_request(
-    reader: &mut tau_proto::HarnessInputReader<BufReader<UnixStream>>,
-) -> ArtifactRequest {
-    let Some(HarnessInputMessage::ArtifactRequest(request)) =
-        reader.read_message().expect("artifact request")
+/// Reads one blob request from the same writer used for ordinary UI frames.
+fn read_request(reader: &mut tau_proto::HarnessInputReader<BufReader<UnixStream>>) -> BlobRequest {
+    let Some(HarnessInputMessage::BlobRequest(request)) =
+        reader.read_message().expect("blob request")
     else {
-        panic!("expected artifact request")
+        panic!("expected blob request")
     };
     request
 }

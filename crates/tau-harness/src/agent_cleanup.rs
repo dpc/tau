@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime};
 use fs2::FileExt as _;
 use tau_proto::AgentId;
 
-use crate::artifact_store::ArtifactStore;
+use crate::blob_store::BlobStore;
 
 static CLEANUP_PATH_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -125,7 +125,7 @@ fn finalize_detached_agents_with(
                 // The generated suffix locates an owner; the permanent
                 // tombstone and absent live tree remain required authority.
                 if let Some(agent_id) = detached_agent_id(&path) {
-                    release_artifact_roots(agents_dir, &agent_id, &mut summary);
+                    release_blob_roots(agents_dir, &agent_id, &mut summary);
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -383,7 +383,7 @@ fn consider_agent(
     ) {
         Ok(()) => {
             summary.removed += 1;
-            release_artifact_roots(context.agents_dir, agent_id, summary);
+            release_blob_roots(context.agents_dir, agent_id, summary);
         }
         Err(error) => {
             summary.failures += 1;
@@ -606,22 +606,15 @@ fn detached_agent_id(path: &Path) -> Option<AgentId> {
 /// Failures leave conservative orphan roots, including a crash between deletion
 /// and this call. No later inference from an absent history alone releases
 /// roots.
-fn release_artifact_roots(
-    agents_dir: &Path,
-    agent_id: &AgentId,
-    summary: &mut AgentCleanupSummary,
-) {
+fn release_blob_roots(agents_dir: &Path, agent_id: &AgentId, summary: &mut AgentCleanupSummary) {
     let result = (|| {
         let state = agents_dir
             .parent()
             .ok_or_else(|| io::Error::other("missing agent store parent"))?;
         // Legacy histories have no roots. An absent directory only skips
         // reclamation; it never authorizes deleting another owner's roots.
-        match fs::symlink_metadata(
-            state
-                .join("artifacts/transcript-roots")
-                .join(agent_id.as_str()),
-        ) {
+        let store = BlobStore::new(state);
+        match fs::symlink_metadata(store.transcript_owner_dir(agent_id)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Ok(_) => {}
             Err(error) => return Err(error),
@@ -636,7 +629,7 @@ fn release_artifact_roots(
         if tombstone.metadata()?.len() != 0 {
             return Err(io::Error::other("retired agent tombstone is not empty"));
         }
-        ArtifactStore::new(state)
+        store
             .release_deleted_transcript(agent_id)
             .map_err(io::Error::other)
     })();
@@ -646,7 +639,7 @@ fn release_artifact_roots(
             target: "tau_harness::retention_cleanup",
             %agent_id,
             %error,
-            "retaining artifact roots after agent deletion"
+            "retaining blob roots after agent deletion"
         );
     }
 }

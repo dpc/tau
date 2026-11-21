@@ -21,7 +21,7 @@ Replay-marked starts cannot execute tool behavior. Prompt interception may
 replace only text and must preserve identity, routing, class, originator,
 display metadata, and context identity.
 `typed_image` returns only a compiled fixed 1×1 PNG as native typed result
-content. It honors captured Inline/Artifact policy; Artifact uses the existing
+content. It honors captured Inline/Blob policy; Blob uses the existing
 directed SDK uploader for one bounded invocation and verifies the finalized
 descriptor. Cancellation retains late-allocation cleanup and cannot publish
 success. It accepts no arguments or runtime control and adds no image decoding,

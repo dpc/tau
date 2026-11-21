@@ -1696,14 +1696,14 @@ The private route stays Standard even if the profile requests Lite. Native
 and inline compaction, phase, and verbosity controls remain unadvertised for
 this exact model pending private-route evidence.
 The built-in provider can resolve typed prepared-image references through the
-existing Artifact channel for inference, compaction and cache prewarm. Its bounded
+existing Blob channel for inference, compaction and cache prewarm. Its bounded
 process-local cache holds verified encoded bytes, not model tokens or embeddings;
 missing or corrupt content fails the consuming request before model submission.
 Upstream image limits remain unchanged. Durable persistent invocations use
 references when scoped storage authority is ready; ephemeral/memory-only or
 not-yet-ready invocations stay inline. Text-only routes omit
-historical images without fetching them. See [artifact backup and compatibility
-requirements](artifacts.md#prepared-image-history-and-backups).
+historical images without fetching them. See [blob backup and compatibility
+requirements](blobs.md#prepared-image-history-and-backups).
 
 Audited ChatGPT/Codex models support `read_image` through native
 image tool-result blocks, including Sol 6.1 and account aliases such as
@@ -2168,7 +2168,7 @@ API key. No account, model, size, quality, mask or batch controls are exposed.
 
 For example, first call `generate_image` with
 `{"prompt":"A green leaf on a transparent background"}`. Then pass its returned
-artifact reference into another call:
+blob reference into another call:
 
 ```json
 {
@@ -2177,8 +2177,8 @@ artifact reference into another call:
 }
 ```
 
-Supply 1–5 bare 24-digit lowercase hex artifact keys. The `ArtifactReference`
-decoder also accepts plain `tau-artifact:KEY` URIs and Markdown autolinks;
+Supply 1–5 bare 24-digit lowercase hex blob keys. The `BlobReference`
+decoder also accepts plain `tau-blob:KEY` URIs and Markdown autolinks;
 brackets are not required. Each occurrence counts in order as “image 1”,
 “image 2”, etc.;
 there is no automatic recent-image selection. Paths, HTTP/data URLs, OpenAI
@@ -2194,18 +2194,18 @@ independent data-URL limit because of prefixes and padding.
 Attaching a reference explicitly discloses its complete original bytes, including
 embedded metadata, to the selected account's remote image service. A digest
 does not establish origin or permission to disclose content. Reads do not renew
-artifact retention, and a reference in a transcript does not pin its original;
+blob retention, and a reference in a transcript does not pin its original;
 a later edit can fail if that original has expired. Resolution failures never
 fall back to generation. Editing follows the official Codex client's
 JSON `/images/edits` contract at revision
 `695961ee88a2c84c0919814a4345b94a2d10f3ca`; selected-account entitlement and
 live edit behavior remain unverified.
 
-Before generation, the provider checks that shared artifact storage is
-available. Success returns `artifact`, `size`, and `mime_type` output headers;
-`artifact` contains a bare 24-digit lowercase hex key.
+Before generation, the provider checks that shared blob storage is
+available. Success returns `blob`, `size`, and `mime_type` output headers;
+`blob` contains a bare 24-digit lowercase hex key.
 The complete original PNG (up to 16 MiB, preserving alpha and metadata) lives
-in the harness-wide [artifact store](artifacts.md), independently of session
+in the harness-wide [blob store](blobs.md), independently of session
 lifetime. Pass the returned bare key directly to
 `read_image` if the model supports image tool results. Use shell `import(key)`
 only when another filesystem tool
@@ -2215,7 +2215,7 @@ generation.
 Generation has a five-minute network deadline and a seven-minute overall
 availability/input-resolution/generation/publication deadline. It uses ordinary automatic
 background, wait, and cancellation handling. Failures and uncertain completion
-never retry generation; cancellation racing artifact finalization can leave
+never retry generation; cancellation racing blob finalization can leave
 an unreferenced original. Four concurrent image calls are admitted per provider
 process; excess calls fail busy. Canceled workers and pending Open allocations
 retain capacity until completion/late cleanup or transport closure, so cancel

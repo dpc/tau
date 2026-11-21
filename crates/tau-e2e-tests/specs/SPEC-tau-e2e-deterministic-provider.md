@@ -209,7 +209,7 @@ typed-image lane permits one fixed empty-argument dummy call, its one native 1×
 PNG result, and one clean-resume continuation. Before this lane starts, the
 fixture creates a promptless persistent agent and cleanly stops/restores the
 daemon, establishing physical persistence preparation without a sleep or model
-work. This fixture barrier is necessary for its exact Artifact descriptor
+work. This fixture barrier is necessary for its exact Blob descriptor
 assertion; production may legitimately select Inline before preparation.
 The fake accepts that result only
 when its call identity, type, dimensions, detail, and inline bytes or prepared

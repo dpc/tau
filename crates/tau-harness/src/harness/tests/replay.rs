@@ -3032,7 +3032,7 @@ fn live_agent_load_replays_existing_agent_history_to_subscribers() {
             agent_id.as_str(),
             None,
             Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
-                compaction_recall_artifact: None,
+                compaction_recall_blob: None,
                 agent_prompt_id: prompt_id.clone(),
                 agent_id: agent_id.clone(),
                 session_id: "s1".parse().expect("session id"),
@@ -3325,7 +3325,7 @@ fn replay_complete_boundaries_report_agent_log_errors() {
                 )
             }) || peel_delivery(&routed.frame).is_none()
         }),
-        "an artifact without strict identity never becomes live-routable"
+        "a blob without strict identity never becomes live-routable"
     );
     h.shutdown().expect("shutdown");
 }

@@ -208,11 +208,11 @@ Provider-specific terminal and no-retry policies still apply.
 
 ChatGPT profiles declare provider-owned `generate_image` by default and can opt
 out with `image_generation: false`. It uses the selected account for one
-original PNG and returns a shared artifact key, not inline bytes or a storage
-path. Add ordered `attachments` to edit 1–5 artifact originals (static PNG,
+original PNG and returns a shared blob key, not inline bytes or a storage
+path. Add ordered `attachments` to edit 1–5 blob originals (static PNG,
 JPEG or WebP) through that same account; omitted or empty attachments still
 generate. Tau sends attached originals, including metadata, to the remote image
-service; expired artifacts fail without falling back to generation.
+service; expired blobs fail without falling back to generation.
 Generic ordinary tools can share a public alias with a provider-scoped
 backing; the eligible exact-provider backing wins without new selection
 configuration. The declaration remains role-disabled until
@@ -222,9 +222,9 @@ Editing follows the upstream source and has local tests, but no live-account
 verification.
 
 `read_image` keeps inspected pixels in their native tool-result round. Durable
-prepared images use rooted shared artifacts and bounded provider byte caching;
+prepared images use rooted shared blobs and bounded provider byte caching;
 ephemeral/memory-only invocations remain inline. Back up
-[the complete image history and Artifact store](docs/artifacts.md#prepared-image-history-and-backups),
+[the complete image history and Blob store](docs/blobs.md#prepared-image-history-and-backups),
 not journals alone.
 
 Roles package a model, its parameters, prompt fragments, skills, and tool policy

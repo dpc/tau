@@ -1,7 +1,7 @@
 //! Tests for session lifecycle behavior.
 
 use super::*;
-use crate::artifact_store::{ArtifactStore, put_fixture};
+use crate::blob_store::{BlobStore, put_fixture};
 use crate::harness::HarnessCommand;
 
 #[test]
@@ -416,19 +416,19 @@ fn startup_diagnostics_are_mandatory_warning_and_replayed() {
 /// nonfatal, identifies the bookkeeping category without a private path, and
 /// replays to a later UI attach.
 #[test]
-fn artifact_cleanup_corruption_warning_is_visible_after_startup() {
+fn blob_cleanup_corruption_warning_is_visible_after_startup() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = quiet_provider_harness(&sp).expect("start");
-    let mut store = ArtifactStore::new(td.path());
+    let mut store = BlobStore::new(td.path());
     put_fixture(&mut store, "tool", "connection", b"data", 1);
-    let operation = td.path().join("artifacts/operations/corrupt");
+    let operation = td.path().join("blobs/operations/corrupt");
     std::fs::create_dir(&operation).expect("operation");
     let offending = operation.join("receipt.json");
     std::fs::write(&offending, b"{broken").expect("corrupt receipt");
     let report = store.cleanup_reporting(None, 10);
 
-    h.handle_harness_command(HarnessCommand::ArtifactCleanupCorruption(report))
+    h.handle_harness_command(HarnessCommand::BlobCleanupCorruption(report))
         .expect("nonfatal cleanup warning");
 
     assert!(event_log_contains_source_event(
@@ -447,7 +447,7 @@ fn artifact_cleanup_corruption_warning_is_visible_after_startup() {
     ));
 
     let ui_conn: tau_proto::ConnectionId =
-        crate::test_connection_id("late-ui-artifact-cleanup-warning");
+        crate::test_connection_id("late-ui-blob-cleanup-warning");
     let ui_sink = connect_test_client(&mut h, ui_conn.as_str(), tau_proto::ClientKind::Ui);
     h.handle_client_event(
         &ui_conn,

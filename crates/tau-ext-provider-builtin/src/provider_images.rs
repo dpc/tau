@@ -1,4 +1,4 @@
-//! Image-specific provider services sharing the existing Artifact transport.
+//! Image-specific provider services sharing the existing Blob transport.
 
 /// Main-loop ownership for image production and referenced prompt consumption.
 #[derive(Default)]

@@ -111,7 +111,7 @@ fn embedded_mode_returns_provider_response_and_persists_history() {
 /// per-session metadata, locks, debug traces, or stderr log directories, while
 /// the current product decision keeps agent transcripts durable.
 #[test]
-fn ephemeral_daemon_suppresses_session_artifacts_but_keeps_agents() {
+fn ephemeral_daemon_suppresses_session_blobs_but_keeps_agents() {
     let td = TempDir::new().expect("tempdir");
     let sock = td.path().join("daemon.sock");
     let sp = td.path().join("state");
@@ -524,7 +524,7 @@ fn ephemeral_agent_traffic_is_suppressed_from_debug_log() {
     h.publish_for_agent(
         &cid,
         Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
-            compaction_recall_artifact: None,
+            compaction_recall_blob: None,
             model_params: Some(tau_proto::ModelParams::default()),
             outer_turn_id: None,
 

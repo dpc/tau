@@ -21,8 +21,8 @@ requirements below still apply.
 | Harness/extension protocol | **14.0**; rebuild configured peers together. Updating only the advertised version is not compatibility. |
 | Rust source SDK | `tau-proto` and `tau-client` **0.14.0**, including the actual new DTO handling and helpers. |
 | Journals | Framing is unchanged. New readers accept old inline images; old readers cannot decode reference-bearing records. No downgrade or journal-only backup promise. |
-| Shared Artifact store | Ordinary object metadata remains version 1. Protected objects and transcript roots are private same-store state, not new extension pin/enumeration authority. |
-| Persistent invocation | Prepared scoped authority permits Artifact; not-yet-prepared authority stays Inline. Once Artifact is captured, upload failure is not permission to substitute inline output. |
+| Shared Blob store | Ordinary object metadata remains version 1. Protected objects and transcript roots are private same-store state, not new extension pin/enumeration authority. |
+| Persistent invocation | Prepared scoped authority permits Blob; not-yet-prepared authority stays Inline. Once Blob is captured, upload failure is not permission to substitute inline output. |
 | Ephemeral/memory-only invocation | The captured policy remains Inline. Shared-store availability alone cannot promote it. |
 
 ### Source consumers to update
@@ -32,10 +32,10 @@ requirements below still apply.
   or arbitrary text as references.
 - Preserve the harness-owned `ToolInvocationPolicy.prepared_image_storage`.
   Producers must honor the captured value, upload the **prepared/re-encoded**
-  bytes with `ArtifactUpload`, verify Finalize, and retain call/cancellation
+  bytes with `BlobUpload`, verify Finalize, and retain call/cancellation
   ownership. Do not reuse the original-image key as a transformation recipe.
 - Image-consuming providers must use their existing input loop to correlate
-  `ArtifactClient`/`ArtifactDownload`, enforce exact frame/chunk/size/digest/media
+  `BlobClient`/`BlobDownload`, enforce exact frame/chunk/size/digest/media
   checks, and finish the affected request safely on missing/corrupt data.
   Unsupported routes must omit images without fetching them.
 - Keep caches bounded and byte-based; cache hits do not establish durable-store
@@ -78,7 +78,7 @@ Release order remains:
    configured external consumers against it.
 3. Assemble and verify the full downstream/Nix closure; match configured
    executables to their rebuilt owners, not just package version strings.
-4. Preserve a complete pre-upgrade backup, including the entire Artifact store,
+4. Preserve a complete pre-upgrade backup, including the entire Blob store,
    roots and journals. Keep the old fallback instance and its state untouched.
 5. Obtain separate activation approval. Do not restart or repoint an old binary
    at new reference-bearing journals as a rollback shortcut.
@@ -102,7 +102,7 @@ TAU_E2E_PROVIDER_BUILTIN_BIN="$PWD/target/debug/tau-ext-provider-builtin" \
 ```
 
 `provider_builtin_prepared_images_replay_and_ephemeral_fallback` uses the real
-utility entrypoint, real harness admission/rooting, real provider Artifact
+utility entrypoint, real harness admission/rooting, real provider Blob
 resolution and a bounded loopback model endpoint. It proves that the descriptor
 hashes the re-encoded prepared bytes, not the original; compares actual upstream
 pixels and bytes; checks generic live/replay/notice privacy; cold-restarts both
@@ -113,14 +113,14 @@ Complementary source oracles cover:
 
 | Boundary | Focused coverage |
 |---|---|
-| Policy/fallback/custody | `prepared_image_policy_requires_durable_scoped_authority`, `image_admission_nondurable_modes_never_start_artifact_io`, lease replacement and scoped-I/O custody tests |
-| Original and prepared transfers | Utility upload/cancellation tests, `ArtifactDownload`/`ArtifactUpload` correlation and integrity suites |
+| Policy/fallback/custody | `prepared_image_policy_requires_durable_scoped_authority`, `image_admission_nondurable_modes_never_start_blob_io`, lease replacement and scoped-I/O custody tests |
+| Original and prepared transfers | Utility upload/cancellation tests, `BlobDownload`/`BlobUpload` correlation and integrity suites |
 | Canonical admission | `referenced_tool_image_is_rooted_before_canonical_publication`, actual-media rejection, cancellation, backpressure, old-branch completion and worker-panic tests |
-| Legacy inline history | `legacy_inline_image_history_remains_cold_readable_without_artifacts` |
+| Legacy inline history | `legacy_inline_image_history_remains_cold_readable_without_blobs` |
 | Generic compaction | `compaction_images_*`, including new replacement refs, per-use metadata, quotas, stale ownership, cancellation, shutdown billing and cold replay |
 | Provider paths/cache | `provider_reference_resolution_reaches_all_codex_submission_paths`, resolver cache/transfer/deadline/cancellation tests, text-only no-fetch omission |
 | Privacy | `referenced_images_never_expose_keys_in_debug_projections`, `corrupt_prepared_object_notice_omits_digest_and_path`, generic projection tests and the full acceptance observer |
-| Logical/upstream bounds | Per-occurrence retained-image quota tests and each adapter's independent raw/data-URL budget tests; exact terminal and Artifact frame guards remain enabled |
+| Logical/upstream bounds | Per-occurrence retained-image quota tests and each adapter's independent raw/data-URL budget tests; exact terminal and Blob frame guards remain enabled |
 | Retention/deletion | Root union, cleanup races, shared ownership, incomplete publication, malformed root metadata and protected-object tests |
 
 The standard compaction rejection, live/cold opaque replay and deterministic
@@ -141,7 +141,7 @@ released binary:
   and version-1 metadata behavior.
 - The full acceptance unlinks only the ordinary prepared-object catalog subtree
   after clean fixture shutdown, then proves a fresh provider actually receives
-  protected bytes through normal Artifact RPC.
+  protected bytes through normal Blob RPC.
 
 The audited writers never truncate published data in place, and old cleanup
 does not traverse the protected sibling domain. Revisit this evidence if a

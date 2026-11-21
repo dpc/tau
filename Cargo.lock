@@ -734,7 +734,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "dpc-tau-artifact"
+name = "dpc-tau-blob"
 version = "0.1.0"
 dependencies = [
  "rustix 1.1.4",
@@ -760,7 +760,7 @@ dependencies = [
  "clap",
  "dirs",
  "dpc-tau-actions",
- "dpc-tau-artifact",
+ "dpc-tau-blob",
  "dpc-tau-blocking-notify-channel",
  "dpc-tau-cli-picker",
  "dpc-tau-cli-term",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-client"
-version = "0.45.0"
+version = "0.46.0"
 dependencies = [
  "blake3",
  "ciborium",
@@ -982,7 +982,7 @@ dependencies = [
  "ciborium",
  "dirs",
  "dpc-tau-actions",
- "dpc-tau-artifact",
+ "dpc-tau-blob",
  "dpc-tau-client",
  "dpc-tau-proto",
  "dpc-tau-shell-interaction",
@@ -1074,7 +1074,7 @@ dependencies = [
  "ciborium",
  "dirs",
  "dpc-tau-actions",
- "dpc-tau-artifact",
+ "dpc-tau-blob",
  "dpc-tau-client",
  "dpc-tau-config",
  "dpc-tau-core",
@@ -1120,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-proto"
-version = "0.45.0"
+version = "0.46.0"
 dependencies = [
  "blake3",
  "ciborium",

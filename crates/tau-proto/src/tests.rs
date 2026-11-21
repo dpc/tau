@@ -2057,7 +2057,7 @@ fn representative_events() -> Vec<Event> {
         }),
         Event::AgentCompactionArchiveReady(AgentCompactionArchiveReady {
             agent_id: agent_id("engineer_abcd1234"),
-            artifact: CompactionRecallArtifact {
+            blob: CompactionRecallBlob {
                 transaction_id: CompactionTransactionId::parse("ct-compacted")
                     .expect("transaction id"),
                 key: "0123456789abcdef01234567".parse().expect("archive key"),
@@ -2127,7 +2127,7 @@ fn representative_events() -> Vec<Event> {
             operation: PromptOperation::Inference,
         }),
         Event::AgentPromptStarted(AgentPromptStarted {
-            compaction_recall_artifact: None,
+            compaction_recall_blob: None,
             model_params: Some(ModelParams::default()),
             outer_turn_id: None,
 
@@ -3014,7 +3014,7 @@ fn representative_output_messages() -> Vec<HarnessOutputMessage> {
     vec![
         HarnessOutputMessage::Configure(Configure {
             purpose: crate::ConfigurePurpose::Runtime,
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             harness_protocol_version: None,
             instance_name: crate::ExtensionName::parse("test-extension")
                 .expect("test extension name must satisfy the identifier grammar"),
@@ -4835,7 +4835,7 @@ fn configure_requires_instance_name_and_keeps_state_dir_optional() {
 
     let with_state = Configure {
         purpose: crate::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: Some(crate::PROTOCOL_VERSION),
         instance_name: crate::ExtensionName::parse("test-extension")
             .expect("test extension name must satisfy the identifier grammar"),
@@ -4860,7 +4860,7 @@ fn configure_requires_instance_name_and_keeps_state_dir_optional() {
 
     let without_state = serde_json::to_value(Configure {
         purpose: crate::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: None,
         instance_name: crate::ExtensionName::parse("test-extension")
             .expect("test extension name must satisfy the identifier grammar"),
@@ -4920,7 +4920,7 @@ fn configure_secrets_round_trip_and_debug_redacts_values() {
     secrets.insert("mail_password".to_owned(), SecretValue::new("super-secret"));
     let configure = Configure {
         purpose: crate::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: None,
         instance_name: crate::ExtensionName::parse("test-extension")
             .expect("test extension name must satisfy the identifier grammar"),

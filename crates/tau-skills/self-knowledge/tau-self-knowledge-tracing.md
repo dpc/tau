@@ -52,7 +52,7 @@ Historical identities/timestamps do not change when journals move sessions.
   a different window than offline traces.
 
 None is a provider invoice; coverage and fallback prices limit estimates.
-Keep trace artifacts in owner-only files. Content-free metadata is still
+Keep trace blobs in owner-only files. Content-free metadata is still
 sensitive; other formats may include images and secrets as well as text.
 
 Use session `events.jsonl` for transient observations, private provider captures

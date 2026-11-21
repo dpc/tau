@@ -25,9 +25,9 @@ UI labels. Existing partial-patch, saved-output, cancellation, lock-progress and
 terminal-budget fixtures retain their outcome and UI evidence while error
 diagnostics move from headers into payloads.
 
-Artifact round-trip lifecycle coverage requires export's `artifact` field and
+Blob round-trip lifecycle coverage requires export's `blob` field and
 rendered header to contain a bare key. Import accepts that key, a plain URI, or
-a Markdown autolink through shared `ArtifactReference` deserialization.
+a Markdown autolink through shared `BlobReference` deserialization.
 
 User-endpoint tests distinguish execution intent from live authenticated activity
 acquisition acknowledgement, verify no pre-ACK effects and sticky cancellation,
@@ -101,9 +101,9 @@ agent-scoped debug suppression, and passive append commit/failure and replay.
 The production endpoint E2E covers two observing UIs, duplicate intent, one durable
 passive append, and no provider activation.
 Schema coverage keeps `shell_command` limited to its current `workdir` spelling;
-Artifact coverage drives fake correlated export and import RPC responses, proves
+Blob coverage drives fake correlated export and import RPC responses, proves
 original-byte equality and private imported-file permissions, asserts
-minimal `kind`/`artifact` export and `path`/`size`/recorded-MIME import header
+minimal `kind`/`blob` export and `path`/`size`/recorded-MIME import header
 projections, passes the exported bare key directly into import, and passes
 the returned path as an ordinary filesystem artifact; image inspection consumes
 the same reference directly through `std-utils`.
@@ -119,7 +119,7 @@ Worker tests cover canceled/failed extraction cleanup and aggregate reservation
 release; storage tests cover larger chunked originals, restart and configured
 Begin/Open rejection.
 Terminal display coverage keeps the export source or import destination path,
-verified byte size, and artifact reference visible without displaying file contents.
+verified byte size, and blob reference visible without displaying file contents.
 the removed GPT `cwd` spelling appears only in an explicitly named legacy
 compatibility test.
 Allowlist coverage distinguishes absent from empty configuration, validates
@@ -196,7 +196,7 @@ lock-wait snapshots, and unchanged local-to-wire terminal names.
 
 ## Discovery
 
-Artifact transfer tests import using only the reference and require restored safe
+Blob transfer tests import using only the reference and require restored safe
 basenames, private-parent cleanup, unchanged bytes, mode-0600 files, and distinct
 mode-0700 parents. Legacy or unsafe names use a generic fallback. Metadata coverage
 checks explicit MIME precedence, inference, absent types, bounds and immutable

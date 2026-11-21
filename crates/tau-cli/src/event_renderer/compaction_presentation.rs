@@ -47,21 +47,18 @@ pub(super) fn update_compaction_status(
 impl EventRenderer {
     /// Adds a ready archive to its existing transaction-owned row, never to an
     /// unrelated compaction or by parsing provider/model text.
-    pub(super) fn show_compaction_recall_artifact(
-        &mut self,
-        artifact: &tau_proto::CompactionRecallArtifact,
-    ) {
+    pub(super) fn show_compaction_recall_blob(&mut self, blob: &tau_proto::CompactionRecallBlob) {
         self.transcript
             .runtime
-            .compaction_recall_artifacts
-            .insert(artifact.transaction_id.clone(), artifact.key.clone());
+            .compaction_recall_blobs
+            .insert(blob.transaction_id.clone(), blob.key.clone());
         let call_id = self
             .transcript
             .runtime
             .self_compaction_tools
             .iter()
             .find_map(|(call_id, tool)| {
-                if tool.transaction_id.as_ref() != Some(&artifact.transaction_id) {
+                if tool.transaction_id.as_ref() != Some(&blob.transaction_id) {
                     return None;
                 }
                 Some(call_id.clone())
@@ -77,7 +74,7 @@ impl EventRenderer {
             .transcript
             .runtime
             .compaction_history_blocks
-            .get(&artifact.transaction_id)
+            .get(&blob.transaction_id)
             .copied()
         else {
             return;
@@ -98,7 +95,7 @@ impl EventRenderer {
         else {
             return;
         };
-        entry.display.args = tau_proto::artifact_uri(&artifact.key);
+        entry.display.args = tau_proto::blob_uri(&blob.key);
         let display = entry.display.clone();
         let block = if standalone {
             self.render_compact_tool_block(&display)

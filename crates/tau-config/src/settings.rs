@@ -429,9 +429,9 @@ pub struct CliSettings {
     pub mouse: bool,
     /// Maximum original bytes exported to the clipboard, for raw and
     /// copied-file writes. Defaults to 16 MiB and cannot exceed the
-    /// artifact object ceiling.
+    /// blob object ceiling.
     #[serde(deserialize_with = "deserialize_clipboard_export_max_bytes")]
-    pub clipboard_export_max_bytes: tau_proto::ArtifactSize,
+    pub clipboard_export_max_bytes: tau_proto::BlobSize,
     /// Whether prompt-draft liveness events include the current prompt buffer.
     ///
     /// This static `cli.yaml` setting defaults to false. It is intentionally
@@ -487,11 +487,11 @@ pub struct CliSettings {
     pub bind: HashMap<String, CliBindingAction>,
 }
 
-/// Rejects fractional and coerced scalar values before applying the artifact
+/// Rejects fractional and coerced scalar values before applying the blob
 /// object bound; the config deserializer otherwise truncates floats to u64.
 fn deserialize_clipboard_export_max_bytes<'de, D>(
     deserializer: D,
-) -> Result<tau_proto::ArtifactSize, D::Error>
+) -> Result<tau_proto::BlobSize, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -499,10 +499,10 @@ where
     let bytes = value.as_u64().ok_or_else(|| {
         D::Error::custom("clipboard_export_max_bytes must be an integer byte count")
     })?;
-    tau_proto::ArtifactSize::new(bytes).map_err(|_| {
+    tau_proto::BlobSize::new(bytes).map_err(|_| {
         D::Error::custom(format!(
             "clipboard_export_max_bytes must not exceed {} bytes",
-            tau_proto::ARTIFACT_MAX_BYTES
+            tau_proto::BLOB_MAX_BYTES
         ))
     })
 }
@@ -1147,11 +1147,11 @@ pub struct HarnessSettings {
     pub agent_retention: Option<RetentionDuration>,
     /// Optional lifetime of non-authoritative session diagnostic files.
     pub diagnostic_retention: Option<RetentionDuration>,
-    /// Optional lifetime of shared original-byte artifacts since last explicit
+    /// Optional lifetime of shared original-byte blobs since last explicit
     /// put.
-    pub artifact_retention: Option<RetentionDuration>,
-    /// Stored and expanded artifact byte limits, independently configurable.
-    pub artifact_limits: tau_proto::ArtifactLimits,
+    pub blob_retention: Option<RetentionDuration>,
+    /// Stored and expanded blob byte limits, independently configurable.
+    pub blob_limits: tau_proto::BlobLimits,
     /// Session-level bare-message receiver and outbound remote-session access
     /// policy.
     pub inter_session: InterSessionPolicy,
@@ -1248,11 +1248,11 @@ struct HarnessSettingsWire {
     agent_retention: Option<RetentionDuration>,
     /// Optional non-authoritative session diagnostic retention.
     diagnostic_retention: Option<RetentionDuration>,
-    /// Independent original-byte artifact retention policy.
-    artifact_retention: Option<RetentionDuration>,
-    /// Bounded startup policy propagated to artifact consumers.
+    /// Independent original-byte blob retention policy.
+    blob_retention: Option<RetentionDuration>,
+    /// Bounded startup policy propagated to blob consumers.
     #[serde(default)]
-    artifact_limits: tau_proto::ArtifactLimits,
+    blob_limits: tau_proto::BlobLimits,
     /// Outbound remote-session project-root policy.
     #[serde(default)]
     inter_session: InterSessionPolicy,
@@ -1383,8 +1383,8 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             session_idle_shutdown: wire.session_idle_shutdown,
             agent_retention: wire.agent_retention,
             diagnostic_retention: wire.diagnostic_retention,
-            artifact_retention: wire.artifact_retention,
-            artifact_limits: wire.artifact_limits,
+            blob_retention: wire.blob_retention,
+            blob_limits: wire.blob_limits,
             inter_session: wire.inter_session,
             show_introduction_notice: wire.show_introduction_notice,
             wait_timeout_bounds,
@@ -2699,8 +2699,8 @@ impl HarnessSettings {
     /// Returns opportunistic original-byte cleanup age, independent of
     /// sessions.
     #[must_use]
-    pub fn artifact_retention(&self) -> Option<Duration> {
-        self.artifact_retention.map(RetentionDuration::duration)
+    pub fn blob_retention(&self) -> Option<Duration> {
+        self.blob_retention.map(RetentionDuration::duration)
     }
 }
 
@@ -4646,10 +4646,10 @@ fn normalize_harness_config_value(
         return Ok(());
     };
     validate_retention_config_values(map, source)?;
-    if let Some(value) = map.get("artifact_limits") {
-        serde_json::from_value::<tau_proto::ArtifactLimits>(value.clone()).map_err(|error| {
+    if let Some(value) = map.get("blob_limits") {
+        serde_json::from_value::<tau_proto::BlobLimits>(value.clone()).map_err(|error| {
             SettingsError::Config(config::ConfigError::Message(format!(
-                "{source}: invalid `artifact_limits`: {error}"
+                "{source}: invalid `blob_limits`: {error}"
             )))
         })?;
     }
@@ -4824,7 +4824,7 @@ fn validate_retention_config_values(
         "session_idle_shutdown",
         "agent_retention",
         "diagnostic_retention",
-        "artifact_retention",
+        "blob_retention",
     ] {
         let Some(value) = map.get(key) else {
             continue;

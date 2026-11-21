@@ -195,7 +195,7 @@ fn configured_frames_with_config(
     deliveries: impl IntoIterator<Item = HarnessOutputMessage>,
 ) -> Vec<HarnessInputMessage> {
     let configure = HarnessOutputMessage::Configure(Configure {
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         purpose,
         harness_protocol_version: Some(tau_proto::PROTOCOL_VERSION),
         tool_prefix: Some(tau_proto::ToolNamePrefix::parse("work").expect("prefix")),
@@ -378,7 +378,7 @@ fn runtime_with_timezone_provider(
         papercut_storage: None,
         papercut_history_storage: None,
         papercut_history_supported: false,
-        artifact_images: None,
+        blob_images: None,
     }
 }
 
@@ -1878,10 +1878,10 @@ fn papercut_runtime_startup_defaults_on_and_honors_false_override() {
     }
 }
 
-/// Locks the artifact-key schema, independent policy tag, and foreground-only
+/// Locks the blob-key schema, independent policy tag, and foreground-only
 /// typed-image declaration at the utility ownership boundary.
 #[test]
-fn read_image_registration_uses_artifact_reference_and_image_route_gating() {
+fn read_image_registration_uses_blob_reference_and_image_route_gating() {
     let tool = read_image_tool_spec();
     assert_eq!(tool.provider_scope, None);
     assert_eq!(
@@ -1891,7 +1891,7 @@ fn read_image_registration_uses_artifact_reference_and_image_route_gating() {
     assert_eq!(
         tool.tags.iter().map(|tag| tag.as_str()).collect::<Vec<_>>(),
         [
-            "artifact:read:image",
+            "blob:read:image",
             "provider-content:image",
             tau_proto::TURN_DATA_FETCH_TOOL_TAG,
         ]
@@ -1901,7 +1901,7 @@ fn read_image_registration_uses_artifact_reference_and_image_route_gating() {
     assert!(parameters["properties"].get("path").is_none());
     assert_eq!(
         parameters["properties"]["key"]["pattern"],
-        tau_proto::ARTIFACT_ARGUMENT_PATTERN
+        tau_proto::BLOB_ARGUMENT_PATTERN
     );
     assert_eq!(
         parameters["properties"]["mode"]["enum"],
@@ -1909,11 +1909,11 @@ fn read_image_registration_uses_artifact_reference_and_image_route_gating() {
     );
 }
 
-/// Exercises the real utility protocol loop from artifact-key invocation
+/// Exercises the real utility protocol loop from blob-key invocation
 /// through verified download, bounded preparation, and one typed terminal.
 #[cfg(unix)]
 #[test]
-fn read_image_downloads_verified_artifact_and_reports_typed_image() {
+fn read_image_downloads_verified_blob_and_reports_typed_image() {
     use std::io::BufReader;
     use std::os::unix::net::UnixStream;
     use std::thread;
@@ -1924,10 +1924,10 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
         .write_to(&mut encoded, image::ImageFormat::Png)
         .expect("encode PNG");
     let bytes = encoded.into_inner();
-    let key = tau_proto::ArtifactKey::from_digest(blake3::hash(&bytes).to_hex().as_str())
-        .expect("artifact key");
+    let key =
+        tau_proto::BlobKey::from_digest(blake3::hash(&bytes).to_hex().as_str()).expect("blob key");
     let descriptor =
-        tau_proto::ArtifactDescriptor::new(key.clone(), bytes.len() as u64).expect("descriptor");
+        tau_proto::BlobDescriptor::new(key.clone(), bytes.len() as u64).expect("descriptor");
 
     let (harness, extension) = UnixStream::pair().expect("socket pair");
     let extension_reader = extension.try_clone().expect("clone extension socket");
@@ -1940,7 +1940,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
     writer
         .write_message(&HarnessOutputMessage::Configure(Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             harness_protocol_version: None,
             tool_prefix: Some(tau_proto::ToolNamePrefix::parse("work").expect("prefix")),
             instance_name: tau_proto::ExtensionName::parse("std-utils").expect("instance"),
@@ -1999,18 +1999,18 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
             .read_message()
             .expect("request")
             .expect("request frame");
-        if let HarnessInputMessage::ArtifactRequest(request) = frame {
+        if let HarnessInputMessage::BlobRequest(request) = frame {
             break request;
         }
     };
     assert_eq!(open.expected_session_id, session_id);
-    assert!(matches!(open.op, tau_proto::ArtifactOp::Open { .. }));
+    assert!(matches!(open.op, tau_proto::BlobOp::Open { .. }));
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: open.request_id,
-                result: Ok(tau_proto::ArtifactValue::Opened {
-                    read: tau_proto::ArtifactReadId::parse("read-image").expect("read id"),
+                result: Ok(tau_proto::BlobValue::Opened {
+                    read: tau_proto::BlobReadId::parse("read-image").expect("read id"),
                     descriptor,
                 }),
             },
@@ -2020,19 +2020,16 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
 
     let read = loop {
         let frame = reader.read_message().expect("read request").expect("frame");
-        if let HarnessInputMessage::ArtifactRequest(request) = frame {
+        if let HarnessInputMessage::BlobRequest(request) = frame {
             break request;
         }
     };
-    assert!(matches!(
-        read.op,
-        tau_proto::ArtifactOp::Read { offset: 0, .. }
-    ));
+    assert!(matches!(read.op, tau_proto::BlobOp::Read { offset: 0, .. }));
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: read.request_id,
-                result: Ok(tau_proto::ArtifactValue::Chunk {
+                result: Ok(tau_proto::BlobValue::Chunk {
                     offset: 0,
                     bytes: bytes.clone(),
                     eof: true,
@@ -2047,16 +2044,16 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
             .read_message()
             .expect("close request")
             .expect("frame");
-        if let HarnessInputMessage::ArtifactRequest(request) = frame {
+        if let HarnessInputMessage::BlobRequest(request) = frame {
             break request;
         }
     };
-    assert!(matches!(close.op, tau_proto::ArtifactOp::Close { .. }));
+    assert!(matches!(close.op, tau_proto::BlobOp::Close { .. }));
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: close.request_id,
-                result: Ok(tau_proto::ArtifactValue::Done),
+                result: Ok(tau_proto::BlobValue::Done),
             },
         )))
         .expect("close result");
@@ -2077,7 +2074,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
         [tau_proto::ToolResultContentPart::Image(_)]
     ));
 
-    for index in 0..=crate::artifact_image::MAX_ACTIVE_READS {
+    for index in 0..=crate::blob_image::MAX_ACTIVE_READS {
         send_read_image_start(
             &mut writer,
             &key,
@@ -2088,13 +2085,13 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
     writer.flush().expect("flush bounded starts");
     let mut bounded_opens = Vec::new();
     let mut saw_busy = false;
-    while bounded_opens.len() < crate::artifact_image::MAX_ACTIVE_READS || !saw_busy {
+    while bounded_opens.len() < crate::blob_image::MAX_ACTIVE_READS || !saw_busy {
         match reader
             .read_message()
             .expect("bounded output")
             .expect("frame")
         {
-            HarnessInputMessage::ArtifactRequest(request) => bounded_opens.push(request),
+            HarnessInputMessage::BlobRequest(request) => bounded_opens.push(request),
             HarnessInputMessage::Emit(emit) => {
                 if let Event::ToolErrorReported(error) = *emit.event
                     && error.call_id.as_str() == "bounded-8"
@@ -2114,12 +2111,12 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
             _ => {}
         }
     }
-    for index in 0..crate::artifact_image::MAX_ACTIVE_READS {
+    for index in 0..crate::blob_image::MAX_ACTIVE_READS {
         send_read_image_cancel(&mut writer, &format!("bounded-{index}"), 30 + index as u64);
     }
     writer.flush().expect("flush bounded cancellations");
     let mut cancelled = 0;
-    while cancelled < crate::artifact_image::MAX_ACTIVE_READS {
+    while cancelled < crate::blob_image::MAX_ACTIVE_READS {
         let frame = reader
             .read_message()
             .expect("bounded cancellation")
@@ -2156,20 +2153,20 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
         }
     }
     let bounded_descriptor =
-        tau_proto::ArtifactDescriptor::new(key.clone(), bytes.len() as u64).expect("descriptor");
+        tau_proto::BlobDescriptor::new(key.clone(), bytes.len() as u64).expect("descriptor");
     for (index, open) in bounded_opens.iter().enumerate() {
-        let result = if index + 1 == crate::artifact_image::MAX_ACTIVE_READS {
-            Err(tau_proto::ArtifactError::Unavailable)
+        let result = if index + 1 == crate::blob_image::MAX_ACTIVE_READS {
+            Err(tau_proto::BlobError::Unavailable)
         } else {
-            Ok(tau_proto::ArtifactValue::Opened {
-                read: tau_proto::ArtifactReadId::parse(format!("bounded-read-{index}"))
+            Ok(tau_proto::BlobValue::Opened {
+                read: tau_proto::BlobReadId::parse(format!("bounded-read-{index}"))
                     .expect("read id"),
                 descriptor: bounded_descriptor.clone(),
             })
         };
         writer
-            .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-                tau_proto::ArtifactResult {
+            .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+                tau_proto::BlobResult {
                     request_id: open.request_id.clone(),
                     result,
                 },
@@ -2177,25 +2174,25 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
             .expect("bounded late Open result");
     }
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: bounded_opens[0].request_id.clone(),
-                result: Ok(tau_proto::ArtifactValue::Opened {
-                    read: tau_proto::ArtifactReadId::parse("bounded-duplicate").expect("read id"),
+                result: Ok(tau_proto::BlobValue::Opened {
+                    read: tau_proto::BlobReadId::parse("bounded-duplicate").expect("read id"),
                     descriptor: bounded_descriptor,
                 }),
             },
         )))
         .expect("duplicate bounded late Open");
     writer.flush().expect("flush bounded late Opens");
-    for index in 0..crate::artifact_image::MAX_ACTIVE_READS - 1 {
+    for index in 0..crate::blob_image::MAX_ACTIVE_READS - 1 {
         let close = loop {
             match reader
                 .read_message()
                 .expect("bounded cleanup output")
                 .expect("frame")
             {
-                HarnessInputMessage::ArtifactRequest(request) => break request,
+                HarnessInputMessage::BlobRequest(request) => break request,
                 HarnessInputMessage::Emit(emit)
                     if matches!(
                         emit.event.as_ref(),
@@ -2217,7 +2214,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
             }
         };
         assert_eq!(close.expected_session_id, session_id);
-        let tau_proto::ArtifactOp::Close { read } = close.op else {
+        let tau_proto::BlobOp::Close { read } = close.op else {
             panic!("late successful canceled Open must only issue Close");
         };
         assert_eq!(read.as_str(), format!("bounded-read-{index}"));
@@ -2231,7 +2228,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
             .expect("post-cleanup output")
             .expect("frame")
         {
-            HarnessInputMessage::ArtifactRequest(request) => break request,
+            HarnessInputMessage::BlobRequest(request) => break request,
             HarnessInputMessage::Emit(emit)
                 if matches!(
                     emit.event.as_ref(),
@@ -2253,32 +2250,31 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
         }
     };
     assert!(
-        matches!(oversized_open.op, tau_proto::ArtifactOp::Open { .. }),
+        matches!(oversized_open.op, tau_proto::BlobOp::Open { .. }),
         "cleanup retirement must reclaim capacity without duplicate Close"
     );
-    let oversized_descriptor = tau_proto::ArtifactDescriptor::new(
+    let oversized_descriptor = tau_proto::BlobDescriptor::new(
         key.clone(),
         (crate::read_image::MAX_SOURCE_BYTES + 1) as u64,
     )
-    .expect("oversized descriptor within Artifact limit");
+    .expect("oversized descriptor within Blob limit");
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
-                request_id: tau_proto::ArtifactRequestId::parse("stale-response")
-                    .expect("request id"),
-                result: Ok(tau_proto::ArtifactValue::Opened {
-                    read: tau_proto::ArtifactReadId::parse("stale-read").expect("read id"),
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
+                request_id: tau_proto::BlobRequestId::parse("stale-response").expect("request id"),
+                result: Ok(tau_proto::BlobValue::Opened {
+                    read: tau_proto::BlobReadId::parse("stale-read").expect("read id"),
                     descriptor: oversized_descriptor.clone(),
                 }),
             },
         )))
         .expect("stale response");
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: oversized_open.request_id,
-                result: Ok(tau_proto::ArtifactValue::Opened {
-                    read: tau_proto::ArtifactReadId::parse("oversized-read").expect("read id"),
+                result: Ok(tau_proto::BlobValue::Opened {
+                    read: tau_proto::BlobReadId::parse("oversized-read").expect("read id"),
                     descriptor: oversized_descriptor,
                 }),
             },
@@ -2293,9 +2289,9 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
             .expect("oversized output")
             .expect("frame")
         {
-            HarnessInputMessage::ArtifactRequest(request) => {
+            HarnessInputMessage::BlobRequest(request) => {
                 assert!(
-                    matches!(request.op, tau_proto::ArtifactOp::Close { .. }),
+                    matches!(request.op, tau_proto::BlobOp::Close { .. }),
                     "oversized descriptor must not issue Read"
                 );
                 saw_close = true;
@@ -2322,22 +2318,22 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
 
     send_read_image_start(&mut writer, &key, "cancel-open", 55);
     writer.flush().expect("flush cancellable start");
-    let cancellable_open = next_artifact_request(&mut reader);
+    let cancellable_open = next_blob_request(&mut reader);
     let cancellable_descriptor =
-        tau_proto::ArtifactDescriptor::new(key.clone(), bytes.len() as u64).expect("descriptor");
+        tau_proto::BlobDescriptor::new(key.clone(), bytes.len() as u64).expect("descriptor");
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: cancellable_open.request_id,
-                result: Ok(tau_proto::ArtifactValue::Opened {
-                    read: tau_proto::ArtifactReadId::parse("cancellable-read").expect("read id"),
+                result: Ok(tau_proto::BlobValue::Opened {
+                    read: tau_proto::BlobReadId::parse("cancellable-read").expect("read id"),
                     descriptor: cancellable_descriptor,
                 }),
             },
         )))
         .expect("cancellable open");
     writer.flush().expect("flush cancellable open");
-    let stale_read = next_artifact_request(&mut reader);
+    let stale_read = next_blob_request(&mut reader);
     send_read_image_cancel(&mut writer, "cancel-open", 56);
     writer.flush().expect("flush open cancellation");
     let mut saw_cancel_close = false;
@@ -2348,8 +2344,8 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
             .expect("open cancellation output")
             .expect("frame")
         {
-            HarnessInputMessage::ArtifactRequest(request) => {
-                assert!(matches!(request.op, tau_proto::ArtifactOp::Close { .. }));
+            HarnessInputMessage::BlobRequest(request) => {
+                assert!(matches!(request.op, tau_proto::BlobOp::Close { .. }));
                 saw_cancel_close = true;
             }
             HarnessInputMessage::Emit(emit) => {
@@ -2363,10 +2359,10 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
         }
     }
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: stale_read.request_id,
-                result: Ok(tau_proto::ArtifactValue::Chunk {
+                result: Ok(tau_proto::BlobValue::Chunk {
                     offset: 0,
                     bytes: bytes.clone(),
                     eof: true,
@@ -2377,27 +2373,27 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
 
     send_read_image_start(&mut writer, &key, "cancel-race", 60);
     writer.flush().expect("flush race start");
-    let race_open = next_artifact_request(&mut reader);
+    let race_open = next_blob_request(&mut reader);
     let race_descriptor =
-        tau_proto::ArtifactDescriptor::new(key.clone(), bytes.len() as u64).expect("descriptor");
+        tau_proto::BlobDescriptor::new(key.clone(), bytes.len() as u64).expect("descriptor");
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: race_open.request_id,
-                result: Ok(tau_proto::ArtifactValue::Opened {
-                    read: tau_proto::ArtifactReadId::parse("race-read").expect("read id"),
+                result: Ok(tau_proto::BlobValue::Opened {
+                    read: tau_proto::BlobReadId::parse("race-read").expect("read id"),
                     descriptor: race_descriptor,
                 }),
             },
         )))
         .expect("race open");
     writer.flush().expect("flush race open");
-    let race_read = next_artifact_request(&mut reader);
+    let race_read = next_blob_request(&mut reader);
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: race_read.request_id,
-                result: Ok(tau_proto::ArtifactValue::Chunk {
+                result: Ok(tau_proto::BlobValue::Chunk {
                     offset: 0,
                     bytes: bytes.clone(),
                     eof: true,
@@ -2406,7 +2402,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
         )))
         .expect("race read");
     writer.flush().expect("flush race read");
-    let race_close = next_artifact_request(&mut reader);
+    let race_close = next_blob_request(&mut reader);
     send_read_image_cancel(&mut writer, "cancel-race", 61);
     writer
         .flush()
@@ -2435,10 +2431,10 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
         }
     }
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: race_close.request_id,
-                result: Ok(tau_proto::ArtifactValue::Done),
+                result: Ok(tau_proto::BlobValue::Done),
             },
         )))
         .expect("stale race close");
@@ -2448,24 +2444,24 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
     send_read_image_start(&mut writer, &key, "shutdown-cleanup", 71);
     send_read_image_start(&mut writer, &key, "disconnect-cleanup", 72);
     writer.flush().expect("flush shutdown start");
-    let shutdown_open = next_artifact_request(&mut reader);
-    let shutdown_cleanup_open = next_artifact_request(&mut reader);
-    let _disconnect_cleanup_open = next_artifact_request(&mut reader);
+    let shutdown_open = next_blob_request(&mut reader);
+    let shutdown_cleanup_open = next_blob_request(&mut reader);
+    let _disconnect_cleanup_open = next_blob_request(&mut reader);
     let shutdown_descriptor =
-        tau_proto::ArtifactDescriptor::new(key.clone(), bytes.len() as u64).expect("descriptor");
+        tau_proto::BlobDescriptor::new(key.clone(), bytes.len() as u64).expect("descriptor");
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: shutdown_open.request_id,
-                result: Ok(tau_proto::ArtifactValue::Opened {
-                    read: tau_proto::ArtifactReadId::parse("shutdown-read").expect("read id"),
+                result: Ok(tau_proto::BlobValue::Opened {
+                    read: tau_proto::BlobReadId::parse("shutdown-read").expect("read id"),
                     descriptor: shutdown_descriptor.clone(),
                 }),
             },
         )))
         .expect("shutdown open");
     writer.flush().expect("flush shutdown open");
-    let _shutdown_read = next_artifact_request(&mut reader);
+    let _shutdown_read = next_blob_request(&mut reader);
     send_read_image_cancel(&mut writer, "shutdown-cleanup", 73);
     send_read_image_cancel(&mut writer, "disconnect-cleanup", 74);
     writer
@@ -2496,19 +2492,18 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
         ))
         .expect("session shutdown");
     writer.flush().expect("flush shutdown");
-    let shutdown_close = next_artifact_request(&mut reader);
+    let shutdown_close = next_blob_request(&mut reader);
     assert_eq!(shutdown_close.expected_session_id, session_id);
-    let tau_proto::ArtifactOp::Close { read } = shutdown_close.op else {
+    let tau_proto::BlobOp::Close { read } = shutdown_close.op else {
         panic!("session shutdown must close the active read");
     };
     assert_eq!(read.as_str(), "shutdown-read");
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: shutdown_cleanup_open.request_id,
-                result: Ok(tau_proto::ArtifactValue::Opened {
-                    read: tau_proto::ArtifactReadId::parse("shutdown-cleanup-read")
-                        .expect("read id"),
+                result: Ok(tau_proto::BlobValue::Opened {
+                    read: tau_proto::BlobReadId::parse("shutdown-cleanup-read").expect("read id"),
                     descriptor: shutdown_descriptor,
                 }),
             },
@@ -2521,7 +2516,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
             .expect("late shutdown cleanup output")
             .expect("frame")
         {
-            HarnessInputMessage::ArtifactRequest(request) => break request,
+            HarnessInputMessage::BlobRequest(request) => break request,
             HarnessInputMessage::Emit(emit)
                 if matches!(
                     emit.event.as_ref(),
@@ -2543,7 +2538,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
         }
     };
     assert_eq!(late_shutdown_close.expected_session_id, session_id);
-    let tau_proto::ArtifactOp::Close { read } = late_shutdown_close.op else {
+    let tau_proto::BlobOp::Close { read } = late_shutdown_close.op else {
         panic!("late shutdown cleanup must issue Close");
     };
     assert_eq!(read.as_str(), "shutdown-cleanup-read");
@@ -2562,7 +2557,7 @@ fn read_image_downloads_verified_artifact_and_reports_typed_image() {
 #[cfg(unix)]
 fn send_read_image_start<W: Write>(
     writer: &mut HarnessOutputWriter<W>,
-    key: &tau_proto::ArtifactKey,
+    key: &tau_proto::BlobKey,
     call_id: &str,
     timestamp: u64,
 ) {
@@ -2602,15 +2597,10 @@ fn send_read_image_cancel<W: Write>(
 }
 
 #[cfg(unix)]
-fn next_artifact_request<R: Read>(
-    reader: &mut HarnessInputReader<R>,
-) -> tau_proto::ArtifactRequest {
+fn next_blob_request<R: Read>(reader: &mut HarnessInputReader<R>) -> tau_proto::BlobRequest {
     loop {
-        let frame = reader
-            .read_message()
-            .expect("artifact request")
-            .expect("frame");
-        if let HarnessInputMessage::ArtifactRequest(request) = frame {
+        let frame = reader.read_message().expect("blob request").expect("frame");
+        if let HarnessInputMessage::BlobRequest(request) = frame {
             return request;
         }
     }

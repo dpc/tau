@@ -1,4 +1,4 @@
-//! Narrow clipboard authority exposed to the UI's verified artifact consumer.
+//! Narrow clipboard authority exposed to the UI's verified blob consumer.
 
 use std::sync::mpsc;
 use std::time::Instant;

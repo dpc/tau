@@ -504,10 +504,10 @@ fn history_editor_commands_are_static_and_descriptive() {
     }
 }
 
-/// Artifact operations remain discoverable local commands under their new
+/// Blob operations remain discoverable local commands under their new
 /// names, without silently retaining the replaced clipboard command.
 #[test]
-fn artifact_commands_are_static_and_descriptive() {
+fn blob_commands_are_static_and_descriptive() {
     for (name, description_fragment) in [
         (":blob export clipboard", "Copy a blob"),
         (":blob edit", "new blob only when changed"),
@@ -520,8 +520,8 @@ fn artifact_commands_are_static_and_descriptive() {
     }
     for command in [
         ":export-to-clipboard",
-        ":artifact-to-clipboard",
-        ":artifact-edit",
+        ":blob-to-clipboard",
+        ":blob-edit",
         ":edit-prompt",
         ":edit-prompt-chat",
         ":prompt review",

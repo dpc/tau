@@ -10,8 +10,8 @@ use crate::{list_agents as path_crate_list_agents, theme as path_crate_theme};
 
 #[cfg(test)]
 mod agent_picker_tests;
-mod artifact_edit;
-mod artifact_rpc;
+mod blob_edit;
+mod blob_rpc;
 mod clipboard_export;
 pub(crate) mod cold_attach_stager;
 #[cfg(test)]
@@ -1440,7 +1440,7 @@ fn run_chat_session(
         session_id.clone(),
         settings.clipboard_export_max_bytes,
     );
-    let artifact_edit = artifact_edit::ArtifactEdit::new(writer.clone(), session_id.clone());
+    let blob_edit = blob_edit::BlobEdit::new(writer.clone(), session_id.clone());
     let socket_reader = spawn_socket_reader(
         socket_reader_input,
         attach,
@@ -1459,7 +1459,7 @@ fn run_chat_session(
         quit_result_tx,
         paste_upload.clone(),
         clipboard_export.clone(),
-        artifact_edit.clone(),
+        blob_edit.clone(),
     );
 
     // Terminal setup.
@@ -1626,14 +1626,14 @@ fn run_chat_session(
         tau_cli_term::CommandName::new(BLOB_EXPORT_CLIPBOARD),
         clipboard_export.completer(
             handle.clone(),
-            clipboard_export::supported(harness_protocol_version),
+            blob_rpc::supported(harness_protocol_version),
         ),
     );
     completion_data.set_arg_completer(
         tau_cli_term::CommandName::new(BLOB_EDIT),
         clipboard_export.completer(
             handle.clone(),
-            clipboard_export::supported(harness_protocol_version),
+            blob_rpc::supported(harness_protocol_version),
         ),
     );
     completion_data.set_session_completer(session_completion.completer());
@@ -1716,7 +1716,7 @@ fn run_chat_session(
                 shell_client,
                 paste_upload: paste_upload.clone(),
                 clipboard_export: clipboard_export.clone(),
-                artifact_edit: artifact_edit.clone(),
+                blob_edit: blob_edit.clone(),
                 quit_results: quit_result_rx.clone(),
                 fast_service_tier_state,
                 current_role_state,
@@ -1794,7 +1794,7 @@ fn run_chat_session(
     );
     paste_upload.stop();
     clipboard_export.stop();
-    artifact_edit.stop();
+    blob_edit.stop();
     let _ = paste_worker.join();
     let _ = clipboard_worker.join();
     drop(session_completion);
@@ -2189,7 +2189,7 @@ fn spawn_socket_reader(
     quit_result_tx: mpsc::Sender<tau_proto::UiQuitResult>,
     paste_upload: paste_upload::PasteUpload,
     clipboard_export: clipboard_export::ClipboardExport,
-    artifact_edit: artifact_edit::ArtifactEdit,
+    blob_edit: blob_edit::BlobEdit,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut cold_attach_stager = if attach {
@@ -2201,7 +2201,7 @@ fn spawn_socket_reader(
         let allocate_delivery_id = || allocate_renderer_delivery_id(&next_delivery_id);
         let notify_disconnect =
             |reason: Option<String>, delivery_id: RendererDeliveryId, queue_bytes: usize| {
-                artifact_edit.stop();
+                blob_edit.stop();
                 socket_remote_disconnected.store(true, Ordering::Release);
                 complete_initial_quit_projection(
                     &socket_initial_quit_applied,
@@ -2324,10 +2324,10 @@ fn spawn_socket_reader(
                     );
                     socket_ui_io_meter.record_downlink_frame_bytes(&message, frame_bytes);
                     let deliveries = match message {
-                        HarnessOutputMessage::ArtifactResult(result) => {
-                            if queue_bytes <= tau_proto::ARTIFACT_FRAME_BYTES
+                        HarnessOutputMessage::BlobResult(result) => {
+                            if queue_bytes <= tau_proto::BLOB_FRAME_BYTES
                                 && let Some(result) = clipboard_export.deliver(*result)
-                                && let Some(result) = artifact_edit.deliver(result)
+                                && let Some(result) = blob_edit.deliver(result)
                             {
                                 paste_upload.deliver(result);
                             }
@@ -2757,7 +2757,7 @@ struct RendererQueueFrame {
 
 struct TerminalInputLoopCtx {
     /// UI-local copy-on-edit transfers on this attachment.
-    artifact_edit: artifact_edit::ArtifactEdit,
+    blob_edit: blob_edit::BlobEdit,
     /// UI-only catalog and verified downloads, bound to this attachment.
     clipboard_export: clipboard_export::ClipboardExport,
     /// UI-owned authenticated extension inventory and operation correlations.
@@ -3520,12 +3520,12 @@ impl<'a> TerminalInputSession<'a> {
         use tau_cli_term::Event as TermEvent;
 
         match event {
-            TermEvent::PasteArtifactsUpload { id, content } => {
-                if !paste_upload::supported(self.ctx.harness_protocol_version) {
+            TermEvent::PasteBlobsUpload { id, content } => {
+                if !blob_rpc::supported(self.ctx.harness_protocol_version) {
                     self.term.handle().finish_paste_upload(
                         id,
                         Err(
-                            "harness does not support UI uploads (requires protocol 8.1)"
+                            "harness does not support UI uploads (requires protocol major 29)"
                                 .to_owned(),
                         ),
                     );
@@ -3540,11 +3540,11 @@ impl<'a> TerminalInputSession<'a> {
                 Ok(None)
             }
             TermEvent::PastePngUpload { id, bytes } => {
-                if !paste_upload::supported(self.ctx.harness_protocol_version) {
+                if !blob_rpc::supported(self.ctx.harness_protocol_version) {
                     self.term.handle().finish_paste_upload(
                         id,
                         Err(
-                            "harness does not support UI uploads (requires protocol 8.1)"
+                            "harness does not support UI uploads (requires protocol major 29)"
                                 .to_owned(),
                         ),
                     );
@@ -3559,11 +3559,11 @@ impl<'a> TerminalInputSession<'a> {
                 Ok(None)
             }
             TermEvent::PasteUpload { id, text } => {
-                if !paste_upload::supported(self.ctx.harness_protocol_version) {
+                if !blob_rpc::supported(self.ctx.harness_protocol_version) {
                     self.term.handle().finish_paste_upload(
                         id,
                         Err(
-                            "harness does not support UI uploads (requires protocol 8.1)"
+                            "harness does not support UI uploads (requires protocol major 29)"
                                 .to_owned(),
                         ),
                     );
@@ -3622,7 +3622,7 @@ impl<'a> TerminalInputSession<'a> {
             | TermEvent::CancelPrompt
             | TermEvent::PasteUpload { .. }
             | TermEvent::PastePngUpload { .. }
-            | TermEvent::PasteArtifactsUpload { .. }
+            | TermEvent::PasteBlobsUpload { .. }
             | TermEvent::PasteCancelled { .. } => {}
         }
         Ok(())
@@ -3773,7 +3773,7 @@ impl<'a> TerminalInputSession<'a> {
             return Ok(CommandOutcome::Continue);
         }
         if let Some(args) = tau_cli_term::strip_command_path(text, BLOB_EDIT) {
-            self.edit_artifact(args)?;
+            self.edit_blob(args)?;
             return Ok(CommandOutcome::Continue);
         }
         if self.handle_non_session_command(text) {
@@ -3791,16 +3791,16 @@ impl<'a> TerminalInputSession<'a> {
             || self.handle_utility_or_shell_shortcut(text)
     }
 
-    /// Keeps artifact bytes outside prompt state and ordinary command feedback.
-    fn edit_artifact(&mut self, args: &str) -> Result<(), CliError> {
-        if !clipboard_export::supported(self.ctx.harness_protocol_version) {
+    /// Keeps blob bytes outside prompt state and ordinary command feedback.
+    fn edit_blob(&mut self, args: &str) -> Result<(), CliError> {
+        if !blob_rpc::supported(self.ctx.harness_protocol_version) {
             self.output
-                .command_feedback("Artifact editing requires harness protocol 13.1 or newer.");
+                .command_feedback("Blob editing requires harness protocol major 29.");
             return Ok(());
         }
         let result = self
             .ctx
-            .artifact_edit
+            .blob_edit
             .edit(args, |path| self.term.edit_file(path));
         match result {
             Ok(message) => self.output.command_feedback(&message),
@@ -3811,8 +3811,7 @@ impl<'a> TerminalInputSession<'a> {
                         diagnostic,
                     });
                 }
-                self.output
-                    .command_feedback(&format!("Artifact edit: {error}"));
+                self.output.command_feedback(&format!("Blob edit: {error}"));
             }
         }
         Ok(())
@@ -3822,9 +3821,9 @@ impl<'a> TerminalInputSession<'a> {
         let Some(args) = tau_cli_term::strip_command_path(text, BLOB_EXPORT_CLIPBOARD) else {
             return false;
         };
-        if !clipboard_export::supported(self.ctx.harness_protocol_version) {
+        if !blob_rpc::supported(self.ctx.harness_protocol_version) {
             self.output
-                .command_feedback("Clipboard export requires harness protocol 13.1 or newer.");
+                .command_feedback("Clipboard export requires harness protocol major 29.");
         } else {
             match self.ctx.clipboard_export.start(args, self.term.handle().clone()) {
                 Ok(()) => self.output.command_feedback("Preparing clipboard export; Ctrl-C cancels. Waiting for terminal acknowledgment."),

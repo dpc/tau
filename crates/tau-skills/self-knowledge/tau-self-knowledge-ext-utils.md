@@ -7,14 +7,14 @@ advertise: false
 # Standard utility tools
 
 `std-utils` provides `timer` and the default-enabled best-effort `papercut`
-reporter. It also supplies artifact-backed `read_image`; load
-`tau-self-knowledge-ext-shell` for shell artifact transfer and
-`docs/artifacts.md` for image/reference details.
+reporter. It also supplies blob-backed `read_image`; load
+`tau-self-knowledge-ext-shell` for shell blob transfer and
+`docs/blobs.md` for image/reference details.
 
 `read_image` prepares encoded pixels locally. Persistent invocations with scoped
-storage authority use durable Artifact references; ephemeral/memory-only calls
+storage authority use durable Blob references; ephemeral/memory-only calls
 stay inline. Upload failure does not trigger fallback. Back up the complete
-Artifact store and roots with reference-bearing journals.
+Blob store and roots with reference-bearing journals.
 
 Use `timer` for real-time external waits, not to poll for tool completion
 (use `wait` for that). Timers belong to the session; they can wake a running

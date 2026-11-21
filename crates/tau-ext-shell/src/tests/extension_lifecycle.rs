@@ -33,10 +33,10 @@ fn shell_descriptions_only_include_active_directory_lock_guidance() {
     }
 }
 
-/// Keeps default artifact transfers independent of shell-read filtering while
-/// preserving artifact direction and turn data-fetch classification.
+/// Keeps default blob transfers independent of shell-read filtering while
+/// preserving blob direction and turn data-fetch classification.
 #[test]
-fn artifact_transfer_declarations_are_not_shell_read_tools() {
+fn blob_transfer_declarations_are_not_shell_read_tools() {
     let tools = registered_tool_specs(false);
     let import = tools
         .iter()
@@ -45,7 +45,7 @@ fn artifact_transfer_declarations_are_not_shell_read_tools() {
     let schema = import.parameters.as_ref().expect("import parameters");
     assert_eq!(
         schema["properties"]["key"]["pattern"],
-        tau_proto::ARTIFACT_ARGUMENT_PATTERN
+        tau_proto::BLOB_ARGUMENT_PATTERN
     );
     let pattern = regex::Regex::new(
         schema["properties"]["key"]["pattern"]
@@ -56,12 +56,12 @@ fn artifact_transfer_declarations_are_not_shell_read_tools() {
     let key = "0123456789abcdef01234567";
     for text in [
         key.to_owned(),
-        format!("tau-artifact:{key}"),
-        format!("<tau-artifact:{key}>"),
+        format!("tau-blob:{key}"),
+        format!("<tau-blob:{key}>"),
     ] {
         assert!(pattern.is_match(&text));
         assert_eq!(
-            tau_proto::parse_artifact_reference(&text)
+            tau_proto::parse_blob_reference(&text)
                 .expect("accepted spelling")
                 .as_str(),
             key
@@ -70,22 +70,22 @@ fn artifact_transfer_declarations_are_not_shell_read_tools() {
     for invalid in [
         "a".repeat(64),
         "A".repeat(24),
-        format!("tau-artifact:{key}/data"),
-        format!("tau-artifact:{key}?query"),
-        format!("tau-artifact:{key}#fragment"),
+        format!("tau-blob:{key}/data"),
+        format!("tau-blob:{key}?query"),
+        format!("tau-blob:{key}#fragment"),
         format!("<{key}>"),
         format!(" {key}"),
         format!("{key}\n"),
     ] {
         assert!(!pattern.is_match(&invalid), "{invalid}");
         assert!(
-            tau_proto::parse_artifact_reference(&invalid).is_err(),
+            tau_proto::parse_blob_reference(&invalid).is_err(),
             "{invalid}"
         );
     }
     for (name, direction) in [
-        (EXPORT_TOOL_NAME, "artifact:write"),
-        (IMPORT_TOOL_NAME, "artifact:read"),
+        (EXPORT_TOOL_NAME, "blob:write"),
+        (IMPORT_TOOL_NAME, "blob:read"),
     ] {
         let tool = tools
             .iter()
@@ -100,55 +100,55 @@ fn artifact_transfer_declarations_are_not_shell_read_tools() {
     }
 }
 
-/// Drives one fake Artifact RPC operation and returns the request payload.
-fn next_artifact_request(reader: &mut TestExtensionReader) -> tau_proto::ArtifactRequest {
+/// Drives one fake Blob RPC operation and returns the request payload.
+fn next_blob_request(reader: &mut TestExtensionReader) -> tau_proto::BlobRequest {
     loop {
         let message = reader
             .read_raw_message()
             .expect("read extension output")
             .expect("extension output");
-        if let HarnessInputMessage::ArtifactRequest(request) = message {
+        if let HarnessInputMessage::BlobRequest(request) = message {
             return request;
         }
     }
 }
 
-/// Sends one exact-correlated fake Artifact RPC result.
-fn send_artifact_result(
+/// Sends one exact-correlated fake Blob RPC result.
+fn send_blob_result(
     writer: &mut TestExtensionWriter,
-    request_id: tau_proto::ArtifactRequestId,
-    result: Result<tau_proto::ArtifactValue, tau_proto::ArtifactError>,
+    request_id: tau_proto::BlobRequestId,
+    result: Result<tau_proto::BlobValue, tau_proto::BlobError>,
 ) {
     writer
-        .write_frame(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult { request_id, result },
+        .write_frame(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult { request_id, result },
         )))
-        .expect("artifact result");
-    writer.flush().expect("flush artifact result");
+        .expect("blob result");
+    writer.flush().expect("flush blob result");
 }
 
 /// Ensures export preserves original bytes and import produces a private local
 /// file for ordinary filesystem consumers.
 #[test]
-fn artifact_export_import_round_trip_preserves_original_and_private_path() {
-    artifact_roundtrip(false, false);
+fn blob_export_import_round_trip_preserves_original_and_private_path() {
+    blob_roundtrip(false, false);
 }
 
 /// Immutable directory metadata survives key-only RPC import, and extraction
 /// returns a private directory with binary/empty members.
 #[test]
-fn directory_artifact_round_trip_with_key_only_import() {
-    artifact_roundtrip(true, false);
+fn directory_blob_round_trip_with_key_only_import() {
+    blob_roundtrip(true, false);
 }
 
 /// A regular tar.zst file stays a file even when its bytes exactly match a
-/// directory export. Filesystem kind chooses immutable artifact media metadata.
+/// directory export. Filesystem kind chooses immutable blob media metadata.
 #[test]
 fn encoded_directory_file_round_trip_preserves_file_kind() {
-    artifact_roundtrip(true, true);
+    blob_roundtrip(true, true);
 }
 
-fn artifact_roundtrip(directory: bool, preencoded: bool) {
+fn blob_roundtrip(directory: bool, preencoded: bool) {
     let tempdir = TempDir::new().expect("tempdir");
     let basename = if preencoded {
         "original.tar.zst"
@@ -160,8 +160,7 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
         fs::create_dir(&source).expect("source directory");
         fs::create_dir(source.join("empty")).expect("empty member");
         fs::write(source.join("data"), [0, 255, 1]).expect("binary member");
-        tau_artifact::pack(&source, tau_artifact::Limits::default(), || false)
-            .expect("expected bundle")
+        tau_blob::pack(&source, tau_blob::Limits::default(), || false).expect("expected bundle")
     } else {
         image::DynamicImage::new_rgba8(2, 2)
             .save(&source)
@@ -173,13 +172,13 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
         fs::write(&source, &original).expect("write already-encoded bundle");
     }
     let directory = directory && !preencoded;
-    let descriptor = tau_proto::ArtifactDescriptor::from_bytes(
+    let descriptor = tau_proto::BlobDescriptor::from_bytes(
         &original,
-        tau_proto::ArtifactIdentity::metadata(
+        tau_proto::BlobIdentity::metadata(
             Some(basename.into()),
             Some(
                 if directory {
-                    tau_artifact::DIRECTORY_MIME
+                    tau_blob::DIRECTORY_MIME
                 } else if preencoded {
                     "application/zstd"
                 } else {
@@ -202,7 +201,7 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
     }
     writer
         .write_event(&Event::SessionStarted(tau_proto::SessionStarted {
-            session_id: "artifact-session".parse().expect("session id"),
+            session_id: "blob-session".parse().expect("session id"),
             reason: tau_proto::SessionStartReason::Initial,
         }))
         .expect("session start");
@@ -211,41 +210,38 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
             "export-call",
             EXPORT_TOOL_NAME,
             cbor_text_map(arguments),
-            "agent-artifact",
+            "agent-blob",
         ))
         .expect("export");
     writer.flush().expect("flush export");
 
-    let begin = next_artifact_request(&mut reader);
-    assert!(matches!(begin.op, tau_proto::ArtifactOp::Begin { .. }));
-    send_artifact_result(
+    let begin = next_blob_request(&mut reader);
+    assert!(matches!(begin.op, tau_proto::BlobOp::Begin { .. }));
+    send_blob_result(
         &mut writer,
         begin.request_id,
-        Ok(tau_proto::ArtifactValue::Upload {
+        Ok(tau_proto::BlobValue::Upload {
             upload: "upload-1".parse().expect("upload id"),
         }),
     );
-    let write = next_artifact_request(&mut reader);
-    let tau_proto::ArtifactOp::Write { bytes, .. } = &write.op else {
+    let write = next_blob_request(&mut reader);
+    let tau_proto::BlobOp::Write { bytes, .. } = &write.op else {
         panic!("expected write");
     };
     assert_eq!(bytes, &original);
-    send_artifact_result(
+    send_blob_result(
         &mut writer,
         write.request_id,
-        Ok(tau_proto::ArtifactValue::Written {
+        Ok(tau_proto::BlobValue::Written {
             next_offset: original.len() as u64,
         }),
     );
-    let finalize = next_artifact_request(&mut reader);
-    assert!(matches!(
-        finalize.op,
-        tau_proto::ArtifactOp::Finalize { .. }
-    ));
-    send_artifact_result(
+    let finalize = next_blob_request(&mut reader);
+    assert!(matches!(finalize.op, tau_proto::BlobOp::Finalize { .. }));
+    send_blob_result(
         &mut writer,
         finalize.request_id,
-        Ok(tau_proto::ArtifactValue::Descriptor(descriptor.clone())),
+        Ok(tau_proto::BlobValue::Descriptor(descriptor.clone())),
     );
     let export = reader.read_event().expect("export result").expect("event");
     let Event::ToolResult(export) = export else {
@@ -253,7 +249,7 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
     };
     let reference = key.to_string();
     assert_eq!(
-        cbor_map_text(&export.result, "artifact"),
+        cbor_map_text(&export.result, "blob"),
         Some(reference.as_str())
     );
     assert_eq!(tau_proto::cbor_int_field(&export.result, "size"), None);
@@ -261,7 +257,7 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
     assert_eq!(
         rendered_export,
         format!(
-            "kind: {}\nartifact: {reference}",
+            "kind: {}\nblob: {reference}",
             if directory { "directory" } else { "file" }
         )
     );
@@ -278,7 +274,7 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
     assert_eq!(
         display.payload,
         Some(tau_proto::ToolUsePayload::Text {
-            text: format!("artifact: {reference}"),
+            text: format!("blob: {reference}"),
         })
     );
 
@@ -287,36 +283,36 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
             "import-call",
             IMPORT_TOOL_NAME,
             cbor_text_map(vec![("key", reference.as_str())]),
-            "agent-artifact",
+            "agent-blob",
         ))
         .expect("import");
     writer.flush().expect("flush import");
-    let open = next_artifact_request(&mut reader);
-    assert!(matches!(open.op, tau_proto::ArtifactOp::Open { .. }));
-    send_artifact_result(
+    let open = next_blob_request(&mut reader);
+    assert!(matches!(open.op, tau_proto::BlobOp::Open { .. }));
+    send_blob_result(
         &mut writer,
         open.request_id,
-        Ok(tau_proto::ArtifactValue::Opened {
+        Ok(tau_proto::BlobValue::Opened {
             read: "read-1".parse().expect("read id"),
             descriptor: descriptor.clone(),
         }),
     );
-    let read = next_artifact_request(&mut reader);
-    send_artifact_result(
+    let read = next_blob_request(&mut reader);
+    send_blob_result(
         &mut writer,
         read.request_id,
-        Ok(tau_proto::ArtifactValue::Chunk {
+        Ok(tau_proto::BlobValue::Chunk {
             offset: 0,
             bytes: original.clone(),
             eof: true,
         }),
     );
-    let close = next_artifact_request(&mut reader);
-    assert!(matches!(close.op, tau_proto::ArtifactOp::Close { .. }));
-    send_artifact_result(
+    let close = next_blob_request(&mut reader);
+    assert!(matches!(close.op, tau_proto::BlobOp::Close { .. }));
+    send_blob_result(
         &mut writer,
         close.request_id,
-        Ok(tau_proto::ArtifactValue::Done),
+        Ok(tau_proto::BlobValue::Done),
     );
     let imported = reader.read_event().expect("import result").expect("event");
     let Event::ToolResult(imported) = imported else {
@@ -336,16 +332,16 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
     );
     if !directory {
         assert_eq!(
-            path.file_name().expect("imported artifact has a filename"),
+            path.file_name().expect("imported blob has a filename"),
             basename
         );
         assert!(
             path.parent()
-                .expect("imported artifact has a parent directory")
+                .expect("imported blob has a parent directory")
                 .file_name()
-                .expect("imported artifact parent has a directory name")
+                .expect("imported blob parent has a directory name")
                 .to_string_lossy()
-                .starts_with("tau-artifact-")
+                .starts_with("tau-blob-")
         );
     }
     let display = imported.display.as_ref().expect("import display");
@@ -355,7 +351,7 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
     assert_eq!(
         display.payload,
         Some(tau_proto::ToolUsePayload::Text {
-            text: format!("artifact: {reference}"),
+            text: format!("blob: {reference}"),
         })
     );
     assert_eq!(
@@ -383,11 +379,8 @@ fn artifact_roundtrip(directory: bool, preencoded: bool) {
     if directory {
         fs::remove_dir_all(path).expect("remove imported tree");
     } else {
-        fs::remove_dir_all(
-            path.parent()
-                .expect("imported artifact has a parent directory"),
-        )
-        .expect("remove imported parent");
+        fs::remove_dir_all(path.parent().expect("imported blob has a parent directory"))
+            .expect("remove imported parent");
     }
     writer
         .write_frame(&disconnect_frame(None))
@@ -1825,7 +1818,7 @@ fn mandatory_discovery_write_failure_exits_production_manual_loop() {
     input
         .write_frame(&HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             harness_protocol_version: None,
             tool_prefix: None,
             instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -1911,7 +1904,7 @@ fn mandatory_terminal_preparation_failure_exits_production_manual_loop() {
     input
         .write_frame(&HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             harness_protocol_version: None,
             tool_prefix: None,
             instance_name: test_extension_name("test-extension"),
@@ -2019,7 +2012,7 @@ fn shell_tool_applies_configured_prefix_and_command() {
     writer
         .write_frame(&HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             harness_protocol_version: None,
             tool_prefix: None,
             instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -2085,7 +2078,7 @@ fn shell_extension_rejects_invalid_config() {
     writer
         .write_frame(&HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             harness_protocol_version: None,
             tool_prefix: None,
             instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -2153,7 +2146,7 @@ fn shell_extension_reports_invalid_working_directory_config() {
     writer
         .write_frame(&HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             harness_protocol_version: None,
             tool_prefix: None,
             instance_name: tau_proto::ExtensionName::parse("test-extension")

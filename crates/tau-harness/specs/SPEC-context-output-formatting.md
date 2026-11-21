@@ -143,9 +143,9 @@ Each header uses a `key: value` line. Header names should be clear and minimal.
 
 Tool-output status belongs in the headers, not duplicated in envelope attributes. A `format` header can concisely describe the payload's layout.
 
-Structured artifact tool-output fields and headers use bare artifact keys.
-Markdown/context prose uses `<tau-artifact:…>` autolinks; plain-text UI locators
-may use `tau-artifact:…` without brackets.
+Structured blob tool-output fields and headers use bare blob keys.
+Markdown/context prose uses `<tau-blob:…>` autolinks; plain-text UI locators
+may use `tau-blob:…` without brackets.
 
 ### Errors
 

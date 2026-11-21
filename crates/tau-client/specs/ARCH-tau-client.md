@@ -19,13 +19,13 @@ types do not own storage, retries or designation changes. Each bridge serializes
 snapshot updates and fences stale automatic resolutions against manual handoffs.
 See [SPEC-bridge-receiver-designation](../../../specs/SPEC-bridge-receiver-designation.md).
 
-`ArtifactClient` uses existing bounded detached output and leaves correlation to
-the ordinary receive loop. `ArtifactUpload` and `ArtifactDownload` keep retryable
+`BlobClient` uses existing bounded detached output and leaves correlation to
+the ordinary receive loop. `BlobUpload` and `BlobDownload` keep retryable
 transfer state separate from transport and tool lifecycle; downloads verify exact
 original size and digest before exposing bytes. They provide no direct operational
 filesystem access. See
-[SPEC-shared-artifacts](../../../specs/SPEC-shared-artifacts.md).
-`ArtifactDownload::with_max_bytes` lets consumers set a larger explicit bound;
+[SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md).
+`BlobDownload::with_max_bytes` lets consumers set a larger explicit bound;
 the ordinary constructor retains the 16 MiB limit for image/clipboard callers.
 Consumers retain Close authority for rejected Open descriptors without allocating
 original buffers.

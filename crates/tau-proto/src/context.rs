@@ -498,7 +498,7 @@ impl fmt::Debug for ImageContent {
 pub enum ToolResultContentPart {
     /// A validated local raster image.
     Image(ImageContent),
-    /// Exact prepared bytes resolved through the existing directed Artifact
+    /// Exact prepared bytes resolved through the existing directed Blob
     /// RPC.
     ImageReference(crate::ImageReference),
 }

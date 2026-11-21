@@ -1,10 +1,10 @@
 # std-utils
 
-`std-utils` provides the normal `timer` and artifact-backed `read_image` tools,
+`std-utils` provides the normal `timer` and blob-backed `read_image` tools,
 plus a default-enabled best-effort `papercut` reporter. `read_image(key)` verifies
-one immutable original through Artifact RPC, then applies the existing bounded
+one immutable original through Blob RPC, then applies the existing bounded
 PNG/JPEG/WebP preparation profiles and returns one typed image tool result. It
-does not grant filesystem or shell authority, and Artifact reads do not renew
+does not grant filesystem or shell authority, and Blob reads do not renew
 original retention age.
 
 The reporter's model-visible guidance says: “Use this tool only if you
@@ -261,5 +261,5 @@ indefinitely with per-instance extension state; Tau does not enumerate, expire,
 or delete archives automatically.
 Do not put secrets, credentials, private keys, access tokens, or unnecessary
 personal data in a report. Operators who can inspect Tau state can read
-papercuts. Older per-session papercut files remain historical artifacts; Tau
+papercuts. Older per-session papercut files remain historical blobs; Tau
 does not migrate or merge them automatically.

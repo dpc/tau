@@ -197,8 +197,8 @@ pub(super) struct TranscriptRuntimeState {
     pub(super) compaction_history_blocks:
         HashMap<tau_proto::CompactionTransactionId, tau_cli_term::BlockId>,
     /// Archive identities retained even when their owning rows arrive later.
-    pub(super) compaction_recall_artifacts:
-        HashMap<tau_proto::CompactionTransactionId, tau_proto::ArtifactKey>,
+    pub(super) compaction_recall_blobs:
+        HashMap<tau_proto::CompactionTransactionId, tau_proto::BlobKey>,
     /// Transient manual-compaction queue rows owned by this target transcript.
     pub(super) queued_compactions: HashMap<tau_proto::CompactionRequestId, tau_cli_term::BlockId>,
     /// Last unclassified local user echo.

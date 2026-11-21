@@ -2420,7 +2420,7 @@ fn image_tool_results_block(call_id: &str, data: impl Into<Arc<[u8]>>) -> tau_pr
 /// needing the bytes.
 #[test]
 fn unresolved_image_reference_rejects_chat_request_admission() {
-    let key = tau_proto::ArtifactKey::from_digest(&"ab".repeat(32)).expect("key");
+    let key = tau_proto::BlobKey::from_digest(&"ab".repeat(32)).expect("key");
     let mut created = prompt();
     let mut block = image_tool_results_block("image", [1, 2, 3]);
     let tau_proto::ContextBlock::ToolResults(results) = &mut block else {
@@ -2428,7 +2428,7 @@ fn unresolved_image_reference_rejects_chat_request_admission() {
     };
     results.items[0].provider_content = vec![tau_proto::ToolResultContentPart::ImageReference(
         tau_proto::ImageReference {
-            blob: tau_proto::ArtifactDescriptor::new(key.clone(), 3).expect("descriptor"),
+            blob: tau_proto::BlobDescriptor::new(key.clone(), 3).expect("descriptor"),
             media_type: tau_proto::ImageMediaType::Png,
             width: 1,
             height: 1,

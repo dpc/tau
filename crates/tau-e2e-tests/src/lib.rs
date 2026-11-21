@@ -222,7 +222,7 @@ impl VcrFixture {
                     "      roles:\n",
                     "        vcr-e2e:\n",
                     "          model: {model}\n",
-                    "          tools: [shell, artifact]\n",
+                    "          tools: [shell, blob]\n",
                     "extensions:\n",
                     "  provider-builtin:\n",
                     "    command: [{tau_bin}]\n",

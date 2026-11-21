@@ -193,7 +193,7 @@ decode the new enum values; journal framing is unchanged and there is no downgra
 migration. See the Codex provider architecture for the bounded continuation contract.
 
 Protocol 14.0 introduces typed prepared-image references and captured image-storage
-policy. Inline remains the DTO default; the harness selects Artifact only for
+policy. Inline remains the DTO default; the harness selects Blob only for
 durable persistent image invocations with scoped authority. References identify
 the exact prepared bytes, not original image recipes;
 generic projections strip fetchable keys as well as inline bytes. See
@@ -202,7 +202,7 @@ generic projections strip fetchable keys as well as inline bytes. See
 Protocol 13.1 adds bounded UI-only artifact discovery DTOs. Exact-session UIs
 gate discovery/read export on the admitted revision; configured extensions keep
 known-key operations without listing. No journal event is added. See
-[SPEC-shared-artifacts](../../../specs/SPEC-shared-artifacts.md).
+[SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md).
 
 Generic transient activity request/result DTOs carry opaque operation IDs and
 authenticated incarnation ownership, without tool- or shell-specific state.
@@ -308,7 +308,7 @@ and
 Protocol 6.0 adds directed, non-event Artifact request/result transfers for
 shared original bytes. Major-skew admission prevents configured peers from
 silently expecting an RPC that an older harness cannot answer. The contract is
-[SPEC-shared-artifacts](../../../specs/SPEC-shared-artifacts.md).
+[SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md).
 
 Protocol 5.0 requires complete standalone-compaction boundary and
 inference-checkpoint ownership plus an explicit start trigger. Old automatic

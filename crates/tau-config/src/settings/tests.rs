@@ -1335,63 +1335,57 @@ fn session_and_agent_retention_default_to_disabled() {
     let settings = HarnessSettings::built_in();
     assert_eq!(settings.session_retention(), None);
     assert_eq!(settings.agent_retention(), None);
-    assert_eq!(settings.artifact_retention(), None);
+    assert_eq!(settings.blob_retention(), None);
 }
 
-/// Artifact sizes are independent startup byte budgets, not message-size
+/// Blob sizes are independent startup byte budgets, not message-size
 /// ratios; invalid or mistyped policy must fail instead of silently falling
 /// back.
 #[test]
-fn artifact_limits_validate_defaults_and_independent_bounds() {
+fn blob_limits_validate_defaults_and_independent_bounds() {
     let mut json: serde_json::Value =
         serde_yaml_ng::from_str(BUILT_IN_HARNESS_YAML).expect("built-in YAML");
     let default: HarnessSettings = serde_json::from_value(json.clone()).expect("default settings");
-    assert_eq!(default.artifact_limits.stored_bytes.get(), 32 * 1024 * 1024);
-    assert_eq!(
-        default.artifact_limits.expanded_bytes.get(),
-        32 * 1024 * 1024
-    );
-    json["artifact_limits"] =
-        serde_json::json!({"stored_bytes": tau_proto::ARTIFACT_MAX_BYTES, "expanded_bytes": 0});
+    assert_eq!(default.blob_limits.stored_bytes.get(), 32 * 1024 * 1024);
+    assert_eq!(default.blob_limits.expanded_bytes.get(), 32 * 1024 * 1024);
+    json["blob_limits"] =
+        serde_json::json!({"stored_bytes": tau_proto::BLOB_MAX_BYTES, "expanded_bytes": 0});
     let settings: HarnessSettings =
         serde_json::from_value(json.clone()).expect("independent size policy");
     assert_eq!(
-        settings.artifact_limits.stored_bytes.get(),
-        tau_proto::ARTIFACT_MAX_BYTES
+        settings.blob_limits.stored_bytes.get(),
+        tau_proto::BLOB_MAX_BYTES
     );
-    assert_eq!(settings.artifact_limits.expanded_bytes.get(), 0);
+    assert_eq!(settings.blob_limits.expanded_bytes.get(), 0);
     for invalid in [
-        serde_json::json!({"stored_bytes": tau_proto::ARTIFACT_MAX_BYTES + 1}),
-        serde_json::json!({"expanded_bytes": tau_proto::ARTIFACT_MAX_BYTES + 1}),
+        serde_json::json!({"stored_bytes": tau_proto::BLOB_MAX_BYTES + 1}),
+        serde_json::json!({"expanded_bytes": tau_proto::BLOB_MAX_BYTES + 1}),
         serde_json::json!({"stored_bytes": -1}),
         serde_json::json!({"stored_bytes": "32MiB"}),
         serde_json::json!({"stored_btyes": 32}),
     ] {
-        json["artifact_limits"] = invalid;
+        json["blob_limits"] = invalid;
         assert!(serde_json::from_value::<HarnessSettings>(json.clone()).is_err());
     }
 }
 
-/// Artifact policy is independent, explicitly nullable, and uses the same
+/// Blob policy is independent, explicitly nullable, and uses the same
 /// validated duration grammar rather than borrowing diagnostic defaults.
 #[test]
-fn artifact_retention_is_independent_and_nullable() {
+fn blob_retention_is_independent_and_nullable() {
     let mut json: serde_json::Value =
         serde_yaml_ng::from_str(BUILT_IN_HARNESS_YAML).expect("built-in YAML");
-    json["artifact_retention"] = serde_json::json!("2h");
+    json["blob_retention"] = serde_json::json!("2h");
     let settings: HarnessSettings =
-        serde_json::from_value(json.clone()).expect("artifact retention settings");
-    assert_eq!(
-        settings.artifact_retention(),
-        Some(Duration::from_secs(7200))
-    );
+        serde_json::from_value(json.clone()).expect("blob retention settings");
+    assert_eq!(settings.blob_retention(), Some(Duration::from_secs(7200)));
     assert_eq!(settings.session_retention(), None);
-    json["artifact_retention"] = serde_json::Value::Null;
+    json["blob_retention"] = serde_json::Value::Null;
     let disabled: HarnessSettings =
-        serde_json::from_value(json.clone()).expect("disabled artifact retention");
-    assert_eq!(disabled.artifact_retention(), None);
+        serde_json::from_value(json.clone()).expect("disabled blob retention");
+    assert_eq!(disabled.blob_retention(), None);
     for invalid in ["0s", "-1d", "1d2h", "1.5h"] {
-        json["artifact_retention"] = serde_json::json!(invalid);
+        json["blob_retention"] = serde_json::json!(invalid);
         assert!(serde_json::from_value::<HarnessSettings>(json.clone()).is_err());
     }
 }
@@ -2108,7 +2102,7 @@ fn cli_settings_mouse_defaults_true() {
 }
 
 /// Clipboard exports keep their 16 MiB default, accept a layered 128 MiB
-/// override, and reject values outside the artifact protocol object range.
+/// override, and reject values outside the blob protocol object range.
 #[test]
 fn cli_settings_clipboard_export_limit_defaults_layers_and_bounds() {
     assert_eq!(

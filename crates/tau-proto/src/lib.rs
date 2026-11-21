@@ -18,7 +18,7 @@ use std::{io as path_std_io, num as path_std_num};
 
 use serde::de as path_serde_de;
 
-mod artifact;
+mod blob;
 mod bridge_receiver;
 mod message_acceptance;
 mod message_pending;
@@ -54,7 +54,7 @@ pub use provider_attempt_preparation::{
 pub use provider_attempt_release::ProviderAttemptRelease;
 pub use provider_profile_epoch_report::ProviderProfileEpochReport;
 pub use provider_retry_plan::ProviderRetryPlan;
-mod compaction_recall_artifact;
+mod compaction_recall_blob;
 pub use compaction_effectiveness::CompactionEffectiveness;
 mod context;
 mod context_visibility;
@@ -117,11 +117,11 @@ use std::io::{BufReader, Cursor, Read, Write};
 use std::marker::PhantomData;
 
 pub use activity_lease::*;
-pub use artifact::*;
+pub use blob::*;
 pub use bridge_receiver::*;
 pub use byte_count::ByteCount;
 pub use ciborium::value::Value as CborValue;
-pub use compaction_recall_artifact::{AgentCompactionArchiveReady, CompactionRecallArtifact};
+pub use compaction_recall_blob::{AgentCompactionArchiveReady, CompactionRecallBlob};
 pub use context::*;
 pub use context_attributes::*;
 pub use context_message::*;
@@ -185,7 +185,7 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(28, 5);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 0);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

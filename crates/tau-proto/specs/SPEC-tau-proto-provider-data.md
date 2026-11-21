@@ -23,10 +23,10 @@ bytes. Old events and transcript items omit the additive content field and
 remain text-only.
 
 `ToolResultContentPart::ImageReference` instead names exact prepared bytes through
-an artifact descriptor with the same typed media metadata. It does not grant tool
+a blob descriptor with the same typed media metadata. It does not grant tool
 authority or prove media validity. Generic projections remove that fetchable key
 and emit only the established empty inline image metadata shape. Admission,
-artifact resolution, and provider representation follow
+blob resolution, and provider representation follow
 [SPEC-typed-image-tool-results](../../../specs/SPEC-typed-image-tool-results.md).
 
 Bounded model-visible diagnostic text helpers that are shared by harness, core,

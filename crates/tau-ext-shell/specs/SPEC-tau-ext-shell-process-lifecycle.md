@@ -59,7 +59,7 @@ incomplete artifact rather than as full output.
 Completed model commands also expose the spool metadata when the harness's
 smaller final-rendering allowance omits bytes or earlier live batches leave
 only a terminal tail. The temporary file remains ordinary shell-instance
-storage, not a shared artifact. Cancellation keeps its existing available-tail
+storage, not a shared blob. Cancellation keeps its existing available-tail
 contract without starting a new saved-output spool.
 
 Shell lifecycle waits should use event/readiness channels or platform wait

@@ -312,7 +312,7 @@ fn cleanup_preserves_session_with_nonregular_lock() {
     let sessions_dir = sessions_dir(&temp);
     write_session_meta(&sessions_dir, "bad-lock", 0);
     std::fs::remove_file(sessions_dir.join("bad-lock/lock")).expect("remove lock file");
-    std::fs::create_dir(sessions_dir.join("bad-lock/lock")).expect("directory lock artifact");
+    std::fs::create_dir(sessions_dir.join("bad-lock/lock")).expect("directory lock blob");
 
     cleanup_old_sessions_with(
         sessions_dir.clone(),

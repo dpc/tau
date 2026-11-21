@@ -1201,20 +1201,20 @@ fn chatgpt_model_gets_promoted_shell_alternatives() {
 }
 
 /// ChatGPT and Codex share `shell:chatgpt`: their default policy must expose
-/// artifact transfers without reopening the restricted shell-read family.
+/// blob transfers without reopening the restricted shell-read family.
 /// Actual transfer declarations are pinned by ext-shell's
-/// `artifact_transfer_declarations_are_not_shell_read_tools` regression.
+/// `blob_transfer_declarations_are_not_shell_read_tools` regression.
 #[test]
-fn chatgpt_codex_default_policy_keeps_artifact_transfers_available() {
+fn chatgpt_codex_default_policy_keeps_blob_transfers_available() {
     let mut policy = policy_harness(&["shell:chatgpt"], AgentRole::default());
     for (name, tags) in [
         (
             "export",
-            vec!["artifact:write", tau_proto::TURN_DATA_FETCH_TOOL_TAG],
+            vec!["blob:write", tau_proto::TURN_DATA_FETCH_TOOL_TAG],
         ),
         (
             "import",
-            vec!["artifact:read", tau_proto::TURN_DATA_FETCH_TOOL_TAG],
+            vec!["blob:read", tau_proto::TURN_DATA_FETCH_TOOL_TAG],
         ),
         ("grep", vec!["shell:read"]),
         ("find", vec!["shell:read"]),

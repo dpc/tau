@@ -15,7 +15,7 @@ mod input_image;
 pub use input_image::{InputImage, MAX_ATTACHMENTS, MAX_INPUT_BYTES};
 use input_image::{MAX_DATA_URL_BYTES, MAX_REQUEST_BYTES};
 
-/// Maximum original PNG accepted by shared harness artifact storage.
+/// Maximum original PNG accepted by shared harness blob storage.
 pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum prompt accepted by the generation/editing tool.
 pub const MAX_PROMPT_BYTES: usize = 32 * 1024;

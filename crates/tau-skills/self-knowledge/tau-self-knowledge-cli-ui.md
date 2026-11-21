@@ -106,8 +106,8 @@ Some terminals send Backspace as `Ctrl-H`, whose default binding switches
 agents; configure Backspace to send DEL or override the binding.
 
 For a paste of at least 8 KiB, Tau uploads normalized text and inserts an
-editable artifact reference rather than submitting the text. See
-`tau-self-knowledge-artifacts` for upload failure, Enter retry, Ctrl-C
+editable blob reference rather than submitting the text. See
+`tau-self-knowledge-blobs` for upload failure, Enter retry, Ctrl-C
 discard, and retention behavior. `docs/cli-keybindings.md` is the complete
 key reference.
 

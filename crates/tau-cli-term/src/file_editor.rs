@@ -41,9 +41,9 @@ fn file_editor_command(editor: &str, path: &Path) -> Command {
     let mut command = Command::new("sh");
     command
         .arg("-c")
-        .arg("exec $TAU_EDITOR \"$TAU_ARTIFACT_PATH\"")
+        .arg("exec $TAU_EDITOR \"$TAU_BLOB_PATH\"")
         .env("TAU_EDITOR", editor)
-        .env("TAU_ARTIFACT_PATH", path);
+        .env("TAU_BLOB_PATH", path);
     command
 }
 

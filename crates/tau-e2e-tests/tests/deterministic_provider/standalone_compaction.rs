@@ -188,7 +188,7 @@ fn deterministic_opaque_standalone_compaction_replays_after_clean_restart()
     ));
     let archive = recv_idle_archive(&mut peer_a, false)?;
     assert_eq!(archive.agent_id, first.agent_id);
-    assert_eq!(archive.artifact.transaction_id, compacted.transaction_id);
+    assert_eq!(archive.blob.transaction_id, compacted.transaction_id);
     disconnect_ui(&mut peer_a)?;
     server_a.finish()?;
     assert_durable_opaque_compaction(&fixture, &first.agent_id)?;

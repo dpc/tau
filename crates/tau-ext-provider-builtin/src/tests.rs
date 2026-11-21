@@ -1182,7 +1182,7 @@ fn run_provider_purpose(
         writer
             .write_message(&tau_proto::HarnessOutputMessage::Configure(
                 tau_proto::Configure {
-                    artifact_limits: Default::default(),
+                    blob_limits: Default::default(),
                     purpose,
                     harness_protocol_version: None,
                     tool_prefix: None,
@@ -1409,7 +1409,7 @@ fn run_production_credential_scenario_with(
         .write_message(&tau_proto::HarnessOutputMessage::Configure(
             tau_proto::Configure {
                 purpose: tau_proto::ConfigurePurpose::Runtime,
-                artifact_limits: Default::default(),
+                blob_limits: Default::default(),
                 harness_protocol_version: None,
                 tool_prefix: None,
                 config: tau_proto::CborValue::Map(Vec::new()),
@@ -1662,7 +1662,7 @@ fn production_prompt_secret_replies_preserve_admission_fifo() {
         .write_message(&tau_proto::HarnessOutputMessage::Configure(
             tau_proto::Configure {
                 purpose: tau_proto::ConfigurePurpose::Runtime,
-                artifact_limits: Default::default(),
+                blob_limits: Default::default(),
                 harness_protocol_version: None,
                 tool_prefix: None,
                 config: tau_proto::CborValue::Map(Vec::new()),

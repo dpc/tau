@@ -101,9 +101,9 @@ impl DurableSnapshot {
             .map(|entry| entry.value.clone()))
     }
 
-    /// Returns the artifact key for the sole typed image on one canonical tool
+    /// Returns the blob key for the sole typed image on one canonical tool
     /// result. References return their declared key; this does not verify
-    /// external artifact backing.
+    /// external blob backing.
     ///
     /// # Errors
     ///
@@ -112,7 +112,7 @@ impl DurableSnapshot {
     pub fn image_tool_result_digest(
         &self,
         call_id: &ToolCallId,
-    ) -> Result<tau_proto::ArtifactKey, Box<dyn std::error::Error>> {
+    ) -> Result<tau_proto::BlobKey, Box<dyn std::error::Error>> {
         let results = self
             .agent_events
             .iter()
@@ -129,12 +129,9 @@ impl DurableSnapshot {
             .into());
         };
         match result.provider_content.as_slice() {
-            [ToolResultContentPart::Image(image)] => Ok(tau_proto::ArtifactDescriptor::from_bytes(
+            [ToolResultContentPart::Image(image)] => Ok(tau_proto::BlobDescriptor::from_bytes(
                 &image.data,
-                tau_proto::ArtifactIdentity::metadata(
-                    None,
-                    Some(image.media_type.mime_type().into()),
-                )?,
+                tau_proto::BlobIdentity::metadata(None, Some(image.media_type.mime_type().into()))?,
             )?
             .key),
             [ToolResultContentPart::ImageReference(image)] => Ok(image.blob.key.clone()),

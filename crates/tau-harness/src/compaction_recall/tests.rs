@@ -214,10 +214,10 @@ fn exact_cut_survives_restart_and_later_input_for_local_and_native() {
         ] {
             assert!(!live.contains(absent), "{absent}");
         }
-        let limits = tau_artifact::Limits::default();
+        let limits = tau_blob::Limits::default();
         assert_eq!(
-            tau_artifact::pack(live_dir.path(), limits, || false).expect("live bundle"),
-            tau_artifact::pack(cold_dir.path(), limits, || false).expect("replayed bundle"),
+            tau_blob::pack(live_dir.path(), limits, || false).expect("live bundle"),
+            tau_blob::pack(cold_dir.path(), limits, || false).expect("replayed bundle"),
         );
         assert_eq!(
             cold.active_provider_window(Some(boundary))
@@ -318,9 +318,9 @@ fn accepted_streamed_source_survives_compaction_archive_import() {
             .expect("cold accepted stream");
         for tree in [&fixture.tree, &cold] {
             let (directory, _) = render(tree, &fixture.agent, boundary);
-            let bytes = tau_artifact::pack(directory.path(), Default::default(), || false)
+            let bytes = tau_blob::pack(directory.path(), Default::default(), || false)
                 .expect("archive bundle");
-            let imported = tau_artifact::unpack(&bytes, Default::default(), || false)
+            let imported = tau_blob::unpack(&bytes, Default::default(), || false)
                 .expect("ordinary archive import");
             let transcript = std::fs::read_to_string(imported.path().join("transcript.txt"))
                 .expect("searchable transcript");
@@ -350,12 +350,11 @@ fn recursive_summary_only_cut_excludes_retained_suffix_and_links_parent() {
     let (_, window) = replaced_window(&fixture.tree, second).expect("second window");
     assert_eq!(window.replacement_boundary, Some(boundary));
     assert!(window.transcript.is_empty());
-    let root = tempfile::tempdir().expect("artifact root");
-    let mut store = ArtifactStore::new(root.path());
+    let root = tempfile::tempdir().expect("blob root");
+    let mut store = BlobStore::new(root.path());
     let (prior, _) = render(&fixture.tree, &fixture.agent, boundary);
-    let bytes =
-        tau_artifact::pack(prior.path(), Default::default(), || false).expect("prior bundle");
-    let descriptor = put(&mut store, &bytes, &|| false).expect("prior artifact");
+    let bytes = tau_blob::pack(prior.path(), Default::default(), || false).expect("prior bundle");
+    let descriptor = put(&mut store, &bytes, &|| false).expect("prior blob");
     let dir = tempfile::tempdir().expect("staging directory");
     transcript::render(
         &fixture.tree,
@@ -378,7 +377,7 @@ fn recursive_summary_only_cut_excludes_retained_suffix_and_links_parent() {
     let manifest = std::fs::read_to_string(dir.path().join("manifest.json")).expect("manifest");
     assert_eq!(manifest.matches(&descriptor.key.to_string()).count(), 1);
     assert!(text.contains(&format!(
-        "# Previous context: <tau-artifact:{}> (import, then read transcript.txt).\n",
+        "# Previous context: <tau-blob:{}> (import, then read transcript.txt).\n",
         descriptor.key
     )));
 }
@@ -393,8 +392,8 @@ fn stored_transcripts_link_each_previous_context_and_stop_at_first_archive() {
     let first = fixture.compact(cut, summary("first summary"));
     let second = fixture.compact(first, summary("second summary"));
     let third = fixture.compact(second, summary("third summary"));
-    let root = tempfile::tempdir().expect("artifact root");
-    let mut store = ArtifactStore::new(root.path());
+    let root = tempfile::tempdir().expect("blob root");
+    let mut store = BlobStore::new(root.path());
     let newest = store_windows(
         &mut store,
         &fixture.tree,
@@ -415,17 +414,17 @@ fn stored_transcripts_link_each_previous_context_and_stop_at_first_archive() {
     {
         assert!(!seen.contains(&key), "archive cycle");
         seen.push(key.clone());
-        let mut download = tau_client::ArtifactDownload::new(key.clone());
+        let mut download = tau_client::BlobDownload::new(key.clone());
         while let Some(op) = download.next_op() {
             download
                 .accept(
                     store
-                        .execute("test", "test", op, crate::artifact_worker::unix_now())
+                        .execute("test", "test", op, crate::blob_worker::unix_now())
                         .expect("download operation"),
                 )
                 .expect("download response");
         }
-        let directory = tau_artifact::unpack(
+        let directory = tau_blob::unpack(
             &download.into_bytes().expect("downloaded archive"),
             Default::default(),
             || false,
@@ -442,12 +441,12 @@ fn stored_transcripts_link_each_previous_context_and_stop_at_first_archive() {
         let header = text.lines().nth(1).expect("previous-context header");
         if index < 2 {
             let locator = header
-                .strip_prefix("# Previous context: <tau-artifact:")
+                .strip_prefix("# Previous context: <tau-blob:")
                 .and_then(|line| line.strip_suffix("> (import, then read transcript.txt)."))
                 .expect("actionable direct locator");
             assert_eq!(manifest["prior_archive"].as_str(), Some(locator));
             assert_eq!(manifest["prior_archive_status"], "available");
-            key = locator.parse().expect("artifact key from transcript");
+            key = locator.parse().expect("blob key from transcript");
             assert!(!text.contains("first-window-detail"));
         } else {
             assert_eq!(header, "# Previous context: none (first archive).");
@@ -504,9 +503,9 @@ fn archive_limits_and_cancellation_preserve_semantic_history() {
     assert!(text.contains("file: payloads/"));
     assert!(!text.contains("large text"));
     let bundle =
-        tau_artifact::pack(dir.path(), Default::default(), || false).expect("directory bundle");
+        tau_blob::pack(dir.path(), Default::default(), || false).expect("directory bundle");
     let extracted =
-        tau_artifact::unpack(&bundle, Default::default(), || false).expect("import directory");
+        tau_blob::unpack(&bundle, Default::default(), || false).expect("import directory");
     assert_eq!(
         std::fs::read_to_string(extracted.path().join("payloads/000001.txt"))
             .expect("externalized text"),
@@ -522,8 +521,8 @@ fn oversized_ancestor_does_not_disable_current_archive() {
     let cut = fixture.text(&"old large detail ".repeat(1000));
     let first = fixture.compact(cut, summary("small earlier summary"));
     let second = fixture.compact(first, summary("latest summary"));
-    let root = tempfile::tempdir().expect("artifact root");
-    let mut store = ArtifactStore::new(root.path());
+    let root = tempfile::tempdir().expect("blob root");
+    let mut store = BlobStore::new(root.path());
     let descriptor = store_windows(
         &mut store,
         &fixture.tree,
@@ -532,7 +531,7 @@ fn oversized_ancestor_does_not_disable_current_archive() {
             started_at: None,
         },
         second,
-        tau_artifact::Limits {
+        tau_blob::Limits {
             stored_bytes: 4096,
             expanded_bytes: 4096,
         },
@@ -542,19 +541,19 @@ fn oversized_ancestor_does_not_disable_current_archive() {
     assert_eq!(descriptor.identity.filename(), Some("compaction"));
     assert_eq!(
         descriptor.identity.mime_type(),
-        Some(tau_artifact::DIRECTORY_MIME)
+        Some(tau_blob::DIRECTORY_MIME)
     );
-    let mut download = tau_client::ArtifactDownload::new(descriptor.key);
+    let mut download = tau_client::BlobDownload::new(descriptor.key);
     while let Some(op) = download.next_op() {
         download
             .accept(
                 store
-                    .execute("test", "test", op, crate::artifact_worker::unix_now())
-                    .expect("artifact download operation"),
+                    .execute("test", "test", op, crate::blob_worker::unix_now())
+                    .expect("blob download operation"),
             )
             .expect("download response");
     }
-    let directory = tau_artifact::unpack(
+    let directory = tau_blob::unpack(
         &download.into_bytes().expect("downloaded original"),
         Default::default(),
         || false,

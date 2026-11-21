@@ -7,7 +7,7 @@ services, and reports provider execution through Tau protocol events.
 
 Typed prepared-image references resolve before shared prompt backend dispatch
 and the separate cache-prewarm entry. The normal input loop demultiplexes exact
-Artifact request IDs alongside image-tool uploads; workers use the established
+Blob request IDs alongside image-tool uploads; workers use the established
 bounded downloader and validate actual media before adapter lowering. A shared
 process-local LRU retains at most 64 MiB and 64 entries of digest-verified encoded
 bytes, not pixels, tokens or embeddings. Eight distinct downloads and eight
@@ -15,7 +15,7 @@ pending RPCs have independent bounds; concurrent same-key consumers share a
 fetch. Each consuming request has a non-renewable 30-second local resolution
 budget and retains its existing cancellation source. Internal cache/RPC waits
 use coalesced completion and cancellation notifications with absolute deadlines.
-Local RPC admission overload fails immediately. Only external Artifact Busy uses
+Local RPC admission overload fails immediately. Only external Blob Busy uses
 25-millisecond retry backoff: the service exposes no capacity notification, and
 cancellation interrupts that backoff under the original deadline.
 Pending canceled allocations remain bounded until late cleanup or
@@ -72,7 +72,7 @@ ChatGPT profiles declare a scoped ordinary `generate_image` tool unless the
 profile explicitly opts out.
 `image_tools` owns availability preflight, selected-profile credential resolution,
 bounded call admission, cancellation, sequential original downloads and correlated
-artifact upload on the main loop. Optional ordered artifact attachments select
+blob upload on the main loop. Optional ordered blob attachments select
 editing; omitted or empty attachments preserve generation. Tau verifies input
 transfer size, digest and Close before resolving selected-profile credentials.
 The backend worker validates static PNG/JPEG/WebP originals under finite
@@ -80,9 +80,9 @@ byte/decode budgets, then performs one finite Images request and returns
 original PNG bytes privately. It does not save files, publish events, or retry
 generation or editing. Canceled pending Opens retain bounded cleanup ownership
 until their reply or connection closure, and canceled workers retain admission
-slots until completion. Artifact failures terminate the call without account fallback;
+slots until completion. Blob failures terminate the call without account fallback;
 publication racing cancellation may leave a shared original. See
-[SPEC-shared-artifacts](../../../specs/SPEC-shared-artifacts.md) and
+[SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md) and
 [SPEC-tool-declarations-and-canonical-state](../../../specs/SPEC-tool-declarations-and-canonical-state.md).
 
 Tau loads credential-free profiles as a disjoint union from XDG config and state

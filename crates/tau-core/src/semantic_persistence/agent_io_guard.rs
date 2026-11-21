@@ -49,7 +49,7 @@ impl PersistenceLease {
     /// Call only on an off-loop worker, with population bounded by its admitted
     /// job permits. The closure must not wait for the semantic worker, main
     /// loop, extension RPC, or completion consumption; release may be
-    /// waiting for this scope. Acquire this scope before any artifact-store
+    /// waiting for this scope. Acquire this scope before any blob-store
     /// lock. Return completed metadata or bytes, not open handles or deferred
     /// I/O.
     ///

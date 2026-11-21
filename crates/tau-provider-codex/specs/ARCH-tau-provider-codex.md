@@ -79,7 +79,7 @@ The edit shape follows the official Codex client at revision
 `695961ee88a2c84c0919814a4345b94a2d10f3ca`; this does not establish live entitlement.
 Both operations disable redirects and transport retries. The adapter bounds the
 response, validates one complete PNG, and returns its original bytes unchanged. No provider prose,
-image bytes, or base64 enters diagnostic output; callers own artifact storage
+image bytes, or base64 enters diagnostic output; callers own blob storage
 and ordinary tool lifecycle. Both Standard and Lite profiles may opt in, without
 claiming account entitlement or probing it.
 

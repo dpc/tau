@@ -27,7 +27,7 @@ fn dir_lock_stream_retries_capacity_and_closes_on_disconnect() {
         configure
             .write_frame(&HarnessOutputMessage::Configure(tau_proto::Configure {
                 purpose: tau_proto::ConfigurePurpose::Runtime,
-                artifact_limits: Default::default(),
+                blob_limits: Default::default(),
                 harness_protocol_version: None,
                 tool_prefix: None,
                 instance_name: test_extension_name("publisher-fixture"),
@@ -177,7 +177,7 @@ fn shell_extension_reports_config_error_for_insecure_dir_lock_state_dir() {
     writer
         .write_frame(&HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             harness_protocol_version: None,
             tool_prefix: None,
             instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -1238,7 +1238,7 @@ fn prefixed_shell_dispatch_and_dir_lock_refresh_use_wire_names() {
     writer
         .write_frame(&HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             harness_protocol_version: None,
             tool_prefix: Some(prefix),
             instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -1567,7 +1567,7 @@ fn initial_dir_lock_override_is_final_before_ready() {
     input_writer
         .write_message(&HarnessOutputMessage::Configure(tau_proto::Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             harness_protocol_version: None,
             tool_prefix: None,
             instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -1768,7 +1768,7 @@ fn cancellation_after_lock_acquisition_prevents_mutation_once() {
             ..Default::default()
         },
         CwdState::new(),
-        ArtifactTransferManager::unavailable().control(),
+        BlobTransferManager::unavailable().control(),
     )
     .expect("edit scheduled");
     let HarnessInputMessage::Emit(waiting) = rx
@@ -2921,7 +2921,7 @@ fn large_prefixed_edit_lock_wait_moves_one_payload_and_bounds_progress() {
             lock_manager.clone(),
             ToolCancellationState::default(),
             cwd_state,
-            ArtifactTransferManager::unavailable().control(),
+            BlobTransferManager::unavailable().control(),
         )
         .expect("large shell scheduled");
 

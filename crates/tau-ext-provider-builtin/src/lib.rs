@@ -3023,7 +3023,7 @@ where
                             runtime.state_mut().diagnostics.receipt.current_input =
                                 Some(ReceiptObservation::new(observation));
                         }
-                        if let tau_proto::HarnessOutputMessage::ArtifactResult(result) = frame {
+                        if let tau_proto::HarnessOutputMessage::BlobResult(result) = frame {
                             if let Some(result) = runtime
                                 .state_mut()
                                 .images
@@ -3032,7 +3032,7 @@ where
                             {
                                 runtime
                                     .state_mut()
-                                    .handle_image_artifact_result(result, &handle)?;
+                                    .handle_image_blob_result(result, &handle)?;
                             }
                             continue;
                         }
@@ -3163,7 +3163,7 @@ struct ProviderConfigurationState {
 
 /// Live provider event loop state after the Tau extension handshake completes.
 struct ProviderRuntime<F> {
-    /// Ordinary image tool calls and correlated artifact publication.
+    /// Ordinary image tool calls and correlated blob publication.
     images: provider_images::ProviderImages,
     /// Configure-owned runtime identity and startup-stable response modes.
     configuration: ProviderConfigurationState,
@@ -5216,7 +5216,7 @@ type PromptExecutor = Arc<dyn Fn(PromptExecution) + Send + Sync + 'static>;
 struct PrewarmExecution {
     /// Shared ChatGPT runtime and connection pool.
     runtime: Arc<CodexRuntime>,
-    /// Shared verified image bytes and bounded Artifact RPC.
+    /// Shared verified image bytes and bounded Blob RPC.
     image_resolution: Option<image_resolution::Client>,
     /// Resolved immutable backend configuration.
     config: ResolvedConfig,
@@ -5597,7 +5597,7 @@ struct PromptExecution {
     worker_output_depth: Option<Arc<WorkerQueueState>>,
     cancellation: Arc<CancellationState>,
     codex_runtime: Arc<CodexRuntime>,
-    /// Shared verified image bytes and bounded Artifact RPC.
+    /// Shared verified image bytes and bounded Blob RPC.
     image_resolution: image_resolution::Client,
 }
 
@@ -5609,7 +5609,7 @@ struct PromptWorkerContext {
     prompt_executor: PromptExecutor,
     cancellation: Arc<CancellationState>,
     codex_runtime: Arc<CodexRuntime>,
-    /// Shared verified image bytes and bounded Artifact RPC.
+    /// Shared verified image bytes and bounded Blob RPC.
     image_resolution: image_resolution::Client,
 }
 
@@ -5627,7 +5627,7 @@ impl PromptExecution {
 }
 
 enum WorkerMessage {
-    /// Prompt or prewarm worker requesting one bounded Artifact operation.
+    /// Prompt or prewarm worker requesting one bounded Blob operation.
     ImageResolveRpc(image_resolution::Rpc),
     /// Public ChatGPT worker requesting an exact Secret operation.
     ChatGptPlanSecret(chatgpt_plan::runtime::Rpc),

@@ -1670,7 +1670,7 @@ fn watched_agent_stats_redraws_status_row() {
     assert!(!vt.screen_contains(100, "❓💤 @engineer_1"));
 
     renderer.handle(&Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
-        compaction_recall_artifact: None,
+        compaction_recall_blob: None,
         model_params: Some(tau_proto::ModelParams::default()),
         outer_turn_id: None,
 
@@ -1833,7 +1833,7 @@ fn watched_agent_status_row_does_not_duplicate_after_agent_switch() {
         },
     ));
     renderer.handle(&Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
-        compaction_recall_artifact: None,
+        compaction_recall_blob: None,
         model_params: Some(tau_proto::ModelParams::default()),
         outer_turn_id: None,
 
@@ -1933,7 +1933,7 @@ fn watched_agent_response_finished_keeps_status_row() {
         },
     ));
     renderer.handle(&Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
-        compaction_recall_artifact: None,
+        compaction_recall_blob: None,
         model_params: Some(tau_proto::ModelParams::default()),
         outer_turn_id: None,
 
@@ -3265,9 +3265,9 @@ fn self_compaction_reuses_its_tool_row_through_background_completion() {
     assert!(!completed.contains("complete"), "{completed}");
     assert!(!completed.contains("Compacting…"), "{completed}");
 
-    let key = "0123456789abcdef01234567".parse().expect("artifact key");
+    let key = "0123456789abcdef01234567".parse().expect("blob key");
     let mut continuation = agent_prompt_started("ap-after-self", "s1");
-    continuation.compaction_recall_artifact = Some(tau_proto::CompactionRecallArtifact {
+    continuation.compaction_recall_blob = Some(tau_proto::CompactionRecallBlob {
         transaction_id: tau_proto::CompactionTransactionId::parse("ct-self").expect("transaction"),
         key,
     });
@@ -3275,7 +3275,7 @@ fn self_compaction_reuses_its_tool_row_through_background_completion() {
     sync(&handle);
     let archived = vt.screen_text(100).join("\n");
     assert!(
-        archived.contains("tau-artifact:0123456789abcdef01234567"),
+        archived.contains("tau-blob:0123456789abcdef01234567"),
         "{archived}"
     );
     assert_eq!(archived.matches("~#47k/~#150k").count(), 1, "{archived}");
@@ -3284,7 +3284,7 @@ fn self_compaction_reuses_its_tool_row_through_background_completion() {
     sync(&handle);
     let restored = vt.screen_text(100).join("\n");
     assert!(
-        restored.contains("tau-artifact:0123456789abcdef01234567"),
+        restored.contains("tau-blob:0123456789abcdef01234567"),
         "{restored}"
     );
 
@@ -4381,7 +4381,7 @@ fn estimated_cost_status_hides_under_width_pressure() {
         reason: SessionStartReason::Initial,
     }));
     renderer.handle(&Event::AgentPromptStarted(tau_proto::AgentPromptStarted {
-        compaction_recall_artifact: None,
+        compaction_recall_blob: None,
         agent_id: agent_id("a"),
         ..agent_prompt_started("cost-sp", "s1")
     }));
@@ -6907,7 +6907,7 @@ fn image_request_metadata_renders_compact_and_expanded_without_tool_special_case
             status_text: "pending".into(),
             payload: Some(tau_proto::ToolUsePayload::Text {
                 text: format!(
-                    "Prompt:\n{prompt}\n\nAttachments:\n1. <tau-artifact:{}>\n2. <tau-artifact:{}>",
+                    "Prompt:\n{prompt}\n\nAttachments:\n1. <tau-blob:{}>\n2. <tau-blob:{}>",
                     "a".repeat(24),
                     "b".repeat(24)
                 ),

@@ -196,13 +196,13 @@ fn preserve_pause_on_unconfirmed_foreground<T, F: FnMut() -> io::Result<()>>(
 /// High-level events surfaced to the caller.
 pub enum Event {
     /// Upload validated native originals without inserting their bodies.
-    PasteArtifactsUpload {
+    PasteBlobsUpload {
         /// Exact local upload attempt identity.
         id: u64,
         /// Complete source retained for explicit retry.
         content: PasteContent,
     },
-    /// Upload complete PNG clipboard bytes through the existing artifact
+    /// Upload complete PNG clipboard bytes through the existing blob
     /// client.
     PastePngUpload {
         /// Exact local upload attempt identity.
@@ -817,8 +817,8 @@ impl HighTerm {
             RawEvent::PastePngUpload { id, bytes } => {
                 NextEventStep::Return(Event::PastePngUpload { id, bytes })
             }
-            RawEvent::PasteArtifactsUpload { id, content } => {
-                NextEventStep::Return(Event::PasteArtifactsUpload { id, content })
+            RawEvent::PasteBlobsUpload { id, content } => {
+                NextEventStep::Return(Event::PasteBlobsUpload { id, content })
             }
             RawEvent::PasteUpload { id, text } => {
                 NextEventStep::Return(Event::PasteUpload { id, text })
@@ -1054,8 +1054,8 @@ impl HighTerm {
             RawEvent::PastePngUpload { id, bytes } => {
                 PromptActionOutcome::Return(Event::PastePngUpload { id, bytes })
             }
-            RawEvent::PasteArtifactsUpload { id, content } => {
-                PromptActionOutcome::Return(Event::PasteArtifactsUpload { id, content })
+            RawEvent::PasteBlobsUpload { id, content } => {
+                PromptActionOutcome::Return(Event::PasteBlobsUpload { id, content })
             }
             RawEvent::PasteUpload { id, text } => {
                 PromptActionOutcome::Return(Event::PasteUpload { id, text })

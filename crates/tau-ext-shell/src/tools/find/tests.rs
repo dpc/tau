@@ -252,7 +252,7 @@ fn find_escapes_control_characters_in_paths() {
 /// rerenders whole records, reports exact native totals, and saves the original
 /// selected records rather than a notice or sentinel.
 #[test]
-fn find_notice_overflow_preserves_whole_records_and_exact_artifact() {
+fn find_notice_overflow_preserves_whole_records_and_exact_blob() {
     let matches = fixed_width_paths(101, &"x".repeat(98));
     let selected = matches[..100].to_vec();
     let full_output = selected.join("\n");

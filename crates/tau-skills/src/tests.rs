@@ -976,7 +976,7 @@ const BUILT_IN_SKILL_NAMES: &[&str] = &[
     "tau-self-knowledge-roles",
     "tau-self-knowledge-skills",
     "tau-self-knowledge-context-management",
-    "tau-self-knowledge-artifacts",
+    "tau-self-knowledge-blobs",
     "tau-self-knowledge-trust-and-data",
     "tau-self-knowledge-extension-authoring",
     "tau-self-knowledge-email",
@@ -1120,8 +1120,8 @@ fn operator_and_integration_help_has_searchable_routes() {
     let skills = built_in_skills();
     for (name, terms) in [
         (
-            "tau-self-knowledge-artifacts",
-            &["artifact", "paste", "read_image"][..],
+            "tau-self-knowledge-blobs",
+            &["blob", "paste", "read_image"][..],
         ),
         (
             "tau-self-knowledge-trust-and-data",

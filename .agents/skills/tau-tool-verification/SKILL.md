@@ -15,7 +15,7 @@ Tau exposes different tool sets depending on configuration, provider/model
 capabilities, and extension setup. Common sets include:
 
 * ext-shell's `read`, `export`, `import`, `edit`, and `shell` tools, plus related
-  tools such as `dir_lock`, and std-utils' artifact-backed `read_image`;
+  tools such as `dir_lock`, and std-utils' blob-backed `read_image`;
   `read_image` appears only on explicitly
   image-capable provider routes;
 * provider/native tools such as `apply_patch` and `shell_command`.
@@ -33,11 +33,11 @@ tool-specific checks that cannot be run because the corresponding tool is not
 available.
 
 When `export` and `import` are exposed, verify a small original round trip:
-export a local regular file and confirm only `kind` and `artifact` output headers,
+export a local regular file and confirm only `kind` and `blob` output headers,
 using a bare 24-digit lowercase hex key rather than a URI or Markdown autolink,
-with no trailing blank line. Import the returned artifact using each accepted
-spelling: bare 24-digit lowercase hex key (preferred), plain `tau-artifact:KEY`,
-and Markdown `<tau-artifact:KEY>`. Confirm the `kind`, `path`, `size`, and
+with no trailing blank line. Import the returned blob using each accepted
+spelling: bare 24-digit lowercase hex key (preferred), plain `tau-blob:KEY`,
+and Markdown `<tau-blob:KEY>`. Confirm the `kind`, `path`, `size`, and
 recorded `mime_type` headers,
 compare bytes, and confirm a named mode-0600 file inside a fresh mode-0700
 private parent.
@@ -48,8 +48,8 @@ Require exactly 24 lowercase hex digits without an algorithm label in exported
 references. Verify import and read_image reject old algorithm-labelled full-digest
 references, full64hex, uppercase, whitespace, suffix paths/queries/fragments,
 and arbitrary shorter prefixes. Check that schemas admit all three forms and
-that `ArtifactReference` deserialization normalizes them to the same identity.
-Check that it serializes a bare key. Strict `ArtifactKey` identity field serde
+that `BlobReference` deserialization normalizes them to the same identity.
+Check that it serializes a bare key. Strict `BlobKey` identity field serde
 must reject URI/autolink spellings. Import accepts only the key argument.
 Export a small nested directory with an empty directory and binary member, then
 import using only its reference. Check `kind: directory`, the fixed directory
@@ -62,9 +62,9 @@ extraction. Clipboard directory files use `<basename>.tar.zst` without changing
 stored bytes or metadata; explicit safe names win. Stored and expanded
 limits each default to 32 MiB; inspect the effective configuration before testing bounds.
 Explicit export MIME is a declaration, not verified media. Check a PNG clipboard
-artifact inserts its reference with `mime_type: image/png`, never an invented filename.
+blob inserts its reference with `mime_type: image/png`, never an invented filename.
 For an image original, pass
-the complete artifact reference directly to
+the complete blob reference directly to
 `read_image`; import is needed only for filesystem tools.
 Do not inspect harness State paths or treat the digest as provenance or safety.
 

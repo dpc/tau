@@ -19,7 +19,7 @@ interception tests. Keep it disabled in normal configurations.
   User-scope `configure-probe` leaf during Configure, to test ephemeral startup.
   Neither path nor content is configurable.
 - `typed_image: true` enables no-argument `typed_image_test_dummy`: a fixed
-  in-memory 1×1 PNG for durable-replay tests, using captured Inline/Artifact
+  in-memory 1×1 PNG for durable-replay tests, using captured Inline/Blob
   policy and the SDK uploader, without image-file I/O.
 - `provider_context_raw_message: true` enables one test-only tool that publishes
   an existing message-bridge delivered report to its exact `agent_id` and `text`

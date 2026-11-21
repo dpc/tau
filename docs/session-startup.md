@@ -141,7 +141,7 @@ never resets a live session.
 Reset holds runtime and durable ownership, renames only the selected session
 directory into the existing detached-cleanup area, synchronizes that boundary,
 and creates a fresh session with fresh agents. Other sessions, shared agent
-history, artifacts, configuration, credentials, provider state, and extension
+history, blobs, configuration, credentials, provider state, and extension
 data remain untouched. Cleanup of the detached tree can finish later. A failed
 fresh initialization may leave partial state that a retry refuses rather than
 guessing how to repair it.

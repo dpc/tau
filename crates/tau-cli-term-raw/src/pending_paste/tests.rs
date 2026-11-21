@@ -25,7 +25,7 @@ fn upload_notice_tracks_success_failure_retry_and_cancel() {
         }
         assert_eq!(
             rows[0].1.iter().map(|cell| cell.ch).collect::<String>(),
-            "Uploading artifact; Ctrl-C to cancel"
+            "Uploading blob; Ctrl-C to cancel"
         );
         true
     };
@@ -38,7 +38,7 @@ fn upload_notice_tracks_success_failure_retry_and_cancel() {
         panic!("upload expected");
     };
     assert!(status_visible());
-    handle.finish_paste_upload(id, Ok("<tau-artifact:key>".into()));
+    handle.finish_paste_upload(id, Ok("<tau-blob:key>".into()));
     assert!(matches!(
         term.get_next_event()
             .expect("receive successful upload buffer change"),
@@ -169,12 +169,12 @@ fn paste_upload_serializes_edits_and_rejects_late_completions() {
     ));
     assert_eq!(handle.get_buffer(), "ab");
     handle.finish_paste_upload(id + 1, Ok("WRONG".to_owned()));
-    handle.finish_paste_upload(id, Ok("<tau-artifact:key>".to_owned()));
+    handle.finish_paste_upload(id, Ok("<tau-blob:key>".to_owned()));
     assert!(matches!(
         term.get_next_event().expect("completion event"),
         Event::BufferChanged
     ));
-    assert_eq!(handle.get_buffer(), "a<tau-artifact:key>b");
+    assert_eq!(handle.get_buffer(), "a<tau-blob:key>b");
     input
         .send(RawEvent::Key(KeyEvent::new(
             KeyCode::Backspace,
@@ -185,7 +185,7 @@ fn paste_upload_serializes_edits_and_rejects_late_completions() {
         term.get_next_event().expect("edit event"),
         Event::BufferChanged
     ));
-    assert_eq!(handle.get_buffer(), "a<tau-artifact:keyb");
+    assert_eq!(handle.get_buffer(), "a<tau-blob:keyb");
 }
 
 /// Failure retains original bytes outside the prompt; retry gets fresh

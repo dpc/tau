@@ -159,7 +159,7 @@ fn startup_reset_skips_old_bodies_and_preserves_shared_state() {
     let agent_before = std::fs::read(&agent).expect("agent");
     let independent = [
         "sessions/other/keep",
-        "artifacts/keep",
+        "blobs/keep",
         "credentials/keep",
         "config/keep",
         "extensions/keep",

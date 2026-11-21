@@ -29,7 +29,7 @@ fn socket_reader_preserves_remote_shutdown_reason_before_eof() {
         let (clipboard_export, clipboard_worker) = clipboard_export::ClipboardExport::spawn(
             writer.clone(),
             tau_proto::SessionId::parse("s1").expect("session id"),
-            tau_proto::ArtifactSize::new(16 * 1024 * 1024).expect("default clipboard limit"),
+            tau_proto::BlobSize::new(16 * 1024 * 1024).expect("default clipboard limit"),
         );
         let admitted = Arc::new(path_std_sync_atomic::AtomicU64::new(0));
         let arbiter = Arc::new(Mutex::new(()));
@@ -55,7 +55,7 @@ fn socket_reader_preserves_remote_shutdown_reason_before_eof() {
             quit_tx,
             paste_upload.clone(),
             clipboard_export.clone(),
-            artifact_edit::ArtifactEdit::new(
+            blob_edit::BlobEdit::new(
                 writer,
                 tau_proto::SessionId::parse("s1").expect("session id"),
             ),

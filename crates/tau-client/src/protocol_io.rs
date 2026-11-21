@@ -541,7 +541,7 @@ pub fn output_message_key(message: &HarnessOutputMessage) -> String {
         HarnessOutputMessage::BridgeReceiverResult(_) => {
             "message.bridge_receiver_result".to_owned()
         }
-        HarnessOutputMessage::ArtifactResult(_) => "message.artifact_result".to_owned(),
+        HarnessOutputMessage::BlobResult(_) => "message.blob_result".to_owned(),
         HarnessOutputMessage::MessageAcceptanceResult(_) => {
             "message.message_acceptance_result".to_owned()
         }
@@ -590,7 +590,7 @@ pub fn harness_input_message_name(message: &HarnessInputMessage) -> &'static str
         HarnessInputMessage::ProviderDebugCapture(_) => "provider_debug_capture",
         HarnessInputMessage::ExtensionDataRequest(_) => "extension_data_request",
         HarnessInputMessage::BridgeReceiverRequest(_) => "bridge_receiver_request",
-        HarnessInputMessage::ArtifactRequest(_) => "artifact_request",
+        HarnessInputMessage::BlobRequest(_) => "blob_request",
         HarnessInputMessage::CliMessage(_) => "cli_message",
         HarnessInputMessage::ExternalAgentMessage(_) => "external_agent_message",
         HarnessInputMessage::ExternalAgentMessageAuth(_) => "external_agent_message_auth",

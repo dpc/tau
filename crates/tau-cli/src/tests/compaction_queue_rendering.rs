@@ -19,9 +19,9 @@ fn compaction_archive_locator_survives_cold_attach_without_prompt_activity() {
         renderer.toggle_verbose_mode();
         let started = standalone_compaction_started("ct-archive", "ap-archive");
         let mut prompt = agent_prompt_started("ap-after-archive", "s1");
-        prompt.compaction_recall_artifact = Some(tau_proto::CompactionRecallArtifact {
+        prompt.compaction_recall_blob = Some(tau_proto::CompactionRecallBlob {
             transaction_id: started.transaction_id.clone(),
-            key: "0123456789abcdef01234567".parse().expect("artifact key"),
+            key: "0123456789abcdef01234567".parse().expect("blob key"),
         });
         let events = [
             Event::AgentStandaloneCompactionStarted(started.clone()),
@@ -41,10 +41,7 @@ fn compaction_archive_locator_survives_cold_attach_without_prompt_activity() {
             }),
             Event::AgentCompactionArchiveReady(tau_proto::AgentCompactionArchiveReady {
                 agent_id: agent_id("main"),
-                artifact: prompt
-                    .compaction_recall_artifact
-                    .clone()
-                    .expect("ready artifact"),
+                blob: prompt.compaction_recall_blob.clone().expect("ready blob"),
             }),
             Event::AgentPromptStarted(prompt),
         ];
@@ -70,8 +67,8 @@ fn compaction_archive_locator_survives_cold_attach_without_prompt_activity() {
                     );
                 } else if index == 2 {
                     assert!(
-                        screen.contains("tau-artifact:0123456789abcdef01234567")
-                            && !screen.contains("<tau-artifact:"),
+                        screen.contains("tau-blob:0123456789abcdef01234567")
+                            && !screen.contains("<tau-blob:"),
                         "{screen}"
                     );
                 }
@@ -98,8 +95,7 @@ fn compaction_archive_locator_survives_cold_attach_without_prompt_activity() {
         sync(&handle);
         let screen = vt.screen_text(100).join("\n");
         assert!(
-            screen.contains("tau-artifact:0123456789abcdef01234567")
-                && !screen.contains("<tau-artifact:"),
+            screen.contains("tau-blob:0123456789abcdef01234567") && !screen.contains("<tau-blob:"),
             "{screen}"
         );
         assert_eq!(screen.matches("compact ").count(), 1, "{screen}");

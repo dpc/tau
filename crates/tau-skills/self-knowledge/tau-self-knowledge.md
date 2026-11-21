@@ -26,7 +26,7 @@ You are running inside Tau version `__TAU_SELF_KNOWLEDGE_VERSION__`, git revisio
 - `tau-self-knowledge-roles` — role/group policy, permissions, runtime overrides, identity.
 - `tau-self-knowledge-skills` — discovery, invocation, inspection, collisions.
 - `tau-self-knowledge-context-management` — compaction policies, alerts, overflow recovery.
-- `tau-self-knowledge-artifacts` — references, export/import, messaging search JSON, `read_image`, large pastes, retention.
+- `tau-self-knowledge-blobs` — references, export/import, messaging search JSON, `read_image`, large pastes, retention.
 - `tau-self-knowledge-trust-and-data` — file authority, egress, retention, support evidence.
 - `tau-self-knowledge-extension-authoring` — SDK, declarations, interceptors, runtime inspection.
 - `tau-self-knowledge-email` — secure `std-pim` email setup and approvals.

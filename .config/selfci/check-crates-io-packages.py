@@ -9,7 +9,7 @@ from pathlib import Path
 
 PUBLICATION_ORDER = [
     "dpc-tau-actions",
-    "dpc-tau-artifact",
+    "dpc-tau-blob",
     "dpc-tau-blocking-notify-channel",
     "dpc-tau-template",
     "dpc-tau-themes",

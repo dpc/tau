@@ -412,7 +412,7 @@ where
                 Ok(())
             })
             .on_output_message(|message, state, handle| {
-                if let tau_proto::HarnessOutputMessage::ArtifactResult(result) = message {
+                if let tau_proto::HarnessOutputMessage::BlobResult(result) = message {
                     state.image_upload.result((**result).clone(), handle)?;
                 }
                 if matches!(message, tau_proto::HarnessOutputMessage::Disconnect(_)) {

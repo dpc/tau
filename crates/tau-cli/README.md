@@ -78,7 +78,7 @@ validated snapshot of existing durable agent journals. It defaults to the compac
 sizes and at most 4 KiB of each assistant/reasoning/message text and terminal
 output rather than complete forensic evidence. Explicit `tau-jsonl` is the
 complete native
-artifact and preserves every persisted event and its journal-local ordering.
+blob and preserves every persisted event and its journal-local ordering.
 `otlp-json` is a lossy OpenTelemetry/OpenInference visualization adapter: it
 derives spans only from durable IDs and journal wall-clock timestamps, while
 retaining every raw journal occurrence as a span event.

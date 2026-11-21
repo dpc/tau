@@ -308,7 +308,7 @@ fn inspect_connection<R: Read, W: Write>(
         BTreeMap::new()
     };
     let configure = Configure {
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         purpose: tau_proto::ConfigurePurpose::DeclarationInspection,
         harness_protocol_version: Some(tau_proto::PROTOCOL_VERSION),
         config: tau_proto::CborValue::serialized(&extension.config)

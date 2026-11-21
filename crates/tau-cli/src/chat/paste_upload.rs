@@ -1,4 +1,4 @@
-//! Correlated artifact transfers on the existing interactive UI connection.
+//! Correlated blob transfers on the existing interactive UI connection.
 
 mod attempt;
 #[cfg(test)]
@@ -10,10 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use attempt::Attempt;
-use tau_proto::{
-    ArtifactOp, ArtifactRequest, ArtifactRequestId, ArtifactResult, ArtifactValue,
-    HarnessInputMessage,
-};
+use tau_proto::{BlobOp, BlobRequest, BlobRequestId, BlobResult, BlobValue, HarnessInputMessage};
 
 use super::{WriterHandle, send_frame};
 
@@ -34,7 +31,7 @@ enum Command {
     Cancel,
     /// One matching directed result, admitted at most once per outstanding
     /// request.
-    Result(ArtifactResult),
+    Result(BlobResult),
     /// Stop after the interactive transport has been closed.
     Shutdown,
 }
@@ -46,7 +43,7 @@ pub(super) struct PasteUpload {
     tx: mpsc::SyncSender<Command>,
     /// Exact currently outstanding wire request; take-on-delivery prevents
     /// floods.
-    expected: Arc<Mutex<Option<ArtifactRequestId>>>,
+    expected: Arc<Mutex<Option<BlobRequestId>>>,
     /// Monotonic cancellation watermark also invalidates queued starts.
     cancelled_through: Arc<AtomicU64>,
 }
@@ -93,10 +90,7 @@ impl PasteUpload {
         handle: tau_cli_term::TermHandle,
     ) {
         if text.bytes().len() > 16 * 1024 * 1024 {
-            handle.finish_paste_upload(
-                id,
-                Err("paste exceeds the 16 MiB artifact limit".to_owned()),
-            );
+            handle.finish_paste_upload(id, Err("paste exceeds the 16 MiB blob limit".to_owned()));
             return;
         }
         if let Err(error) = self.tx.try_send(Command::Start {
@@ -127,7 +121,7 @@ impl PasteUpload {
 
     /// Demultiplexes one matching result directly, never into event
     /// presentation.
-    pub(super) fn deliver(&self, result: ArtifactResult) {
+    pub(super) fn deliver(&self, result: BlobResult) {
         let mut expected = self.expected.lock().expect("paste correlation poisoned");
         if expected.as_ref() != Some(&result.request_id) {
             return;
@@ -146,15 +140,10 @@ impl PasteUpload {
     }
 }
 
-/// Whether an admitted harness advertises the upload-only UI authority.
-pub(super) fn supported(version: Option<tau_proto::ProtocolVersion>) -> bool {
-    version.is_some_and(|version| version >= tau_proto::ProtocolVersion::new(8, 1))
-}
-
 /// Allocates an independent wire correlation for each request, including
 /// retries.
-fn request(session: &tau_proto::SessionId, op: ArtifactOp) -> ArtifactRequest {
-    ArtifactRequest {
+fn request(session: &tau_proto::SessionId, op: BlobOp) -> BlobRequest {
+    BlobRequest {
         request_id: crate::ui_client::next_request_id("ui-paste")
             .parse()
             .expect("generated request identifier"),
@@ -168,7 +157,7 @@ fn request(session: &tau_proto::SessionId, op: ArtifactOp) -> ArtifactRequest {
 fn run(
     writer: WriterHandle,
     rx: mpsc::Receiver<Command>,
-    expected: Arc<Mutex<Option<ArtifactRequestId>>>,
+    expected: Arc<Mutex<Option<BlobRequestId>>>,
     cancelled_through: Arc<AtomicU64>,
 ) {
     let mut attempt: Option<Attempt> = None;
@@ -215,7 +204,7 @@ fn run(
                         paused: false,
                         deadline: Instant::now() + Duration::from_secs(60),
                         request: None,
-                        artifact_index: 0,
+                        blob_index: 0,
                         references: String::new(),
                     });
                 }
@@ -237,7 +226,7 @@ fn run(
                 } else if let Err(error) = current.accept(result) {
                     current.fail(error);
                 } else if current.upload.descriptor().is_some() {
-                    if let Some(references) = current.finish_artifact() {
+                    if let Some(references) = current.finish_blob() {
                         current
                             .handle
                             .finish_paste_upload(current.id, Ok(references));
@@ -264,20 +253,20 @@ fn run(
 /// Keeps known source media beside the editable reference, not in blob
 /// identity.
 #[cfg(test)]
-fn paste_reference(key: &tau_proto::ArtifactKey, content: &tau_cli_term::PasteContent) -> String {
+fn paste_reference(key: &tau_proto::BlobKey, content: &tau_cli_term::PasteContent) -> String {
     paste_reference_at(key, content, 0)
 }
 
 /// Formats untrusted per-use hints without permitting names to inject prompt
 /// text. No filename is invented when the clipboard supplied none.
 fn paste_reference_at(
-    key: &tau_proto::ArtifactKey,
+    key: &tau_proto::BlobKey,
     content: &tau_cli_term::PasteContent,
     index: usize,
 ) -> String {
-    let artifact = content.artifact(index).expect("validated artifact index");
+    let blob = content.blob(index).expect("validated blob index");
     let mut hints = Vec::new();
-    if let Some(filename) = artifact.filename {
+    if let Some(filename) = blob.filename {
         let filename: String = filename
             .chars()
             .take(128)
@@ -291,10 +280,10 @@ fn paste_reference_at(
             .collect();
         hints.push(format!("filename: {filename}"));
     }
-    if let Some(mime_type) = artifact.mime_type {
+    if let Some(mime_type) = blob.mime_type {
         hints.push(format!("mime_type: {mime_type}"));
     }
-    let reference = tau_proto::artifact_reference(key);
+    let reference = tau_proto::blob_reference(key);
     if hints.is_empty() {
         reference
     } else {

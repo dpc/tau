@@ -2,8 +2,8 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use tau_client::ArtifactUpload;
-use tau_proto::{ArtifactRequest, ArtifactRequestId, ToolResultContentPart};
+use tau_client::BlobUpload;
+use tau_proto::{BlobRequest, BlobRequestId, ToolResultContentPart};
 
 use super::*;
 
@@ -14,7 +14,7 @@ const CALL: &str = "prepared-image-call";
 
 /// Persistent invocations store references to re-encoded prepared bytes and
 /// cold providers fetch them after simulated catalog loss. Ephemeral
-/// agents retain the same image inline without creating prepared artifacts or
+/// agents retain the same image inline without creating prepared blobs or
 /// roots.
 #[test]
 fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
@@ -79,25 +79,23 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
         assert_ne!(
             bytes,
             tau_ext_test_dummy::TYPED_IMAGE_PNG,
-            "prepared metadata-stripped bytes, not the original artifact"
+            "prepared metadata-stripped bytes, not the original blob"
         );
         assert_eq!(
             image::load_from_memory(&bytes)?.to_rgba8(),
             image::load_from_memory(tau_ext_test_dummy::TYPED_IMAGE_PNG)?.to_rgba8(),
         );
-        let prepared_digest =
-            tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into()))?
-                .digest(&bytes)
-                .to_hex();
-        let prepared_key =
-            tau_proto::ArtifactKey::from_digest(prepared_digest.as_str())?.to_string();
+        let prepared_digest = tau_proto::BlobIdentity::metadata(None, Some("image/png".into()))?
+            .digest(&bytes)
+            .to_hex();
+        let prepared_key = tau_proto::BlobKey::from_digest(prepared_digest.as_str())?.to_string();
         let finished = wait_text(&mut peer, &mut observed, "image accepted")?;
         let agent_id = finished.agent_id;
         assert_eq!(agent_id, created_agent);
         let expected_policy = if ephemeral {
             tau_proto::PreparedImageStorage::Inline
         } else {
-            tau_proto::PreparedImageStorage::Artifact
+            tau_proto::PreparedImageStorage::Blob
         };
         assert!(observed.iter().any(|event| matches!(event,
             Event::ToolStarted(started) if started.call_id.as_str() == CALL
@@ -108,14 +106,14 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
             assert!(
                 !fixture
                     .harness_state_dir()
-                    .join("artifacts/transcript-roots")
+                    .join("blobs/transcript-roots")
                     .join(agent_id.as_str())
                     .exists()
             );
             assert!(
                 !fixture
                     .harness_state_dir()
-                    .join("artifacts/blake3")
+                    .join("blobs/blake3")
                     .join(prepared_digest.as_str())
                     .exists()
             );
@@ -142,24 +140,19 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
             assert_eq!(reference.blob.key.as_str(), prepared_key);
             assert_eq!(reference.blob.size.get(), bytes.len() as u64);
             let digest = prepared_digest.as_str();
-            let artifacts = fixture.harness_state_dir().join("artifacts");
+            let blobs = fixture.harness_state_dir().join("blobs");
             let roots = std::fs::read_to_string(
-                artifacts
+                blobs
                     .join("transcript-roots")
                     .join(agent_id.as_str())
                     .join("roots.json"),
             )?;
             assert!(roots.contains(&prepared_key));
             assert_eq!(
-                std::fs::read(
-                    artifacts
-                        .join("transcript-objects")
-                        .join(digest)
-                        .join("data")
-                )?,
+                std::fs::read(blobs.join("transcript-objects").join(digest).join("data"))?,
                 bytes
             );
-            let canonical = artifacts.join("blake3").join(digest);
+            let canonical = blobs.join("blake3").join(digest);
             let metadata: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(canonical.join("meta.json"))?)?;
             assert_eq!(
@@ -267,7 +260,7 @@ fn wait_prepared_agent(
 }
 
 /// Observes ordinary generic events, including notices and replay; directed
-/// Artifact replies are kept separate from this disclosure oracle.
+/// Blob replies are kept separate from this disclosure oracle.
 fn connect_images(socket: &Path) -> Result<SocketPeer, Box<dyn std::error::Error>> {
     let mut peer = connect_peer_until(
         socket,
@@ -303,17 +296,17 @@ fn connect_images(socket: &Path) -> Result<SocketPeer, Box<dyn std::error::Error
     Ok(peer)
 }
 
-/// Publishes only the compiled original through the public UI Artifact channel.
+/// Publishes only the compiled original through the public UI Blob channel.
 fn upload_original(
     peer: &mut SocketPeer,
     observed: &mut Vec<Event>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut upload = ArtifactUpload::new(tau_ext_test_dummy::TYPED_IMAGE_PNG.to_vec())?;
+    let mut upload = BlobUpload::new(tau_ext_test_dummy::TYPED_IMAGE_PNG.to_vec())?;
     let mut ordinal = 0;
     while let Some(op) = upload.next_op() {
         ordinal += 1;
-        let id: ArtifactRequestId = format!("image-source-{ordinal}").parse()?;
-        peer.send(&HarnessInputMessage::ArtifactRequest(ArtifactRequest {
+        let id: BlobRequestId = format!("image-source-{ordinal}").parse()?;
+        peer.send(&HarnessInputMessage::BlobRequest(BlobRequest {
             request_id: id.clone(),
             expected_session_id: session_id(),
             op,
@@ -322,7 +315,7 @@ fn upload_original(
         loop {
             match peer.recv_timeout(deadline.saturating_duration_since(Instant::now()))? {
                 SocketReceive::Message {
-                    message: HarnessOutputMessage::ArtifactResult(result),
+                    message: HarnessOutputMessage::BlobResult(result),
                 } if result.request_id == id => {
                     upload.accept(result.result?)?;
                     break;

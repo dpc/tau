@@ -7,17 +7,17 @@ use super::*;
 /// Ensures an unchanged image keeps typed pixels and compact model metadata,
 /// with one plain UI locator and no redundant detail block.
 #[test]
-fn artifact_request_prepares_typed_content_without_path_authority() {
+fn blob_request_prepares_typed_content_without_path_authority() {
     let source = DynamicImage::new_rgb8(4, 3);
     let mut bytes = Cursor::new(Vec::new());
     source
         .write_to(&mut bytes, ImageFormat::Png)
         .expect("encode fixture");
-    let key = ArtifactKey::from_digest(&"0".repeat(64)).expect("artifact key");
+    let key = BlobKey::from_digest(&"0".repeat(64)).expect("blob key");
     for text in [
         key.to_string(),
-        tau_proto::artifact_uri(&key),
-        tau_proto::artifact_reference(&key),
+        tau_proto::blob_uri(&key),
+        tau_proto::blob_reference(&key),
     ] {
         let request = ReadImageRequest::from_arguments(&CborValue::Map(vec![(
             CborValue::Text("key".to_owned()),
@@ -25,10 +25,10 @@ fn artifact_request_prepares_typed_content_without_path_authority() {
         )]))
         .expect("accepted argument spelling");
         let output = request.prepare(bytes.get_ref()).expect("same original");
-        assert_eq!(output.display.args, tau_proto::artifact_uri(&key));
+        assert_eq!(output.display.args, tau_proto::blob_uri(&key));
         assert_eq!(render_image_result(&output), "size: 4x3");
     }
-    let reference = tau_proto::artifact_reference(&key);
+    let reference = tau_proto::blob_reference(&key);
     let request = ReadImageRequest::from_arguments(&CborValue::Map(vec![(
         CborValue::Text("key".to_owned()),
         CborValue::Text(reference.clone()),
@@ -48,7 +48,7 @@ fn artifact_request_prepares_typed_content_without_path_authority() {
     assert_eq!(image.media_type, ImageMediaType::Png);
     assert_eq!(image.detail, ImageDetail::High);
     assert!(!image.data.is_empty());
-    assert_eq!(output.display.args, tau_proto::artifact_uri(&key));
+    assert_eq!(output.display.args, tau_proto::blob_uri(&key));
     assert_eq!(output.display.info_chips, ["4x3"]);
     assert_eq!(output.display.status_text, "ok");
     assert_eq!(output.display.stats.bytes, Some(image.data.len() as u64));
@@ -65,10 +65,10 @@ fn artifact_request_prepares_typed_content_without_path_authority() {
     }
 }
 
-/// Ensures the public boundary accepts canonical artifact references and bare
+/// Ensures the public boundary accepts canonical blob references and bare
 /// keys, but does not retain the retired filesystem path union.
 #[test]
-fn artifact_request_rejects_path_and_noncanonical_key() {
+fn blob_request_rejects_path_and_noncanonical_key() {
     let path_only = CborValue::Map(vec![(
         CborValue::Text("path".to_owned()),
         CborValue::Text("fixture.png".to_owned()),
@@ -79,7 +79,7 @@ fn artifact_request_rejects_path_and_noncanonical_key() {
         CborValue::Text("not-a-key".to_owned()),
     )]);
     assert!(ReadImageRequest::from_arguments(&invalid).is_err());
-    let key = ArtifactKey::from_digest(&"1".repeat(64)).expect("artifact key");
+    let key = BlobKey::from_digest(&"1".repeat(64)).expect("blob key");
     let bare = CborValue::Map(vec![(
         CborValue::Text("key".to_owned()),
         CborValue::Text(key.to_string()),
@@ -485,7 +485,7 @@ fn compact_metadata_tracks_delivered_and_full_source_sizes() {
             "size: 1024x512\nsource_size: 2560x1440",
         ),
     ] {
-        let key = ArtifactKey::from_digest(&"0".repeat(64)).expect("key");
+        let key = BlobKey::from_digest(&"0".repeat(64)).expect("key");
         let output = ReadImageRequest {
             key,
             mode,
@@ -541,7 +541,7 @@ fn compact_metadata_uses_oriented_source_coordinates() {
             "size: 2x2\nsource_size: 2x4",
         ),
     ] {
-        let key = ArtifactKey::from_digest(&"0".repeat(64)).expect("key");
+        let key = BlobKey::from_digest(&"0".repeat(64)).expect("key");
         let output = ReadImageRequest {
             key,
             mode: ImageMode::High,

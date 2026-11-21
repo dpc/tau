@@ -14,21 +14,21 @@ advertise: false
   metadata, and missing-path suggestions. Input cap: 10 MiB; overlapping ranges
   can exceed the rendered-expansion cap.
 - `export`: uploads one regular file or in-process tar+zstd directory bundle and
-  returns only `kind` and a bare 24-digit lowercase hex key in the `artifact` header.
+  returns only `kind` and a bare 24-digit lowercase hex key in the `blob` header.
   Optional `mime_type` overrides file extension inference. The bounded filename
-  and effective MIME persist immutably and participate in the artifact identity.
+  and effective MIME persist immutably and participate in the blob identity.
   `FULL_KEY` has exactly 24 lowercase hex digits (96-bit BLAKE3), without an
   algorithm label. Old full-digest reference syntax is rejected.
   MIME is declared or inferred, not verified. Export renews retention even for
   duplicate bytes and metadata; originals outlive ephemeral transcripts. Stored and expanded
-  bytes each default to 32 MiB under `artifact_limits` in `harness.yaml`, with
+  bytes each default to 32 MiB under `blob_limits` in `harness.yaml`, with
   a 512 MiB configuration ceiling. Directory MIME is fixed; directory roots and
   members cannot be symlinks or special files. Use a quiescent source tree.
 - `import`: verifies bytes and metadata, returns `kind`, `path`, `size` and recorded
   MIME when present. A safe filename is restored inside a fresh mode-0700 private
   parent with a mode-0600 child; legacy or unusable names get a generic private file.
-  Pass the bare 24-digit lowercase hex key; plain `tau-artifact:KEY` URIs and
-  Markdown `<tau-artifact:KEY>` references also work. No other arguments are needed.
+  Pass the bare 24-digit lowercase hex key; plain `tau-blob:KEY` URIs and
+  Markdown `<tau-blob:KEY>` references also work. No other arguments are needed.
   Immutable `application/vnd.tau.directory` metadata selects standard tar+zstd
   extraction into a private mode-0700 directory. Ordinary archive files remain
   files, even when their bytes match a directory export.

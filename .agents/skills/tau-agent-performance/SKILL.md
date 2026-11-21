@@ -79,7 +79,7 @@ The helper renders SVG and PNG directly with the same gnuplot program.
 Inspect both PNGs at delivery size before sharing: confirm
 legible labels, unclipped legends, consistent colors/shapes, correct units,
 and honest zero/missing handling. Export the inspected PNGs through the
-artifact tool for inline previews; make the source artifacts available too.
+blob tool for inline previews; make the source artifacts available too.
 If no supported image viewer is available, report that visual inspection
 could not be completed rather than claiming it passed.
 

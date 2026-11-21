@@ -40,14 +40,14 @@ or broad distro/kernel qualification.
 
 ## Runtime boundaries
 
-Shared content-addressed artifacts expose original bytes by known 96-bit BLAKE3 identity
-only through configured Artifact RPC peers. Hash possession does not grant
+Shared content-addressed blobs expose original bytes by known 96-bit BLAKE3 identity
+only through configured Blob RPC peers. Hash possession does not grant
 listing, mutation, deletion, model-role, or remote-recipient authority. Originals
 are independent of session deletion and may be explicitly persisted from ephemeral
 sessions; memory-only harnesses cannot access or clean them. Transfer bytes are
 directed and omitted from semantic journals and debug JSONL. Cancellation or a
 lost result may leave a committed shared original. See
-[SPEC-shared-artifacts](specs/SPEC-shared-artifacts.md).
+[SPEC-shared-blobs](specs/SPEC-shared-blobs.md).
 This fixed-width identity targets mostly trusted local development and makes no
 stronger security guarantee for adversarial content. Deprecated full-digest
 references retain full verification.
@@ -64,7 +64,7 @@ copied-file protocol (`--file`, or inferred for non-image binary originals).
 Only the latter requests
 terminal-owned local staging; private MIME raw writes remain raw. A successful
 file reply confirms a native offer, not a destination paste, and staged files
-expire after one hour. See [artifact transfers](docs/artifacts.md).
+expire after one hour. See [blob transfers](docs/blobs.md).
 A digest proves equality, not safe content or media validity. Explicit MIME declarations and
 header inference do not grant execution authority. Write permission is independent
 of paste ingress; denial is never bypassed with an automatic legacy fallback.
@@ -79,7 +79,7 @@ not extract, execute, sniff, or dereference URI lists. References enter the draf
 together after all file uploads finish, but canceled/failed groups can leave
 finalized immutable originals. The separately configured terminal owns local
 file resolution and gesture-time capture, including when SSH transports those
-bytes to remote Tau. See [artifact transfers](docs/artifacts.md).
+bytes to remote Tau. See [blob transfers](docs/blobs.md).
 
 Provider-hosted web search runs inside the selected inference provider and does
 not cross Tau's registered-tool dispatch boundary. Search queries, actions,
@@ -210,8 +210,8 @@ to disk, or expire/disconnect the component solely for lag. Revisit this
 accepted trusted-component risk when changing live routing, cursor identity,
 target freezing, pruning, or lag diagnostics and lifecycle.
 
-Directed non-event Artifact RPC is a separate bounded lane: eight worker
-requests/completions plus eight retained Artifact egress frames. The latter
+Directed non-event Blob RPC is a separate bounded lane: eight worker
+requests/completions plus eight retained Blob egress frames. The latter
 remain charged through writer acknowledgement or retirement, and overflow
 disconnects only the affected recipient without another queued error response.
 This does not change the accepted semantic-event retention policy above.
@@ -1121,7 +1121,7 @@ validation, but every debug JSONL projection clears image bytes and fetchable ke
 [`SPEC-typed-image-tool-results`](specs/SPEC-typed-image-tool-results.md); only
 validated provider transcript storage and directed provider prompts retain
 inline bytes or protected typed references. Referenced bytes use the shared
-Artifact known-key API; generic key disclosure would therefore grant read access
+Blob known-key API; generic key disclosure would therefore grant read access
 to configured extensions and must remain stripped.
 Generic configured-extension spawn diagnostics treat the configured instance
 name, resolved executable, and explicitly configured cwd as non-secret metadata;

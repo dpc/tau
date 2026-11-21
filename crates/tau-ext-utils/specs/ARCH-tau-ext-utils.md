@@ -1,9 +1,9 @@
 # ARCH-tau-ext-utils: tau-ext-utils architecture
 
 `tau-ext-utils` is a first-party utility extension. It owns the model-visible
-`timer` tool in the `timer` group, the provider-independent artifact consumer
+`timer` tool in the `timer` group, the provider-independent blob consumer
 `read_image(key)`, and a default-enabled `papercut` diagnostic reporter.
-`read_image` drives the existing directed Artifact download state machine on
+`read_image` drives the existing directed Blob download state machine on
 the main loop, rejects descriptors above its separate 8 MiB image-source
 limit before collecting bytes, verifies complete size and digest, and performs
 one bounded raster decode off-loop. At most eight image calls and pending
@@ -12,19 +12,19 @@ only one decode runs at a time. The exact decoder cancellation token prevents a
 late completion from claiming a reused call id.
 
 The captured harness invocation policy alone selects prepared output storage.
-Inline preserves the existing typed bytes without another put. Artifact uploads
+Inline preserves the existing typed bytes without another put. Blob uploads
 the exact prepared encoded bytes through the existing Begin/Write/Finalize flow
 and emits reference-only content only after verifying the final size and digest.
-This never substitutes the original artifact key or changes crop/profile metadata.
+This never substitutes the original blob key or changes crop/profile metadata.
 Live `tool.cancel_request` cancels the matching invocation; canonical
 `tool.cancelled` remains an idempotent retirement signal. Cancellation and shutdown close reads and abort uploads best effort, including
 late allocation responses under their captured session. Cancellation or lost
 acknowledgment may leave shared committed bytes; errors never retry preparation
 or silently fall back to inline output.
 
-Production persistent invocations use Artifact when the harness captures durable
+Production persistent invocations use Blob when the harness captures durable
 scoped authority. Ephemeral/memory-only invocations retain Inline; the utility
-does not promote them because shared Artifact storage happens to be available.
+does not promote them because shared Blob storage happens to be available.
 See [SPEC-typed-image-tool-results](../../../specs/SPEC-typed-image-tool-results.md).
 
 The reporter is declared unless its configured instance sets
@@ -69,7 +69,7 @@ memory-only storage denial, quota, RPC failure, and a final-shutdown race return
 a no-retry outcome without interrupting the primary
 task. Ephemeral sessions append to the same durable file. Papercut calls are
 live-only and never replay-append. Existing per-session papercut files remain
-historical artifacts and are not migrated.
+historical blobs and are not migrated.
 
 The approved narrow operator exception from task 149f lets `tau dev papercut
 list` and `clear` read only the normal `std-utils` instance's canonical file.

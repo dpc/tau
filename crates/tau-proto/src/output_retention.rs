@@ -11,7 +11,7 @@ pub struct OutputOmission {
     pub rendered_bytes_omitted: Option<ByteCount>,
 }
 
-/// Ephemeral local saved rendering, not a shared artifact-store identity.
+/// Ephemeral local saved rendering, not a shared blob-store identity.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SavedOutput {
     /// Local spool path; lifetime and access remain producer-owned.

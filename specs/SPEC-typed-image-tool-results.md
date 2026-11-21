@@ -23,23 +23,23 @@ The distinct `ImageReference` form carries the BLAKE3 key and exact encoded size
 of the prepared canonical bytes with the same closed media/detail and dimensions.
 It is not an original-image key or transformation recipe, and cannot also carry
 inline bytes. The DTO policy defaults to Inline. Before dispatch, the harness
-captures Artifact for authorized image-producing calls in durable sessions with
+captures Blob for authorized image-producing calls in durable sessions with
 persistent agents and current scoped persistence authority; session-ephemeral,
 memory-only, ephemeral-agent and unavailable-authority cases retain Inline.
 A newly accepted persistent agent may still be awaiting physical creation; it
-does not receive Artifact authority until its persistence lease is Prepared.
-Producers must not guess durable authority from artifact availability or a session
+does not receive Blob authority until its persistence lease is Prepared.
+Producers must not guess durable authority from blob availability or a session
 name. Interception preserves the harness-selected storage field while retaining
 existing argument and web-policy edit behavior. A changed call or agent identity
 forces that field to Inline; subsequent interception cannot restore a discarded
 grant by reverting identity. The original call's captured authority is unchanged.
-Artifact mode requires bounded runtime size/digest and actual-media
+Blob mode requires bounded runtime size/digest and actual-media
 verification plus durable transcript protection before canonical admission.
 Core remains filesystem-free: reference shape and each logical occurrence's size
 are validated on replay, not eagerly resolved from disk. Inline history continues
 to receive its existing full media validation without rewriting old records.
 The shared lifetime and backup boundary is
-[SPEC-shared-artifacts](SPEC-shared-artifacts.md).
+[SPEC-shared-blobs](SPEC-shared-blobs.md).
 
 The prepared uploader shares the original reader's bounded call/correlation loop.
 It releases the original read before beginning a prepared upload, verifies the
@@ -48,9 +48,9 @@ per-use metadata in the reference result. Pending allocation cleanup remains
 bound to its original session, including cancellation before Begin acknowledges.
 A late descriptor after cancellation cannot produce success; an unknown upload
 outcome may leave a shared object. Failure does not retry a producer effect or
-substitute inline bytes for requested Artifact storage.
+substitute inline bytes for requested Blob storage.
 
-Tool-reference admission uses the existing eight-operation artifact worker
+Tool-reference admission uses the existing eight-operation blob worker
 budget, including queued work and unconsumed completions. Pure call, permission,
 policy and logical-quota checks precede I/O. Scoped exact Agent lock custody
 precedes CAS coordination; actual media validation precedes protected backing and
@@ -76,7 +76,7 @@ captured transaction, attempt, cut, source and persistence authority. Ordinary
 provider terminals still cannot inject ToolResult. Opaque provider JSON is not
 interpreted as typed references.
 
-The built-in provider resolves references through bounded Artifact RPC before
+The built-in provider resolves references through bounded Blob RPC before
 image-consuming ordinary, native compact, local-summary and prewarm submission.
 It caches digest-verified encoded bytes, validates every occurrence's media
 metadata, and keeps retry snapshots reference-backed. Unsupported routes preserve
@@ -86,15 +86,15 @@ durable-store health check. Cache eviction never releases transcript roots and
 does not imply model-token or embedding caching.
 
 The provider-independent surface is `tau-ext-utils`'s one-image
-`read_image(key)` tool. Prefer a bare 24-digit lowercase hex artifact key for the
-argument; it also accepts `tau-artifact:KEY` or `<tau-artifact:KEY>`.
-The input boundary normalizes these spellings once to `ArtifactKey`. Typed artifact
+`read_image(key)` tool. Prefer a bare 24-digit lowercase hex blob key for the
+argument; it also accepts `tau-blob:KEY` or `<tau-blob:KEY>`.
+The input boundary normalizes these spellings once to `BlobKey`. Typed blob
 identity fields serialize only bare keys; original tool-call arguments retain
 the supplied text for replay. UI locators use the plain URI, while
 model-context references use Markdown
-autolinks as defined by [SPEC-shared-artifacts](SPEC-shared-artifacts.md).
+autolinks as defined by [SPEC-shared-blobs](SPEC-shared-blobs.md).
 It verifies immutable original bytes through the
-existing directed Artifact RPC without granting shell, workdir, import, or
+existing directed Blob RPC without granting shell, workdir, import, or
 provider-account authority. It accepts PNG, JPEG, and WebP and enforces
 source, decoded-allocation, dimension, pixel, output, record, and provider
 request bounds, rejects animation, applies orientation, strips metadata by
@@ -105,7 +105,7 @@ for coarse inspection. An optional half-open region selects pixels from the
 EXIF-oriented source before profile resizing. Both profiles remain provider
 high detail: overview is a local raster transform, not provider low detail.
 Original detail, equality suppression, GIF, decoded-raster caches, thumbnails, attachments,
-multiple images, and provider uploads are outside this version. Artifact reads
+multiple images, and provider uploads are outside this version. Blob reads
 do not renew original retention age.
 
 The canonical text and typed-image ordering follow
@@ -139,8 +139,8 @@ llama.cpp. Unsupported projections contain a bounded omission marker and never
 send image bytes.
 
 Canonical image content is durable transcript authority. Legacy inline records
-retain their bytes; references require the associated rooted shared artifacts.
-Prepared copies use shared Artifact lifetime and may outlive transcript deletion.
+retain their bytes; references require the associated rooted shared blobs.
+Prepared copies use shared Blob lifetime and may outlive transcript deletion.
 Generic UI completion events, wait results,
 debug logs, and provider diagnostics retain safe metadata but omit image bytes
 and data URLs. They also omit fetchable prepared-image keys, including keys with

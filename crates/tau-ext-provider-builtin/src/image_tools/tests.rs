@@ -2,7 +2,7 @@ use std::io::{BufReader, Cursor};
 use std::time::Duration;
 
 use tau_client::{ExtensionBuilder, TauExtension, TauExtensionRunner};
-use tau_proto::{ArtifactDescriptor, ArtifactError, HarnessInputMessage, HarnessOutputMessage};
+use tau_proto::{BlobDescriptor, BlobError, HarnessInputMessage, HarnessOutputMessage};
 
 use super::*;
 use crate::image_resolution::tests::png;
@@ -78,7 +78,7 @@ fn with_transport(
         let mut writer = tau_proto::HarnessOutputWriter::new(&mut input);
         writer
             .write_message(&HarnessOutputMessage::Configure(tau_proto::Configure {
-                artifact_limits: Default::default(),
+                blob_limits: Default::default(),
                 purpose: Default::default(),
                 harness_protocol_version: None,
                 config: CborValue::Map(Vec::new()),
@@ -144,15 +144,15 @@ fn image_available_starts_exactly_one_selected_account_worker() {
             .next()
             .expect("request")
             .clone();
-        let result = ArtifactResult {
+        let result = BlobResult {
             request_id,
-            result: Ok(ArtifactValue::Done),
+            result: Ok(BlobValue::Done),
         };
         runtime
-            .handle_image_artifact_result(result.clone(), handle)
+            .handle_image_blob_result(result.clone(), handle)
             .expect("available");
         runtime
-            .handle_image_artifact_result(result, handle)
+            .handle_image_blob_result(result, handle)
             .expect("duplicate ignored");
         let message = runtime
             .worker_rx
@@ -173,7 +173,7 @@ fn image_available_starts_exactly_one_selected_account_worker() {
     assert_eq!(
         frames
             .iter()
-            .filter(|frame| matches!(frame, HarnessInputMessage::ArtifactRequest(_)))
+            .filter(|frame| matches!(frame, HarnessInputMessage::BlobRequest(_)))
             .count(),
         1
     );
@@ -210,9 +210,9 @@ fn images() -> ImageTools {
 /// private image contents or rewriting Markdown-like literal prompt text.
 #[test]
 fn image_request_display_survives_pending_and_terminal_reports() {
-    let prompt = "  描いて 🌿\nKeep <tau-artifact:bbbbbbbbbbbbbbbbbbbbbbbb> and trailing space.  ";
-    let reference = format!("<tau-artifact:{}>", "a".repeat(24));
-    let uri = format!("tau-artifact:{}", "a".repeat(24));
+    let prompt = "  描いて 🌿\nKeep <tau-blob:bbbbbbbbbbbbbbbbbbbbbbbb> and trailing space.  ";
+    let reference = format!("<tau-blob:{}>", "a".repeat(24));
+    let uri = format!("tau-blob:{}", "a".repeat(24));
     for count in 0..=2 {
         for fail in [false, true] {
             let frames = with_handle(|handle| {
@@ -350,7 +350,7 @@ fn image_declarations_default_on_but_remain_role_authorized() {
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(
             schema["properties"]["attachments"]["items"]["pattern"],
-            tau_proto::ARTIFACT_ARGUMENT_PATTERN
+            tau_proto::BLOB_ARGUMENT_PATTERN
         );
         assert_eq!(
             schema["properties"].as_object().expect("properties").len(),
@@ -392,7 +392,7 @@ fn attached(mut call: ToolStarted, originals: &[Vec<u8>]) -> ToolStarted {
         CborValue::Array(
             originals
                 .iter()
-                .map(|bytes| CborValue::Text(tau_proto::artifact_reference(&descriptor(bytes).key)))
+                .map(|bytes| CborValue::Text(tau_proto::blob_reference(&descriptor(bytes).key)))
                 .collect(),
         ),
     ));
@@ -400,11 +400,11 @@ fn attached(mut call: ToolStarted, originals: &[Vec<u8>]) -> ToolStarted {
 }
 
 /// Constructs exact content identity and size without a store or user data.
-fn descriptor(bytes: &[u8]) -> ArtifactDescriptor {
-    ArtifactDescriptor::from_bytes(
+fn descriptor(bytes: &[u8]) -> BlobDescriptor {
+    BlobDescriptor::from_bytes(
         bytes,
-        tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into()))
-            .expect("valid PNG artifact identity"),
+        tau_proto::BlobIdentity::metadata(None, Some("image/png".into()))
+            .expect("valid PNG blob identity"),
     )
     .expect("descriptor")
 }
@@ -412,7 +412,7 @@ fn descriptor(bytes: &[u8]) -> ArtifactDescriptor {
 /// Supplies one correlated storage result through the production main loop.
 fn reply(
     runtime: &mut ProviderRuntime<fn(Option<&ProviderName>) -> BuiltinProviderProfiles>,
-    value: Result<ArtifactValue, ArtifactError>,
+    value: Result<BlobValue, BlobError>,
     handle: &ClientHandle,
 ) {
     let request_id = runtime
@@ -424,8 +424,8 @@ fn reply(
         .expect("outstanding")
         .clone();
     runtime
-        .handle_image_artifact_result(
-            ArtifactResult {
+        .handle_image_blob_result(
+            BlobResult {
                 request_id,
                 result: value,
             },
@@ -462,13 +462,13 @@ fn input_png() -> Vec<u8> {
 }
 
 /// The strict runtime parser matches the additive schema and does not broaden
-/// artifact references into URLs, files, upload IDs or arbitrary objects.
+/// blob references into URLs, files, upload IDs or arbitrary objects.
 #[test]
 fn image_attachment_argument_contract() {
     let base = started();
     let key = descriptor(b"synthetic").key;
-    let reference = tau_proto::artifact_reference(&key);
-    let legacy: tau_proto::ArtifactKey = blake3::hash(b"synthetic").to_hex()[..24]
+    let reference = tau_proto::blob_reference(&key);
+    let legacy: tau_proto::BlobKey = blake3::hash(b"synthetic").to_hex()[..24]
         .to_owned()
         .parse()
         .expect("legacy");
@@ -476,13 +476,13 @@ fn image_attachment_argument_contract() {
         (Vec::new(), key.clone()),
         (vec![CborValue::Text(reference.clone())], key.clone()),
         (
-            vec![CborValue::Text(tau_proto::artifact_uri(&key))],
+            vec![CborValue::Text(tau_proto::blob_uri(&key))],
             key.clone(),
         ),
         (vec![CborValue::Text(key.to_string()); 5], key.clone()),
         (vec![CborValue::Text(legacy.to_string())], legacy.clone()),
         (
-            vec![CborValue::Text(format!("<tau-artifact:{legacy}>"))],
+            vec![CborValue::Text(format!("<tau-blob:{legacy}>"))],
             legacy,
         ),
     ] {
@@ -537,11 +537,11 @@ fn image_edits_resolve_ordered_originals_before_one_worker() {
         runtime
             .start_image_call(attached(started(), &originals), handle)
             .expect("start");
-        reply(&mut runtime, Ok(ArtifactValue::Done), handle);
+        reply(&mut runtime, Ok(BlobValue::Done), handle);
         for (index, bytes) in originals.iter().enumerate() {
             reply(
                 &mut runtime,
-                Ok(ArtifactValue::Opened {
+                Ok(BlobValue::Opened {
                     read: format!("read-{index}").parse().expect("read"),
                     descriptor: descriptor(bytes),
                 }),
@@ -549,7 +549,7 @@ fn image_edits_resolve_ordered_originals_before_one_worker() {
             );
             reply(
                 &mut runtime,
-                Ok(ArtifactValue::Chunk {
+                Ok(BlobValue::Chunk {
                     offset: 0,
                     bytes: bytes.clone(),
                     eof: true,
@@ -557,7 +557,7 @@ fn image_edits_resolve_ordered_originals_before_one_worker() {
                 handle,
             );
             assert!(runtime.worker_rx.try_recv().is_err(), "must await Close");
-            reply(&mut runtime, Ok(ArtifactValue::Done), handle);
+            reply(&mut runtime, Ok(BlobValue::Done), handle);
         }
         let WorkerMessage::ImageGenerated { call_id, result } = runtime
             .worker_rx
@@ -578,24 +578,24 @@ fn image_edits_resolve_ordered_originals_before_one_worker() {
     let ops: Vec<_> = frames
         .iter()
         .filter_map(|frame| match frame {
-            HarnessInputMessage::ArtifactRequest(request) => Some(&request.op),
+            HarnessInputMessage::BlobRequest(request) => Some(&request.op),
             _ => None,
         })
         .collect();
     assert_eq!(ops.len(), 10);
-    assert_eq!(ops[0], &ArtifactOp::Available);
+    assert_eq!(ops[0], &BlobOp::Available);
     for (index, bytes) in originals.iter().enumerate() {
         assert_eq!(
             ops[1 + index * 3],
-            &ArtifactOp::Open {
+            &BlobOp::Open {
                 key: descriptor(bytes).key
             }
         );
-        assert!(matches!(ops[3 + index * 3], ArtifactOp::Close { .. }));
+        assert!(matches!(ops[3 + index * 3], BlobOp::Close { .. }));
     }
 }
 
-/// Broken Artifact replies fail exactly once, clean up allocated reads and
+/// Broken Blob replies fail exactly once, clean up allocated reads and
 /// never invoke the paid executor, even when input bytes look like an image.
 #[test]
 fn image_input_failures_terminalize_before_paid_work() {
@@ -626,15 +626,15 @@ fn image_input_failures_terminalize_before_paid_work() {
                 .start_image_call(attached(started(), std::slice::from_ref(&bytes)), handle)
                 .expect("start");
             if matches!(fault, Fault::UnavailableStorage) {
-                reply(&mut runtime, Err(ArtifactError::Unavailable), handle);
+                reply(&mut runtime, Err(BlobError::Unavailable), handle);
             } else {
-                reply(&mut runtime, Ok(ArtifactValue::Done), handle);
+                reply(&mut runtime, Ok(BlobValue::Done), handle);
                 if matches!(fault, Fault::MissingOriginal) {
-                    reply(&mut runtime, Err(ArtifactError::Unavailable), handle);
+                    reply(&mut runtime, Err(BlobError::Unavailable), handle);
                 } else {
                     reply(
                         &mut runtime,
-                        Ok(ArtifactValue::Opened {
+                        Ok(BlobValue::Opened {
                             read: "input-read".parse().expect("read"),
                             descriptor: if matches!(fault, Fault::WrongKey) {
                                 descriptor(b"wrong identity")
@@ -647,7 +647,7 @@ fn image_input_failures_terminalize_before_paid_work() {
                     if !matches!(fault, Fault::WrongKey) {
                         reply(
                             &mut runtime,
-                            Ok(ArtifactValue::Chunk {
+                            Ok(BlobValue::Chunk {
                                 offset: if matches!(fault, Fault::BadOffset) {
                                     1
                                 } else {
@@ -656,7 +656,7 @@ fn image_input_failures_terminalize_before_paid_work() {
                                 bytes: if matches!(fault, Fault::BadDigest) {
                                     vec![0; bytes.len()]
                                 } else if matches!(fault, Fault::OversizeFrame) {
-                                    vec![0; tau_proto::ARTIFACT_CHUNK_BYTES + 1]
+                                    vec![0; tau_proto::BLOB_CHUNK_BYTES + 1]
                                 } else {
                                     bytes.clone()
                                 },
@@ -673,13 +673,13 @@ fn image_input_failures_terminalize_before_paid_work() {
         });
         assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::Emit(emit) if matches!(*emit.event, tau_proto::Event::ToolErrorReported(_)))).count(), 1);
         if !matches!(fault, Fault::UnavailableStorage | Fault::MissingOriginal) {
-            assert!(frames.iter().any(|frame| matches!(frame, HarnessInputMessage::ArtifactRequest(request) if matches!(request.op, ArtifactOp::Close { .. }))));
+            assert!(frames.iter().any(|frame| matches!(frame, HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Close { .. }))));
         }
     }
 }
 
 /// Missing/invalid media is rejected by the worker before the executor seam;
-/// Artifact digest equality alone never establishes media validity.
+/// Blob digest equality alone never establishes media validity.
 #[test]
 fn image_invalid_original_never_reaches_executor() {
     with_transport(|handle, waker| {
@@ -691,17 +691,17 @@ fn image_invalid_original_never_reaches_executor() {
             .start_image_call(attached(started(), std::slice::from_ref(&bytes)), handle)
             .expect("start");
         for value in [
-            ArtifactValue::Done,
-            ArtifactValue::Opened {
+            BlobValue::Done,
+            BlobValue::Opened {
                 read: "read".parse().expect("read"),
                 descriptor: descriptor(&bytes),
             },
-            ArtifactValue::Chunk {
+            BlobValue::Chunk {
                 offset: 0,
                 bytes,
                 eof: true,
             },
-            ArtifactValue::Done,
+            BlobValue::Done,
         ] {
             reply(&mut runtime, Ok(value), handle);
         }
@@ -734,8 +734,8 @@ fn image_input_cancel_and_timeout_revoke_late_replies() {
                 runtime
                     .start_image_call(attached(started(), std::slice::from_ref(&bytes)), handle)
                     .expect("start");
-                reply(&mut runtime, Ok(ArtifactValue::Done), handle);
-                let opened = ArtifactValue::Opened {
+                reply(&mut runtime, Ok(BlobValue::Done), handle);
+                let opened = BlobValue::Opened {
                     read: "read".parse().expect("read"),
                     descriptor: descriptor(&bytes),
                 };
@@ -745,7 +745,7 @@ fn image_input_cancel_and_timeout_revoke_late_replies() {
                 if 2 <= phase {
                     reply(
                         &mut runtime,
-                        Ok(ArtifactValue::Chunk {
+                        Ok(BlobValue::Chunk {
                             offset: 0,
                             bytes,
                             eof: true,
@@ -775,14 +775,10 @@ fn image_input_cancel_and_timeout_revoke_late_replies() {
                         .expect("cancel");
                 }
                 runtime
-                    .handle_image_artifact_result(
-                        ArtifactResult {
+                    .handle_image_blob_result(
+                        BlobResult {
                             request_id,
-                            result: Ok(if phase == 0 {
-                                opened
-                            } else {
-                                ArtifactValue::Done
-                            }),
+                            result: Ok(if phase == 0 { opened } else { BlobValue::Done }),
                         },
                         handle,
                     )
@@ -791,7 +787,7 @@ fn image_input_cancel_and_timeout_revoke_late_replies() {
                 assert!(runtime.images.tools.opens.is_empty());
                 assert!(runtime.worker_rx.try_recv().is_err());
             });
-            assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::ArtifactRequest(request) if matches!(request.op, ArtifactOp::Close { .. }))).count(), if phase == 2 { 2 } else { 1 });
+            assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Close { .. }))).count(), if phase == 2 { 2 } else { 1 });
         }
     }
 }
@@ -809,7 +805,7 @@ fn image_canceled_open_capacity_is_bounded_until_late_cleanup() {
                 .start_image_call(call.clone(), handle)
                 .expect("start");
             if index < MAX_CALLS {
-                reply(&mut runtime, Ok(ArtifactValue::Done), handle);
+                reply(&mut runtime, Ok(BlobValue::Done), handle);
                 runtime
                     .images
                     .tools
@@ -829,10 +825,10 @@ fn image_canceled_open_capacity_is_bounded_until_late_cleanup() {
             .collect::<Vec<_>>()
         {
             runtime
-                .handle_image_artifact_result(
-                    ArtifactResult {
+                .handle_image_blob_result(
+                    BlobResult {
                         request_id,
-                        result: Ok(ArtifactValue::Opened {
+                        result: Ok(BlobValue::Opened {
                             read: "late-read".parse().expect("read"),
                             descriptor: descriptor(&input_png()),
                         }),
@@ -865,20 +861,20 @@ fn image_original_aggregate_budget_precedes_next_read() {
                 handle,
             )
             .expect("start");
-        reply(&mut runtime, Ok(ArtifactValue::Done), handle);
+        reply(&mut runtime, Ok(BlobValue::Done), handle);
         reply(
             &mut runtime,
-            Ok(ArtifactValue::Opened {
+            Ok(BlobValue::Opened {
                 read: "first".parse().expect("read"),
                 descriptor: descriptor(&original),
             }),
             handle,
         );
-        for (index, chunk) in original.chunks(tau_proto::ARTIFACT_CHUNK_BYTES).enumerate() {
-            let offset = index * tau_proto::ARTIFACT_CHUNK_BYTES;
+        for (index, chunk) in original.chunks(tau_proto::BLOB_CHUNK_BYTES).enumerate() {
+            let offset = index * tau_proto::BLOB_CHUNK_BYTES;
             reply(
                 &mut runtime,
-                Ok(ArtifactValue::Chunk {
+                Ok(BlobValue::Chunk {
                     offset: offset as u64,
                     bytes: chunk.to_vec(),
                     eof: offset + chunk.len() == original.len(),
@@ -886,10 +882,10 @@ fn image_original_aggregate_budget_precedes_next_read() {
                 handle,
             );
         }
-        reply(&mut runtime, Ok(ArtifactValue::Done), handle);
+        reply(&mut runtime, Ok(BlobValue::Done), handle);
         reply(
             &mut runtime,
-            Ok(ArtifactValue::Opened {
+            Ok(BlobValue::Opened {
                 read: "second".parse().expect("read"),
                 descriptor: descriptor(&next),
             }),
@@ -899,12 +895,12 @@ fn image_original_aggregate_budget_precedes_next_read() {
         assert!(runtime.worker_rx.try_recv().is_err());
     });
     assert!(!frames.iter().any(
-        |frame| matches!(frame, HarnessInputMessage::ArtifactRequest(request)
-        if matches!(&request.op, ArtifactOp::Read { read, .. } if read.as_str() == "second"))
+        |frame| matches!(frame, HarnessInputMessage::BlobRequest(request)
+        if matches!(&request.op, BlobOp::Read { read, .. } if read.as_str() == "second"))
     ));
     assert!(frames.iter().any(
-        |frame| matches!(frame, HarnessInputMessage::ArtifactRequest(request)
-        if matches!(&request.op, ArtifactOp::Close { read } if read.as_str() == "second"))
+        |frame| matches!(frame, HarnessInputMessage::BlobRequest(request)
+        if matches!(&request.op, BlobOp::Close { read } if read.as_str() == "second"))
     ));
 }
 
@@ -971,10 +967,10 @@ fn image_availability_failure_does_not_generate() {
             .expect("request")
             .clone();
         runtime
-            .handle_image_artifact_result(
-                ArtifactResult {
+            .handle_image_blob_result(
+                BlobResult {
                     request_id,
-                    result: Err(ArtifactError::Permission),
+                    result: Err(BlobError::Permission),
                 },
                 handle,
             )
@@ -982,19 +978,19 @@ fn image_availability_failure_does_not_generate() {
         assert!(runtime.images.tools.calls.is_empty());
         assert!(runtime.worker_rx.try_recv().is_err());
     });
-    assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::ArtifactRequest(request) if request.op == ArtifactOp::Available)).count(), 1);
+    assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::BlobRequest(request) if request.op == BlobOp::Available)).count(), 1);
     assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::Emit(emit) if matches!(*emit.event, tau_proto::Event::ToolErrorReported(_)))).count(), 1);
 }
 
-/// Upload copies every original byte and reports only a canonical artifact
+/// Upload copies every original byte and reports only a canonical blob
 /// reference plus verified descriptor metadata.
 #[test]
 fn image_original_upload_returns_reference_without_path_or_inline_bytes() {
-    let original = vec![0x9b; tau_proto::ARTIFACT_CHUNK_BYTES + 7];
-    let descriptor = ArtifactDescriptor::from_bytes(
+    let original = vec![0x9b; tau_proto::BLOB_CHUNK_BYTES + 7];
+    let descriptor = BlobDescriptor::from_bytes(
         &original,
-        tau_proto::ArtifactIdentity::metadata(None, Some("image/png".into()))
-            .expect("valid PNG artifact identity"),
+        tau_proto::BlobIdentity::metadata(None, Some("image/png".into()))
+            .expect("valid PNG blob identity"),
     )
     .expect("descriptor");
     let frames = with_handle(|handle| {
@@ -1015,16 +1011,16 @@ fn image_original_upload_returns_reference_without_path_or_inline_bytes() {
             .generated(started().call_id, Err(GenerationError::Transport), handle)
             .expect("duplicate worker ignored without losing upload");
         for value in [
-            ArtifactValue::Upload {
+            BlobValue::Upload {
                 upload: "upload".parse().expect("upload"),
             },
-            ArtifactValue::Written {
-                next_offset: tau_proto::ARTIFACT_CHUNK_BYTES as u64,
+            BlobValue::Written {
+                next_offset: tau_proto::BLOB_CHUNK_BYTES as u64,
             },
-            ArtifactValue::Written {
+            BlobValue::Written {
                 next_offset: original.len() as u64,
             },
-            ArtifactValue::Descriptor(descriptor.clone()),
+            BlobValue::Descriptor(descriptor.clone()),
         ] {
             let request_id = runtime
                 .images
@@ -1035,8 +1031,8 @@ fn image_original_upload_returns_reference_without_path_or_inline_bytes() {
                 .expect("request")
                 .clone();
             runtime
-                .handle_image_artifact_result(
-                    ArtifactResult {
+                .handle_image_blob_result(
+                    BlobResult {
                         request_id,
                         result: Ok(value),
                     },
@@ -1049,8 +1045,8 @@ fn image_original_upload_returns_reference_without_path_or_inline_bytes() {
     let written: Vec<u8> = frames
         .iter()
         .filter_map(|frame| match frame {
-            HarnessInputMessage::ArtifactRequest(request) => match &request.op {
-                ArtifactOp::Write { bytes, .. } => Some(bytes.as_slice()),
+            HarnessInputMessage::BlobRequest(request) => match &request.op {
+                BlobOp::Write { bytes, .. } => Some(bytes.as_slice()),
                 _ => None,
             },
             _ => None,
@@ -1088,7 +1084,7 @@ fn image_original_upload_returns_reference_without_path_or_inline_bytes() {
     };
     assert_eq!(fields.len(), 3);
     assert!(fields.contains(&(
-        CborValue::Text("artifact".into()),
+        CborValue::Text("blob".into()),
         CborValue::Text(descriptor.key.to_string())
     )));
     assert!(
@@ -1103,19 +1099,19 @@ fn image_original_upload_returns_reference_without_path_or_inline_bytes() {
 #[test]
 fn image_cancellation_and_timeout_invalidate_late_publication() {
     for timeout in [false, true] {
-        let mut finalizing = ArtifactUpload::new(b"original".to_vec()).expect("upload");
+        let mut finalizing = BlobUpload::new(b"original".to_vec()).expect("upload");
         finalizing
-            .accept(ArtifactValue::Upload {
+            .accept(BlobValue::Upload {
                 upload: "finalizing".parse().expect("upload"),
             })
             .expect("begin");
         finalizing
-            .accept(ArtifactValue::Written { next_offset: 8 })
+            .accept(BlobValue::Written { next_offset: 8 })
             .expect("write");
         for phase in [
             Phase::Availability,
             Phase::Generating,
-            Phase::Uploading(ArtifactUpload::new(b"original".to_vec()).expect("upload")),
+            Phase::Uploading(BlobUpload::new(b"original".to_vec()).expect("upload")),
             Phase::Uploading(finalizing),
         ] {
             let frames = with_handle(|handle| {
@@ -1123,7 +1119,7 @@ fn image_cancellation_and_timeout_invalidate_late_publication() {
                 let call = call(phase);
                 let flag = Arc::clone(&call.cancel);
                 runtime.images.tools.calls.insert(started().call_id, call);
-                let request_id: ArtifactRequestId = "pending".parse().expect("request");
+                let request_id: BlobRequestId = "pending".parse().expect("request");
                 runtime
                     .images
                     .tools
@@ -1149,10 +1145,10 @@ fn image_cancellation_and_timeout_invalidate_late_publication() {
                     .generated(started().call_id, Ok(b"late original".to_vec()), handle)
                     .expect("late worker");
                 runtime
-                    .handle_image_artifact_result(
-                        ArtifactResult {
+                    .handle_image_blob_result(
+                        BlobResult {
                             request_id,
-                            result: Ok(ArtifactValue::Done),
+                            result: Ok(BlobValue::Done),
                         },
                         handle,
                     )
@@ -1181,10 +1177,10 @@ fn image_upload_failure_aborts_without_regeneration() {
             .generated(started().call_id, Ok(b"original".to_vec()), handle)
             .expect("generated");
         for value in [
-            Ok(ArtifactValue::Upload {
+            Ok(BlobValue::Upload {
                 upload: "failed-upload".parse().expect("upload"),
             }),
-            Err(ArtifactError::Permission),
+            Err(BlobError::Permission),
         ] {
             let request_id = runtime
                 .images
@@ -1195,8 +1191,8 @@ fn image_upload_failure_aborts_without_regeneration() {
                 .expect("request")
                 .clone();
             runtime
-                .handle_image_artifact_result(
-                    ArtifactResult {
+                .handle_image_blob_result(
+                    BlobResult {
                         request_id,
                         result: value,
                     },
@@ -1208,6 +1204,6 @@ fn image_upload_failure_aborts_without_regeneration() {
         assert!(runtime.images.tools.requests.is_empty());
         assert!(runtime.worker_rx.try_recv().is_err());
     });
-    assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::ArtifactRequest(request) if matches!(request.op, ArtifactOp::Abort { .. }))).count(), 1);
+    assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::BlobRequest(request) if matches!(request.op, BlobOp::Abort { .. }))).count(), 1);
     assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::Emit(emit) if matches!(*emit.event, tau_proto::Event::ToolErrorReported(_)))).count(), 1);
 }

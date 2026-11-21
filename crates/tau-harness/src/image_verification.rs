@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) use completed::ImageVerificationCompleted;
 pub(crate) use owner::ImageVerificationOwner;
-use tau_proto::{ArtifactError, ImageReference, ToolResult, ToolResultContentPart};
+use tau_proto::{BlobError, ImageReference, ToolResult, ToolResultContentPart};
 
-use crate::artifact_store::ArtifactStore;
+use crate::blob_store::BlobStore;
 
 /// Named worker cuts used by deterministic I/O/cancellation tests.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,7 +68,7 @@ pub(crate) struct ImageVerificationRequest {
 impl ImageVerificationRequest {
     /// Rejects malformed or overlarge requests without starting filesystem
     /// work.
-    pub(crate) fn validate_shape(&self) -> Result<(), ArtifactError> {
+    pub(crate) fn validate_shape(&self) -> Result<(), BlobError> {
         if let ImageVerificationTerminal::Tool(result) = &self.terminal
             && (result.tool_type != tau_proto::ToolType::Function
                 || result.kind != tau_proto::ToolResultKind::Final
@@ -77,15 +77,15 @@ impl ImageVerificationRequest {
                     [ToolResultContentPart::ImageReference(_)]
                 ))
         {
-            return Err(ArtifactError::Invalid);
+            return Err(BlobError::Invalid);
         }
         let references = self.terminal.references();
         if references.is_empty() {
-            return Err(ArtifactError::Invalid);
+            return Err(BlobError::Invalid);
         }
         for reference in references {
             tau_core::validate_provider_image_reference(reference)
-                .map_err(|_| ArtifactError::Invalid)?;
+                .map_err(|_| BlobError::Invalid)?;
         }
         Ok(())
     }
@@ -94,51 +94,47 @@ impl ImageVerificationRequest {
     /// custody. No scope or decoded bytes may escape into the completion queue.
     pub(crate) fn verify(
         &self,
-        store: &ArtifactStore,
+        store: &BlobStore,
         connection_live: &AtomicBool,
         cut: impl Fn(ImageVerificationCut),
-    ) -> Result<(), ArtifactError> {
+    ) -> Result<(), BlobError> {
         self.validate_shape()?;
         let alive = || self.live.load(Ordering::Acquire) && connection_live.load(Ordering::Acquire);
         if !alive() {
-            return Err(ArtifactError::Unavailable);
+            return Err(BlobError::Unavailable);
         }
         self.owner
             .lease
             .with_agent_io_guard(|agent_id| {
                 cut(ImageVerificationCut::Guarded);
                 if !alive() {
-                    return Err(ArtifactError::Unavailable);
+                    return Err(BlobError::Unavailable);
                 }
                 for reference in self.terminal.references() {
                     if !alive() {
-                        return Err(ArtifactError::Unavailable);
+                        return Err(BlobError::Unavailable);
                     }
-                    store.retain_checked_transcript_artifact(
-                        agent_id,
-                        &reference.blob,
-                        |bytes| {
-                            if !alive() {
-                                return Err(ArtifactError::Unavailable);
-                            }
-                            let mut image = reference.metadata_only_image();
-                            image.data = Arc::from(bytes);
-                            tau_core::validate_inline_provider_image(&image)
-                                .map_err(|_| ArtifactError::Invalid)?;
-                            cut(ImageVerificationCut::Validated);
-                            if !alive() {
-                                return Err(ArtifactError::Unavailable);
-                            }
-                            Ok(())
-                        },
-                    )?;
+                    store.retain_checked_transcript_blob(agent_id, &reference.blob, |bytes| {
+                        if !alive() {
+                            return Err(BlobError::Unavailable);
+                        }
+                        let mut image = reference.metadata_only_image();
+                        image.data = Arc::from(bytes);
+                        tau_core::validate_inline_provider_image(&image)
+                            .map_err(|_| BlobError::Invalid)?;
+                        cut(ImageVerificationCut::Validated);
+                        if !alive() {
+                            return Err(BlobError::Unavailable);
+                        }
+                        Ok(())
+                    })?;
                 }
                 cut(ImageVerificationCut::Retained);
                 if !alive() {
-                    return Err(ArtifactError::Unavailable);
+                    return Err(BlobError::Unavailable);
                 }
                 Ok(())
             })
-            .map_err(|_| ArtifactError::Unavailable)?
+            .map_err(|_| BlobError::Unavailable)?
     }
 }

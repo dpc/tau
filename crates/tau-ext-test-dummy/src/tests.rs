@@ -301,7 +301,7 @@ fn replayed_restart() -> HarnessOutputMessage {
 fn restart_config(mode: &str) -> HarnessOutputMessage {
     HarnessOutputMessage::Configure(Configure {
         purpose: tau_proto::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: None,
         tool_prefix: None,
         instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -320,7 +320,7 @@ fn restart_config(mode: &str) -> HarnessOutputMessage {
 fn typed_image_config() -> HarnessOutputMessage {
     HarnessOutputMessage::Configure(Configure {
         purpose: tau_proto::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: None,
         tool_prefix: None,
         instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -339,7 +339,7 @@ fn typed_image_config() -> HarnessOutputMessage {
 fn provider_context_raw_message_config() -> HarnessOutputMessage {
     HarnessOutputMessage::Configure(Configure {
         purpose: tau_proto::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: None,
         tool_prefix: None,
         instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -378,7 +378,7 @@ fn invoke_provider_context_raw_message() -> HarnessOutputMessage {
 fn release_config(socket_path: &std::path::Path, nonce: &str) -> HarnessOutputMessage {
     HarnessOutputMessage::Configure(Configure {
         purpose: tau_proto::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: None,
         tool_prefix: None,
         instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -407,7 +407,7 @@ fn release_config(socket_path: &std::path::Path, nonce: &str) -> HarnessOutputMe
 fn exit_once_config(marker_path: &std::path::Path) -> HarnessOutputMessage {
     HarnessOutputMessage::Configure(Configure {
         purpose: tau_proto::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: None,
         tool_prefix: None,
         instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -508,7 +508,7 @@ fn restart_input(input_frames: &[HarnessOutputMessage]) -> Vec<u8> {
         writer
             .write_message(&HarnessOutputMessage::Configure(Configure {
                 purpose: tau_proto::ConfigurePurpose::Runtime,
-                artifact_limits: Default::default(),
+                blob_limits: Default::default(),
                 harness_protocol_version: None,
                 tool_prefix: None,
                 instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -765,10 +765,10 @@ fn typed_image_mode_registers_and_returns_the_fixed_image() {
     );
 }
 
-/// Artifact cancellation before Begin acknowledges must close the late upload
+/// Blob cancellation before Begin acknowledges must close the late upload
 /// and emit exactly one cancellation, never a successful fixed-image result.
 #[test]
-fn typed_image_artifact_cancellation_retires_late_allocation() {
+fn typed_image_blob_cancellation_retires_late_allocation() {
     use std::io::BufReader;
     use std::net::Shutdown;
     let (worker, harness) = UnixStream::pair().expect("transport");
@@ -804,7 +804,7 @@ fn typed_image_artifact_cancellation_retires_late_allocation() {
                 agent_id: "agent-1".parse().expect("agent"),
                 originator: PromptOriginator::User,
                 invocation_policy: tau_proto::ToolInvocationPolicy {
-                    prepared_image_storage: tau_proto::PreparedImageStorage::Artifact,
+                    prepared_image_storage: tau_proto::PreparedImageStorage::Blob,
                     ..Default::default()
                 },
             },
@@ -813,8 +813,8 @@ fn typed_image_artifact_cancellation_retires_late_allocation() {
     writer.flush().expect("flush");
     let begin = loop {
         let frame = reader.read_message().expect("frame").expect("connected");
-        if let HarnessInputMessage::ArtifactRequest(request) = frame {
-            assert!(matches!(request.op, tau_proto::ArtifactOp::Begin { .. }));
+        if let HarnessInputMessage::BlobRequest(request) = frame {
+            assert!(matches!(request.op, tau_proto::BlobOp::Begin { .. }));
             break request;
         }
     };
@@ -832,10 +832,10 @@ fn typed_image_artifact_cancellation_retires_late_allocation() {
         }
     }
     writer
-        .write_message(&HarnessOutputMessage::ArtifactResult(Box::new(
-            tau_proto::ArtifactResult {
+        .write_message(&HarnessOutputMessage::BlobResult(Box::new(
+            tau_proto::BlobResult {
                 request_id: begin.request_id,
-                result: Ok(tau_proto::ArtifactValue::Upload {
+                result: Ok(tau_proto::BlobValue::Upload {
                     upload: "late-image-upload".parse().expect("upload"),
                 }),
             },
@@ -844,8 +844,8 @@ fn typed_image_artifact_cancellation_retires_late_allocation() {
     writer.flush().expect("flush allocation");
     loop {
         let frame = reader.read_message().expect("frame").expect("connected");
-        let aborted = matches!(&frame, HarnessInputMessage::ArtifactRequest(request)
-            if matches!(&request.op, tau_proto::ArtifactOp::Abort { upload } if upload.as_str() == "late-image-upload"));
+        let aborted = matches!(&frame, HarnessInputMessage::BlobRequest(request)
+            if matches!(&request.op, tau_proto::BlobOp::Abort { upload } if upload.as_str() == "late-image-upload"));
         observed.push(frame);
         if aborted {
             break;
@@ -1156,7 +1156,7 @@ fn exit_once_mode_configuration_fails_closed() {
     let missing = restart_config("exit_once_then_success");
     let relative = HarnessOutputMessage::Configure(Configure {
         purpose: tau_proto::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: None,
         tool_prefix: None,
         instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -1179,7 +1179,7 @@ fn exit_once_mode_configuration_fails_closed() {
     let extra_marker_path = unique_marker_path("exit-extra");
     let extra = HarnessOutputMessage::Configure(Configure {
         purpose: tau_proto::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: None,
         tool_prefix: None,
         instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -1195,7 +1195,7 @@ fn exit_once_mode_configuration_fails_closed() {
     });
     let release_extra = HarnessOutputMessage::Configure(Configure {
         purpose: tau_proto::ConfigurePurpose::Runtime,
-        artifact_limits: Default::default(),
+        blob_limits: Default::default(),
         harness_protocol_version: None,
         tool_prefix: None,
         instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -1412,7 +1412,7 @@ fn release_mode_requires_complete_configuration() {
         let frames = run_restart_frames(
             &[HarnessOutputMessage::Configure(Configure {
                 purpose: tau_proto::ConfigurePurpose::Runtime,
-                artifact_limits: Default::default(),
+                blob_limits: Default::default(),
                 harness_protocol_version: None,
                 tool_prefix: None,
                 instance_name: tau_proto::ExtensionName::parse("test-extension")
@@ -2253,7 +2253,7 @@ fn run_intercept(
     writer
         .write_message(&HarnessOutputMessage::Configure(Configure {
             purpose: tau_proto::ConfigurePurpose::Runtime,
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             harness_protocol_version: None,
             tool_prefix: None,
             instance_name: tau_proto::ExtensionName::parse("test-extension")

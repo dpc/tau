@@ -79,14 +79,23 @@ pub(crate) struct ConnectionEntry {
 
 impl ConnectionEntry {
     fn can_decode(&self, event: &tau_proto::Event) -> bool {
-        let minimum_minor = match event {
+        let needs_current_major = match event {
             tau_proto::Event::AgentTimerPresetsApplied(_)
-            | tau_proto::Event::AgentTimerPresetsAbandoned(_) => 1,
-            tau_proto::Event::AgentCompactionArchiveReady(_) => 4,
-            _ => return true,
+            | tau_proto::Event::AgentTimerPresetsAbandoned(_)
+            | tau_proto::Event::AgentCompactionArchiveReady(_) => true,
+            // Configured producers already passed same-major admission. UIs can
+            // attach across majors, but older decoders reject the blob policy.
+            tau_proto::Event::ToolStarted(started) => {
+                self.metadata.kind == ClientKind::Ui
+                    && started.invocation_policy.prepared_image_storage
+                        == tau_proto::PreparedImageStorage::Blob
+            }
+            _ => false,
         };
-        self.protocol_version
-            .is_some_and(|version| version.major == 28 && version.minor >= minimum_minor)
+        !needs_current_major
+            || self
+                .protocol_version
+                .is_some_and(|v| v.major == tau_proto::PROTOCOL_VERSION.major)
     }
 
     fn can_decode_message(&self, message: &HarnessOutputMessage) -> bool {

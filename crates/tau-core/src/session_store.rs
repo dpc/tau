@@ -279,6 +279,7 @@ pub struct PersistedSessionEvent {
     pub source: Option<PersistedEventSource>,
     /// Membership/fallback fact for an ordinary stream, or an execution fact
     /// for a restore stream.
+    #[serde(deserialize_with = "crate::journal_event::deserialize")]
     pub event: Event,
     /// Wall-clock micros since UNIX epoch when the event was appended.
     #[serde(default)]

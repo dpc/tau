@@ -1,4 +1,4 @@
-use tau_proto::ArtifactKey;
+use tau_proto::BlobKey;
 
 use super::super::command::Command;
 use super::*;
@@ -9,8 +9,8 @@ fn started_at() -> jiff::Timestamp {
     "2026-03-04T05:06:07.987Z".parse().expect("fixed time")
 }
 
-/// Uses a valid content address without depending on the artifact store.
-fn key() -> ArtifactKey {
+/// Uses a valid content address without depending on the blob store.
+fn key() -> BlobKey {
     "a".repeat(24).parse().expect("valid key")
 }
 
@@ -20,7 +20,7 @@ fn select(options: &str, bytes: &[u8]) -> Result<Selection, &'static str> {
     Selection::select(
         command.mode,
         bytes,
-        &tau_proto::ArtifactIdentity::LegacyPayload,
+        &tau_proto::BlobIdentity::LegacyPayload,
         started_at(),
     )
 }
@@ -164,7 +164,7 @@ fn recorded_media_names_only_generated_files() {
         (None, "image/png", b"%PDF-", format!("{BASENAME}.pdf")),
     ] {
         let identity =
-            tau_proto::ArtifactIdentity::metadata(filename.map(str::to_owned), Some(mime.into()))
+            tau_proto::BlobIdentity::metadata(filename.map(str::to_owned), Some(mime.into()))
                 .expect("verified metadata shape");
         let Selection::File(name) =
             Selection::select(Mode::File(None), bytes, &identity, started_at())
@@ -175,7 +175,7 @@ fn recorded_media_names_only_generated_files() {
         assert_eq!(name.as_str(), expected);
     }
 
-    let identity = tau_proto::ArtifactIdentity::metadata(None, Some("text/markdown".into()))
+    let identity = tau_proto::BlobIdentity::metadata(None, Some("text/markdown".into()))
         .expect("unnamed Markdown");
     for mode in [Mode::Auto, Mode::Raw(None)] {
         let Selection::Raw(media) =
@@ -195,7 +195,7 @@ fn directory_archives_use_metadata_and_standard_names() {
     let source = tempfile::tempdir().expect("directory fixture");
     std::fs::write(source.path().join("transcript.txt"), "private transcript")
         .expect("transcript fixture");
-    let bytes = tau_artifact::pack(source.path(), Default::default(), || false)
+    let bytes = tau_blob::pack(source.path(), Default::default(), || false)
         .expect("standard directory archive");
     for (basename, expected) in [
         (Some("transcripts"), "transcripts.tar.zst".to_owned()),
@@ -206,9 +206,9 @@ fn directory_archives_use_metadata_and_standard_names() {
         (Some("../unsafe"), format!("{BASENAME}.tar.zst")),
         (None, format!("{BASENAME}.tar.zst")),
     ] {
-        let identity = tau_proto::ArtifactIdentity::metadata(
+        let identity = tau_proto::BlobIdentity::metadata(
             basename.map(str::to_owned),
-            Some(tau_artifact::DIRECTORY_MIME.into()),
+            Some(tau_blob::DIRECTORY_MIME.into()),
         )
         .expect("directory identity");
         for options in ["", "--file"] {
@@ -239,7 +239,7 @@ fn directory_archives_use_metadata_and_standard_names() {
         assert_eq!(media.mime, "application/zstd");
     }
 
-    let file_identity = tau_proto::ArtifactIdentity::metadata(
+    let file_identity = tau_proto::BlobIdentity::metadata(
         Some("original.tar.zst".into()),
         Some("application/zstd".into()),
     )

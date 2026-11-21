@@ -1742,7 +1742,7 @@ impl Harness {
                         | HarnessInputMessage::InterceptReply(_)
                         | HarnessInputMessage::GetAgentPromptCreated(_)
                         | HarnessInputMessage::ProviderDebugCapture(_)
-                        | HarnessInputMessage::ArtifactRequest(_)
+                        | HarnessInputMessage::BlobRequest(_)
                         | HarnessInputMessage::BridgeReceiverRequest(_)
                         | HarnessInputMessage::MessageAcceptanceRequest(_)
                         | HarnessInputMessage::MessagePendingRequest(_)
@@ -1760,10 +1760,7 @@ impl Harness {
                     (HarnessInputMessage::Hello(_), ExtensionState::Spawning)
                         | (HarnessInputMessage::Disconnect(_), _)
                         | (HarnessInputMessage::Ready(_), ExtensionState::Handshaking)
-                        | (
-                            HarnessInputMessage::ArtifactRequest(_),
-                            ExtensionState::Ready,
-                        )
+                        | (HarnessInputMessage::BlobRequest(_), ExtensionState::Ready,)
                         | (
                             HarnessInputMessage::BridgeReceiverRequest(_),
                             ExtensionState::Ready,
@@ -2054,8 +2051,8 @@ impl Harness {
             HarnessInputMessage::MessagePendingRequest(request) => {
                 self.handle_message_pending_request(source_id, request, admission);
             }
-            HarnessInputMessage::ArtifactRequest(request) => {
-                self.handle_artifact_request(source_id, request, admission);
+            HarnessInputMessage::BlobRequest(request) => {
+                self.handle_blob_request(source_id, request, admission);
             }
             HarnessInputMessage::ProviderDebugCapture(capture) => {
                 self.handle_provider_debug_capture(source_id, capture);

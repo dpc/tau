@@ -1,11 +1,11 @@
-//! Generic standalone replacement admission through the shared artifact worker.
+//! Generic standalone replacement admission through the shared blob worker.
 
 use std::sync::mpsc;
 
 use super::super::dedup;
 use super::*;
-use crate::artifact_store::{ArtifactStore, put_fixture};
-use crate::artifact_worker::ArtifactWorker;
+use crate::blob_store::{BlobStore, put_fixture};
+use crate::blob_worker::BlobWorker;
 use crate::harness::harness_connection_id;
 use crate::image_verification::{ImageVerificationCompleted, ImageVerificationCut};
 
@@ -18,7 +18,7 @@ struct Fixture {
     /// Exact provider terminal.
     response: ProviderResponseFinished,
     /// Prepared object that is not part of the input transcript.
-    blob: tau_proto::ArtifactDescriptor,
+    blob: tau_proto::BlobDescriptor,
     /// Isolated state directory, removed last.
     _temp: TempDir,
 }
@@ -54,7 +54,7 @@ impl Fixture {
         let prompt = read_nth_prompt_created(&h, index);
         let bytes = dedup::encoded_test_png();
         let (_, blob) = put_fixture(
-            &mut ArtifactStore::new(&h.session_runtime.state_dir),
+            &mut BlobStore::new(&h.session_runtime.state_dir),
             "fixture/session",
             "fixture",
             &bytes,
@@ -134,7 +134,7 @@ impl Fixture {
         self.h
             .session_runtime
             .state_dir
-            .join("artifacts/transcript-roots")
+            .join("blobs/transcript-roots")
             .join(self.response.agent_id.as_str())
             .join("roots.json")
     }
@@ -220,7 +220,7 @@ fn compaction_images_verify_and_root_new_replacement_before_boundary() {
         })
         .expect("boundary");
     assert_eq!(boundary.replacement_window, f.response.output_items);
-    let mut store = ArtifactStore::new(&f.h.session_runtime.state_dir);
+    let mut store = BlobStore::new(&f.h.session_runtime.state_dir);
     store
         .cleanup(Some(Duration::from_secs(1)), 100)
         .expect("cleanup");
@@ -229,7 +229,7 @@ fn compaction_images_verify_and_root_new_replacement_before_boundary() {
             .execute(
                 "fixture/session",
                 "fixture",
-                tau_proto::ArtifactOp::Stat {
+                tau_proto::BlobOp::Stat {
                     key: f.blob.key.clone()
                 },
                 100
@@ -279,7 +279,7 @@ fn compaction_images_reject_mismatched_metadata_in_later_occurrence() {
 #[test]
 fn compaction_images_missing_object_is_a_safe_terminal_failure() {
     let mut f = Fixture::new();
-    ArtifactStore::new(&f.h.session_runtime.state_dir)
+    BlobStore::new(&f.h.session_runtime.state_dir)
         .cleanup(Some(Duration::from_secs(1)), 100)
         .expect("expire");
     f.report();
@@ -322,8 +322,8 @@ fn compaction_images_backpressure_retains_verified_terminal() {
     let mut f = Fixture::new();
     let validations = Arc::new(AtomicUsize::new(0));
     let observed = validations.clone();
-    f.h.runtime_io.artifacts = Some(
-        ArtifactWorker::start_with_image_hook(
+    f.h.runtime_io.blobs = Some(
+        BlobWorker::start_with_image_hook(
             &f.h.session_runtime.state_dir,
             f.h.runtime_io.tx.clone(),
             Arc::new(move |cut| {
@@ -557,12 +557,12 @@ fn compaction_images_preflight_rejects_overquota_window_without_io() {
         else {
             unreachable!()
         };
-        image.blob.size = tau_proto::ArtifactSize::new(8 * 1024 * 1024).expect("size");
+        image.blob.size = tau_proto::BlobSize::new(8 * 1024 * 1024).expect("size");
         f.response.output_items.extend(round);
     }
     f.report();
     assert_eq!(f.boundaries(), 0);
-    assert!(f.h.runtime_io.artifacts.is_none());
+    assert!(f.h.runtime_io.blobs.is_none());
     assert!(!f.roots().exists());
     assert!(event_log_contains_any_source(&f.h, |event| matches!(
         event,
@@ -584,8 +584,8 @@ impl Pause {
         let (reached_tx, reached) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         let release_rx = Mutex::new(release_rx);
-        h.runtime_io.artifacts = Some(
-            ArtifactWorker::start_with_image_hook(
+        h.runtime_io.blobs = Some(
+            BlobWorker::start_with_image_hook(
                 &h.session_runtime.state_dir,
                 h.runtime_io.tx.clone(),
                 Arc::new(move |cut| {

@@ -1,11 +1,11 @@
-//! Artifact responses cross the real provider loop before actual adapter
+//! Blob responses cross the real provider loop before actual adapter
 //! egress.
 
 use super::*;
 use crate::image_resolution::tests as images;
 
 /// A closed image round reaches Chat with resolved bytes. A malformed trigger
-/// fails before Artifact RPC or HTTP work.
+/// fails before Blob RPC or HTTP work.
 #[test]
 fn chat_summary_checks_trigger_before_private_image_resolution() {
     use std::io::BufRead as _;
@@ -97,7 +97,7 @@ fn chat_summary_checks_trigger_before_private_image_resolution() {
         });
         finite_attempt::execute_first_on(&input, &output, request.clone());
         let mut seen = HashSet::new();
-        let frames = drive_artifacts(&input, &output, &mut seen, |frames| {
+        let frames = drive_blobs(&input, &output, &mut seen, |frames| {
             frames.iter().any(|frame| {
                 matches!(
                     input_event(frame),
@@ -184,10 +184,10 @@ fn push(input: &BlockingInput, message: HarnessOutputMessage) {
 
 /// Answers exact request IDs through the real SDK input reader until a terminal
 /// condition is observable. No competing protocol reader is introduced.
-fn drive_artifacts(
+fn drive_blobs(
     input: &BlockingInput,
     output: &SharedWriter,
-    seen: &mut HashSet<tau_proto::ArtifactRequestId>,
+    seen: &mut HashSet<tau_proto::BlobRequestId>,
     done: impl Fn(&[HarnessInputMessage]) -> bool,
 ) -> Vec<HarnessInputMessage> {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -195,14 +195,14 @@ fn drive_artifacts(
         let bytes = output.bytes();
         if let Some(frames) = try_decode_frames(&bytes) {
             for frame in &frames {
-                if let HarnessInputMessage::ArtifactRequest(request) = frame
+                if let HarnessInputMessage::BlobRequest(request) = frame
                     && seen.insert(request.request_id.clone())
                 {
                     push(
                         input,
-                        HarnessOutputMessage::ArtifactResult(Box::new(tau_proto::ArtifactResult {
+                        HarnessOutputMessage::BlobResult(Box::new(tau_proto::BlobResult {
                             request_id: request.request_id.clone(),
-                            result: images::artifact_reply(&request.op, &images::png()),
+                            result: images::blob_reply(&request.op, &images::png()),
                         })),
                     );
                 }
@@ -335,7 +335,7 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
         });
         finite_attempt::execute_first_on(&input, &output, request);
         let mut seen = HashSet::new();
-        let frames = drive_artifacts(&input, &output, &mut seen, |frames| {
+        let frames = drive_blobs(&input, &output, &mut seen, |frames| {
             frames.iter().any(|frame| {
                 matches!(
                     input_event(frame),
@@ -358,7 +358,7 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
                     }),
                 ),
             );
-            let frames = drive_artifacts(&input, &output, &mut seen, |frames| {
+            let frames = drive_blobs(&input, &output, &mut seen, |frames| {
                 frames.iter().any(|frame| {
                     matches!(
                         input_event(frame),

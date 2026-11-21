@@ -160,7 +160,7 @@ fn retry_fixture() -> (
         output_length_continuation: None,
     };
     let started = tau_proto::AgentPromptStarted {
-        compaction_recall_artifact: None,
+        compaction_recall_blob: None,
         agent_prompt_id: prompt_id.clone(),
         agent_id: agent_id.clone(),
         session_id: "retry-session".parse().expect("session"),

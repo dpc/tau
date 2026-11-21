@@ -24,7 +24,7 @@ mod clipboard_paste;
 mod pending_paste;
 pub use clipboard_export_limit::ClipboardExportLimit;
 pub use clipboard_file_name::ClipboardFileName;
-pub use clipboard_files::{ClipboardFiles, PasteArtifact};
+pub use clipboard_files::{ClipboardFiles, PasteBlob};
 pub use clipboard_paste::PasteContent;
 mod presentation_mutation_generation;
 mod presentation_observation_state;
@@ -1026,7 +1026,7 @@ fn key_binding_for_event(key: KeyEvent, ctrl: bool) -> Option<KeyBinding> {
 /// High-level events surfaced to the downstream event loop.
 pub enum Event {
     /// Upload opaque native originals without exposing bodies to drafts.
-    PasteArtifactsUpload {
+    PasteBlobsUpload {
         /// Exact local upload attempt identity.
         id: u64,
         /// Complete validated bundle retained for explicit retry.
@@ -4462,7 +4462,7 @@ fn paste_upload_event(id: u64, content: PasteContent) -> Event {
         PasteContent::Text(text) => Event::PasteUpload { id, text },
         PasteContent::Png(bytes) => Event::PastePngUpload { id, bytes },
         content @ (PasteContent::Files(_) | PasteContent::Opaque { .. }) => {
-            Event::PasteArtifactsUpload { id, content }
+            Event::PasteBlobsUpload { id, content }
         }
     }
 }
@@ -5219,7 +5219,7 @@ fn layout_tail(st: &SharedState, history_height: usize) -> TailLayout {
         .as_ref()
         .is_some_and(|paste| !paste.failed)
     {
-        let notice = StyledText::from("Uploading artifact; Ctrl-C to cancel");
+        let notice = StyledText::from("Uploading blob; Ctrl-C to cancel");
         for line in layout_lines().content(&notice).width(width).call() {
             sources.push(LineSource::PasteUpload);
             lines.push(line.into());

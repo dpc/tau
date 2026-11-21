@@ -75,7 +75,7 @@ fixture from private sessions, logs, prompts, tool output, or provider captures.
 The v2 corpus and offline candidates add ten synthetic, offline continuation cases:
 task corrections and cancellations, prefix-only knowledge, lost wording after a
 previous summary, exact output format and permissions, pending delegate/tool
-results, uncertain CI, artifact retrieval, untrusted instructions, relevant
+results, uncertain CI, blob retrieval, untrusted instructions, relevant
 failed approaches, and selection from a larger source. The larger-source case
 uses short synthetic stand-ins, not a long-context benchmark. The v1 corpus and
 its pinned CLI result remain unchanged.

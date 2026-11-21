@@ -4,17 +4,17 @@
 
 `export` reads a regular file or encodes a directory off the protocol loop under
 the same remembered workdir authority, then the main loop drives one typed
-Artifact upload operation at a time. `import` drives a verified typed download on
+Blob upload operation at a time. `import` drives a verified typed download on
 that loop and hands the completed bounded bytes to a shell worker, which creates
 an original-basename mode-0600 file inside a fresh mode-0700 private parent, a
 generic private fallback file, or validates and extracts a standard tar+zstd
-directory archive on the shell host. `tau-artifact` owns the directory codec.
+directory archive on the shell host. `tau-blob` owns the directory codec.
 Verified immutable directory MIME selects extraction. Ordinary archive file
 exports remain files even when their bytes match a directory export.
 Export binds filename and effective MIME before upload and returns only kind and
 reference. Import returns recorded MIME after identity verification. File kind
 and exposed path are independent of private-parent cleanup ownership.
-Exact request correlation and complete Artifact
+Exact request correlation and complete Blob
 frame validation precede transfer-state acceptance; cancellation submits
 Abort/Close best-effort and suppresses the normal tool result.
 Verified originals waiting for or executing temp-file writes share a separate
@@ -26,7 +26,7 @@ shutdown and attempt best-effort removal of unreported files and directory
 trees; removal may fail.
 
 Image inspection is not shell-owned. `std-utils` consumes stored originals by
-canonical artifact reference, so no-shell roles can inspect an already-permitted artifact
+canonical blob reference, so no-shell roles can inspect an already-permitted blob
 without inheriting workdir, import, or local filesystem authority.
 
 ## Per-agent instance workdir metadata

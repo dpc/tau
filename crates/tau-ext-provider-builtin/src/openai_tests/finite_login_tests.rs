@@ -77,7 +77,7 @@ fn configured_instance_reaches_finite_missing_login_report() {
         let mut runtime = finite_attempt::FiniteProvider::start_with_configuration(
             vec![HarnessOutputMessage::Configure(tau_proto::Configure {
                 purpose: tau_proto::ConfigurePurpose::Runtime,
-                artifact_limits: Default::default(),
+                blob_limits: Default::default(),
                 harness_protocol_version: None,
                 tool_prefix: None,
                 config: tau_proto::CborValue::Map(Vec::new()),

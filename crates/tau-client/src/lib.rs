@@ -19,10 +19,10 @@
 //! structural identifiers automatically. Raw [`ClientHandle::send`] and
 //! [`ClientHandle::emit`] are wire-level APIs and never rewrite names.
 
-mod artifact_client;
-mod artifact_download;
-mod artifact_media;
-mod artifact_upload;
+mod blob_client;
+mod blob_download;
+mod blob_media;
+mod blob_upload;
 mod bridge_receiver;
 // Exercise the build helper in ordinary test binaries so coverage includes it.
 #[cfg(any(feature = "build", test))]
@@ -53,10 +53,10 @@ mod tool_name_scope;
 mod tool_terminal_outcome;
 mod writer_thread;
 
-pub use artifact_client::ArtifactClient;
-pub use artifact_download::ArtifactDownload;
-pub use artifact_media::{ArtifactMedia, artifact_signature};
-pub use artifact_upload::ArtifactUpload;
+pub use blob_client::BlobClient;
+pub use blob_download::BlobDownload;
+pub use blob_media::{BlobMedia, blob_signature};
+pub use blob_upload::BlobUpload;
 pub use bridge_receiver::{BridgeReceiverClient, BridgeReceiverConfig, BridgeReceiverSnapshot};
 pub use builder::ExtensionBuilder;
 pub use client_error::{ClientError, ClientResult};

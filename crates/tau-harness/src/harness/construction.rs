@@ -425,7 +425,7 @@ impl Harness {
             crate::retention_cleanup::RetentionCleanup {
                 harness_tx: tx.clone(),
                 memory_only: storage_mode.is_memory_only(),
-                artifact_retention: harness_settings.artifact_retention(),
+                blob_retention: harness_settings.blob_retention(),
                 state_dir: state_dir.clone(),
                 sessions_dir: sessions_dir.clone(),
                 session_persistence: storage_mode.session_persistence(),
@@ -443,7 +443,7 @@ impl Harness {
         );
         let mut harness = Self::from_base_parts(HarnessBaseParts {
             runtime_io: RuntimeIoState {
-                artifacts: None,
+                blobs: None,
                 tx,
                 rx,
                 component_ingress_tx,
@@ -961,10 +961,7 @@ impl Harness {
             crate::retention_cleanup::RetentionCleanup {
                 harness_tx: harness.runtime_io.tx.clone(),
                 memory_only: storage_mode.is_memory_only(),
-                artifact_retention: harness
-                    .config
-                    .accepted_harness_settings
-                    .artifact_retention(),
+                blob_retention: harness.config.accepted_harness_settings.blob_retention(),
                 state_dir: retention_state_dir,
                 sessions_dir: sessions_dir.clone(),
                 session_persistence: storage_mode.session_persistence(),
@@ -1142,7 +1139,7 @@ impl Harness {
             .collect();
         Ok(Self::from_base_parts(HarnessBaseParts {
             runtime_io: RuntimeIoState {
-                artifacts: None,
+                blobs: None,
                 tx,
                 rx,
                 component_ingress_tx,

@@ -2704,11 +2704,11 @@ impl Harness {
                 .any(tau_proto::ToolResultContentPart::is_image_reference);
             let validation = if has_provider_image && !allows_provider_image {
                 Err("the originating tool is not authorized for image output".to_owned())
-            } else if has_reference && image_storage != tau_proto::PreparedImageStorage::Artifact {
+            } else if has_reference && image_storage != tau_proto::PreparedImageStorage::Blob {
                 Err("prepared image references are not enabled for this invocation".to_owned())
             } else if has_provider_image
                 && !has_reference
-                && image_storage == tau_proto::PreparedImageStorage::Artifact
+                && image_storage == tau_proto::PreparedImageStorage::Blob
             {
                 Err("this invocation requires prepared image references".to_owned())
             } else if has_reference && result.kind != ToolResultKind::Final {

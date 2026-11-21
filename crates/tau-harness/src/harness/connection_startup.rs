@@ -592,13 +592,13 @@ impl Harness {
             HarnessCommand::RecallCompleted(completed) => {
                 self.complete_compaction_recall(*completed);
             }
-            HarnessCommand::ArtifactCompleted(command) => {
-                self.send_artifact_result(&command.connection, command.result);
+            HarnessCommand::BlobCompleted(command) => {
+                self.send_blob_result(&command.connection, command.result);
             }
             HarnessCommand::ImageVerificationCompleted(completed) => {
                 self.complete_image_admission(*completed);
             }
-            HarnessCommand::ArtifactCleanupCorruption(report) => {
+            HarnessCommand::BlobCleanupCorruption(report) => {
                 self.emit_notice(
                     tau_proto::notice_kind::HARNESS_INTERNAL_WARNING,
                     tau_proto::NoticeLevel::Warning,

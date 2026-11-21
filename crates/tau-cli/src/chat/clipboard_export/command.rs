@@ -1,14 +1,14 @@
 //! Clipboard intent, validated before reserving terminal authority.
 
 use tau_cli_term::ClipboardFileName;
-use tau_proto::ArtifactKey;
+use tau_proto::BlobKey;
 
 const USAGE: &str = "usage: :blob export clipboard KEY [--raw [--mime TYPE/SUBTYPE[;charset=TOKEN]] | --mime TYPE/SUBTYPE[;charset=TOKEN] | --file [--name BASENAME]]";
 
 /// One validated invocation; raw MIME and file intent are mutually exclusive.
 pub(super) struct Command {
-    /// Fixed-width public identity of the original artifact.
-    pub(super) key: ArtifactKey,
+    /// Fixed-width public identity of the original blob.
+    pub(super) key: BlobKey,
     /// User intent, resolved against verified bytes rather than catalog hints.
     pub(super) mode: Mode,
 }
@@ -27,8 +27,9 @@ impl Command {
     /// Parses the fixed grammar, including a single- or double-quoted basename.
     pub(super) fn parse(args: &str) -> Result<Self, &'static str> {
         let (key, rest) = word(args);
-        let key = tau_proto::parse_artifact_reference(key)
-            .map_err(|_| "Expected a 24-lowercase-hex-digit artifact key, tau-artifact:KEY, or <tau-artifact:KEY>")?;
+        let key = tau_proto::parse_blob_reference(key).map_err(
+            |_| "Expected a 24-lowercase-hex-digit blob key, tau-blob:KEY, or <tau-blob:KEY>",
+        )?;
         let (option, rest) = word(rest);
         let mut command = Self {
             key,
@@ -54,7 +55,7 @@ impl Command {
                 if mime.is_empty() || !tail.is_empty() {
                     return Err(USAGE);
                 }
-                tau_client::ArtifactMedia::select(&[], Some(mime))?;
+                tau_client::BlobMedia::select(&[], Some(mime))?;
                 command.mode = Mode::Raw(Some(mime.to_owned()));
             }
             "--file" => {

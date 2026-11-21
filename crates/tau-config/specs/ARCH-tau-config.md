@@ -1,11 +1,11 @@
 # ARCH-tau-config: tau-config architecture
 
-`artifact_retention` is an independent nullable startup policy using the existing
+`blob_retention` is an independent nullable startup policy using the existing
 retention-duration grammar. Its built-in default is `null`, and session/agent
 retention cannot delete shared original bytes. The cross-component contract is
-[SPEC-shared-artifacts](../../../specs/SPEC-shared-artifacts.md).
+[SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md).
 
-`artifact_limits.stored_bytes` and `expanded_bytes` define independent startup
+`blob_limits.stored_bytes` and `expanded_bytes` define independent startup
 limits in integer bytes. Each defaults to 32 MiB and has a validated 512 MiB ceiling.
 They do not configure transport frame size and have no message-size ratio rule.
 

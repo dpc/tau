@@ -2378,8 +2378,8 @@ fn assert_finished_report_live_delivery_clears_image_payload(referenced: bool) {
         };
         result.provider_content = vec![tau_proto::ToolResultContentPart::ImageReference(
             tau_proto::ImageReference {
-                blob: tau_proto::ArtifactDescriptor::new(
-                    tau_proto::ArtifactKey::parse(key.clone()).expect("key"),
+                blob: tau_proto::BlobDescriptor::new(
+                    tau_proto::BlobKey::parse(key.clone()).expect("key"),
                     3,
                 )
                 .expect("descriptor"),

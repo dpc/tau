@@ -8,7 +8,7 @@ mod tests;
 pub(super) struct PendingPaste {
     /// Unique attempt identity; stale completions cannot edit a later draft.
     pub(super) id: u64,
-    /// Completed source retained for explicit artifact-upload retry after
+    /// Completed source retained for explicit blob-upload retry after
     /// failure.
     pub(super) content: crate::PasteContent,
     /// Only a failed attempt accepts Enter as an explicit retry.

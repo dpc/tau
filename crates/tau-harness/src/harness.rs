@@ -1673,7 +1673,7 @@ mod agent_registry;
 mod agent_runtime_state;
 mod agent_watch;
 mod agent_watch_provider_deliveries;
-mod artifact_requests;
+mod blob_requests;
 mod bridge_receiver;
 mod cli_messaging;
 mod compaction_effectiveness;
@@ -3535,8 +3535,8 @@ impl Harness {
                 self.handle_cli_message(client_id, request, received_at);
                 Ok(ClientMessageDisposition::Continue)
             }
-            HarnessInputMessage::ArtifactRequest(request) => {
-                self.handle_ui_artifact_request(client_id, request);
+            HarnessInputMessage::BlobRequest(request) => {
+                self.handle_ui_blob_request(client_id, request);
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::MessageAcceptanceRequest(_)

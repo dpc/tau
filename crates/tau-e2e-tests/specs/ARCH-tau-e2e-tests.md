@@ -9,7 +9,7 @@ code is replaced or configured specially. The closed mechanics are governed by
 `tau-e2e-tests` contains three deliberately separate fixture families.
 
 The production-provider family also exercises prepared-image storage with the
-real utility entrypoint and Artifact channel. Its three-request loopback script
+real utility entrypoint and Blob channel. Its three-request loopback script
 covers live tool continuation and a fresh provider after clean harness restart;
 an ephemeral-agent companion retains inline output. Only offline fixture-owned
 canonical objects are removed for the reduced old-GC fallback oracle.

@@ -77,7 +77,7 @@ or external pins match them.
    `harness.d` drop-ins, Nix history, referenced secret files, environment
    variables, or execute referenced commands to inspect their output; do not
    copy raw config into logs, tickets,
-   review requests, or temporary shared artifacts. Inspect paths and values
+   review requests, or temporary shared blobs. Inspect paths and values
    for names, usernames, home paths, private project names, addresses,
    endpoints, credentials, tokens, and other personal or security-sensitive
    details. Distinguish harmless example placeholders and declared secret
@@ -95,7 +95,7 @@ or external pins match them.
    (for example `/home/example/projects/example-project`, `bot@example.org`,
    or `https://service.example.org`), preserving the configuration semantics.
    Never record the original private values in this skill, logs, history, or
-   shared artifacts. Omit credential, token, and secret values; declared
+   shared blobs. Omit credential, token, and secret values; declared
    secret names may remain. This authorization does not cover ambiguous or
    unexpected sensitive content: if its safety is uncertain,
    **stop the release immediately** and ask the owner to clean the source or

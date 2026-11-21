@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
-use crate::artifact_worker::ArtifactWorker;
+use crate::blob_worker::BlobWorker;
 use crate::image_verification::{
     ImageVerificationCompleted, ImageVerificationOwner, ImageVerificationRequest,
     ImageVerificationTerminal,
@@ -101,7 +101,7 @@ impl Harness {
             && let ToolRouteTarget::Extension(source) = target
             && self.image_verification_owner(cid, source).is_some()
         {
-            tau_proto::PreparedImageStorage::Artifact
+            tau_proto::PreparedImageStorage::Blob
         } else {
             tau_proto::PreparedImageStorage::Inline
         }
@@ -178,7 +178,7 @@ impl Harness {
                 .get(call_id)
                 .is_some_and(|tool| {
                     tool.allows_provider_image
-                        && tool.image_storage == tau_proto::PreparedImageStorage::Artifact
+                        && tool.image_storage == tau_proto::PreparedImageStorage::Blob
                 })
         {
             return false;
@@ -221,18 +221,18 @@ impl Harness {
             live: Arc::clone(&live),
         };
         let admitted = (|| {
-            if self.runtime_io.artifacts.is_none() {
-                self.runtime_io.artifacts = Some(ArtifactWorker::start_with_limit(
+            if self.runtime_io.blobs.is_none() {
+                self.runtime_io.blobs = Some(BlobWorker::start_with_limit(
                     &self.session_runtime.state_dir,
                     self.runtime_io.tx.clone(),
                     self.config
                         .accepted_harness_settings
-                        .artifact_limits
+                        .blob_limits
                         .stored_bytes,
                 )?);
             }
             self.runtime_io
-                .artifacts
+                .blobs
                 .as_mut()
                 .expect("worker initialized")
                 .submit_image(request)
@@ -428,17 +428,15 @@ fn image_admission_error(result: &ToolResult, message: &str) -> ToolError {
 }
 
 /// Closed categories preserve useful diagnostics without fetchable authority.
-fn image_admission_failure_message(error: tau_proto::ArtifactError) -> &'static str {
+fn image_admission_failure_message(error: tau_proto::BlobError) -> &'static str {
     match error {
-        tau_proto::ArtifactError::Busy => "prepared image storage is busy",
-        tau_proto::ArtifactError::Integrity => "prepared image failed size or digest verification",
-        tau_proto::ArtifactError::Invalid => {
-            "prepared image media or retention metadata was rejected"
-        }
-        tau_proto::ArtifactError::Io => "prepared image storage I/O failed",
-        tau_proto::ArtifactError::Unavailable
-        | tau_proto::ArtifactError::Permission
-        | tau_proto::ArtifactError::SessionMismatch => {
+        tau_proto::BlobError::Busy => "prepared image storage is busy",
+        tau_proto::BlobError::Integrity => "prepared image failed size or digest verification",
+        tau_proto::BlobError::Invalid => "prepared image media or retention metadata was rejected",
+        tau_proto::BlobError::Io => "prepared image storage I/O failed",
+        tau_proto::BlobError::Unavailable
+        | tau_proto::BlobError::Permission
+        | tau_proto::BlobError::SessionMismatch => {
             "prepared image or durable transcript is unavailable"
         }
     }

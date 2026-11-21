@@ -10,7 +10,7 @@ limit before opening or mutating the journal.
 Typed image validation keeps inline history's full media checks. Prepared-image
 references receive pure metadata and logical-occurrence quota checks; runtime
 admission must verify actual bytes and establish durable protection before
-publishing them. Core neither accesses the artifact filesystem nor infers media
+publishing them. Core neither accesses the blob filesystem nor infers media
 safety from a digest. Reference emission is currently disabled.
 
 Startup retention uses a strict `SessionRetentionReferences` projection. It
@@ -144,9 +144,9 @@ physical exclusion until its I/O unwinds, then drops custody before signalling
 drain or returning a completion. Callers bound scopes with their worker admission
 permits and revalidate exact lease/runtime ownership before canonical publication.
 Guarded work must not wait for the semantic worker, main-loop callbacks, extension
-RPC or completion consumption. Agent exclusion precedes the Artifact store lock.
+RPC or completion consumption. Agent exclusion precedes the Blob store lock.
 Referenced tool-image and generic standalone replacement admission use this
-scope on the artifact worker before canonical publication. Production policy
+scope on the blob worker before canonical publication. Production policy
 requires this authority before selecting durable references.
 
 Managed agent projections separate authoritative trees and exact live-query facts

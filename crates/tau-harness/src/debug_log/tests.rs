@@ -244,8 +244,8 @@ fn debug_binary_events(data: Vec<u8>) -> Vec<Event> {
 fn referenced_images_never_expose_keys_in_debug_projections() {
     let key = "ab".repeat(12);
     let content = tau_proto::ToolResultContentPart::ImageReference(tau_proto::ImageReference {
-        blob: tau_proto::ArtifactDescriptor::new(
-            tau_proto::ArtifactKey::parse(key.clone()).expect("key"),
+        blob: tau_proto::BlobDescriptor::new(
+            tau_proto::BlobKey::parse(key.clone()).expect("key"),
             0,
         )
         .expect("descriptor"),

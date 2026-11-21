@@ -3,7 +3,7 @@
 ## Referenced image inputs
 
 The provider receives typed image descriptors over configured local-extension
-IPC and fetches them only through the existing known-key Artifact API. Its
+IPC and fetches them only through the existing known-key Blob API. Its
 process-local cache holds private digest-verified encoded bytes, never tokens or
 decoded rasters. Each use independently validates exact size, MIME and decoded
 dimensions before model submission; a cache hit does not establish durable-store
@@ -14,7 +14,7 @@ Cache residency, active transfers, RPC correlation and consuming-request
 materialization have independent finite bounds described in
 [ARCH-tau-ext-provider-builtin](specs/ARCH-tau-ext-provider-builtin.md).
 Internal waits use completion/cancellation notifications and real deadlines;
-only external Artifact Busy uses bounded backoff because that API provides no
+only external Blob Busy uses bounded backoff because that API provides no
 capacity notification. Canceled Open replies retain best-effort Close authority
 even after a successful channel send; the server's fixed read expiry covers
 lost responses or failed cleanup. Shutdown revokes worker endpoints and evicts
@@ -311,7 +311,7 @@ refresh-terminal acceptance.
 
 Image generation, enabled by default unless its ChatGPT profile opts out, uses
 only the selected profile's credentials.
-With ordered edit attachments, Tau sends the named original artifact bytes,
+With ordered edit attachments, Tau sends the named original blob bytes,
 including embedded metadata, to that same remote account. Hash possession
 does not establish provenance or permission to disclose. Known-key downloads
 verify exact size/digest and acknowledged Close before dispatch; the worker
@@ -320,15 +320,15 @@ scan history, fetch external URLs or upload files to OpenAI. Missing, expired,
 corrupt, animated or over-budget inputs fail without generation fallback.
 Canceled pending Opens keep bounded late-Close authority, and canceled workers
 retain finite admission slots until completion.
-An authenticated Available artifact reply must precede the paid effect. The
+An authenticated Available blob reply must precede the paid effect. The
 fixed subscription endpoint and `gpt-image-2` model never fall back to another
 account, an API key, or another generation attempt. Quota, authentication,
 transport and storage failures do not retry. Response bytes and PNG decoding are
-bounded; output original bytes cross only the backend response and typed artifact
+bounded; output original bytes cross only the backend response and typed blob
 upload, not ordinary tool-result payloads, transcripts, or diagnostic logs.
 The result contains only a hash key, size and MIME type. Shared originals retain
-the artifact store's session-independent lifetime, including ephemeral sessions.
+the blob store's session-independent lifetime, including ephemeral sessions.
 Cancellation and timeout stop local waiting without proving remote work stopped;
-a race with artifact finalization may leave an unreferenced original. This is a
+a race with blob finalization may leave an unreferenced original. This is a
 reliability boundary under trusted configured-extension IPC, not hostile local
 process isolation.

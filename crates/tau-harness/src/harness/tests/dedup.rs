@@ -115,8 +115,8 @@ fn typed_image_result_intake_fails_closed_before_success_and_retains_authorized_
                 .expect("inline fixture");
             result.provider_content = vec![tau_proto::ToolResultContentPart::ImageReference(
                 tau_proto::ImageReference {
-                    blob: tau_proto::ArtifactDescriptor::new(
-                        tau_proto::ArtifactKey::from_digest(
+                    blob: tau_proto::BlobDescriptor::new(
+                        tau_proto::BlobKey::from_digest(
                             blake3::hash(&image.data).to_hex().as_ref(),
                         )
                         .expect("key"),
@@ -173,7 +173,7 @@ fn typed_image_result_intake_fails_closed_before_success_and_retains_authorized_
                 .contains_key(call_id)
         );
     }
-    assert!(!td.path().join("state/artifacts/transcript-roots").exists());
+    assert!(!td.path().join("state/blobs/transcript-roots").exists());
 
     let valid_bytes = encoded_test_png();
     track_image_call(&mut h, &cid, "image-valid", true);

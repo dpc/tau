@@ -12,7 +12,7 @@ use tau_core::{AgentPersistenceMode, SessionPersistenceMode};
 use tau_proto::SessionId;
 
 use crate::agent_cleanup::AgentCleanupSummary;
-use crate::artifact_store::ArtifactStore;
+use crate::blob_store::BlobStore;
 use crate::diagnostic_cleanup::DiagnosticCleanupSummary;
 use crate::event::{HarnessCommand, HarnessEvent};
 use crate::session_cleanup::SessionCleanupSummary;
@@ -23,10 +23,10 @@ pub(crate) struct RetentionCleanup {
     /// Central harness event channel used for visible nonfatal warnings.
     pub(crate) harness_tx: Sender<HarnessEvent>,
     /// Actual harness storage boundary; ephemeral sessions still allow
-    /// artifacts.
+    /// blobs.
     pub(crate) memory_only: bool,
-    /// Independent original-byte artifact age policy.
-    pub(crate) artifact_retention: Option<Duration>,
+    /// Independent original-byte blob age policy.
+    pub(crate) blob_retention: Option<Duration>,
     /// Tau state root containing the global agent store.
     pub(crate) state_dir: PathBuf,
     /// Canonical durable session root.
@@ -64,21 +64,21 @@ pub(crate) fn spawn_retention_cleanup(cleanup: RetentionCleanup) {
 
 fn run_retention_cleanup(cleanup: RetentionCleanup, now: SystemTime) {
     if !cleanup.memory_only {
-        let store = ArtifactStore::new(&cleanup.state_dir);
+        let store = BlobStore::new(&cleanup.state_dir);
         let seconds = now
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let report = store.cleanup_reporting(cleanup.artifact_retention, seconds);
+        let report = store.cleanup_reporting(cleanup.blob_retention, seconds);
         match report.result() {
-            Ok(()) | Err(tau_proto::ArtifactError::Busy) => {}
+            Ok(()) | Err(tau_proto::BlobError::Busy) => {}
             Err(error) => {
                 tracing::warn!(target: "tau_harness::retention_cleanup", %error, "{report}")
             }
         }
         if report.has_findings() {
             let _ = cleanup.harness_tx.send(HarnessEvent::Command(
-                HarnessCommand::ArtifactCleanupCorruption(report),
+                HarnessCommand::BlobCleanupCorruption(report),
             ));
         }
     }

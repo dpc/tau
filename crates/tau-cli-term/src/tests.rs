@@ -8,7 +8,7 @@ use crate::completion::CompletionRuleKind;
 
 const TEST_PROMPT_HISTORY_MAX_BYTES: usize = 64 * 1024;
 
-/// Display abbreviations must never shorten the executable artifact key.
+/// Display abbreviations must never shorten the executable blob key.
 #[test]
 fn argument_completion_display_label_preserves_full_insertion() {
     let data = CompletionData::new();

@@ -41,5 +41,5 @@ field retains the whole explicit record, not just `.data(...)`.
 `OutputRetention` describes omission from one identified rendering and an optional
 save attempt. Counts use rendered UTF-8 bytes, not raw process-stream bytes.
 No save attempt, an unavailable save and an available local `SavedOutput` are distinct.
-An available path is an ephemeral producer-owned spool, not an artifact-store key;
+An available path is an ephemeral producer-owned spool, not a blob-store key;
 file creation, cleanup and VCR blob handling remain producer responsibilities.

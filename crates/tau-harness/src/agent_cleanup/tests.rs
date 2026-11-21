@@ -10,7 +10,7 @@ use tau_core::{AgentEventParent, AgentStore, SessionStore};
 use tau_proto::{AgentId, Event, SessionAgentLoaded, SessionAgentUnloaded, SessionId, UnixMicros};
 use tempfile::TempDir;
 
-use crate::artifact_store::ArtifactStore;
+use crate::blob_store::BlobStore;
 
 /// Future timestamps remain conservatively ineligible.
 #[test]
@@ -36,22 +36,22 @@ fn exact_timestamp_cutoff_is_expired() {
 
 /// Seeds internal retention without introducing reference-bearing journal
 /// events.
-fn root_artifact(state: &std::path::Path, id: &AgentId) -> std::path::PathBuf {
-    let mut store = ArtifactStore::new(state);
+fn root_blob(state: &std::path::Path, id: &AgentId) -> std::path::PathBuf {
+    let mut store = BlobStore::new(state);
     let (_, descriptor) =
-        crate::artifact_store::put_fixture(&mut store, "fixture", "connection", b"prepared", 1);
+        crate::blob_store::put_fixture(&mut store, "fixture", "connection", b"prepared", 1);
     store
-        .retain_transcript_artifact(id, &descriptor)
+        .retain_transcript_blob(id, &descriptor)
         .expect("retain");
-    state.join("artifacts/transcript-roots").join(id.as_str())
+    state.join("blobs/transcript-roots").join(id.as_str())
 }
 
 /// Only successful whole-history deletion releases the owning transcript roots.
 #[test]
-fn durable_history_deletion_releases_artifact_roots() {
+fn durable_history_deletion_releases_blob_roots() {
     let temp = TempDir::new().expect("state");
     let id = write_old_agent(temp.path(), "rooted-agent");
-    let roots = root_artifact(temp.path(), &id);
+    let roots = root_blob(temp.path(), &id);
     let summary = super::cleanup_agents(
         &temp.path().join("agents"),
         &temp.path().join("sessions"),
@@ -63,7 +63,7 @@ fn durable_history_deletion_releases_artifact_roots() {
     assert!(!roots.exists());
     // Unpinning does not itself erase shared original bytes.
     assert_eq!(
-        path_std_fs::read_dir(temp.path().join("artifacts/transcript-objects"))
+        path_std_fs::read_dir(temp.path().join("blobs/transcript-objects"))
             .expect("protected objects")
             .count(),
         1
@@ -76,7 +76,7 @@ fn durable_history_deletion_releases_artifact_roots() {
 fn failed_history_removal_keeps_roots_until_restart_finalizes() {
     let temp = TempDir::new().expect("state");
     let id = write_old_agent(temp.path(), "rooted-agent");
-    let roots = root_artifact(temp.path(), &id);
+    let roots = root_blob(temp.path(), &id);
     let agents = temp.path().join("agents");
     let mut before = |_: &AgentId| {};
     let mut tombstone = |path: &std::path::Path, id: &AgentId| super::create_tombstone(path, id);
@@ -110,7 +110,7 @@ fn failed_history_removal_keeps_roots_until_restart_finalizes() {
 fn history_removal_sync_failure_leaves_conservative_orphan_roots() {
     let temp = TempDir::new().expect("state");
     let id = write_old_agent(temp.path(), "rooted-agent");
-    let roots = root_artifact(temp.path(), &id);
+    let roots = root_blob(temp.path(), &id);
     let removed = Cell::new(false);
     let mut before = |_: &AgentId| {};
     let mut tombstone = |path: &std::path::Path, id: &AgentId| super::create_tombstone(path, id);

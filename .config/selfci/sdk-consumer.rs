@@ -79,7 +79,7 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(28, 3));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 0));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
 }
 
@@ -297,7 +297,7 @@ fn packaged_sdk_gates_incoming_notices_on_the_wire() {
         HarnessOutputWriter::new(&mut input)
             .write_message(&HarnessOutputMessage::Configure(Configure {
                 purpose: ConfigurePurpose::Runtime,
-                artifact_limits: Default::default(),
+                blob_limits: Default::default(),
                 harness_protocol_version: Some(version),
                 tool_prefix: None,
                 config: CborValue::Null,
@@ -379,18 +379,14 @@ fn packaged_sdk_gates_incoming_notices_on_the_wire() {
 /// Packaged tool input accepts copied references without widening stored
 /// identities.
 #[test]
-fn packaged_sdk_normalizes_artifact_tool_inputs() {
+fn packaged_sdk_normalizes_blob_tool_inputs() {
     use tau_proto::*;
-    let key = ArtifactKey::parse("0123456789abcdef01234567").expect("key");
-    for text in [
-        key.to_string(),
-        artifact_uri(&key),
-        artifact_reference(&key),
-    ] {
-        let input: ArtifactReference = CborValue::Text(text).deserialized().expect("tool input");
+    let key = BlobKey::parse("0123456789abcdef01234567").expect("key");
+    for text in [key.to_string(), blob_uri(&key), blob_reference(&key)] {
+        let input: BlobReference = CborValue::Text(text).deserialized().expect("tool input");
         assert_eq!(input.key(), &key);
         let encoded = encode_message_to_vec(&input).expect("encode bare identity");
-        let decoded: ArtifactKey = decode_message_from_slice(&encoded).expect("strict identity");
+        let decoded: BlobKey = decode_message_from_slice(&encoded).expect("strict identity");
         assert_eq!(decoded, key);
     }
 }
@@ -398,19 +394,17 @@ fn packaged_sdk_normalizes_artifact_tool_inputs() {
 /// Registry consumers preserve metadata-bound uploads and verify downloaded
 /// bytes.
 #[test]
-fn packaged_sdk_preserves_artifact_identity() {
+fn packaged_sdk_preserves_blob_identity() {
     use tau_proto::*;
-    let identity = ArtifactIdentity::metadata(Some("output.txt".into()), Some("text/plain".into()))
+    let identity = BlobIdentity::metadata(Some("output.txt".into()), Some("text/plain".into()))
         .expect("metadata");
-    let descriptor =
-        ArtifactDescriptor::from_bytes(b"output", identity.clone()).expect("descriptor");
-    let begin = ArtifactOp::Begin {
+    let descriptor = BlobDescriptor::from_bytes(b"output", identity.clone()).expect("descriptor");
+    let begin = BlobOp::Begin {
         size: descriptor.size,
         identity,
     };
     let bytes = encode_message_to_vec(&(begin.clone(), descriptor.clone())).expect("encode");
-    let decoded: (ArtifactOp, ArtifactDescriptor) =
-        decode_message_from_slice(&bytes).expect("decode");
+    let decoded: (BlobOp, BlobDescriptor) = decode_message_from_slice(&bytes).expect("decode");
     assert_eq!(decoded, (begin, descriptor));
     decoded
         .1
@@ -426,6 +420,8 @@ fn packaged_sdk_preserves_native_output_and_discovery_updates() {
     use tau_proto::*;
     let presentation = ToolResultPresentation::NativeCapturedOutput;
     let delivery = DiscoveryContextDelivery {
+        notice_only: false,
+        workdirs: vec![],
         scope: vec![],
         items: vec![],
         updated: vec!["skill:example".into()],
@@ -471,6 +467,8 @@ fn packaged_sdk_preserves_discovery_context() {
         content: "Example skill advertisement".into(),
     };
     let delivery = DiscoveryContextDelivery {
+        notice_only: false,
+        workdirs: vec![],
         scope: vec![item.reference()],
         items: vec![item],
         updated: vec![],
@@ -797,8 +795,8 @@ fn packaged_sdk_round_trips_explicit_response_continuation() {
 #[test]
 fn packaged_sdk_round_trips_prepared_image_reference_and_invocation_policy() {
     let content = tau_proto::ToolResultContentPart::ImageReference(tau_proto::ImageReference {
-        blob: tau_proto::ArtifactDescriptor::new(
-            tau_proto::ArtifactKey::parse("ab".repeat(12)).expect("key"),
+        blob: tau_proto::BlobDescriptor::new(
+            tau_proto::BlobKey::parse("ab".repeat(12)).expect("key"),
             3,
         )
         .expect("descriptor"),
@@ -814,9 +812,9 @@ fn packaged_sdk_round_trips_prepared_image_reference_and_invocation_policy() {
     assert!(decoded.is_image_reference());
     assert_eq!(decoded.encoded_image_bytes(), 3);
     let legacy = format!("blake3:{}", "ab".repeat(32));
-    assert!(tau_proto::ArtifactKey::parse(&legacy).is_err());
+    assert!(tau_proto::BlobKey::parse(&legacy).is_err());
     let encoded = tau_proto::encode_message_to_vec(&legacy).expect("encode legacy key");
-    assert!(tau_proto::decode_message_from_slice::<tau_proto::ArtifactKey>(&encoded).is_err());
+    assert!(tau_proto::decode_message_from_slice::<tau_proto::BlobKey>(&encoded).is_err());
     let policy = tau_proto::ToolInvocationPolicy::default();
     assert_eq!(
         policy.prepared_image_storage,
@@ -991,16 +989,16 @@ fn packaged_sdk_preserves_compaction_effectiveness() {
 
 /// UI discovery DTOs and consumer-local MIME inference must survive packaging.
 #[test]
-fn packaged_sdk_exposes_clipboard_artifact_helpers() {
-    let op = tau_proto::ArtifactOp::List {
+fn packaged_sdk_exposes_clipboard_blob_helpers() {
+    let op = tau_proto::BlobOp::List {
         prefix: String::new(),
         limit: 10,
     };
     let encoded = tau_proto::encode_message_to_vec(&op).expect("list encoding");
-    let decoded: tau_proto::ArtifactOp =
+    let decoded: tau_proto::BlobOp =
         tau_proto::decode_message_from_slice(&encoded).expect("list decoding");
     assert_eq!(op, decoded);
-    let media = tau_client::ArtifactMedia::select(b"\0binary", None).expect("media");
+    let media = tau_client::BlobMedia::select(b"\0binary", None).expect("media");
     assert_eq!(media.mime, "application/octet-stream");
     assert!(!media.plain_alias);
 }

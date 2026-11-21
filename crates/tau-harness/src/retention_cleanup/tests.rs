@@ -6,23 +6,23 @@ use tau_core::{AgentEventParent, AgentStore, SessionStore};
 use tau_proto::{AgentId, Event, SessionAgentLoaded, SessionId, UnixMicros};
 use tempfile::TempDir;
 
-use crate::artifact_store::ArtifactStore;
+use crate::blob_store::BlobStore;
 use crate::event::{HarnessCommand, HarnessEvent};
 
 /// A persistent harness with both journal domains ephemeral still cleans shared
-/// artifacts while leaving durable session and agent trees untouched.
+/// blobs while leaving durable session and agent trees untouched.
 #[test]
-fn artifact_cleanup_runs_with_ephemeral_session_and_agent_persistence() {
+fn blob_cleanup_runs_with_ephemeral_session_and_agent_persistence() {
     let temp = TempDir::new().expect("temp state");
     seed_agent_and_session(&temp);
-    let mut store = ArtifactStore::new(temp.path());
-    let tau_proto::ArtifactValue::Upload { upload } = store
+    let mut store = BlobStore::new(temp.path());
+    let tau_proto::BlobValue::Upload { upload } = store
         .execute(
             "tool/session",
             "connection",
-            tau_proto::ArtifactOp::Begin {
-                identity: tau_proto::ArtifactIdentity::metadata(None, None).expect("metadata"),
-                size: tau_proto::ArtifactSize::new(0).expect("size"),
+            tau_proto::BlobOp::Begin {
+                identity: tau_proto::BlobIdentity::metadata(None, None).expect("metadata"),
+                size: tau_proto::BlobSize::new(0).expect("size"),
             },
             1,
         )
@@ -30,11 +30,11 @@ fn artifact_cleanup_runs_with_ephemeral_session_and_agent_persistence() {
     else {
         panic!("upload response")
     };
-    let tau_proto::ArtifactValue::Descriptor(descriptor) = store
+    let tau_proto::BlobValue::Descriptor(descriptor) = store
         .execute(
             "tool/session",
             "connection",
-            tau_proto::ArtifactOp::Finalize { upload },
+            tau_proto::BlobOp::Finalize { upload },
             1,
         )
         .expect("publish empty original")
@@ -45,7 +45,7 @@ fn artifact_cleanup_runs_with_ephemeral_session_and_agent_persistence() {
         super::RetentionCleanup {
             harness_tx: mpsc::channel().0,
             memory_only: false,
-            artifact_retention: Some(Duration::from_secs(1)),
+            blob_retention: Some(Duration::from_secs(1)),
             state_dir: temp.path().to_path_buf(),
             sessions_dir: temp.path().join("sessions"),
             session_persistence: tau_core::SessionPersistenceMode::Ephemeral,
@@ -61,26 +61,26 @@ fn artifact_cleanup_runs_with_ephemeral_session_and_agent_persistence() {
         store.execute(
             "tool/session",
             "connection",
-            tau_proto::ArtifactOp::Stat {
+            tau_proto::BlobOp::Stat {
                 key: descriptor.key
             },
             100
         ),
-        Err(tau_proto::ArtifactError::Unavailable)
+        Err(tau_proto::BlobError::Unavailable)
     );
     assert!(temp.path().join("sessions/owner-session").exists());
     assert!(temp.path().join("agents/owned-agent").exists());
 }
 
-/// Artifact corruption produces one bounded internal warning command carrying
+/// Blob corruption produces one bounded internal warning command carrying
 /// only aggregate counts, rather than a notice per private receipt.
 #[test]
-fn artifact_cleanup_aggregates_preserved_receipts() {
+fn blob_cleanup_aggregates_preserved_receipts() {
     let temp = TempDir::new().expect("temp state");
-    let operation = temp.path().join("artifacts/operations/corrupt");
+    let operation = temp.path().join("blobs/operations/corrupt");
     std::fs::create_dir_all(&operation).expect("operation directory");
-    std::fs::create_dir_all(temp.path().join("artifacts/blake3")).expect("object directory");
-    std::fs::create_dir_all(temp.path().join("artifacts/.cleanup")).expect("cleanup directory");
+    std::fs::create_dir_all(temp.path().join("blobs/blake3")).expect("object directory");
+    std::fs::create_dir_all(temp.path().join("blobs/.cleanup")).expect("cleanup directory");
     let receipt = operation.join("receipt.json");
     std::fs::write(&receipt, b"{broken").expect("corrupt receipt");
     let other = operation.with_file_name("other");
@@ -92,7 +92,7 @@ fn artifact_cleanup_aggregates_preserved_receipts() {
         super::RetentionCleanup {
             harness_tx: tx,
             memory_only: false,
-            artifact_retention: None,
+            blob_retention: None,
             state_dir: temp.path().to_path_buf(),
             sessions_dir: temp.path().join("sessions"),
             session_persistence: tau_core::SessionPersistenceMode::Ephemeral,
@@ -105,18 +105,18 @@ fn artifact_cleanup_aggregates_preserved_receipts() {
         SystemTime::UNIX_EPOCH + Duration::from_secs(100),
     );
 
-    let HarnessEvent::Command(HarnessCommand::ArtifactCleanupCorruption(report)) =
+    let HarnessEvent::Command(HarnessCommand::BlobCleanupCorruption(report)) =
         rx.try_recv().expect("corruption warning command")
     else {
-        panic!("artifact cleanup warning");
+        panic!("blob cleanup warning");
     };
     assert_eq!(
         report.to_string(),
-        "shared artifact cleanup completed with preserved entries; skipped transfer bookkeeping: 2"
+        "shared blob cleanup completed with preserved entries; skipped transfer bookkeeping: 2"
     );
     assert!(
         temp.path()
-            .join("artifacts/operations/corrupt/receipt.json")
+            .join("blobs/operations/corrupt/receipt.json")
             .exists()
     );
     assert!(rx.try_recv().is_err());
@@ -183,7 +183,7 @@ fn session_deletion_precedes_agent_reference_authority() {
         super::RetentionCleanup {
             harness_tx: mpsc::channel().0,
             memory_only: false,
-            artifact_retention: None,
+            blob_retention: None,
             state_dir: temp.path().to_path_buf(),
             sessions_dir: temp.path().join("sessions"),
             session_persistence: tau_core::SessionPersistenceMode::Durable,
@@ -214,7 +214,7 @@ fn disabled_agent_policy_preserves_live_agent_tree() {
         super::RetentionCleanup {
             harness_tx: mpsc::channel().0,
             memory_only: false,
-            artifact_retention: None,
+            blob_retention: None,
             state_dir: temp.path().to_path_buf(),
             sessions_dir: temp.path().join("sessions"),
             session_persistence: tau_core::SessionPersistenceMode::Durable,
@@ -236,7 +236,7 @@ fn durable_cleanup(temp: &TempDir) -> super::RetentionCleanup {
     super::RetentionCleanup {
         harness_tx: mpsc::channel().0,
         memory_only: false,
-        artifact_retention: None,
+        blob_retention: None,
         state_dir: temp.path().to_path_buf(),
         sessions_dir: temp.path().join("sessions"),
         session_persistence: tau_core::SessionPersistenceMode::Durable,

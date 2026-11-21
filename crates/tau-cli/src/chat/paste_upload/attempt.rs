@@ -9,8 +9,8 @@ pub(super) struct Attempt {
     /// Shared source identity lets explicit retry resume without changing
     /// bytes.
     pub(super) text: tau_cli_term::PasteContent,
-    /// Existing chunk/offset/digest-verifying artifact state machine.
-    pub(super) upload: tau_client::ArtifactUpload,
+    /// Existing chunk/offset/digest-verifying blob state machine.
+    pub(super) upload: tau_client::BlobUpload,
     /// Local editor receiving only reference or content-free failure.
     pub(super) handle: tau_cli_term::TermHandle,
     /// Preflight must succeed before allocating an upload.
@@ -20,10 +20,10 @@ pub(super) struct Attempt {
     /// Fixed deadline for this explicit attempt, not renewed by chunk progress.
     pub(super) deadline: Instant,
     /// Correlation checked again after result delivery races cancellation.
-    pub(super) request: Option<ArtifactRequestId>,
+    pub(super) request: Option<BlobRequestId>,
     /// Current original in a validated bundle; finalized predecessors are never
     /// uploaded again on an explicit retry.
-    pub(super) artifact_index: usize,
+    pub(super) blob_index: usize,
     /// Completed references withheld from the editor until every file finishes.
     pub(super) references: String,
 }
@@ -33,12 +33,12 @@ impl Attempt {
     pub(super) fn upload(
         text: &tau_cli_term::PasteContent,
         index: usize,
-    ) -> tau_client::ArtifactUpload {
-        let original = text.artifact(index).expect("validated original");
-        tau_client::ArtifactUpload::with_metadata(
+    ) -> tau_client::BlobUpload {
+        let original = text.blob(index).expect("validated original");
+        tau_client::BlobUpload::with_metadata(
             original.bytes.to_vec(),
-            original.filename.map(tau_proto::bounded_artifact_metadata),
-            original.mime_type.map(tau_proto::bounded_artifact_metadata),
+            original.filename.map(tau_proto::bounded_blob_metadata),
+            original.mime_type.map(tau_proto::bounded_blob_metadata),
         )
         .expect("source and metadata bounded before upload")
     }
@@ -47,7 +47,7 @@ impl Attempt {
     ///
     /// Cancellation can leave finalized immutable originals; it does not insert
     /// this partial list into the prompt or promise backing-store rollback.
-    pub(super) fn finish_artifact(&mut self) -> Option<String> {
+    pub(super) fn finish_blob(&mut self) -> Option<String> {
         let descriptor = self.upload.descriptor().expect("finalized original");
         if !self.references.is_empty() {
             self.references.push('\n');
@@ -55,13 +55,13 @@ impl Attempt {
         self.references.push_str(&paste_reference_at(
             &descriptor.key,
             &self.text,
-            self.artifact_index,
+            self.blob_index,
         ));
-        self.artifact_index += 1;
-        if self.artifact_index == self.text.artifact_count() {
+        self.blob_index += 1;
+        if self.blob_index == self.text.blob_count() {
             return Some(std::mem::take(&mut self.references));
         }
-        self.upload = Self::upload(&self.text, self.artifact_index);
+        self.upload = Self::upload(&self.text, self.blob_index);
         self.request = None;
         None
     }
@@ -77,7 +77,7 @@ impl Attempt {
     pub(super) fn send_next(
         &mut self,
         writer: &WriterHandle,
-        expected: &Mutex<Option<ArtifactRequestId>>,
+        expected: &Mutex<Option<BlobRequestId>>,
     ) {
         if Instant::now() >= self.deadline {
             self.fail("upload timed out");
@@ -86,23 +86,23 @@ impl Attempt {
         let op = if self.available {
             self.upload.next_op().expect("unfinished upload operation")
         } else {
-            ArtifactOp::Available
+            BlobOp::Available
         };
         let request = request(&self.session, op);
         self.request = Some(request.request_id.clone());
         *expected.lock().expect("paste correlation poisoned") = self.request.clone();
-        if let Err(error) = send_frame(writer, &HarnessInputMessage::ArtifactRequest(request)) {
+        if let Err(error) = send_frame(writer, &HarnessInputMessage::BlobRequest(request)) {
             *expected.lock().expect("paste correlation poisoned") = None;
             self.fail(error);
         }
     }
 
     /// Validates correlated progress, preserving state unchanged on failure.
-    pub(super) fn accept(&mut self, result: ArtifactResult) -> Result<(), String> {
+    pub(super) fn accept(&mut self, result: BlobResult) -> Result<(), String> {
         let value = result.result.map_err(|error| error.to_string())?;
         if self.available {
             self.upload.accept(value).map_err(|error| error.to_string())
-        } else if matches!(value, ArtifactValue::Done) {
+        } else if matches!(value, BlobValue::Done) {
             self.available = true;
             Ok(())
         } else {
@@ -115,7 +115,7 @@ impl Attempt {
         if let Some(op) = self.upload.abort_op() {
             let _ = send_frame(
                 writer,
-                &HarnessInputMessage::ArtifactRequest(request(&self.session, op)),
+                &HarnessInputMessage::BlobRequest(request(&self.session, op)),
             );
         }
     }

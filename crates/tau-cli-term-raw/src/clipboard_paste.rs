@@ -9,12 +9,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
 use super::clipboard_fence::ClipboardFence;
-use super::clipboard_files::{ClipboardFiles, FILES_MIME, PasteArtifact};
+use super::clipboard_files::{ClipboardFiles, FILES_MIME, PasteBlob};
 
 #[cfg(test)]
 mod tests;
 
-/// Maximum aggregate bytes admitted into Tau's artifact ingestion path.
+/// Maximum aggregate bytes admitted into Tau's blob ingestion path.
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum independently decoded read chunk, as defined by OSC5522.
 const MAX_CHUNK: usize = 4096;
@@ -25,7 +25,7 @@ const MAX_CHUNK: usize = 4096;
 pub enum PasteContent {
     /// Normalized text follows the existing text-paste threshold policy.
     Text(Arc<str>),
-    /// Opaque PNG bytes uploaded through the ordinary artifact protocol.
+    /// Opaque PNG bytes uploaded through the ordinary blob protocol.
     Png(Arc<[u8]>),
     /// Validated copied-file originals, without remote path authority.
     Files(Arc<ClipboardFiles>),
@@ -40,7 +40,7 @@ pub enum PasteContent {
 
 impl PasteContent {
     /// Borrows the retained source for aggregate admission. For copied files
-    /// this includes framing; [`Self::artifact`] borrows each original body.
+    /// this includes framing; [`Self::blob`] borrows each original body.
     pub fn bytes(&self) -> &[u8] {
         match self {
             Self::Text(text) => text.as_bytes(),
@@ -71,7 +71,7 @@ impl PasteContent {
     }
 
     /// Counts originals uploaded sequentially before grouped prompt insertion.
-    pub fn artifact_count(&self) -> usize {
+    pub fn blob_count(&self) -> usize {
         match self {
             Self::Files(files) => files.len(),
             Self::Text(_) | Self::Png(_) | Self::Opaque { .. } => 1,
@@ -79,15 +79,15 @@ impl PasteContent {
     }
 
     /// Borrows one exact original and its untrusted per-use hints.
-    pub fn artifact(&self, index: usize) -> Option<PasteArtifact<'_>> {
+    pub fn blob(&self, index: usize) -> Option<PasteBlob<'_>> {
         match self {
             Self::Files(files) => files.file(index),
-            Self::Opaque { bytes, mime_type } if index == 0 => Some(PasteArtifact {
+            Self::Opaque { bytes, mime_type } if index == 0 => Some(PasteBlob {
                 bytes,
                 filename: None,
                 mime_type: Some(mime_type),
             }),
-            Self::Text(_) | Self::Png(_) if index == 0 => Some(PasteArtifact {
+            Self::Text(_) | Self::Png(_) if index == 0 => Some(PasteBlob {
                 bytes: self.bytes(),
                 filename: None,
                 mime_type: Some(match self {
@@ -225,7 +225,7 @@ impl ClipboardPaste {
         self.handoff_blocked = false;
     }
 
-    /// Indicates acquisition ownership, separate from artifact upload
+    /// Indicates acquisition ownership, separate from blob upload
     /// ownership.
     pub(super) fn busy(&self) -> bool {
         self.transfer.is_some()

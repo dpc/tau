@@ -270,8 +270,8 @@ const BUILT_IN_SKILL_SOURCES: &[BuiltInSkillSource] = &[
         content: include_str!("../self-knowledge/tau-self-knowledge-context-management.md"),
     },
     BuiltInSkillSource {
-        diagnostic_path: "tau-self-knowledge-artifacts.md",
-        content: include_str!("../self-knowledge/tau-self-knowledge-artifacts.md"),
+        diagnostic_path: "tau-self-knowledge-blobs.md",
+        content: include_str!("../self-knowledge/tau-self-knowledge-blobs.md"),
     },
     BuiltInSkillSource {
         diagnostic_path: "tau-self-knowledge-trust-and-data.md",

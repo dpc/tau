@@ -11,12 +11,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tau_cli_term::{ArgCompleter, CompletionItem, TermHandle};
-use tau_proto::{
-    ArtifactKey, ArtifactListEntry, ArtifactOp, ArtifactResult, ArtifactValue, SessionId,
-};
+use tau_proto::{BlobKey, BlobListEntry, BlobOp, BlobResult, BlobValue, SessionId};
 
 use super::WriterHandle;
-use super::artifact_rpc::Rpc;
+use super::blob_rpc::Rpc;
 
 /// One bounded cache and coalesced demand, never an all-store in-memory index.
 #[derive(Default)]
@@ -32,7 +30,7 @@ struct State {
 /// Selected original and revocable raw-terminal reservation.
 struct Export {
     /// Full validated content address.
-    key: ArtifactKey,
+    key: BlobKey,
     /// Explicit or automatic clipboard intent resolved after download.
     mode: command::Mode,
     /// Fixed export time for a generated clipboard filename.
@@ -55,7 +53,7 @@ pub(super) struct ClipboardExport {
     /// Prevents queued exports from multiplying while a download unwinds.
     exporting: Arc<AtomicBool>,
     /// Validated startup budget shared by download and terminal admission.
-    max_bytes: tau_proto::ArtifactSize,
+    max_bytes: tau_proto::BlobSize,
 }
 
 impl ClipboardExport {
@@ -63,7 +61,7 @@ impl ClipboardExport {
     pub(super) fn spawn(
         writer: WriterHandle,
         session: SessionId,
-        max_bytes: tau_proto::ArtifactSize,
+        max_bytes: tau_proto::BlobSize,
     ) -> (Self, JoinHandle<()>) {
         let (wake, receiver) = mpsc::sync_channel(1);
         let state = Arc::new(Mutex::new(State::default()));
@@ -82,7 +80,7 @@ impl ClipboardExport {
     }
 
     /// Consumes matching responses; returns unrelated upload replies unchanged.
-    pub(super) fn deliver(&self, result: ArtifactResult) -> Option<ArtifactResult> {
+    pub(super) fn deliver(&self, result: BlobResult) -> Option<BlobResult> {
         self.rpc.deliver(result)
     }
 
@@ -187,15 +185,15 @@ impl ClipboardExport {
                 continue;
             };
             let result = self.rpc.request(
-                ArtifactOp::List {
+                BlobOp::List {
                     prefix: prefix.clone(),
-                    limit: tau_proto::ARTIFACT_LIST_LIMIT,
+                    limit: tau_proto::BLOB_LIST_LIMIT,
                 },
                 Instant::now() + Duration::from_secs(4),
                 || true,
             );
             let (rows, failed) = match result {
-                Ok(ArtifactValue::Listed { entries }) if valid_page(&prefix, &entries) => {
+                Ok(BlobValue::Listed { entries }) if valid_page(&prefix, &entries) => {
                     (entries.into_iter().map(row).collect(), false)
                 }
                 _ => (vec![], true),
@@ -216,7 +214,7 @@ impl ClipboardExport {
             if let Some((_, generation, term)) = refresh {
                 if failed && term.completion_refresh_generation() == generation {
                     term.export_notice(
-                        "Artifact suggestions unavailable; no partial recent-key list was used.",
+                        "Blob suggestions unavailable; no partial recent-key list was used.",
                     );
                 }
                 term.request_completion_refresh_if_generation(generation);
@@ -270,25 +268,25 @@ impl ClipboardExport {
 /// requires a complete valid reference, not a shortened key.
 fn completion_prefix(input: &str) -> Option<&str> {
     if input.ends_with('>') {
-        tau_proto::parse_artifact_reference(input).ok()?;
-        return input.strip_prefix("<tau-artifact:")?.strip_suffix('>');
+        tau_proto::parse_blob_reference(input).ok()?;
+        return input.strip_prefix("<tau-blob:")?.strip_suffix('>');
     }
-    for scheme in ["tau-artifact:", "<tau-artifact:"] {
+    for scheme in ["tau-blob:", "<tau-blob:"] {
         if scheme.starts_with(input) {
             return Some("");
         }
         if let Some(prefix) = input.strip_prefix(scheme) {
-            return tau_proto::artifact_prefix_valid(prefix).then_some(prefix);
+            return tau_proto::blob_prefix_valid(prefix).then_some(prefix);
         }
     }
-    tau_proto::artifact_prefix_valid(input).then_some(input)
+    tau_proto::blob_prefix_valid(input).then_some(input)
 }
 
 /// Checks bounded, prefix-filtered, sorted pages before caching remote
 /// metadata.
-fn valid_page(prefix: &str, entries: &[ArtifactListEntry]) -> bool {
-    tau_proto::artifact_prefix_valid(prefix)
-        && entries.len() <= tau_proto::ARTIFACT_LIST_LIMIT as usize
+fn valid_page(prefix: &str, entries: &[BlobListEntry]) -> bool {
+    tau_proto::blob_prefix_valid(prefix)
+        && entries.len() <= tau_proto::BLOB_LIST_LIMIT as usize
         && entries.iter().all(|entry| {
             let key = &entry.descriptor.key;
             key.as_str().starts_with(prefix)
@@ -300,7 +298,7 @@ fn valid_page(prefix: &str, entries: &[ArtifactListEntry]) -> bool {
         })
 }
 
-fn row(entry: ArtifactListEntry) -> CompletionItem {
+fn row(entry: BlobListEntry) -> CompletionItem {
     let key = entry.descriptor.key.as_str();
     let label = format!("{}…{}", &key[..15], &key[key.len() - 6..]);
     let description = entry
@@ -311,10 +309,4 @@ fn row(entry: ArtifactListEntry) -> CompletionItem {
         .map(|mime| format!("{mime} {} bytes", entry.descriptor.size.get()))
         .unwrap_or_else(|| format!("{} bytes", entry.descriptor.size.get()));
     CompletionItem::new(key, description).with_label(label)
-}
-
-/// UI controls are withheld from older harnesses rather than silently timing
-/// out.
-pub(super) fn supported(version: Option<tau_proto::ProtocolVersion>) -> bool {
-    version.is_some_and(|version| version >= tau_proto::ProtocolVersion::new(13, 1))
 }

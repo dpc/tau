@@ -1,4 +1,4 @@
-//! Provider-local verified bytes and main-loop Artifact response correlation.
+//! Provider-local verified bytes and main-loop Blob response correlation.
 //!
 //! Workers never read the transport or filesystem. The existing runtime loop
 //! demultiplexes their bounded requests alongside image-generation uploads.
@@ -13,10 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 pub(crate) use client::Client;
-use tau_client::{ArtifactClient, ClientHandle, ManualRuntimeWaker};
-use tau_proto::{
-    ArtifactError, ArtifactOp, ArtifactRequestId, ArtifactResult, ArtifactValue, SessionId,
-};
+use tau_client::{BlobClient, ClientHandle, ManualRuntimeWaker};
+use tau_proto::{BlobError, BlobOp, BlobRequestId, BlobResult, BlobValue, SessionId};
 
 /// Shared transfer admission bound, independent of cache residency.
 const MAX_TRANSFERS: usize = 8;
@@ -27,7 +25,7 @@ pub(crate) struct State {
     /// Verified encoded bytes and bounded single-flight ownership.
     cache: Arc<cache::Shared>,
     /// Sent operations, including canceled allocations awaiting late cleanup.
-    requests: HashMap<ArtifactRequestId, Rpc>,
+    requests: HashMap<BlobRequestId, Rpc>,
 }
 
 /// One worker request; dropped receivers never grant another worker its result.
@@ -35,7 +33,7 @@ pub(crate) struct Rpc {
     /// Exact session captured from the consuming prompt.
     session: SessionId,
     /// One Open, sequential Read, or Close operation.
-    op: ArtifactOp,
+    op: BlobOp,
     /// Private response mailbox, never part of semantic publication.
     reply: mpsc::SyncSender<Signal>,
     /// Sticky worker cancellation/deadline state.
@@ -51,10 +49,10 @@ pub(super) enum Signal {
 }
 
 /// Undelivered allocations close even when cancellation races a successful
-/// channel send. Taking the value transfers cleanup to ArtifactDownload.
+/// channel send. Taking the value transfers cleanup to BlobDownload.
 pub(super) struct Reply {
     /// Result remains armed for cleanup until the worker consumes it.
-    value: Option<Result<ArtifactValue, ArtifactError>>,
+    value: Option<Result<BlobValue, BlobError>>,
     /// Original allocation session.
     session: SessionId,
     /// Existing outbound writer; never transport-read authority.
@@ -63,7 +61,7 @@ pub(super) struct Reply {
 
 impl Reply {
     /// Transfers the result into the worker's download state machine.
-    fn take(mut self) -> Result<ArtifactValue, ArtifactError> {
+    fn take(mut self) -> Result<BlobValue, BlobError> {
         self.value.take().expect("owned reply")
     }
 }
@@ -90,25 +88,24 @@ impl State {
     pub(crate) fn request(&mut self, rpc: Rpc, handle: &ClientHandle) {
         if !rpc.live.load(Ordering::Acquire)
             || (self.cache.closed.load(Ordering::Acquire)
-                && !matches!(rpc.op, ArtifactOp::Close { .. }))
+                && !matches!(rpc.op, BlobOp::Close { .. }))
         {
-            send_reply(rpc, Err(ArtifactError::Unavailable), handle);
+            send_reply(rpc, Err(BlobError::Unavailable), handle);
             return;
         }
         if self.requests.len() >= MAX_TRANSFERS {
-            // Local overload rejects immediately. Only an external Artifact
+            // Local overload rejects immediately. Only an external Blob
             // Busy response uses retry backoff: that service has no capacity
             // notification protocol.
-            send_reply(rpc, Err(ArtifactError::Unavailable), handle);
+            send_reply(rpc, Err(BlobError::Unavailable), handle);
             return;
         }
-        match ArtifactClient::new(handle.clone()).start_request(rpc.session.clone(), rpc.op.clone())
-        {
+        match BlobClient::new(handle.clone()).start_request(rpc.session.clone(), rpc.op.clone()) {
             Ok(id) => {
                 self.requests.insert(id, rpc);
             }
             Err(_) => {
-                send_reply(rpc, Err(ArtifactError::Unavailable), handle);
+                send_reply(rpc, Err(BlobError::Unavailable), handle);
             }
         }
     }
@@ -116,17 +113,17 @@ impl State {
     /// Returns unowned results to the image-tool demultiplexer unchanged.
     pub(crate) fn result(
         &mut self,
-        result: ArtifactResult,
+        result: BlobResult,
         handle: &ClientHandle,
-    ) -> Option<ArtifactResult> {
+    ) -> Option<BlobResult> {
         let Some(rpc) = self.requests.remove(&result.request_id) else {
             return Some(result);
         };
-        if !tau_proto::artifact_frame_fits(&tau_proto::HarnessOutputMessage::ArtifactResult(
-            Box::new(result.clone()),
-        )) {
+        if !tau_proto::blob_frame_fits(&tau_proto::HarnessOutputMessage::BlobResult(Box::new(
+            result.clone(),
+        ))) {
             close_late_allocation(&rpc.session, result.result, handle);
-            send_reply(rpc, Err(ArtifactError::Invalid), handle);
+            send_reply(rpc, Err(BlobError::Invalid), handle);
             return None;
         }
         if rpc.live.load(Ordering::Acquire) && !self.cache.closed.load(Ordering::Acquire) {
@@ -152,7 +149,7 @@ impl State {
 }
 
 /// A failed send drops its armed reply and releases any returned allocation.
-fn send_reply(rpc: Rpc, value: Result<ArtifactValue, ArtifactError>, handle: &ClientHandle) {
+fn send_reply(rpc: Rpc, value: Result<BlobValue, BlobError>, handle: &ClientHandle) {
     let _ = rpc.reply.try_send(Signal::Reply(Reply {
         value: Some(value),
         session: rpc.session,
@@ -164,11 +161,11 @@ fn send_reply(rpc: Rpc, value: Result<ArtifactValue, ArtifactError>, handle: &Cl
 /// lifetime remains the fallback if this best-effort Close cannot be admitted.
 fn close_late_allocation(
     session: &SessionId,
-    result: Result<ArtifactValue, ArtifactError>,
+    result: Result<BlobValue, BlobError>,
     handle: &ClientHandle,
 ) {
-    if let Ok(ArtifactValue::Opened { read, .. }) = result {
-        let _ = ArtifactClient::new(handle.clone())
-            .start_request(session.clone(), ArtifactOp::Close { read });
+    if let Ok(BlobValue::Opened { read, .. }) = result {
+        let _ =
+            BlobClient::new(handle.clone()).start_request(session.clone(), BlobOp::Close { read });
     }
 }

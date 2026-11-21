@@ -289,7 +289,7 @@ selected-cohort summary evidence and skipped coverage before claiming data loss.
 Researchers/reviewers may simply be on later pages. Never broaden a cohort or
 silently remove filters to make a requested role appear.
 For authorized Zulip delivery, consult `tau-self-knowledge-ext-zulip` for the
-attachment contract, bare artifact keys, sequential uploads/posts and uncertain-send
+attachment contract, bare blob keys, sequential uploads/posts and uncertain-send
 recovery. Do not duplicate those operational instructions here. Verify actual
 tool confirmation before claiming delivery; export alone is not a sent message.
 Implementation/review agents without publication authority hand the complete

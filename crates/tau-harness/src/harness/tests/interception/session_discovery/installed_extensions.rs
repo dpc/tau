@@ -81,7 +81,7 @@ impl InstalledExtension {
                 .map(|(name, value)| (name.to_string(), tau_proto::SecretValue::new(*value)))
                 .collect(),
             absent_optional_secrets: Default::default(),
-            artifact_limits: Default::default(),
+            blob_limits: Default::default(),
             settings_files: Default::default(),
         }));
         process

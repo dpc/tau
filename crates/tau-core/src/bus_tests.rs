@@ -609,3 +609,69 @@ fn lazy_event_broadcast_rejects_mismatched_recorded_at() {
 
     assert!(trace.normalized().is_empty());
 }
+
+/// A skewed UI still sees ordinary invocations but never receives a policy
+/// variant it cannot decode, on either a live subscription or directed replay.
+#[test]
+fn ui_tool_started_blob_policy_requires_matching_major_live_and_on_replay() {
+    use tau_proto::{PreparedImageStorage, ProtocolVersion, ToolInvocationPolicy};
+
+    let mut bus = EventBus::new();
+    let id = test_connection_id("ui");
+    connect_model(
+        &mut bus,
+        &DeliveryTrace::default(),
+        Default::default(),
+        ModelConnection {
+            label: "ui",
+            kind: ClientKind::Ui,
+            shared_target: None,
+            fail_call: false,
+            subscribed: false,
+            visible: true,
+        },
+    );
+    let selector = EventSelector::Exact(EventName::TOOL_STARTED);
+    bus.set_subscriptions(&id, vec![selector.clone()], vec![selector])
+        .expect("subscribe");
+    for (version, storage, delivered) in [
+        (
+            ProtocolVersion::new(28, 5),
+            PreparedImageStorage::Inline,
+            true,
+        ),
+        (
+            ProtocolVersion::new(28, 5),
+            PreparedImageStorage::Blob,
+            false,
+        ),
+        (
+            tau_proto::PROTOCOL_VERSION,
+            PreparedImageStorage::Blob,
+            true,
+        ),
+    ] {
+        bus.set_protocol_version(&id, version);
+        let event = Event::ToolStarted(tau_proto::ToolStarted {
+            call_id: tau_proto::ToolCallId::new("call"),
+            tool_name: tau_proto::ToolName::new("read_image"),
+            arguments: tau_proto::CborValue::Null,
+            agent_id: "agent".parse().expect("id"),
+            originator: Default::default(),
+            invocation_policy: ToolInvocationPolicy {
+                prepared_image_storage: storage,
+                ..Default::default()
+            },
+        });
+        let live = bus.publish(HarnessOutputMessage::deliver(event.clone()));
+        let replay = bus
+            .send_to(
+                &id,
+                None,
+                HarnessOutputMessage::deliver_replay(tau_proto::UnixMicros::now(), event),
+            )
+            .expect("replay");
+        assert_eq!(live.delivered_to.contains(&id), delivered);
+        assert_eq!(replay.delivered_to.contains(&id), delivered);
+    }
+}

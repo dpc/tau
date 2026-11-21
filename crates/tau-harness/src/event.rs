@@ -30,14 +30,14 @@ pub(crate) const SUPERVISED_CLEANUP_GRACE: Duration = Duration::from_secs(2);
 pub(crate) enum HarnessCommand {
     /// Resume a bounded off-loop history request without publishing an event.
     HistoryReadCompleted(Box<crate::history_reader::HistoryReadCompleted>),
-    /// Route one bounded, transient artifact RPC completion.
-    ArtifactCompleted(Box<crate::artifact_worker::ArtifactCompleted>),
+    /// Route one bounded, transient blob RPC completion.
+    BlobCompleted(Box<crate::blob_worker::BlobCompleted>),
     /// Private replay-derived archive completion, not a semantic event.
     RecallCompleted(Box<crate::compaction_recall::RecallCompleted>),
     /// Complete verified image preparation after all physical custody is gone.
     ImageVerificationCompleted(Box<crate::image_verification::ImageVerificationCompleted>),
-    /// Surface corrupt artifact bookkeeping preserved by startup cleanup.
-    ArtifactCleanupCorruption(crate::artifact_store::ArtifactCleanupReport),
+    /// Surface corrupt blob bookkeeping preserved by startup cleanup.
+    BlobCleanupCorruption(crate::blob_store::BlobCleanupReport),
     /// Stop the foreground daemon after retiring listener admission.
     Shutdown(ShutdownCause),
     /// Observe persistence transitions and retry exact retained publications.

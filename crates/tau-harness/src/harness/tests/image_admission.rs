@@ -4,11 +4,11 @@
 use std::sync::Condvar;
 
 use tau_core::ToolRouteTarget;
-use tau_proto::{ArtifactDescriptor, ArtifactError, ArtifactOp, ToolResultContentPart};
+use tau_proto::{BlobDescriptor, BlobError, BlobOp, ToolResultContentPart};
 
 use super::*;
-use crate::artifact_store::{ArtifactStore, put_fixture};
-use crate::artifact_worker::ArtifactWorker;
+use crate::blob_store::{BlobStore, put_fixture};
+use crate::blob_worker::BlobWorker;
 use crate::debug_log::DebugEventLog;
 use crate::event::HarnessCommand;
 use crate::image_verification::ImageVerificationCut;
@@ -25,7 +25,7 @@ struct ImageFixture {
 }
 
 /// Production policy requires durable session/agent authority and a live
-/// configured source; fallback selection itself must never start artifact I/O.
+/// configured source; fallback selection itself must never start blob I/O.
 #[test]
 fn prepared_image_policy_requires_durable_scoped_authority() {
     for mode in [
@@ -44,7 +44,7 @@ fn prepared_image_policy_requires_durable_scoped_authority() {
         );
         let cid = ensure_test_user_agent(&mut h);
         // The unit helper advances logical context readiness, not asynchronous
-        // physical creation. Artifact requires Prepared, not CreationQueued.
+        // physical creation. Blob requires Prepared, not CreationQueued.
         if let Some(owner) = &h.session_runtime.persistence_owner {
             assert_eq!(
                 owner.wait_for_latest_durability_for_test(Duration::from_secs(3)),
@@ -55,7 +55,7 @@ fn prepared_image_policy_requires_durable_scoped_authority() {
         assert_eq!(
             h.prepared_image_storage_for_tool(&cid, &target, true),
             if mode.is_durable() {
-                tau_proto::PreparedImageStorage::Artifact
+                tau_proto::PreparedImageStorage::Blob
             } else {
                 tau_proto::PreparedImageStorage::Inline
             },
@@ -78,17 +78,17 @@ fn prepared_image_policy_requires_durable_scoped_authority() {
             tau_proto::PreparedImageStorage::Inline
         );
         assert!(
-            h.runtime_io.artifacts.is_none(),
+            h.runtime_io.blobs.is_none(),
             "policy selection is metadata-only"
         );
     }
 }
 
 /// Legacy canonical inline history remains byte-exact and cold-readable. This
-/// seeds the pre-reference event form directly, not a current Artifact
+/// seeds the pre-reference event form directly, not a current Blob
 /// invocation.
 #[test]
-fn legacy_inline_image_history_remains_cold_readable_without_artifacts() {
+fn legacy_inline_image_history_remains_cold_readable_without_blobs() {
     let mut f = ImageFixture::new();
     dedup::track_image_call(&mut f.h, &f.cid, "legacy-image", true);
     let bytes = dedup::encoded_test_png();
@@ -110,11 +110,11 @@ fn legacy_inline_image_history_remains_cold_readable_without_artifacts() {
         &record.event, Event::ProviderToolResult(result)
             if matches!(result.provider_content.as_slice(), [ToolResultContentPart::Image(image)] if image.data.as_ref() == bytes)
     )));
-    assert!(!f.h.session_runtime.state_dir.join("artifacts").exists());
+    assert!(!f.h.session_runtime.state_dir.join("blobs").exists());
 }
 
 impl ImageFixture {
-    /// Creates a durable fixture; only tests select Artifact invocation policy.
+    /// Creates a durable fixture; only tests select Blob invocation policy.
     fn new() -> Self {
         let temp = TempDir::new().expect("state");
         let mut h = echo_harness(temp.path().join("state")).expect("harness");
@@ -128,9 +128,9 @@ impl ImageFixture {
         Self { h, cid, temp }
     }
 
-    /// Creates a real CAS object and a currently owned, explicitly Artifact
+    /// Creates a real CAS object and a currently owned, explicitly Blob
     /// call.
-    fn image(&mut self, call: &str) -> (ToolResult, ArtifactDescriptor) {
+    fn image(&mut self, call: &str) -> (ToolResult, BlobDescriptor) {
         dedup::track_image_call(&mut self.h, &self.cid, call, true);
         let call_id = ToolCallId::from(call);
         self.h.record_wait_tool_request(&call_id);
@@ -145,7 +145,7 @@ impl ImageFixture {
             .pending_tools
             .get_mut(call)
             .expect("pending")
-            .image_storage = tau_proto::PreparedImageStorage::Artifact;
+            .image_storage = tau_proto::PreparedImageStorage::Blob;
         let owner = self
             .h
             .session_runtime
@@ -157,7 +157,7 @@ impl ImageFixture {
             tau_core::DurabilityBarrierOutcome::Durable,
         );
         let bytes = dedup::encoded_test_png();
-        let mut store = ArtifactStore::new(&self.h.session_runtime.state_dir);
+        let mut store = BlobStore::new(&self.h.session_runtime.state_dir);
         let (_, descriptor) = put_fixture(&mut store, "fixture/session", "fixture", &bytes, 1);
         let mut result = dedup::image_result(call, bytes);
         let image = result.provider_content[0]
@@ -242,7 +242,7 @@ impl ImageFixture {
         self.h
             .session_runtime
             .state_dir
-            .join("artifacts/transcript-roots")
+            .join("blobs/transcript-roots")
             .join(id.as_str())
             .join("roots.json")
     }
@@ -270,8 +270,8 @@ impl ImagePause {
             wake: Condvar::new(),
         });
         let worker_state = state.clone();
-        fixture.h.runtime_io.artifacts = Some(
-            ArtifactWorker::start_with_image_hook(
+        fixture.h.runtime_io.blobs = Some(
+            BlobWorker::start_with_image_hook(
                 &fixture.h.session_runtime.state_dir,
                 fixture.h.runtime_io.tx.clone(),
                 Arc::new(move |cut| {
@@ -347,7 +347,7 @@ fn ephemeral_agent(h: &mut Harness) -> (AgentId, AgentId) {
 }
 
 /// Root protection must already exist before a reference can enter any
-/// canonical terminal or cold replay; ordinary textual artifacts remain outside
+/// canonical terminal or cold replay; ordinary textual blobs remain outside
 /// this path.
 #[test]
 fn referenced_tool_image_is_rooted_before_canonical_publication() {
@@ -418,7 +418,7 @@ fn referenced_tool_image_is_rooted_before_canonical_publication() {
     );
     fixture.report(result);
     assert_eq!(fixture.successes("verified-image"), 1, "duplicate report");
-    let mut store = ArtifactStore::new(&fixture.h.session_runtime.state_dir);
+    let mut store = BlobStore::new(&fixture.h.session_runtime.state_dir);
     store
         .cleanup(Some(Duration::from_secs(1)), 100)
         .expect("root-aware cleanup");
@@ -427,7 +427,7 @@ fn referenced_tool_image_is_rooted_before_canonical_publication() {
             .execute(
                 "reader",
                 "reader",
-                ArtifactOp::Stat {
+                BlobOp::Stat {
                     key: descriptor.key.clone()
                 },
                 100
@@ -489,19 +489,19 @@ fn corrupt_prepared_object_notice_omits_digest_and_path() {
         .h
         .session_runtime
         .state_dir
-        .join("artifacts/blake3")
+        .join("blobs/blake3")
         .join(digest)
         .join("meta.json");
     std::fs::write(&path, b"corrupt metadata").expect("corrupt");
-    let store = ArtifactStore::new(&fixture.h.session_runtime.state_dir);
+    let store = BlobStore::new(&fixture.h.session_runtime.state_dir);
     let report = store.cleanup_reporting(Some(Duration::from_secs(1)), 100);
-    assert_eq!(report.result(), Err(ArtifactError::Integrity));
+    assert_eq!(report.result(), Err(BlobError::Integrity));
     fixture
         .h
-        .handle_harness_command(HarnessCommand::ArtifactCleanupCorruption(report))
+        .handle_harness_command(HarnessCommand::BlobCleanupCorruption(report))
         .expect("notice");
     let notices = event_log_events(&fixture.h).into_iter().filter(|event| {
-        matches!(event, Event::HarnessNotice(notice) if notice.message.contains("shared artifact cleanup"))
+        matches!(event, Event::HarnessNotice(notice) if notice.message.contains("shared blob cleanup"))
     }).collect::<Vec<_>>();
     assert_eq!(notices.len(), 1);
     let encoded = serde_json::to_string(&notices).expect("notice projection");
@@ -550,7 +550,7 @@ fn corrupt_prepared_object_notice_omits_digest_and_path() {
     }
     let frames = observer.lock().expect("observer");
     let delivered = frames.iter().filter_map(|frame| peel_inner_event(&frame.frame))
-        .filter(|event| matches!(event, Event::HarnessNotice(notice) if notice.message.contains("shared artifact cleanup")))
+        .filter(|event| matches!(event, Event::HarnessNotice(notice) if notice.message.contains("shared blob cleanup")))
         .collect::<Vec<_>>();
     assert_eq!(delivered.len(), 1);
     assert!(
@@ -695,8 +695,8 @@ fn image_admission_retains_verified_terminal_across_persistence_backpressure() {
     let (result, _) = fixture.image("backpressure-image");
     let validations = Arc::new(AtomicUsize::new(0));
     let observed = validations.clone();
-    fixture.h.runtime_io.artifacts = Some(
-        ArtifactWorker::start_with_image_hook(
+    fixture.h.runtime_io.blobs = Some(
+        BlobWorker::start_with_image_hook(
             &fixture.h.session_runtime.state_dir,
             fixture.h.runtime_io.tx.clone(),
             Arc::new(move |cut| {
@@ -811,7 +811,7 @@ fn image_admission_missing_corrupt_and_wrong_size_fail_nonfatally() {
             .h
             .session_runtime
             .state_dir
-            .join("artifacts/blake3")
+            .join("blobs/blake3")
             .join(
                 descriptor
                     .identity
@@ -833,7 +833,7 @@ fn image_admission_missing_corrupt_and_wrong_size_fail_nonfatally() {
                     panic!("ref");
                 };
                 image.blob.size =
-                    tau_proto::ArtifactSize::new(descriptor.size.get() + 1).expect("size");
+                    tau_proto::BlobSize::new(descriptor.size.get() + 1).expect("size");
             }
         }
         fixture.report(result);
@@ -865,7 +865,7 @@ fn image_admission_cleanup_before_rooting_fails_closed() {
     let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Guarded);
     fixture.report(result);
     pause.wait();
-    ArtifactStore::new(&fixture.h.session_runtime.state_dir)
+    BlobStore::new(&fixture.h.session_runtime.state_dir)
         .cleanup(Some(Duration::from_secs(1)), 100)
         .expect("GC before protection");
     pause.release();
@@ -974,9 +974,9 @@ fn image_admission_completion_cannot_reuse_replaced_durable_lease() {
 }
 
 /// Ephemeral and memory-only harnesses cannot persist prepared images, even if
-/// malformed captured state requests Artifact mode.
+/// malformed captured state requests Blob mode.
 #[test]
-fn image_admission_nondurable_modes_never_start_artifact_io() {
+fn image_admission_nondurable_modes_never_start_blob_io() {
     for (mode, ephemeral_agent) in [
         (crate::HarnessStorageMode::SessionEphemeral, false),
         (crate::HarnessStorageMode::MemoryOnly, false),
@@ -1002,13 +1002,13 @@ fn image_admission_nondurable_modes_never_start_artifact_io() {
             .pending_tools
             .get_mut("nondurable-image")
             .expect("pending")
-            .image_storage = tau_proto::PreparedImageStorage::Artifact;
+            .image_storage = tau_proto::PreparedImageStorage::Blob;
         let bytes = dedup::encoded_test_png();
         let mut result = dedup::image_result("nondurable-image", bytes.clone());
         result.provider_content = vec![ToolResultContentPart::ImageReference(
             tau_proto::ImageReference {
-                blob: ArtifactDescriptor::new(
-                    tau_proto::ArtifactKey::from_digest(blake3::hash(&bytes).to_hex().as_ref())
+                blob: BlobDescriptor::new(
+                    tau_proto::BlobKey::from_digest(blake3::hash(&bytes).to_hex().as_ref())
                         .expect("key"),
                     bytes.len() as u64,
                 )
@@ -1024,8 +1024,8 @@ fn image_admission_nondurable_modes_never_start_artifact_io() {
             TestProtocolItem::Event(Event::ToolResultReported(result)),
         )
         .expect("report");
-        assert!(h.runtime_io.artifacts.is_none());
-        assert!(!h.session_runtime.state_dir.join("artifacts").exists());
+        assert!(h.runtime_io.blobs.is_none());
+        assert!(!h.session_runtime.state_dir.join("blobs").exists());
         assert!(!event_log_events(&h).iter().any(|event| matches!(event,
             Event::ProviderToolResult(result) if result.call_id.as_str() == "nondurable-image")));
     }
@@ -1034,23 +1034,23 @@ fn image_admission_nondurable_modes_never_start_artifact_io() {
 /// Image jobs do not get a second worker budget: queued and unconsumed
 /// RPC/image completions together exhaust the existing eight permits.
 #[test]
-fn image_admission_shares_eight_operation_budget_with_artifact_rpc() {
+fn image_admission_shares_eight_operation_budget_with_blob_rpc() {
     let mut fixture = ImageFixture::new();
     let (result, _) = fixture.image("budget-image");
     let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Guarded);
     fixture.report(result);
     pause.wait();
     let session = fixture.h.session_runtime.current_session_id.clone();
-    let rpc = |id: &str| tau_proto::ArtifactRequest {
+    let rpc = |id: &str| tau_proto::BlobRequest {
         request_id: id.parse().expect("request"),
         expected_session_id: session.clone(),
-        op: ArtifactOp::Available,
+        op: BlobOp::Available,
     };
     for index in 0..7 {
         fixture
             .h
             .runtime_io
-            .artifacts
+            .blobs
             .as_mut()
             .expect("worker")
             .submit(
@@ -1061,18 +1061,12 @@ fn image_admission_shares_eight_operation_budget_with_artifact_rpc() {
             .expect("shared permit");
     }
     assert_eq!(
-        fixture
-            .h
-            .runtime_io
-            .artifacts
-            .as_mut()
-            .expect("worker")
-            .submit(
-                "fixture".into(),
-                crate::test_connection_id("shell"),
-                rpc("overflow"),
-            ),
-        Err(ArtifactError::Busy)
+        fixture.h.runtime_io.blobs.as_mut().expect("worker").submit(
+            "fixture".into(),
+            crate::test_connection_id("shell"),
+            rpc("overflow"),
+        ),
+        Err(BlobError::Busy)
     );
     pause.release();
     let image = fixture.next_completion();
@@ -1085,7 +1079,7 @@ fn image_admission_shares_eight_operation_budget_with_artifact_rpc() {
             .recv_timeout(Duration::from_secs(3))
             .expect("completion")
         {
-            if matches!(command, HarnessCommand::ArtifactCompleted(_)) {
+            if matches!(command, HarnessCommand::BlobCompleted(_)) {
                 held.push(command);
             } else {
                 fixture
@@ -1096,18 +1090,12 @@ fn image_admission_shares_eight_operation_budget_with_artifact_rpc() {
         }
     }
     assert_eq!(
-        fixture
-            .h
-            .runtime_io
-            .artifacts
-            .as_mut()
-            .expect("worker")
-            .submit(
-                "fixture".into(),
-                crate::test_connection_id("shell"),
-                rpc("unconsumed"),
-            ),
-        Err(ArtifactError::Busy)
+        fixture.h.runtime_io.blobs.as_mut().expect("worker").submit(
+            "fixture".into(),
+            crate::test_connection_id("shell"),
+            rpc("unconsumed"),
+        ),
+        Err(BlobError::Busy)
     );
     fixture
         .h
@@ -1116,7 +1104,7 @@ fn image_admission_shares_eight_operation_budget_with_artifact_rpc() {
     fixture
         .h
         .runtime_io
-        .artifacts
+        .blobs
         .as_mut()
         .expect("worker")
         .submit(
@@ -1169,8 +1157,7 @@ fn tool_started_interception_cannot_change_captured_image_storage() {
     };
     replacement.arguments = CborValue::Text("existing argument rewrite".into());
     replacement.invocation_policy.allowed_web_domains = Some(vec!["replacement.example".into()]);
-    replacement.invocation_policy.prepared_image_storage =
-        tau_proto::PreparedImageStorage::Artifact;
+    replacement.invocation_policy.prepared_image_storage = tau_proto::PreparedImageStorage::Blob;
     h.handle_extension_event(
         "image-policy-interceptor",
         TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
@@ -1203,8 +1190,8 @@ fn tool_started_interception_cannot_change_captured_image_storage() {
     result.tool_name = ToolName::new("owned_tool");
     result.provider_content = vec![ToolResultContentPart::ImageReference(
         tau_proto::ImageReference {
-            blob: ArtifactDescriptor::new(
-                tau_proto::ArtifactKey::from_digest(&"ab".repeat(32)).expect("key"),
+            blob: BlobDescriptor::new(
+                tau_proto::BlobKey::from_digest(&"ab".repeat(32)).expect("key"),
                 3,
             )
             .expect("size"),
@@ -1220,7 +1207,7 @@ fn tool_started_interception_cannot_change_captured_image_storage() {
     )
     .expect("unsolicited reference");
     assert!(
-        h.runtime_io.artifacts.is_none(),
+        h.runtime_io.blobs.is_none(),
         "no storage grant through interception"
     );
     assert!(!event_log_events(&h).iter().any(|event| matches!(event,
@@ -1268,7 +1255,7 @@ fn intercepted_reference_report_rejects_stale_source_before_io() {
             })),
         )
         .expect("late pass");
-    assert!(fixture.h.runtime_io.artifacts.is_none());
+    assert!(fixture.h.runtime_io.blobs.is_none());
     assert!(!fixture.roots().exists());
     assert_eq!(fixture.successes("intercepted-image"), 0);
 }
@@ -1281,8 +1268,8 @@ fn image_admission_worker_panic_settles_without_losing_worker() {
     let mut fixture = ImageFixture::new();
     let (result, _) = fixture.image("panic-image");
     let first = Arc::new(AtomicBool::new(true));
-    fixture.h.runtime_io.artifacts = Some(
-        ArtifactWorker::start_with_image_hook(
+    fixture.h.runtime_io.blobs = Some(
+        BlobWorker::start_with_image_hook(
             &fixture.h.session_runtime.state_dir,
             fixture.h.runtime_io.tx.clone(),
             Arc::new(move |cut| {
@@ -1304,12 +1291,12 @@ fn image_admission_worker_panic_settles_without_losing_worker() {
     assert_eq!(fixture.successes("after-panic-image"), 1);
 }
 
-/// An Artifact grant is bound to both original identities. Changing either
+/// A Blob grant is bound to both original identities. Changing either
 /// forces only storage to Inline, and a later interceptor cannot restore the
 /// grant by reverting identity. Existing original-call verification stays
 /// owned.
 #[test]
-fn intercepted_identity_edits_cannot_transplant_or_restore_artifact_grant() {
+fn intercepted_identity_edits_cannot_transplant_or_restore_blob_grant() {
     for edit in ["unchanged", "call", "agent", "chain"] {
         let mut fixture = ImageFixture::new();
         let (_, ephemeral_id) = ephemeral_agent(&mut fixture.h);
@@ -1355,7 +1342,7 @@ fn intercepted_identity_edits_cannot_transplant_or_restore_artifact_grant() {
                 agent_id: original_agent.clone(),
                 originator: Default::default(),
                 invocation_policy: tau_proto::ToolInvocationPolicy {
-                    prepared_image_storage: tau_proto::PreparedImageStorage::Artifact,
+                    prepared_image_storage: tau_proto::PreparedImageStorage::Blob,
                     ..Default::default()
                 },
             }),
@@ -1374,7 +1361,7 @@ fn intercepted_identity_edits_cannot_transplant_or_restore_artifact_grant() {
         replacement.invocation_policy.prepared_image_storage = if edit == "unchanged" {
             tau_proto::PreparedImageStorage::Inline
         } else {
-            tau_proto::PreparedImageStorage::Artifact
+            tau_proto::PreparedImageStorage::Blob
         };
         fixture
             .h
@@ -1398,7 +1385,7 @@ fn intercepted_identity_edits_cannot_transplant_or_restore_artifact_grant() {
             reverted.call_id = original_call.clone();
             reverted.agent_id = original_agent.clone();
             reverted.invocation_policy.prepared_image_storage =
-                tau_proto::PreparedImageStorage::Artifact;
+                tau_proto::PreparedImageStorage::Blob;
             fixture
                 .h
                 .handle_extension_event(
@@ -1422,7 +1409,7 @@ fn intercepted_identity_edits_cannot_transplant_or_restore_artifact_grant() {
         assert_eq!(
             observed.invocation_policy.prepared_image_storage,
             if edit == "unchanged" {
-                tau_proto::PreparedImageStorage::Artifact
+                tau_proto::PreparedImageStorage::Blob
             } else {
                 tau_proto::PreparedImageStorage::Inline
             },
@@ -1435,7 +1422,7 @@ fn intercepted_identity_edits_cannot_transplant_or_restore_artifact_grant() {
         );
         assert_eq!(
             fixture.h.tool_routing.tool_runtime.pending_tools[&original_call].image_storage,
-            tau_proto::PreparedImageStorage::Artifact,
+            tau_proto::PreparedImageStorage::Blob,
             "identity edits do not change the original call's captured policy"
         );
         pause.release();

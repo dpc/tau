@@ -2,7 +2,7 @@ use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::AtomicUsize;
 
-use tau_proto::{ArtifactDescriptor, ArtifactRequest, HarnessInputMessage};
+use tau_proto::{BlobDescriptor, BlobRequest, HarnessInputMessage};
 
 use super::*;
 
@@ -11,23 +11,21 @@ use super::*;
 /// separating space to preserve completion-menu width.
 #[test]
 fn completion_displays_recorded_mime_only() {
-    let descriptor = ArtifactDescriptor::from_bytes(
+    let descriptor = BlobDescriptor::from_bytes(
         b"not an archive",
-        tau_proto::ArtifactIdentity::metadata(None, Some("application/vnd.tau.directory".into()))
+        tau_proto::BlobIdentity::metadata(None, Some("application/vnd.tau.directory".into()))
             .expect("valid directory archive MIME identity"),
     )
     .expect("describe invalid archive fixture");
-    let item = row(ArtifactListEntry {
+    let item = row(BlobListEntry {
         descriptor,
         last_put_at: 1,
     });
     assert_eq!(item.description, "application/vnd.tau.directory 14 bytes");
-    let descriptor = ArtifactDescriptor::from_bytes(
-        b"\x89PNG\r\n\x1a\n",
-        tau_proto::ArtifactIdentity::LegacyPayload,
-    )
-    .expect("describe legacy PNG fixture");
-    let item = row(ArtifactListEntry {
+    let descriptor =
+        BlobDescriptor::from_bytes(b"\x89PNG\r\n\x1a\n", tau_proto::BlobIdentity::LegacyPayload)
+            .expect("describe legacy PNG fixture");
+    let item = row(BlobListEntry {
         descriptor,
         last_put_at: 1,
     });
@@ -51,12 +49,12 @@ fn bridge() -> (
     )
 }
 
-/// Reads only directed artifact frames from the synthetic UI transport.
-fn request(reader: &mut tau_proto::HarnessInputReader<BufReader<UnixStream>>) -> ArtifactRequest {
-    let Some(HarnessInputMessage::ArtifactRequest(request)) =
+/// Reads only directed blob frames from the synthetic UI transport.
+fn request(reader: &mut tau_proto::HarnessInputReader<BufReader<UnixStream>>) -> BlobRequest {
+    let Some(HarnessInputMessage::BlobRequest(request)) =
         reader.read_message().expect("request frame")
     else {
-        panic!("artifact request")
+        panic!("blob request")
     };
     assert_eq!(request.expected_session_id.as_str(), "session");
     request
@@ -64,9 +62,9 @@ fn request(reader: &mut tau_proto::HarnessInputReader<BufReader<UnixStream>>) ->
 
 /// Delivers one correlated response to the ordinary response-demultiplexing
 /// seam.
-fn reply(rpc: &Rpc, request: ArtifactRequest, value: ArtifactValue) {
+fn reply(rpc: &Rpc, request: BlobRequest, value: BlobValue) {
     assert!(
-        rpc.deliver(ArtifactResult {
+        rpc.deliver(BlobResult {
             request_id: request.request_id,
             result: Ok(value)
         })
@@ -83,40 +81,40 @@ fn verified_download_waits_for_close_and_rejects_corrupt_originals() {
         let (rpc, mut reader) = bridge();
         let bytes = b"exact\0\xfforiginal".to_vec();
         let identity = if named {
-            tau_proto::ArtifactIdentity::metadata(
+            tau_proto::BlobIdentity::metadata(
                 Some("source".into()),
-                Some(tau_artifact::DIRECTORY_MIME.into()),
+                Some(tau_blob::DIRECTORY_MIME.into()),
             )
             .expect("directory identity")
         } else {
-            tau_proto::ArtifactIdentity::LegacyPayload
+            tau_proto::BlobIdentity::LegacyPayload
         };
         let descriptor =
-            ArtifactDescriptor::from_bytes(&bytes, identity.clone()).expect("bounded original");
+            BlobDescriptor::from_bytes(&bytes, identity.clone()).expect("bounded original");
         let key = descriptor.key.clone();
         let worker_rpc = rpc.clone();
         let (done, result) = mpsc::sync_channel(1);
         let worker = std::thread::spawn(move || {
             let bytes = worker_rpc.download(
                 key,
-                tau_proto::ArtifactSize::new(16 * 1024 * 1024).expect("default clipboard limit"),
+                tau_proto::BlobSize::new(16 * 1024 * 1024).expect("default clipboard limit"),
                 Instant::now() + Duration::from_secs(3),
                 || true,
             );
             done.send(bytes).expect("test receiver remains alive");
         });
         let open = request(&mut reader);
-        assert!(matches!(open.op, ArtifactOp::Open { .. }));
+        assert!(matches!(open.op, BlobOp::Open { .. }));
         reply(
             &rpc,
             open,
-            ArtifactValue::Opened {
+            BlobValue::Opened {
                 read: "read".parse().expect("valid read identifier"),
                 descriptor,
             },
         );
         let read = request(&mut reader);
-        assert!(matches!(read.op, ArtifactOp::Read { .. }));
+        assert!(matches!(read.op, BlobOp::Read { .. }));
         let mut body = bytes.clone();
         if corrupt {
             body[0] ^= 1;
@@ -124,25 +122,25 @@ fn verified_download_waits_for_close_and_rejects_corrupt_originals() {
         reply(
             &rpc,
             read,
-            ArtifactValue::Chunk {
+            BlobValue::Chunk {
                 offset: 0,
                 bytes: body,
                 eof: true,
             },
         );
         let close = request(&mut reader);
-        assert!(matches!(close.op, ArtifactOp::Close { .. }));
+        assert!(matches!(close.op, BlobOp::Close { .. }));
         if corrupt {
             assert_eq!(
                 result
                     .recv_timeout(Duration::from_secs(1))
                     .expect("download completes")
                     .expect_err("corruption rejected"),
-                "Artifact download failed integrity verification"
+                "Blob download failed integrity verification"
             );
         } else {
             assert!(result.try_recv().is_err());
-            reply(&rpc, close, ArtifactValue::Done);
+            reply(&rpc, close, BlobValue::Done);
             assert_eq!(
                 result
                     .recv_timeout(Duration::from_secs(1))
@@ -161,9 +159,8 @@ fn verified_download_waits_for_close_and_rejects_corrupt_originals() {
 #[test]
 fn clipboard_download_reports_size_limit_and_honors_larger_budget() {
     let bytes = vec![7; 16 * 1024 * 1024 + 1];
-    let descriptor =
-        ArtifactDescriptor::from_bytes(&bytes, tau_proto::ArtifactIdentity::LegacyPayload)
-            .expect("descriptor");
+    let descriptor = BlobDescriptor::from_bytes(&bytes, tau_proto::BlobIdentity::LegacyPayload)
+        .expect("descriptor");
     for limit in [16 * 1024 * 1024, bytes.len()] {
         let (rpc, mut reader) = bridge();
         let key = descriptor.key.clone();
@@ -172,7 +169,7 @@ fn clipboard_download_reports_size_limit_and_honors_larger_budget() {
         let worker = std::thread::spawn(move || {
             done.send(worker_rpc.download(
                 key,
-                tau_proto::ArtifactSize::new(limit as u64).expect("limit"),
+                tau_proto::BlobSize::new(limit as u64).expect("limit"),
                 Instant::now() + Duration::from_secs(10),
                 || true,
             ))
@@ -182,35 +179,30 @@ fn clipboard_download_reports_size_limit_and_honors_larger_budget() {
         reply(
             &rpc,
             open,
-            ArtifactValue::Opened {
+            BlobValue::Opened {
                 read: "read".parse().expect("read ID"),
                 descriptor: descriptor.clone(),
             },
         );
         if limit < bytes.len() {
             let close = request(&mut reader);
-            assert!(
-                matches!(close.op, ArtifactOp::Close { .. }),
-                "no chunks read"
-            );
+            assert!(matches!(close.op, BlobOp::Close { .. }), "no chunks read");
             assert_eq!(
                 result
                     .recv_timeout(Duration::from_secs(2))
                     .expect("result")
                     .expect_err("limit"),
-                "Artifact size 16777217 bytes exceeds download limit of 16777216 bytes"
+                "Blob size 16777217 bytes exceeds download limit of 16777216 bytes"
             );
         } else {
-            for (index, chunk) in bytes.chunks(tau_proto::ARTIFACT_CHUNK_BYTES).enumerate() {
+            for (index, chunk) in bytes.chunks(tau_proto::BLOB_CHUNK_BYTES).enumerate() {
                 let read = request(&mut reader);
-                let offset = index * tau_proto::ARTIFACT_CHUNK_BYTES;
-                assert!(
-                    matches!(read.op, ArtifactOp::Read { offset: n, .. } if n == offset as u64)
-                );
+                let offset = index * tau_proto::BLOB_CHUNK_BYTES;
+                assert!(matches!(read.op, BlobOp::Read { offset: n, .. } if n == offset as u64));
                 reply(
                     &rpc,
                     read,
-                    ArtifactValue::Chunk {
+                    BlobValue::Chunk {
                         offset: offset as u64,
                         bytes: chunk.to_vec(),
                         eof: offset + chunk.len() == bytes.len(),
@@ -218,9 +210,9 @@ fn clipboard_download_reports_size_limit_and_honors_larger_budget() {
                 );
             }
             let close = request(&mut reader);
-            assert!(matches!(close.op, ArtifactOp::Close { .. }));
+            assert!(matches!(close.op, BlobOp::Close { .. }));
             assert!(result.try_recv().is_err(), "Close precedes exposure");
-            reply(&rpc, close, ArtifactValue::Done);
+            reply(&rpc, close, BlobValue::Done);
             let (downloaded, _) = result
                 .recv_timeout(Duration::from_secs(2))
                 .expect("result")
@@ -242,7 +234,7 @@ fn completion_rejects_old_prefix_and_keeps_full_keys() {
     let (control, worker) = ClipboardExport::spawn(
         writer,
         "session".parse().expect("valid session"),
-        tau_proto::ArtifactSize::new(16 * 1024 * 1024).expect("default clipboard limit"),
+        tau_proto::BlobSize::new(16 * 1024 * 1024).expect("default clipboard limit"),
     );
     let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(peer));
     let (_term, handle, _input) = tau_cli_term_raw::Term::new_virtual(
@@ -255,22 +247,18 @@ fn completion_rejects_old_prefix_and_keeps_full_keys() {
     let complete = control.completer(handle, true);
     assert!(complete(&[""]).is_empty());
     let first = request(&mut reader);
-    assert!(matches!(&first.op, ArtifactOp::List { prefix, .. } if prefix.is_empty()));
+    assert!(matches!(&first.op, BlobOp::List { prefix, .. } if prefix.is_empty()));
     assert!(complete(&["a"]).is_empty());
-    reply(
-        &control.rpc,
-        first,
-        ArtifactValue::Listed { entries: vec![] },
-    );
+    reply(&control.rpc, first, BlobValue::Listed { entries: vec![] });
     let second = request(&mut reader);
-    assert!(matches!(&second.op, ArtifactOp::List { prefix, .. } if prefix == "a"));
-    let key: ArtifactKey = "a".repeat(24).parse().expect("canonical key");
+    assert!(matches!(&second.op, BlobOp::List { prefix, .. } if prefix == "a"));
+    let key: BlobKey = "a".repeat(24).parse().expect("canonical key");
     reply(
         &control.rpc,
         second,
-        ArtifactValue::Listed {
-            entries: vec![ArtifactListEntry {
-                descriptor: ArtifactDescriptor::new(key.clone(), 14).expect("bounded original"),
+        BlobValue::Listed {
+            entries: vec![BlobListEntry {
+                descriptor: BlobDescriptor::new(key.clone(), 14).expect("bounded original"),
                 last_put_at: 10,
             }],
         },
@@ -293,11 +281,11 @@ fn completion_rejects_old_prefix_and_keeps_full_keys() {
             .contains('…')
     );
     assert_eq!(rows[0].description, "14 bytes");
-    for input in ["tau-artifact:a", "<tau-artifact:a"] {
+    for input in ["tau-blob:a", "<tau-blob:a"] {
         let rows = complete(&[input]);
         assert_eq!(rows[0].value, key.as_str(), "{input}");
     }
-    assert!(complete(&["tau-artifact:a", "--raw"]).is_empty());
+    assert!(complete(&["tau-blob:a", "--raw"]).is_empty());
     control.stop();
     worker.join().expect("completion worker exits");
 }
@@ -312,31 +300,31 @@ fn completion_normalizes_reference_prefixes() {
         ("a", "a"),
         ("tau-", ""),
         ("<tau-", ""),
-        ("tau-artifact:", ""),
-        ("<tau-artifact:", ""),
-        ("tau-artifact:a", "a"),
-        ("<tau-artifact:a", "a"),
+        ("tau-blob:", ""),
+        ("<tau-blob:", ""),
+        ("tau-blob:a", "a"),
+        ("<tau-blob:a", "a"),
         (key.as_str(), key.as_str()),
     ] {
         assert_eq!(completion_prefix(input), Some(expected), "{input}");
     }
     for input in [
-        format!("tau-artifact:{key}"),
-        format!("<tau-artifact:{key}"),
-        format!("<tau-artifact:{key}>"),
+        format!("tau-blob:{key}"),
+        format!("<tau-blob:{key}"),
+        format!("<tau-blob:{key}>"),
     ] {
         assert_eq!(completion_prefix(&input), Some(key.as_str()), "{input}");
     }
     for input in [
-        "<tau-artifact:a>",
-        "tau-artifact:a>",
+        "<tau-blob:a>",
+        "tau-blob:a>",
         "<a",
         "a>",
-        "tau-artifact:A",
-        "tau-artifact:a/path",
-        "tau-artifact:a?x",
-        "<tau-artifact:a>>",
-        "tau-artifact: a",
+        "tau-blob:A",
+        "tau-blob:a/path",
+        "tau-blob:a?x",
+        "<tau-blob:a>>",
+        "tau-blob: a",
         "blake3:a",
         &"a".repeat(25),
     ] {
@@ -348,8 +336,8 @@ fn completion_normalizes_reference_prefixes() {
 /// algorithm label or an overlong identity.
 #[test]
 fn completion_validates_short_results_against_canonical_prefixes() {
-    let entries = vec![ArtifactListEntry {
-        descriptor: ArtifactDescriptor::new("a".repeat(24).parse().expect("key"), 1)
+    let entries = vec![BlobListEntry {
+        descriptor: BlobDescriptor::new("a".repeat(24).parse().expect("key"), 1)
             .expect("descriptor"),
         last_put_at: 1,
     }];
@@ -376,7 +364,7 @@ fn rpc_response_stop_and_cancel_use_event_wakes() {
         let (done, result) = mpsc::sync_channel(1);
         let worker = std::thread::spawn(move || {
             let response = worker_rpc.request(
-                ArtifactOp::List {
+                BlobOp::List {
                     prefix: String::new(),
                     limit: 1,
                 },
@@ -398,7 +386,7 @@ fn rpc_response_stop_and_cancel_use_event_wakes() {
             .recv_timeout(Duration::from_secs(2))
             .expect("request reaches wait");
         match action {
-            "reply" => reply(&rpc, frame, ArtifactValue::Listed { entries: vec![] }),
+            "reply" => reply(&rpc, frame, BlobValue::Listed { entries: vec![] }),
             "stop" => rpc.stop(),
             "cancel" => {
                 live.store(false, Ordering::Release);
@@ -411,7 +399,7 @@ fn rpc_response_stop_and_cancel_use_event_wakes() {
             .recv_timeout(Duration::from_secs(1))
             .expect("event wakes request");
         if action == "reply" {
-            assert!(matches!(response, Ok(ArtifactValue::Listed { .. })));
+            assert!(matches!(response, Ok(BlobValue::Listed { .. })));
         } else {
             assert!(response.is_err());
         }
@@ -433,7 +421,7 @@ fn rpc_rejects_buffered_response_after_absolute_deadline() {
     let (release, gate) = mpsc::sync_channel(1);
     let worker = std::thread::spawn(move || {
         worker_rpc.request(
-            ArtifactOp::List {
+            BlobOp::List {
                 prefix: String::new(),
                 limit: 1,
             },
@@ -452,24 +440,24 @@ fn rpc_rejects_buffered_response_after_absolute_deadline() {
     checked
         .recv_timeout(Duration::from_secs(2))
         .expect("request reaches consumption gate");
-    reply(&rpc, frame, ArtifactValue::Listed { entries: vec![] });
+    reply(&rpc, frame, BlobValue::Listed { entries: vec![] });
     // This is the actual deadline under test, not a synchronization poll.
     std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
     release.send(()).expect("resume after expiry");
     assert_eq!(
         worker.join().expect("RPC worker exits"),
-        Err("Artifact request timed out")
+        Err("Blob request timed out")
     );
     assert_eq!(
         rpc.request(
-            ArtifactOp::List {
+            BlobOp::List {
                 prefix: String::new(),
                 limit: 1
             },
             deadline,
             || true
         ),
-        Err("Artifact request timed out"),
+        Err("Blob request timed out"),
     );
     rpc.stop();
 }

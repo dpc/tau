@@ -104,10 +104,10 @@ under exact persistent-agent authority. After restart, Tau may rebuild recall
 without repeating compaction or depending on the archive-ready observation.
 On completion, it resumes only its still-owned checkpoint. The newest window has
 priority over older ancestry: each manifest carries at most one direct parent
-archive link or an explicit gap. Archives follow ordinary artifact retention,
+archive link or an explicit gap. Archives follow ordinary blob retention,
 not durable transcript pinning. If a limit or storage failure prevents recall,
 Tau preserves accepted summary progress. One absolute 30-second runtime deadline
-covers preparation, including waits for journal writes and artifact queueing and
+covers preparation, including waits for journal writes and blob queueing and
 work. On expiry, Tau resumes inference with an unavailable notice even if a
 blocking filesystem operation is still running, retaining worker and deletion
 custody until that operation finishes.

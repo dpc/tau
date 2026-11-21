@@ -82,11 +82,11 @@ fn opaque_input_owner_retains_source_on_retry_and_discard() {
     ] {
         input.send(RawEvent::Osc(body)).expect("audio response");
     }
-    let Event::PasteArtifactsUpload { id, content } = term.get_next_event().expect("opaque upload")
+    let Event::PasteBlobsUpload { id, content } = term.get_next_event().expect("opaque upload")
     else {
         panic!("opaque upload");
     };
-    assert_eq!(content.artifact(0).expect("original").bytes, b"\0\xffMP3");
+    assert_eq!(content.blob(0).expect("original").bytes, b"\0\xffMP3");
     assert_eq!(handle.get_buffer(), "draft");
     handle.finish_paste_upload(id, Err("retry fixture".into()));
     assert!(matches!(
@@ -99,7 +99,7 @@ fn opaque_input_owner_retains_source_on_retry_and_discard() {
             KeyModifiers::NONE,
         )))
         .expect("retry");
-    let Event::PasteArtifactsUpload {
+    let Event::PasteBlobsUpload {
         content: retried, ..
     } = term.get_next_event().expect("retry")
     else {
@@ -166,7 +166,7 @@ fn copied_files_require_done_and_preserve_retry_source() {
     input
         .send(RawEvent::Osc(packet("DONE", Some(&id), None, b"")))
         .expect("complete read");
-    let Event::PasteArtifactsUpload {
+    let Event::PasteBlobsUpload {
         id,
         content: PasteContent::Files(files),
     } = term.get_next_event().expect("files")
@@ -186,7 +186,7 @@ fn copied_files_require_done_and_preserve_retry_source() {
             KeyModifiers::NONE,
         )))
         .expect("retry");
-    let Event::PasteArtifactsUpload {
+    let Event::PasteBlobsUpload {
         content: PasteContent::Files(retried),
         ..
     } = term.get_next_event().expect("retry files")
@@ -269,7 +269,7 @@ fn wezterm_metadata_only_controls_complete_png_read() {
     );
 }
 
-/// A missing DATA delimiter must not become an empty chunk or artifact, and
+/// A missing DATA delimiter must not become an empty chunk or blob, and
 /// unknown metadata-only statuses must not complete an active read.
 #[test]
 fn metadata_only_data_and_unknown_status_discard_acquisition() {
@@ -418,7 +418,7 @@ fn read_errors_and_busy_preserve_transaction_identity() {
 }
 
 /// Invalid base64, wrong MIME, excess chunks and aggregate overflow must never
-/// publish partial artifacts.
+/// publish partial blobs.
 #[test]
 fn invalid_chunks_and_aggregate_overflow_discard_all_bytes() {
     for (mime, bytes) in [("image/png", vec![0; 4097]), ("text/plain", vec![0; 1])] {
@@ -555,13 +555,13 @@ fn png_input_owner_freezes_draft_and_preserves_upload_retry_source() {
     assert_ne!(upload, retry);
     assert!(Arc::ptr_eq(&bytes, &retried));
     handle.finish_paste_upload(upload, Ok("WRONG".into()));
-    handle.finish_paste_upload(retry, Ok("<tau-artifact:key>".into()));
+    handle.finish_paste_upload(retry, Ok("<tau-blob:key>".into()));
     assert!(matches!(
         term.get_next_event().expect("matching upload completion"),
         Event::BufferChanged
     ));
-    assert_eq!(handle.get_buffer(), "before <tau-artifact:key>after");
-    assert_eq!(handle.get_cursor(), 25);
+    assert_eq!(handle.get_buffer(), "before <tau-blob:key>after");
+    assert_eq!(handle.get_cursor(), "before <tau-blob:key>".len());
 }
 
 /// Completed5522 text follows the same normalization and byte threshold as2004.

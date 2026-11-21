@@ -123,7 +123,7 @@ Use exact published capabilities, not model-name guesses:
   reasoning; append instructions where possible.
 - Image tool results require exact-route support and role permission.
   `ARCH-tau-provider-codex` records pinned evidence, not live visual-fidelity tests.
-  Reference-bearing image history requires the Artifact store and root registry
+  Reference-bearing image history requires the Blob store and root registry
   alongside journals for backup/restore; missing/corrupt images fail the consuming
   request before submission.
 
@@ -149,8 +149,8 @@ an instance `tool_prefix` prefixes the alias. Standard and Lite are supported.
 Use `{"prompt":"..."}` (non-whitespace, at most 32 KiB) to generate.
 Add `attachments: ["0123456789abcdef01234567", ...]` to edit 1–5 originals in
 the supplied order. Omitted or empty attachments still generate. Prefer bare
-24-digit lowercase hex keys. The `ArtifactReference` decoder also accepts plain
-`tau-artifact:KEY` URIs and Markdown autolinks; brackets are not required.
+24-digit lowercase hex keys. The `BlobReference` decoder also accepts plain
+`tau-blob:KEY` URIs and Markdown autolinks; brackets are not required.
 Paths, URLs, file IDs and previews are not accepted. No masks, batches or
 automatic recent-image selection.
 
@@ -160,8 +160,8 @@ raster at a time, with limits of 8192 pixels per axis and 256 MiB per decode.
 Inputs at the raw-byte limit can exceed encoded limits due to padding and prefixes.
 Attached original bytes and embedded metadata go to the selected account's
 remote image service; check disclosure
-intent. Artifact reads do not pin or renew retention, so later edits can fail.
-For a generation-then-edit workflow, pass the first result's `artifact` header
+intent. Blob reads do not pin or renew retention, so later edits can fail.
+For a generation-then-edit workflow, pass the first result's `blob` header
 as the next call's single attachment and describe changes to “image 1”.
 
 Generation uses fixed `gpt-image-2` on the selected subscription account, without
@@ -169,11 +169,11 @@ entitlement probes, account switching, or API-key fallback. Nonempty attachments
 use the sibling JSON edit endpoint, without generation fallback or separate
 uploads. Edits follow the upstream source and have deterministic tests, but no
 live-account verification. Success returns
-`artifact`, `size`, and `mime_type` headers for the original PNG, at most 16 MiB.
-The `artifact` header contains a bare 24-digit lowercase hex key. Pass it directly
-to `import` or `read_image`; no inline image or store path is returned. Artifacts outlive ephemeral transcripts. Ordinary
+`blob`, `size`, and `mime_type` headers for the original PNG, at most 16 MiB.
+The `blob` header contains a bare 24-digit lowercase hex key. Pass it directly
+to `import` or `read_image`; no inline image or store path is returned. Blobs outlive ephemeral transcripts. Ordinary
 background/wait/cancel applies; uncertain/failed generation is not retried.
-Cancellation during publication may leave an orphan artifact. Network deadline:
+Cancellation during publication may leave an orphan blob. Network deadline:
 five minutes; overall call: seven minutes. Expired credentials require login
 before another explicit invocation.
 

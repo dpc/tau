@@ -141,9 +141,9 @@ pub struct Disconnect {
 /// contain floats; `PartialEq` is enough for tests.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Configure {
-    /// Immutable operational artifact limits; originals never enter event logs.
+    /// Immutable operational blob limits; originals never enter event logs.
     #[serde(default)]
-    pub artifact_limits: crate::ArtifactLimits,
+    pub blob_limits: crate::BlobLimits,
     /// Select declaration inspection instead of ordinary operational startup.
     /// Collectors must first check Hello's explicit inspection support.
     #[serde(default, skip_serializing_if = "ConfigurePurpose::is_runtime")]
@@ -1722,8 +1722,8 @@ pub enum HarnessInputMessage {
     MessageAcceptanceRequest(Box<crate::MessageAcceptanceRequest>),
     /// Inspect the authenticated publisher's current recipient scheduler state.
     MessagePendingRequest(crate::MessagePendingRequest),
-    /// Directed shared original-byte artifact transfer, never a journal event.
-    ArtifactRequest(crate::ArtifactRequest),
+    /// Directed shared original-byte blob transfer, never a journal event.
+    BlobRequest(crate::BlobRequest),
     /// Local CLI ingress without peer callback authentication.
     CliMessage(CliMessageRequest),
     ExternalAgentMessage(ExternalAgentMessageRequest),
@@ -1782,7 +1782,7 @@ pub enum HarnessOutputMessage {
     /// Correlated receiver resolution without external-input assignment.
     BridgeReceiverResult(crate::BridgeReceiverResult),
     /// Directed bounded original-byte transfer result.
-    ArtifactResult(Box<crate::ArtifactResult>),
+    BlobResult(Box<crate::BlobResult>),
     /// Local CLI delivery acknowledgement or single final response.
     CliMessageResult(CliMessageResult),
     ExternalAgentMessageResult(ExternalAgentMessageResult),

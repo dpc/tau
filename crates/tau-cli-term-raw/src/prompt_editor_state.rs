@@ -5,7 +5,7 @@ use crate::{CompletionMenu, HistoryNav, PromptDraft, PromptSnapshot, StyledText}
 
 /// Prompt contents, editing history, and prompt-local viewport state.
 pub(super) struct PromptEditorState {
-    /// User-gesture clipboard acquisition owner, separate from artifact
+    /// User-gesture clipboard acquisition owner, separate from blob
     /// uploads.
     pub(super) clipboard: ClipboardPaste,
     /// Opt-in per-paste UTF-8 threshold for the application upload handler.

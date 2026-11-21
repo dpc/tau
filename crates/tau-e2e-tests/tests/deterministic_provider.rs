@@ -1331,7 +1331,7 @@ fn deterministic_clean_resume_restores_fake_cursor_without_replay_consumption()
 /// clean restart as an exact durable descriptor, and reaches the later provider
 /// prompt once without leaking into generic fixture metadata. Prepare the idle
 /// agent through clean shutdown/restore first: logical creation alone does not
-/// grant the physical persistence authority required for Artifact invocation.
+/// grant the physical persistence authority required for Blob invocation.
 #[test]
 fn deterministic_typed_image_tool_result_replays_after_clean_restart()
 -> Result<(), Box<dyn std::error::Error>> {

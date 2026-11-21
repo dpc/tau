@@ -1295,7 +1295,7 @@ fn shell_tool_final_capture_overflow_keeps_visible_file_header() {
 /// Ensures byte-cap truncation preserves UTF-8 boundaries and saves the
 /// complete rendering.
 #[test]
-fn shell_tool_multibyte_output_over_model_cap_keeps_exact_artifact() {
+fn shell_tool_multibyte_output_over_model_cap_keeps_exact_blob() {
     const EXPECTED_MODEL_SHELL_OUTPUT_BYTES: usize = 15 * 1024;
     assert_eq!(
         crate::tools::shell::MAX_MODEL_SHELL_OUTPUT_BYTES,

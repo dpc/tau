@@ -7,8 +7,8 @@ fn reference_spellings_preserve_command_intent() {
     let key = "a".repeat(24);
     for input in [
         key.clone(),
-        format!("tau-artifact:{key}"),
-        format!("<tau-artifact:{key}>"),
+        format!("tau-blob:{key}"),
+        format!("<tau-blob:{key}>"),
     ] {
         for options in [
             "",
@@ -22,15 +22,15 @@ fn reference_spellings_preserve_command_intent() {
         }
     }
     for input in [
-        format!("<tau-artifact:{key}"),
-        format!("tau-artifact:{key}>"),
-        format!("<tau-artifact:{key}>>"),
-        format!("tau-artifact:{key}/path"),
-        format!("tau-artifact:{key}?query"),
-        format!("tau-artifact:{key}#fragment"),
-        format!("tau-artifact:{}", "A".repeat(24)),
-        format!("tau-artifact:{}", "a".repeat(64)),
-        "<tau-artifact:a>".to_owned(),
+        format!("<tau-blob:{key}"),
+        format!("tau-blob:{key}>"),
+        format!("<tau-blob:{key}>>"),
+        format!("tau-blob:{key}/path"),
+        format!("tau-blob:{key}?query"),
+        format!("tau-blob:{key}#fragment"),
+        format!("tau-blob:{}", "A".repeat(24)),
+        format!("tau-blob:{}", "a".repeat(64)),
+        "<tau-blob:a>".to_owned(),
         "a".to_owned(),
     ] {
         assert!(Command::parse(&input).is_err(), "{input}");
@@ -44,8 +44,8 @@ fn explicit_file_grammar_and_safe_names() {
     let key = "a".repeat(24);
     for spelling in [
         key.clone(),
-        format!("tau-artifact:{key}"),
-        format!("<tau-artifact:{key}>"),
+        format!("tau-blob:{key}"),
+        format!("<tau-blob:{key}>"),
     ] {
         let parsed = Command::parse(&format!("{spelling} --file")).expect("equivalent spelling");
         assert_eq!(parsed.key.as_str(), key);
@@ -56,8 +56,8 @@ fn explicit_file_grammar_and_safe_names() {
         "'résumé final.pdf'",
         "\"it's fine.txt\"",
     ] {
-        let parsed = Command::parse(&format!("<tau-artifact:{key}> --file --name {name}"))
-            .expect("quoted name");
+        let parsed =
+            Command::parse(&format!("<tau-blob:{key}> --file --name {name}")).expect("quoted name");
         let Mode::File(Some(parsed_name)) = parsed.mode else {
             panic!("explicit file name")
         };
