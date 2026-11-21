@@ -2663,11 +2663,11 @@
         "nixpkgs": "nixpkgs_6"
       },
       "locked": {
-        "lastModified": 1795229403,
-        "narHash": "sha256-iyp0oVtagNSabWZw0L6Q93vKdp/PtnZJ4PmY8HnyA1o=",
+        "lastModified": 1795282304,
+        "narHash": "sha256-2ihBqmkFPbTMNxuOiIviRSEjSH1cSd9t2ZlY3LUz7cI=",
         "ref": "main",
-        "rev": "6eeb0d6f09b18e57a3114075687e6176b97bc5d7",
-        "revCount": 76,
+        "rev": "51c66451dc3c3a09262328d21f05d45357d35a67",
+        "revCount": 77,
         "type": "git",
         "url": "https://radicle.dpc.pw/z4LrrRivcgNjJii5wzbjTvA8ttt6o.git"
       },
