@@ -143,6 +143,7 @@ fn supervised_test_config(name: &str, script: &str) -> ExtensionConfig {
         cwd: None,
         config: serde_json::json!({}),
         secrets: BTreeMap::new(),
+        extension_filesystem_isolation: Default::default(),
         tau_state_access: TauStateAccess::ReadOnly,
         tau_runtime_socket_access: TauRuntimeSocketAccess::Hidden,
     }
@@ -548,6 +549,7 @@ fn configure_supervised_extension(
         cwd: None,
         config: serde_json::json!({}),
         secrets: BTreeMap::new(),
+        extension_filesystem_isolation: Default::default(),
         tau_state_access: TauStateAccess::ReadOnly,
         tau_runtime_socket_access: TauRuntimeSocketAccess::Hidden,
     });
@@ -597,6 +599,7 @@ fn builtin_provider_startup_config(
                 secrets: source_declaration
                     .map(|declaration| BTreeMap::from([("provider_key".to_owned(), declaration)]))
                     .unwrap_or_default(),
+                extension_filesystem_isolation: Default::default(),
                 tau_state_access: TauStateAccess::ReadOnly,
                 tau_runtime_socket_access: TauRuntimeSocketAccess::Hidden,
             },

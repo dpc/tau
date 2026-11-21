@@ -26,7 +26,12 @@ retain the same startup value/absence snapshot.
 
 Secret request and result payloads remain absent from events, journals, logs, generic debug formatting, errors, and OAuth diagnostics. Diagnostics may expose operation kind, byte count, sanitized relative identity, and typed failure only; they never expose credential bytes or host secret paths.
 
-Every supervised extension starts inside a harness-owned outer Linux user and mount namespace. The launcher makes propagation private, masks the whole Tau secret root before applying configured cwd, closes setup authority, and then executes the complete configured prefix, command, and suffix. `tau_state_access` defaults to `read_only`, which presents the real state tree recursively read-only; `hidden` presents an empty read-only state tree. In both modes the exact persistent `<state>/ext/<instance>` tree is restored read-write. A Provider additionally receives its selected settings tree read-only. Provider debug captures cross a dedicated bounded non-journaled protocol message as opaque zstd bytes; the harness derives and writes the durable session/instance path without exposing another writable mount. Tool instances receive no Provider exception. Secrets remain masked in every mode. Any namespace, mapping, mount, cwd, or exec failure fails extension startup. Non-Linux systems have no unmasked fallback.
+On Linux, the global `extension_filesystem_isolation` setting covers every
+supervised launch and respawn, including the configured prefix. Tau defaults to
+`harness` and does not fall back to `external` if setup fails. Neither mode
+supports launches on other platforms.
+
+In `harness` mode every supervised extension starts inside a harness-owned outer Linux user and mount namespace. The launcher makes propagation private, masks the whole Tau secret root before applying configured cwd, closes setup authority, and then executes the complete configured prefix, command, and suffix. `tau_state_access` defaults to `read_only`, which presents the real state tree recursively read-only; `hidden` presents an empty read-only state tree. In both modes the exact persistent `<state>/ext/<instance>` tree is restored read-write. A Provider additionally receives its selected settings tree read-only. Provider debug captures cross a dedicated bounded non-journaled protocol message as opaque zstd bytes; the harness derives and writes the durable session/instance path without exposing another writable mount. Tool instances receive no Provider exception. Secrets remain masked in every mode. Any namespace, mapping, mount, cwd, or exec failure fails extension startup. Non-Linux systems have no unmasked fallback.
 Independently of state access, supervised components receive an empty read-only
 view of the Tau harness runtime socket directory. Per-component
 `tau_runtime_socket_access: ambient` presents the ambient socket directory
@@ -40,6 +45,16 @@ kernels because a nested mount could remain writable; unsupported or failed
 A persistent harness creates the private mask targets before spawn. A memory-only harness creates no host state: it masks the existing Tau state root, or skips that vacuous mount when the state root does not exist. Configured cwd at or below the masked state root is invalid. In-process extensions remain test-only and cannot request Secret.
 
 The namespace setup runs in a direct pre-exec hook. The harness prepares every owned string, path, identity map, and existence decision before `fork`; the child performs only allocation-free libc system calls and returns an OS error through the standard spawn error pipe. This avoids post-fork formatting and locks while preserving exact configured argv in embedded harnesses, where re-executing the current binary cannot assume a private launcher-marker dispatcher.
+
+In `external` mode, Tau creates no user namespace, installs no mounts, and
+does not materialize Provider settings on disk. The operator manages state,
+credentials, runtime socket visibility, and cwd, including in memory-only
+previews. Before running the first executable, Tau clears effective,
+permitted, inheritable, and ambient capabilities and sets `no_new_privs`. Tau
+leaves the capability bounding set unchanged. Protocol authorization and the
+Provider settings snapshot stay the same. A same-user process that can reach
+the operator socket can open a connection separate from its configured stdio
+connection. Keep that socket out of reach of `core-shell` and its commands.
 
 This mount mask is defense in depth under Tau's trusted configured same-UID executable boundary. It does not claim containment from a malicious same-UID process, credential misuse after authorized RPC delivery, proc/ptrace attacks, privileged namespace escape, or unrelated filesystem and network access.
 
@@ -57,7 +72,7 @@ oversized files fail closed. Mutable state retains no-symlink and
 private-directory restrictions.
 
 Each configured Provider instance receives one immutable, bounded merged
-`Configure.settings_files` startup snapshot. A persistent Provider also receives
+`Configure.settings_files` startup snapshot. In `harness` mode a persistent Provider also receives
 an ephemeral harness-owned read-only materialization of those exact bytes at its
 settings mount; a memory-only preview receives the snapshot without that mount.
 Tool instances receive neither surface. Profile changes require a full harness

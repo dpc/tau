@@ -88,7 +88,10 @@ pub struct ExtensionConfig {
     pub config: serde_json::Value,
     /// Secret declarations authorized for this extension.
     pub secrets: BTreeMap<String, ExtensionSecretEntry>,
-    /// Effective Tau-state presentation for this supervised extension.
+    /// Global filesystem isolation policy captured at startup, including for
+    /// respawns.
+    pub extension_filesystem_isolation: path_tau_config_settings::ExtensionFilesystemIsolation,
+    /// Tau-state presentation when the harness owns filesystem isolation.
     pub tau_state_access: path_tau_config_settings::TauStateAccess,
     /// Effective Tau harness runtime socket presentation for this extension.
     pub tau_runtime_socket_access: path_tau_config_settings::TauRuntimeSocketAccess,
@@ -269,7 +272,7 @@ pub fn resolve_extensions_with_environment_and_cli_overrides(
 ) -> Result<ResolvedExtensions, ResolveExtensionsError> {
     let (order, entries) =
         prepare_extension_entries(settings, builtins, environment_names, cli_overrides)?;
-    resolved_extension_entries(order, entries)
+    resolved_extension_entries(order, entries, settings.extension_filesystem_isolation)
 }
 
 /// One discoverable origin whose declaration launch could not be resolved.
@@ -338,7 +341,9 @@ pub fn resolve_inspection_extensions(
             continue;
         }
         let role = entry.role.clone();
-        match entry.into_enabled_extension_config(name.clone()) {
+        match entry
+            .into_enabled_extension_config(name.clone(), settings.extension_filesystem_isolation)
+        {
             Ok(Some(extension)) => result.extensions.push(extension),
             Ok(None) | Err(_) => result
                 .unavailable
@@ -505,6 +510,7 @@ impl ResolvedExtension {
     fn into_enabled_extension_config(
         self,
         name: String,
+        extension_filesystem_isolation: path_tau_config_settings::ExtensionFilesystemIsolation,
     ) -> Result<Option<ExtensionConfig>, ResolveExtensionsError> {
         let timeout_seconds = self.startup_timeout.as_secs();
         if timeout_seconds == 0 || 3_600 < timeout_seconds {
@@ -541,6 +547,7 @@ impl ResolvedExtension {
             cwd: self.cwd,
             config: self.config,
             secrets: self.secrets,
+            extension_filesystem_isolation,
             tau_state_access: self.tau_state_access,
             tau_runtime_socket_access: self.tau_runtime_socket_access,
         }))
@@ -610,6 +617,7 @@ fn apply_extension_cli_overrides(
 fn resolved_extension_entries(
     order: Vec<String>,
     mut entries: HashMap<String, ResolvedExtension>,
+    extension_filesystem_isolation: path_tau_config_settings::ExtensionFilesystemIsolation,
 ) -> Result<ResolvedExtensions, ResolveExtensionsError> {
     let mut extensions = Vec::new();
     let mut diagnostics = Vec::new();
@@ -618,7 +626,7 @@ fn resolved_extension_entries(
         if !entry.enable {
             continue;
         }
-        match entry.into_enabled_extension_config(name.clone())? {
+        match entry.into_enabled_extension_config(name.clone(), extension_filesystem_isolation)? {
             Some(extension) => extensions.push(extension),
             None => push_optional_empty_command_diagnostic(name, &mut diagnostics),
         }

@@ -4470,6 +4470,7 @@ fn optional_extension_spawn_failure_is_mandatory_warning_and_nonfatal() {
                 cwd: None,
                 config: serde_json::json!({"token": "config-secret"}),
                 secrets: BTreeMap::new(),
+                extension_filesystem_isolation: Default::default(),
                 tau_state_access: TauStateAccess::ReadOnly,
                 tau_runtime_socket_access: TauRuntimeSocketAccess::Hidden,
             },

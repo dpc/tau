@@ -29,6 +29,8 @@ notification_delivery:
 provider_cache_refresh:
   enabled: false
   max_idle_seconds: 300
+# Require Tau to install filesystem isolation before the complete extension argv.
+extension_filesystem_isolation: harness
 # Persistent supervised extensions receive Tau state recursively read-only.
 tau_state_access: read_only
 aliases:

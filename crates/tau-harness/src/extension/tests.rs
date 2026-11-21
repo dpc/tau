@@ -748,9 +748,82 @@ fn test_extension_config(cwd: Option<PathBuf>) -> ExtensionConfig {
         cwd,
         config: serde_json::json!({}),
         secrets: BTreeMap::new(),
+        extension_filesystem_isolation: Default::default(),
         tau_state_access: TauStateAccess::ReadOnly,
         tau_runtime_socket_access: TauRuntimeSocketAccess::Hidden,
     }
+}
+
+/// Observe the externally managed launch at the first executable in argv.
+#[cfg(target_os = "linux")]
+#[test]
+fn external_filesystem_isolation_preserves_cwd_and_restricts_prefix_exec() {
+    use tau_config::settings::ExtensionFilesystemIsolation;
+    let temp = tempfile::tempdir().expect("tempdir");
+    // Under harness-managed mounts, cwd below the state root is invalid.
+    let mut config = test_extension_config(Some(temp.path().to_owned()));
+    config.extension_filesystem_isolation = ExtensionFilesystemIsolation::External;
+    config.command = "sh".into();
+    config.args = vec![
+        "-c".into(),
+        "test \"$1\" = 'one argument' && test -f marker && cat /proc/self/status".into(),
+        "prefix".into(),
+        "one argument".into(),
+    ];
+    std::fs::write(temp.path().join("marker"), []).expect("create cwd marker");
+    let (mut command, _) = isolated_supervised_command(
+        &config,
+        &ClientKind::Tool,
+        temp.path(),
+        false,
+        &BTreeMap::new(),
+    )
+    .expect("prepare external launch");
+    let output = command.output().expect("run configured prefix");
+    assert!(output.status.success());
+    let status = String::from_utf8(output.stdout).expect("read child status");
+    let parent = std::fs::read_to_string("/proc/self/status").expect("read parent status");
+    for field in ["CapInh:", "CapPrm:", "CapEff:", "CapAmb:"] {
+        assert!(status.lines().any(|line| {
+            line.strip_prefix(field)
+                .is_some_and(|value| value.trim() == "0000000000000000")
+        }));
+    }
+    assert!(status.lines().any(|line| line == "NoNewPrivs:\t1"));
+    let bounding = parent
+        .lines()
+        .find(|line| line.starts_with("CapBnd:"))
+        .expect("parent capability bounding set");
+    assert!(status.lines().any(|line| line == bounding));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn external_filesystem_isolation_rejects_invalid_persistent_secret_ancestor() {
+    use std::os::unix::fs::symlink;
+
+    use tau_config::settings::ExtensionFilesystemIsolation;
+
+    let temp = tempfile::tempdir().expect("private state root");
+    symlink("missing", temp.path().join("secrets")).expect("invalid ancestor");
+    let mut config = test_extension_config(None);
+    config.extension_filesystem_isolation = ExtensionFilesystemIsolation::External;
+    let prepare = |memory_only| {
+        isolated_supervised_command(
+            &config,
+            &ClientKind::Tool,
+            temp.path(),
+            memory_only,
+            &BTreeMap::new(),
+        )
+    };
+    assert!(
+        matches!(prepare(false), Err(HarnessError::Participant(message)) if message.contains("private state path"))
+    );
+    assert!(
+        prepare(true).is_ok(),
+        "memory-only launch must not prepare persistent storage"
+    );
 }
 
 #[test]

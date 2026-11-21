@@ -259,6 +259,17 @@ pub const TAU_ENABLE_EXTENSIONS_ENV: &str = "TAU_ENABLE_EXTENSIONS";
 /// Emergency process-wide override for supervised extension Tau-state access.
 pub const TAU_EXTENSION_TAU_STATE_ACCESS_ENV: &str = "TAU_EXTENSION_TAU_STATE_ACCESS";
 
+/// Who supplies the filesystem view for all supervised extensions on Linux.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionFilesystemIsolation {
+    /// Require Tau's outer user and mount namespaces.
+    #[default]
+    Harness,
+    /// Rely on deployment policy, without installing Tau's mounts.
+    External,
+}
+
 /// Visibility of Tau's state root in a supervised extension mount namespace.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1155,6 +1166,8 @@ pub struct HarnessSettings {
     pub notification_delivery: NotificationDeliveryPolicies,
     /// Disabled-by-default bounded Provider cache refresh policy.
     pub provider_cache_refresh: ProviderCacheRefresh,
+    /// Owner of the filesystem isolation policy for all supervised launches.
+    pub extension_filesystem_isolation: ExtensionFilesystemIsolation,
     /// Default Tau-state presentation for supervised extension instances.
     pub tau_state_access: TauStateAccess,
 
@@ -1256,6 +1269,9 @@ struct HarnessSettingsWire {
     /// Disabled-by-default bounded Provider cache refresh policy.
     #[serde(default)]
     provider_cache_refresh: ProviderCacheRefresh,
+    /// Owner of supervised extension filesystem isolation.
+    #[serde(default)]
+    extension_filesystem_isolation: ExtensionFilesystemIsolation,
     /// Default extension Tau-state presentation.
     #[serde(default)]
     tau_state_access: TauStateAccess,
@@ -1377,6 +1393,7 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             ),
             notification_delivery: wire.notification_delivery,
             provider_cache_refresh: wire.provider_cache_refresh,
+            extension_filesystem_isolation: wire.extension_filesystem_isolation,
             tau_state_access: wire.tau_state_access,
             extensions: wire.extensions,
             startup_role: None,

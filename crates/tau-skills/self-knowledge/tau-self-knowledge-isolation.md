@@ -12,6 +12,14 @@ is defense in depth, not hostile-code containment. `SECURITY.md`,
 `GATE-configured-extension-trust-boundary`, and
 `SPEC-extension-secret-storage` define that boundary.
 
+The mount policies below apply to the default
+`extension_filesystem_isolation: harness`. Set
+`extension_filesystem_isolation: external` at the top level to manage the
+filesystem view of all supervised extensions, including respawns and previews.
+Tau installs no mounts in that mode. Keep secret files and operator sockets out
+of the shell’s view. Stdio grants do not restrict access to sockets the shell
+can reach.
+
 ## State visibility policy
 
 Supervised extensions use `tau_state_access`, globally or per instance:

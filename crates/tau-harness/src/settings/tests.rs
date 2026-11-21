@@ -11,6 +11,41 @@ use tempfile::TempDir;
 
 use super::*;
 
+#[test]
+fn extension_filesystem_isolation_resolves_globally_or_rejects_unknown_modes() {
+    use path_tau_config_settings::ExtensionFilesystemIsolation::{External, Harness};
+
+    let temp = TempDir::new().expect("config dir");
+    let dirs = tau_config::settings::TauDirs {
+        config_dir: Some(temp.path().to_owned()),
+        state_dir: None,
+    };
+    let path = temp.path().join("harness.yaml");
+    for (setting, expected) in [
+        ("", Harness),
+        ("extension_filesystem_isolation: external\n", External),
+    ] {
+        std::fs::write(
+            &path,
+            format!("{setting}extensions:\n  custom:\n    command: [custom]\n    enable: true\n"),
+        )
+        .expect("write config");
+        let config =
+            resolve_config_in_without_environment(&dirs).expect("resolve effective extensions");
+        assert!(config.extensions.contains_key("core-shell"));
+        assert!(config.extensions.contains_key("custom"));
+        assert!(
+            config
+                .extensions
+                .values()
+                .all(|ext| ext.extension_filesystem_isolation == expected)
+        );
+    }
+    std::fs::write(&path, "extension_filesystem_isolation: disabled\n")
+        .expect("write invalid mode");
+    assert!(resolve_config_in_without_environment(&dirs).is_err());
+}
+
 /// Ensures arbitrary extension config maps merge recursively while every
 /// non-map shape, including nested null, replaces the lower-precedence value.
 #[test]

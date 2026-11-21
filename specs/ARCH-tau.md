@@ -90,9 +90,10 @@ the approval requirements in
 Extension-owned durable state that can be reconstructed from committed facts follows
 [GATE-event-log-first-extension-state](GATE-event-log-first-extension-state.md).
 Configured extensions use harness-mediated, instance-scoped credential storage.
-Every supervised extension inherits a mandatory outer Linux mount mask, while
-the trust model remains a configured same-UID executable boundary rather than a
-hostile-code sandbox. The cross-component contract is
+Tau applies fail-closed Linux mount isolation to supervised extensions by
+default. Operators can opt to manage those filesystem views themselves.
+The trust model in both modes remains a configured same-UID executable
+boundary rather than a hostile-code sandbox. The cross-component contract is
 [SPEC-extension-secret-storage](SPEC-extension-secret-storage.md).
 
 New or reframed free-form payloads in the shared generic user-role text carrier follow [SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md#registered-injected-context-envelopes).

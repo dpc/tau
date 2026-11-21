@@ -9,6 +9,11 @@ retention cannot delete shared original bytes. The cross-component contract is
 limits in integer bytes. Each defaults to 32 MiB and has a validated 512 MiB ceiling.
 They do not configure transport frame size and have no message-size ratio rule.
 
+The top-level `extension_filesystem_isolation` selects `harness` (default) or
+`external` for all supervised extensions on Linux. In `harness` mode, Tau
+installs the state and socket views below. In `external` mode, the operator
+manages all mounts.
+
 `tau_state_access` selects `hidden` or `read_only` for supervised
 extensions, and an extension entry can override it with the same field. A
 selected profile can replace this global default before command-line layers.

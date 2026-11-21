@@ -35,8 +35,9 @@ Tau follows XDG directories. Linux defaults:
 
 ## Runtime discovery from supervised components
 
-The default `tau_runtime_socket_access: hidden` gives shell/extension processes
-an empty, read-only `${XDG_RUNTIME_DIR}/tau/harnesses` mount. Thus
+With harness-managed isolation, the default `tau_runtime_socket_access: hidden`
+gives the shell and other extensions an empty, read-only
+`${XDG_RUNTIME_DIR}/tau/harnesses` mount. As a result,
 `tau session list --json` can return `[]` while host listeners are live.
 Discover daemons from the host. Use `tau_runtime_socket_access: ambient` only
 for trusted components that need it; do not change the default.

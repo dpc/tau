@@ -275,6 +275,13 @@ shutdown/restart cycles. Revisit this accepted configured-component availability
 risk when changing extension lifecycle, the shared cleanup grace, or
 embedding/reusable-host behavior.
 
+The state and socket views below apply to the default
+`extension_filesystem_isolation: harness`. With the global Linux setting
+`external`, Tau installs no mounts. The operator must protect secret files,
+state, and harness sockets. A shell with same-user access to an operator socket
+can open a separate connection regardless of its stdio RPC grants. Keep those
+sockets out of reach of `core-shell` and all commands it runs.
+
 Supervised extension state isolation is defense in depth inside the configured
 same-user executable boundary, not hostile-code containment. `hidden` and
 `read_only` prevent ordinary discovery or mutation of unrelated Tau state while
@@ -1686,7 +1693,7 @@ journals when those journals move between sessions; export never rebinds them to
 the containing session. Original-host wall-clock samples can regress or differ
 across hosts and do not establish delivery order, latency, or happens-before.
 Tau keeps extension credentials in harness-mediated configured-instance Secret
-scope. Supervised extensions run in mandatory fail-closed Linux user and mount
+scope. With harness-managed isolation, supervised extensions run in fail-closed Linux user and mount
 namespaces that hide the whole Tau secret root. Only configured Provider
 instances receive credential-free provider settings from a bounded disjoint union
 of XDG config and state. Config leaf symlinks may target bounded regular

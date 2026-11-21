@@ -310,15 +310,43 @@ fn isolated_supervised_command(
     memory_only: bool,
     provider_settings: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<(Command, Option<ExtensionIsolationTempDir>), HarnessError> {
+    use tau_config::settings::ExtensionFilesystemIsolation;
+    match config.extension_filesystem_isolation {
+        ExtensionFilesystemIsolation::Harness => {
+            harness_isolated_command(config, kind, state_dir, memory_only, provider_settings)
+        }
+        ExtensionFilesystemIsolation::External => {
+            if !memory_only {
+                prepare_instance_state(state_dir, &config.name)?;
+            }
+            let mut command = configured_command(config);
+            crate::extension_launcher::configure_external_command(&mut command)?;
+            Ok((command, None))
+        }
+    }
+}
+
+/// Constructs the complete configured argv in the caller's filesystem view.
+fn configured_command(config: &ExtensionConfig) -> Command {
+    let mut command = Command::new(&config.command);
+    command.args(&config.args);
+    if let Some(cwd) = &config.cwd {
+        command.current_dir(cwd);
+    }
+    command
+}
+
+fn harness_isolated_command(
+    config: &ExtensionConfig,
+    kind: &ClientKind,
+    state_dir: &Path,
+    memory_only: bool,
+    provider_settings: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<(Command, Option<ExtensionIsolationTempDir>), HarnessError> {
     #[cfg(test)]
     {
         let _ = (kind, state_dir, memory_only, provider_settings);
-        let mut command = Command::new(&config.command);
-        command.args(&config.args);
-        if let Some(cwd) = config.cwd.as_ref() {
-            command.current_dir(cwd);
-        }
-        Ok((command, None))
+        Ok((configured_command(config), None))
     }
 
     #[cfg(not(test))]
@@ -344,12 +372,7 @@ fn isolated_supervised_command(
                 .then(|| state_dir.canonicalize())
                 .transpose()?
         } else {
-            std::fs::create_dir_all(state_dir)?;
-            create_private_state_tree(
-                state_dir,
-                &PathBuf::from("secrets/ext").join(config.name.as_str()),
-            )?;
-            create_private_state_tree(state_dir, &PathBuf::from("ext").join(config.name.as_str()))?;
+            prepare_instance_state(state_dir, &config.name)?;
             Some(state_dir.canonicalize()?)
         };
         if state_root
@@ -483,6 +506,14 @@ fn prepare_provider_settings_mount(
             .map_err(|error| HarnessError::Participant(error.to_string()))?;
     create_private_state_tree(state_dir, &PathBuf::from("providers").join(extension_name))?;
     Ok(Some(settings_root))
+}
+
+/// Preserve harness-owned storage checks and permissions independently of
+/// mounts.
+fn prepare_instance_state(state_dir: &Path, name: &str) -> Result<(), HarnessError> {
+    std::fs::create_dir_all(state_dir)?;
+    create_private_state_tree(state_dir, &PathBuf::from("secrets/ext").join(name))?;
+    create_private_state_tree(state_dir, &PathBuf::from("ext").join(name))
 }
 
 fn create_private_state_tree(root: &Path, relative: &Path) -> Result<(), HarnessError> {

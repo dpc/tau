@@ -818,7 +818,9 @@ enter persistence, interception, publication, subscription replay, or extension
 delivery. Exact wire behavior is specified by
 [SPEC-tau-proto-session-events](../../tau-proto/specs/SPEC-tau-proto-session-events.md).
 The harness owns configured-instance Secret storage, payload-opaque RPC routing,
-and the mandatory outer Linux namespace launcher. It masks the whole secret root,
+and the default fail-closed outer Linux namespace launcher. If the operator
+opts for external filesystem isolation, they supply the mount policy. In the
+default mode, the launcher masks the whole secret root,
 mounts an ephemeral read-only materialization of the merged config/state provider
 snapshot only for configured Provider instances, and fails supervised startup
 closed. Every configured Provider gets the same immutable credential-free

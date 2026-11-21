@@ -78,6 +78,34 @@ directory locks. Tau retains the model-loadable `tau-self-knowledge-ext-rhai`
 skill, including script APIs and examples, so configuration help remains
 discoverable while the standalone installation supplies its own copy as data.
 
+## Who supplies filesystem isolation?
+
+By default, Tau sets up Linux user and mount namespaces before running the
+first executable in a supervised extension’s argv. If setup fails, Tau stops
+the launch. To manage filesystem isolation yourself, set this at the top level
+of `harness.yaml`:
+
+```yaml
+extension_filesystem_isolation: external
+```
+
+This setting covers **all** supervised launches and respawns, including
+configured prefixes and memory-only previews. Tau installs no mounts, so
+`tau_state_access`, its environment override, and `tau_runtime_socket_access`
+do not limit what the child can see. Protect state and credentials in your
+external sandbox, provide any writable instance directories the extensions
+need, and keep harness sockets out of reach of `core-shell` and its
+descendants. Stdio protocol grants stay the same. A process running as the
+same user can reach operator RPC through any operator socket it can access.
+Providers receive `Configure.settings_files` as before, without a Tau-mounted
+copy.
+
+Before exec, Tau clears effective, permitted, inheritable, and ambient
+capabilities and sets `no_new_privs`. In `external` mode, Tau leaves the
+capability bounding set unchanged. The wrapper must work without gaining
+privileges from exec. Both modes require Linux. Omit the option or set it to
+`harness` to use the protections below.
+
 ## Tau-state access
 
 Persistent supervised extensions receive the real Tau-state tree recursively

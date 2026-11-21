@@ -285,8 +285,8 @@ fn finish_linux_isolation(plan: &PreExecIsolationPlan) -> path_std_io::Result<()
     bind(&plan.outer_mask, &plan.isolation_root)?;
     make_recursively_read_only(&plan.isolation_root)?;
     syscall(unsafe { libc::chdir(plan.cwd.as_ptr()) })?;
-    drop_linux_capabilities()?;
-    syscall(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })
+    drop_linux_bounding_set()?;
+    restrict_linux_exec()
 }
 
 /// Converts a direct libc return value into the corresponding operating-system
@@ -438,7 +438,44 @@ fn write_proc_file(path: &std::ffi::CStr, bytes: &[u8]) -> path_std_io::Result<(
 
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-fn drop_linux_capabilities() -> path_std_io::Result<()> {
+fn drop_linux_bounding_set() -> path_std_io::Result<()> {
+    for capability in 0..64 {
+        let result = unsafe { libc::prctl(libc::PR_CAPBSET_DROP, capability, 0, 0, 0) };
+        if result == -1 && path_std_io::Error::last_os_error().raw_os_error() != Some(libc::EINVAL)
+        {
+            return Err(path_std_io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Require the unprivileged exec boundary even when the operator supplies the
+/// mounts.
+pub(crate) fn configure_external_command(command: &mut Command) -> path_std_io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // SAFETY: the hook performs allocation-free Linux credential syscalls
+        // only.
+        #[allow(unsafe_code)]
+        unsafe {
+            command.pre_exec(restrict_linux_exec)
+        };
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = command;
+        Err(path_std_io::Error::new(
+            path_std_io::ErrorKind::Unsupported,
+            "externally isolated supervised extensions require Linux",
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn restrict_linux_exec() -> path_std_io::Result<()> {
     #[repr(C)]
     /// Linux capability ABI request header passed directly to `capset`.
     struct CapabilityHeader {
@@ -459,13 +496,6 @@ fn drop_linux_capabilities() -> path_std_io::Result<()> {
         inheritable: u32,
     }
 
-    for capability in 0..64 {
-        let result = unsafe { libc::prctl(libc::PR_CAPBSET_DROP, capability, 0, 0, 0) };
-        if result == -1 && path_std_io::Error::last_os_error().raw_os_error() != Some(libc::EINVAL)
-        {
-            return Err(path_std_io::Error::last_os_error());
-        }
-    }
     let ambient_result = unsafe {
         libc::prctl(
             libc::PR_CAP_AMBIENT,
@@ -499,7 +529,7 @@ fn drop_linux_capabilities() -> path_std_io::Result<()> {
     if result == -1 {
         return Err(path_std_io::Error::last_os_error());
     }
-    Ok(())
+    syscall(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) })
 }
 
 #[cfg(all(test, target_os = "linux"))]

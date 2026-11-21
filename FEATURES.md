@@ -328,7 +328,10 @@ configuration from `tau init`, and the component documentation linked above.
 
 Persistent supervised extensions receive the real Tau-state tree recursively
 read-only by default. `tau_state_access: hidden` hides unrelated state.
-Memory-only harnesses always hide Tau state and create no host state.
+With harness-managed isolation, memory-only harnesses hide Tau state and create
+no host state. Deployments can
+[supply their own filesystem isolation](docs/extensions.md#who-supplies-filesystem-isolation)
+instead.
 
 Persisted activity accounting is available through
 `tau session stats --session <id>`. The versioned TOON report traverses immutable

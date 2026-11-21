@@ -32,6 +32,7 @@ fn config_with_secret(optional: bool) -> Config {
                 cwd: None,
                 config: serde_json::json!({}),
                 secrets,
+                extension_filesystem_isolation: Default::default(),
                 tau_state_access: TauStateAccess::ReadOnly,
                 tau_runtime_socket_access: TauRuntimeSocketAccess::Hidden,
             },

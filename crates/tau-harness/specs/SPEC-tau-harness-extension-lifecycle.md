@@ -345,9 +345,11 @@ through process/service inspection); use Tau's secret mechanisms and run only
 extensions you trust.
 Every supervised extension crosses the fail-closed launch isolation boundary in
 [SPEC-extension-secret-storage](../../../specs/SPEC-extension-secret-storage.md).
-The harness installs user and mount namespaces outside the complete configured
-argv, masks secrets before selecting cwd, and denies Secret authority to
-test-only in-process connections.
+By default, the harness installs user and mount namespaces for the complete
+configured argv and masks secrets before selecting cwd. With the global
+`external` policy, the operator supplies the filesystem view for launches and
+respawns. Protocol grants stay the same. Test-only in-process connections lack
+Secret authority.
 
 ## Ambient runtime indicators
 
