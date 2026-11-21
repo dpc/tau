@@ -82,12 +82,25 @@ impl AgentChat {
     /// Returns an assistant response by reverse chronological index.
     #[must_use]
     pub fn response_relative(&self, relative_index: usize) -> Option<&str> {
+        self.responses_newest_first()
+            .nth(relative_index)
+            .map(|(_, text)| text)
+    }
+
+    /// Returns the response with this durable event sequence on the selected
+    /// branch.
+    pub fn response_by_seq(&self, seq: u64) -> Option<&str> {
+        self.responses_newest_first()
+            .find_map(|(event_seq, text)| (event_seq == seq).then_some(text))
+    }
+
+    /// Iterates assistant response event sequences and text, newest first.
+    pub fn responses_newest_first(&self) -> impl Iterator<Item = (u64, &str)> {
         self.messages
             .iter()
             .rev()
             .filter(|message| message.speaker == AgentChatSpeaker::Agent)
-            .nth(relative_index)
-            .map(|message| message.text.as_str())
+            .map(|message| (message.event_seq, message.text.as_str()))
     }
 }
 
@@ -98,6 +111,9 @@ pub struct AgentChatMessage {
     pub speaker: AgentChatSpeaker,
     /// Exact visible text.
     pub text: String,
+    /// Durable source occurrence, used for selection but not chat exports.
+    #[serde(skip)]
+    event_seq: u64,
 }
 
 /// Human-facing side of one exported message.
@@ -127,6 +143,19 @@ pub fn load_agent_chat(agents_dir: &Path, agent_id: &AgentId) -> Result<AgentCha
     project_agent_chat(agent_id, &records)
 }
 
+/// Returns a cheap change hint for the agent's atomically replaced checkpoint.
+///
+/// The hint is only for invalidating cached projections. It does not validate
+/// the checkpoint or select a committed journal boundary.
+#[cfg(unix)]
+pub fn chat_checkpoint_hint(agents_dir: &Path, agent_id: &AgentId) -> Option<impl Eq + use<>> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let path = agents_dir.join(agent_id.as_str()).join("meta.json");
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.dev(), metadata.ino(), metadata.modified().ok()))
+}
+
 /// Projects a validated record sequence into the human conversation.
 fn project_agent_chat(
     agent_id: &AgentId,
@@ -137,7 +166,7 @@ fn project_agent_chat(
     let mut conversation_nodes = HashMap::new();
     for record in records {
         if let Some((node_id, speaker)) = conversation_node(&tree, record) {
-            conversation_nodes.insert(node_id, speaker);
+            conversation_nodes.insert(node_id, (speaker, record.seq.get()));
         }
     }
     let started = records.iter().find_map(|record| match &record.event {
@@ -165,9 +194,9 @@ fn project_agent_chat(
         .branch_node_ids_from(tree.head())
         .into_iter()
         .filter_map(|node_id| {
-            let kind = conversation_nodes.get(&node_id)?;
+            let &(speaker, event_seq) = conversation_nodes.get(&node_id)?;
             tree.node(node_id)
-                .and_then(|node| project_entry(&node.entry, *kind))
+                .and_then(|node| project_entry(&node.entry, speaker, event_seq))
         })
         .collect();
     Ok(AgentChat {
@@ -211,15 +240,17 @@ fn conversation_node(
 }
 
 /// Keeps only authenticated human prompts and assistant-authored visible text.
-fn project_entry(entry: &AgentEntry, speaker: AgentChatSpeaker) -> Option<AgentChatMessage> {
-    match (entry, speaker) {
+fn project_entry(
+    entry: &AgentEntry,
+    speaker: AgentChatSpeaker,
+    event_seq: u64,
+) -> Option<AgentChatMessage> {
+    let text = match (entry, speaker) {
         (AgentEntry::UserInput { items, .. }, AgentChatSpeaker::User) => {
             visible_message_text(items, ContextRole::User)
-                .map(|text| AgentChatMessage { speaker, text })
         }
         (AgentEntry::AssistantResponse { output_items, .. }, AgentChatSpeaker::Agent) => {
             visible_message_text(output_items, ContextRole::Assistant)
-                .map(|text| AgentChatMessage { speaker, text })
         }
         (
             AgentEntry::UserInput { .. }
@@ -231,7 +262,12 @@ fn project_entry(entry: &AgentEntry, speaker: AgentChatSpeaker) -> Option<AgentC
             | AgentEntry::CompactionTrigger { .. },
             _,
         ) => None,
-    }
+    }?;
+    Some(AgentChatMessage {
+        speaker,
+        text,
+        event_seq,
+    })
 }
 
 /// Concatenates ordinary text parts from messages with the requested role.

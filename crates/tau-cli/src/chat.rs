@@ -17,6 +17,7 @@ pub(crate) mod cold_attach_stager;
 #[cfg(test)]
 mod configuration_tests;
 mod delivery_memory;
+mod edit_prompt_completion;
 #[cfg(test)]
 mod event_message_tests;
 mod interactive_exit;
@@ -42,6 +43,7 @@ use std::time::{Duration, Instant};
 
 use cold_attach_stager::{ColdAttachStager, renderer_event_from_delivery};
 use delivery_memory::{DeliveryMemoryCut, DeliveryMemoryTracker};
+use edit_prompt_completion::{EditPromptCompletion, ResponseSelector, conversation_agents_dir};
 use renderer_scheduler::{LocalRendererSender, RemoteRendererSender, RendererCommandScheduler};
 use session_completion::SessionCompletion;
 use tau_cli_term::RendererDeliveryId;
@@ -779,7 +781,7 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         ":edit-prompt",
-        "Edit the prompt with a recent agent response (`:edit-prompt [response_rel_idx]`)",
+        "Edit with a prior response; type a space for previews (response_rel_idx or agent_id/seq)",
     ),
     (
         ":edit-prompt-chat",
@@ -1599,6 +1601,15 @@ fn run_chat_session(
     );
     completion_data
         .set_agent_mention_completer(build_agent_mention_completer(input_routing.clone()));
+    let edit_prompt_completion = EditPromptCompletion::new(
+        handle.clone(),
+        input_routing.clone(),
+        conversation_agents_dir(&dirs),
+    );
+    completion_data.set_arg_completer(
+        tau_cli_term::CommandName::new(":edit-prompt"),
+        edit_prompt_completion.completer(),
+    );
     completion_data.set_remote_completer(shell_completion.completer(
         shell_client.clone(),
         input_routing.clone(),
@@ -1781,6 +1792,7 @@ fn run_chat_session(
     let _ = paste_worker.join();
     let _ = clipboard_worker.join();
     drop(session_completion);
+    drop(edit_prompt_completion);
     // HighTerm owns raw mode and performs its final repaint on Drop. Joining
     // renderer workers alone does not restore the terminal.
     drop(term);
@@ -3622,6 +3634,7 @@ impl<'a> TerminalInputSession<'a> {
             "verbose-mode-toggle" => {
                 let _ = self.ctx.renderer_tx.send(RendererCmd::ToggleVerboseMode);
             }
+            "cycle-role" | "cycle-role-group" if self.retry_edit_prompt_completion() => {}
             "cycle-role" => self.cycle_role_inner(),
             "cycle-role-group" => self.cycle_role_group(),
             "agent-previous" => self.switch_agent_by_delta(-1),
@@ -3638,6 +3651,24 @@ impl<'a> TerminalInputSession<'a> {
                 .command_feedback(&format!("binding: unknown application action `{action}`")),
         }
         Ok(())
+    }
+
+    /// Keeps Tab useful if a response preview has not populated the menu yet.
+    fn retry_edit_prompt_completion(&self) -> bool {
+        let Some(agent_id) = self.selected_agent_id() else {
+            return false;
+        };
+        if self.ctx.routing.agent_is_ephemeral(&agent_id) {
+            return false;
+        }
+        let handle = self.term.handle();
+        let buffer = handle.get_buffer();
+        let before_cursor = buffer.get(..handle.get_cursor()).unwrap_or_default();
+        if !before_cursor.trim_start().starts_with(":edit-prompt ") {
+            return false;
+        }
+        handle.request_completion_refresh_if_generation(handle.completion_refresh_generation());
+        true
     }
 
     fn send_focus_changed(&self, focused: bool) {
@@ -4382,30 +4413,24 @@ impl<'a> TerminalInputSession<'a> {
         Ok(())
     }
 
-    /// Opens the prompt editor with one assistant response selected relative to
-    /// the newest response.
+    /// Opens the prompt editor with one assistant response selected by index or
+    /// occurrence.
     fn edit_prompt_response(&mut self, text: &str) -> Result<(), CliError> {
         let argument = text.strip_prefix(":edit-prompt").unwrap_or("").trim();
-        let relative_index = if argument.is_empty() {
-            0
-        } else {
-            match argument.parse::<usize>() {
-                Ok(index) => index,
-                Err(_) => {
-                    self.output
-                        .command_feedback("usage: :edit-prompt [response_rel_idx]");
-                    return Ok(());
-                }
-            }
+        let Some(selector) = ResponseSelector::parse(argument) else {
+            self.output
+                .command_feedback("usage: :edit-prompt [response_rel_idx|agent_id/seq]");
+            return Ok(());
         };
         let Some(chat) = self.load_selected_agent_chat() else {
             return Ok(());
         };
-        let Some(response) = chat.response_relative(relative_index) else {
-            self.output.command_feedback(&format!(
-                ":edit-prompt: response index {relative_index} is out of range"
-            ));
-            return Ok(());
+        let response = match selector.resolve(&chat) {
+            Ok(response) => response,
+            Err(error) => {
+                self.output.command_feedback(&error);
+                return Ok(());
+            }
         };
         self.term
             .edit_prompt_with_response(response.to_owned())
@@ -4428,13 +4453,7 @@ impl<'a> TerminalInputSession<'a> {
             );
             return None;
         }
-        let agents_dir = self
-            .ctx
-            .dirs
-            .state_dir
-            .clone()
-            .unwrap_or_else(tau_session_inspect::default_state_dir)
-            .join("agents");
+        let agents_dir = conversation_agents_dir(&self.ctx.dirs);
         match tau_session_inspect::load_agent_chat(&agents_dir, &agent_id) {
             Ok(chat) => Some(chat),
             Err(error) => {

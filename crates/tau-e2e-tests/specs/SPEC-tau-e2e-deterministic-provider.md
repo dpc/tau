@@ -163,6 +163,10 @@ process: the piped case owns raw nonterminal byte/framing assertions, while the
 PTY case owns terminal sanitization and drains the child and PTY reader before
 inspecting raw capture.
 
+`edit-prompt-completion` uses the same single-lane binding. A side UI adds
+responses during an idle completion menu and after selection to verify refresh
+and stable submission, respectively.
+
 The two-agent attached-UI case first completes the deterministic main/worker
 scenario and correlates both stable IDs and idle readiness through typed facts.
 Each UI then selects both IDs independently. Exact fake traces, typed provider

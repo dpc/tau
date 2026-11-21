@@ -270,6 +270,29 @@ impl SideObserver {
         Ok(())
     }
 
+    /// Submits visible input to an agent without touching another UI's draft.
+    pub(super) fn submit_prompt(
+        &mut self,
+        session_id: &SessionId,
+        agent_id: &tau_proto::AgentId,
+        text: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.peer
+            .send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
+                tau_proto::UiPromptSubmitted {
+                    delivery_delay: None,
+                    session_id: session_id.clone(),
+                    text: text.to_owned(),
+                    literal: false,
+                    agent_id: agent_id.clone(),
+                    message_class: tau_proto::PromptMessageClass::User,
+                    originator: tau_proto::PromptOriginator::User,
+                    ctx_id: None,
+                },
+            )))?;
+        Ok(())
+    }
+
     /// Broadcasts one terminal bell as a live post-replay ordering fence.
     pub(super) fn ring_terminals(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         self.peer.send(&HarnessInputMessage::emit(Event::TermBell(

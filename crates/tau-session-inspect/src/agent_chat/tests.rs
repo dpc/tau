@@ -236,10 +236,14 @@ fn response_relative_indexes_from_newest() {
     assert_eq!(chat.response_relative(0), Some("newest"));
     assert_eq!(chat.response_relative(1), Some("older"));
     assert_eq!(chat.response_relative(2), None);
+    assert_eq!(chat.response_by_seq(1), Some("older"));
+    assert_eq!(chat.response_by_seq(2), Some("newest"));
+    assert_eq!(chat.response_by_seq(3), None);
     let toon: serde_json::Value =
         serde_toon::from_str(&chat.to_toon().expect("TOON export")).expect("strict TOON");
     assert_eq!(toon["schema"], "tau.agent_chat");
     assert_eq!(toon["messages"][1]["text"], "newest");
+    assert!(toon["messages"][1].get("event_seq").is_none());
 }
 
 /// Inference-deferred human input materializes after its owning response but
