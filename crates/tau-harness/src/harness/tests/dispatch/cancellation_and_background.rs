@@ -1896,6 +1896,107 @@ fn disconnect_mixed_foreground_and_background_errors_dispatch_prompt_after_batch
     h.shutdown().expect("shutdown");
 }
 
+/// The executing provider and subscribed UI must receive the same exact stop
+/// even when a configured interceptor drops or retargets it.
+#[test]
+fn active_inference_stop_survives_interception() {
+    use tau_proto::{AgentPromptTerminationReason, UiCancelPrompt};
+
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let provider = connect_ready_configured_extension(
+        &mut h,
+        "worker",
+        "worker",
+        tau_proto::ClientKind::Provider,
+    );
+    let editor = connect_test_client(&mut h, "editor", tau_proto::ClientKind::Ui);
+    h.provider_runtime
+        .model_routes
+        .insert("test/model".into(), crate::test_connection_id("worker"));
+    let selector = EventSelector::Exact(tau_proto::EventName::UI_CANCEL_PROMPT);
+    for name in ["worker", "editor"] {
+        h.complete_subscription(
+            &crate::test_connection_id(name),
+            vec![],
+            vec![selector.clone()],
+        )
+        .expect("subscribe");
+    }
+    let _interceptor = connect_test_tool(&mut h, "interceptor");
+    h.handle_extension_event(
+        "interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![selector],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register interceptor");
+    let request = UiCancelPrompt {
+        session_id: h.session_runtime.current_session_id.clone(),
+        target_agent_id: Some(durable_agent_id_for_conversation(&h, &cid)),
+        agent_prompt_id: None,
+    };
+    let reply = |h: &mut Harness, action| {
+        h.handle_extension_event(
+            "interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+        )
+        .expect("settle stop");
+    };
+    let retargeted = Event::UiCancelPrompt(UiCancelPrompt {
+        agent_prompt_id: Some(test_agent_prompt_id("other-prompt")),
+        ..request.clone()
+    });
+    let mut expected = Vec::new();
+    for action in [
+        InterceptAction::Drop,
+        InterceptAction::Pass(Some(Box::new(retargeted.clone()))),
+    ] {
+        append_user_message_via_event(&mut h, "s1", "start inference");
+        let prompt = h.send_prompt_to_agent("s1");
+        assert_eq!(
+            h.provider_runtime.pending_prompts.get(&prompt),
+            Some(&crate::test_connection_id("worker"))
+        );
+        h.handle_cancel_prompt(&crate::test_connection_id("editor"), &request);
+        let stop = Event::UiCancelPrompt(UiCancelPrompt {
+            agent_prompt_id: Some(prompt.clone()),
+            ..request.clone()
+        });
+        assert_eq!(
+            h.runtime_io
+                .publication
+                .pending_intercept
+                .as_ref()
+                .expect("parked stop")
+                .event,
+            stop
+        );
+        reply(&mut h, action);
+        assert!(event_log_contains_any_source(
+            &h,
+            |e| matches!(e, Event::AgentPromptTerminated(t) if t.agent_prompt_id == prompt && t.reason == AgentPromptTerminationReason::Canceled)
+        ));
+        expected.push(stop);
+    }
+    // The wire type is shared with unrelated cancellation paths. Their
+    // publications remain droppable.
+    h.publish_event(None, retargeted);
+    reply(&mut h, InterceptAction::Drop);
+    for sink in [provider, editor] {
+        let frames = sink.lock().expect("subscriber");
+        let stops: Vec<_> = frames
+            .iter()
+            .filter_map(|frame| peel_inner_event(&frame.frame))
+            .filter(|event| matches!(event, Event::UiCancelPrompt(_)))
+            .cloned()
+            .collect();
+        assert_eq!(stops, expected);
+    }
+}
+
 /// Cancellation of exact ordinary inference releases its runtime checkpoint,
 /// emits one transient terminal, and discards a later provider response.
 #[test]

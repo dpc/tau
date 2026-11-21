@@ -3884,7 +3884,11 @@ impl Harness {
                         } else {
                             Some(original_event)
                         }
-                    } else if immutable_protected_fact_was_modified(&original_event, &new_event) {
+                    } else if immutable_protected_fact_was_modified(&original_event, &new_event)
+                        || (must_pass
+                            && matches!(original_event, Event::UiCancelPrompt(_))
+                            && original_event != new_event)
+                    {
                         tracing::warn!(
                             target: "tau_harness::interception",
                             event = %event_name,

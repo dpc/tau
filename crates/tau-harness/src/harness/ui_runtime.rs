@@ -432,18 +432,45 @@ impl Harness {
         self.cancel_ui_prompt_input_for_agent(&cid);
 
         if let Some(prompt_id) = prompt_id {
-            self.publish_event(
-                None,
-                Event::UiCancelPrompt(UiCancelPrompt {
-                    session_id: req.session_id.clone(),
-                    target_agent_id: self.target_agent_id_for_agent(&cid),
-                    agent_prompt_id: Some(prompt_id),
-                }),
-            );
+            self.publish_ui_prompt_stop(&cid, req, prompt_id);
         }
         self.apply_pending_cancel_for_agent(&cid);
         self.drain_deferred_publishes();
         self.drain_publish_idle_dispatches();
+    }
+
+    /// Keep the stop for an already routed inference intact even if the local
+    /// turn terminates while the publication is parked.
+    fn publish_ui_prompt_stop(
+        &mut self,
+        cid: &AgentId,
+        req: &UiCancelPrompt,
+        prompt_id: AgentPromptId,
+    ) {
+        let active_inference = self
+            .provider_runtime
+            .pending_prompts
+            .contains_key(&prompt_id)
+            && self
+                .prompt_coordination
+                .prompt_runtime
+                .operations
+                .get(&prompt_id)
+                .is_some_and(|(operation, _)| operation.is_inference())
+            && self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(cid)
+                .is_some_and(|agent| agent.dispatch.in_flight_prompt.as_ref() == Some(&prompt_id));
+        let event = Event::UiCancelPrompt(UiCancelPrompt {
+            session_id: req.session_id.clone(),
+            target_agent_id: self.target_agent_id_for_agent(cid),
+            agent_prompt_id: Some(prompt_id),
+        });
+        let source = self.resolved_publish_source(None);
+        let persist = event.defaults_to_persist();
+        self.enqueue_publish(source.as_ref(), event, persist, active_inference, None);
     }
 
     pub(super) fn handle_retry_prompt(
