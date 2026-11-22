@@ -2226,11 +2226,15 @@ impl Harness {
             .any(|tag| tag.as_str() == "provider-content:image");
         let streams_output = self.tool_call_streams_output(cid, &call.id);
         let mut repaired_arguments = None;
-        if self
+        let provider = self
             .tool_routing
             .registry
-            .resolve_provider(&internal_tool_name)
-            .is_some()
+            .resolve_provider(&internal_tool_name);
+        let is_internal_wait = internal_tool_name.as_str()
+            == path_crate_harness::subagents_tool::WAIT_TOOL_NAME
+            && provider
+                .is_some_and(|provider| provider.kind == tau_core::ToolProviderKind::Internal);
+        if provider.is_some()
             && let Err(error) = validate_tool_arguments(tool_spec, &call.arguments)
         {
             if let Some(repair) = repair_tool_arguments(tool_spec, &call.arguments)
@@ -2314,7 +2318,13 @@ impl Harness {
         );
         self.bump_tools_started_for(cid);
         self.record_wait_tool_request(&call_id);
-        self.start_tool_runtime_reminders(&call_id, Instant::now());
+        if is_internal_wait {
+            // A scheduling wait must not wake itself with an activating
+            // reminder.
+            self.clear_tool_runtime_reminders(&call_id);
+        } else {
+            self.start_tool_runtime_reminders(&call_id, Instant::now());
+        }
         let published_request = ToolRequest {
             call_id: call_id.clone(),
             tool_name: visible_tool_name.clone(),

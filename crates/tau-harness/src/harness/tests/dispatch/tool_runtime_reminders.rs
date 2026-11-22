@@ -120,6 +120,48 @@ fn tool_runtime_reminder_deadline_activates_without_other_input() {
     assert!(reminders(&h, &cid).is_empty());
 }
 
+/// A foreground input wait stays asleep through the two-minute self-wake cut
+/// but still settles and steers ordinary user input into its continuation.
+#[test]
+fn wait_stays_quiet_until_user_input() {
+    const CALL_ID: &str = "wait-for-user";
+    const USER_TEXT: &str = "real user input";
+    let td = TempDir::new().expect("temp");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("enter wait".to_owned()))
+        .expect("dispatch setup");
+    let setup = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_input_wait_response(&setup, CALL_ID, 10))
+        .expect("dispatch input wait");
+    assert!(h.input_wait_pending_for(&cid));
+    let timeout = h.next_input_wait_deadline().expect("input timeout");
+    let registered_at = timeout - Duration::from_secs(600);
+    // Dispatch armed the old reminder just before waiter registration.
+    h.process_runtime_deadlines_at(registered_at + Duration::from_secs(60));
+    h.process_runtime_deadlines_at(registered_at + Duration::from_secs(120));
+    assert!(h.input_wait_pending_for(&cid), "wait woke itself");
+    assert_eq!(tool_result_count(&h, CALL_ID), 0);
+    assert!(reminders(&h, &cid).is_empty());
+    assert!(h.next_tool_runtime_reminder_deadline().is_none());
+    assert_eq!(h.next_input_wait_deadline(), Some(timeout));
+
+    h.submit_prompt_to_agent(
+        h.session_runtime.current_session_id.clone(),
+        agent_id.as_str(),
+        PendingPrompt::human_ui(USER_TEXT.to_owned()),
+    )
+    .expect("admit user input");
+    h.process_runtime_deadlines_at(registered_at + Duration::from_secs(121));
+    assert!(!h.input_wait_pending_for(&cid));
+    assert_eq!(tool_result_count(&h, CALL_ID), 1);
+    assert!(event_log_contains_any_source(&h, |event| matches!(
+        event,
+        Event::AgentPromptSteered(prompt) if prompt.text == USER_TEXT
+    )));
+}
+
 /// Success, error, and cancellation retract queued notices and future timers,
 /// including when the report arrives exactly at a reminder delivery deadline.
 #[test]
