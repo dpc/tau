@@ -772,12 +772,12 @@ fn watch_chain_provider_status_turn_does_not_fan_out_final_response() {
     h.shutdown().expect("shutdown");
 }
 
-/// Reminder rendering names the required current phase directly.
+/// Both reminder paths use the same phase-neutral wording.
 #[test]
-fn substantive_tool_reminder_uses_approved_wording() {
+fn status_reminder_uses_approved_wording() {
     assert_eq!(
         STATUS_REMINDER,
-        "Set your status to `working` before continuing substantive tool work. Batch the `status` call with other tool calls when possible."
+        "Use the `status` tool to reflect your state, ideally in parallel with the first and last steps of each task."
     );
 }
 
@@ -1664,7 +1664,10 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
         .iter()
         .enumerate()
         .skip(first + 1)
-        .find_map(|(i, record)| matches!(record.event, Event::AgentPromptSteered(_)).then_some(i))
+        .find_map(|(i, record)| match &record.event {
+            Event::AgentPromptSteered(prompt) if prompt.text == STATUS_REMINDER => Some(i),
+            _ => None,
+        })
         .expect("challenge reminder");
     let checkpoint = records
         .iter()
@@ -2038,22 +2041,6 @@ fn outer_finish_policy_status_matrix_is_closed_and_policy_only() {
     assert_eq!(
         Harness::finalizing_outer_turn_policy_status(true, Working),
         Unknown
-    );
-}
-
-/// Final-status steering uses the concise generic wording approved for both
-/// unresolved phases.
-#[test]
-fn final_status_reminders_use_approved_wording() {
-    assert_eq!(
-        final_status_reminder(&crate::agent::FinalStatusChallenge::Working {
-            title: "STATUS-WATCH-4D8B".to_owned(),
-        }),
-        "Your `status` is set to `working` on \"STATUS-WATCH-4D8B\". Set it to `done`, `waiting`, or `blocked` to finish or call `wait` when waiting for external events."
-    );
-    assert_eq!(
-        final_status_reminder(&crate::agent::FinalStatusChallenge::Unreported),
-        "You have not reported `status`. Set it to `done`, `waiting`, or `blocked` to finish or call `wait` when waiting for external events."
     );
 }
 

@@ -34,7 +34,7 @@ use crate::scenario::{
 const MAX_TURNS: usize = 8;
 const MAX_SCENARIO_BYTES: usize = 16 * 1024;
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
-const STATUS_REMINDER: &str = "Set your status to `working` before continuing substantive tool work. Batch the `status` call with other tool calls when possible.";
+const STATUS_REMINDER: &str = "Use the `status` tool to reflect your state, ideally in parallel with the first and last steps of each task.";
 const MAX_DELTAS: usize = 8;
 const MAX_AGENT_START_PAIRS: usize = 2;
 
@@ -1290,8 +1290,14 @@ impl FakeState {
         prompt: &tau_proto::AgentPromptCreated,
         terminal_phase: StatusTerminalPhase,
     ) -> ClientResult<Event> {
-        let expected = "Your `status` is set to `working` on \"Exercise current status policy\". Set it to `done`, `waiting`, or `blocked` to finish or call `wait` when waiting for external events.";
-        if !prompt_contains_text(prompt, expected) {
+        if !matches!(
+            prompt.context.flatten_iter().last(),
+            Some(ContextItem::Message(message)) if message.content.iter().any(|part| matches!(
+                part,
+                ContentPart::Text { text } | ContentPart::HarnessInternalText { text, .. }
+                    if text.contains(STATUS_REMINDER)
+            ))
+        ) {
             return Err(self.mismatch(index, "Working final challenge is absent"));
         }
         Ok(Event::ProviderResponseFinishedReported(finished(

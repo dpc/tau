@@ -939,7 +939,7 @@ impl Harness {
                             .dispatch
                             .pending_prompts
                             .push_back(PendingPrompt::semantic(
-                                final_status_reminder(&challenge),
+                                STATUS_REMINDER.to_owned(),
                                 tau_proto::SemanticEnvelope::StatusReminder,
                             ));
                     }

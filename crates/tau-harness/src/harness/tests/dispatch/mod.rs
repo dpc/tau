@@ -22,10 +22,9 @@ use crate::harness::{
     PendingRenderedPrompt, PendingTool, RestoredCheckpointAuthority, STATUS_REMINDER,
     agent_message_activation_class, background_completion_prompt,
     extension_disconnected_background_tool_call_error_message,
-    extension_disconnected_tool_call_error_message, final_status_reminder,
-    is_restore_notice_prompt_text, restore_notice_prompt_for_elapsed,
-    self_compaction_terminal_pending_prompt, self_compaction_terminal_prompt,
-    unavailable_tool_error_message,
+    extension_disconnected_tool_call_error_message, is_restore_notice_prompt_text,
+    restore_notice_prompt_for_elapsed, self_compaction_terminal_pending_prompt,
+    self_compaction_terminal_prompt, unavailable_tool_error_message,
 };
 use crate::prompt::{
     prompt_template_parse_count, prompt_template_render_count, reset_prompt_template_test_counters,

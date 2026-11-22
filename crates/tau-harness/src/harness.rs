@@ -71,8 +71,8 @@ use self::ui_runtime::CancelTarget;
 use self::ui_runtime::PendingActionInvocation;
 use crate::agent::{
     ActivationDispatchState, Agent, AgentTurnState, BackgroundCompletionCorrelation,
-    FinalStatusChallenge, FinalStatusInput, InferenceCheckpointOwner, InitialPromptCorrelation,
-    LoopCycleState, LoopGuardTrigger, LoopTurnSignature, PendingCancel, PendingMessageWake,
+    FinalStatusInput, InferenceCheckpointOwner, InitialPromptCorrelation, LoopCycleState,
+    LoopGuardTrigger, LoopTurnSignature, PendingCancel, PendingMessageWake,
     PendingMessageWakeSource, PendingPrompt,
 };
 use crate::agent_cost_ledger::AgentCostLedger;
@@ -132,8 +132,8 @@ use crate::{
     prompt as path_crate_prompt,
 };
 
-/// Model-visible reminder to report meaningful work through the status tool.
-pub(crate) const STATUS_REMINDER: &str = "Set your status to `working` before continuing substantive tool work. Batch the `status` call with other tool calls when possible.";
+/// Model-visible reminder to report work status.
+pub(crate) const STATUS_REMINDER: &str = "Use the `status` tool to reflect your state, ideally in parallel with the first and last steps of each task.";
 
 /// Diagnostic-only lag that indicates a component is pathologically behind.
 const LIVE_EGRESS_LAG_WARNING_POSITIONS: u64 = 10_000;
@@ -2495,20 +2495,6 @@ impl Harness {
         if let Some(entry) = self.extensions.entries.get_mut(connection_id) {
             entry.state = new_state;
         }
-    }
-}
-
-/// Render the exact model-visible reminder for a final response with unresolved
-/// status.
-fn final_status_reminder(challenge: &FinalStatusChallenge) -> String {
-    match challenge {
-        FinalStatusChallenge::Unreported => {
-            "You have not reported `status`. Set it to `done`, `waiting`, or `blocked` to finish or call `wait` when waiting for external events.".to_owned()
-        }
-        FinalStatusChallenge::Working { title } => format!(
-            "Your `status` is set to `working` on {:?}. Set it to `done`, `waiting`, or `blocked` to finish or call `wait` when waiting for external events.",
-            title
-        ),
     }
 }
 
