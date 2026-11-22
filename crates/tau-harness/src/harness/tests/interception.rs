@@ -6019,6 +6019,7 @@ fn prompt_failed_terminal_is_immutable_and_must_pass() {
 #[test]
 fn prompt_rejected_terminal_is_immutable_and_must_pass() {
     let original = Event::AgentPromptRejected(tau_proto::AgentPromptRejected {
+        class_index: None,
         agent_id: crate::parse_agent_id("agent-1"),
         message_class: tau_proto::PromptMessageClass::User,
         message: "no provider models".to_owned(),

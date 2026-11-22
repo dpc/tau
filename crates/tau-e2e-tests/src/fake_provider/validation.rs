@@ -22,6 +22,10 @@ pub(super) fn validate_v1(scenario: &ScenarioV1) -> ClientResult<()> {
     }
     match scenario.turns.as_slice() {
         [
+            ScenarioTurnV1::OwnerSkill { .. },
+            ScenarioTurnV1::ToolResult { call_id, .. },
+        ] if call_id.as_str() == "owner-skill" => {}
+        [
             ScenarioTurnV1::Text {
                 user_text: _,
                 deltas,

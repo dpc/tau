@@ -2,6 +2,7 @@
 
 mod installed_extensions;
 mod lazy_delivery;
+mod owner_transport;
 mod workdir_refresh;
 
 use std::collections::HashMap;
@@ -9,10 +10,40 @@ use std::os::unix::fs::symlink;
 use std::process::Command;
 
 use super::*;
+use crate::harness::tests::dispatch::provider_text_response;
 use crate::harness::{PendingRenderedPreview, PendingRenderedPrompt};
 use crate::internal_tools::InternalToolHost;
 use crate::settings::Config;
 use crate::{event_log as path_crate_event_log, extension as path_crate_extension};
+
+fn submit_fixture_skill(h: &mut Harness, agent: &tau_proto::AgentId, text: &str) -> String {
+    let index = usize::try_from(prompt_created_count(h)).expect("fixture prompt count");
+    let mut pending = PendingPrompt::human_ui(text.to_owned());
+    pending.expand_user_skill_on_dispatch = true;
+    h.submit_prompt_to_agent(
+        h.session_runtime.current_session_id.clone(),
+        agent.as_str(),
+        pending,
+    )
+    .expect("queue explicit invocation");
+    skill_fixture::serve(h);
+    let created = read_nth_prompt_created(h, index);
+    let submitted = event_log_events(h)
+        .into_iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::AgentPromptSubmitted(prompt) if &prompt.agent_id == agent => Some(prompt.text),
+            _ => None,
+        })
+        .expect("committed expanded prompt");
+    h.handle_provider_response_finished(provider_text_response(
+        &created.agent_prompt_id,
+        created.agent_id,
+        "done",
+    ))
+    .expect("settle fixture response");
+    submitted
+}
 
 /// Real configured startup captures HOME even with no shell or project scanner.
 #[test]
@@ -22,6 +53,13 @@ fn configured_user_instructions_without_shell() {
         let home = TempDir::new().expect("isolated harness home");
         let root = home.path().join(".agents");
         std::fs::create_dir(&root).expect("user root");
+        let skills = root.join("skills/user-note");
+        std::fs::create_dir_all(&skills).expect("user skill root");
+        std::fs::write(
+            skills.join("SKILL.md"),
+            "---\ndescription: A user note\n---\nlocal user text",
+        )
+        .expect("write user skill");
         std::fs::write(root.join("AGENTS.md"), "harness user text").expect("user instructions");
         let output = Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", "harness::tests::interception::session_discovery::configured_user_instructions_without_shell", "--nocapture"])
@@ -52,6 +90,10 @@ fn configured_user_instructions_without_shell() {
     )
     .expect("configured startup without extensions");
     let role = h.config.selected_role.clone();
+    assert!(
+        h.required_skill_unavailable_reason(&"user-note".into(), &role)
+            .is_none()
+    );
     let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
     let path = dirs::home_dir().expect("home").join(".agents/AGENTS.md");
     std::fs::remove_file(&path).expect("delete after capture");
@@ -87,18 +129,51 @@ fn skill(
     }
 }
 
+#[test]
+fn local_user_instructions_keep_in_budget_files_independently_of_skills()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path().join("home");
+    let root = home.join(".agents");
+    std::fs::create_dir_all(root.join("skills"))?;
+    std::fs::write(root.join("AGENTS.md"), "first user instruction")?;
+    // Exceed the complete wire-catalog limit, but not the per-file limit.
+    let content = "x".repeat(1024 * 1024);
+    for index in 0..5 {
+        std::fs::write(root.join(format!("AGENTS.{index}.md")), &content)?;
+    }
+    std::fs::write(
+        root.join("skills/side.md"),
+        "---\nname: side\ndescription: Side guide\n---\nside",
+    )?;
+    let mut h = quiet_provider_harness(tmp.path())?;
+    h.capture_user_instructions(&home);
+    let state = &h.prompt_coordination.context_discovery;
+    assert_eq!(
+        state
+            .agents_files
+            .first()
+            .expect("retained instructions")
+            .content,
+        "first user instruction"
+    );
+    assert!(state.skills.contains_key("side"));
+    Ok(())
+}
+
 fn snapshot(
     skills: Vec<tau_proto::DiscoverySkillCandidate>,
     agents_files: Vec<tau_proto::DiscoveryAgentsFile>,
 ) -> tau_proto::ExtensionSessionDiscoverySnapshotDeclared {
-    tau_proto::ExtensionSessionDiscoverySnapshotDeclared {
+    skill_fixture::session(tau_proto::ExtensionSessionDiscoverySnapshotDeclared {
+        catalog: None,
         frontmatter_diagnostics: Vec::new(),
         session_id: "s1"
             .parse::<tau_proto::SessionId>()
             .expect("known-safe SessionId must be valid"),
         skills,
         agents_files,
-    }
+    })
 }
 
 /// Hold fresh agents at the real discovery barrier instead of replacing an
@@ -143,14 +218,14 @@ fn context_role_policy_freezes_winners_and_independent_agents_files() {
     let mut shared = skill(&tmp.path().join("shared.md"), "shared", None);
     shared.visibility.except_roles = vec![other_role.to_owned()];
     shared.visibility.only_role_groups = Some(vec![role.clone()]);
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("lower"),
         snapshot(
             vec![skill(&tmp.path().join("lower.md"), "same", Some(1))],
             vec![],
         ),
     );
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("winner"),
         snapshot(
             vec![restricted, shared],
@@ -232,12 +307,7 @@ fn context_role_policy_freezes_winners_and_independent_agents_files() {
         "---\nonly-roles: []\n---\nLIVE BODY despite newly hidden policy",
     )
     .expect("live policy edit");
-    assert!(
-        h.expand_user_skill_command(&first, ":skill shared")
-            .expect("frozen eligibility")
-            .0
-            .contains("LIVE BODY")
-    );
+    assert!(submit_fixture_skill(&mut h, &first, ":skill shared").contains("LIVE BODY"));
     assert!(
         InternalToolHost::new(&mut h)
             .discovered_skills(&first_cid)
@@ -250,9 +320,7 @@ fn context_role_policy_freezes_winners_and_independent_agents_files() {
     )
     .expect("malformed live edit");
     assert!(
-        h.expand_user_skill_command(&first, ":skill shared")
-            .expect("raw recovery")
-            .0
+        submit_fixture_skill(&mut h, &first, ":skill shared")
             .contains("---\ninvalid: [\nRAW LIVE BODY")
     );
     assert!(
@@ -268,12 +336,7 @@ fn context_role_policy_freezes_winners_and_independent_agents_files() {
         "---\nname: [bad]\ndescription: live\nuser-invocable: maybe\n---\nSCALAR LIVE BODY",
     )
     .expect("malformed scalar edit");
-    assert!(
-        h.expand_user_skill_command(&first, ":skill shared")
-            .expect("scalar recovery")
-            .0
-            .contains("SCALAR LIVE BODY")
-    );
+    assert!(submit_fixture_skill(&mut h, &first, ":skill shared").contains("SCALAR LIVE BODY"));
     assert!(
         h.runtime_io.replayable_harness_notices[before..]
             .iter()
@@ -281,7 +344,7 @@ fn context_role_policy_freezes_winners_and_independent_agents_files() {
                 && notice.message.contains("user-invocable")
                 && notice.purpose == tau_proto::NoticePurpose::Alert)
     );
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("winner"),
         snapshot(Vec::new(), Vec::new()),
     );
@@ -309,7 +372,7 @@ fn context_frontmatter_diagnostics_are_alerts_only_for_current_snapshots() {
     };
     let mut declared = snapshot(Vec::new(), Vec::new());
     declared.frontmatter_diagnostics.push(diagnostic.clone());
-    h.apply_session_discovery_snapshot(&crate::test_connection_id("source"), declared);
+    h.apply_fixture_session(&crate::test_connection_id("source"), declared);
     let notice = h
         .runtime_io
         .replayable_harness_notices
@@ -323,9 +386,10 @@ fn context_frontmatter_diagnostics_are_alerts_only_for_current_snapshots() {
             .contains(&diagnostic.file_path.display().to_string())
     );
     let before = h.runtime_io.replayable_harness_notices.len();
-    h.apply_agent_discovery_snapshot(
+    h.apply_fixture_agent(
         &crate::test_connection_id("source"),
         tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+            catalog: None,
             workdir_binding: None,
             refresh_id: None,
             discovery_error: None,
@@ -357,46 +421,35 @@ fn context_frontmatter_diagnostics_are_alerts_only_for_current_snapshots() {
     )));
 }
 
-/// Preflight must surface a malformed live header even if no agent ever
-/// initializes that role; discovery metadata alone cannot detect later edits.
+/// Required-skill checks consume the producer's frozen sample, not a later
+/// read of the display path. A new scan can change the sampled warning.
 #[test]
-fn context_required_skill_preflight_warns_for_live_malformed_header() {
-    let tmp = TempDir::new().expect("tempdir");
+fn context_required_skill_preflight_uses_owner_sample() {
+    let tmp = TempDir::new().expect("state");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     let role = h.config.selected_role.clone();
     let path = tmp.path().join("required.md");
     let candidate = skill(&path, "required", None);
-    h.apply_session_discovery_snapshot(
-        &crate::test_connection_id("source"),
-        snapshot(vec![candidate], Vec::new()),
-    );
-    std::fs::write(&path, "---\ninvalid: [\nuseful raw instructions").expect("edit");
-    h.config
-        .available_roles
-        .get_mut(&role)
-        .expect("role")
-        .required_skills = vec!["required".into()];
-    h.enforce_required_role_skills().expect("recoverable skill");
-    let before = h.runtime_io.replayable_harness_notices.len();
     std::fs::write(
         &path,
         "---\nname: required\ndescription: live\nadvertise: maybe\n---\nbody",
     )
-    .expect("malformed boolean edit");
-    h.enforce_required_role_skills()
-        .expect("recoverable scalar");
+    .expect("write required skill");
+    h.apply_fixture_session(
+        &crate::test_connection_id("source"),
+        snapshot(vec![candidate], vec![]),
+    );
+    std::fs::remove_file(&path).expect("delete sampled skill");
+    let before = h.runtime_io.replayable_harness_notices.len();
+    assert!(
+        h.required_skill_unavailable_reason(&"required".into(), &role)
+            .is_none()
+    );
     assert!(
         h.runtime_io.replayable_harness_notices[before..]
             .iter()
             .any(|notice| notice.message.contains("advertise")
                 && notice.purpose == tau_proto::NoticePurpose::Alert)
-    );
-    assert!(
-        h.runtime_io
-            .replayable_harness_notices
-            .iter()
-            .any(|notice| notice.purpose == tau_proto::NoticePurpose::Alert
-                && notice.message.contains(&path.display().to_string()))
     );
 }
 
@@ -417,7 +470,7 @@ fn context_frontmatter_diagnostics_cannot_be_starved_by_inventory() {
             file_path: tmp.path().join("bad.md"),
             message: "reserved mandatory warning".to_owned(),
         });
-    h.apply_session_discovery_snapshot(&crate::test_connection_id("source"), declared);
+    h.apply_fixture_session(&crate::test_connection_id("source"), declared);
     assert!(
         h.runtime_io
             .replayable_harness_notices
@@ -436,7 +489,7 @@ fn context_required_skill_is_validated_against_agent_specific_eligibility() {
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     let role = h.config.selected_role.clone();
     let candidate = skill(&tmp.path().join("required.md"), "required", None);
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("source"),
         snapshot(vec![candidate.clone()], Vec::new()),
     );
@@ -472,7 +525,7 @@ fn context_required_skill_is_validated_against_agent_specific_eligibility() {
                 publishing_revision: None,
                 retained_install: None,
                 superseded_refreshes: Vec::new(),
-                validated_skills: HashMap::new(),
+                catalog_ids: HashMap::new(),
                 workdir_sources: HashMap::new(),
                 initialization_id: init.clone(),
                 skill_candidates: Default::default(),
@@ -483,9 +536,10 @@ fn context_required_skill_is_validated_against_agent_specific_eligibility() {
         );
     let mut hidden = candidate;
     hidden.visibility.except_roles = vec![role];
-    h.apply_agent_discovery_snapshot(
+    h.apply_fixture_agent(
         &crate::test_connection_id("source"),
         tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+            catalog: None,
             workdir_binding: None,
             refresh_id: None,
             discovery_error: None,
@@ -561,7 +615,7 @@ fn context_required_skill_callback_failure_is_agent_local() {
                     publishing_revision: None,
                     retained_install: None,
                     superseded_refreshes: Vec::new(),
-                    validated_skills: HashMap::new(),
+                    catalog_ids: HashMap::new(),
                     workdir_sources: HashMap::new(),
                     initialization_id: init.clone(),
                     skill_candidates: Default::default(),
@@ -662,7 +716,7 @@ fn complete_source_snapshot_atomically_adds_updates_deletes_renames_and_clears()
     let one = tmp.path().join("one.md");
     let two = tmp.path().join("two.md");
 
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("source"),
         snapshot(vec![skill(&one, "one", Some(1))], vec![]),
     );
@@ -673,7 +727,7 @@ fn complete_source_snapshot_atomically_adds_updates_deletes_renames_and_clears()
             .contains_key("one")
     );
 
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("source"),
         snapshot(vec![skill(&two, "two", Some(2))], vec![]),
     );
@@ -696,7 +750,7 @@ fn complete_source_snapshot_atomically_adds_updates_deletes_renames_and_clears()
         Some("[args]")
     );
 
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("source"),
         snapshot(vec![], vec![]),
     );
@@ -717,11 +771,11 @@ fn collision_update_and_source_clear_fall_back_with_stable_equal_mtime_order() {
     let first = tmp.path().join("first.md");
     let second = tmp.path().join("second.md");
 
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("first"),
         snapshot(vec![skill(&first, "same", Some(7))], vec![]),
     );
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("second"),
         snapshot(vec![skill(&second, "same", Some(7))], vec![]),
     );
@@ -732,7 +786,7 @@ fn collision_update_and_source_clear_fall_back_with_stable_equal_mtime_order() {
         Some(first.as_path())
     );
 
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("first"),
         snapshot(vec![], vec![]),
     );
@@ -756,7 +810,7 @@ fn invalid_and_duplicate_items_are_omitted_without_rejecting_valid_replacement()
     let agents = tmp.path().join("AGENTS.md");
     let canonical_duplicate = tmp.path().join(".").join("AGENTS.md");
 
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("source"),
         snapshot(
             vec![
@@ -818,7 +872,7 @@ fn agents_display_paths_preserve_canonical_identity_and_prompt() {
     std::fs::write(&unrelated, "unrelated harness instructions").expect("write");
     symlink(&unrelated, &resolved).expect("local symlink");
     let original = tmp.path().join("logical/AGENTS.md");
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("source"),
         snapshot(
             vec![],
@@ -873,7 +927,7 @@ fn agents_files_keep_declared_order_and_empty_snapshot_removes_them() {
     std::fs::write(&broad, "broad").expect("broad");
     std::fs::write(&nested, "nested").expect("nested");
 
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("source"),
         snapshot(
             vec![],
@@ -885,7 +939,7 @@ fn agents_files_keep_declared_order_and_empty_snapshot_removes_them() {
             }],
         ),
     );
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("source"),
         snapshot(
             vec![],
@@ -918,7 +972,7 @@ fn agents_files_keep_declared_order_and_empty_snapshot_removes_them() {
         ]
     );
 
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("source"),
         snapshot(vec![], vec![]),
     );
@@ -940,7 +994,7 @@ fn wrong_session_snapshot_is_effect_free() {
     wrong.session_id = "other"
         .parse::<tau_proto::SessionId>()
         .expect("known-safe SessionId must be valid");
-    h.apply_session_discovery_snapshot(&crate::test_connection_id("source"), wrong);
+    h.apply_fixture_session(&crate::test_connection_id("source"), wrong);
     assert!(
         !h.prompt_coordination
             .context_discovery
@@ -1140,7 +1194,7 @@ fn agent_snapshot_commit_boundary_rejects_wrong_initialization() {
                 publishing_revision: None,
                 retained_install: None,
                 superseded_refreshes: Vec::new(),
-                validated_skills: HashMap::new(),
+                catalog_ids: HashMap::new(),
                 workdir_sources: HashMap::new(),
                 initialization_id: initialization_id.clone(),
                 skill_candidates: Default::default(),
@@ -1153,8 +1207,9 @@ fn agent_snapshot_commit_boundary_rejects_wrong_initialization() {
         );
     let path = tmp.path().join("agent.md");
     let event = |initialization_id| {
-        Event::ExtensionAgentDiscoverySnapshotDeclared(
+        Event::ExtensionAgentDiscoverySnapshotDeclared(skill_fixture::agent(
             tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                catalog: None,
                 workdir_binding: None,
                 refresh_id: None,
                 discovery_error: None,
@@ -1170,7 +1225,8 @@ fn agent_snapshot_commit_boundary_rejects_wrong_initialization() {
                 skills: vec![skill(&path, "agent-skill", None)],
                 agents_files: Vec::new(),
             },
-        )
+            None,
+        ))
     };
     h.handle_extension_event_inner(
         &crate::test_connection_id("agent-snapshot-owner"),
@@ -1296,7 +1352,7 @@ fn pre_ready_session_snapshot_waits_for_commit_before_activation() {
     assert!(source_committed(&h, "snapshot-owner", |event| matches!(
         event,
         Event::ExtensionSessionDiscoverySnapshotDeclared(snapshot)
-            if snapshot.skills.iter().any(|skill| skill.name.as_str() == "startup")
+            if snapshot.catalog.as_ref().is_some_and(|c| c.skills.iter().any(|skill| skill.name.as_str() == "startup"))
     )));
 }
 
@@ -1329,7 +1385,7 @@ fn agent_snapshot_delayed_replace_and_drop_obey_commit_boundary() {
                 publishing_revision: None,
                 retained_install: None,
                 superseded_refreshes: Vec::new(),
-                validated_skills: HashMap::new(),
+                catalog_ids: HashMap::new(),
                 workdir_sources: HashMap::new(),
                 initialization_id: initialization_id.clone(),
                 skill_candidates: Default::default(),
@@ -1343,8 +1399,9 @@ fn agent_snapshot_delayed_replace_and_drop_obey_commit_boundary() {
     let original = tmp.path().join("original.md");
     let replacement = tmp.path().join("replacement.md");
     let event = |candidate| {
-        Event::ExtensionAgentDiscoverySnapshotDeclared(
+        Event::ExtensionAgentDiscoverySnapshotDeclared(skill_fixture::agent(
             tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                catalog: None,
                 workdir_binding: None,
                 refresh_id: None,
                 discovery_error: None,
@@ -1357,7 +1414,8 @@ fn agent_snapshot_delayed_replace_and_drop_obey_commit_boundary() {
                 skills: candidate,
                 agents_files: Vec::new(),
             },
-        )
+            None,
+        ))
     };
 
     h.handle_extension_event_inner(
@@ -1498,8 +1556,9 @@ fn unloaded_agent_cannot_be_recreated_by_parked_snapshot() {
     let path = tmp.path().join("unloaded.md");
     h.handle_extension_event_inner(
         &crate::test_connection_id("snapshot-owner"),
-        Event::ExtensionAgentDiscoverySnapshotDeclared(
+        Event::ExtensionAgentDiscoverySnapshotDeclared(skill_fixture::agent(
             tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                catalog: None,
                 workdir_binding: None,
                 refresh_id: None,
                 discovery_error: None,
@@ -1512,7 +1571,8 @@ fn unloaded_agent_cannot_be_recreated_by_parked_snapshot() {
                 skills: vec![skill(&path, "unloaded", None)],
                 agents_files: Vec::new(),
             },
-        ),
+            None,
+        )),
     )
     .expect("park agent snapshot");
     let unloaded = Event::SessionAgentUnloaded(tau_proto::SessionAgentUnloaded {
@@ -1682,8 +1742,9 @@ fn concurrent_agents_isolate_duplicate_and_ready_before_snapshot() {
     let event = |agent_id: tau_proto::AgentId,
                  initialization_id: tau_proto::AgentInitializationId,
                  skills| {
-        Event::ExtensionAgentDiscoverySnapshotDeclared(
+        Event::ExtensionAgentDiscoverySnapshotDeclared(skill_fixture::agent(
             tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                catalog: None,
                 workdir_binding: None,
                 refresh_id: None,
                 discovery_error: None,
@@ -1696,7 +1757,8 @@ fn concurrent_agents_isolate_duplicate_and_ready_before_snapshot() {
                 skills,
                 agents_files: Vec::new(),
             },
-        )
+            None,
+        ))
     };
     let ready = |agent_id, agent_initialization_id| {
         Event::ExtensionContextReady(tau_proto::ExtensionContextReady {
@@ -1777,7 +1839,7 @@ fn configured_snapshot_omits_items_beyond_all_discovery_bounds() {
     );
     let item_path = tmp.path().join("item.md");
     let template = skill(&item_path, "item-0", None);
-    let skills = (0..crate::harness::MAX_DISCOVERY_SNAPSHOT_ITEMS + 10_000)
+    let skills = (0..crate::harness::MAX_DISCOVERY_SNAPSHOT_ITEMS + 1)
         .map(|index| {
             let mut candidate = template.clone();
             candidate.name = format!("item-{index}").into();
@@ -1831,7 +1893,7 @@ fn configured_snapshot_omits_items_beyond_all_discovery_bounds() {
             .contains_key("oversized-description")
     );
     assert!(
-        h.prompt_coordination
+        !h.prompt_coordination
             .context_discovery
             .skills
             .contains_key("accepted-after-bytes")

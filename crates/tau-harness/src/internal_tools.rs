@@ -169,6 +169,11 @@ impl InternalAgentState {
 pub enum InternalSkillSource {
     /// An extension-announced skill backed by an on-disk Markdown file.
     File(PathBuf),
+    /// An owner-bound slot. Its path is a reference label, not a local file.
+    Owner {
+        path: PathBuf,
+        address: crate::discovery::SkillAddress,
+    },
     /// A Tau built-in skill embedded into the harness binary.
     BuiltIn { content: Cow<'static, str> },
 }
@@ -177,7 +182,7 @@ impl InternalSkillSource {
     /// Human-readable source label for warnings.
     pub fn label(&self) -> String {
         match self {
-            Self::File(path) => path.display().to_string(),
+            Self::File(path) | Self::Owner { path, .. } => path.display().to_string(),
             Self::BuiltIn { .. } => "built-in skill".to_owned(),
         }
     }
@@ -571,13 +576,105 @@ impl<'a> InternalToolHost<'a> {
                 name: name.as_str().to_owned(),
                 description: skill.description.clone(),
                 source: match &skill.source {
-                    DiscoveredSkillSource::File(path) => InternalSkillSource::File(path.clone()),
+                    DiscoveredSkillSource::Catalog {
+                        path,
+                        address: None,
+                        ..
+                    } => InternalSkillSource::File(path.clone()),
+                    DiscoveredSkillSource::Catalog {
+                        path,
+                        address: Some(address),
+                        ..
+                    } => InternalSkillSource::Owner {
+                        path: path.clone(),
+                        address: address.clone(),
+                    },
                     DiscoveredSkillSource::BuiltIn { content } => InternalSkillSource::BuiltIn {
                         content: content.clone(),
                     },
                 },
             })
             .collect()
+    }
+
+    /// Identifies one model-visible frozen inventory, including same-path
+    /// refreshes.
+    pub fn skill_revision(
+        &self,
+        cid: &AgentId,
+    ) -> Option<(u64, tau_proto::AgentInitializationId, u64)> {
+        let agent = self.harness.agent_runtime.agent_registry.agents.get(cid)?;
+        let id = agent.identity.agent_id.as_ref()?;
+        let discovery = &self.harness.prompt_coordination.context_discovery;
+        if discovery.pending_agents.contains_key(id) {
+            return None;
+        }
+        let frozen = discovery.frozen_agents.get(id)?;
+        Some((
+            agent.identity.runtime_incarnation,
+            frozen.initialization_id.clone(),
+            frozen.inputs.revision,
+        ))
+    }
+
+    /// Read one selected model-visible owner slot and return only to this
+    /// operation. Revalidate the frozen revision and call before consuming it.
+    pub fn read_owner_skill(
+        &mut self,
+        cid: AgentId,
+        call_id: ToolCallId,
+        skill: &InternalSkill,
+        complete: impl FnOnce(&mut InternalToolHost<'_>, Result<tau_skills::LoadedSkillContent, String>)
+        + Send
+        + 'static,
+    ) {
+        let InternalSkillSource::Owner { address, .. } = &skill.source else {
+            complete(self, Err("not an owner-backed skill".into()));
+            return;
+        };
+        let revision = self.skill_revision(&cid);
+        let name = skill.name.clone();
+        let requested = address.clone();
+        let address = requested.clone();
+        let selected = move |h: &Harness, cid: &AgentId| {
+            let agent = h.agent_runtime.agent_registry.agents.get(cid)?;
+            let role = h.role_name_for_agent(agent);
+            let skill = h
+                .prompt_coordination
+                .context_discovery
+                .frozen_agents
+                .get(agent.identity.agent_id.as_ref()?)?
+                .skills
+                .get(name.as_str())?;
+            (skill.visibility.allows(&role, &h.role_group_name_for_role(&role)) && !skill.disable_model_invocation
+                && matches!(&skill.source, DiscoveredSkillSource::Catalog { address: Some(active), .. } if active == &address)).then_some(())
+        };
+        if revision.is_none() || selected(self.harness, &cid).is_none() {
+            complete(self, Err("skill selection changed".into()));
+            return;
+        }
+        self.harness.request_skill_read(
+            Some((cid.clone(), call_id.clone())),
+            None,
+            requested,
+            Box::new(move |harness, result| {
+                let mut host = InternalToolHost::new(harness);
+                if !host
+                    .harness
+                    .is_running_cancellable_tool_call_for(&cid, &call_id)
+                {
+                    return;
+                }
+                let result = if host.skill_revision(&cid) == revision
+                    && selected(host.harness, &cid).is_some()
+                {
+                    result
+                } else {
+                    Err("skill selection changed".into())
+                };
+                complete(&mut host, result);
+            }),
+        );
     }
 
     /// Emit an important informational message to the user.

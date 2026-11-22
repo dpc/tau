@@ -1,5 +1,7 @@
 //! Mutable discovery state for one correlated agent initialization.
 
+use std::time::Instant;
+
 use crate::discovery::{DiscoveredAgentsFile, DiscoveredSkill};
 
 /// Mutable discovery state isolated to one correlated agent initialization.
@@ -15,11 +17,10 @@ pub(crate) struct PendingAgentDiscovery {
     /// Setters superseded before installation, acknowledged as errors with the
     /// next installed view rather than abandoned with a held reservation.
     pub(crate) superseded_refreshes: Vec<tau_proto::DiscoveryRefreshOutcome>,
-    /// Sampled loadability retained for unchanged user and other-source inputs.
-    pub(crate) validated_skills: std::collections::HashMap<
-        (tau_proto::ConnectionId, tau_proto::SkillName, String),
-        Option<blake3::Hash>,
-    >,
+    /// Producer registries this exact agent snapshot will acknowledge on
+    /// install.
+    pub(crate) catalog_ids:
+        std::collections::HashMap<tau_proto::ConnectionId, tau_proto::skill_catalog::CatalogId>,
     /// Source-local workdir bindings with retained user-only fallbacks.
     pub(crate) workdir_sources: std::collections::HashMap<
         tau_proto::ConnectionId,
@@ -46,17 +47,13 @@ impl PendingAgentDiscovery {
         previous: &tau_proto::ConnectionId,
         replacement: &tau_proto::ConnectionId,
     ) {
-        let Some(mut source) = self.workdir_sources.remove(previous) else {
-            return;
-        };
-        for (_, skill) in source
-            .user_skills
-            .iter_mut()
-            .chain(&mut source.user_candidates)
-        {
-            skill.source_id = replacement.clone();
+        if let Some(mut source) = self.workdir_sources.remove(previous) {
+            source.next_scan = Instant::now();
+            self.workdir_sources.insert(replacement.clone(), source);
         }
-        self.workdir_sources.insert(replacement.clone(), source);
+        self.catalog_ids.remove(previous);
+        // Only the stable source slot moves. Each entry's SkillAddress still
+        // names the original issuer until a fresh scan replaces it.
         for skill in self
             .skill_candidates
             .values_mut()
@@ -72,24 +69,6 @@ impl PendingAgentDiscovery {
                 file.source_id = replacement.clone();
             }
         }
-        self.validated_skills = self
-            .validated_skills
-            .drain()
-            .map(|((source, name, path), valid)| {
-                (
-                    (
-                        if &source == previous {
-                            replacement.clone()
-                        } else {
-                            source
-                        },
-                        name,
-                        path,
-                    ),
-                    valid,
-                )
-            })
-            .collect();
         if self.waiting_on.remove(previous) {
             self.waiting_on.insert(replacement.clone());
         }

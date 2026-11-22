@@ -334,6 +334,10 @@ impl Harness {
         else {
             return;
         };
+        let reservation = prompt.skill_read_reservation;
+        if let Some(token) = reservation {
+            self.retire_prompt_reads(&cid, Some(token));
+        }
         if let Some(correlation) = prompt.initial_prompt_correlation.clone() {
             self.publish_initial_prompt_failed(
                 correlation,
@@ -350,6 +354,10 @@ impl Harness {
                 text: prompt.text,
             }),
         );
+        if reservation.is_some() {
+            self.resume_discovery_fold(&cid);
+            self.try_advance_queue();
+        }
     }
 
     pub(super) fn handle_cancel_prompt(
@@ -397,6 +405,31 @@ impl Harness {
             && !output_length_pending
             && !response_continuation_pending
         {
+            if req.agent_prompt_id.is_none()
+                && let Some(index) = conv
+                    .dispatch
+                    .pending_prompts
+                    .iter()
+                    .position(|p| p.skill_read_reservation.is_some())
+            {
+                let reserved = conv
+                    .dispatch
+                    .pending_prompts
+                    .remove(index)
+                    .expect("selected queue entry");
+                self.retire_prompt_reads(&cid, reserved.skill_read_reservation);
+                self.reject_removed_skill(
+                    &cid,
+                    index,
+                    reserved,
+                    tau_proto::AgentPromptFailureStage::Canceled,
+                    "skill invocation was canceled",
+                );
+                self.send_ui_response(client_id, "cancelled pending skill invocation");
+                self.resume_discovery_fold(&cid);
+                self.try_advance_queue();
+                return;
+            }
             self.send_ui_error_response(client_id, "no active turn to cancel");
             return;
         }
@@ -429,6 +462,7 @@ impl Harness {
         conv.dispatch
             .pending_prompts
             .retain(PendingPrompt::is_output_length_continuation);
+        self.retire_prompt_reads(&cid, None);
         self.cancel_ui_prompt_input_for_agent(&cid);
 
         if let Some(prompt_id) = prompt_id {
@@ -961,6 +995,7 @@ impl Harness {
             });
             conv.dispatch.in_flight_prompt = None;
         }
+        self.retire_prompt_reads(cid, None);
         self.set_agent_turn_state(cid, AgentTurnState::Idle);
         if let Some(requester) = requester {
             self.send_ui_response(&requester, "cancelled current turn");
@@ -2077,11 +2112,14 @@ impl Harness {
             prompt.originator.is_user() && !prompt.message_class.is_internal();
         let defer_skill = is_user_interaction
             && !prompt.literal
-            && self
+            && (self
                 .prompt_coordination
                 .context_discovery
                 .pending_agents
-                .contains_key(&prompt.agent_id);
+                .contains_key(&prompt.agent_id)
+                || self
+                    .user_skill_address(&prompt.agent_id, &prompt.text)
+                    .is_some());
         let (text, trusted_internal_spans) =
             if is_user_interaction && !prompt.literal && !defer_skill {
                 match self.expand_user_skill_command(&prompt.agent_id, &prompt.text) {
@@ -2245,7 +2283,18 @@ impl Harness {
             self.emit_info(&message);
             return Err(message);
         }
-        match user_skill_invocation::read_user_invoked_skill_body(&skill.source) {
+        let loaded = user_skill_invocation::read_user_invoked_skill_body(&skill.source);
+        self.format_explicit_skill(name, args, &skill, loaded)
+    }
+
+    pub(super) fn format_explicit_skill(
+        &mut self,
+        name: &str,
+        args: &str,
+        skill: &DiscoveredSkill,
+        loaded: Result<tau_skills::PreparedSkillContent, String>,
+    ) -> Result<(String, Vec<tau_proto::TrustedInternalSpan>), String> {
+        match loaded {
             Ok(loaded) => {
                 if let Some(warning) = &loaded.frontmatter_warning {
                     self.emit_context_frontmatter_warning(
@@ -2270,7 +2319,7 @@ impl Harness {
                 let end = u32::try_from(text.len()).expect("bounded skill body fits u32");
                 let authority = match skill.source {
                     DiscoveredSkillSource::BuiltIn { .. } => tau_proto::ContextAuthority::System,
-                    DiscoveredSkillSource::File(_) => skill.scope.authority(),
+                    DiscoveredSkillSource::Catalog { .. } => skill.scope.authority(),
                 };
                 if !args.is_empty() {
                     text.push_str("\n\n");
@@ -2297,10 +2346,10 @@ impl Harness {
     pub(super) fn resolve_pending_user_skill_for_agent(
         &mut self,
         cid: &AgentId,
-        mut prompt: PendingPrompt,
-    ) -> Result<PendingPrompt, String> {
+        prompt: &mut PendingPrompt,
+    ) -> Result<(), String> {
         if !prompt.expand_user_skill_on_dispatch {
-            return Ok(prompt);
+            return Ok(());
         }
         let Some(agent_id) = self.target_agent_id_for_agent(cid) else {
             return Err("created agent route is unavailable".to_owned());
@@ -2308,7 +2357,7 @@ impl Harness {
         (prompt.text, prompt.trusted_internal_spans) =
             self.expand_user_skill_command(&agent_id, &prompt.text)?;
         prompt.expand_user_skill_on_dispatch = false;
-        Ok(prompt)
+        Ok(())
     }
 
     pub(super) fn handle_ui_set_agent_display_name(

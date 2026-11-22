@@ -60,6 +60,7 @@ fn rejected_prompt_replaces_queued_marker_with_actionable_failure() {
     let redraw_wakes = handle.redraw_request_count();
     let redraw_passes = vt.frame_generation();
     renderer.handle(&Event::AgentPromptRejected(AgentPromptRejected {
+        class_index: None,
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
         message: "No provider models are available. Run `tau provider list`.".into(),
@@ -90,7 +91,7 @@ fn prompt_failure_and_rejection_remove_queued_markers_in_fifo_order() {
             },
         },
     ));
-    for text in ["initial A", "ordinary B"] {
+    for text in ["initial A", ":skill missing-owner", "ordinary B"] {
         renderer.handle(&Event::AgentPromptQueued(AgentPromptQueued {
             text: text.into(),
             agent_id: agent_id("main"),
@@ -98,6 +99,17 @@ fn prompt_failure_and_rejection_remove_queued_markers_in_fifo_order() {
             retain_on_user_cancel: false,
         }));
     }
+
+    renderer.handle(&Event::AgentPromptRejected(AgentPromptRejected {
+        class_index: Some(1),
+        agent_id: agent_id("main"),
+        message_class: tau_proto::PromptMessageClass::User,
+        message: "skill owner unavailable".into(),
+    }));
+    sync(&handle);
+    assert!(!vt.screen_contains(100, ":skill missing-owner (queued)"));
+    assert!(vt.screen_contains(100, "initial A (queued)"));
+    assert!(vt.screen_contains(100, "ordinary B (queued)"));
 
     renderer.handle(&Event::AgentPromptFailed(AgentPromptFailed {
         request_id: "create-a".into(),
@@ -111,6 +123,7 @@ fn prompt_failure_and_rejection_remove_queued_markers_in_fifo_order() {
     assert!(vt.screen_contains(100, "ordinary B (queued)"));
 
     renderer.handle(&Event::AgentPromptRejected(AgentPromptRejected {
+        class_index: None,
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
         message: "No provider models are available.".into(),
@@ -174,6 +187,7 @@ fn targeted_cancel_reconciles_only_existing_ordinary_queue_for_target_agent() {
     sync(&handle);
     assert!(vt.screen_contains(100, "main queued later (queued)"));
     renderer.handle(&Event::AgentPromptRejected(AgentPromptRejected {
+        class_index: None,
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
         message: "No provider models are available.".into(),
@@ -2554,6 +2568,42 @@ fn queued_prompt_steered_promotes_without_duplicate() {
     );
 }
 
+/// Promote the queued command, not its authenticated replacement text.
+#[test]
+fn queued_explicit_skill_steer_promotes_the_command_not_the_owner_body() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = marker_test_renderer(handle.clone());
+    renderer.handle(&Event::AgentPromptQueued(AgentPromptQueued {
+        text: ":skill:demo some args".into(),
+        agent_id: agent_id("main"),
+        message_class: tau_proto::PromptMessageClass::User,
+        retain_on_user_cancel: false,
+    }));
+    let body = "<skill name=\"demo\" location=\"/elsewhere/guide.md\">\nowner body\n</skill>";
+    renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        text: format!("{body}\n\nsome args"),
+        agent_id: agent_id("main"),
+        trusted_internal_spans: vec![tau_proto::TrustedInternalSpan {
+            start: 0,
+            end: body.len() as u32,
+            authority: tau_proto::ContextAuthority::ToolData,
+            envelope: Some(tau_proto::SemanticEnvelope::Skill),
+        }],
+        submission_source: tau_proto::PromptSubmissionSource::HumanUi,
+        internal_content: None,
+        delayed: false,
+        self_compaction_terminal: None,
+        inference_activation: false,
+        message_class: tau_proto::PromptMessageClass::User,
+        internal_kind: None,
+        ctx_id: None,
+    }));
+    sync(&handle);
+    assert!(vt.screen_contains(100, ":skill:demo some args"));
+    assert!(!vt.screen_contains(100, "(queued)"));
+    assert!(!vt.screen_contains(100, "owner body"));
+}
+
 /// Extension provenance wins over an ambiguous queue-text match, preserving the
 /// queued user projection and rendering the extension's canonical fact once.
 #[test]
@@ -2702,6 +2752,7 @@ fn unmatched_prompt_rejection_keeps_its_explicit_redraw() {
     let redraw_wakes = handle.redraw_request_count();
 
     renderer.handle(&Event::AgentPromptRejected(AgentPromptRejected {
+        class_index: None,
         agent_id: agent_id("main"),
         message_class: tau_proto::PromptMessageClass::User,
         message: "unmatched rejection".to_owned(),

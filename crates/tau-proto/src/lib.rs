@@ -70,6 +70,7 @@ mod inter_session_notice;
 mod internal_prompt_content;
 mod rendered_discovery_envelope;
 pub mod skill_catalog;
+pub mod skill_invocation;
 pub use image_reference::ImageReference;
 mod interception;
 mod local_summary_continuation;
@@ -186,7 +187,7 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 0);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 1);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

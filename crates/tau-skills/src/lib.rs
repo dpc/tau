@@ -1385,7 +1385,8 @@ fn compare_skill_modified(a: Option<SystemTime>, b: Option<SystemTime>) -> Order
     }
 }
 
-fn compare_skill_candidate(
+/// Compare owner-sampled candidates without consulting either filesystem.
+pub fn compare_skill_candidate(
     candidate_precedence: Option<u32>,
     candidate_modified: Option<SystemTime>,
     existing_precedence: Option<u32>,

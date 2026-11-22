@@ -59,39 +59,34 @@ in [`SECURITY.md`](../SECURITY.md).
 
 ## Source-local workdir replacement
 
-A source may bind its initial discovery to its instance metadata key and supply
-retained user-skill fallback inputs, complete user candidate identities, and its
-latest accepted user-scope capture as opaque data. Eligibility of every
-supplied source candidate and captured user candidate is sampled at acceptance,
-including global collision losers; another source's refresh cannot resample it.
-A workdir setter refreshes only the moving source's project eligibility. Later
-invocation still reads live skill bodies. A canonical mutation of that key starts a
-new discovery revision under the same load identity. The protected transient
-`harness.agent_discovery_refresh_requested` carries the actual committed value
-and source-local token, not the setter's requested path. Only a current-generation,
-matching-token reply settles that source; ordinary `extension.context_ready`
-cannot bypass an active refresh. Other sources may refresh concurrently without
-superseding each other.
+A source may bind its initial project discovery to its instance metadata key.
+The harness captures user skills and instructions once at configured startup,
+independent of any shell. The runtime keeps each source's candidates, including
+those that lost a collision. Refreshing one source leaves the others untouched.
+A workdir setter refreshes project eligibility only for the source that changed
+workdirs. Skill invocation still reads the live body. A canonical mutation of
+the bound key starts a new discovery revision under the same load identity.
+The protected transient `harness.agent_discovery_refresh_requested` carries the
+committed value and source-local token, not the path the setter requested.
+Only a reply with the current generation and matching token settles that source.
+Ordinary `extension.context_ready` cannot bypass an active refresh. Sources
+can refresh concurrently without superseding one another.
 
-The current revision installs through the durable initialization replacement.
-Only its committed protected projection acknowledges correlated setters and
-releases consumer readiness. Superseded setters receive explicit supersession
-outcomes rather than retaining their reservations indefinitely. A scan deadline
-or source disconnect settles with the retained user-only fallback and degraded
-diagnostic. Supervisor replacement rebinds only the replaced configured source's
-retained ownership, preserving the load identity and enabling later repair.
-Workdir requests carry the latest accepted user capture so replacement scanners
-can restore user skill ordering, metadata, and paths without rereading user files.
-For user AGENTS.md instructions, the harness uses its own startup capture and
-ignores any user AGENTS.md entries in a source's retained state.
+The harness installs the current revision through the durable initialization
+replacement. Only the committed protected projection for that revision
+acknowledges correlated setters and releases consumer readiness. Superseded
+setters receive explicit supersession outcomes instead of holding their
+reservations indefinitely. If a scan hits its deadline or a source disconnects
+during a hard refresh, the harness removes that source's project contribution
+and records the error. It keeps user files and other owners' contributions.
+Supervisor replacement preserves the load identity, but the new connection
+must scan before it can supply live skills. Workdir requests carry no user
+capture, and the harness ignores all peer-supplied user fallback data.
 Unsolicited replay snapshots cannot replace an accepted same-load binding.
-An invalid restored capture degrades to the retained user fallback, never an
-ambient recapture.
-
-Ordinary active use reconciles both user and project scopes after about ten
-minutes. The source recaptures its own roots under its original environment
-policy. A current reply atomically replaces the source contribution, eligibility
-and user fallback. A failed soft scan keeps the last good contribution and
+Ordinary active use reconciles project scope after about ten minutes. The
+source recaptures its own roots under its original environment policy. A
+current reply atomically replaces that project's contribution and eligibility.
+A failed soft scan keeps the last good contribution and
 retries after a bounded delay. A newer committed cwd supersedes the scan.
 An unchanged effective view needs no durable replacement; source-local inputs
 still advance. Freshness alone never activates an agent.

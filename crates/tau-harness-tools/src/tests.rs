@@ -406,6 +406,28 @@ fn search_skill_query_for_test(
     search_discovered_skills(skills, &query, search_content)
 }
 
+#[test]
+fn incomplete_skill_content_search_never_autoloads_a_partial_match() {
+    let skills = [
+        InternalSkill {
+            name: "one".into(),
+            description: String::new(),
+            source: InternalSkillSource::BuiltIn {
+                content: "rareword".into(),
+            },
+        },
+        InternalSkill {
+            name: "two".into(),
+            description: String::new(),
+            source: InternalSkillSource::File("/dev/null/deleted.md".into()),
+        },
+    ];
+    let outcome = search_skill_query_for_test(&skills, "rareword", true);
+    assert_eq!(outcome.total_matches, 1);
+    assert!(outcome.incomplete.is_some());
+    assert!(outcome.auto_load_name.is_none());
+}
+
 fn skill_query_arguments(query: &str, search_content: bool) -> CborValue {
     CborValue::Map(vec![
         (
@@ -1796,6 +1818,7 @@ fn truncated_skill_search_uses_standard_success_status() {
         &SkillSearchQuery::parse("common").expect("valid query"),
         false,
         SkillSearchOutcome {
+            incomplete: None,
             frontmatter_warnings: Vec::new(),
             hits,
             total_matches: 56,
@@ -1822,6 +1845,7 @@ fn skill_search_guidance_matches_content_search_branch() {
             &SkillSearchQuery::parse("missing").expect("valid query"),
             search_content,
             SkillSearchOutcome {
+                incomplete: None,
                 frontmatter_warnings: Vec::new(),
                 hits: Vec::new(),
                 total_matches: 0,

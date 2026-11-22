@@ -104,6 +104,7 @@ pub struct DeterministicFixture {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum FixtureMode {
     Standard,
+    OwnerSkills,
     CoreShell,
     CoreShellParallel,
     CoreShellStream,
@@ -172,7 +173,14 @@ impl DeterministicFixture {
                 dummy_mode: FixtureDummyMode::Success,
                 status_policy: scenario.uses_status_policy(),
             },
-            FixtureMode::Standard,
+            if matches!(
+                scenario.turns.first(),
+                Some(crate::ScenarioTurnV1::OwnerSkill { .. })
+            ) {
+                FixtureMode::OwnerSkills
+            } else {
+                FixtureMode::Standard
+            },
         )
     }
 
@@ -546,6 +554,7 @@ impl DeterministicFixture {
         let core_shell_enabled = matches!(
             mode,
             FixtureMode::CoreShell
+                | FixtureMode::OwnerSkills
                 | FixtureMode::CoreShellParallel
                 | FixtureMode::CoreShellStream
                 | FixtureMode::WaitAllMixed
@@ -706,7 +715,9 @@ impl DeterministicFixture {
                     }
                 }),
             );
-            if mode == FixtureMode::CoreShellStream {
+            if mode == FixtureMode::OwnerSkills {
+                serde_json::json!(["skill"])
+            } else if mode == FixtureMode::CoreShellStream {
                 serde_json::json!(["shell", "wait", "cancel"])
             } else if mode == FixtureMode::CoreShellParallel {
                 serde_json::json!(["shell", "wait"])

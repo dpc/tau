@@ -1734,7 +1734,7 @@ fn ui_create_agent_expands_initial_skill_from_frozen_agent_snapshot() {
             visibility: Default::default(),
             source_id: crate::test_connection_id("test-source"),
             description: description.to_owned(),
-            source: path_crate_discovery::DiscoveredSkillSource::File(path),
+            source: path_crate_discovery::DiscoveredSkillSource::local_fixture(path),
             add_to_prompt: true,
             user_invocable: true,
             disable_model_invocation: false,

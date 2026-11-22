@@ -7075,13 +7075,20 @@ impl EventRenderer {
     }
 
     fn handle_agent_prompt_rejected(&mut self, rejected: &tau_proto::AgentPromptRejected) {
-        let removed_queued_block = if self
-            .transcript
-            .runtime
-            .queued_user_blocks
-            .front()
-            .is_some_and(|queued| queued.message_class == rejected.message_class)
-            && let Some(queued) = self.transcript.runtime.queued_user_blocks.pop_front()
+        let queue = &mut self.transcript.runtime.queued_user_blocks;
+        let index = match rejected.class_index {
+            Some(index) => queue
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.message_class == rejected.message_class)
+                .nth(index)
+                .map(|(index, _)| index),
+            None => queue
+                .front()
+                .filter(|entry| entry.message_class == rejected.message_class)
+                .map(|_| 0),
+        };
+        let removed_queued_block = if let Some(queued) = index.and_then(|index| queue.remove(index))
             && let Some(queued_id) = queued.id
         {
             self.resources.handle.remove_block(queued_id);
@@ -7122,21 +7129,10 @@ impl EventRenderer {
         }
         use tau_themes::names;
 
-        if !steered.message_class.is_internal()
-            && matches!(
-                steered.submission_source,
-                tau_proto::PromptSubmissionSource::HumanUi
-            )
-            && queued_prompt_cancellation::user_front_matches(
-                &self.transcript.runtime.queued_user_blocks,
-                &steered.text,
-            )
-        {
-            // Queue records lack a submission source. A front-exact match is
-            // authoritative only for user prompt provenance; extension and
-            // harness facts retain their source-aware presentation. Never
-            // consume a different queued item merely because a later item has
-            // the same text.
+        if queued_prompt_cancellation::steered_front_matches(
+            &self.transcript.runtime.queued_user_blocks,
+            steered,
+        ) {
             let Some(queued) = self.transcript.runtime.queued_user_blocks.pop_front() else {
                 return;
             };

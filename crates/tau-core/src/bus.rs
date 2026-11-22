@@ -422,6 +422,11 @@ impl EventBus {
         }
     }
 
+    /// Revision advertised by this connection's admitted Hello.
+    pub fn protocol_version(&self, id: &ConnectionId) -> Option<tau_proto::ProtocolVersion> {
+        self.connections.get(id)?.protocol_version
+    }
+
     /// Whether a connection can decode this event inside an interception
     /// request.
     pub fn can_decode_event(&self, id: &ConnectionId, event: &tau_proto::Event) -> bool {

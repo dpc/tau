@@ -33,7 +33,7 @@ fn rejects_frontmatter_truncated_before_closing_fence() {
         "x".repeat(MAX_USER_INVOKED_SKILL_BYTES)
     );
     std::fs::write(&path, content).expect("write skill");
-    let source = DiscoveredSkillSource::File(path);
+    let source = DiscoveredSkillSource::local_fixture(path);
 
     let error = read_user_invoked_skill_body(&source).expect_err("frontmatter error");
     assert!(error.contains("frontmatter closing fence was not found"));
@@ -48,7 +48,7 @@ fn filters_comments_without_modifying_user_skill_source() {
     let content =
         "---\nname: commented\ndescription: commented skill\n---\nvisible\n<!-- hidden -->\nend";
     std::fs::write(&path, content).expect("write skill");
-    let source = DiscoveredSkillSource::File(path.clone());
+    let source = DiscoveredSkillSource::local_fixture(path.clone());
 
     let loaded = read_user_invoked_skill_body(&source).expect("load skill body");
 
@@ -60,7 +60,8 @@ fn filters_comments_without_modifying_user_skill_source() {
 /// display path and opaque multiline arguments byte-for-byte outside the block.
 #[test]
 fn formats_file_skill_prompt_with_escaped_location_and_opaque_arguments() {
-    let source = DiscoveredSkillSource::File("/tmp/skill & \"quoted\" directory/example.md".into());
+    let source =
+        DiscoveredSkillSource::local_fixture("/tmp/skill & \"quoted\" directory/example.md".into());
 
     let prompt = format_user_invoked_skill_prompt(
         "example",

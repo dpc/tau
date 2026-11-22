@@ -279,7 +279,7 @@ fn installed_skill_discovery_and_frozen_lifecycle(
             .contains_key(name)
     );
     let source = crate::test_connection_id(format!("installed-{extension}"));
-    connect_ready_configured_extension(
+    let sink = connect_ready_configured_extension(
         &mut h,
         source.as_str(),
         &format!("installed-{extension}"),
@@ -291,6 +291,9 @@ fn installed_skill_discovery_and_frozen_lifecycle(
         .expect("configured entry")
         .state = path_crate_extension::ExtensionState::Handshaking;
     let mut process = InstalledExtension::start(extension, config, secrets);
+    h.runtime_io
+        .bus
+        .set_protocol_version(&source, tau_proto::PROTOCOL_VERSION);
     let startup_deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let message = process.next_before(startup_deadline);
@@ -360,10 +363,21 @@ fn installed_skill_discovery_and_frozen_lifecycle(
             HarnessInputMessage::Emit(emit)
             if !emit.persist && matches!(emit.event.as_ref(),
                 Event::ExtensionSessionDiscoverySnapshotDeclared(snapshot)
-                if snapshot.skills.len() == 1 && snapshot.skills[0].file_path == guide
-                && snapshot.skills[0].scope == tau_proto::DiscoveryScope::Other)));
+                if snapshot.skills.is_empty() && snapshot.catalog.as_ref().is_some_and(|c|
+                    c.skills.len() == 1 && c.skills[0].reference_path == guide))));
         h.handle_extension_message(&source, declaration)
             .expect("accept real snapshot");
+        let accepted = sink
+            .lock()
+            .expect("producer sink")
+            .iter()
+            .rev()
+            .find_map(|frame| match frame.frame {
+                HarnessOutputMessage::SkillCatalogAccepted(id) => Some(id),
+                _ => None,
+            })
+            .expect("accepted package catalog");
+        process.send(HarnessOutputMessage::SkillCatalogAccepted(accepted));
         let ready = process.next();
         assert!(matches!(&ready, HarnessInputMessage::Emit(emit)
             if !emit.persist && matches!(emit.event.as_ref(), Event::ExtensionSessionContextReady(_))));
@@ -416,12 +430,42 @@ fn installed_skill_discovery_and_frozen_lifecycle(
         assert!(item.content.contains(&selected.description));
         assert!(!item.content.contains(body.trim()));
     }
-    let (expanded, spans) = h
-        .expand_user_skill_command(&agent, &format!(":skill {name}"))
-        .expect("load real guide");
+    let mut prompt = PendingPrompt::human_ui(format!(":skill {name}"));
+    prompt.expand_user_skill_on_dispatch = true;
+    h.submit_prompt_to_agent(
+        h.session_runtime.current_session_id.clone(),
+        agent.as_str(),
+        prompt.clone(),
+    )
+    .expect("queue installed guide");
+    let read = sink
+        .lock()
+        .expect("producer sink")
+        .iter()
+        .rev()
+        .find_map(|frame| match frame.frame {
+            HarnessOutputMessage::SkillRead(read) => Some(read),
+            _ => None,
+        })
+        .expect("owner-directed package read");
+    process.send(HarnessOutputMessage::SkillRead(read));
+    h.handle_extension_message(&source, process.next())
+        .expect("accept producer reply");
+    let expanded = event_log_events(&h)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::AgentPromptSubmitted(p) if p.agent_id == agent => Some(p.text),
+            _ => None,
+        })
+        .expect("submitted package guide");
     assert!(expanded.contains(body.trim()));
-    assert_eq!(spans.len(), 1);
-    assert_eq!(spans[0].authority, tau_proto::ContextAuthority::ToolData);
+    let created = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_text_response(
+        &created.agent_prompt_id,
+        created.agent_id,
+        "done",
+    ))
+    .expect("settle fixture response");
     let frozen = context.clone();
     h.handle_disconnect(&source);
     assert!(
@@ -430,9 +474,16 @@ fn installed_skill_discovery_and_frozen_lifecycle(
             .skills
             .contains_key(name)
     );
-    assert!(
-        h.expand_user_skill_command(&agent, &format!(":skill {name}"))
-            .is_ok()
+    h.submit_prompt_to_agent(
+        h.session_runtime.current_session_id.clone(),
+        agent.as_str(),
+        prompt,
+    )
+    .expect("accept command after disconnect");
+    assert_eq!(
+        prompt_created_count(&h),
+        1,
+        "disconnect must not fall back to a local path"
     );
     let absent = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
     let absent_agent = durable_agent_id_for_conversation(&h, &absent);

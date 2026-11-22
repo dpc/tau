@@ -193,6 +193,7 @@ impl Harness {
         // owned by this connection. Resolution may synchronously commit
         // deferred readiness and dispatch a prompt snapshot.
         self.remove_extension_context_for_connection(connection_id);
+        self.expire_skill_reads(Some(connection_id), now);
         self.clear_agent_runtime_indicators_for_source(connection_id);
         self.runtime_io
             .publication

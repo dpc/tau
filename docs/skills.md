@@ -13,10 +13,14 @@ without embedding the guides in Tau. These file-backed guides use the same
 search, load, invocation, collision and role-visibility rules as other skills.
 Extension packages use `Other` scope, which classifies their advertisements as
 `ToolData`, not core `System` instructions. Discovery grants no tool permissions.
-An agent freezes its eligible inventory during initialization; reconnect or
-disconnect changes the session baseline, not an existing agent's frozen set.
-Skill bodies are bounded live file reads, so retain old immutable package assets
-while agents can reference their paths.
+An agent freezes its eligible inventory during initialization. The harness
+captures user files on its host. Each shell scans project files in its own
+workdir, and each guide producer scans its explicit package assets. The harness
+displays paths from other owners' catalogs without opening them on its host.
+For loading, content search and `:skill`, Tau reads a bounded prefix from the
+selected owner. The next read sees edits. If the owner is unavailable or the
+file is gone, the read fails without falling back to a file with the same
+path. For AGENTS.md, Tau uses the text it captured at discovery.
 
 Tau scans skills in priority order:
 

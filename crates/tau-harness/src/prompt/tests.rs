@@ -1608,6 +1608,7 @@ fn discovery_authority_comes_from_loader_scope_and_builtin_identity() {
         (Source::BuiltIn, ContextAuthority::System),
         (
             Source::File {
+                owner: None,
                 path: "/home/user/skills/tau-self-knowledge.md".into(),
                 scope: DiscoveryScope::User,
             },
@@ -1615,6 +1616,7 @@ fn discovery_authority_comes_from_loader_scope_and_builtin_identity() {
         ),
         (
             Source::File {
+                owner: None,
                 path: "/home/user/skills/tau-self-knowledge.md".into(),
                 scope: DiscoveryScope::Other,
             },

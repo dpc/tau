@@ -511,7 +511,7 @@ impl Harness {
             self.try_advance_queue();
             return Ok(PromptSubmission::Queued);
         }
-        if self.dispatch_blocked_for(&cid) {
+        if self.dispatch_blocked_for(&cid) || prompt.expand_user_skill_on_dispatch {
             let may_supersede_uncertain = matches!(
                 prompt.submission_source,
                 tau_proto::PromptSubmissionSource::HumanUi
@@ -1752,9 +1752,9 @@ impl Harness {
             ));
         }
         let source = skill.source.clone();
-        match user_skill_invocation::read_user_invoked_skill_body(&source) {
-            Ok(body) => {
-                if let Some(warning) = body.frontmatter_warning {
+        match source.sample() {
+            Ok((_, warning)) => {
+                if let Some(warning) = warning {
                     self.emit_context_frontmatter_warning(Path::new(&source.label()), &warning);
                 }
             }
@@ -2006,27 +2006,10 @@ impl Harness {
                     pending.skills.remove(&name);
                     break;
                 };
-                let validation_key = (
-                    winner.source_id.clone(),
-                    name.clone(),
-                    winner.source.label(),
-                );
-                let loadable = *pending
-                    .validated_skills
-                    .entry(validation_key)
-                    .or_insert_with(|| {
-                        match user_skill_invocation::read_user_invoked_skill_body(&winner.source) {
-                            Ok(loaded) => {
-                                let digest = loaded.discovery_fingerprint();
-                                if let Some(warning) = loaded.frontmatter_warning {
-                                    frontmatter_warnings.push((winner.source.label(), warning));
-                                }
-                                Some(digest)
-                            }
-                            Err(_) => None,
-                        }
-                    });
-                if loadable.is_some() {
+                if let Ok((_, warning)) = winner.source.sample() {
+                    if let Some(warning) = warning {
+                        frontmatter_warnings.push((winner.source.label(), warning));
+                    }
                     pending.skills.insert(name.clone(), winner);
                     break;
                 }
@@ -2036,7 +2019,12 @@ impl Harness {
                     winner.source.label()
                 ));
                 if let Some(slots) = candidates.get_mut(&name) {
-                    slots.retain(|candidate| candidate.source_id != winner.source_id);
+                    if let Some(i) = slots.iter().position(|candidate| {
+                        candidate.source_id == winner.source_id
+                            && candidate.source.label() == winner.source.label()
+                    }) {
+                        slots.remove(i);
+                    }
                     if slots.is_empty() {
                         candidates.remove(&name);
                     }
@@ -2136,16 +2124,20 @@ impl Harness {
         );
         for item in &mut discovery_items {
             if let Some(name) = item.identity.strip_prefix("skill:")
-                && let Some((name, skill)) = pending.skills.get_key_value(name)
+                && let Some(skill) = pending.skills.get(name)
                 && let path = skill.source.label()
-                && let Some(Some(body)) = pending.validated_skills.get(&(
-                    skill.source_id.clone(),
-                    name.clone(),
-                    path.clone(),
-                ))
+                && let Ok((body, _)) = skill.source.sample()
             {
-                let data = serde_json::to_vec(&(&item.version, path, body.to_hex().as_str()))
-                    .expect("discovery version serializes");
+                let owner = match &skill.source {
+                    DiscoveredSkillSource::Catalog { owner_name, .. } => owner_name.as_ref(),
+                    DiscoveredSkillSource::BuiltIn { .. } => None,
+                };
+                let data = if let Some(owner) = owner {
+                    serde_json::to_vec(&(&item.version, owner, path, body.to_hex().as_str()))
+                } else {
+                    serde_json::to_vec(&(&item.version, path, body.to_hex().as_str()))
+                }
+                .expect("discovery version serializes");
                 item.version = blake3::hash(&data).to_hex().to_string();
             }
         }
@@ -2269,6 +2261,13 @@ impl Harness {
             .pending_agents
             .remove(&context.agent_id)
             .expect("checked current pending revision");
+        for (source, catalog) in &pending.catalog_ids {
+            let _ = self.runtime_io.bus.send_to(
+                source,
+                None,
+                HarnessOutputMessage::SkillCatalogAccepted(*catalog),
+            );
+        }
         let frozen = FrozenAgentDiscovery {
             initialization_id: pending.initialization_id.clone(),
             skills: pending.skills.clone(),

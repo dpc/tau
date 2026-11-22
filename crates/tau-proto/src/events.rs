@@ -4766,6 +4766,10 @@ pub struct AgentPromptRecalled {
 /// The harness rejected a previously queued prompt before provider dispatch.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentPromptRejected {
+    /// Index within the queued items of this message class immediately before
+    /// removal. Absent for legacy head-only rejections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_index: Option<usize>,
     /// Agent whose queue owned the prompt.
     pub agent_id: AgentId,
     /// Whether this prompt text is user-authored or hidden internal control

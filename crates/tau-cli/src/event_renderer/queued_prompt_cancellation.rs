@@ -20,6 +20,29 @@ pub(super) fn user_front_matches(
     })
 }
 
+/// A steer can promote only the first queued human prompt. The harness may
+/// have expanded a skill command after queue admission; compare its trusted
+/// name and argument suffix rather than matching the producer's body.
+pub(super) fn steered_front_matches(
+    queue: &VecDeque<QueuedUserBlock>,
+    steered: &tau_proto::AgentPromptSteered,
+) -> bool {
+    !steered.message_class.is_internal()
+        && matches!(
+            steered.submission_source,
+            tau_proto::PromptSubmissionSource::HumanUi
+        )
+        && queue.front().is_some_and(|entry| {
+            entry.message_class == steered.message_class
+                && (entry.text == steered.text
+                    || tau_proto::skill_invocation::matches_expansion(
+                        &entry.text,
+                        &steered.text,
+                        &steered.trusted_internal_spans,
+                    ))
+        })
+}
+
 /// Reconciles queued projections with the cancellation path for the exact
 /// prompt.
 ///

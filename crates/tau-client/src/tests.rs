@@ -496,6 +496,7 @@ impl TauExtension for ContextReadyEmitExtension {
             )?;
             cx.handle().declare_session_discovery_snapshot(
                 tau_proto::ExtensionSessionDiscoverySnapshotDeclared {
+                    catalog: None,
                     frontmatter_diagnostics: Vec::new(),
                     session_id: tau_proto::SessionId::parse("session-1")
                         .expect("known-safe SessionId must be valid"),
@@ -505,6 +506,7 @@ impl TauExtension for ContextReadyEmitExtension {
             )?;
             cx.handle().declare_agent_discovery_snapshot(
                 tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                    catalog: None,
                     workdir_binding: None,
                     refresh_id: None,
                     discovery_error: None,
@@ -2091,6 +2093,7 @@ fn discovery_payloads_support_typed_subscriptions() {
 
     let session = Event::ExtensionSessionDiscoverySnapshotDeclared(
         tau_proto::ExtensionSessionDiscoverySnapshotDeclared {
+            catalog: None,
             frontmatter_diagnostics: Vec::new(),
             session_id: "session-1"
                 .parse::<tau_proto::SessionId>()
@@ -2106,6 +2109,7 @@ fn discovery_payloads_support_typed_subscriptions() {
 
     let agent = Event::ExtensionAgentDiscoverySnapshotDeclared(
         tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+            catalog: None,
             workdir_binding: None,
             refresh_id: None,
             discovery_error: None,

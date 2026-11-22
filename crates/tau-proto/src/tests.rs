@@ -2019,6 +2019,7 @@ fn representative_events() -> Vec<Event> {
             text: "queued".to_owned(),
         }),
         Event::AgentPromptRejected(AgentPromptRejected {
+            class_index: None,
             agent_id: agent_id("engineer_abcd1234"),
             message_class: PromptMessageClass::User,
             message: "no provider models".to_owned(),
@@ -2302,6 +2303,7 @@ fn representative_events() -> Vec<Event> {
         }),
         Event::ExtensionSessionDiscoverySnapshotDeclared(
             ExtensionSessionDiscoverySnapshotDeclared {
+                catalog: None,
                 frontmatter_diagnostics: Vec::new(),
                 session_id: test_session_id("s1"),
                 skills: vec![DiscoverySkillCandidate {
@@ -2325,6 +2327,7 @@ fn representative_events() -> Vec<Event> {
             },
         ),
         Event::ExtensionAgentDiscoverySnapshotDeclared(ExtensionAgentDiscoverySnapshotDeclared {
+            catalog: None,
             workdir_binding: None,
             refresh_id: None,
             discovery_error: None,
@@ -2440,6 +2443,7 @@ fn representative_events() -> Vec<Event> {
                     name: "brave-search".into(),
                     description: "Web search via Brave API".to_owned(),
                     source: DiscoveryEffectiveSkillSource::File {
+                        owner: None,
                         scope: DiscoveryScope::Other,
                         path: "/home/user/.agents/skills/brave-search/SKILL.md".into(),
                     },
@@ -2563,6 +2567,7 @@ fn representative_events() -> Vec<Event> {
                 name: "brave-search".into(),
                 description: "Web search via Brave API".to_owned(),
                 source: DiscoveryEffectiveSkillSource::File {
+                    owner: None,
                     scope: DiscoveryScope::Other,
                     path: "/home/user/.agents/skills/brave-search/SKILL.md".into(),
                 },
@@ -6419,6 +6424,7 @@ fn event_defaults_to_persist_separates_live_only_and_durable_kinds() {
             text: "queued".to_owned(),
         }),
         Event::AgentPromptRejected(AgentPromptRejected {
+            class_index: None,
             agent_id: agent_id("worker"),
             message_class: PromptMessageClass::User,
             message: "no provider models".to_owned(),

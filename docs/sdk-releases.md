@@ -79,6 +79,18 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Unpublished SDK 0.47.0: owner-served guides (protocol 29.1)
+
+`dpc-tau-client` pins `dpc-tau-proto` at `=0.47.0`. The source adds
+`ExtensionBuilder::packaged_guides`. Use it to supply capture, declaration and
+live-read callbacks for your extension's explicit package assets. The adapter
+registers readiness, negotiates the protocol, stages fresh registries and
+answers directed reads. `tau-skills` is not a new dependency of the published
+SDK. Before their guides can become available, the external Slack, Zulip and
+PIM guide producers must migrate their path-only declarations, rebuild against
+matching packages or source, and coordinate deployment. This source change
+does not publish packages or update external deployments.
+
 ### Published SDK 0.42.0: harness-owned provider retries
 
 Protocol **27.0** introduces the provider-attempt admission capability and the

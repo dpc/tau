@@ -10,8 +10,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, atomic as path_std_sync_atomic};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{
-    borrow as path_std_borrow, cmp as path_std_cmp, collections as path_std_collections,
-    io as path_std_io, io, sync as path_std_sync,
+    borrow as path_std_borrow, collections as path_std_collections, io as path_std_io, io,
+    sync as path_std_sync,
 };
 
 use path_tau_config_settings::ShellToolStyle;
@@ -1290,17 +1290,6 @@ type ValidatedDiscoverySnapshot = (
     Vec<DiscoveredAgentsFile>,
 );
 
-fn discovery_modified_time(
-    modified: Option<tau_proto::DiscoveryModifiedMicros>,
-) -> Option<SystemTime> {
-    let micros = modified?.get();
-    if 0 <= micros {
-        SystemTime::UNIX_EPOCH.checked_add(Duration::from_micros(micros.unsigned_abs()))
-    } else {
-        SystemTime::UNIX_EPOCH.checked_sub(Duration::from_micros(micros.unsigned_abs()))
-    }
-}
-
 fn discovered_skill_to_effective(
     name: &tau_proto::SkillName,
     skill: &DiscoveredSkill,
@@ -1310,7 +1299,10 @@ fn discovered_skill_to_effective(
         name: name.clone(),
         description: skill.description.clone(),
         source: match &skill.source {
-            DiscoveredSkillSource::File(path) => tau_proto::DiscoveryEffectiveSkillSource::File {
+            DiscoveredSkillSource::Catalog {
+                path, owner_name, ..
+            } => tau_proto::DiscoveryEffectiveSkillSource::File {
+                owner: owner_name.clone(),
                 path: path.clone(),
                 scope: skill.scope,
             },
@@ -1344,29 +1336,58 @@ fn replace_discovery_source(
     new_skills: Vec<(tau_proto::SkillName, DiscoveredSkill)>,
     new_agents_files: Vec<DiscoveredAgentsFile>,
 ) {
-    let mut incoming = new_skills.into_iter().collect::<HashMap<_, _>>();
-    for (name, slots) in candidates.iter_mut() {
-        let mut replaced = false;
-        slots.retain_mut(|slot| {
-            if slot.source_id != *source_id {
-                return true;
-            }
-            if !replaced && let Some(replacement) = incoming.remove(name) {
-                *slot = replacement;
-                replaced = true;
-                true
-            } else {
-                false
-            }
-        });
+    let mut incoming = HashMap::<_, Vec<_>>::new();
+    for (name, skill) in new_skills {
+        incoming.entry(name).or_default().push(skill);
     }
-    candidates.retain(|_, slots| !slots.is_empty());
-    for (name, skill) in incoming {
-        candidates.entry(name).or_default().push(skill);
+    for name in incoming.keys() {
+        candidates.entry(name.clone()).or_default();
     }
+    candidates.retain(|name, slots| {
+        // Explicit user roots followed project roots in the original traversal.
+        // Keep each owner's group at its original position on replacement.
+        let index = slots
+            .iter()
+            .position(|slot| &slot.source_id == source_id)
+            .unwrap_or_else(|| {
+                slots
+                    .iter()
+                    .position(|slot| slot.scope == tau_proto::DiscoveryScope::User)
+                    .unwrap_or(slots.len())
+            });
+        slots.retain(|slot| &slot.source_id != source_id);
+        slots.splice(index..index, incoming.remove(name).unwrap_or_default());
+        !slots.is_empty()
+    });
     winners.clear();
     for (name, slots) in candidates.iter() {
-        if let Some(winner) = selected_skill_candidate(slots).cloned() {
+        if let Some(winner) = slots
+            .iter()
+            .filter(|skill| {
+                !matches!(
+                    skill.source,
+                    DiscoveredSkillSource::Catalog {
+                        sample: tau_proto::skill_catalog::SkillSample::Unavailable,
+                        ..
+                    }
+                )
+            })
+            .reduce(|selected, candidate| {
+                if tau_skills::compare_skill_candidate(
+                    candidate.source.precedence(),
+                    candidate.modified,
+                    selected.source.precedence(),
+                    selected.modified,
+                )
+                .is_gt()
+                {
+                    candidate
+                } else {
+                    selected
+                }
+            })
+            .cloned()
+        {
             winners.insert(name.clone(), winner);
         }
     }
@@ -1456,19 +1477,17 @@ fn skill_file_modified_time(path: &Path) -> Option<SystemTime> {
         .ok()
 }
 
-fn compare_skill_modified(a: Option<SystemTime>, b: Option<SystemTime>) -> std::cmp::Ordering {
-    match (a, b) {
-        (Some(a), Some(b)) => a.cmp(&b),
-        (Some(_), None) => path_std_cmp::Ordering::Greater,
-        (None, Some(_)) => path_std_cmp::Ordering::Less,
-        (None, None) => path_std_cmp::Ordering::Equal,
-    }
-}
-
 fn selected_skill_candidate(candidates: &[DiscoveredSkill]) -> Option<&DiscoveredSkill> {
     let mut selected = candidates.first()?;
     for candidate in &candidates[1..] {
-        if compare_skill_modified(selected.modified, candidate.modified).is_lt() {
+        if tau_skills::compare_skill_candidate(
+            candidate.source.precedence(),
+            candidate.modified,
+            selected.source.precedence(),
+            selected.modified,
+        )
+        .is_gt()
+        {
             selected = candidate;
         }
     }
@@ -1791,8 +1810,10 @@ mod ui_create_agent;
 mod ui_interaction;
 pub(crate) use subagents_tool::PeerIoPermit;
 pub use subagents_tool::normalized_wait_timeout_minutes;
+mod catalog_install;
 mod gated_final;
-mod user_skill_invocation;
+mod skill_reads;
+pub(crate) mod user_skill_invocation;
 
 use agent_runtime_state::AgentRuntimeState;
 pub(crate) use agent_watch::AgentWatchProviderDeliveryKind;
@@ -3539,7 +3560,8 @@ impl Harness {
                 self.handle_ui_blob_request(client_id, request);
                 Ok(ClientMessageDisposition::Continue)
             }
-            HarnessInputMessage::MessageAcceptanceRequest(_)
+            HarnessInputMessage::SkillReadReply(_)
+            | HarnessInputMessage::MessageAcceptanceRequest(_)
             | HarnessInputMessage::MessagePendingRequest(_) => {
                 // Only configured extensions possess MessageBridge authority.
                 Ok(ClientMessageDisposition::Continue)

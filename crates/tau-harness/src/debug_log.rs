@@ -115,7 +115,8 @@ impl DebugEventLog {
                     }
                     tau_proto::HarnessInputMessage::UiDebugEventStatsRequest(_) => return Ok(()),
                     tau_proto::HarnessInputMessage::ProviderDebugCapture(_) => return Ok(()),
-                    tau_proto::HarnessInputMessage::BlobRequest(_) => return Ok(()),
+                    tau_proto::HarnessInputMessage::BlobRequest(_)
+                    | tau_proto::HarnessInputMessage::SkillReadReply(_) => return Ok(()),
                     // Recipient selection has not happened yet. The canonical
                     // receive fact owns content logging and ephemeral policy.
                     tau_proto::HarnessInputMessage::CliMessage(_) => return Ok(()),
@@ -714,6 +715,9 @@ fn debug_harness_input_json(message: &tau_proto::HarnessInputMessage) -> serde_j
         }
         tau_proto::HarnessInputMessage::BlobRequest(_) => {
             return serde_json::json!({"message": "blob_request", "payload": "<omitted>"});
+        }
+        tau_proto::HarnessInputMessage::SkillReadReply(_) => {
+            return serde_json::json!({"message": "skill_read_reply", "payload": "<omitted>"});
         }
         tau_proto::HarnessInputMessage::Emit(emit)
             if matches!(

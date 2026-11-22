@@ -1,6 +1,4 @@
-//! Transient source-owned discovery. These payloads are deliberately not
-//! variants of the active protocol: advertisement and reads must roll forward
-//! with owner-aware harness installation. Never downgrade them to path reads.
+//! Transient source-owned discovery. Never downgrade owner slots to path reads.
 
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -11,6 +9,11 @@ use crate::{
     AgentId, AgentInitializationId, ContextVisibility, DiscoveryFrontmatterDiagnostic,
     ObservationId, SessionId, SkillName,
 };
+
+/// Whether this peer understands owner-bound catalogs and directed reads.
+pub fn supported_by(version: Option<crate::ProtocolVersion>) -> bool {
+    version.is_some_and(|version| version.major == 29 && version.minor >= 1)
+}
 
 /// Byte budget before UTF-8 decoding, shared by sampling and live reads.
 pub const MAX_SKILL_CONTENT_BYTES: usize = 64 * 1024;
@@ -175,12 +178,21 @@ pub enum SkillReadError {
 
 /// Exact file prefix, bounded before lossy decoding. Consumers use the same
 /// frontmatter and comment preparation as local reads.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "PrefixFields")]
 pub struct SkillPrefix {
     #[serde(with = "serde_bytes")]
     bytes: Vec<u8>,
     total_bytes: u64,
+}
+
+impl std::fmt::Debug for SkillPrefix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SkillPrefix")
+            .field("prefix_len", &self.bytes.len())
+            .field("total_bytes", &self.total_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Deserialize)]

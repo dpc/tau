@@ -1,42 +1,23 @@
 //! User-facing `:skill` command parsing and prompt expansion helpers.
 
+pub(super) use tau_proto::skill_invocation::parse_user_skill_command;
 pub(super) use tau_skills::MAX_SKILL_CONTENT_BYTES as MAX_USER_INVOKED_SKILL_BYTES;
 
 use crate::discovery::DiscoveredSkillSource;
 
-pub(super) fn parse_user_skill_command(text: &str) -> Option<(&str, &str)> {
-    let trimmed = text.trim_start();
-    if let Some(rest) = trimmed.strip_prefix(":skill:") {
-        return Some(split_skill_name_and_args(rest));
-    }
-    if let Some(rest) = trimmed.strip_prefix(":skill") {
-        if rest.is_empty() {
-            return Some(("", ""));
-        }
-        if !rest.starts_with(char::is_whitespace) {
-            return None;
-        }
-        let (name, args) = split_skill_name_and_args(rest.trim_start());
-        return Some((name, args));
-    }
-    None
-}
-
-fn split_skill_name_and_args(rest: &str) -> (&str, &str) {
-    let name_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    let name = &rest[..name_end];
-    let args = rest[name_end..].trim_start();
-    (name, args)
-}
-
-pub(super) fn read_user_invoked_skill_body(
+pub(crate) fn read_user_invoked_skill_body(
     source: &DiscoveredSkillSource,
 ) -> Result<tau_skills::PreparedSkillContent, String> {
     let loaded = match source {
-        DiscoveredSkillSource::File(path) => {
-            tau_skills::read_skill_file_prefix(path, MAX_USER_INVOKED_SKILL_BYTES)
-                .map_err(|error| error.to_string())?
-        }
+        DiscoveredSkillSource::Catalog {
+            path,
+            address: None,
+            ..
+        } => tau_skills::read_skill_file_prefix(path, MAX_USER_INVOKED_SKILL_BYTES)
+            .map_err(|error| error.to_string())?,
+        DiscoveredSkillSource::Catalog {
+            address: Some(_), ..
+        } => return Err("skill requires an owner read".into()),
         DiscoveredSkillSource::BuiltIn { content } => {
             tau_skills::read_skill_text_prefix(content.as_ref(), MAX_USER_INVOKED_SKILL_BYTES)
         }
@@ -53,7 +34,7 @@ pub(super) fn format_user_invoked_skill_prompt(
 ) -> String {
     let location = source.label();
     let base_dir = match source {
-        DiscoveredSkillSource::File(path) => path
+        DiscoveredSkillSource::Catalog { path, .. } => path
             .parent()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| path.display().to_string()),

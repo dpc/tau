@@ -1625,7 +1625,7 @@ impl Harness {
             .agents
             .get(cid)
             .is_some_and(|agent| agent.dispatch.discovery_fold_pending);
-        if needs_discovery || already_deferred {
+        if needs_discovery || already_deferred || self.fold_skill_index(cid).is_some() {
             let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
                 return PromptFoldDisposition::Empty;
             };
@@ -1658,6 +1658,9 @@ impl Harness {
                     retained.completion = Some(completion);
                 }
             }
+            if !already_deferred && !needs_discovery {
+                self.resume_discovery_fold(cid);
+            }
             return PromptFoldDisposition::Deferred;
         }
         self.fold_ready_prompts_as_steered(cid, completion)
@@ -1667,7 +1670,16 @@ impl Harness {
     /// synchronous preprocessing, publication, and completion callbacks.
     pub(super) fn resume_discovery_fold(&mut self, cid: &AgentId) {
         loop {
-            if !self.agent_context_ready_for(cid) {
+            if !self
+                .prompt_coordination
+                .context_discovery
+                .deferred_folds
+                .contains_key(cid)
+                || !self.agent_context_ready_for(cid)
+                || self
+                    .fold_skill_index(cid)
+                    .is_some_and(|index| self.reserve_queued_skill(cid, index))
+            {
                 return;
             }
             let Some(mut retained) = self
@@ -1792,25 +1804,25 @@ impl Harness {
         if pending.iter().any(PendingPrompt::is_loop_guard) {
             self.mark_loop_guard_breakers_dispatched(cid);
         }
-        pending = pending
-            .into_iter()
-            .filter_map(|prompt| {
-                let correlation = prompt.initial_prompt_correlation.clone();
-                match self.resolve_pending_user_skill_for_agent(cid, prompt) {
-                    Ok(prompt) => Some(prompt),
-                    Err(message) => {
-                        if let Some(correlation) = correlation {
-                            self.publish_initial_prompt_failed(
-                                correlation,
-                                tau_proto::AgentPromptFailureStage::Preprocessing,
-                                &ui_create_agent::bound_create_agent_diagnostic(message),
-                            );
-                        }
-                        None
-                    }
-                }
-            })
-            .collect();
+        // Successful entries still have queued projections until publication.
+        // Rejections therefore skip those predecessors, but not other rejects.
+        let mut retained_per_class = [0usize; 2];
+        pending.retain_mut(|prompt| {
+            let ordinal = &mut retained_per_class[usize::from(prompt.message_class.is_internal())];
+            if let Err(error) = self.resolve_pending_user_skill_for_agent(cid, prompt) {
+                self.reject_skill_at_class_index(
+                    cid,
+                    *ordinal,
+                    prompt,
+                    tau_proto::AgentPromptFailureStage::Preprocessing,
+                    &ui_create_agent::bound_create_agent_diagnostic(error),
+                );
+                false
+            } else {
+                *ordinal += 1;
+                true
+            }
+        });
         if pending.is_empty() {
             return PromptFoldDisposition::Empty;
         }

@@ -6,6 +6,8 @@
 #[cfg(test)]
 use std::cell::Cell;
 
+use tau_proto::skill_catalog::CatalogTarget;
+
 use super::*;
 
 #[cfg(test)]
@@ -425,165 +427,8 @@ impl Harness {
             .insert(publish.fragment.name.clone(), publish.fragment);
     }
 
-    pub(super) fn validate_discovery_snapshot(
-        &mut self,
-        source_id: &tau_proto::ConnectionId,
-        skills: Vec<tau_proto::DiscoverySkillCandidate>,
-        agents_files: Vec<tau_proto::DiscoveryAgentsFile>,
-        frontmatter_diagnostics: Vec<tau_proto::DiscoveryFrontmatterDiagnostic>,
-    ) -> Option<ValidatedDiscoverySnapshot> {
-        self.validate_discovery_candidates(
-            source_id,
-            skills,
-            agents_files,
-            frontmatter_diagnostics,
-            true,
-        )
-    }
-
-    /// Seed the session and subsequent agent loads with the harness user's
-    /// instructions. No extension startup or workdir refresh owns this slot.
-    pub(super) fn capture_user_instructions(&mut self, home: &Path) {
-        let roots = tau_skills::instructions::user_agents_roots(home);
-        let files = tau_skills::instructions::agents_files_from_roots(roots).map(|file| {
-            tau_proto::DiscoveryAgentsFile {
-                scope: tau_proto::DiscoveryScope::User,
-                file_path: file.file_path,
-                display_path: Some(file.display_path),
-                content: file.content,
-            }
-        });
-        let files = self.validate_instruction_files(harness_connection_id(), files, 0, 0);
-        self.prompt_coordination
-            .context_discovery
-            .agents_files
-            .extend(files);
-    }
-
-    /// Validate complete raw user inputs without discarding same-name losers.
-    fn validate_discovery_candidates(
-        &mut self,
-        source_id: &tau_proto::ConnectionId,
-        skills: Vec<tau_proto::DiscoverySkillCandidate>,
-        agents_files: Vec<tau_proto::DiscoveryAgentsFile>,
-        frontmatter_diagnostics: Vec<tau_proto::DiscoveryFrontmatterDiagnostic>,
-        unique_names: bool,
-    ) -> Option<ValidatedDiscoverySnapshot> {
-        let mut accepted_items = 0usize;
-        let mut accepted_bytes = 0usize;
-        // Mandatory warnings reserve their share of the existing bounds before
-        // ordinary (including invalid) items can consume the snapshot budget.
-        for diagnostic in frontmatter_diagnostics {
-            let bytes = diagnostic
-                .file_path
-                .as_os_str()
-                .len()
-                .saturating_add(diagnostic.message.len());
-            if accepted_items == MAX_DISCOVERY_SNAPSHOT_ITEMS
-                || MAX_DISCOVERY_SNAPSHOT_BYTES < accepted_bytes.saturating_add(bytes)
-            {
-                self.emit_info_important(
-                    "frontmatter diagnostics exceed discovery snapshot bounds",
-                );
-                break;
-            }
-            accepted_items += 1;
-            accepted_bytes = accepted_bytes.saturating_add(bytes);
-            if diagnostic.file_path.is_absolute() {
-                self.emit_context_frontmatter_warning(&diagnostic.file_path, &diagnostic.message);
-            }
-        }
-        let mut item_limit_reached = false;
-        let mut seen_skills = HashSet::new();
-        let mut validated_skills = Vec::new();
-        for skill in skills {
-            if accepted_items == MAX_DISCOVERY_SNAPSHOT_ITEMS {
-                self.emit_info_important(&format!(
-                    "discovery snapshot from {source_id} truncated after \
-                     {MAX_DISCOVERY_SNAPSHOT_ITEMS} items"
-                ));
-                item_limit_reached = true;
-                break;
-            }
-            accepted_items += 1;
-            let item_bytes = skill
-                .name
-                .as_str()
-                .len()
-                .saturating_add(skill.description.len())
-                .saturating_add(skill.file_path.as_os_str().len())
-                .saturating_add(skill.visibility.selector_bytes())
-                .saturating_add(skill.argument_hint.as_deref().map_or(0, str::len));
-            if MAX_DISCOVERY_SNAPSHOT_BYTES < accepted_bytes.saturating_add(item_bytes) {
-                self.emit_info_important(&format!(
-                    "skill skipped: {} exceeds discovery snapshot bounds",
-                    skill.name
-                ));
-                continue;
-            }
-            accepted_bytes = accepted_bytes.saturating_add(item_bytes);
-            if unique_names && !seen_skills.insert(skill.name.clone()) {
-                self.emit_info_important(&format!(
-                    "skill skipped: duplicate `{}` in complete source snapshot",
-                    skill.name
-                ));
-                continue;
-            }
-            if let Some(message) = tau_skills::skill_name_validation_message(skill.name.as_str()) {
-                self.emit_info_important(&format!(
-                    "skill skipped: {} from {} has invalid name: {}",
-                    skill.name,
-                    skill.file_path.display(),
-                    message
-                ));
-                continue;
-            }
-            if !skill.file_path.is_absolute() {
-                self.emit_info_important(&format!(
-                    "skill skipped: {} has non-absolute path {}",
-                    skill.name,
-                    skill.file_path.display()
-                ));
-                continue;
-            }
-            let description = tau_skills::truncate_description(&skill.description).into_owned();
-            if description != skill.description {
-                self.emit_info_important(&format!(
-                    "skill skipped: {} description exceeds the supported bound",
-                    skill.name
-                ));
-                continue;
-            }
-            validated_skills.push((
-                skill.name,
-                DiscoveredSkill {
-                    scope: skill.scope,
-                    visibility: skill.visibility,
-                    source_id: source_id.clone(),
-                    description,
-                    source: DiscoveredSkillSource::File(skill.file_path),
-                    add_to_prompt: skill.add_to_prompt,
-                    user_invocable: skill.user_invocable || skill.disable_model_invocation,
-                    disable_model_invocation: skill.disable_model_invocation,
-                    argument_hint: skill.argument_hint,
-                    modified: discovery_modified_time(skill.sampled_modified),
-                },
-            ));
-        }
-
-        // Old producers still send their own HOME. It does not belong to the
-        // harness user, even when the path happens to exist here.
-        let files = agents_files
-            .into_iter()
-            .take_while(|_| !item_limit_reached)
-            .filter(|file| file.scope != tau_proto::DiscoveryScope::User);
-        let validated_files =
-            self.validate_instruction_files(source_id, files, accepted_items, accepted_bytes);
-        Some((validated_skills, validated_files))
-    }
-
     /// Enforce limits and preserve the producer's already-resolved identities.
-    fn validate_instruction_files(
+    pub(super) fn validate_instruction_files(
         &mut self,
         source_id: &tau_proto::ConnectionId,
         files: impl Iterator<Item = tau_proto::DiscoveryAgentsFile>,
@@ -680,14 +525,28 @@ impl Harness {
         if snapshot.session_id != self.session_runtime.current_session_id {
             return;
         }
-        let Some((skills, agents_files)) = self.validate_discovery_snapshot(
+        let target = CatalogTarget::Session {
+            session_id: snapshot.session_id.clone(),
+        };
+        let catalog_id = snapshot.catalog.as_ref().map(|catalog| catalog.id);
+        let Some((skills, agents_files)) = self.peer_catalog_inputs(
             source_id,
+            target,
+            snapshot.catalog,
             snapshot.skills,
             snapshot.agents_files,
             snapshot.frontmatter_diagnostics,
         ) else {
             return;
         };
+        if let Some(id) = catalog_id {
+            let _ = self.runtime_io.bus.send_to(
+                source_id,
+                None,
+                HarnessOutputMessage::SkillCatalogAccepted(id),
+            );
+        }
+        self.recover_packaged_guides(source_id, &skills, &agents_files);
         replace_discovery_source(
             &mut self.prompt_coordination.context_discovery.skill_candidates,
             &mut self.prompt_coordination.context_discovery.skills,
@@ -755,32 +614,28 @@ impl Harness {
         {
             return;
         }
+        let target = CatalogTarget::Agent {
+            session_id: snapshot.session_id.clone(),
+            agent_id: snapshot.agent_id.clone(),
+            agent_initialization_id: snapshot.agent_initialization_id.clone(),
+            refresh_id: snapshot.refresh_id,
+            workdir_key: snapshot
+                .workdir_binding
+                .as_ref()
+                .map(|b| b.metadata_key.clone())
+                .or_else(|| {
+                    pending
+                        .workdir_sources
+                        .get(source_id)
+                        .map(|b| b.metadata_key.clone())
+                }),
+        };
         let binding = if snapshot.refresh_id.is_none() || full_refresh {
             if let Some(binding) = snapshot.workdir_binding {
-                let Some((user_candidates, _)) = self.validate_discovery_candidates(
-                    source_id,
-                    binding.user_candidates,
-                    Vec::new(),
-                    Vec::new(),
-                    false,
-                ) else {
-                    return;
-                };
-                let Some((user_skills, _)) = self.validate_discovery_snapshot(
-                    source_id,
-                    binding.user_skills,
-                    Vec::new(),
-                    Vec::new(),
-                ) else {
-                    return;
-                };
                 Some(crate::discovery_workdir_source::DiscoveryWorkdirSource {
                     next_scan: Instant::now() + super::discovery_refresh::DISCOVERY_FRESHNESS,
                     full_refresh,
                     metadata_key: binding.metadata_key,
-                    user_skills,
-                    user_candidates,
-                    retained_user_state: binding.retained_user_state,
                     refresh: None,
                     deadline: None,
                     error: snapshot.discovery_error.clone(),
@@ -791,8 +646,11 @@ impl Harness {
         } else {
             None
         };
-        let Some((mut skills, mut agents_files)) = self.validate_discovery_snapshot(
+        let catalog_id = snapshot.catalog.as_ref().map(|catalog| catalog.id);
+        let Some((mut skills, mut agents_files)) = self.peer_catalog_inputs(
             source_id,
+            target,
+            snapshot.catalog,
             snapshot.skills,
             snapshot.agents_files,
             snapshot.frontmatter_diagnostics,
@@ -813,55 +671,13 @@ impl Harness {
             }
             pending.workdir_sources.insert(source_id.clone(), binding);
         }
-        if snapshot.discovery_error.is_some()
-            && let Some(source) = pending.workdir_sources.get(source_id)
-        {
-            skills = source.user_skills.clone();
+        if snapshot.discovery_error.is_some() {
+            skills.clear();
             agents_files.clear();
         }
-        // Resample only the moving source's project loadability. User
-        // candidates and other sources keep the eligibility sampled for
-        // this loaded agent.
-        let user_keys = pending
-            .workdir_sources
-            .get(source_id)
-            .map(|source| {
-                source
-                    .user_candidates
-                    .iter()
-                    .map(|(name, skill)| (source_id.clone(), name.clone(), skill.source.label()))
-                    .collect::<HashSet<_>>()
-            })
-            .unwrap_or_default();
-        pending
-            .validated_skills
-            .retain(|key, _| &key.0 != source_id || (!full_refresh && user_keys.contains(key)));
-        // Sample every supplied candidate, not only global collision winners:
-        // another source's later refresh can expose any of these slots without
-        // granting permission to resample this source's eligibility.
-        let mut frontmatter_warnings = Vec::new();
-        for (name, skill) in pending
-            .workdir_sources
-            .get(source_id)
-            .into_iter()
-            .flat_map(|source| &source.user_candidates)
-            .chain(skills.iter())
-        {
-            pending
-                .validated_skills
-                .entry((source_id.clone(), name.clone(), skill.source.label()))
-                .or_insert_with(|| {
-                    match user_skill_invocation::read_user_invoked_skill_body(&skill.source) {
-                        Ok(loaded) => {
-                            let digest = loaded.discovery_fingerprint();
-                            if let Some(warning) = loaded.frontmatter_warning {
-                                frontmatter_warnings.push((skill.source.label(), warning));
-                            }
-                            Some(digest)
-                        }
-                        Err(_) => None,
-                    }
-                });
+        pending.catalog_ids.remove(source_id);
+        if let Some(id) = catalog_id {
+            pending.catalog_ids.insert(source_id.clone(), id);
         }
         replace_discovery_source(
             &mut pending.skill_candidates,
@@ -880,9 +696,6 @@ impl Harness {
                 }
             }
             pending.waiting_on.remove(source_id);
-        }
-        for (source, warning) in frontmatter_warnings {
-            self.emit_context_frontmatter_warning(Path::new(&source), &warning);
         }
         if snapshot.refresh_id.is_some()
             && let Err(error) = self.finalize_agent_discovery(&snapshot.agent_id)
@@ -1781,6 +1594,7 @@ impl Harness {
                         | HarnessInputMessage::GetAgentPromptCreated(_)
                         | HarnessInputMessage::ProviderDebugCapture(_)
                         | HarnessInputMessage::BlobRequest(_)
+                        | HarnessInputMessage::SkillReadReply(_)
                         | HarnessInputMessage::BridgeReceiverRequest(_)
                         | HarnessInputMessage::MessageAcceptanceRequest(_)
                         | HarnessInputMessage::MessagePendingRequest(_)
@@ -1799,6 +1613,10 @@ impl Harness {
                         | (HarnessInputMessage::Disconnect(_), _)
                         | (HarnessInputMessage::Ready(_), ExtensionState::Handshaking)
                         | (HarnessInputMessage::BlobRequest(_), ExtensionState::Ready,)
+                        | (
+                            HarnessInputMessage::SkillReadReply(_),
+                            ExtensionState::Ready
+                        )
                         | (
                             HarnessInputMessage::BridgeReceiverRequest(_),
                             ExtensionState::Ready,
@@ -2092,6 +1910,7 @@ impl Harness {
             HarnessInputMessage::BlobRequest(request) => {
                 self.handle_blob_request(source_id, request, admission);
             }
+            HarnessInputMessage::SkillReadReply(reply) => self.finish_skill_read(source_id, *reply),
             HarnessInputMessage::ProviderDebugCapture(capture) => {
                 self.handle_provider_debug_capture(source_id, capture);
             }

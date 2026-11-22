@@ -11,9 +11,11 @@
 //! events.
 
 use std::collections::HashMap;
+use std::io;
 use std::sync::{Arc, Mutex};
 
 mod message_release;
+mod owner_skill_query;
 mod status;
 
 #[cfg(test)]
@@ -864,12 +866,37 @@ fn handle_skill_tool_call(
 ) -> Result<(), HarnessError> {
     let call_id = call.id.clone();
     host.ensure_internal_tool_tracking(conversation_id, call, &visible_tool_name);
-    match handle_skill_query(host, conversation_id, &call.arguments) {
+    if owner_skill_query::start(host, conversation_id, call, &visible_tool_name) {
+        return Ok(());
+    }
+    let result = handle_skill_query(host, conversation_id, &call.arguments);
+    finish_skill_query(
+        host,
+        conversation_id,
+        call_id,
+        visible_tool_name,
+        call.tool_type,
+        result,
+    );
+    Ok(())
+}
+
+type SkillResult = Result<(CborValue, Option<ToolUseState>), (String, Option<ToolUseState>)>;
+
+fn finish_skill_query(
+    host: &mut InternalToolHost<'_>,
+    conversation_id: &AgentId,
+    call_id: ToolCallId,
+    visible_tool_name: ToolName,
+    tool_type: ToolType,
+    result: SkillResult,
+) {
+    match result {
         Ok((result, display)) => host.finish_tool_with_cbor_result(
             conversation_id,
             call_id,
             visible_tool_name,
-            call.tool_type,
+            tool_type,
             result,
             display,
         ),
@@ -877,13 +904,12 @@ fn handle_skill_tool_call(
             conversation_id,
             call_id,
             visible_tool_name,
-            call.tool_type,
+            tool_type,
             "skill-failed".to_owned(),
             error_output(message),
             display,
         ),
     }
-    Ok(())
 }
 
 #[allow(clippy::result_large_err)]
@@ -932,6 +958,12 @@ fn handle_skill_query(
     for (source, warning) in &outcome.frontmatter_warnings {
         host.emit_context_frontmatter_warning(source, warning);
     }
+    if let Some(message) = outcome.incomplete {
+        return Err((
+            message.clone(),
+            Some(skill_error_display("search:", &message)),
+        ));
+    }
     if let Some(name) = outcome.auto_load_name.clone() {
         return read_skill_by_name(host, &skills, &name);
     }
@@ -948,11 +980,21 @@ fn read_skill_by_name(
         let message = format!("unknown skill: {name}");
         return Err((message.clone(), Some(skill_error_display(name, &message))));
     };
-    let source_label = skill.source.label();
     let read = read_skill_source_prefix(&skill.source, MAX_SKILL_CONTENT_BYTES).map_err(|e| {
         let message = format!("failed to read skill file: {e}");
         (message.clone(), Some(skill_error_display(name, &message)))
     })?;
+    render_loaded_skill(host, skill, read)
+}
+
+#[allow(clippy::result_large_err)]
+fn render_loaded_skill(
+    host: &mut InternalToolHost<'_>,
+    skill: &InternalSkill,
+    read: tau_skills::LoadedSkillContent,
+) -> SkillResult {
+    let name = skill.name.as_str();
+    let source_label = skill.source.label();
     let prepared = read
         .prepare_for_invocation()
         .map_err(|message| (message.clone(), Some(skill_error_display(name, &message))))?;
@@ -1002,6 +1044,7 @@ struct SkillSearchHit {
     description: String,
 }
 struct SkillSearchOutcome {
+    incomplete: Option<String>,
     /// Malformed live headers requiring alerts even when no search result
     /// matches.
     frontmatter_warnings: Vec<(String, String)>,
@@ -1017,11 +1060,23 @@ fn search_discovered_skills(
     query: &SkillSearchQuery,
     search_content: bool,
 ) -> SkillSearchOutcome {
+    search_skill_inputs(skills, query, search_content, |skill| {
+        read_skill_source_prefix(&skill.source, MAX_SKILL_CONTENT_BYTES)
+    })
+}
+
+fn search_skill_inputs(
+    skills: &[InternalSkill],
+    query: &SkillSearchQuery,
+    search_content: bool,
+    mut read_skill: impl FnMut(&InternalSkill) -> std::io::Result<tau_skills::LoadedSkillContent>,
+) -> SkillSearchOutcome {
     let mut warnings = Vec::new();
     let mut frontmatter_warnings = Vec::new();
     let mut hits = Vec::new();
     let mut total_matches = 0;
     let mut only_hit_name = None;
+    let mut incomplete = None;
     let mut exact_hit_name = None;
     for skill in skills {
         let lower_name = skill.name.to_lowercase();
@@ -1047,7 +1102,7 @@ fn search_discovered_skills(
                 push_matched_field(&mut matched_fields, "description");
             }
             if search_content {
-                let body = body.get_or_insert_with(|| match read_skill_source_prefix(&skill.source, MAX_SKILL_CONTENT_BYTES) {
+                let body = body.get_or_insert_with(|| match read_skill(skill) {
                     Ok(read) => match read.prepare_for_invocation() {
                         Ok(prepared) => {
                             if let Some(warning) = prepared.frontmatter_warning {
@@ -1058,9 +1113,9 @@ fn search_discovered_skills(
                             }
                             prepared.body.to_lowercase()
                         }
-                        Err(message) => { warnings.push(format!("skill frontmatter too long: {} while content-searching {}: {message}", skill.source.label(), skill.name)); String::new() }
+                        Err(message) => { incomplete = Some(format!("incomplete skill search: {}: {message}", skill.source.label())); String::new() }
                     },
-                    Err(_) => String::new(),
+                    Err(error) => { incomplete = Some(format!("incomplete skill search: {}: {error}", skill.source.label())); String::new() },
                 });
                 if body.contains(needle) {
                     matched = true;
@@ -1099,11 +1154,14 @@ fn search_discovered_skills(
         hits,
         total_matches,
         truncated: MAX_SKILL_SEARCH_MATCHES < total_matches,
-        auto_load_name: if total_matches == 1 {
+        auto_load_name: if incomplete.is_some() {
+            None
+        } else if total_matches == 1 {
             only_hit_name
         } else {
             exact_hit_name
         },
+        incomplete,
         warnings,
     }
 }
@@ -1199,6 +1257,7 @@ fn read_skill_source_prefix(
 ) -> std::io::Result<tau_skills::LoadedSkillContent> {
     match source {
         InternalSkillSource::File(path) => tau_skills::read_skill_file_prefix(path, max_bytes),
+        InternalSkillSource::Owner { .. } => Err(io::Error::other("skill requires an owner read")),
         InternalSkillSource::BuiltIn { content } => Ok(tau_skills::read_skill_text_prefix(
             content.as_ref(),
             max_bytes,
@@ -2193,7 +2252,7 @@ fn parse_cancel_args(arguments: &CborValue) -> Result<ToolCallId, String> {
 
 fn skill_tool_spec() -> ToolSpec {
     ToolSpec {
-        cancellable: false,
+        cancellable: true,
         provider_scope: None,
         name: ToolName::new(SKILL_TOOL_NAME),
         model_visible_name: None,

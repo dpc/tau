@@ -1753,6 +1753,7 @@ impl Harness {
 
     /// Remove an endpoint as part of a normal completion or explicit cleanup.
     pub(super) fn remove_agent_expected(&mut self, cid: &AgentId) {
+        self.retire_agent_skill_reads(cid);
         if let Some(agent_id) = self
             .agent_runtime
             .agent_registry
@@ -2790,7 +2791,7 @@ impl Harness {
                     publishing_revision: None,
                     retained_install: None,
                     superseded_refreshes: Vec::new(),
-                    validated_skills: HashMap::new(),
+                    catalog_ids: HashMap::new(),
                     workdir_sources: HashMap::new(),
                     initialization_id: agent_initialization_id.clone(),
                     skill_candidates: self

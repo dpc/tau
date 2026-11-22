@@ -14,7 +14,7 @@ use crate::harness::tests::dispatch::{
 fn discovery_initial_delivery_is_lazy_and_preserves_source_authority() {
     let tmp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("discovery"),
         snapshot(
             vec![skill(

@@ -66,6 +66,7 @@ enum TestProtocolItem {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 enum TestMessage {
+    SkillRead(tau_proto::skill_catalog::SkillRead),
     Hello(tau_proto::Hello),
     Subscribe(Subscribe),
     Intercept(Intercept),
@@ -166,6 +167,12 @@ impl TestProtocolItem {
 
     fn from_output_message(message: HarnessOutputMessage) -> Self {
         match message {
+            HarnessOutputMessage::SkillCatalogAccepted(_) => {
+                panic!("catalog tests inspect directed frames")
+            }
+            HarnessOutputMessage::SkillRead(request) => {
+                Self::Message(TestMessage::SkillRead(request))
+            }
             HarnessOutputMessage::Configure(message) => {
                 Self::Message(TestMessage::Configure(message))
             }
@@ -279,6 +286,7 @@ impl TestMessage {
             Self::GetCurrentSession(message) => HarnessInputMessage::GetCurrentSession(message),
             Self::GetSessionAgentList(message) => HarnessInputMessage::GetSessionAgentList(message),
             Self::Configure(_)
+            | Self::SkillRead(_)
             | Self::SessionAccepted(_)
             | Self::InterceptRequest(_)
             | Self::UiQuitDispositionChanged(_)
@@ -414,7 +422,9 @@ fn test_discovered_skill(
         visibility: Default::default(),
         source_id: crate::test_connection_id(source_id),
         description: description.to_owned(),
-        source: DiscoveredSkillSource::File(PathBuf::from(format!("/tmp/{description}.md"))),
+        source: DiscoveredSkillSource::local_fixture(PathBuf::from(format!(
+            "/tmp/{description}.md"
+        ))),
         add_to_prompt: false,
         user_invocable: true,
         disable_model_invocation: false,
@@ -442,7 +452,7 @@ fn set_test_agent_context_wait(
                 publishing_revision: None,
                 retained_install: None,
                 superseded_refreshes: Vec::new(),
-                validated_skills: Default::default(),
+                catalog_ids: Default::default(),
                 workdir_sources: Default::default(),
                 initialization_id: tau_proto::AgentInitializationId::parse("test-init")
                     .expect("test identifier must be valid"),
@@ -2183,6 +2193,7 @@ struct TestSink {
 
 impl ConnectionSink for TestSink {
     fn send(&mut self, event: RoutedFrame) -> Result<(), ConnectionSendError> {
+        skill_fixture::observe(&event);
         self.events.lock().expect("sink mutex").push(event);
         Ok(())
     }
@@ -2259,6 +2270,9 @@ fn mark_connected_test_extension_configured(
     kind: tau_proto::ClientKind,
 ) {
     let connection_id: tau_proto::ConnectionId = crate::test_connection_id(connection_id);
+    h.runtime_io
+        .bus
+        .set_protocol_version(&connection_id, tau_proto::PROTOCOL_VERSION);
     h.extensions.entries.insert(
         connection_id.clone(),
         crate::extension::ExtensionEntry {
@@ -2983,6 +2997,7 @@ mod replay;
 mod required_tools;
 mod retry;
 mod session_init;
+mod skill_fixture;
 mod strict_compaction_provider;
 
 use strict_compaction_provider::{

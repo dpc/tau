@@ -382,6 +382,9 @@ impl Harness {
     ) -> bool {
         let eligible = prompt.initial_prompt_correlation.is_none()
             && prompt.start_operation_id.is_none()
+            // An owner-expanded command already occupied its FIFO slot. Don't
+            // fold later arrivals as predecessors when dispatching that slot.
+            && prompt.skill_read_reservation.is_none()
             && self
                 .agent_runtime
                 .agent_registry
@@ -711,25 +714,28 @@ impl Harness {
                 continue;
             }
 
-            let prompt = self
+            if selected
+                .prompt_index
+                .is_some_and(|index| self.reserve_queued_skill(&agent_id, index))
+            {
+                deferred_agents.insert(agent_id);
+                continue;
+            }
+            let mut prompt = self
                 .pop_runnable_prompt_at(&agent_id, selected.prompt_index)
                 .expect("runnable agent has a prompt");
             let initial_prompt_correlation = selected.initial_prompt_correlation;
-            let prompt = match self.resolve_pending_user_skill_for_agent(&agent_id, prompt) {
-                Ok(prompt) => prompt,
-                Err(message) => {
-                    if let Some(correlation) = initial_prompt_correlation {
-                        self.publish_initial_prompt_failed(
-                            correlation,
-                            tau_proto::AgentPromptFailureStage::Preprocessing,
-                            &message,
-                        );
-                    } else {
-                        self.emit_info_important(&message);
-                    }
-                    continue;
-                }
-            };
+            if let Err(message) = self.resolve_pending_user_skill_for_agent(&agent_id, &mut prompt)
+            {
+                self.reject_removed_skill(
+                    &agent_id,
+                    selected.prompt_index.expect("selected FIFO entry"),
+                    prompt,
+                    tau_proto::AgentPromptFailureStage::Preprocessing,
+                    &message,
+                );
+                continue;
+            }
             if let Err(error) = self.dispatch_prompt_for_agent(&agent_id, prompt) {
                 self.emit_harness_failure(&format!("failed to dispatch queued prompt: {error}"));
                 if let Some(correlation) = initial_prompt_correlation {
@@ -864,6 +870,7 @@ impl Harness {
                     self.publish_event(
                         Some(crate::harness::harness_connection_id()),
                         Event::AgentPromptRejected(tau_proto::AgentPromptRejected {
+                            class_index: None,
                             agent_id: public_agent_id,
                             message_class: prompt.message_class,
                             message: NO_PROVIDER_MODELS_MESSAGE.to_owned(),
@@ -1179,6 +1186,11 @@ impl Harness {
             Some(conv) => {
                 conv.dispatch.terminating
                     || conv.dispatch.discovery_fold_pending
+                    || conv
+                        .dispatch
+                        .pending_prompts
+                        .iter()
+                        .any(|prompt| prompt.skill_read_reservation.is_some())
                     || conv.dispatch.in_flight_prompt.is_some()
                     || !matches!(
                         conv.dispatch.activation_dispatch,

@@ -7,6 +7,10 @@ use super::*;
 
 /// Runtime state for session and per-agent context discovery.
 pub(crate) struct ContextDiscoveryState {
+    /// Live reads correlated to the actual producer connection.
+    pub(super) skill_reads: super::skill_reads::SkillReads,
+    /// New configured connections awaiting a fresh packaged-guide declaration.
+    pub(super) replacement_sources: HashSet<tau_proto::ConnectionId>,
     /// Selected skill winners keyed by skill name.
     pub(crate) skills: HashMap<tau_proto::SkillName, DiscoveredSkill>,
     /// All discovered candidates retained behind each selected winner.
@@ -65,6 +69,7 @@ impl ContextDiscoveryState {
             .map(|(name, skill)| (name.clone(), vec![skill.clone()]))
             .collect();
         Self {
+            skill_reads: Default::default(),
             skills,
             skill_candidates,
             agents_files: Vec::new(),
@@ -73,6 +78,7 @@ impl ContextDiscoveryState {
             session_context_providers: HashSet::new(),
             pending_agents: HashMap::new(),
             frozen_agents: HashMap::new(),
+            replacement_sources: HashSet::new(),
             parked_prompts: HashMap::new(),
             parked_materializations: HashMap::new(),
             deferred_folds: HashMap::new(),

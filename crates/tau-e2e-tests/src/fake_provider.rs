@@ -1390,6 +1390,29 @@ impl FakeState {
                     ProviderStopReason::EndTurn,
                 ))
             }
+            ScenarioTurnV1::OwnerSkill { content } => {
+                self.require_human_ui_user_text(index, prompt, "inspect project skill")?;
+                if !prompt
+                    .tools
+                    .iter()
+                    .any(|tool| tool.name.as_str() == "skill")
+                {
+                    return Err(self.mismatch(index, "missing skill tool"));
+                }
+                let args = serde_json::json!({"query": if content {"cormorant"} else {"project-guide"}, "search_content": content});
+                Event::ProviderResponseFinishedReported(finished(
+                    prompt,
+                    vec![ContextItem::ToolCall(ToolCallItem {
+                        call_id: "owner-skill".into(),
+                        name: ToolName::new("skill"),
+                        tool_type: ToolType::Function,
+                        raw_arguments_json: Some(args.to_string()),
+                        arguments: tau_proto::json_to_cbor(&args),
+                        responses_envelope: None,
+                    })],
+                    ProviderStopReason::ToolCalls,
+                ))
+            }
             ScenarioTurnV1::ToolCall {
                 user_text,
                 tool_name,

@@ -10,24 +10,25 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 
+use tau_proto::skill_catalog::{CatalogTarget, SkillRead, SkillReadError, SkillReadReply};
 use tau_proto::{
     CborValue, Event, ExtensionContextReady, HarnessInputMessage, ToolResult, ToolResultKind,
 };
+use tau_skills::owned_catalog::OwnedCatalog;
 use tracing::debug;
 
 use super::{
     DiscoverySourcePolicy, UiShellScheduleContext, UiShellShutdownGenerationCounter,
     apply_started_cwd_metadata, apply_working_directory, cwd_context_event, dir_lock_tool_spec,
-    dispatch_action_invoke, dispatch_session_agent_loaded, dispatch_session_started,
-    invalid_cwd_context_event, is_shell_tool, schedule_tool_started, schedule_ui_shell_command,
-    send_identity_failure, send_ui_shell_saturated_failure, with_lock_wait_duration,
+    dispatch_action_invoke, invalid_cwd_context_event, is_shell_tool, schedule_tool_started,
+    schedule_ui_shell_command, send_identity_failure, send_ui_shell_saturated_failure,
+    with_lock_wait_duration,
 };
 use crate::Output;
 use crate::blob_transfer::BlobTransferManager;
 use crate::config::ExtConfig;
 use crate::cwd_state::{CwdState, WorkdirSnapshot};
 use crate::dir_lock::DirLockManager;
-use crate::discovery_source::DiscoverySource;
 use crate::scheduler::WorkScheduler;
 use crate::tool_lifecycle::{CancelOutcome, ToolCancellationState};
 
@@ -47,8 +48,18 @@ pub(super) struct ShellRuntime {
     /// Whether session discovery may read process HOME and working-directory
     /// inputs.
     discovery_policy: DiscoverySourcePolicy,
-    /// Per-load user snapshots retained while only project roots move.
-    discovery_sources: HashMap<tau_proto::AgentId, DiscoverySource>,
+    /// Whether Configure admitted source-owned catalog transport.
+    pub(super) catalog_support: bool,
+    /// Owner-local project files indexed by the load that produced them.
+    discovery_sources: HashMap<tau_proto::AgentId, Option<tau_skills::owned_catalog::OwnedCatalog>>,
+    /// Session baseline may remain in use independently of agent replacements.
+    session_catalog: Option<tau_skills::owned_catalog::OwnedCatalog>,
+    /// At most one uncommitted declaration per target. Preserve the previous
+    /// accepted registry until the matching installation acknowledgement.
+    staged_catalogs: HashMap<Option<tau_proto::AgentId>, OwnedCatalog>,
+    /// Highest scan admitted for each current initialization, including
+    /// failures.
+    latest_scan: HashMap<tau_proto::AgentId, u64>,
     scheduler: Option<WorkScheduler>,
     tx: Output,
     /// Shared pre-effect and active cancellation state for model tool calls.
@@ -150,6 +161,10 @@ impl ShellRuntime {
             config,
             discovery_policy,
             discovery_sources: HashMap::new(),
+            session_catalog: None,
+            staged_catalogs: HashMap::new(),
+            latest_scan: HashMap::new(),
+            catalog_support: false,
             scheduler: Some(WorkScheduler::new(Default::default())),
             tx,
             cancellation: ToolCancellationState::default(),
@@ -305,16 +320,14 @@ impl ShellRuntime {
                     None => self.bound_session_id = Some(started.session_id.clone()),
                 }
                 self.blob_transfers.bind_session(started.session_id.clone());
-                dispatch_session_started(started, &self.tx, self.discovery_policy)?;
+                self.publish_session_catalog(started.session_id)?;
             }
             Event::SessionAgentLoaded(loaded) => {
-                dispatch_session_agent_loaded(
-                    loaded,
-                    &self.tx,
-                    &self.cwd_state,
-                    true,
-                    self.discovery_policy,
-                )?;
+                self.cwd_state.set_pending_ready(
+                    loaded.agent_id,
+                    loaded.session_id,
+                    loaded.agent_initialization_id,
+                );
             }
             Event::SessionAgentUnloaded(unloaded) => {
                 if !is_replay {
@@ -417,6 +430,9 @@ impl ShellRuntime {
         self.cwd_state.take_pending_ready(&unloaded.agent_id);
         self.cwd_state.remove_initialization(&unloaded.agent_id);
         self.discovery_sources.remove(&unloaded.agent_id);
+        self.latest_scan.remove(&unloaded.agent_id);
+        self.staged_catalogs
+            .remove(&Some(unloaded.agent_id.clone()));
         self.cwd_state
             .take_pending_workdir_result(&unloaded.agent_id);
         self.start_agent_owners
@@ -673,12 +689,9 @@ impl ShellRuntime {
             self.cwd_state.set_replay_failed(done.agent_id);
             return Ok(());
         }
-        let source = if self.discovery_policy.reads_environment() {
-            DiscoverySource::new(dirs::home_dir())
-        } else {
-            DiscoverySource::empty()
-        };
-        self.discovery_sources.insert(done.agent_id.clone(), source);
+        self.discovery_sources.insert(done.agent_id.clone(), None);
+        self.latest_scan.remove(&done.agent_id);
+        self.staged_catalogs.remove(&Some(done.agent_id.clone()));
         let cwd = match self.cwd_state.snapshot(&done.agent_id) {
             Ok(WorkdirSnapshot::Valid(cwd)) => Ok(cwd),
             Ok(_) => Err("remembered cwd is malformed or replay failed".to_owned()),
@@ -732,9 +745,131 @@ impl ShellRuntime {
         Ok(())
     }
 
-    /// Scan on the shell execution host, retaining only user inputs on failure.
-    fn publish_current_discovery(
+    pub(super) fn accept_catalog(&mut self, id: tau_proto::skill_catalog::CatalogId) {
+        let key = self
+            .staged_catalogs
+            .iter()
+            .find_map(|(key, owner)| (owner.declaration().id == id).then(|| key.clone()));
+        if let Some(key) = key
+            && let Some(owner) = self.staged_catalogs.remove(&key)
+        {
+            match key {
+                Some(agent) => {
+                    self.discovery_sources.insert(agent, Some(owner));
+                }
+                None => self.session_catalog = Some(owner),
+            }
+        }
+    }
+
+    /// Answer through the current connection's installed catalogs only.
+    pub(super) fn handle_skill_read(&self, request: SkillRead) -> tau_client::ClientResult<()> {
+        let reply = self
+            .session_catalog
+            .iter()
+            .chain(self.discovery_sources.values().flatten())
+            .find(|owner| owner.declaration().id == request.catalog)
+            .map_or(
+                SkillReadReply {
+                    request,
+                    outcome: Err(SkillReadError::UnknownCatalog),
+                },
+                |owner| owner.read(request),
+            );
+        self.tx
+            .send_checked(HarnessInputMessage::SkillReadReply(Box::new(reply)))
+    }
+
+    fn scan_catalog(
         &self,
+        target: CatalogTarget,
+        cwd: Option<&Path>,
+    ) -> Result<(Option<OwnedCatalog>, Vec<tau_proto::DiscoveryAgentsFile>), String> {
+        let enabled = self.discovery_policy.reads_environment();
+        let cwd = cwd.filter(|_| enabled);
+        let home = dirs::home_dir();
+        if !self.catalog_support {
+            let owner = OwnedCatalog::scan(
+                target,
+                &[],
+                tau_skills::instructions::project_agents_roots(cwd, home.as_deref()),
+            )
+            .map_err(|failure| format!("project instructions failed: {:?}", failure.reason))?;
+            let files = owner
+                .declaration()
+                .instructions
+                .iter()
+                .map(|file| tau_proto::DiscoveryAgentsFile {
+                    scope: tau_proto::DiscoveryScope::Other,
+                    file_path: file.reference_path.clone(),
+                    display_path: Some(file.display_path.clone()),
+                    content: file.content.clone(),
+                })
+                .collect();
+            return Ok((None, files));
+        }
+        let owner = crate::scan_project_catalog(target, cwd, home.as_deref())
+            .map_err(|failure| format!("project discovery failed: {:?}", failure.reason))?;
+        let mut notices = Vec::new();
+        crate::push_skill_diagnostic_requests(&mut notices, owner.diagnostics().to_vec());
+        for notice in notices {
+            let _ = self.tx.send(notice);
+        }
+        Ok((Some(owner), Vec::new()))
+    }
+
+    fn publish_session_catalog(
+        &mut self,
+        session_id: tau_proto::SessionId,
+    ) -> tau_client::ClientResult<()> {
+        if !self.catalog_support && self.discovery_policy.reads_environment() {
+            self.tx
+                .send_checked(HarnessInputMessage::ExtensionNoticeRequest(
+                    tau_proto::ExtensionNoticeRequest {
+                        message: "project skills require a protocol 29.1 harness".into(),
+                        level: tau_proto::NoticeLevel::Warning,
+                    },
+                ))?;
+        }
+        let target = CatalogTarget::Session {
+            session_id: session_id.clone(),
+        };
+        let (scan, agents_files) = self
+            .scan_catalog(target, std::env::current_dir().ok().as_deref())
+            .unwrap_or_else(|message| {
+                let _ = self.tx.send(HarnessInputMessage::ExtensionNoticeRequest(
+                    tau_proto::ExtensionNoticeRequest {
+                        message,
+                        level: tau_proto::NoticeLevel::Warning,
+                    },
+                ));
+                (None, vec![])
+            });
+        let catalog = scan
+            .as_ref()
+            .map(|owner| Box::new(owner.declaration().clone()));
+        if let Some(owner) = scan {
+            self.staged_catalogs.insert(None, owner);
+        }
+        let snapshot = tau_proto::ExtensionSessionDiscoverySnapshotDeclared {
+            catalog,
+            session_id: session_id.clone(),
+            frontmatter_diagnostics: vec![],
+            skills: vec![],
+            agents_files,
+        };
+        crate::dispatch_session_discovery_messages(
+            session_id,
+            vec![HarnessInputMessage::emit_transient(
+                Event::ExtensionSessionDiscoverySnapshotDeclared(snapshot),
+            )],
+            &self.tx,
+        )
+    }
+
+    /// Scan on the shell execution host without visiting user input roots.
+    fn publish_current_discovery(
+        &mut self,
         session_id: tau_proto::SessionId,
         agent_id: tau_proto::AgentId,
         initialization_id: tau_proto::AgentInitializationId,
@@ -742,47 +877,53 @@ impl ShellRuntime {
         refresh_id: Option<u64>,
         include_binding: bool,
     ) -> tau_client::ClientResult<()> {
-        let Some(source) = self.discovery_sources.get(&agent_id) else {
-            return Ok(());
+        let target = CatalogTarget::Agent {
+            session_id: session_id.clone(),
+            agent_id: agent_id.clone(),
+            agent_initialization_id: initialization_id.clone(),
+            workdir_key: Some(self.cwd_state.key()),
+            refresh_id,
         };
-        let cwd = cwd.and_then(|cwd| {
-            if !cwd.is_absolute() {
-                return Err("remembered cwd is not absolute".to_owned());
+        let scan = cwd.and_then(|cwd| self.scan_catalog(target, Some(&cwd)));
+        let discovery_error = scan.as_ref().err().cloned();
+        let (catalog, agents_files) = match scan {
+            Ok((owner, files)) => {
+                let declaration = owner
+                    .as_ref()
+                    .map(|owner| Box::new(owner.declaration().clone()));
+                if let Some(owner) = owner {
+                    self.staged_catalogs.insert(Some(agent_id.clone()), owner);
+                }
+                (declaration, files)
             }
-            std::fs::read_dir(&cwd).map_err(|error| {
-                format!("project discovery at {} failed: {error}", cwd.display())
-            })?;
-            Ok(cwd)
-        });
-        let discovery_error = cwd.as_ref().err().cloned();
-        let project = if self.discovery_policy.reads_environment() {
-            cwd.as_ref().ok().map(PathBuf::as_path)
-        } else {
-            None
+            Err(_) => {
+                self.staged_catalogs.remove(&Some(agent_id.clone()));
+                if !include_binding || refresh_id.is_none() {
+                    self.discovery_sources.insert(agent_id.clone(), None);
+                }
+                (None, vec![])
+            }
         };
-        let scan = source.scan_project(session_id.clone(), project);
-        let binding = include_binding.then(|| {
-            let user = source.scan_project(session_id.clone(), None).snapshot;
-            tau_proto::DiscoveryWorkdirBinding {
-                metadata_key: self.cwd_state.key(),
-                user_skills: user.skills,
-                user_candidates: source.user_candidates(),
-                retained_user_state: source.retained_user_state(),
-                user_agents_files: user.agents_files,
-            }
+        let binding = include_binding.then(|| tau_proto::DiscoveryWorkdirBinding {
+            metadata_key: self.cwd_state.key(),
+            user_skills: vec![],
+            user_candidates: vec![],
+            retained_user_state: vec![],
+            user_agents_files: vec![],
         });
         self.tx.send_checked(HarnessInputMessage::emit_transient(
             Event::ExtensionAgentDiscoverySnapshotDeclared(
                 tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                    catalog,
                     workdir_binding: binding,
                     refresh_id,
                     discovery_error,
-                    frontmatter_diagnostics: scan.snapshot.frontmatter_diagnostics,
+                    frontmatter_diagnostics: vec![],
                     session_id,
                     agent_id,
                     agent_initialization_id: initialization_id,
-                    skills: scan.snapshot.skills,
-                    agents_files: scan.snapshot.agents_files,
+                    skills: vec![],
+                    agents_files,
                 },
             ),
         ))
@@ -793,15 +934,6 @@ impl ShellRuntime {
         &mut self,
         request: tau_proto::HarnessAgentDiscoveryRefreshRequested,
     ) -> tau_client::ClientResult<()> {
-        self.handle_discovery_refresh_with_home(request, dirs::home_dir)
-    }
-
-    /// Resolve the current source environment only for a full scan.
-    fn handle_discovery_refresh_with_home(
-        &mut self,
-        request: tau_proto::HarnessAgentDiscoveryRefreshRequested,
-        home: impl FnOnce() -> Option<PathBuf>,
-    ) -> tau_client::ClientResult<()> {
         if request.metadata_key != self.cwd_state.key()
             || self.cwd_state.initialization(&request.agent_id)
                 != Some((
@@ -811,24 +943,19 @@ impl ShellRuntime {
         {
             return Ok(());
         }
-        let restored = if request.full_refresh {
-            Ok(if self.discovery_policy.reads_environment() {
-                DiscoverySource::new(home())
-            } else {
-                DiscoverySource::empty()
-            })
-        } else {
-            DiscoverySource::from_retained_user_state(&request.retained_user_state)
-        };
+        if self
+            .latest_scan
+            .get(&request.agent_id)
+            .is_some_and(|old| *old >= request.refresh_id)
+        {
+            return Ok(());
+        }
+        self.latest_scan
+            .insert(request.agent_id.clone(), request.refresh_id);
         let cwd = match request.metadata_value {
             Some(CborValue::Text(path)) => Ok(PathBuf::from(path)),
             _ => Err("committed cwd is absent or malformed; retained user context only".to_owned()),
-        }
-        .and_then(|cwd| restored.as_ref().map(|_| cwd).map_err(Clone::clone));
-        if let Ok(source) = restored {
-            self.discovery_sources
-                .insert(request.agent_id.clone(), source);
-        }
+        };
         self.publish_current_discovery(
             request.session_id,
             request.agent_id,

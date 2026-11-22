@@ -100,7 +100,7 @@ pub struct DiscoveryAgentsFile {
     pub content: String,
 }
 
-/// Reconstructible source of one validated effective skill.
+/// Display provenance, not authority to open a historical path.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DiscoveryEffectiveSkillSource {
@@ -108,7 +108,10 @@ pub enum DiscoveryEffectiveSkillSource {
     File {
         /// Original loader scope, not inferred from the file path.
         scope: DiscoveryScope,
-        /// Absolute path from which the skill can be loaded.
+        /// Configured producer namespace, absent on older projections.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner: Option<crate::ExtensionName>,
+        /// Absolute reference within the owner's filesystem.
         path: PathBuf,
     },
     /// A Tau built-in skill resolved by its enclosing effective skill name.
@@ -159,6 +162,9 @@ pub struct DiscoveryAgentsFileSummary {
 /// it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExtensionSessionDiscoverySnapshotDeclared {
+    /// Live owner slots; never downgrade these to legacy file candidates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<Box<crate::skill_catalog::SkillCatalog>>,
     /// Malformed context headers encountered by this scan, requiring UI alerts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frontmatter_diagnostics: Vec<DiscoveryFrontmatterDiagnostic>,
@@ -176,6 +182,9 @@ pub struct ExtensionSessionDiscoverySnapshotDeclared {
 /// lists clear it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExtensionAgentDiscoverySnapshotDeclared {
+    /// Live owner slots bound to this initialization or refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<Box<crate::skill_catalog::SkillCatalog>>,
     /// Source-local workdir binding declared during initial agent discovery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workdir_binding: Option<DiscoveryWorkdirBinding>,

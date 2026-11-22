@@ -27,15 +27,23 @@ duplicate names or canonical paths retain the first item. Snapshot item count,
 decoded bytes, individual AGENTS.md content, protocol frames, and activation
 staging are bounded.
 
-At configured startup, the harness captures user AGENTS.md files from its own
-home, even if no extensions are configured. In startup modes that exclude
-ambient discovery, the harness skips these files. Agent initialization starts
-with the ordered capture. The harness ignores extension declarations of user
-instructions; extensions cannot supply, clear, or replace them. Extensions
-supply project AGENTS.md paths and text from their workdirs. The harness uses
-those paths and text as declared, without resolving or opening the paths on its
-host. If multiple producers declare the same path spelling, the exact path
-selector exposes the first eligible slot.
+At configured startup, the harness captures user skill metadata and AGENTS.md
+files from its own home, even with no configured extensions. It skips these
+files in startup modes that exclude ambient discovery. Agent initialization
+starts with the ordered capture. The harness ignores extension declarations of
+user instructions; extensions cannot supply, clear, or replace them.
+Extensions supply project AGENTS.md paths and text from their workdirs. The
+harness uses those paths and text as declared, without resolving or opening
+the paths on its host. If multiple producers declare the same path spelling,
+the exact path selector exposes the first eligible slot.
+
+Protocol 29.1 skill declarations carry metadata and availability sampled by the
+owner. They carry neither the skill body nor a filename the harness can open.
+A live read identifies an accepted scan and entry on the original connection.
+After a restore or replacement, the harness requires a fresh scan; old
+projections do not authorize reads. Model search fails on incomplete reads
+instead of autoloading a match from partial results. An explicit invocation
+keeps its place in the agent queue while the read runs.
 
 Skill winners retain stable source slots. The candidate with the greatest sampled
 mtime wins; first insertion wins when mtimes compare equal or are unavailable.

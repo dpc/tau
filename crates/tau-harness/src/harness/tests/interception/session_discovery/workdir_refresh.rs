@@ -11,7 +11,7 @@ use crate::harness::tests::lifecycle::reasoning_only_length_response;
 /// A due scan joins existing activity, notices body-only edits, atomically
 /// replaces the user fallback, and suppresses unchanged durable installs.
 #[test]
-fn discovery_due_scan_replaces_both_scopes_without_a_wake() {
+fn discovery_due_scan_replaces_only_project_inputs_without_a_wake() {
     let tmp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
@@ -33,7 +33,7 @@ fn discovery_due_scan_replaces_both_scopes_without_a_wake() {
     ))
     .expect("settle first dispatch");
     assert!(!h.refresh_discovery_if_due(&cid));
-    std::fs::write(&user.file_path, "new body only").expect("edit user body");
+    std::fs::write(&project.file_path, "new body only").expect("edit user body");
     let file = tau_proto::DiscoveryAgentsFile {
         scope: tau_proto::DiscoveryScope::Other,
         display_path: None,
@@ -61,9 +61,10 @@ fn discovery_due_scan_replaces_both_scopes_without_a_wake() {
         assert!(h.refresh_discovery_if_due(&cid));
         assert!(!h.refresh_discovery_if_due(&cid));
         let pending = &h.prompt_coordination.context_discovery.pending_agents[&id];
-        h.apply_agent_discovery_snapshot(
+        h.apply_fixture_agent(
             &source,
             tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                catalog: None,
                 session_id: h.session_runtime.current_session_id.clone(),
                 agent_id: id.clone(),
                 agent_initialization_id: pending.initialization_id.clone(),
@@ -89,7 +90,7 @@ fn discovery_due_scan_replaces_both_scopes_without_a_wake() {
         .discovery_context_delta(&cid)
         .expect("changed identities")
         .render();
-    assert!(delta.contains("<skills updated=\"true\">\n* `user`\n</skills>"));
+    assert!(delta.contains("<skills updated=\"true\">\n* `project`\n</skills>"));
     assert!(delta.contains("updated=\"true\"/>"));
     assert!(!delta.contains("updated instruction"));
     let host = InternalToolHost::new(&mut h);
@@ -102,11 +103,6 @@ fn discovery_due_scan_replaces_both_scopes_without_a_wake() {
             .is_none()
     );
     let revision = commit_cwd(&mut h, &id, "one", "after-full-scan");
-    assert_eq!(
-        h.prompt_coordination.context_discovery.pending_agents[&id].workdir_sources[&source]
-            .retained_user_state,
-        vec![9]
-    );
     refresh_reply(&mut h, &id, "one", revision, vec![user]);
     h.shutdown().expect("shutdown");
 }
@@ -583,6 +579,7 @@ fn workdir_refresh_defers_mixed_steers_without_losing_output_length_owner() {
             // A subsequent ordinary tool-round fold can now consume both in
             // their original order using the installed catalog.
             h.fold_pending_prompts_as_steered(&cid);
+            skill_fixture::serve(&mut h);
             let ordinary = event_log_events(&h)
                 .into_iter()
                 .filter_map(|event| match event {
@@ -626,9 +623,16 @@ fn workdir_refresh_preserves_complete_user_eligibility() {
         if !initially_loadable {
             std::fs::remove_file(&user.file_path).expect("initially unavailable");
         }
-        h.apply_agent_discovery_snapshot(
+        let selected = if combined_legacy {
+            legacy.clone()
+        } else {
+            user.clone()
+        };
+        h.capture_fixture_user(&agent, &selected);
+        h.apply_fixture_agent(
             &crate::test_connection_id("one"),
             tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                catalog: None,
                 session_id: h.session_runtime.current_session_id.clone(),
                 agent_id: agent.clone(),
                 agent_initialization_id: init.clone(),
@@ -752,12 +756,14 @@ pub(super) fn initialize_source(
     user: tau_proto::DiscoverySkillCandidate,
     project: tau_proto::DiscoverySkillCandidate,
 ) {
+    h.capture_fixture_user(agent, &user);
     let initialization_id = h.prompt_coordination.context_discovery.pending_agents[agent]
         .initialization_id
         .clone();
-    h.apply_agent_discovery_snapshot(
+    h.apply_fixture_agent(
         &crate::test_connection_id(source),
         tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+            catalog: None,
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id: agent.clone(),
             agent_initialization_id: initialization_id.clone(),
@@ -851,9 +857,10 @@ pub(super) fn refresh_reply_with_agents(
     let initialization_id = h.prompt_coordination.context_discovery.pending_agents[agent]
         .initialization_id
         .clone();
-    h.apply_agent_discovery_snapshot(
+    h.apply_fixture_agent(
         &crate::test_connection_id(source),
         tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+            catalog: None,
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id: agent.clone(),
             agent_initialization_id: initialization_id,
@@ -864,6 +871,108 @@ pub(super) fn refresh_reply_with_agents(
             skills,
             agents_files,
         },
+    );
+}
+
+/// A legacy producer can refresh captured project instructions but cannot turn
+/// its path-only declarations into live skills on the harness.
+#[test]
+fn old_shell_refreshes_captured_instructions_without_authorizing_legacy_skills() {
+    let tmp = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let owner = crate::test_connection_id("one");
+    let sink =
+        connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
+    h.runtime_io
+        .bus
+        .set_protocol_version(&owner, tau_proto::ProtocolVersion::new(29, 0));
+    register_discovery_test_provider(&mut h, "one");
+    h.handle_extension_message(
+        &owner,
+        HarnessInputMessage::Subscribe(Subscribe {
+            historical_selectors: vec![],
+            live_selectors: vec![
+                EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
+                EventSelector::Exact(
+                    tau_proto::EventName::HARNESS_AGENT_DISCOVERY_REFRESH_REQUESTED,
+                ),
+            ],
+        }),
+    )
+    .expect("subscribe legacy shell");
+    let role = h.config.selected_role.clone();
+    let session = h.session_runtime.current_session_id.clone();
+    let cid = h.create_durable_user_agent(session.clone(), &role);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let init = h.prompt_coordination.context_discovery.pending_agents[&agent]
+        .initialization_id
+        .clone();
+    let candidate = skill(&tmp.path().join("legacy.md"), "legacy", None);
+    let mut session_snapshot = snapshot(vec![], vec![]);
+    session_snapshot.catalog = None;
+    session_snapshot.skills.push(candidate.clone());
+    h.apply_session_discovery_snapshot(&owner, session_snapshot);
+    assert!(
+        h.required_skill_unavailable_reason(&"legacy".into(), &role)
+            .is_some()
+    );
+    let file = tau_proto::DiscoveryAgentsFile {
+        scope: tau_proto::DiscoveryScope::Other,
+        file_path: "/remote/AGENTS.md".into(),
+        display_path: None,
+        content: "initial".into(),
+    };
+    let mut snapshot = tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+        catalog: None,
+        session_id: session.clone(),
+        agent_id: agent.clone(),
+        agent_initialization_id: init.clone(),
+        refresh_id: None,
+        discovery_error: None,
+        frontmatter_diagnostics: vec![],
+        skills: vec![candidate],
+        agents_files: vec![file.clone()],
+        workdir_binding: Some(tau_proto::DiscoveryWorkdirBinding {
+            metadata_key: tau_proto::AgentMetadataKey::new("ext_one_cwd"),
+            user_skills: vec![],
+            user_candidates: vec![],
+            retained_user_state: vec![99],
+            user_agents_files: vec![],
+        }),
+    };
+    h.apply_agent_discovery_snapshot(&owner, snapshot.clone());
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ExtensionContextReady(tau_proto::ExtensionContextReady {
+            session_id: session,
+            agent_id: agent.clone(),
+            agent_initialization_id: init,
+        }),
+    )
+    .expect("legacy shell ready");
+    let rev = commit_cwd(&mut h, &agent, "one", "legacy-move");
+    assert!(
+        !h.prompt_coordination.context_discovery.pending_agents[&agent].workdir_sources[&owner]
+            .full_refresh
+    );
+    let wire_full = sink.lock().expect("legacy shell sink").iter().any(|frame| matches!(&frame.frame, HarnessOutputMessage::Deliver(d) if matches!(d.event.as_ref(),
+        Event::HarnessAgentDiscoveryRefreshRequested(r) if r.refresh_id == rev && r.full_refresh && r.retained_user_state.is_empty())));
+    assert!(
+        wire_full,
+        "old shell must not decode an absent private user capture"
+    );
+    snapshot.refresh_id = Some(rev);
+    snapshot.agents_files[0].content = "replacement".into();
+    h.apply_agent_discovery_snapshot(&owner, snapshot);
+    assert!(h.agent_context_ready_for(&cid));
+    assert_eq!(
+        InternalToolHost::new(&mut h).discovered_instruction(&cid, "/remote/AGENTS.md"),
+        Some("replacement")
+    );
+    assert!(
+        !h.prompt_coordination.context_discovery.frozen_agents[&agent]
+            .skills
+            .contains_key("legacy")
     );
 }
 
@@ -1239,8 +1348,8 @@ fn workdir_refresh_reconnect_rebinds_retained_source_and_allows_repair() {
     let frozen = &h.prompt_coordination.context_discovery.frozen_agents[&agent];
     assert_eq!(frozen.initialization_id, load);
     assert_eq!(
-        frozen.skills["user"].source_id,
-        crate::test_connection_id("replacement")
+        &frozen.skills["user"].source_id,
+        crate::harness::harness_connection_id()
     );
     assert!(
         !frozen
@@ -1249,17 +1358,11 @@ fn workdir_refresh_reconnect_rebinds_retained_source_and_allows_repair() {
             .contains_key(&crate::test_connection_id("one"))
     );
     let revision = commit_cwd(&mut h, &agent, "one", "reconnect-repair");
-    let original_binding = &h.prompt_coordination.context_discovery.pending_agents[&agent]
-        .workdir_sources[&crate::test_connection_id("replacement")];
-    assert_eq!(original_binding.retained_user_state, vec![1, 2, 3]);
-    assert_eq!(
-        original_binding.user_candidates[0].1.source_id,
-        crate::test_connection_id("replacement")
-    );
     std::fs::remove_file(&user.file_path).expect("remove original user after reconnect");
-    h.apply_agent_discovery_snapshot(
+    h.apply_fixture_agent(
         &crate::test_connection_id("replacement"),
         tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+            catalog: None,
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id: agent.clone(),
             agent_initialization_id: load,
@@ -1276,12 +1379,6 @@ fn workdir_refresh_reconnect_rebinds_retained_source_and_allows_repair() {
             skills: Vec::new(),
             agents_files: Vec::new(),
         },
-    );
-    assert_eq!(
-        h.prompt_coordination.context_discovery.pending_agents[&agent].workdir_sources
-            [&crate::test_connection_id("replacement")]
-            .retained_user_state,
-        vec![1, 2, 3]
     );
     refresh_reply(&mut h, &agent, "one", revision, Vec::new());
     assert!(!h.agent_context_ready_for(&cid));
@@ -1722,9 +1819,10 @@ fn workdir_refresh_cold_resume_preserves_required_role_and_allows_repair() {
     let init = resumed.prompt_coordination.context_discovery.pending_agents[&agent]
         .initialization_id
         .clone();
-    resumed.apply_agent_discovery_snapshot(
+    resumed.apply_fixture_agent(
         &crate::test_connection_id("one"),
         tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+            catalog: None,
             session_id: resumed.session_runtime.current_session_id.clone(),
             agent_id: agent.clone(),
             agent_initialization_id: init.clone(),

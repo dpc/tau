@@ -684,6 +684,11 @@ pub enum ScenarioTurnV1 {
         /// Complete durable assistant response.
         response: String,
     },
+    /// Load the fixture's project guide through the production skill tool.
+    OwnerSkill {
+        /// Search the fixed fixture body instead of loading by name.
+        content: bool,
+    },
     /// Match a user prompt and request the deterministic dummy tool.
     ToolCall {
         /// Exact final user-authored text.

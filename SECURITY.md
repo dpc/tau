@@ -1022,14 +1022,17 @@ are transient current projections synthesized for late subscribers.
 Finalized agents consume one frozen snapshot for prompt skill listing, model/user
 skill lookup, and AGENTS.md bootstrap materialization.
 
-Skill metadata snapshots file paths and mtimes, not file bodies. A local file may
-change between scan and later skill loading, so discovery is not a content-integrity
-or filesystem sandbox boundary. The harness freezes AGENTS.md content in the
-snapshot at initialization. Of newly captured AGENTS.md instructions, only those the harness reads
-from the local user's roots carry user authority. Configured extensions supply
-project AGENTS.md files from their workdirs. The harness trusts the configured
-producer, but treats its workdir instructions as tool data and does not resolve
-or open their paths on its own filesystem.
+The harness captures user skills and AGENTS.md from its own user roots.
+Configured extensions supply project inputs from their workdirs and guides
+from their package assets. Only the harness's capture from user roots carries
+user authority. A scope or path claim does not grant that authority to
+an extension. Discovery snapshots carry skill metadata and fingerprints, not
+file bodies. Files can change between discovery and use. Discovery neither
+guarantees content integrity nor sandboxes the owner's filesystem. The harness
+serves AGENTS.md from captured text. For an extension skill, it requests a
+bounded prefix over the connection that declared the entry. It does not
+resolve or open the path on its own host. Raw read replies are transient.
+Only accepted tool output or prompt expansion can record the selected body.
 See
 [SPEC-per-agent-context-declarations-and-readiness](specs/SPEC-per-agent-context-declarations-and-readiness.md).
 Every configured extension kind may publish transient internal-prompt requests.

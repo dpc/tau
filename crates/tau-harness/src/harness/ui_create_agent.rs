@@ -458,7 +458,10 @@ impl Harness {
             agent_id.clone(),
             tau_proto::UiCreateAgentInitialPrompt::Queued,
         );
-        if self.dispatch_blocked_for(cid) || !self.session_initialized(&session_id) {
+        if prompt.expand_user_skill_on_dispatch
+            || self.dispatch_blocked_for(cid)
+            || !self.session_initialized(&session_id)
+        {
             if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
                 conv.dispatch.pending_prompts.push_back(prompt.clone());
             }
@@ -479,23 +482,20 @@ impl Harness {
             self.try_advance_queue();
             return;
         }
-        let prompt = match self.resolve_pending_user_skill_for_agent(cid, prompt) {
-            Ok(prompt) => prompt,
-            Err(message) => {
-                self.publish_initial_prompt_failed(
-                    InitialPromptCorrelation {
-                        request_id,
-                        agent_id,
-                        ctx_id,
-                        bootstrap_prompt,
-                        activation_through: None,
-                    },
-                    tau_proto::AgentPromptFailureStage::Preprocessing,
-                    &bound_create_agent_diagnostic(message),
-                );
-                return;
-            }
-        };
+        if let Err(message) = self.resolve_pending_user_skill_for_agent(cid, &mut prompt) {
+            self.publish_initial_prompt_failed(
+                InitialPromptCorrelation {
+                    request_id,
+                    agent_id,
+                    ctx_id,
+                    bootstrap_prompt,
+                    activation_through: None,
+                },
+                tau_proto::AgentPromptFailureStage::Preprocessing,
+                &bound_create_agent_diagnostic(message),
+            );
+            return;
+        }
         if let Err(error) = self.dispatch_prompt_for_agent(cid, prompt) {
             self.emit_harness_failure(&format!(
                 "failed to dispatch created UI agent's initial prompt: {error}"

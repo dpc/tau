@@ -377,6 +377,52 @@ fn deterministic_text_stream_and_final_response() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// The production model tool reads a shell-owned skill for both name loading
+/// and a unique content match; neither metadata nor comments become the body.
+#[test]
+fn model_loads_and_content_searches_owned_project_skill() -> Result<(), Box<dyn std::error::Error>>
+{
+    use tau_e2e_tests::ScenarioTurnV1;
+    for content in [false, true] {
+        let scenario = ScenarioV1 {
+            version: 0,
+            name: "owner-skills".into(),
+            turns: vec![
+                ScenarioTurnV1::OwnerSkill { content },
+                ScenarioTurnV1::ToolResult {
+                    call_id: "owner-skill".into(),
+                    response: "read completed".into(),
+                },
+            ],
+        };
+        let fixture = DeterministicFixture::new("owner-skills", &scenario, FAKE_PROVIDER, None)?;
+        let dir = fixture.shell_base().join(".agents/skills/project-guide");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\ndescription: Project documentation\n---\nThe cormorant nests here.\n",
+        )?;
+        let outcome = fixture.run_turn("inspect project skill")?;
+        let [result] = outcome.tool_results.as_slice() else {
+            panic!("expected exactly one skill result")
+        };
+        assert_eq!(result.call_id.as_str(), "owner-skill");
+        let CborValue::Map(fields) = &result.result else {
+            panic!("missing skill result map: {:?}", result.result)
+        };
+        assert!(
+            fields
+                .iter()
+                .any(|(key, value)| key.as_text() == Some("content")
+                    && value
+                        .as_text()
+                        .is_some_and(|text| text.trim() == "The cormorant nests here.")),
+            "{fields:?}"
+        );
+    }
+    Ok(())
+}
+
 /// Proves one provider-authored function call crosses the harness's real tool
 /// validation/dispatch path into deterministic `tau-ext-test-dummy`, and that
 /// the exact call/result identity returns in the provider continuation.

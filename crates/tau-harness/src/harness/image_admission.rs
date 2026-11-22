@@ -343,6 +343,14 @@ impl Harness {
             self.tool_routing.tool_runtime.images.remove(call_id);
             return;
         }
+        self.publish_internal_tool_cancellation(&owner.cid, call_id);
+    }
+
+    pub(super) fn publish_internal_tool_cancellation(
+        &mut self,
+        cid: &AgentId,
+        call_id: &ToolCallId,
+    ) {
         let tool = self
             .tool_routing
             .tool_runtime
@@ -367,9 +375,9 @@ impl Harness {
             .map_or(tau_proto::ToolTerminalCause::Unknown, |request| {
                 tau_proto::ToolTerminalCause::Cancellation { request }
             });
-        self.observe_tool_terminal(&owner.cid, call_id, cause);
+        self.observe_tool_terminal(cid, call_id, cause);
         self.publish_for_agent_from(
-            &owner.cid,
+            cid,
             Some(harness_connection_id()),
             Event::ToolCancelled(cancelled),
         );

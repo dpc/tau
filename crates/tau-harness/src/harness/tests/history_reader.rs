@@ -1420,7 +1420,7 @@ fn cold_history_idle_unload_releases_final_discovery_protection() {
                 publishing_revision: None,
                 retained_install: None,
                 superseded_refreshes: Vec::new(),
-                validated_skills: HashMap::new(),
+                catalog_ids: HashMap::new(),
                 workdir_sources: HashMap::new(),
                 initialization_id: "idle-unload".parse().expect("initialization"),
                 skill_candidates: HashMap::new(),

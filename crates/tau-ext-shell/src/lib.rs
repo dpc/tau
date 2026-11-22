@@ -16,11 +16,9 @@ use std::time::{Duration, Instant};
 
 use tau_proto::{
     ActionError, ActionInvoke, ActionOutput, ActionResult, AgentContextKey, AgentContextValue,
-    CborValue, DiscoveryModifiedMicros, DiscoverySkillCandidate, Event, ExtAgentContextPublish,
-    ExtensionAgentDiscoverySnapshotDeclared, ExtensionContextReady, ExtensionSessionContextReady,
-    ExtensionSessionDiscoverySnapshotDeclared, HarnessInputMessage, PromptContent, PromptFragment,
-    PromptPriority, SessionAgentLoaded, SessionStarted, ToolCancelled, ToolExample,
-    ToolExampleSelector, ToolResult, ToolResultKind, ToolSpec, ToolTag,
+    CborValue, Event, ExtAgentContextPublish, ExtensionSessionContextReady, HarnessInputMessage,
+    PromptContent, PromptFragment, PromptPriority, ToolCancelled, ToolExample, ToolExampleSelector,
+    ToolResult, ToolResultKind, ToolSpec, ToolTag,
 };
 use tracing::{debug, trace};
 
@@ -38,7 +36,7 @@ mod config;
 mod cwd_state;
 mod diff;
 mod dir_lock;
-mod discovery_source;
+
 mod project_catalog;
 pub use project_catalog::scan_project_catalog;
 mod display;
@@ -408,15 +406,6 @@ enum RuntimeCwdSource {
     Process,
     #[cfg(any(test, feature = "echo-agent"))]
     Fixture(PathBuf),
-}
-
-/// One discovery pass split into mandatory state and optional session-only
-/// diagnostics.
-struct DiscoveryScan {
-    /// Complete discovery state published for the session or one agent.
-    snapshot: ExtensionSessionDiscoverySnapshotDeclared,
-    /// Best-effort diagnostic notices published only during session discovery.
-    diagnostics: Vec<HarnessInputMessage>,
 }
 
 /// Runs the extension on stdin/stdout.
@@ -1194,6 +1183,14 @@ fn run_shell_manual_loop(
         runtime.state().take_mandatory_output_failure()?;
         match runtime.try_recv()? {
             tau_client::ManualRuntimePoll::Message(message) => {
+                if let tau_proto::HarnessOutputMessage::SkillCatalogAccepted(id) = message {
+                    runtime.state_mut().accept_catalog(id);
+                    continue;
+                }
+                if let tau_proto::HarnessOutputMessage::SkillRead(request) = message {
+                    runtime.state().handle_skill_read(request)?;
+                    continue;
+                }
                 if let tau_proto::HarnessOutputMessage::BlobResult(result) = message {
                     runtime.state_mut().handle_blob_result(*result)?;
                     continue;
@@ -1351,6 +1348,8 @@ impl tau_client::TauExtension for ShellExtension {
             .configure_raw(|cx| {
                 let cfg = cx.parse_config::<ExtConfig>()?;
                 cx.state.configure_blob_limits(cx.configure.blob_limits);
+                cx.state.catalog_support =
+                    tau_proto::skill_catalog::supported_by(cx.configure.harness_protocol_version);
                 cx.state.apply_config(
                     cx.configure.instance_name.clone(),
                     cx.configure.tool_prefix.clone(),
@@ -2689,25 +2688,6 @@ fn dispatch_cancellable_shell_tool(params: CancellableShellDispatch<'_>) {
     }
 }
 
-fn dispatch_session_started(
-    started: SessionStarted,
-    tx: &Output,
-    discovery_policy: DiscoverySourcePolicy,
-) -> tau_client::ClientResult<()> {
-    let session_id = started.session_id.clone();
-    let scan = build_discovery_snapshot(started, discovery_policy);
-    for diagnostic in scan.diagnostics {
-        let _ = tx.send(diagnostic);
-    }
-    dispatch_session_discovery_messages(
-        session_id,
-        vec![HarnessInputMessage::emit_transient(
-            Event::ExtensionSessionDiscoverySnapshotDeclared(scan.snapshot),
-        )],
-        tx,
-    )
-}
-
 /// Publish one ordered session-discovery batch followed by its readiness
 /// acknowledgement.
 fn dispatch_session_discovery_messages(
@@ -2752,59 +2732,6 @@ fn apply_started_cwd_metadata(
         }
     }
     Ok(())
-}
-
-fn dispatch_session_agent_loaded(
-    loaded: SessionAgentLoaded,
-    tx: &Output,
-    cwd_state: &CwdState,
-    defer_default_until_replay_complete: bool,
-    discovery_policy: DiscoverySourcePolicy,
-) -> tau_client::ClientResult<()> {
-    if defer_default_until_replay_complete {
-        cwd_state.set_pending_ready(
-            loaded.agent_id,
-            loaded.session_id,
-            loaded.agent_initialization_id,
-        );
-        return Ok(());
-    }
-    publish_agent_discovery_snapshot(&loaded, tx, discovery_policy)?;
-    if let Some(cwd) = cwd_state.get(&loaded.agent_id) {
-        tx.send_checked(HarnessInputMessage::emit_transient(cwd_context_event(
-            loaded.session_id.clone(),
-            loaded.agent_id.clone(),
-            loaded.agent_initialization_id.clone(),
-            &cwd,
-            cwd_state,
-        )))?;
-        tx.send_checked(HarnessInputMessage::emit_transient(
-            Event::ExtensionContextReady(ExtensionContextReady {
-                session_id: loaded.session_id,
-                agent_id: loaded.agent_id,
-                agent_initialization_id: loaded.agent_initialization_id,
-            }),
-        ))?;
-        return Ok(());
-    }
-
-    cwd_state.set_pending_ready(
-        loaded.agent_id.clone(),
-        loaded.session_id,
-        loaded.agent_initialization_id,
-    );
-    let Ok(cwd) = cwd_state.process_default() else {
-        return Ok(());
-    };
-    tx.send_checked(HarnessInputMessage::emit_transient(
-        Event::AgentMetadataSetRequest(tau_proto::AgentMetadataSet {
-            agent_id: loaded.agent_id,
-            key: cwd_state.key(),
-            value: CborValue::Text(cwd.display().to_string()),
-            mutation_id: None,
-            inheritable: true,
-        }),
-    ))
 }
 
 fn cwd_context_event(
@@ -2901,126 +2828,6 @@ fn is_echo_tool(name: &str) -> bool {
 #[cfg(not(any(test, feature = "echo-agent")))]
 fn is_echo_tool(_name: &str) -> bool {
     false
-}
-
-fn build_discovery_snapshot(
-    _started: SessionStarted,
-    discovery_policy: DiscoverySourcePolicy,
-) -> DiscoveryScan {
-    if discovery_policy.reads_environment() {
-        return discovery_source::DiscoverySource::new(dirs::home_dir())
-            .scan_project(_started.session_id, std::env::current_dir().ok().as_deref());
-    }
-    DiscoveryScan {
-        snapshot: ExtensionSessionDiscoverySnapshotDeclared {
-            frontmatter_diagnostics: Vec::new(),
-            session_id: _started.session_id,
-            skills: Vec::new(),
-            agents_files: Vec::new(),
-        },
-        diagnostics: Vec::new(),
-    }
-}
-
-fn discovery_skill_candidate(
-    skill: tau_skills::Skill,
-    modified: Option<std::time::SystemTime>,
-    scope: tau_proto::DiscoveryScope,
-) -> DiscoverySkillCandidate {
-    let file_path = skill.file_path.canonicalize().unwrap_or(skill.file_path);
-    let sampled_modified = modified.and_then(system_time_to_discovery_micros);
-    DiscoverySkillCandidate {
-        scope,
-        visibility: skill.visibility,
-        name: skill.name,
-        description: skill.description,
-        file_path,
-        add_to_prompt: skill.add_to_prompt,
-        user_invocable: skill.user_invocable,
-        disable_model_invocation: skill.disable_model_invocation,
-        argument_hint: skill.argument_hint,
-        sampled_modified,
-    }
-}
-
-fn system_time_to_discovery_micros(time: std::time::SystemTime) -> Option<DiscoveryModifiedMicros> {
-    match time.duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => i64::try_from(duration.as_micros())
-            .ok()
-            .map(DiscoveryModifiedMicros::new),
-        Err(error) => i64::try_from(error.duration().as_micros())
-            .ok()
-            .and_then(i64::checked_neg)
-            .map(DiscoveryModifiedMicros::new),
-    }
-}
-
-fn publish_agent_discovery_snapshot(
-    loaded: &SessionAgentLoaded,
-    tx: &Output,
-    discovery_policy: DiscoverySourcePolicy,
-) -> tau_client::ClientResult<()> {
-    publish_agent_discovery_snapshot_for(
-        loaded.session_id.clone(),
-        loaded.agent_id.clone(),
-        loaded.agent_initialization_id.clone(),
-        tx,
-        discovery_policy,
-    )
-}
-
-fn publish_agent_discovery_snapshot_for(
-    session_id: tau_proto::SessionId,
-    agent_id: tau_proto::AgentId,
-    agent_initialization_id: tau_proto::AgentInitializationId,
-    tx: &Output,
-    discovery_policy: DiscoverySourcePolicy,
-) -> tau_client::ClientResult<()> {
-    let session = SessionStarted {
-        session_id: session_id.clone(),
-        reason: tau_proto::SessionStartReason::Resume,
-    };
-    publish_agent_discovery_scan(
-        build_discovery_snapshot(session, discovery_policy),
-        agent_id,
-        agent_initialization_id,
-        tx,
-    )
-}
-
-/// Publishes only the mandatory snapshot from one per-agent discovery scan.
-fn publish_agent_discovery_scan(
-    scan: DiscoveryScan,
-    agent_id: tau_proto::AgentId,
-    agent_initialization_id: tau_proto::AgentInitializationId,
-    tx: &Output,
-) -> tau_client::ClientResult<()> {
-    tx.send_checked(agent_discovery_message(
-        scan.snapshot,
-        agent_id,
-        agent_initialization_id,
-    ))
-}
-
-/// Converts session discovery data into one correlated per-agent declaration.
-fn agent_discovery_message(
-    snapshot: ExtensionSessionDiscoverySnapshotDeclared,
-    agent_id: tau_proto::AgentId,
-    agent_initialization_id: tau_proto::AgentInitializationId,
-) -> HarnessInputMessage {
-    HarnessInputMessage::emit_transient(Event::ExtensionAgentDiscoverySnapshotDeclared(
-        ExtensionAgentDiscoverySnapshotDeclared {
-            workdir_binding: None,
-            refresh_id: None,
-            discovery_error: None,
-            frontmatter_diagnostics: snapshot.frontmatter_diagnostics,
-            session_id: snapshot.session_id,
-            agent_id,
-            agent_initialization_id,
-            skills: snapshot.skills,
-            agents_files: snapshot.agents_files,
-        },
-    ))
 }
 
 fn shell_workdir_prompt_fragment(shell: &config::ShellConfig) -> PromptFragment {

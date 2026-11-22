@@ -11,6 +11,7 @@ fn completes_only_user_invocable_skills() {
             name: name.into(),
             description: description.to_owned(),
             source: tau_proto::DiscoveryEffectiveSkillSource::File {
+                owner: None,
                 scope: tau_proto::DiscoveryScope::Other,
                 path: format!("/tmp/{name}/SKILL.md").into(),
             },

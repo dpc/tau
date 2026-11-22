@@ -1687,6 +1687,8 @@ impl fmt::Debug for ProviderDebugCapture {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "message", content = "payload", rename_all = "snake_case")]
 pub enum HarnessInputMessage {
+    /// Private reply from the connection that owns a discovery catalog.
+    SkillReadReply(Box<crate::skill_catalog::SkillReadReply>),
     Hello(Hello),
     /// Terminal declaration inventory; never implies ordinary runtime
     /// readiness.
@@ -1760,6 +1762,11 @@ impl HarnessInputMessage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "message", content = "payload", rename_all = "snake_case")]
 pub enum HarnessOutputMessage {
+    /// The correlated snapshot was installed. Promote this owner's staged scan
+    /// without promoting earlier dropped or superseded declarations.
+    SkillCatalogAccepted(crate::skill_catalog::CatalogId),
+    /// Read one slot from a catalog installed by this connection.
+    SkillRead(crate::skill_catalog::SkillRead),
     /// Directed completion of an opt-in canonical message acceptance attempt.
     MessageAcceptanceResult(crate::MessageAcceptanceResult),
     /// Requester-directed current scheduler ownership, never a bus event.

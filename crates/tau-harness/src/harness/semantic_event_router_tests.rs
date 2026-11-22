@@ -97,6 +97,7 @@ fn discovery_snapshot_declarations_never_enter_semantic_history() {
     let events = [
         Event::ExtensionSessionDiscoverySnapshotDeclared(
             tau_proto::ExtensionSessionDiscoverySnapshotDeclared {
+                catalog: None,
                 frontmatter_diagnostics: Vec::new(),
                 session_id: "test-session"
                     .parse::<tau_proto::SessionId>()
@@ -107,6 +108,7 @@ fn discovery_snapshot_declarations_never_enter_semantic_history() {
         ),
         Event::ExtensionAgentDiscoverySnapshotDeclared(
             tau_proto::ExtensionAgentDiscoverySnapshotDeclared {
+                catalog: None,
                 workdir_binding: None,
                 refresh_id: None,
                 discovery_error: None,

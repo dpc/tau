@@ -15,6 +15,8 @@ impl Harness {
         replacement: &tau_proto::ConnectionId,
     ) {
         let state = &mut self.prompt_coordination.context_discovery;
+        state.replacement_sources.remove(previous);
+        state.replacement_sources.insert(replacement.clone());
         for pending in state.pending_agents.values_mut() {
             pending.rebind_source(previous, replacement);
         }
@@ -24,6 +26,61 @@ impl Harness {
                 if &skill.source_id == previous {
                     skill.source_id = replacement.clone();
                 }
+            }
+        }
+    }
+
+    /// Only a configured replacement can rebind an already-frozen package.
+    /// Its session declaration must not replace an agent-specific cwd scan.
+    pub(super) fn recover_packaged_guides(
+        &mut self,
+        owner: &tau_proto::ConnectionId,
+        skills: &[(tau_proto::SkillName, DiscoveredSkill)],
+        files: &[DiscoveredAgentsFile],
+    ) {
+        let state = &mut self.prompt_coordination.context_discovery;
+        if !state.replacement_sources.remove(owner) {
+            return;
+        }
+        let needs_rebind = |inputs: &PendingAgentDiscovery| {
+            !inputs.workdir_sources.contains_key(owner) && !inputs.catalog_ids.contains_key(owner)
+                && inputs.skill_candidates.values().flatten().any(|skill| &skill.source_id == owner &&
+                    matches!(&skill.source, DiscoveredSkillSource::Catalog {address: Some(address), ..} if &address.owner != owner))
+        };
+        for (id, frozen) in &state.frozen_agents {
+            if !state.pending_agents.contains_key(id) && needs_rebind(&frozen.inputs) {
+                let mut pending = frozen.inputs.clone();
+                pending.waiting_on.clear();
+                pending.superseded_refreshes.clear();
+                for source in pending.workdir_sources.values_mut() {
+                    source.refresh = None;
+                }
+                state.pending_agents.insert(id.clone(), pending);
+            }
+        }
+        let mut updated = Vec::new();
+        for (id, pending) in &mut state.pending_agents {
+            if !needs_rebind(pending) {
+                continue;
+            }
+            pending.retained_install = None;
+            pending.revision = pending
+                .revision
+                .checked_add(1)
+                .expect("discovery revision exhausted");
+            replace_discovery_source(
+                &mut pending.skill_candidates,
+                &mut pending.skills,
+                &mut pending.agents_files,
+                owner,
+                skills.to_vec(),
+                files.to_vec(),
+            );
+            updated.push(id.clone());
+        }
+        for id in updated {
+            if let Err(error) = self.finalize_agent_discovery(&id) {
+                self.fail_agent_initialization(&id, &error.to_string());
             }
         }
     }
@@ -145,20 +202,23 @@ impl Harness {
             });
             source.deadline = Some(Instant::now() + DISCOVERY_REFRESH_TIMEOUT);
             source.full_refresh = full_refresh;
+            // 29.0 decodes a private user snapshot for a narrow scan. Request
+            // its ordinary full scan instead; discard its user rows and keep
+            // the actual hard/soft disposition above on the harness.
+            let wire_full = full_refresh
+                || !tau_proto::skill_catalog::supported_by(
+                    self.runtime_io.bus.protocol_version(&source_id),
+                );
             pending.waiting_on.insert(source_id);
             requests.push(tau_proto::HarnessAgentDiscoveryRefreshRequested {
-                full_refresh,
+                full_refresh: wire_full,
                 session_id: self.session_runtime.current_session_id.clone(),
                 agent_id: agent_id.clone(),
                 agent_initialization_id: initialization_id.clone(),
                 metadata_key: key.clone(),
                 metadata_value: value.clone(),
                 refresh_id,
-                retained_user_state: if full_refresh {
-                    Vec::new()
-                } else {
-                    source.retained_user_state.clone()
-                },
+                retained_user_state: Vec::new(),
             });
         }
         for request in requests {
@@ -178,6 +238,12 @@ impl Harness {
             .values()
             .flat_map(|pending| pending.workdir_sources.values())
             .filter_map(|source| source.deadline)
+            .chain(
+                self.prompt_coordination
+                    .context_discovery
+                    .skill_reads
+                    .next_deadline(),
+            )
             .min()
     }
 
@@ -214,7 +280,7 @@ impl Harness {
                 &mut pending.skills,
                 &mut pending.agents_files,
                 source_id,
-                source.user_skills.clone(),
+                Vec::new(),
                 Vec::new(),
             );
         }
@@ -226,6 +292,7 @@ impl Harness {
 
     /// Convert expired scans into ordinary durable degraded replacements.
     pub(super) fn process_discovery_refresh_deadlines(&mut self, now: Instant) {
+        self.expire_skill_reads(None, now);
         let expired = self
             .prompt_coordination
             .context_discovery

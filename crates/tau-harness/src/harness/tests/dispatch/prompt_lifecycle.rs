@@ -1310,7 +1310,7 @@ fn system_prompt_drift_invalidates_chain_anchor() {
             source_id: tau_proto::ConnectionId::parse("test-ext")
                 .expect("test connection id must satisfy the identifier grammar"),
             description: "appears between turns".to_owned(),
-            source: path_crate_discovery::DiscoveredSkillSource::File(
+            source: path_crate_discovery::DiscoveredSkillSource::local_fixture(
                 path_std_path::PathBuf::from("/tmp/late-loaded.md"),
             ),
             add_to_prompt: true,

@@ -79,7 +79,7 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 0));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 1));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
 }
 

@@ -488,6 +488,9 @@ pub(crate) struct PendingPrompt {
     /// Resolve a non-literal user skill command against the target agent's
     /// frozen discovery snapshot immediately before durable submission.
     pub(crate) expand_user_skill_on_dispatch: bool,
+    /// FIFO slot reserved for an explicit owner read; retained after success
+    /// until dispatch. Independent of the durable activation observation.
+    pub(crate) skill_read_reservation: Option<tau_proto::ObservationId>,
     /// Exact activation observation allocated when this prompt entered the
     /// queue.
     pub(crate) activation_observation: Option<tau_proto::ObservationId>,
@@ -562,6 +565,7 @@ impl PendingPrompt {
             user_response_baseline: None,
             ctx_id: None,
             expand_user_skill_on_dispatch: false,
+            skill_read_reservation: None,
             activation_observation: None,
             background_completion: None,
             delivery_schedule: None,
@@ -615,6 +619,7 @@ impl PendingPrompt {
             user_response_baseline: None,
             ctx_id: None,
             expand_user_skill_on_dispatch: false,
+            skill_read_reservation: None,
             activation_observation: None,
             background_completion: None,
             delivery_schedule: None,

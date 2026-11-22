@@ -1,5 +1,4 @@
-//! Project-only producer for source-owned discovery. The active Protocol 29.0
-//! dispatch path remains separate until the harness can install live bindings.
+//! Project-only producer for source-owned discovery.
 
 use std::fs;
 use std::path::Path;

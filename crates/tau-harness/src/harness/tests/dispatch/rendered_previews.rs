@@ -62,9 +62,10 @@ fn context_role_preview_uses_requested_role_for_skills_and_agents() {
         "---\nname: preview-only\ndescription: preview-only\n---\nbody",
     )
     .expect("skill");
-    h.apply_session_discovery_snapshot(
+    h.apply_fixture_session(
         &crate::test_connection_id("preview-source"),
         tau_proto::ExtensionSessionDiscoverySnapshotDeclared {
+            catalog: None,
             session_id: h.session_runtime.current_session_id.clone(),
             frontmatter_diagnostics: Vec::new(),
             skills: vec![tau_proto::DiscoverySkillCandidate {

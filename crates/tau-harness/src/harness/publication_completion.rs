@@ -2597,6 +2597,7 @@ impl Harness {
             _ => return,
         };
         let runtime_only_cid = self.take_post_commit_runtime_only_tool_cid(call_id);
+        self.retire_skill_tool(call_id);
         if append_outcome.is_some() {
             self.retire_native_tool_output_wakes(call_id);
         }
@@ -3150,10 +3151,15 @@ impl Harness {
         if let Event::ToolCancellationScheduled(schedule) = event {
             self.commit_tool_cancellation_schedule(schedule);
         }
-        if let Event::ToolCancelRequest(cancel) = event
-            && !tool_cancellation_expiry
-        {
-            self.cancel_tool_image_admission(&cancel.target_call_id);
+        if let Event::ToolCancelRequest(cancel) = event {
+            if !tool_cancellation_expiry {
+                self.cancel_tool_image_admission(&cancel.target_call_id);
+            }
+            if let Some(cid) = self.retire_skill_tool(&cancel.target_call_id)
+                && self.is_running_tool_call(&cancel.target_call_id)
+            {
+                self.publish_internal_tool_cancellation(&cid, &cancel.target_call_id);
+            }
         }
         if let Event::AgentDisplayNameSet(name) = event {
             self.project_committed_agent_display_name(name);

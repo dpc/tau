@@ -8,6 +8,15 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.1 and source SDK 0.47.0 add skill catalogs served by the owners of
+the files. Both peers must advertise support: the producer sends its version
+in Hello and the harness sends its version in Configure. If either omits its
+version, the peers don't use this capability. Older peers can still exchange
+captured project instructions. A new harness does not count an old producer's
+path-only skills toward required skills, and a new producer does not send
+path-only skills to an old harness. Read requests, replies and catalog
+acknowledgments are directed and transient.
+
 Protocol 29.0 and source SDK 0.46.0 use **blob** for the shared store and its
 directed requests, results, limits, typed references and tool grants. Rebuild
 configured peers together: a Protocol 29 harness rejects 28.x peers before

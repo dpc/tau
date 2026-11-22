@@ -269,51 +269,38 @@ a policy that enables both implementations together.
 
 ## Skill and instruction discovery
 
-`tau-ext-shell` discovers local AGENTS.md files and Markdown skills from the
-working-directory and user roots, parses skill frontmatter through `tau-skills`,
-canonicalizes file paths, and publishes complete atomic source snapshots. User
-AGENTS.md roots are scanned before project roots in this order:
-`$HOME/.config/agents`, `$HOME/.config/agents.local`, `$HOME/.agents`,
-and `$HOME/.agents.local`. All readable, non-empty files from those roots are
-stacked. The latter two are supported for interoperability with other coding
-harnesses, while Tau prefers the XDG roots. Discovery follows symlinks in both
-user and project roots. If the shell extension finds the same file in both
-scopes, it publishes separate user and project rows. A legacy harness accepts
-the user row first. A harness that captures its own user instructions ignores
-the extension's user row and accepts the project row as tool data. The shell
-extension skips explicit user roots when scanning for project instructions.
-
-Project skill roots stay first and are discovered from ancestor
-`.agents/skills` and `.agents.local/skills` directories. User skill roots follow
-as `$HOME/.config/agents/skills`, `$HOME/.config/agents.local/skills`,
-`$HOME/.agents/skills`, and `$HOME/.agents.local/skills`. The shell extension
-marks XDG user skill roots with higher source precedence than the supported
-alternate roots so duplicate user skill names prefer XDG before modified time.
-Skill roots, nested skill directories, root-level Markdown skill files, and
-directory-level `SKILL.md` files are followed through symlinks; `tau-skills`
-tracks canonical directories during traversal so symlink cycles stop at the first
-already-seen directory.
+`tau-ext-shell` discovers project AGENTS.md files and Markdown skills on its
+execution host. It excludes user roots, even when a project is under HOME.
+The harness captures user files on its own host. A project catalog contains
+sampled skill metadata, including entries that lost a collision, and captured
+instruction text. The shell keeps the corresponding file registry private.
+Project skill roots come from ancestor `.agents/skills` and
+`.agents.local/skills` directories.
+`tau-skills` follows symlinks for skill roots, nested skill directories,
+root-level Markdown skill files, and directory-level `SKILL.md` files. It
+tracks canonical directories and stops traversing a branch when it reaches a
+directory it has already seen.
 Because the shell extension registers as a session context provider, it publishes
 one complete session snapshot followed by `extension.session_context_ready` for
 each `session.started`. For every `session.agent_loaded`, it publishes one
 complete snapshot correlated to that load's `agent_initialization_id`, then
 correlated workdir context and readiness. Replay defers this sequence until the
 per-agent replay boundary so restored metadata wins over process defaults.
-The per-agent scan uses that remembered cwd explicitly. User inputs are captured
-separately from the replaceable project scan. A harness-correlated canonical cwd
-refresh scans on this execution host and replies under the same load identity;
-unavailable project roots return retained user-only context with a diagnostic.
-Loaded workdir setters retain their reservation through metadata echo until the
-installed discovery ACK, including when cancelled. Discovery readiness is owned
-by the harness, not by the setter's foreground/background lifetime.
-Skill collision diagnostics belong to session discovery and are not repeated for
-per-agent snapshots.
+The shell uses the remembered cwd for the per-agent scan. For a canonical cwd
+refresh correlated by the harness, the shell scans on its execution host and
+replies under the same load identity. If project roots are unavailable, the
+shell returns a diagnostic without changing user context.
+Loaded workdir setters hold their reservation through the metadata echo until
+the installed discovery ACK, even if cancelled. The harness owns
+discovery readiness regardless of the setter's foreground or background lifetime.
+The shell serves bounded reads only for catalogs the harness has acknowledged.
+Each scan stages a fresh registry. If a soft refresh fails, the shell keeps the
+last accepted registry. Disconnect and unload invalidate the corresponding reads.
 All discovery publications use `persist=false` metadata and the ordering required by
 [SPEC-session-discovery-declarations-and-readiness](../../../specs/SPEC-session-discovery-declarations-and-readiness.md).
 Its startup `shell.workdir` prompt-fragment event is a transient declaration that
 the harness commits before activating prompt assembly state, as specified by
 [SPEC-prompt-fragment-declarations-and-projection](../../../specs/SPEC-prompt-fragment-declarations-and-projection.md).
-`tau-skills` deduplicates files before snapshot publication; the
-harness still owns skill-name validation at the protocol boundary, canonical
+The harness owns skill-name validation at the protocol boundary, canonical
 winner selection among announced candidates from all sources, model/user
 invocation filtering, and `:skill` prompt expansion policy.
