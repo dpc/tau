@@ -6,6 +6,13 @@ use super::*;
 /// one outer turn. Durable selected-branch terminals supply the counter.
 const RESPONSE_CONTINUATION_LIMIT: usize = 16;
 
+/// Preserve the established cut policy while sharing source and branch
+/// authority.
+enum ContinuationCut {
+    SourceCheckpoint,
+    LiveToolBoundary,
+}
+
 impl Harness {
     /// Enforce the finite response-continuation budget before terminal shaping
     /// and accounting. Accepted output and paid usage remain intact on
@@ -42,34 +49,64 @@ impl Harness {
     /// Reuse the ordinary preflight/compaction/checkpoint pipeline without
     /// inventing an input.
     pub(super) fn continue_after_committed_response(&mut self, cid: &AgentId) {
-        let source = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(cid)
-            .and_then(|agent| agent.identity.agent_id.as_deref())
-            .and_then(|id| self.session_runtime.agent_store.agent(id))
-            .and_then(|tree| {
-                let source = tree.pending_inference_continuation()?.clone();
-                let turn = tree
-                    .prompt_started(&source.agent_prompt_id)?
-                    .outer_turn_id
-                    .clone()?;
-                tree.outer_turn_is_open(&turn).then_some((source, turn))
-            });
-        let Some((source, turn)) = source else { return };
+        let Some((work, turn)) = self.selected_continuation(cid, ContinuationCut::SourceCheckpoint)
+        else {
+            return;
+        };
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.turn.outer_turn = path_crate_agent::OuterTurnRuntimeState::Active(turn);
             // An inner-round boundary, not the outer-turn Idle transition.
             agent.turn.turn_state = AgentTurnState::Idle;
             agent.turn.terminal_notice_eligible = false;
         }
-        self.enqueue_committed_activation_dispatch(
-            cid.clone(),
-            Some(source.activation_cut),
-            self.selected_head_for_agent(cid),
-        );
+        self.enqueue_activation_dispatch(cid.clone(), work);
         self.drain_publish_idle_dispatches();
+    }
+
+    /// Install canonical last-tool debt after the existing wait, repair and
+    /// steer gates.
+    pub(super) fn dispatch_after_tool_boundary(&mut self, cid: &AgentId) {
+        let Some((work, _)) = self.selected_continuation(cid, ContinuationCut::LiveToolBoundary)
+        else {
+            // Synthetic and canceled rounds have distinct live completion
+            // policy.
+            self.dispatch_activation_after_publish_idle(cid);
+            return;
+        };
+        self.enqueue_activation_dispatch(cid.clone(), work);
+        self.drain_publish_idle_dispatches();
+    }
+
+    fn selected_continuation(
+        &self,
+        cid: &AgentId,
+        policy: ContinuationCut,
+    ) -> Option<(
+        interception::DeferredActivationObligation,
+        tau_proto::AgentOuterTurnId,
+    )> {
+        let agent = self.agent_runtime.agent_registry.agents.get(cid)?;
+        let tree = self
+            .session_runtime
+            .agent_store
+            .agent(agent.identity.agent_id.as_deref()?)?;
+        let (source, boundary) = tree.pending_inference_boundary()?;
+        let turn = tree
+            .prompt_started(&source.agent_prompt_id)?
+            .outer_turn_id
+            .clone()?;
+        let cut = match policy {
+            ContinuationCut::SourceCheckpoint => Some(source.activation_cut),
+            ContinuationCut::LiveToolBoundary => self.activation_cut_before_current_head(cid),
+        };
+        Some((
+            interception::DeferredActivationObligation::Continuation {
+                prompt: source.agent_prompt_id.clone(),
+                boundary,
+                cut,
+            },
+            turn,
+        ))
     }
 
     /// Whether an unclaimed response or closed tool round owns cancellable

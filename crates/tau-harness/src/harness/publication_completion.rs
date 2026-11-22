@@ -180,6 +180,7 @@ impl Harness {
             self.publish_pending_timer_presets(&main);
         }
         self.retry_capacity_rejected_discovery_installs();
+        self.retry_retained_ui_boundary_facts();
         if !self
             .runtime_io
             .publication
@@ -189,7 +190,6 @@ impl Harness {
             self.retry_capacity_rejected_activations();
         }
         self.retry_retained_start_terminals();
-        self.retry_retained_ui_compaction_starts();
         let pending_cancels = self
             .agent_runtime
             .agent_registry
@@ -295,23 +295,43 @@ impl Harness {
             .keys()
             .cloned()
             .collect::<HashSet<_>>();
-        for cid in &rejected {
-            let before = self.runtime_io.publication.idle_dispatches.len();
-            self.runtime_io
+        self.retry_capacity_ready_agents(rejected);
+    }
+
+    /// Ignore stale terminal wakeups after a competing retry, unload, or branch
+    /// switch.
+    pub(super) fn recheck_released_checkpoint(
+        &mut self,
+        cid: &AgentId,
+        incarnation: u64,
+        prompt_id: &tau_proto::AgentPromptId,
+    ) {
+        if self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(cid)
+            .is_some_and(|agent| agent.identity.runtime_incarnation == incarnation)
+            && self
+                .runtime_io
                 .publication
-                .idle_dispatches
-                .retain(|dispatch| &dispatch.cid != cid);
-            if self.runtime_io.publication.idle_dispatches.len() != before
-                && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
-            {
-                agent.dispatch.next_prompt_index = agent
-                    .dispatch
-                    .next_prompt_index
-                    .checked_sub(1)
-                    .expect("retained activation discards one speculative idle claim");
-            }
+                .capacity_rejected_activations
+                .get(cid)
+                .is_some_and(|owner| {
+                    &owner.agent_prompt_id == prompt_id
+                        && self.capacity_rejected_activation_is_current(cid, owner)
+                })
+        {
+            self.retry_capacity_ready_agents(HashSet::from([cid.clone()]));
         }
-        self.try_advance_capacity_rejected_agents(&rejected);
+    }
+
+    fn retry_capacity_ready_agents(&mut self, mut rejected: HashSet<AgentId>) {
+        // The retry may re-plan with newly folded input. Its eventual commit,
+        // not this capacity edge, acknowledges covered branch work.
+        if let Some(attempted) = self.try_advance_capacity_rejected_agents(&rejected) {
+            rejected.remove(&attempted);
+        }
         self.drain_deferred_publishes();
         self.drain_capacity_rejected_idle_dispatches(&rejected);
     }
@@ -1618,7 +1638,7 @@ impl Harness {
     /// proves that the harness is making progress again.
     pub(super) fn retry_pending_agent_publications(&mut self) {
         self.retry_retained_start_terminals();
-        self.retry_retained_ui_compaction_starts();
+        self.retry_retained_ui_boundary_facts();
         let pending = self
             .prompt_coordination
             .prompt_runtime
@@ -1660,14 +1680,14 @@ impl Harness {
 
     /// Retry exact append-rejected manual compaction starts without deriving a
     /// replacement transaction or dispatching provider work twice.
-    fn retry_retained_ui_compaction_starts(&mut self) {
-        let rejected_ui_starts = std::mem::take(
+    fn retry_retained_ui_boundary_facts(&mut self) {
+        let rejected_ui_boundary_facts = std::mem::take(
             &mut self
                 .prompt_coordination
                 .compaction_runtime
-                .rejected_ui_starts,
+                .rejected_ui_boundary_facts,
         );
-        for (cid, event) in rejected_ui_starts {
+        for (cid, event) in rejected_ui_boundary_facts {
             self.publish_for_agent(&cid, event);
         }
     }
@@ -3516,6 +3536,34 @@ impl Harness {
                     return;
                 }
                 if let Some(resume_through) = started.resume_through {
+                    // A compact start can also take over the same ordinary
+                    // work after a checkpoint hit Full. Do not re-plan that
+                    // rejected attempt beside the transaction's continuation.
+                    if self
+                        .runtime_io
+                        .publication
+                        .capacity_rejected_activations
+                        .get(&cid)
+                        .is_some_and(|owner| {
+                            owner.agent_id == started.agent_id
+                                && self
+                                    .session_runtime
+                                    .agent_store
+                                    .agent(started.agent_id.as_str())
+                                    .is_some_and(|tree| {
+                                        tree.is_ancestor_head(owner.through, resume_through)
+                                    })
+                        })
+                    {
+                        self.runtime_io
+                            .publication
+                            .capacity_rejected_activations
+                            .remove(&cid);
+                        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
+                        {
+                            agent.dispatch.pending_replay_activation = false;
+                        }
+                    }
                     self.acknowledge_deferred_activations_through(&cid, resume_through);
                 }
                 if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
@@ -3593,9 +3641,28 @@ impl Harness {
             if let Some(cid) =
                 self.runtime_agent_id_for_target_agent(Some(failed.target_agent_id.as_str()))
             {
+                if pending.request.is_ui_request()
+                    && let Some(owner) = self
+                        .runtime_io
+                        .publication
+                        .capacity_rejected_activations
+                        .get(&cid)
+                    && let Some(agent) = self.agent_runtime.agent_registry.agents.get(&cid)
+                {
+                    // The terminal may have been intercepted after the only
+                    // capacity edge. Resume its waiting owner on a fresh stack;
+                    // synchronous progress invalidates this exact prompt id.
+                    let _ = self.runtime_io.tx.send(HarnessEvent::Command(
+                        HarnessCommand::RecheckReleasedCheckpoint {
+                            cid: cid.clone(),
+                            incarnation: agent.identity.runtime_incarnation,
+                            prompt_id: owner.agent_prompt_id.clone(),
+                        },
+                    ));
+                }
                 self.prompt_coordination
                     .compaction_runtime
-                    .rejected_ui_starts
+                    .rejected_ui_boundary_facts
                     .remove(&cid);
             }
             if pending.request.is_ui_request() {
@@ -3660,7 +3727,7 @@ impl Harness {
             {
                 self.prompt_coordination
                     .compaction_runtime
-                    .rejected_ui_starts
+                    .rejected_ui_boundary_facts
                     .remove(&cid);
             }
             self.prompt_coordination

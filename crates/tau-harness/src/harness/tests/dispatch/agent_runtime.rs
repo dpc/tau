@@ -317,12 +317,12 @@ fn retained_unroutable_dispatch_does_not_head_of_line_block_other_agent() {
     let retained = &h.runtime_io.publication.idle_dispatches[0];
     assert_eq!(retained.cid, unroutable_obligation.cid);
     assert_eq!(
-        retained.activation_cut,
-        unroutable_obligation.activation_cut
+        retained.activation_cut(),
+        unroutable_obligation.activation_cut()
     );
     assert_eq!(
-        retained.activation_through,
-        unroutable_obligation.activation_through
+        retained.activation_through(),
+        unroutable_obligation.activation_through()
     );
     assert_eq!(
         retained.obligation.is_committed(),

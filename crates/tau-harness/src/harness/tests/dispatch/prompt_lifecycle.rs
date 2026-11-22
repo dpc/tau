@@ -4112,14 +4112,14 @@ fn failed_create_prompt_preflight_preserves_later_prompt() {
         .publication
         .idle_dispatches
         .back()
-        .and_then(|dispatch| dispatch.activation_through)
+        .and_then(|dispatch| dispatch.activation_through())
         .expect("B committed watermark");
     assert!(
         h.runtime_io
             .publication
             .idle_dispatches
             .iter()
-            .any(|dispatch| { dispatch.activation_through == Some(activation_b) })
+            .any(|dispatch| { dispatch.activation_through() == Some(activation_b) })
     );
 
     h.tool_routing

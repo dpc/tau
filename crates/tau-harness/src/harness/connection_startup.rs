@@ -616,6 +616,13 @@ impl Harness {
             HarnessCommand::SemanticPersistenceActivationRetry => {
                 self.retry_capacity_rejected_activations();
             }
+            HarnessCommand::RecheckReleasedCheckpoint {
+                cid,
+                incarnation,
+                prompt_id,
+            } => {
+                self.recheck_released_checkpoint(&cid, incarnation, &prompt_id);
+            }
             HarnessCommand::ResumeLocalCapacityRetreat {
                 cid,
                 incarnation,

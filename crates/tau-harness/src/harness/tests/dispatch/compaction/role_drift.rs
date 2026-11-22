@@ -56,7 +56,10 @@ fn queued_ui_compaction_allows_same_model_role_drift() {
     .expect("select replacement role");
     h.set_agent_turn_state(&cid, AgentTurnState::Idle);
 
-    assert!(h.try_start_queued_ui_compaction(&cid));
+    assert_eq!(
+        h.try_start_queued_ui_compaction(&cid),
+        crate::harness::provider_closed_boundary::BoundaryOutcome::StartSubmitted
+    );
     assert!(event_log_events(&h).iter().any(|event| matches!(
         event,
         Event::AgentStandaloneCompactionStarted(started)

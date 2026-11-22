@@ -122,8 +122,9 @@ pub(crate) struct CompactionRuntimeState {
     /// Requesting UIs awaiting the durable acceptance commit.
     pub(super) pending_ui_acknowledgements:
         HashMap<ManualCompactionRequestKey, Vec<tau_proto::ConnectionId>>,
-    /// Exact UI start publications retained after an append rejection.
-    pub(super) rejected_ui_starts: HashMap<AgentId, Event>,
+    /// Exact UI starts or pre-start terminals retained after an append
+    /// rejection.
+    pub(super) rejected_ui_boundary_facts: HashMap<AgentId, Event>,
     /// Standalone inference checkpoints currently queued through publication.
     pub(super) enqueued_inference_checkpoints:
         HashSet<(tau_proto::AgentId, tau_proto::CompactionTransactionId)>,

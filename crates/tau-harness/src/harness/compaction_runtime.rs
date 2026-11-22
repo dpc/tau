@@ -6,42 +6,6 @@
 use super::*;
 
 impl Harness {
-    /// Claim a queued UI request at a provider-closed boundary before ordinary
-    /// inference can advance.
-    pub(super) fn try_start_queued_ui_compaction(&mut self, cid: &AgentId) -> bool {
-        self.try_start_queued_ui_compaction_at_activation(cid, false)
-    }
-
-    /// Transfer an already committed activation to the queued UI request.
-    fn try_start_queued_ui_compaction_at_activation(
-        &mut self,
-        cid: &AgentId,
-        committed_activation: bool,
-    ) -> bool {
-        let request_key = self
-            .prompt_coordination
-            .compaction_runtime
-            .accepted_manual_tools
-            .iter()
-            .find_map(|(request_key, accepted)| {
-                (accepted.request.is_ui_request()
-                    && self
-                        .runtime_agent_id_for_target_agent(Some(
-                            accepted.request.target_agent_id.as_str(),
-                        ))
-                        .as_ref()
-                        == Some(cid))
-                .then(|| request_key.clone())
-            });
-        request_key.is_some_and(|request_key| {
-            self.start_accepted_manual_compaction_at_activation(
-                cid,
-                &request_key,
-                committed_activation,
-            )
-        })
-    }
-
     pub(super) fn handle_compact_request(
         &mut self,
         client_id: &tau_proto::ConnectionId,
@@ -462,18 +426,35 @@ impl Harness {
 
     /// Retain an append-rejected UI claim for exact retry without deriving a
     /// second transaction or dispatching provider work.
-    pub(super) fn retain_rejected_ui_compaction_start(&mut self, event: &Event) {
-        if let Event::AgentStandaloneCompactionStarted(started) = event
-            && matches!(
-                started.trigger,
-                tau_proto::StandaloneCompactionTrigger::ManualUi { .. }
-            )
-            && let Some(cid) =
-                self.runtime_agent_id_for_target_agent(Some(started.agent_id.as_str()))
-        {
+    pub(super) fn retain_rejected_ui_boundary_fact(&mut self, event: &Event) {
+        let target = match event {
+            Event::AgentStandaloneCompactionStarted(started)
+                if matches!(
+                    started.trigger,
+                    tau_proto::StandaloneCompactionTrigger::ManualUi { .. }
+                ) =>
+            {
+                &started.agent_id
+            }
+            Event::AgentManualCompactionRequestFailed(failed)
+                if self
+                    .prompt_coordination
+                    .compaction_runtime
+                    .accepted_manual_tools
+                    .get(&ManualCompactionRequestKey::new(
+                        failed.target_agent_id.clone(),
+                        failed.request_id.clone(),
+                    ))
+                    .is_some_and(|accepted| accepted.request.is_ui_request()) =>
+            {
+                &failed.target_agent_id
+            }
+            _ => return,
+        };
+        if let Some(cid) = self.runtime_agent_id_for_target_agent(Some(target.as_str())) {
             self.prompt_coordination
                 .compaction_runtime
-                .rejected_ui_starts
+                .rejected_ui_boundary_facts
                 .insert(cid, event.clone());
         }
     }
@@ -879,242 +860,6 @@ impl Harness {
         );
     }
 
-    /// Start an accepted request outside the committed activation scheduler.
-    pub(super) fn start_accepted_manual_compaction(
-        &mut self,
-        target_cid: &AgentId,
-        request_key: &ManualCompactionRequestKey,
-    ) -> bool {
-        self.start_accepted_manual_compaction_at_activation(target_cid, request_key, false)
-    }
-
-    /// Start the accepted request at its selected branch boundary.
-    fn start_accepted_manual_compaction_at_activation(
-        &mut self,
-        target_cid: &AgentId,
-        request_key: &ManualCompactionRequestKey,
-        committed_activation: bool,
-    ) -> bool {
-        let request_id = request_key.request_id();
-        if self
-            .prompt_coordination
-            .compaction_runtime
-            .rejected_ui_starts
-            .contains_key(target_cid)
-        {
-            return true;
-        }
-        let Some(accepted) = self
-            .prompt_coordination
-            .compaction_runtime
-            .accepted_manual_tools
-            .get(request_key)
-            .cloned()
-        else {
-            return false;
-        };
-        if accepted.awaiting_restore_discovery {
-            // Keep the intent ahead of ordinary activation until model
-            // selection is authoritative.
-            return true;
-        }
-        let Some(target) = self.agent_runtime.agent_registry.agents.get(target_cid) else {
-            self.fail_accepted_manual_compaction(
-                target_cid,
-                &accepted.request,
-                tau_proto::ManualCompactionRequestFailureReason::TargetUnloaded,
-            );
-            return false;
-        };
-        let target_tree = self
-            .session_runtime
-            .agent_store
-            .agent(accepted.request.target_agent_id.as_str());
-        if let Some(predecessor) = accepted
-            .request
-            .ui_source()
-            .and_then(|ui| ui.eligible_automatic_transaction_id.as_ref())
-            && target_tree
-                .is_some_and(|tree| !tree.manual_ui_compaction_may_follow_automatic(predecessor))
-        {
-            // The automatic terminal either satisfies the intent or releases
-            // it.
-            return true;
-        }
-        let current_model = self.model_for_agent_role(target);
-        if current_model.as_ref() != Some(&accepted.request.model) {
-            self.fail_accepted_manual_compaction(
-                target_cid,
-                &accepted.request,
-                tau_proto::ManualCompactionRequestFailureReason::ModelChanged,
-            );
-            return false;
-        }
-        if !self
-            .provider_runtime
-            .model_info
-            .get(&accepted.request.model)
-            .is_some_and(tau_proto::ProviderModelInfo::supports_explicit_standalone_compaction)
-        {
-            self.fail_accepted_manual_compaction(
-                target_cid,
-                &accepted.request,
-                tau_proto::ManualCompactionRequestFailureReason::Unsupported,
-            );
-            return false;
-        }
-        if !self
-            .provider_runtime
-            .model_routes
-            .contains_key(&accepted.request.model)
-        {
-            self.fail_accepted_manual_compaction(
-                target_cid,
-                &accepted.request,
-                tau_proto::ManualCompactionRequestFailureReason::RouteFailed,
-            );
-            return false;
-        }
-        let current_head = target
-            .identity
-            .head
-            .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node);
-        let ui_request = accepted.request.is_ui_request();
-        let ui_resume_inference = ui_request
-            && (committed_activation
-                || !matches!(target.turn.turn_state, AgentTurnState::Idle)
-                || !target.dispatch.pending_prompts.is_empty());
-        let blocked_recovery = self
-            .matching_durable_failed_recovery(
-                accepted.request.target_agent_id.as_str(),
-                &accepted.request.model,
-                current_head,
-            )
-            .map(|failed| {
-                (
-                    failed.transaction_id.clone(),
-                    failed.cut,
-                    failed.resume_through,
-                )
-            });
-        let normalized_blocked_cut =
-            blocked_recovery
-                .as_ref()
-                .and_then(|(_, failed_cut, resume)| {
-                    self.normalized_blocked_recovery_cut(
-                        accepted.request.target_agent_id.as_str(),
-                        *failed_cut,
-                        *resume,
-                        current_head,
-                    )
-                });
-        let safe_boundary = target_tree.is_some_and(|tree| {
-            if ui_request {
-                tree.contains_head_ancestry(accepted.request.requested_target_head, current_head)
-                    && (blocked_recovery.is_some() && normalized_blocked_cut.is_some()
-                        || tree.closed_provider_prefix_at_or_before(current_head) == current_head)
-                    && tree.ordinary_inference_generation() == accepted.request.target_generation
-            } else if accepted.request.required_tool_source().resume_inference {
-                tree.contains_head_ancestry(accepted.request.requested_target_head, current_head)
-                    && tree.has_complete_tool_round_for(
-                        current_head.as_option(),
-                        &accepted
-                            .request
-                            .required_tool_source()
-                            .initiating_tool_call_id,
-                    )
-            } else {
-                blocked_recovery.as_ref().map_or_else(
-                    || current_head == accepted.request.requested_target_head,
-                    |_| normalized_blocked_cut.is_some(),
-                )
-            }
-        });
-        if !safe_boundary {
-            self.fail_accepted_manual_compaction(
-                target_cid,
-                &accepted.request,
-                tau_proto::ManualCompactionRequestFailureReason::StaleBranch,
-            );
-            return false;
-        }
-        let initial_cut = self.closed_provider_prefix_for_agent(
-            accepted.request.target_agent_id.as_str(),
-            current_head,
-        );
-        let (cut, resume_through, supersedes) = blocked_recovery.map_or_else(
-            || {
-                (
-                    initial_cut,
-                    (accepted
-                        .request
-                        .tool_source()
-                        .is_some_and(|source| source.resume_inference)
-                        || ui_resume_inference)
-                        .then_some(current_head),
-                    None,
-                )
-            },
-            |(failed_id, _, resume)| {
-                (
-                    normalized_blocked_cut.expect("safe blocked recovery has a normalized cut"),
-                    resume.map(|_| current_head),
-                    Some(failed_id),
-                )
-            },
-        );
-        let target_public_id = accepted.request.target_agent_id.clone();
-        let next_prompt_index = target.dispatch.next_prompt_index;
-        let originator = target.identity.originator.clone();
-        let transaction_id =
-            tau_proto::CompactionTransactionId::parse(format!("ct-{next_prompt_index}"))
-                .expect("generated transaction id");
-        let compact_prompt_id =
-            tau_proto::AgentPromptId::parse(format!("ap-{target_public_id}-{next_prompt_index}"))
-                .expect("known-safe AgentPromptId must be valid");
-        if let Some(target) = self.agent_runtime.agent_registry.agents.get_mut(target_cid) {
-            target.dispatch.next_prompt_index = target.dispatch.next_prompt_index.saturating_add(1);
-        }
-        let trigger = if ui_request {
-            tau_proto::StandaloneCompactionTrigger::ManualUi {
-                request_id: request_id.clone(),
-            }
-        } else {
-            tau_proto::StandaloneCompactionTrigger::ManualAgentTool {
-                request_id: request_id.clone(),
-                caller_agent_id: accepted
-                    .request
-                    .required_tool_source()
-                    .caller_agent_id
-                    .clone(),
-                initiating_tool_call_id: accepted
-                    .request
-                    .required_tool_source()
-                    .initiating_tool_call_id
-                    .clone(),
-            }
-        };
-        let event =
-            Event::AgentStandaloneCompactionStarted(tau_proto::AgentStandaloneCompactionStarted {
-                compact_prompt_id,
-                operation: tau_proto::PromptOperation::StandaloneCompaction,
-                agent_id: target_public_id,
-                transaction_id,
-                cut,
-                resume_through,
-                model: accepted.request.model.clone(),
-                originator,
-                supersedes,
-                trigger,
-            });
-        if ui_request {
-            self.publish_for_agent(target_cid, event);
-        } else {
-            self.publish_owed_compaction_fact(target_cid, current_head, event);
-        }
-        true
-    }
-
     pub(super) fn fail_accepted_manual_compaction(
         &mut self,
         target_cid: &AgentId,
@@ -1412,65 +1157,6 @@ impl Harness {
                     .remove(public_id.as_str());
             }
         }
-    }
-
-    /// Inserts one automatic standalone compaction boundary before inference
-    /// when the last accepted context usage reaches the role/model threshold.
-    pub(crate) fn schedule_standalone_auto_compaction(&mut self, cid: &AgentId) -> bool {
-        self.schedule_standalone_auto_compaction_for_activation(cid, false)
-    }
-
-    /// Schedule compaction while preserving any already committed activation.
-    pub(super) fn schedule_standalone_auto_compaction_for_activation(
-        &mut self,
-        cid: &AgentId,
-        committed_activation: bool,
-    ) -> bool {
-        let owed = self
-            .agent_runtime
-            .agent_registry
-            .agents
-            .get(cid)
-            .and_then(|agent| agent.identity.agent_id.as_deref())
-            .and_then(|agent_id| self.session_runtime.agent_store.agent(agent_id))
-            .and_then(tau_core::AgentTree::standalone_compaction_recovery);
-        if let Some(tau_core::StandaloneCompactionRecovery::AwaitingAutomaticStart {
-            decision,
-            cut,
-            finish_committed: true,
-        }) = owed.clone()
-        {
-            self.start_eager_automatic_compaction(cid, decision, cut);
-            return true;
-        }
-        if matches!(
-            owed,
-            Some(tau_core::StandaloneCompactionRecovery::AwaitingAutomaticStart { .. })
-        ) {
-            return true;
-        }
-        if self
-            .prompt_coordination
-            .compaction_runtime
-            .accepted_manual_tools
-            .values()
-            .any(|accepted| {
-                accepted.request.is_ui_request()
-                    && self
-                        .runtime_agent_id_for_target_agent(Some(
-                            accepted.request.target_agent_id.as_str(),
-                        ))
-                        .as_ref()
-                        == Some(cid)
-            })
-        {
-            return self.try_start_queued_ui_compaction_at_activation(cid, committed_activation);
-        }
-        self.schedule_standalone_auto_compaction_at(
-            cid,
-            committed_activation,
-            path_tau_config_settings::ContextPolicyPoint::BeforeInference,
-        )
     }
 
     /// Resolve one coalesced eager decision at the final canonical terminal
@@ -2481,12 +2167,7 @@ impl Harness {
                     .get_mut(&key)
             {
                 accepted.awaiting_restore_discovery = false;
-                let committed_activation = self.has_selected_committed_activation(&cid);
-                self.start_accepted_manual_compaction_at_activation(
-                    &cid,
-                    &key,
-                    committed_activation,
-                );
+                self.try_start_queued_ui_compaction(&cid);
             }
         }
         self.drain_publish_idle_dispatches();

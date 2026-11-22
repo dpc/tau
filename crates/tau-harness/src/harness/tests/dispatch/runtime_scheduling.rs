@@ -1684,9 +1684,9 @@ fn reverse_agent_context_readiness_dispatches_each_obligation_once() {
         &events,
         &ready_agent_id,
         ready_obligation
-            .activation_through
+            .activation_through()
             .expect("ready activation watermark"),
-        ready_obligation.activation_cut,
+        ready_obligation.activation_cut(),
         ExpectedProviderSubmission::Pending,
     );
     assert_inference_dispatch_owner(
@@ -1703,10 +1703,13 @@ fn reverse_agent_context_readiness_dispatches_each_obligation_once() {
     let retained = &h.runtime_io.publication.idle_dispatches[0];
     assert_eq!(retained.cid, retained_cid);
     assert_eq!(
-        retained.activation_through,
-        retained_obligation.activation_through
+        retained.activation_through(),
+        retained_obligation.activation_through()
     );
-    assert_eq!(retained.activation_cut, retained_obligation.activation_cut);
+    assert_eq!(
+        retained.activation_cut(),
+        retained_obligation.activation_cut()
+    );
     assert_eq!(
         retained.obligation.is_committed(),
         retained_obligation.obligation.is_committed()
@@ -1719,10 +1722,13 @@ fn reverse_agent_context_readiness_dispatches_each_obligation_once() {
     let retained = &h.runtime_io.publication.idle_dispatches[0];
     assert_eq!(retained.cid, retained_cid);
     assert_eq!(
-        retained.activation_through,
-        retained_obligation.activation_through
+        retained.activation_through(),
+        retained_obligation.activation_through()
     );
-    assert_eq!(retained.activation_cut, retained_obligation.activation_cut);
+    assert_eq!(
+        retained.activation_cut(),
+        retained_obligation.activation_cut()
+    );
     assert_eq!(
         retained.obligation.is_committed(),
         retained_obligation.obligation.is_committed()
@@ -1771,9 +1777,9 @@ fn reverse_agent_context_readiness_dispatches_each_obligation_once() {
         &events,
         &retained_agent_id,
         retained_obligation
-            .activation_through
+            .activation_through()
             .expect("retained activation watermark"),
-        retained_obligation.activation_cut,
+        retained_obligation.activation_cut(),
         ExpectedProviderSubmission::Pending,
     );
     assert_inference_dispatch_owner(
@@ -1868,11 +1874,11 @@ fn blocked_deferred_dispatch_does_not_head_of_line_block_other_agent() {
         owner: path_crate_agent::InferenceCheckpointOwner::Inference,
         agent_prompt_id: test_agent_prompt_id("ap-blocked-uncertain"),
         through: blocked_obligation
-            .activation_through
+            .activation_through()
             .expect("blocked activation watermark"),
         model: Some("test/model".into()),
         operation: Some(tau_proto::PromptOperation::Inference),
-        activation_cut: blocked_obligation.activation_cut,
+        activation_cut: blocked_obligation.activation_cut(),
     };
 
     h.drain_publish_idle_dispatches();
@@ -1905,12 +1911,12 @@ fn blocked_deferred_dispatch_does_not_head_of_line_block_other_agent() {
             runnable_checkpoint.through
         ),
         runnable_obligation
-            .activation_through
+            .activation_through()
             .expect("runnable activation watermark")
     );
     assert_eq!(
         Some(runnable_checkpoint.activation_cut),
-        runnable_obligation.activation_cut
+        runnable_obligation.activation_cut()
     );
     assert_eq!(runnable_checkpoint.model, "test/model".into());
     assert_eq!(
@@ -1975,12 +1981,12 @@ fn blocked_deferred_dispatch_does_not_head_of_line_block_other_agent() {
             blocked_checkpoints[0].through
         ),
         blocked_obligation
-            .activation_through
+            .activation_through()
             .expect("blocked activation watermark")
     );
     assert_eq!(
         Some(blocked_checkpoints[0].activation_cut),
-        blocked_obligation.activation_cut
+        blocked_obligation.activation_cut()
     );
     assert!(events.iter().any(|event| matches!(
         event,
@@ -2075,13 +2081,12 @@ fn render_failed_deferred_dispatch_does_not_block_other_agent() {
     let retained = &h.runtime_io.publication.idle_dispatches[0];
     assert_eq!(retained.cid, retained_obligation.cid);
     assert_eq!(
-        retained.activation_through,
-        retained_obligation.activation_through
+        retained.activation_through(),
+        retained_obligation.activation_through()
     );
-    assert_eq!(retained.activation_cut, retained_obligation.activation_cut);
     assert_eq!(
-        retained.activation_source_seq,
-        retained_obligation.activation_source_seq
+        retained.activation_cut(),
+        retained_obligation.activation_cut()
     );
     assert_eq!(retained.obligation, retained_obligation.obligation);
     assert_eq!(
@@ -2107,13 +2112,12 @@ fn render_failed_deferred_dispatch_does_not_block_other_agent() {
     let retained = &h.runtime_io.publication.idle_dispatches[0];
     assert_eq!(retained.cid, retained_obligation.cid);
     assert_eq!(
-        retained.activation_through,
-        retained_obligation.activation_through
+        retained.activation_through(),
+        retained_obligation.activation_through()
     );
-    assert_eq!(retained.activation_cut, retained_obligation.activation_cut);
     assert_eq!(
-        retained.activation_source_seq,
-        retained_obligation.activation_source_seq
+        retained.activation_cut(),
+        retained_obligation.activation_cut()
     );
     assert_eq!(retained.obligation, retained_obligation.obligation);
 
@@ -2979,10 +2983,7 @@ fn deferred_dispatch_waits_for_open_foreground_round_to_finish() {
         .count();
     h.runtime_io.publication.idle_dispatches.push_back(
         path_crate_harness::interception::DeferredPromptDispatch {
-            activation_source_seq: None,
             cid: cid.clone(),
-            activation_cut: None,
-            activation_through: None,
             obligation: DeferredActivationObligation::OrdinaryPublishIdle,
         },
     );

@@ -443,18 +443,21 @@ impl Harness {
 
     /// Advances only the exact agents whose admission-rejected activations
     /// became capacity-ready.
-    pub(super) fn try_advance_capacity_rejected_agents(&mut self, agents: &HashSet<AgentId>) {
-        self.try_advance_queue_for(Some(agents));
+    pub(super) fn try_advance_capacity_rejected_agents(
+        &mut self,
+        agents: &HashSet<AgentId>,
+    ) -> Option<AgentId> {
+        self.try_advance_queue_for(Some(agents))
     }
 
-    fn try_advance_queue_for(&mut self, allowed: Option<&HashSet<AgentId>>) {
+    fn try_advance_queue_for(&mut self, allowed: Option<&HashSet<AgentId>>) -> Option<AgentId> {
         self.seal_provisional_tool_rounds_at(Instant::now());
         self.refresh_compaction_failure_pauses();
         if !self.session_runtime.turn_state.is_idle()
             || !self.extensions_all_ready()
             || self.extensions.pending_connects != 0
         {
-            return;
+            return None;
         }
         self.try_publish_ready_uncertain_supersessions();
         let mut deferred_agents = HashSet::new();
@@ -476,7 +479,7 @@ impl Harness {
                 && !has_captured_output_length_owner
             {
                 self.reject_runnable_activations_without_provider_models(allowed);
-                return;
+                return None;
             }
             let mut materialization_timing = PrecheckpointMaterializationTiming::enabled();
             let selection_started = materialization_timing.as_ref().map(|_| Instant::now());
@@ -507,7 +510,7 @@ impl Harness {
                 // `initialized_sessions` entry; treat as a re-init.
                 // Init is global, so stop draining until it completes.
                 self.start_session_init(session_id, tau_proto::SessionStartReason::Initial);
-                return;
+                return None;
             }
 
             let has_ready_initial_prompt = selected.initial_prompt_correlation.is_some();
@@ -577,9 +580,22 @@ impl Harness {
                         timing.set_preflight(started.elapsed());
                     }
                 }
-                if !output_length_owner_ready && self.schedule_standalone_auto_compaction(&agent_id)
-                {
-                    continue;
+                if !output_length_owner_ready {
+                    use super::provider_closed_boundary::BoundaryOutcome;
+                    match self.arbitrate_inference_boundary(&agent_id, before_discovery) {
+                        BoundaryOutcome::Ordinary
+                        | BoundaryOutcome::NoRequest
+                        | BoundaryOutcome::TerminalCommitted => {}
+                        BoundaryOutcome::Blocked(_)
+                        | BoundaryOutcome::TerminalPending
+                        | BoundaryOutcome::StartSubmitted => {
+                            if allowed.is_some() {
+                                return Some(agent_id);
+                            }
+                            deferred_agents.insert(agent_id);
+                            continue;
+                        }
+                    }
                 }
                 if let Some(activation_class) = selected_wakes
                     .as_ref()
@@ -589,25 +605,33 @@ impl Harness {
                     agent.turn.lifecycle_notification_only_turn = activation_class
                         == path_crate_agent::AgentMessageActivationClass::IsolatedWatchNotification;
                 }
-                let captured_activation_cut = self
-                    .agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(&agent_id)
-                    .and_then(|agent| {
-                        let durable_agent_id = agent.identity.agent_id.as_deref()?;
-                        agent
-                            .identity
-                            .head
-                            .and_then(|head| {
-                                self.session_runtime
-                                    .agent_store
-                                    .agent(durable_agent_id)?
-                                    .node(head)
+                // Without an actual new fold the retry still owns the original
+                // checkpoint's cut, even when passive context follows its
+                // source.
+                let captured_activation_cut = capacity_retry_owner
+                    .as_ref()
+                    .filter(|owner| self.selected_head_for_agent(&agent_id) == Some(owner.through))
+                    .map(|owner| owner.activation_cut)
+                    .or_else(|| {
+                        self.agent_runtime
+                            .agent_registry
+                            .agents
+                            .get(&agent_id)
+                            .and_then(|agent| {
+                                let durable_agent_id = agent.identity.agent_id.as_deref()?;
+                                agent
+                                    .identity
+                                    .head
+                                    .and_then(|head| {
+                                        self.session_runtime
+                                            .agent_store
+                                            .agent(durable_agent_id)?
+                                            .node(head)
+                                    })
+                                    .and_then(|node| node.parent_id)
+                                    .map(tau_proto::AgentHead::Node)
+                                    .or(Some(tau_proto::AgentHead::Root))
                             })
-                            .and_then(|node| node.parent_id)
-                            .map(tau_proto::AgentHead::Node)
-                            .or(Some(tau_proto::AgentHead::Root))
                     });
                 let selection = match self.select_inference_dispatch_with_wake_view(
                     &agent_id,
@@ -628,7 +652,7 @@ impl Harness {
                             &agent_id,
                             tau_proto::AgentStartFailure::DispatchRejected,
                         );
-                        return;
+                        return None;
                     }
                     Err(InferenceDispatchSelectionError::OutputLengthBranchInvalid) => {
                         self.cancel_provider_retry(&agent_id, None);
@@ -638,14 +662,14 @@ impl Harness {
                             tau_proto::AgentStartFailure::DispatchRejected,
                         );
                         self.repair_dormant_output_length_lineage(&agent_id);
-                        return;
+                        return None;
                     }
                     Err(InferenceDispatchSelectionError::MissingActivationCut) => {
                         self.fail_start_dispatch_for_agent(
                             &agent_id,
                             tau_proto::AgentStartFailure::DispatchRejected,
                         );
-                        return;
+                        return None;
                     }
                 };
                 self.record_durable_agent_session_activity(&agent_id, false);
@@ -709,7 +733,7 @@ impl Harness {
                         .capacity_rejected_activations
                         .contains_key(&agent_id)
                 {
-                    return;
+                    return Some(agent_id);
                 }
                 continue;
             }
@@ -753,6 +777,7 @@ impl Harness {
                 self.set_agent_turn_state(&agent_id, AgentTurnState::Idle);
             }
         }
+        None
     }
 
     /// Activate exact replay occurrences after restore installed all runtime
@@ -987,7 +1012,7 @@ impl Harness {
                     conv.dispatch.activation_dispatch,
                     crate::agent::ActivationDispatchState::None
                 )
-                || self.has_deferred_prompt_dispatch_for(agent_id)
+                || self.publication_blocks_queue_selection(agent_id, allowed.is_some())
                 || self.agent_has_open_foreground_tool_round(agent_id)
             {
                 continue;
@@ -1077,6 +1102,23 @@ impl Harness {
                 )
             },
         )
+    }
+
+    /// A validated capacity re-plan may fold new input ahead of the selected
+    /// debt. Leave its queue entries intact until a successor actually commits.
+    fn publication_blocks_queue_selection(&self, cid: &AgentId, capacity_retry: bool) -> bool {
+        if capacity_retry
+            && self
+                .runtime_io
+                .publication
+                .capacity_rejected_activations
+                .get(cid)
+                .is_some_and(|owner| self.capacity_rejected_activation_is_current(cid, owner))
+        {
+            self.has_ordinary_prompt_successor(cid) || self.manual_fact_blocks_capacity_retry(cid)
+        } else {
+            self.has_deferred_prompt_dispatch_for(cid)
+        }
     }
 
     /// Clones only the winner and resolves its deferred selected-wake probe.

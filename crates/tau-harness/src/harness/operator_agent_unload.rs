@@ -255,7 +255,7 @@ impl Harness {
             || self
                 .prompt_coordination
                 .compaction_runtime
-                .rejected_ui_starts
+                .rejected_ui_boundary_facts
                 .contains_key(cid)
             || self
                 .prompt_coordination

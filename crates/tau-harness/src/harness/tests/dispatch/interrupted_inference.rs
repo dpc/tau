@@ -667,10 +667,66 @@ fn restored_tool_projection_waits_for_retained_terminal_commit() {
 /// admission preserves one turn, while cancellation settles it without work.
 #[test]
 fn closed_tool_successor_retries_admission_and_respects_cancellation() {
-    for cancel in [false, true] {
+    enum Resolution {
+        Retry,
+        Cancel,
+        ManualCompact,
+        RejectManual,
+    }
+    for resolution in [
+        Resolution::Retry,
+        Resolution::Cancel,
+        Resolution::ManualCompact,
+        Resolution::RejectManual,
+    ] {
         let td = TempDir::new().expect("tempdir");
         let state = td.path().join("state");
-        let (source, _) = completed_tool_round_cut(&state);
+        let (source, cut) = completed_tool_round_cut(&state);
+        let closed = tau_proto::AgentHead::Node(
+            tau_core::AgentTree::try_from_events(source.agent_id.clone(), &cut)
+                .expect("replay closed round")
+                .head()
+                .expect("closed head"),
+        );
+        let sibling = {
+            let mut store = tau_core::AgentStore::open_fixture(state.join("agents"))
+                .expect("open stopped agent store");
+            store
+                .append_agent_event_at(
+                    source.agent_id.as_str(),
+                    None,
+                    tau_core::AgentEventParent::Root,
+                    Event::AgentUserMessageInjected(tau_proto::AgentUserMessageInjected {
+                        agent_id: source.agent_id.clone(),
+                        inference_activation: true,
+                        text: "sibling activation".into(),
+                        message_class: tau_proto::PromptMessageClass::User,
+                        discovery_context: None,
+                    }),
+                    tau_proto::UnixMicros::now(),
+                )
+                .expect("commit sibling activation");
+            let sibling = tau_proto::AgentHead::Node(
+                store
+                    .agent(source.agent_id.as_str())
+                    .expect("loaded agent")
+                    .head()
+                    .expect("sibling head"),
+            );
+            store
+                .append_agent_event_at(
+                    source.agent_id.as_str(),
+                    None,
+                    tau_core::AgentEventParent::InheritHead,
+                    Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                        agent_id: source.agent_id.clone(),
+                        head: closed,
+                    }),
+                    tau_proto::UnixMicros::now(),
+                )
+                .expect("reselect closed round");
+            sibling
+        };
         let mut h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
             "s1",
             &state,
@@ -711,7 +767,55 @@ fn closed_tool_successor_retries_admission_and_respects_cancellation() {
                 .pending_tool_round_continuation()
                 .is_some()
         );
-        if cancel {
+        let source_cut = h
+            .session_runtime
+            .agent_store
+            .agent(source.agent_id.as_str())
+            .expect("tree")
+            .pending_tool_round_continuation()
+            .expect("unclaimed round")
+            .activation_cut;
+        assert_eq!(
+            h.runtime_io.publication.capacity_rejected_activations[&cid].activation_cut,
+            source_cut
+        );
+        let next_id = h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .next_prompt_index;
+        h.drain_publish_idle_dispatches();
+        assert_eq!(
+            next_id,
+            h.agent_runtime.agent_registry.agents[&cid]
+                .dispatch
+                .next_prompt_index,
+            "rechecks during Full cannot spend a speculative prompt id"
+        );
+        if matches!(resolution, Resolution::RejectManual) {
+            reject_manual_while_checkpoint_waits(&mut h, &cid, &source.agent_id);
+        } else if matches!(resolution, Resolution::ManualCompact) {
+            enable_remote_compaction_for_test_model(&mut h);
+            h.provider_runtime
+                .model_info
+                .get_mut(&"test/model".into())
+                .expect("model")
+                .supports_standalone_compaction = true;
+            h.handle_compact_request(
+                crate::harness::harness_connection_id(),
+                test_session_id("s1"),
+                Some(source.agent_id.as_str()),
+            );
+            assert!(
+                !h.runtime_io
+                    .publication
+                    .capacity_rejected_activations
+                    .contains_key(&cid)
+            );
+            let compact = read_nth_prompt_created(&h, 0);
+            h.handle_provider_response_finished(
+                strict_fake_compact_response(&compact).expect("valid compact request"),
+            )
+            .expect("complete manual compact");
+        } else if matches!(resolution, Resolution::Cancel) {
             h.handle_cancel_prompt(
                 crate::harness::harness_connection_id(),
                 &tau_proto::UiCancelPrompt {
@@ -721,6 +825,37 @@ fn closed_tool_successor_retries_admission_and_respects_cancellation() {
                 },
             );
         } else {
+            // A single edge may run fresh-input preflight or the idle scan,
+            // never both against the same rejected owner. Make the first retry
+            // hit Full synchronously, then genuinely release capacity below.
+            h.runtime_io
+                .publication
+                .interceptors
+                .remove_connection(&crate::test_connection_id("closed-round-interceptor"));
+            // The fresh-input path records session activity before submitting
+            // its checkpoint.
+            reject_semantic_admissions(&h, 2);
+            h.retry_capacity_rejected_activations();
+            assert!(
+                h.runtime_io
+                    .publication
+                    .capacity_rejected_activations
+                    .contains_key(&cid)
+            );
+            assert_eq!(
+                h.runtime_io.publication.capacity_rejected_activations[&cid].activation_cut,
+                source_cut
+            );
+            assert_eq!(
+                h.agent_runtime.agent_registry.agents[&cid]
+                    .dispatch
+                    .next_prompt_index,
+                next_id + 1
+            );
+            assert_eq!(
+                event_log_count(&h, |event| matches!(event, Event::AgentPromptCreated(_))),
+                0
+            );
             h.session_runtime
                 .persistence_owner
                 .as_ref()
@@ -748,8 +883,22 @@ fn closed_tool_successor_retries_admission_and_respects_cancellation() {
                 .iter()
                 .filter(|e| matches!(e, Event::AgentPromptCreated(_)))
                 .count(),
-            usize::from(!cancel)
+            match resolution {
+                Resolution::Retry | Resolution::RejectManual => 1,
+                Resolution::ManualCompact => 2,
+                Resolution::Cancel => 0,
+            }
         );
+        if !matches!(resolution, Resolution::Cancel) {
+            assert!(
+                h.runtime_io
+                    .publication
+                    .idle_dispatches
+                    .iter()
+                    .any(|entry| entry.cid == cid && entry.activation_through() == Some(sibling)),
+                "retry must retain the unrelated sibling activation"
+            );
+        }
         assert!(!h.has_pending_response_continuation(&cid));
         assert!(!event_log_contains_any_source(&h, |event| matches!(
             event,
@@ -757,6 +906,88 @@ fn closed_tool_successor_retries_admission_and_respects_cancellation() {
         )));
         h.shutdown().expect("shutdown");
     }
+}
+
+/// One capacity signal must survive an intercepted pre-start terminal when
+/// both that terminal and its ordinary contender previously hit Full.
+fn reject_manual_while_checkpoint_waits(h: &mut Harness, cid: &AgentId, id: &tau_proto::AgentId) {
+    let interceptor = crate::test_connection_id("closed-round-interceptor");
+    // Do not inject unrelated extension progress while arranging this capacity
+    // cut.
+    h.runtime_io
+        .publication
+        .interceptors
+        .replace_for_connection(
+            &interceptor,
+            crate::test_extension_name("closed-round-interceptor"),
+            vec![
+                tau_proto::EventSelector::Exact(
+                    tau_proto::EventName::AGENT_MANUAL_COMPACTION_REQUESTED,
+                ),
+                tau_proto::EventSelector::Exact(
+                    tau_proto::EventName::AGENT_MANUAL_COMPACTION_REQUEST_FAILED,
+                ),
+            ],
+            tau_proto::InterceptionPriority::new(0),
+        );
+    let pass = |h: &mut Harness| {
+        h.handle_intercept_reply(
+            &interceptor,
+            tau_proto::InterceptReply {
+                action: tau_proto::InterceptAction::Pass(None),
+            },
+        )
+        .expect("pass parked UI publication")
+    };
+    enable_remote_compaction_for_test_model(h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = true;
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        test_session_id("s1"),
+        Some(id.as_str()),
+    );
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = false;
+    pass(h); // acceptance commits; failure parks
+    reject_next_semantic_admission(h);
+    pass(h);
+    assert!(
+        h.prompt_coordination
+            .compaction_runtime
+            .rejected_ui_boundary_facts
+            .contains_key(cid)
+    );
+    assert!(
+        h.runtime_io
+            .publication
+            .capacity_rejected_activations
+            .contains_key(cid)
+    );
+    h.handle_publication_capacity_ready();
+    pass(h); // release only the intercepted terminal, without another capacity signal
+    assert_eq!(
+        event_log_count(h, |event| matches!(
+            event,
+            Event::AgentManualCompactionRequestFailed(_)
+        )),
+        1
+    );
+    let wake = h.runtime_io.rx.try_iter().find(|event|matches!(event,HarnessEvent::Command(HarnessCommand::RecheckReleasedCheckpoint {cid:target,..}) if target == cid)).expect("terminal releases exact waiting checkpoint");
+    h.handle_runtime_event(wake, &mut 0)
+        .expect("resume without external input");
+    assert!(
+        !h.runtime_io
+            .publication
+            .capacity_rejected_activations
+            .contains_key(cid)
+    );
 }
 
 /// Seeds a closed send-tool round, then interrupts the next ordinary sampling.

@@ -2233,7 +2233,7 @@ impl Harness {
                         .keys()
                         .any(|key| key.belongs_to(agent_id))
                     && !compaction.pending_ui_after_wait.contains_key(cid)
-                    && !compaction.rejected_ui_starts.contains_key(cid)
+                    && !compaction.rejected_ui_boundary_facts.contains_key(cid)
             });
         if !eligible {
             return false;
@@ -2694,19 +2694,6 @@ impl Harness {
                 .cloned()
                 .map(tau_core::PersistedEventSource::Connection),
         };
-        let activation_next_prompt_index_before_append =
-            if let Event::AgentInferenceDispatchStarted(started) = &event {
-                self.runtime_agent_id_for_target_agent(Some(started.agent_id.as_str()))
-                    .and_then(|cid| {
-                        self.agent_runtime
-                            .agent_registry
-                            .agents
-                            .get(&cid)
-                            .map(|agent| (cid, agent.dispatch.next_prompt_index))
-                    })
-            } else {
-                None
-            };
         if let Some((cid, agent_prompt_id)) = sync_head_for.as_ref().and_then(|sync| {
             sync.completion().and_then(|completion| match completion {
                 AgentPublishCompletion::UncertainSupersession {
@@ -2776,9 +2763,6 @@ impl Harness {
                         tau_core::PersistenceAdmissionError::Full
                     ))
                 );
-                let rejected_activation_index = capacity_full
-                    .then_some(activation_next_prompt_index_before_append)
-                    .flatten();
                 if let Event::AgentTimerPresetsApplied(applied) = &event {
                     self.session_runtime.publishing_timer_presets = false;
                     self.session_runtime.retry_timer_presets = capacity_full;
@@ -2804,7 +2788,7 @@ impl Harness {
                     self.retain_capacity_rejected_discovery_install(&event);
                 }
                 self.rollback_rejected_ui_compaction_acceptance(&event);
-                self.retain_rejected_ui_compaction_start(&event);
+                self.retain_rejected_ui_boundary_fact(&event);
                 self.clear_rejected_eager_compaction_start(&event);
                 self.rollback_failed_wait_compaction_terminal(&event);
                 self.retain_rejected_agent_publish(
@@ -2875,16 +2859,6 @@ impl Harness {
                 }
                 if let Some(completion) = watch_retirement.as_ref() {
                     self.finish_watch_retirement_delivery(completion, false);
-                }
-                if let Some((cid, next_prompt_index)) = rejected_activation_index
-                    && self
-                        .runtime_io
-                        .publication
-                        .capacity_rejected_activations
-                        .contains_key(&cid)
-                    && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
-                {
-                    agent.dispatch.next_prompt_index = next_prompt_index;
                 }
                 if let Some(owner) = start_owner.take() {
                     if matches!(&event, Event::AgentStartFailed(_))

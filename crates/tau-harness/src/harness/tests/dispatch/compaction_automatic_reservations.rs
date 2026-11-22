@@ -245,7 +245,7 @@ fn automatic_reservation_sequence(cut: &str, canceled: bool, ordinary_first: boo
     assert!(
         !h.prompt_coordination
             .compaction_runtime
-            .rejected_ui_starts
+            .rejected_ui_boundary_facts
             .contains_key(&cid)
     );
     let records = h

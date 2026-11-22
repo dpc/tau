@@ -5894,7 +5894,10 @@ fn busy_ui_compaction_queues_and_claims_once_at_idle_boundary() {
     );
 
     h.set_agent_turn_state(&cid, AgentTurnState::Idle);
-    assert!(h.try_start_queued_ui_compaction(&cid));
+    assert_eq!(
+        h.try_start_queued_ui_compaction(&cid),
+        crate::harness::provider_closed_boundary::BoundaryOutcome::StartSubmitted
+    );
     assert_eq!(
         event_log_events(&h)
             .iter()
@@ -5909,7 +5912,10 @@ fn busy_ui_compaction_queues_and_claims_once_at_idle_boundary() {
             .count(),
         1
     );
-    assert!(!h.try_start_queued_ui_compaction(&cid));
+    assert_eq!(
+        h.try_start_queued_ui_compaction(&cid),
+        crate::harness::provider_closed_boundary::BoundaryOutcome::NoRequest
+    );
 }
 
 /// Manual compaction may claim the sole installed input wait, but it must first

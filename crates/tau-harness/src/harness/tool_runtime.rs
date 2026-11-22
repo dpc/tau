@@ -1401,7 +1401,7 @@ impl Harness {
             // until the whole publish chain drains. Waiting for only
             // one user-message commit is not enough when several
             // steered prompts are queued behind one interceptor.
-            self.dispatch_activation_after_publish_idle(cid);
+            self.dispatch_after_tool_boundary(cid);
         }
     }
 

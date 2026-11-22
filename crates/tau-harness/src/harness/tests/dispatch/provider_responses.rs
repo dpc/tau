@@ -2171,7 +2171,7 @@ fn retained_manual_compaction_start_while_human_ui_stale_is_parked_wins() {
     ));
     h.prompt_coordination
         .compaction_runtime
-        .rejected_ui_starts
+        .rejected_ui_boundary_facts
         .insert(
             cid.clone(),
             Event::AgentStandaloneCompactionStarted(tau_proto::AgentStandaloneCompactionStarted {
@@ -2224,7 +2224,7 @@ fn retained_manual_compaction_start_while_human_ui_stale_is_parked_wins() {
     assert!(
         !h.prompt_coordination
             .compaction_runtime
-            .rejected_ui_starts
+            .rejected_ui_boundary_facts
             .is_empty(),
         "retained manual start keeps target authority"
     );

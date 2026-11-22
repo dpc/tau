@@ -359,17 +359,18 @@ fn queue_prompt_during_manual_compaction_resumes_tool_continuation() {
 /// overtake an already accepted UI compaction.
 #[test]
 fn queued_manual_compaction_precedes_deferred_tool_continuation() {
-    check_deferred_tool_continuation(false);
+    check_deferred_tool_continuation(false, true);
+    check_deferred_tool_continuation(false, false);
 }
 
 /// A navigation committed behind the tool result must not dispatch its
 /// continuation on the newly selected branch.
 #[test]
 fn deferred_tool_continuation_remains_on_its_own_branch() {
-    check_deferred_tool_continuation(true);
+    check_deferred_tool_continuation(true, true);
 }
 
-fn check_deferred_tool_continuation(rewind: bool) {
+fn check_deferred_tool_continuation(rewind: bool, intercept: bool) {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     enable_remote_compaction_for_test_model(&mut h);
@@ -390,18 +391,19 @@ fn check_deferred_tool_continuation(rewind: bool) {
     h.tool_routing
         .registry
         .register(&tool, shared_test_tool_spec("do_work"));
-    connect_test_tool(&mut h, "tool-interceptor");
-    h.handle_extension_event(
-        "tool-interceptor",
-        TestProtocolItem::Message(TestMessage::Intercept(tau_proto::Intercept {
-            selectors: vec![tau_proto::EventSelector::Exact(
-                tau_proto::EventName::PROVIDER_TOOL_RESULT,
-            )],
-            priority: tau_proto::InterceptionPriority::new(0),
-        })),
-    )
-    .expect("register interceptor");
-
+    if intercept {
+        connect_test_tool(&mut h, "tool-interceptor");
+        h.handle_extension_event(
+            "tool-interceptor",
+            TestProtocolItem::Message(TestMessage::Intercept(tau_proto::Intercept {
+                selectors: vec![tau_proto::EventSelector::Exact(
+                    tau_proto::EventName::PROVIDER_TOOL_RESULT,
+                )],
+                priority: tau_proto::InterceptionPriority::new(0),
+            })),
+        )
+        .expect("register interceptor");
+    }
     queue(&mut h, &id, "start work");
     let first = read_nth_prompt_created(&h, 0);
     h.handle_provider_response_finished(provider_tool_response(
@@ -421,29 +423,30 @@ fn check_deferred_tool_continuation(rewind: bool) {
         Event::ToolResultReported(final_tool_result("work", "do_work", "finished")),
     )
     .expect("report foreground tool result");
-    assert!(h.runtime_io.publication.pending_intercept.is_some());
-    assert_eq!(tool_result_count(&h, "work"), 0);
-    let deferred_before = h.runtime_io.publication.deferred.len();
-    if rewind {
-        h.publish_for_agent(
-            &cid,
-            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
-                agent_id: id.clone(),
-                head: tau_proto::AgentHead::Root,
-            }),
-        );
-    } else {
-        h.emit_info("unrelated deferred publication");
+    if intercept {
+        assert!(h.runtime_io.publication.pending_intercept.is_some());
+        assert_eq!(tool_result_count(&h, "work"), 0);
+        let deferred_before = h.runtime_io.publication.deferred.len();
+        if rewind {
+            h.publish_for_agent(
+                &cid,
+                Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                    agent_id: id.clone(),
+                    head: tau_proto::AgentHead::Root,
+                }),
+            );
+        } else {
+            h.emit_info("unrelated deferred publication");
+        }
+        assert_eq!(h.runtime_io.publication.deferred.len(), deferred_before + 1);
+        h.handle_extension_event(
+            "tool-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(tau_proto::InterceptReply {
+                action: tau_proto::InterceptAction::Pass(None),
+            })),
+        )
+        .expect("pass foreground tool result");
     }
-    assert_eq!(h.runtime_io.publication.deferred.len(), deferred_before + 1);
-    h.handle_extension_event(
-        "tool-interceptor",
-        TestProtocolItem::Message(TestMessage::InterceptReply(tau_proto::InterceptReply {
-            action: tau_proto::InterceptAction::Pass(None),
-        })),
-    )
-    .expect("pass foreground tool result");
-
     let events = event_log_events(&h);
     let result = events
         .iter()
@@ -483,6 +486,11 @@ fn check_deferred_tool_continuation(rewind: bool) {
         2,
         "no ordinary successor while compaction owns the boundary"
     );
+    let started = starts[0].1;
+    assert_eq!(started.model, first.model);
+    assert_eq!(Some(started.cut), started.resume_through);
+    assert_eq!(Some(started.cut), h.selected_head_for_agent(&cid));
+    queue(&mut h, &id, "input during manual compaction");
     h.handle_provider_response_finished(
         strict_fake_compact_response(&compact).expect("valid compact request"),
     )
@@ -495,6 +503,42 @@ fn check_deferred_tool_continuation(rewind: bool) {
     assert_eq!(
         event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
         3
+    );
+    let events = event_log_events(&h);
+    let checkpoints: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::AgentInferenceDispatchStarted(checkpoint) => Some(checkpoint),
+            _ => None,
+        })
+        .collect();
+    let [initial, successor] = checkpoints.as_slice() else {
+        panic!("expected two checkpoints: {checkpoints:?}")
+    };
+    assert_eq!(initial.model, successor.model);
+    assert_eq!(
+        successor.transaction_id.as_ref(),
+        Some(&started.transaction_id)
+    );
+    let turns: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::AgentPromptStarted(prompt)
+                if prompt.agent_prompt_id == initial.agent_prompt_id
+                    || prompt.agent_prompt_id == successor.agent_prompt_id =>
+            {
+                Some(prompt.outer_turn_id.as_ref())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(matches!(turns.as_slice(), [Some(first),Some(next)] if first == next));
+    assert_eq!(
+        event_log_count(
+            &h,
+            |event| matches!(event, Event::AgentPromptSteered(steer) if steer.text == "input during manual compaction")
+        ),
+        1
     );
 }
 

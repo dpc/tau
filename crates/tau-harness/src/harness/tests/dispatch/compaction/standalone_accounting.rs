@@ -889,7 +889,7 @@ fn manual_compact_capacity_recovery_retries_retained_start_once() {
     assert!(
         h.prompt_coordination
             .compaction_runtime
-            .rejected_ui_starts
+            .rejected_ui_boundary_facts
             .contains_key(&cid),
         "manual start retained after semantic admission Full"
     );
@@ -920,7 +920,7 @@ fn manual_compact_capacity_recovery_retries_retained_start_once() {
     assert!(
         h.prompt_coordination
             .compaction_runtime
-            .rejected_ui_starts
+            .rejected_ui_boundary_facts
             .is_empty(),
         "the capacity wake consumes the retained manual start"
     );

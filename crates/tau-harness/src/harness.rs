@@ -1747,6 +1747,7 @@ mod prompt_materialization_timing_tests;
 mod prompt_runtime_state;
 mod provider_attempt_admission;
 mod provider_attempt_failure;
+mod provider_closed_boundary;
 #[cfg(test)]
 mod provider_report_ownership;
 mod provider_response;

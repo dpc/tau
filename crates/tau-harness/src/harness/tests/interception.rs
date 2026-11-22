@@ -3914,7 +3914,7 @@ fn completion_steer_cannot_steal_queued_activation_ownership() {
         .expect("independent activation node");
     assert_eq!(h.runtime_io.publication.idle_dispatches.len(), 1);
     assert_eq!(
-        h.runtime_io.publication.idle_dispatches[0].activation_through,
+        h.runtime_io.publication.idle_dispatches[0].activation_through(),
         Some(tau_proto::AgentHead::Node(independent_node))
     );
 }

@@ -2096,8 +2096,39 @@ fn quiet_standalone_provider_harness_for_with_start_reason_storage_mode_and_hook
     storage_mode: crate::HarnessStorageMode,
     before_session_init: Option<crate::harness::BeforeSessionInitHook>,
 ) -> Result<Harness, HarnessError> {
-    fn quiet_provider_runner(r: UnixStream, w: UnixStream) -> Result<(), String> {
-        fn inner(r: UnixStream, w: UnixStream) -> Result<(), Box<dyn std::error::Error>> {
+    standalone_harness_with_catalog(
+        session_id,
+        state_dir,
+        start_reason,
+        storage_mode,
+        before_session_init,
+        StandaloneTestCatalog::Present,
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StandaloneTestCatalog {
+    Present,
+    Absent,
+    Removed,
+}
+
+fn standalone_harness_with_catalog(
+    session_id: &str,
+    state_dir: impl Into<PathBuf>,
+    start_reason: tau_proto::SessionStartReason,
+    storage_mode: crate::HarnessStorageMode,
+    before_session_init: Option<crate::harness::BeforeSessionInitHook>,
+    catalog: StandaloneTestCatalog,
+) -> Result<Harness, HarnessError> {
+    fn quiet_provider_runner<const INITIAL: bool, const FINAL: bool>(
+        r: UnixStream,
+        w: UnixStream,
+    ) -> Result<(), String> {
+        fn inner<const INITIAL: bool, const FINAL: bool>(
+            r: UnixStream,
+            w: UnixStream,
+        ) -> Result<(), Box<dyn std::error::Error>> {
             let mut reader = TestOutputReader::new(BufReader::new(r));
             let mut writer = TestInputWriter::new(BufWriter::new(w));
 
@@ -2112,39 +2143,44 @@ fn quiet_standalone_provider_harness_for_with_start_reason_storage_mode_and_hook
                     capabilities: Default::default(),
                 },
             )))?;
-            writer.write_frame(&TestProtocolItem::Event(Event::ProviderModelsDeclared(
-                tau_proto::ProviderModelsDeclared {
-                    models: vec![tau_proto::ProviderModelInfo {
-                        id: "test/model".into(),
-                        display_name: Some("Test".to_owned()),
-                        tags: Vec::new(),
-                        hosted_tool_capabilities: Vec::new(),
-                        supported_tool_types: vec![tau_proto::ToolType::Function],
-                        input_modalities: Vec::new(),
-                        tool_result_modalities: Vec::new(),
-                        supports_parallel_tool_calls: true,
-                        default_affinity: 0,
-                        context_window: tau_proto::TokenCount::new(1_000),
-                        max_input_tokens: None,
-                        max_output_tokens: None,
-                        efforts: tau_proto::ReasoningEffortCapability::mapped(vec![
-                            tau_proto::NativeReasoningEffort::Medium,
-                        ]),
-                        verbosities: vec![tau_proto::Verbosity::Medium],
-                        thinking_summaries: vec![tau_proto::ThinkingSummary::Auto],
-                        supports_compaction: false,
-                        supports_standalone_compaction: true,
-                        standalone_compaction_generation_negative: false,
-                        standalone_compaction_threshold: None,
-                        cache_policy: None,
-                        est_uncached_input_cost_1m_usd: Default::default(),
-                        est_cached_input_cost_1m_usd: Default::default(),
-                        est_cache_write_input_cost_1m_usd: Default::default(),
-                        est_output_cost_1m_usd: Default::default(),
-                        est_cache_storage_cost_1m_token_hour_usd: None,
-                    }],
-                },
-            )))?;
+            let model = tau_proto::ProviderModelInfo {
+                id: "test/model".into(),
+                display_name: Some("Test".to_owned()),
+                tags: Vec::new(),
+                hosted_tool_capabilities: Vec::new(),
+                supported_tool_types: vec![tau_proto::ToolType::Function],
+                input_modalities: Vec::new(),
+                tool_result_modalities: Vec::new(),
+                supports_parallel_tool_calls: true,
+                default_affinity: 0,
+                context_window: tau_proto::TokenCount::new(1_000),
+                max_input_tokens: None,
+                max_output_tokens: None,
+                efforts: tau_proto::ReasoningEffortCapability::mapped(vec![
+                    tau_proto::NativeReasoningEffort::Medium,
+                ]),
+                verbosities: vec![tau_proto::Verbosity::Medium],
+                thinking_summaries: vec![tau_proto::ThinkingSummary::Auto],
+                supports_compaction: false,
+                supports_standalone_compaction: true,
+                standalone_compaction_generation_negative: false,
+                standalone_compaction_threshold: None,
+                cache_policy: None,
+                est_uncached_input_cost_1m_usd: Default::default(),
+                est_cached_input_cost_1m_usd: Default::default(),
+                est_cache_write_input_cost_1m_usd: Default::default(),
+                est_output_cost_1m_usd: Default::default(),
+                est_cache_storage_cost_1m_token_hour_usd: None,
+            };
+            for present in [INITIAL, FINAL] {
+                let mut info = model.clone();
+                if !present {
+                    info.id = "test/replacement".into();
+                }
+                writer.write_frame(&TestProtocolItem::Event(Event::ProviderModelsDeclared(
+                    tau_proto::ProviderModelsDeclared { models: vec![info] },
+                )))?;
+            }
             writer.write_frame(&TestProtocolItem::Message(TestMessage::Ready(
                 tau_proto::Ready {
                     message: Some("quiet provider ready".to_owned()),
@@ -2161,7 +2197,7 @@ fn quiet_standalone_provider_harness_for_with_start_reason_storage_mode_and_hook
             Ok(())
         }
 
-        inner(r, w).map_err(|e| e.to_string())
+        inner::<INITIAL, FINAL>(r, w).map_err(|e| e.to_string())
     }
 
     let state_dir = state_dir.into();
@@ -2172,7 +2208,11 @@ fn quiet_standalone_provider_harness_for_with_start_reason_storage_mode_and_hook
     let mut h = Harness::new_with_provider_and_internal_tools(
         state_dir,
         dirs,
-        quiet_provider_runner,
+        match catalog {
+            StandaloneTestCatalog::Present => quiet_provider_runner::<false, true>,
+            StandaloneTestCatalog::Absent => quiet_provider_runner::<false, false>,
+            StandaloneTestCatalog::Removed => quiet_provider_runner::<true, false>,
+        },
         Vec::new(),
         crate::harness::TestProviderHarnessStartup {
             session_id,

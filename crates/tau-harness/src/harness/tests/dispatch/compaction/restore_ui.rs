@@ -6,19 +6,32 @@ use super::*;
 /// the provider models, even when no role requires startup tools.
 #[test]
 fn waiting_ui_compaction_replay_uses_discovered_model() {
-    for model in ["test/model", "old/model"] {
+    for catalog in [
+        StandaloneTestCatalog::Present,
+        StandaloneTestCatalog::Absent,
+        StandaloneTestCatalog::Removed,
+    ] {
         let td = TempDir::new().expect("tempdir");
         let state = td.path().join("state");
         let request_id = tau_proto::CompactionRequestId::parse("cr-waiting").expect("request id");
-        let (agent_id, closed_head) = seed_closed_round(&state, &request_id, model);
+        let (agent_id, closed_head) = seed_closed_round(&state, &request_id, "test/model");
 
-        let mut resumed = quiet_standalone_provider_harness_for_with_start_reason_and_storage_mode(
+        let mut resumed = standalone_harness_with_catalog(
             "s1",
             &state,
             tau_proto::SessionStartReason::Resume,
             crate::HarnessStorageMode::Durable,
+            Some(Box::new(|h| {
+                assert!(event_log_events(h).iter().all(|event| !matches!(
+                    event,
+                    Event::AgentManualCompactionRequestFailed(_)
+                        | Event::AgentStandaloneCompactionStarted(_)
+                )));
+            })),
+            catalog,
         )
         .expect("resume with a provider that advertises test/model at Ready");
+        resumed.resume_restored_ui_compactions(); // duplicate readiness must not claim again
         let events = event_log_events(&resumed);
         let starts: Vec<_> = events
             .iter()
@@ -44,7 +57,7 @@ fn waiting_ui_compaction_replay_uses_discovered_model() {
                 _ => None,
             })
             .collect();
-        if model == "test/model" {
+        if catalog == StandaloneTestCatalog::Present {
             assert!(failures.is_empty(), "unchanged model failed: {failures:?}");
             assert!(
                 matches!(starts.as_slice(), [started]
@@ -80,6 +93,98 @@ fn waiting_ui_compaction_replay_uses_discovered_model() {
         }
         resumed.shutdown().expect("shutdown");
     }
+}
+
+/// Model rejection owns the boundary through interception and Full. Rechecks
+/// cannot start a different transaction if capabilities change before retry.
+#[test]
+fn rejected_manual_terminal_commits_before_closed_round_checkpoint() {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    let request_id = tau_proto::CompactionRequestId::parse("cr-rejected-ui").expect("request id");
+    let (id, _) = seed_closed_round(&state, &request_id, "test/model");
+    let mut h = standalone_harness_with_catalog(
+        "s1",
+        &state,
+        tau_proto::SessionStartReason::Resume,
+        crate::HarnessStorageMode::Durable,
+        Some(Box::new(|h| {
+            h.provider_runtime
+                .model_info
+                .get_mut(&"test/model".into())
+                .expect("registered model")
+                .supports_standalone_compaction = false;
+            connect_test_tool(h, "fail-interceptor");
+            h.handle_extension_event(
+                "fail-interceptor",
+                TestProtocolItem::Message(TestMessage::Intercept(tau_proto::Intercept {
+                    selectors: vec![tau_proto::EventSelector::Exact(
+                        tau_proto::EventName::AGENT_MANUAL_COMPACTION_REQUEST_FAILED,
+                    )],
+                    priority: tau_proto::InterceptionPriority::new(0),
+                })),
+            )
+            .expect("register failure interceptor");
+        })),
+        StandaloneTestCatalog::Present,
+    )
+    .expect("resume closed round");
+    let cid = h
+        .runtime_agent_id_for_target_agent(Some(id.as_str()))
+        .expect("restored agent");
+    let pass = |h: &mut Harness| {
+        h.handle_extension_event(
+            "fail-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(tau_proto::InterceptReply {
+                action: tau_proto::InterceptAction::Pass(None),
+            })),
+        )
+        .expect("pass failure terminal")
+    };
+    let blocked = |h: &mut Harness| {
+        assert_eq!(
+            h.try_start_queued_ui_compaction(&cid),
+            crate::harness::provider_closed_boundary::BoundaryOutcome::Blocked(
+                crate::harness::provider_closed_boundary::BoundaryBlocker::RetainedPublication
+            )
+        )
+    };
+    blocked(&mut h);
+    reject_next_semantic_admission(&h);
+    pass(&mut h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("registered model")
+        .supports_standalone_compaction = true;
+    blocked(&mut h);
+    h.handle_publication_capacity_ready();
+    blocked(&mut h);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(
+            e,
+            Event::AgentPromptCreated(_) | Event::AgentManualCompactionRequestFailed(_)
+        )),
+        0
+    );
+    pass(&mut h);
+    let events = event_log_events(&h);
+    let relevant: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                Event::AgentManualCompactionRequestFailed(_)
+                    | Event::AgentInferenceDispatchStarted(_)
+                    | Event::AgentStandaloneCompactionStarted(_)
+            )
+        })
+        .collect();
+    assert!(
+        matches!(relevant.as_slice(), [Event::AgentManualCompactionRequestFailed(failed), Event::AgentInferenceDispatchStarted(started)] if failed.request_id == request_id && failed.reason == tau_proto::ManualCompactionRequestFailureReason::Unsupported && started.model == tau_proto::ModelId::from("test/model")),
+        "{relevant:?}"
+    );
+    h.shutdown().expect("shutdown");
 }
 
 /// Automatic success already owns the replacement when startup only owes the

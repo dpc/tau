@@ -44,6 +44,13 @@ pub(crate) enum HarnessCommand {
     SemanticPersistenceProgress,
     /// Retry exact ordinary activations after the recovery observation returns.
     SemanticPersistenceActivationRetry,
+    /// Recheck the exact rejected checkpoint released by an admitted UI
+    /// terminal.
+    RecheckReleasedCheckpoint {
+        cid: tau_proto::AgentId,
+        incarnation: u64,
+        prompt_id: tau_proto::AgentPromptId,
+    },
     /// Continue a committed pre-send rejection on a fresh event-loop stack.
     ResumeLocalCapacityRetreat {
         cid: tau_proto::AgentId,

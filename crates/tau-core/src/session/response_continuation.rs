@@ -10,8 +10,17 @@ impl AgentTree {
     pub fn pending_inference_continuation(
         &self,
     ) -> Option<&tau_proto::AgentInferenceDispatchStarted> {
-        self.pending_response_continuation()
-            .or_else(|| self.pending_tool_round_continuation())
+        self.pending_inference_boundary().map(|(source, _)| source)
+    }
+
+    /// Return the selected unclaimed checkpoint and its canonical closing node,
+    /// independently of passive context appended since the round closed.
+    #[must_use]
+    pub fn pending_inference_boundary(
+        &self,
+    ) -> Option<(&tau_proto::AgentInferenceDispatchStarted, AgentHead)> {
+        self.pending_response_boundary()
+            .or_else(|| self.pending_tool_round_boundary())
     }
 
     /// Return the exact source of an unclaimed, selected, closed tool round.
@@ -21,13 +30,19 @@ impl AgentTree {
     pub fn pending_tool_round_continuation(
         &self,
     ) -> Option<&tau_proto::AgentInferenceDispatchStarted> {
+        self.pending_tool_round_boundary().map(|(source, _)| source)
+    }
+
+    fn pending_tool_round_boundary(
+        &self,
+    ) -> Option<(&tau_proto::AgentInferenceDispatchStarted, AgentHead)> {
         if !self.pending_tool_rounds.is_empty() {
             return None;
         }
         let source = self.tool_round_continuation_source()?;
         let through = self.completed_tool_round_head(source)?;
         self.is_ancestor_head(through, self.head.map_or(AgentHead::Root, AgentHead::Node))
-            .then_some(&source.checkpoint)
+            .then_some((&source.checkpoint, through))
     }
 
     /// Restore only the exact open turn of a selected interrupted foreground
@@ -143,6 +158,12 @@ impl AgentTree {
     pub fn pending_response_continuation(
         &self,
     ) -> Option<&tau_proto::AgentInferenceDispatchStarted> {
+        self.pending_response_boundary().map(|(source, _)| source)
+    }
+
+    fn pending_response_boundary(
+        &self,
+    ) -> Option<(&tau_proto::AgentInferenceDispatchStarted, AgentHead)> {
         let source = self.inference_dispatch_order.iter().rev().find_map(|id| {
             let dispatch = self.inference_dispatches.get(id)?;
             (dispatch.provider_stop_reason == Some(tau_proto::ProviderStopReason::Continue)
@@ -154,7 +175,7 @@ impl AgentTree {
             dispatch.durable_event_seq.get() > source.durable_event_seq.get()
                 && self.is_ancestor_head(through, dispatch.checkpoint.through)
         });
-        (!claimed).then_some(&source.checkpoint)
+        (!claimed).then_some((&source.checkpoint, through))
     }
 
     /// Repair the narrow crash cut after a continuation's final response

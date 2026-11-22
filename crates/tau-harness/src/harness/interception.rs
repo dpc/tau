@@ -120,43 +120,73 @@ pub(crate) struct WatchRetirementCompletion {
 use crate::harness::Harness;
 use crate::harness::extensions::ExtensionFrameAdmission;
 
-/// Semantic source and durability phase of deferred activation work.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A queue entry describes either a wake hint or the branch authority it must
+/// preserve. Only durable occurrences may wait for a node to materialize.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum DeferredActivationObligation {
-    /// Ordinary work waiting for the publish chain to become idle.
     OrdinaryPublishIdle,
-    /// Reserved output-length work waiting for its steer to commit.
     OutputLengthPublishIdle,
-    /// One exact durable activation watermark.
-    Committed,
-    /// A committed continuation that a later activating steer can cover.
-    CommittedBatchFallback,
+    OccurrenceAwaitingNode(tau_core::PersistedAgentEventSeq),
+    SelectedOccurrence {
+        seq: tau_core::PersistedAgentEventSeq,
+        through: tau_proto::AgentHead,
+        cut: tau_proto::AgentHead,
+    },
+    Watermark {
+        through: tau_proto::AgentHead,
+        cut: Option<tau_proto::AgentHead>,
+    },
+    BatchFallback {
+        through: tau_proto::AgentHead,
+        cut: Option<tau_proto::AgentHead>,
+    },
+    /// Immutable source; checkpoint construction independently selects its
+    /// final through head.
+    Continuation {
+        prompt: tau_proto::AgentPromptId,
+        boundary: tau_proto::AgentHead,
+        cut: Option<tau_proto::AgentHead>,
+    },
 }
 
 impl DeferredActivationObligation {
-    /// Whether this obligation has a durable activating occurrence.
-    pub(crate) const fn is_committed(self) -> bool {
-        matches!(self, Self::Committed | Self::CommittedBatchFallback)
+    /// Whether an entry retains semantic work rather than a dispatch hint.
+    pub(crate) fn is_committed(&self) -> bool {
+        !matches!(
+            self,
+            Self::OrdinaryPublishIdle | Self::OutputLengthPublishIdle
+        )
     }
 }
 
-/// One publish-idle dispatch or one distinct committed activation obligation.
-#[derive(Clone)]
+/// One agent's place in the existing fair publication-idle scan.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DeferredPromptDispatch {
-    /// Agent whose inference remains pending.
     pub(crate) cid: AgentId,
-    /// Closed cut immediately before this committed activation.
-    pub(crate) activation_cut: Option<tau_proto::AgentHead>,
-    /// Branch watermark containing this committed activation.
-    ///
-    /// The obligation is runnable only while this watermark is an ancestor of
-    /// the selected head. `None` means the owning publish has not committed
-    /// yet.
-    pub(crate) activation_through: Option<tau_proto::AgentHead>,
-    /// Durable activating occurrence whose node may not exist yet.
-    pub(crate) activation_source_seq: Option<tau_core::PersistedAgentEventSeq>,
-    /// Semantic source and durability phase of this obligation.
     pub(crate) obligation: DeferredActivationObligation,
+}
+
+impl DeferredPromptDispatch {
+    pub(crate) fn activation_through(&self) -> Option<tau_proto::AgentHead> {
+        use DeferredActivationObligation::*;
+        match self.obligation {
+            SelectedOccurrence { through, .. }
+            | Watermark { through, .. }
+            | BatchFallback { through, .. }
+            | Continuation {
+                boundary: through, ..
+            } => Some(through),
+            _ => None,
+        }
+    }
+    pub(crate) fn activation_cut(&self) -> Option<tau_proto::AgentHead> {
+        use DeferredActivationObligation::*;
+        match self.obligation {
+            SelectedOccurrence { cut, .. } => Some(cut),
+            Watermark { cut, .. } | BatchFallback { cut, .. } | Continuation { cut, .. } => cut,
+            _ => None,
+        }
+    }
 }
 
 /// Snapshot of a publish that's currently waiting on an interceptor's
@@ -2453,7 +2483,7 @@ impl Harness {
                 .any(|queued| {
                     &queued.cid == cid
                         && (!queued.obligation.is_committed()
-                            || queued.activation_through.is_none()
+                            || queued.activation_through().is_none()
                             || self.deferred_activation_is_selected(queued))
                 })
     }
@@ -2461,7 +2491,7 @@ impl Harness {
     /// Existing publication owners reserve selected input until its coalesced
     /// predecessors commit. Other activations cannot overtake that branch
     /// write.
-    fn has_ordinary_prompt_successor(&self, cid: &AgentId) -> bool {
+    pub(super) fn has_ordinary_prompt_successor(&self, cid: &AgentId) -> bool {
         let owns_successor = |completion: &AgentPublishCompletion| {
             matches!(
                 completion,
@@ -2512,10 +2542,37 @@ impl Harness {
     /// inference using the final active fact's parent as the immutable cut.
     pub(crate) fn dispatch_activation_after_publish_idle(&mut self, cid: &AgentId) {
         if !self.publish_chain_is_idle() {
-            self.defer_prompt_dispatch(
-                cid.clone(),
-                DeferredActivationObligation::CommittedBatchFallback,
-            );
+            if self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(cid)
+                .is_some_and(|agent| {
+                    matches!(
+                        agent.turn.output_length_continuation,
+                        crate::agent::OutputLengthContinuationState::Planned(_)
+                            | crate::agent::OutputLengthContinuationState::OwnerReady(_)
+                    )
+                })
+            {
+                self.defer_prompt_dispatch(
+                    cid.clone(),
+                    DeferredActivationObligation::OutputLengthPublishIdle,
+                );
+                return;
+            }
+            if !self.has_ordinary_prompt_successor(cid)
+                && !self.has_selected_committed_activation(cid)
+                && let Some(through) = self.selected_head_for_agent(cid)
+            {
+                self.enqueue_activation_dispatch(
+                    cid.clone(),
+                    DeferredActivationObligation::BatchFallback {
+                        through,
+                        cut: self.activation_cut_before_current_head(cid),
+                    },
+                );
+            }
             return;
         }
         if !self.has_selected_committed_activation(cid) {
@@ -2537,8 +2594,31 @@ impl Harness {
             .any(|deferred| {
                 deferred.cid == *cid
                     && deferred.obligation.is_committed()
-                    && (deferred.activation_through.is_none()
+                    && (deferred.activation_through().is_none()
                         || self.deferred_activation_is_selected(deferred))
+            })
+    }
+
+    /// Only a materialized branch owner may transfer inference to a UI start.
+    pub(super) fn selected_activation_watermark(
+        &self,
+        cid: &AgentId,
+    ) -> Option<tau_proto::AgentHead> {
+        self.runtime_io
+            .publication
+            .idle_dispatches
+            .iter()
+            .find(|entry| &entry.cid == cid && self.deferred_activation_is_selected(entry))
+            .and_then(DeferredPromptDispatch::activation_through)
+            .or_else(|| {
+                self.runtime_io
+                    .publication
+                    .capacity_rejected_activations
+                    .get(cid)
+                    .filter(|checkpoint| {
+                        self.capacity_rejected_activation_is_current(cid, checkpoint)
+                    })
+                    .map(|checkpoint| checkpoint.through)
             })
     }
 
@@ -2557,7 +2637,12 @@ impl Harness {
             );
             return;
         }
-        if self.try_start_queued_ui_compaction(cid) {
+        if !matches!(
+            self.try_start_queued_ui_compaction(cid),
+            super::provider_closed_boundary::BoundaryOutcome::NoRequest
+                | super::provider_closed_boundary::BoundaryOutcome::Ordinary
+                | super::provider_closed_boundary::BoundaryOutcome::TerminalCommitted
+        ) {
             return;
         }
         // A direct post-tool continuation can bypass the idle queue. When it
@@ -2690,23 +2775,6 @@ impl Harness {
                         | crate::agent::OutputLengthContinuationState::OwnerReady(_)
                 )
             });
-        if !output_length_continuation
-            && obligation == DeferredActivationObligation::CommittedBatchFallback
-        {
-            if !self.has_ordinary_prompt_successor(&cid)
-                && !self.has_selected_committed_activation(&cid)
-            {
-                let activation_cut = self.activation_cut_before_current_head(&cid);
-                let activation_through = self.selected_head_for_agent(&cid);
-                self.enqueue_activation_dispatch(
-                    cid,
-                    activation_cut,
-                    activation_through,
-                    obligation,
-                );
-            }
-            return;
-        }
         if self.has_deferred_prompt_dispatch_for(&cid) {
             return;
         }
@@ -2715,9 +2783,6 @@ impl Harness {
             .idle_dispatches
             .push_back(DeferredPromptDispatch {
                 cid,
-                activation_cut: None,
-                activation_through: None,
-                activation_source_seq: None,
                 obligation: if output_length_continuation {
                     DeferredActivationObligation::OutputLengthPublishIdle
                 } else {
@@ -2775,11 +2840,7 @@ impl Harness {
         left: &DeferredPromptDispatch,
         right: &DeferredPromptDispatch,
     ) -> bool {
-        left.cid == right.cid
-            && left.activation_cut == right.activation_cut
-            && left.activation_through == right.activation_through
-            && left.activation_source_seq == right.activation_source_seq
-            && left.obligation == right.obligation
+        left == right
     }
 
     fn deferred_prompt_dispatch_is_actionable(&self, deferred: &DeferredPromptDispatch) -> bool {
@@ -2794,6 +2855,28 @@ impl Harness {
         }
         let selected =
             !deferred.obligation.is_committed() || self.deferred_activation_is_selected(deferred);
+        // A committed steer gets its established cut policy. Keep the round
+        // itself until admission: rewinding away from the steer can expose it
+        // again.
+        if matches!(
+            deferred.obligation,
+            DeferredActivationObligation::Continuation { .. }
+        ) && self
+            .runtime_io
+            .publication
+            .idle_dispatches
+            .iter()
+            .any(|other| {
+                other.cid == deferred.cid
+                    && matches!(
+                        other.obligation,
+                        DeferredActivationObligation::SelectedOccurrence { .. }
+                    )
+                    && self.deferred_activation_is_selected(other)
+            })
+        {
+            return false;
+        }
         if !selected {
             return false;
         }
@@ -2842,7 +2925,7 @@ impl Harness {
 
     /// Returns whether one branch-owned deferred activation is selected now.
     fn deferred_activation_is_selected(&self, deferred: &DeferredPromptDispatch) -> bool {
-        let Some(owner) = deferred.activation_through else {
+        let Some(owner) = deferred.activation_through() else {
             return false;
         };
         let Some(agent) = self.agent_runtime.agent_registry.agents.get(&deferred.cid) else {
@@ -2856,6 +2939,18 @@ impl Harness {
         else {
             return false;
         };
+        if let DeferredActivationObligation::Continuation {
+            ref prompt,
+            boundary,
+            ..
+        } = deferred.obligation
+        {
+            return tree
+                .pending_inference_boundary()
+                .is_some_and(|(source, closed)| {
+                    &source.agent_prompt_id == prompt && boundary == closed
+                });
+        }
         let selected = agent
             .identity
             .head
@@ -2873,21 +2968,34 @@ impl Harness {
         activation_cut: Option<tau_proto::AgentHead>,
         activation_through: Option<tau_proto::AgentHead>,
     ) {
-        self.enqueue_activation_dispatch(
-            cid,
-            activation_cut,
-            activation_through,
-            DeferredActivationObligation::Committed,
-        );
+        if let Some(through) = activation_through {
+            self.enqueue_activation_dispatch(
+                cid,
+                DeferredActivationObligation::Watermark {
+                    through,
+                    cut: activation_cut,
+                },
+            );
+        }
     }
 
-    fn enqueue_activation_dispatch(
+    pub(super) fn enqueue_activation_dispatch(
         &mut self,
         cid: AgentId,
-        activation_cut: Option<tau_proto::AgentHead>,
-        activation_through: Option<tau_proto::AgentHead>,
         obligation: DeferredActivationObligation,
     ) {
+        if matches!(
+            obligation,
+            DeferredActivationObligation::Continuation { .. }
+        ) && self
+            .runtime_io
+            .publication
+            .idle_dispatches
+            .iter()
+            .any(|entry| entry.cid == cid && entry.obligation == obligation)
+        {
+            return;
+        }
         self.runtime_io
             .publication
             .idle_dispatches
@@ -2895,13 +3003,7 @@ impl Harness {
         self.runtime_io
             .publication
             .idle_dispatches
-            .push_back(DeferredPromptDispatch {
-                cid,
-                activation_cut,
-                activation_through,
-                activation_source_seq: None,
-                obligation,
-            });
+            .push_back(DeferredPromptDispatch { cid, obligation });
     }
 
     /// Queue one committed activation by durable occurrence until it
@@ -2935,26 +3037,29 @@ impl Harness {
             .retain(|deferred| {
                 deferred.cid != cid
                     || (deferred.obligation.is_committed()
-                        && !(deferred.obligation
-                            == DeferredActivationObligation::CommittedBatchFallback
-                            && deferred
-                                .activation_through
-                                .zip(activation_through)
-                                .is_some_and(|(fallback, through)| {
-                                    tree.is_some_and(|tree| {
-                                        tree.is_ancestor_head(fallback, through)
-                                    })
-                                })))
+                        && !(matches!(
+                            deferred.obligation,
+                            DeferredActivationObligation::BatchFallback { .. }
+                        ) && deferred
+                            .activation_through()
+                            .zip(activation_through)
+                            .is_some_and(|(fallback, through)| {
+                                tree.is_some_and(|tree| tree.is_ancestor_head(fallback, through))
+                            })))
             });
         self.runtime_io
             .publication
             .idle_dispatches
             .push_back(DeferredPromptDispatch {
                 cid,
-                activation_cut,
-                activation_through,
-                activation_source_seq: Some(source_seq),
-                obligation: DeferredActivationObligation::Committed,
+                obligation: match activation_through.zip(activation_cut) {
+                    Some((through, cut)) => DeferredActivationObligation::SelectedOccurrence {
+                        seq: source_seq,
+                        through,
+                        cut,
+                    },
+                    None => DeferredActivationObligation::OccurrenceAwaitingNode(source_seq),
+                },
             });
     }
 
@@ -2973,7 +3078,7 @@ impl Harness {
             .retain(|deferred| {
                 deferred.cid != *cid
                     || !deferred.obligation.is_committed()
-                    || deferred.activation_through != activation_through
+                    || deferred.activation_through() != activation_through
             });
     }
 
@@ -3001,7 +3106,7 @@ impl Harness {
                 deferred.cid != *cid
                     || !deferred.obligation.is_committed()
                     || deferred
-                        .activation_through
+                        .activation_through()
                         .is_none_or(|owner| !tree.is_ancestor_head(owner, through))
             });
     }
@@ -3022,11 +3127,11 @@ impl Harness {
                     return true;
                 }
                 if deferred.obligation.is_committed() {
-                    return deferred.activation_through != Some(steer);
+                    return deferred.activation_through() != Some(steer);
                 }
                 deferred.obligation != DeferredActivationObligation::OutputLengthPublishIdle
                     || deferred
-                        .activation_cut
+                        .activation_cut()
                         .is_some_and(|cut| cut != activation_cut)
             });
     }
@@ -4111,37 +4216,41 @@ impl Harness {
         self.drain_publish_idle_dispatches_for(Some(agents));
     }
 
+    /// Normal rechecks cannot spend a capacity-blocked agent's next prompt id.
+    fn dispatch_scan_allows(
+        &self,
+        cid: &AgentId,
+        capacity_ready: Option<&HashSet<AgentId>>,
+    ) -> bool {
+        capacity_ready.map_or_else(
+            || {
+                !self
+                    .runtime_io
+                    .publication
+                    .capacity_rejected_activations
+                    .contains_key(cid)
+            },
+            |allowed| allowed.contains(cid),
+        )
+    }
+
     fn drain_publish_idle_dispatches_for(&mut self, allowed: Option<&HashSet<AgentId>>) {
+        let mut spent_capacity = HashSet::new();
         let mut attempted = Vec::new();
         let mut render_failed_agents = HashSet::new();
         while self.publish_chain_is_idle() {
             for index in 0..self.runtime_io.publication.idle_dispatches.len() {
-                if allowed.is_some_and(|allowed| {
-                    !allowed.contains(&self.runtime_io.publication.idle_dispatches[index].cid)
-                }) || (allowed.is_none()
-                    && self
-                        .runtime_io
-                        .publication
-                        .capacity_rejected_activations
-                        .contains_key(&self.runtime_io.publication.idle_dispatches[index].cid))
-                {
+                if !self.dispatch_scan_allows(
+                    &self.runtime_io.publication.idle_dispatches[index].cid,
+                    allowed,
+                ) {
                     continue;
                 }
-                let needs_binding = self.runtime_io.publication.idle_dispatches[index]
-                    .obligation
-                    .is_committed()
-                    && self.runtime_io.publication.idle_dispatches[index]
-                        .activation_through
-                        .is_none();
-                if !needs_binding {
-                    continue;
-                }
-                let cid = self.runtime_io.publication.idle_dispatches[index]
-                    .cid
-                    .clone();
-                if let Some(source_seq) =
-                    self.runtime_io.publication.idle_dispatches[index].activation_source_seq
+                let entry = &self.runtime_io.publication.idle_dispatches[index];
+                if let DeferredActivationObligation::OccurrenceAwaitingNode(source_seq) =
+                    entry.obligation
                 {
+                    let cid = entry.cid.clone();
                     let materialized = self
                         .agent_runtime
                         .agent_registry
@@ -4158,17 +4267,14 @@ impl Harness {
                     let Some((node_id, parent_id)) = materialized else {
                         continue;
                     };
-                    self.runtime_io.publication.idle_dispatches[index].activation_through =
-                        Some(tau_proto::AgentHead::Node(node_id));
-                    self.runtime_io.publication.idle_dispatches[index].activation_cut = Some(
-                        parent_id.map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
-                    );
-                    continue;
+                    self.runtime_io.publication.idle_dispatches[index].obligation =
+                        DeferredActivationObligation::SelectedOccurrence {
+                            seq: source_seq,
+                            through: tau_proto::AgentHead::Node(node_id),
+                            cut: parent_id
+                                .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
+                        };
                 }
-                let through = self.selected_head_for_agent(&cid);
-                let cut = self.activation_cut_before_current_head(&cid);
-                self.runtime_io.publication.idle_dispatches[index].activation_through = through;
-                self.runtime_io.publication.idle_dispatches[index].activation_cut = cut;
             }
             let Some(index) = self
                 .runtime_io
@@ -4177,7 +4283,10 @@ impl Harness {
                 .iter()
                 .enumerate()
                 .find_map(|(index, deferred)| {
-                    if allowed.is_some_and(|allowed| !allowed.contains(&deferred.cid)) {
+                    if !self.dispatch_scan_allows(&deferred.cid, allowed) {
+                        return None;
+                    }
+                    if spent_capacity.contains(&deferred.cid) {
                         return None;
                     }
                     if render_failed_agents.contains(&deferred.cid) {
@@ -4220,28 +4329,26 @@ impl Harness {
                 render_failed_agents.insert(cid);
                 continue;
             }
-            if deferred.obligation.is_committed()
-                && self.schedule_standalone_auto_compaction_for_activation(&cid, true)
-            {
-                if self
-                    .runtime_io
-                    .publication
-                    .idle_dispatches
-                    .iter()
-                    .any(|queued| {
-                        queued.cid == cid
-                            && queued.obligation.is_committed()
-                            && queued.activation_through == deferred.activation_through
-                    })
-                {
-                    // A synchronous persistence rejection left the branch
-                    // obligation unclaimed. Stop this drain pass instead of
-                    // immediately retrying the same failed successor forever.
-                    break;
-                }
-                continue;
+            if allowed.is_some() {
+                spent_capacity.insert(cid.clone());
             }
-            self.checkpoint_or_send_prompt(&cid, deferred.activation_cut);
+            if deferred.obligation.is_committed() {
+                use super::provider_closed_boundary::BoundaryOutcome;
+                match self.arbitrate_inference_boundary(&cid, deferred.activation_through()) {
+                    BoundaryOutcome::Ordinary | BoundaryOutcome::NoRequest => {}
+                    BoundaryOutcome::TerminalCommitted => {
+                        spent_capacity.remove(&cid);
+                        continue;
+                    }
+                    BoundaryOutcome::Blocked(_)
+                    | BoundaryOutcome::StartSubmitted
+                    | BoundaryOutcome::TerminalPending => {
+                        attempted.push(deferred);
+                        continue;
+                    }
+                }
+            }
+            self.checkpoint_or_send_prompt(&cid, deferred.activation_cut());
             if deferred.obligation.is_committed()
                 && self
                     .runtime_io
