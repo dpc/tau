@@ -26,7 +26,9 @@ pub fn discover_agents_files_from_roots(
     agents_files_from_roots(roots).collect()
 }
 
-pub(crate) fn agents_files_from_roots(
+/// Stream sampled instructions so callers can budget retained bytes across
+/// roots.
+pub fn agents_files_from_roots(
     roots: impl IntoIterator<Item = PathBuf>,
 ) -> impl Iterator<Item = DiscoveredAgentsFile> {
     let mut seen = path_std_collections::HashSet::new();
@@ -116,6 +118,21 @@ pub fn user_agents_roots(home: &Path) -> Vec<PathBuf> {
         home.join(".agents"),
         home.join(".agents.local"),
     ]
+}
+
+/// Return project ancestor roots, excluding the owner's explicit user roots.
+/// Compare roots rather than files: a link inside a project remains a project
+/// observation even when a user root also links to that file.
+pub fn project_agents_roots(cwd: Option<&Path>, home: Option<&Path>) -> Vec<PathBuf> {
+    let users = home
+        .map(|path| path.canonicalize().unwrap_or_else(|_| path.to_owned()))
+        .as_deref()
+        .map(user_agents_roots)
+        .unwrap_or_default();
+    cwd.into_iter()
+        .flat_map(ancestor_agents_roots)
+        .filter(|root| !users.contains(root))
+        .collect()
 }
 
 /// Return ancestors from the outermost directory through `cwd`.

@@ -215,7 +215,7 @@ impl Harness {
                 &mut pending.agents_files,
                 source_id,
                 source.user_skills.clone(),
-                source.user_agents_files.clone(),
+                Vec::new(),
             );
         }
         pending.waiting_on.remove(source_id);

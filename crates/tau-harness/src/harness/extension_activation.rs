@@ -441,6 +441,25 @@ impl Harness {
         )
     }
 
+    /// Seed the session and subsequent agent loads with the harness user's
+    /// instructions. No extension startup or workdir refresh owns this slot.
+    pub(super) fn capture_user_instructions(&mut self, home: &Path) {
+        let roots = tau_skills::instructions::user_agents_roots(home);
+        let files = tau_skills::instructions::agents_files_from_roots(roots).map(|file| {
+            tau_proto::DiscoveryAgentsFile {
+                scope: tau_proto::DiscoveryScope::User,
+                file_path: file.file_path,
+                display_path: Some(file.display_path),
+                content: file.content,
+            }
+        });
+        let files = self.validate_instruction_files(harness_connection_id(), files, 0, 0);
+        self.prompt_coordination
+            .context_discovery
+            .agents_files
+            .extend(files);
+    }
+
     /// Validate complete raw user inputs without discarding same-name losers.
     fn validate_discovery_candidates(
         &mut self,
@@ -552,9 +571,28 @@ impl Harness {
             ));
         }
 
+        // Old producers still send their own HOME. It does not belong to the
+        // harness user, even when the path happens to exist here.
+        let files = agents_files
+            .into_iter()
+            .take_while(|_| !item_limit_reached)
+            .filter(|file| file.scope != tau_proto::DiscoveryScope::User);
+        let validated_files =
+            self.validate_instruction_files(source_id, files, accepted_items, accepted_bytes);
+        Some((validated_skills, validated_files))
+    }
+
+    /// Enforce limits and preserve the producer's already-resolved identities.
+    fn validate_instruction_files(
+        &mut self,
+        source_id: &tau_proto::ConnectionId,
+        files: impl Iterator<Item = tau_proto::DiscoveryAgentsFile>,
+        mut accepted_items: usize,
+        mut accepted_bytes: usize,
+    ) -> Vec<DiscoveredAgentsFile> {
         let mut seen_paths = HashSet::new();
         let mut validated_files = Vec::new();
-        for file in agents_files.into_iter().take_while(|_| !item_limit_reached) {
+        for file in files {
             if accepted_items == MAX_DISCOVERY_SNAPSHOT_ITEMS {
                 self.emit_info_important(&format!(
                     "discovery snapshot from {source_id} truncated after \
@@ -596,7 +634,8 @@ impl Harness {
                 ));
                 continue;
             }
-            let path = file.file_path.canonicalize().unwrap_or(file.file_path);
+            // The producer resolved this identity on its own filesystem.
+            let path = file.file_path;
             if !seen_paths.insert(path.clone()) {
                 self.emit_info_important(&format!(
                     "AGENTS.md skipped: duplicate canonical path {}",
@@ -616,7 +655,7 @@ impl Harness {
                 content: file.content,
             });
         }
-        Some((validated_skills, validated_files))
+        validated_files
     }
 
     /// Retain malformed context metadata as an alert even for late UI
@@ -727,10 +766,10 @@ impl Harness {
                 ) else {
                     return;
                 };
-                let Some((user_skills, user_agents_files)) = self.validate_discovery_snapshot(
+                let Some((user_skills, _)) = self.validate_discovery_snapshot(
                     source_id,
                     binding.user_skills,
-                    binding.user_agents_files,
+                    Vec::new(),
                     Vec::new(),
                 ) else {
                     return;
@@ -742,7 +781,6 @@ impl Harness {
                     user_skills,
                     user_candidates,
                     retained_user_state: binding.retained_user_state,
-                    user_agents_files,
                     refresh: None,
                     deadline: None,
                     error: snapshot.discovery_error.clone(),
@@ -779,7 +817,7 @@ impl Harness {
             && let Some(source) = pending.workdir_sources.get(source_id)
         {
             skills = source.user_skills.clone();
-            agents_files = source.user_agents_files.clone();
+            agents_files.clear();
         }
         // Resample only the moving source's project loadability. User
         // candidates and other sources keep the eligibility sampled for

@@ -5,11 +5,63 @@ mod lazy_delivery;
 mod workdir_refresh;
 
 use std::collections::HashMap;
+use std::os::unix::fs::symlink;
+use std::process::Command;
 
 use super::*;
 use crate::harness::{PendingRenderedPreview, PendingRenderedPrompt};
 use crate::internal_tools::InternalToolHost;
+use crate::settings::Config;
 use crate::{event_log as path_crate_event_log, extension as path_crate_extension};
+
+/// Real configured startup captures HOME even with no shell or project scanner.
+#[test]
+fn configured_user_instructions_without_shell() {
+    const CHILD: &str = "TAU_TEST_CONFIGURED_USER_INSTRUCTIONS";
+    if std::env::var_os(CHILD).is_none() {
+        let home = TempDir::new().expect("isolated harness home");
+        let root = home.path().join(".agents");
+        std::fs::create_dir(&root).expect("user root");
+        std::fs::write(root.join("AGENTS.md"), "harness user text").expect("user instructions");
+        let output = Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "harness::tests::interception::session_discovery::configured_user_instructions_without_shell", "--nocapture"])
+            .env_clear()
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .current_dir(home.path())
+            .output()
+            .expect("run with isolated HOME");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let tmp = TempDir::new().expect("state");
+    let mut h = Harness::from_config(
+        &Config::default(),
+        tmp.path(),
+        tau_config::settings::TauDirs {
+            config_dir: None,
+            state_dir: Some(tmp.path().to_owned()),
+        },
+        "s1",
+        tau_proto::SessionStartReason::Initial,
+        crate::HarnessStorageMode::SessionEphemeral,
+    )
+    .expect("configured startup without extensions");
+    let role = h.config.selected_role.clone();
+    let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
+    let path = dirs::home_dir().expect("home").join(".agents/AGENTS.md");
+    std::fs::remove_file(&path).expect("delete after capture");
+    assert_eq!(
+        InternalToolHost::new(&mut h)
+            .discovered_instruction(&cid, path.to_str().expect("test path")),
+        Some("harness user text")
+    );
+    h.shutdown().expect("shutdown");
+}
 
 fn skill(
     path: &std::path::Path,
@@ -759,7 +811,12 @@ fn agents_display_paths_preserve_canonical_identity_and_prompt() {
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     let resolved = tmp.path().join("resolved/AGENTS.md");
     std::fs::create_dir(resolved.parent().expect("parent")).expect("mkdir");
-    std::fs::write(&resolved, "resolved instructions").expect("write");
+    // The producer sees an ordinary file here. In the harness namespace the
+    // same spelling resolves elsewhere; neither identity nor text comes from
+    // it.
+    let unrelated = tmp.path().join("local.md");
+    std::fs::write(&unrelated, "unrelated harness instructions").expect("write");
+    symlink(&unrelated, &resolved).expect("local symlink");
     let original = tmp.path().join("logical/AGENTS.md");
     h.apply_session_discovery_snapshot(
         &crate::test_connection_id("source"),
@@ -784,10 +841,7 @@ fn agents_display_paths_preserve_canonical_identity_and_prompt() {
     let files = &h.prompt_coordination.context_discovery.agents_files;
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].display_path.as_ref(), Some(&original));
-    assert_eq!(
-        files[0].file_path,
-        resolved.canonicalize().expect("canonical")
-    );
+    assert_eq!(files[0].file_path, resolved);
     let items = crate::prompt::discovery_context_items(&[], files);
     let prompt = tau_proto::DiscoveryContextDelivery {
         notice_only: false,

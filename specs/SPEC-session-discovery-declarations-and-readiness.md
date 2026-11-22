@@ -27,6 +27,16 @@ duplicate names or canonical paths retain the first item. Snapshot item count,
 decoded bytes, individual AGENTS.md content, protocol frames, and activation
 staging are bounded.
 
+At configured startup, the harness captures user AGENTS.md files from its own
+home, even if no extensions are configured. In startup modes that exclude
+ambient discovery, the harness skips these files. Agent initialization starts
+with the ordered capture. The harness ignores extension declarations of user
+instructions; extensions cannot supply, clear, or replace them. Extensions
+supply project AGENTS.md paths and text from their workdirs. The harness uses
+those paths and text as declared, without resolving or opening the paths on its
+host. If multiple producers declare the same path spelling, the exact path
+selector exposes the first eligible slot.
+
 Skill winners retain stable source slots. The candidate with the greatest sampled
 mtime wins; first insertion wins when mtimes compare equal or are unavailable.
 Same-source updates replace surviving slots in place, deletion removes slots,
@@ -180,7 +190,8 @@ Malformed headers and filters follow
 [REQ-context-file-frontmatter-fail-open](REQ-context-file-frontmatter-fail-open.md).
 Recognized invalid policy discards all four filters while preserving valid
 unrelated metadata. Unparseable headers preserve raw useful instructions.
-File-specific diagnostics travel with the admitted source snapshot, including
+At startup, the harness reports malformed user instructions from its own capture. Extension
+file diagnostics travel with the admitted source snapshot, including
 agent-only discovery; stale or dropped snapshots cannot alert. The harness
 reserves existing snapshot capacity for mandatory diagnostics before ordinary
 inventory items can consume it. The harness

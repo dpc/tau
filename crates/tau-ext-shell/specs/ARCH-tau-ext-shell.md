@@ -276,9 +276,12 @@ AGENTS.md roots are scanned before project roots in this order:
 `$HOME/.config/agents`, `$HOME/.config/agents.local`, `$HOME/.agents`,
 and `$HOME/.agents.local`. All readable, non-empty files from those roots are
 stacked. The latter two are supported for interoperability with other coding
-harnesses, while Tau prefers the XDG roots. AGENTS.md roots and
-candidates are trusted prompt input, and discovery follows symlinks in both user
-and project roots.
+harnesses, while Tau prefers the XDG roots. Discovery follows symlinks in both
+user and project roots. If the shell extension finds the same file in both
+scopes, it publishes separate user and project rows. A legacy harness accepts
+the user row first. A harness that captures its own user instructions ignores
+the extension's user row and accepts the project row as tool data. The shell
+extension skips explicit user roots when scanning for project instructions.
 
 Project skill roots stay first and are discovered from ancestor
 `.agents/skills` and `.agents.local/skills` directories. User skill roots follow

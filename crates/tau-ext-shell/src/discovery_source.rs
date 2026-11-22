@@ -1,11 +1,11 @@
 //! Shell-host discovery with independently captured user and project scopes.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use tau_proto::{DiscoveryAgentsFile, DiscoverySkillCandidate};
 use tau_skills::instructions::{
-    ancestor_agents_roots, discover_agents_files_from_roots, user_agents_roots,
+    discover_agents_files_from_roots, project_agents_roots, user_agents_roots,
 };
 use tau_skills::{SkillDir, SkillDiscovery};
 
@@ -142,7 +142,7 @@ impl DiscoverySource {
         let project_dirs = project_skill_dirs(cwd, self.home.as_deref());
         let project = CapturedScope::scan(
             &project_dirs,
-            cwd.map(ancestor_agents_roots).unwrap_or_default(),
+            project_agents_roots(cwd, self.home.as_deref()),
             tau_proto::DiscoveryScope::Other,
         );
         let resolved = SkillDiscovery::resolve([&project.skills, &self.user.skills]);
@@ -158,13 +158,13 @@ impl DiscoverySource {
                     .clone()
             })
             .collect();
-        let mut seen = HashSet::new();
+        // A legacy harness selects the first (user) row. An owner-aware
+        // harness discards it and still needs the independent project row.
         let agents_files = self
             .user
             .agents_files
             .iter()
             .chain(&project.agents_files)
-            .filter(|file| seen.insert(file.file_path.clone()))
             .cloned()
             .collect();
         let (malformed, ordinary): (Vec<_>, Vec<_>) = resolved

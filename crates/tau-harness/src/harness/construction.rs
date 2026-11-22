@@ -16,8 +16,8 @@ use super::*;
 struct HarnessConstructionInputs {
     /// Initial session reason and persistence policy.
     launch: HarnessSessionLaunch,
-    /// Whether startup suppresses environment-backed secret sources.
-    ignore_secret_source_environment: bool,
+    /// Whether startup suppresses ambient secrets and user discovery.
+    ignore_startup_environment: bool,
     /// Whether the agent store is process-local independently of extension
     /// storage.
     memory_only_agent_store: bool,
@@ -713,7 +713,7 @@ impl Harness {
             eager_session_id,
             HarnessConstructionInputs {
                 launch,
-                ignore_secret_source_environment: ignore_startup_environment,
+                ignore_startup_environment,
                 memory_only_agent_store,
                 project_root,
             },
@@ -867,7 +867,7 @@ impl Harness {
     > {
         let HarnessConstructionInputs {
             launch,
-            ignore_secret_source_environment,
+            ignore_startup_environment,
             memory_only_agent_store,
             project_root,
         } = construction;
@@ -883,7 +883,7 @@ impl Harness {
             memory_only_agent_store,
         )?;
         tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup_started_at.elapsed().as_millis(), "session store opened");
-        let secret_sources = if ignore_secret_source_environment {
+        let secret_sources = if ignore_startup_environment {
             Default::default()
         } else {
             load_secret_sources()?
@@ -941,6 +941,9 @@ impl Harness {
             project_root,
         })?;
         harness.config.provider_settings_snapshots = provider_settings_snapshots;
+        if !ignore_startup_environment && let Some(home) = dirs::home_dir() {
+            harness.capture_user_instructions(&home);
+        }
         harness.extensions.enabled_names = config
             .extensions
             .keys()

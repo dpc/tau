@@ -35,9 +35,9 @@ fn discovery_due_scan_replaces_both_scopes_without_a_wake() {
     assert!(!h.refresh_discovery_if_due(&cid));
     std::fs::write(&user.file_path, "new body only").expect("edit user body");
     let file = tau_proto::DiscoveryAgentsFile {
-        scope: tau_proto::DiscoveryScope::User,
+        scope: tau_proto::DiscoveryScope::Other,
         display_path: None,
-        file_path: user.file_path.with_file_name("AGENTS.user.md"),
+        file_path: project.file_path.with_file_name("AGENTS.project.md"),
         content: "---\ndescription: test\n---\nupdated instruction".into(),
     };
     let installs = |h: &Harness| {
@@ -72,7 +72,7 @@ fn discovery_due_scan_replaces_both_scopes_without_a_wake() {
                     metadata_key: pending.workdir_sources[&source].metadata_key.clone(),
                     user_skills: vec![user.clone()],
                     user_candidates: vec![user.clone()],
-                    user_agents_files: vec![file.clone()],
+                    user_agents_files: Vec::new(),
                     retained_user_state: vec![9],
                 }),
                 discovery_error: None,
@@ -965,6 +965,12 @@ fn workdir_refresh_degrades_required_skills_and_repairs_without_reinitialization
     for disconnect in [false, true] {
         let tmp = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+        let user_root = tmp.path().join(".config/agents");
+        std::fs::create_dir_all(&user_root).expect("create harness user root");
+        let instruction = user_root.join("AGENTS.md");
+        std::fs::write(&instruction, "local user instructions").expect("write user file");
+        h.capture_user_instructions(tmp.path());
+        std::fs::remove_file(instruction).expect("remove after capture");
         connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
         register_discovery_test_provider(&mut h, "one");
         let role = h.config.selected_role.clone();
@@ -1018,7 +1024,13 @@ fn workdir_refresh_degrades_required_skills_and_repairs_without_reinitialization
             context
                 .discovery_items
                 .iter()
-                .any(|item| item.content.contains("user instructions"))
+                .any(|item| item.content == "local user instructions")
+        );
+        assert!(
+            !context
+                .discovery_items
+                .iter()
+                .any(|item| item.content == "user instructions one")
         );
         if !disconnect {
             let repair = commit_cwd(&mut h, &agent, "one", "repair");

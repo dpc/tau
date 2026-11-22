@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use crate::discovery::{DiscoveredAgentsFile, DiscoveredSkill};
+use crate::discovery::DiscoveredSkill;
 
 /// One loaded agent's source-local binding and replaceable refresh owner.
 #[derive(Clone)]
@@ -19,8 +19,6 @@ pub(crate) struct DiscoveryWorkdirSource {
     pub(crate) user_candidates: Vec<(tau_proto::SkillName, DiscoveredSkill)>,
     /// Original source-owned user state, restored by replacement scanners.
     pub(crate) retained_user_state: Vec<u8>,
-    /// Stable user-only instructions used when the project becomes unavailable.
-    pub(crate) user_agents_files: Vec<DiscoveredAgentsFile>,
     /// Latest source-local refresh and its eventual installed disposition.
     pub(crate) refresh: Option<tau_proto::DiscoveryRefreshOutcome>,
     /// Scan deadline, cleared on accepted reply or degraded fallback.

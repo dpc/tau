@@ -56,9 +56,6 @@ impl PendingAgentDiscovery {
         {
             skill.source_id = replacement.clone();
         }
-        for file in &mut source.user_agents_files {
-            file.source_id = replacement.clone();
-        }
         self.workdir_sources.insert(replacement.clone(), source);
         for skill in self
             .skill_candidates

@@ -125,10 +125,12 @@ fn replacing_project_preserves_user_snapshot_and_collision_fallback() {
 }
 
 /// A user symlink's captured target must not drift when only project discovery
-/// changes; overlapping AGENTS paths still appear once, with user scope first.
+/// changes. A separate harness home cannot supply the shell's user row, so an
+/// overlapping project row must survive independently, after the legacy user
+/// row.
 #[cfg(unix)]
 #[test]
-fn replacing_project_preserves_user_symlink_targets_and_deduplication() {
+fn replacing_project_preserves_user_symlink_targets_and_independent_project_row() {
     use std::os::unix::fs::symlink;
 
     let temp = tempfile::tempdir().expect("tempdir");
@@ -143,9 +145,12 @@ fn replacing_project_preserves_user_symlink_targets_and_deduplication() {
     write_skill(&next_target, "changed-user", 200);
     let link = user_root.join("skills/shared.md");
     symlink(&first_target, &link).expect("user skill link");
-    let shared_agents = user_root.join("AGENTS.md");
+    let shared_agents = project.join("AGENTS.md");
     fs::write(&shared_agents, "SHARED INSTRUCTIONS").expect("agents");
-    symlink(&shared_agents, project.join("AGENTS.md")).expect("project link");
+    symlink(&shared_agents, user_root.join("AGENTS.md")).expect("shell user link");
+    let private_root = home.join(".agents.local");
+    fs::create_dir(&private_root).expect("private root");
+    fs::write(private_root.join("AGENTS.md"), "private").expect("private instructions");
     let source = DiscoverySource::new(Some(home));
     let retained = source.retained_user_state();
     drop(source);
@@ -155,6 +160,13 @@ fn replacing_project_preserves_user_symlink_targets_and_deduplication() {
         DiscoverySource::from_retained_user_state(&retained).expect("restore symlink sample");
     let scan = source.scan_project("session".parse().expect("session id"), Some(&project));
     assert_eq!(scan.snapshot.skills[0].description, "original-user");
+    assert!(
+        !scan
+            .snapshot
+            .agents_files
+            .iter()
+            .any(|f| f.content == "private" && f.scope == tau_proto::DiscoveryScope::Other)
+    );
     assert_eq!(
         scan.snapshot.skills[0].file_path,
         first_target.canonicalize().expect("canonical target")
@@ -164,7 +176,11 @@ fn replacing_project_preserves_user_symlink_targets_and_deduplication() {
             .agents_files
             .iter()
             .filter(|file| file.content == "SHARED INSTRUCTIONS")
-            .count(),
-        1
+            .map(|file| file.scope)
+            .collect::<Vec<_>>(),
+        [
+            tau_proto::DiscoveryScope::User,
+            tau_proto::DiscoveryScope::Other
+        ]
     );
 }

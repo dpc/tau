@@ -1024,8 +1024,12 @@ skill lookup, and AGENTS.md bootstrap materialization.
 
 Skill metadata snapshots file paths and mtimes, not file bodies. A local file may
 change between scan and later skill loading, so discovery is not a content-integrity
-or filesystem sandbox boundary. AGENTS.md content is carried in the snapshot and
-frozen at initialization. Treat all discovered files as trusted local prompt input.
+or filesystem sandbox boundary. The harness freezes AGENTS.md content in the
+snapshot at initialization. Of newly captured AGENTS.md instructions, only those the harness reads
+from the local user's roots carry user authority. Configured extensions supply
+project AGENTS.md files from their workdirs. The harness trusts the configured
+producer, but treats its workdir instructions as tool data and does not resolve
+or open their paths on its own filesystem.
 See
 [SPEC-per-agent-context-declarations-and-readiness](specs/SPEC-per-agent-context-declarations-and-readiness.md).
 Every configured extension kind may publish transient internal-prompt requests.

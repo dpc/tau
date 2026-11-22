@@ -60,8 +60,8 @@ in [`SECURITY.md`](../SECURITY.md).
 ## Source-local workdir replacement
 
 A source may bind its initial discovery to its instance metadata key and supply
-retained user-only fallback inputs, complete user candidate identities, and an
-opaque source-owned capture of the latest accepted user scope. Eligibility of every
+retained user-skill fallback inputs, complete user candidate identities, and its
+latest accepted user-scope capture as opaque data. Eligibility of every
 supplied source candidate and captured user candidate is sampled at acceptance,
 including global collision losers; another source's refresh cannot resample it.
 A workdir setter refreshes only the moving source's project eligibility. Later
@@ -80,9 +80,11 @@ outcomes rather than retaining their reservations indefinitely. A scan deadline
 or source disconnect settles with the retained user-only fallback and degraded
 diagnostic. Supervisor replacement rebinds only the replaced configured source's
 retained ownership, preserving the load identity and enabling later repair.
-Workdir requests carry the latest accepted user capture, so replacement scanners
-restore its exact ordering, metadata, paths and instructions without rereading
-user files. Unsolicited replay snapshots cannot replace an accepted same-load binding.
+Workdir requests carry the latest accepted user capture so replacement scanners
+can restore user skill ordering, metadata, and paths without rereading user files.
+For user AGENTS.md instructions, the harness uses its own startup capture and
+ignores any user AGENTS.md entries in a source's retained state.
+Unsolicited replay snapshots cannot replace an accepted same-load binding.
 An invalid restored capture degrades to the retained user fallback, never an
 ambient recapture.
 

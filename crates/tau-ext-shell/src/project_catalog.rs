@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 
 use tau_proto::skill_catalog::{CatalogFailure, CatalogFailureReason, CatalogTarget};
-use tau_skills::instructions::{ancestor_agents_roots, user_agents_roots};
+use tau_skills::instructions::project_agents_roots;
 use tau_skills::owned_catalog::OwnedCatalog;
 
 /// Capture only the shell's project contribution from its remembered workdir.
@@ -32,12 +32,7 @@ pub fn scan_project_catalog(
     let home = home.map(|path| path.canonicalize().unwrap_or_else(|_| path.to_owned()));
     let (cwd, home) = (cwd.as_deref(), home.as_deref());
     let dirs = crate::project_skill_dirs(cwd, home);
-    let users = home.map(user_agents_roots).unwrap_or_default();
-    let roots = cwd
-        .into_iter()
-        .flat_map(ancestor_agents_roots)
-        .filter(|root| !users.contains(root));
-    OwnedCatalog::scan(target, &dirs, roots)
+    OwnedCatalog::scan(target, &dirs, project_agents_roots(cwd, home))
 }
 
 #[cfg(test)]
