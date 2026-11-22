@@ -254,6 +254,107 @@ fn queue_prompt_idle_and_inference_continuation() {
     );
 }
 
+/// Manual compaction at a tool boundary must resume the committed continuation
+/// and ingest input queued while the compact provider is running.
+#[test]
+fn queue_prompt_during_manual_compaction_resumes_tool_continuation() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_remote_compaction_for_test_model(&mut h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = true;
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    connect_ready_configured_extension(
+        &mut h,
+        "work-tool",
+        "work-tool",
+        tau_proto::ClientKind::Tool,
+    );
+    let tool = crate::test_connection_id("work-tool");
+    h.tool_routing
+        .registry
+        .register(&tool, shared_test_tool_spec("do_work"));
+
+    queue(&mut h, &id, "start work");
+    let first = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_tool_response(
+        &first,
+        "work",
+        "do_work",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("start foreground tool");
+    // The tool round owes an activating status reminder at its close.
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .turn
+        .work_status
+        .record_substantive_tool_admission();
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        h.session_runtime.current_session_id.clone(),
+        Some(id.as_str()),
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1,
+        "the open tool round still owns the cut"
+    );
+    h.handle_extension_event_inner(
+        &tool,
+        Event::ToolResultReported(final_tool_result("work", "do_work", "finished")),
+    )
+    .expect("finish foreground tool");
+    let compact = read_nth_prompt_created(&h, 1);
+    assert_eq!(
+        compact.operation,
+        tau_proto::PromptOperation::StandaloneCompaction
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptSteered(p)
+            if p.inference_activation && p.text == STATUS_REMINDER)),
+        1,
+        "the status reminder has already committed its activation"
+    );
+
+    queue(&mut h, &id, "follow up after compaction");
+    h.handle_provider_response_finished(
+        strict_fake_compact_response(&compact).expect("valid compact request"),
+    )
+    .expect("complete compaction");
+    h.process_runtime_deadlines_at(Instant::now());
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentCompacted(_))),
+        1
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        3,
+        "the owed continuation runs without another external input"
+    );
+    let resumed = read_nth_prompt_created(&h, 2);
+    assert_eq!(resumed.operation, tau_proto::PromptOperation::Inference);
+    let context = serde_json::to_string(&resumed.context).expect("resumed context");
+    let summary = context
+        .find("strict fake replacement")
+        .expect("replacement appears in resumed context");
+    let follow_up: Vec<_> = context
+        .match_indices("follow up after compaction")
+        .collect();
+    assert_eq!(follow_up.len(), 1, "receive queued input exactly once");
+    assert!(
+        summary < follow_up[0].0,
+        "queued input follows the compaction summary"
+    );
+}
+
 /// Both queue/register orders wake a sole input-only wait once. A foreground
 /// sibling prevents the exception, even when input arrived before registration.
 #[test]

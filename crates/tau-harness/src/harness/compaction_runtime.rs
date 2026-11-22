@@ -9,6 +9,15 @@ impl Harness {
     /// Claim a queued UI request at a provider-closed boundary before ordinary
     /// inference can advance.
     pub(super) fn try_start_queued_ui_compaction(&mut self, cid: &AgentId) -> bool {
+        self.try_start_queued_ui_compaction_at_activation(cid, false)
+    }
+
+    /// Transfer an already committed activation to the queued UI request.
+    fn try_start_queued_ui_compaction_at_activation(
+        &mut self,
+        cid: &AgentId,
+        committed_activation: bool,
+    ) -> bool {
         let request_key = self
             .prompt_coordination
             .compaction_runtime
@@ -24,8 +33,13 @@ impl Harness {
                         == Some(cid))
                 .then(|| request_key.clone())
             });
-        request_key
-            .is_some_and(|request_key| self.start_accepted_manual_compaction(cid, &request_key))
+        request_key.is_some_and(|request_key| {
+            self.start_accepted_manual_compaction_at_activation(
+                cid,
+                &request_key,
+                committed_activation,
+            )
+        })
     }
 
     pub(super) fn handle_compact_request(
@@ -864,10 +878,21 @@ impl Harness {
         );
     }
 
+    /// Start an accepted request outside the committed activation scheduler.
     pub(super) fn start_accepted_manual_compaction(
         &mut self,
         target_cid: &AgentId,
         request_key: &ManualCompactionRequestKey,
+    ) -> bool {
+        self.start_accepted_manual_compaction_at_activation(target_cid, request_key, false)
+    }
+
+    /// Start the accepted request at its selected branch boundary.
+    fn start_accepted_manual_compaction_at_activation(
+        &mut self,
+        target_cid: &AgentId,
+        request_key: &ManualCompactionRequestKey,
+        committed_activation: bool,
     ) -> bool {
         let request_id = request_key.request_id();
         if self
@@ -935,7 +960,8 @@ impl Harness {
             .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node);
         let ui_request = accepted.request.is_ui_request();
         let ui_resume_inference = ui_request
-            && (!matches!(target.turn.turn_state, AgentTurnState::Idle)
+            && (committed_activation
+                || !matches!(target.turn.turn_state, AgentTurnState::Idle)
                 || !target.dispatch.pending_prompts.is_empty());
         let blocked_recovery = self
             .matching_durable_failed_recovery(
@@ -1404,7 +1430,7 @@ impl Harness {
                         == Some(cid)
             })
         {
-            return self.try_start_queued_ui_compaction(cid);
+            return self.try_start_queued_ui_compaction_at_activation(cid, committed_activation);
         }
         self.schedule_standalone_auto_compaction_at(
             cid,
