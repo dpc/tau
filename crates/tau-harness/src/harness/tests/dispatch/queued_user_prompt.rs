@@ -355,6 +355,149 @@ fn queue_prompt_during_manual_compaction_resumes_tool_continuation() {
     );
 }
 
+/// A deferred publication behind the last tool result cannot let inference
+/// overtake an already accepted UI compaction.
+#[test]
+fn queued_manual_compaction_precedes_deferred_tool_continuation() {
+    check_deferred_tool_continuation(false);
+}
+
+/// A navigation committed behind the tool result must not dispatch its
+/// continuation on the newly selected branch.
+#[test]
+fn deferred_tool_continuation_remains_on_its_own_branch() {
+    check_deferred_tool_continuation(true);
+}
+
+fn check_deferred_tool_continuation(rewind: bool) {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    enable_remote_compaction_for_test_model(&mut h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("model")
+        .supports_standalone_compaction = true;
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    connect_ready_configured_extension(
+        &mut h,
+        "work-tool",
+        "work-tool",
+        tau_proto::ClientKind::Tool,
+    );
+    let tool = crate::test_connection_id("work-tool");
+    h.tool_routing
+        .registry
+        .register(&tool, shared_test_tool_spec("do_work"));
+    connect_test_tool(&mut h, "tool-interceptor");
+    h.handle_extension_event(
+        "tool-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(tau_proto::Intercept {
+            selectors: vec![tau_proto::EventSelector::Exact(
+                tau_proto::EventName::PROVIDER_TOOL_RESULT,
+            )],
+            priority: tau_proto::InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register interceptor");
+
+    queue(&mut h, &id, "start work");
+    let first = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_tool_response(
+        &first,
+        "work",
+        "do_work",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("start foreground tool");
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        h.session_runtime.current_session_id.clone(),
+        Some(id.as_str()),
+    );
+    h.handle_extension_event_inner(
+        &tool,
+        Event::ToolResultReported(final_tool_result("work", "do_work", "finished")),
+    )
+    .expect("report foreground tool result");
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    assert_eq!(tool_result_count(&h, "work"), 0);
+    let deferred_before = h.runtime_io.publication.deferred.len();
+    if rewind {
+        h.publish_for_agent(
+            &cid,
+            Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+                agent_id: id.clone(),
+                head: tau_proto::AgentHead::Root,
+            }),
+        );
+    } else {
+        h.emit_info("unrelated deferred publication");
+    }
+    assert_eq!(h.runtime_io.publication.deferred.len(), deferred_before + 1);
+    h.handle_extension_event(
+        "tool-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(tau_proto::InterceptReply {
+            action: tau_proto::InterceptAction::Pass(None),
+        })),
+    )
+    .expect("pass foreground tool result");
+
+    let events = event_log_events(&h);
+    let result = events
+        .iter()
+        .position(|event| matches!(event, Event::ProviderToolResult(result) if result.call_id.as_str() == "work"))
+        .expect("canonical tool result");
+    let starts: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(i, event)| match event {
+            Event::AgentStandaloneCompactionStarted(started) => Some((i, started)),
+            _ => None,
+        })
+        .collect();
+    if rewind {
+        assert_eq!(
+            h.selected_head_for_agent(&cid),
+            Some(tau_proto::AgentHead::Root)
+        );
+        assert!(starts.is_empty(), "the closed tool round is off branch");
+        assert_eq!(
+            event_log_count(&h, |event| matches!(event, Event::AgentPromptCreated(_))),
+            1
+        );
+        return;
+    }
+    assert!(matches!(starts.as_slice(), [(i, started)]
+        if *i > result
+            && matches!(started.trigger, tau_proto::StandaloneCompactionTrigger::ManualUi { .. })
+            && started.resume_through.is_some()));
+    let compact = read_nth_prompt_created(&h, 1);
+    assert_eq!(
+        compact.operation,
+        tau_proto::PromptOperation::StandaloneCompaction
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        2,
+        "no ordinary successor while compaction owns the boundary"
+    );
+    h.handle_provider_response_finished(
+        strict_fake_compact_response(&compact).expect("valid compact request"),
+    )
+    .expect("complete compaction");
+    h.process_runtime_deadlines_at(Instant::now());
+    assert_eq!(
+        read_nth_prompt_created(&h, 2).operation,
+        tau_proto::PromptOperation::Inference
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        3
+    );
+}
+
 /// Both queue/register orders wake a sole input-only wait once. A foreground
 /// sibling prevents the exception, even when input arrived before registration.
 #[test]

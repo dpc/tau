@@ -129,12 +129,14 @@ pub(crate) enum DeferredActivationObligation {
     OutputLengthPublishIdle,
     /// One exact durable activation watermark.
     Committed,
+    /// A committed continuation that a later activating steer can cover.
+    CommittedBatchFallback,
 }
 
 impl DeferredActivationObligation {
     /// Whether this obligation has a durable activating occurrence.
     pub(crate) const fn is_committed(self) -> bool {
-        matches!(self, Self::Committed)
+        matches!(self, Self::Committed | Self::CommittedBatchFallback)
     }
 }
 
@@ -2510,16 +2512,13 @@ impl Harness {
     /// inference using the final active fact's parent as the immutable cut.
     pub(crate) fn dispatch_activation_after_publish_idle(&mut self, cid: &AgentId) {
         if !self.publish_chain_is_idle() {
-            self.defer_prompt_dispatch(cid.clone());
+            self.defer_prompt_dispatch(
+                cid.clone(),
+                DeferredActivationObligation::CommittedBatchFallback,
+            );
             return;
         }
-        if !self
-            .runtime_io
-            .publication
-            .idle_dispatches
-            .iter()
-            .any(|deferred| deferred.cid == *cid && deferred.obligation.is_committed())
-        {
+        if !self.has_selected_committed_activation(cid) {
             self.enqueue_committed_activation_dispatch(
                 cid.clone(),
                 self.activation_cut_before_current_head(cid),
@@ -2529,13 +2528,33 @@ impl Harness {
         self.drain_publish_idle_dispatches();
     }
 
+    /// Whether a queued committed activation still owns the selected branch.
+    pub(super) fn has_selected_committed_activation(&self, cid: &AgentId) -> bool {
+        self.runtime_io
+            .publication
+            .idle_dispatches
+            .iter()
+            .any(|deferred| {
+                deferred.cid == *cid
+                    && deferred.obligation.is_committed()
+                    && (deferred.activation_through.is_none()
+                        || self.deferred_activation_is_selected(deferred))
+            })
+    }
+
     fn dispatch_or_defer_prompt(&mut self, cid: &AgentId) {
         if !self.publish_chain_is_idle() {
-            self.defer_prompt_dispatch(cid.clone());
+            self.defer_prompt_dispatch(
+                cid.clone(),
+                DeferredActivationObligation::OrdinaryPublishIdle,
+            );
             return;
         }
         if self.refresh_discovery_if_due(cid) || !self.agent_context_ready_for(cid) {
-            self.defer_prompt_dispatch(cid.clone());
+            self.defer_prompt_dispatch(
+                cid.clone(),
+                DeferredActivationObligation::OrdinaryPublishIdle,
+            );
             return;
         }
         if self.try_start_queued_ui_compaction(cid) {
@@ -2545,7 +2564,10 @@ impl Harness {
         // owes shell state, let that queue retain the dispatch until the
         // passive receipt commits; an interceptor may park publication.
         if self.writable_discovery_delta(cid).is_some() {
-            self.defer_prompt_dispatch(cid.clone());
+            self.defer_prompt_dispatch(
+                cid.clone(),
+                DeferredActivationObligation::OrdinaryPublishIdle,
+            );
             self.drain_publish_idle_dispatches();
             return;
         }
@@ -2655,15 +2677,7 @@ impl Harness {
         );
     }
 
-    fn defer_prompt_dispatch(&mut self, cid: AgentId) {
-        if self.has_deferred_prompt_dispatch_for(&cid) {
-            tracing::debug!(
-                target: "tau_harness::interception",
-                conversation_id = %cid,
-                "prompt dispatch already deferred; skipping duplicate",
-            );
-            return;
-        }
+    fn defer_prompt_dispatch(&mut self, cid: AgentId, obligation: DeferredActivationObligation) {
         let output_length_continuation = self
             .agent_runtime
             .agent_registry
@@ -2676,6 +2690,26 @@ impl Harness {
                         | crate::agent::OutputLengthContinuationState::OwnerReady(_)
                 )
             });
+        if !output_length_continuation
+            && obligation == DeferredActivationObligation::CommittedBatchFallback
+        {
+            if !self.has_ordinary_prompt_successor(&cid)
+                && !self.has_selected_committed_activation(&cid)
+            {
+                let activation_cut = self.activation_cut_before_current_head(&cid);
+                let activation_through = self.selected_head_for_agent(&cid);
+                self.enqueue_activation_dispatch(
+                    cid,
+                    activation_cut,
+                    activation_through,
+                    obligation,
+                );
+            }
+            return;
+        }
+        if self.has_deferred_prompt_dispatch_for(&cid) {
+            return;
+        }
         self.runtime_io
             .publication
             .idle_dispatches
@@ -2687,7 +2721,7 @@ impl Harness {
                 obligation: if output_length_continuation {
                     DeferredActivationObligation::OutputLengthPublishIdle
                 } else {
-                    DeferredActivationObligation::OrdinaryPublishIdle
+                    obligation
                 },
             });
     }
@@ -2839,6 +2873,21 @@ impl Harness {
         activation_cut: Option<tau_proto::AgentHead>,
         activation_through: Option<tau_proto::AgentHead>,
     ) {
+        self.enqueue_activation_dispatch(
+            cid,
+            activation_cut,
+            activation_through,
+            DeferredActivationObligation::Committed,
+        );
+    }
+
+    fn enqueue_activation_dispatch(
+        &mut self,
+        cid: AgentId,
+        activation_cut: Option<tau_proto::AgentHead>,
+        activation_through: Option<tau_proto::AgentHead>,
+        obligation: DeferredActivationObligation,
+    ) {
         self.runtime_io
             .publication
             .idle_dispatches
@@ -2851,7 +2900,7 @@ impl Harness {
                 activation_cut,
                 activation_through,
                 activation_source_seq: None,
-                obligation: DeferredActivationObligation::Committed,
+                obligation,
             });
     }
 
@@ -2863,26 +2912,40 @@ impl Harness {
         source_seq: tau_core::PersistedAgentEventSeq,
         activation_through: Option<tau_proto::AgentHead>,
     ) {
+        let tree = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(&cid)
+            .and_then(|agent| agent.identity.agent_id.as_deref())
+            .and_then(|agent_id| self.session_runtime.agent_store.agent(agent_id));
         let activation_cut = activation_through.and_then(|_| {
-            self.agent_runtime
-                .agent_registry
-                .agents
-                .get(&cid)
-                .and_then(|agent| agent.identity.agent_id.as_deref())
-                .and_then(|agent_id| self.session_runtime.agent_store.agent(agent_id))
-                .and_then(|tree| {
-                    tree.node_for_durable_event_seq(source_seq)
-                        .and_then(|node_id| tree.node(node_id))
-                })
-                .map(|node| {
-                    node.parent_id
-                        .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node)
-                })
+            tree.and_then(|tree| {
+                tree.node_for_durable_event_seq(source_seq)
+                    .and_then(|node_id| tree.node(node_id))
+            })
+            .map(|node| {
+                node.parent_id
+                    .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node)
+            })
         });
         self.runtime_io
             .publication
             .idle_dispatches
-            .retain(|deferred| deferred.cid != cid || deferred.obligation.is_committed());
+            .retain(|deferred| {
+                deferred.cid != cid
+                    || (deferred.obligation.is_committed()
+                        && !(deferred.obligation
+                            == DeferredActivationObligation::CommittedBatchFallback
+                            && deferred
+                                .activation_through
+                                .zip(activation_through)
+                                .is_some_and(|(fallback, through)| {
+                                    tree.is_some_and(|tree| {
+                                        tree.is_ancestor_head(fallback, through)
+                                    })
+                                })))
+            });
         self.runtime_io
             .publication
             .idle_dispatches
