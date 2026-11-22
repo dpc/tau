@@ -424,6 +424,7 @@ impl Harness {
                 PendingManualCompactionAcceptance::Ui(AcceptedManualCompactionTool {
                     request: request.clone(),
                     visible_tool_name: ToolName::new("compact"),
+                    awaiting_restore_discovery: false,
                 }),
             );
         self.prompt_coordination
@@ -912,6 +913,11 @@ impl Harness {
         else {
             return false;
         };
+        if accepted.awaiting_restore_discovery {
+            // Keep the intent ahead of ordinary activation until model
+            // selection is authoritative.
+            return true;
+        }
         let Some(target) = self.agent_runtime.agent_registry.agents.get(target_cid) else {
             self.fail_accepted_manual_compaction(
                 target_cid,
@@ -920,6 +926,21 @@ impl Harness {
             );
             return false;
         };
+        let target_tree = self
+            .session_runtime
+            .agent_store
+            .agent(accepted.request.target_agent_id.as_str());
+        if let Some(predecessor) = accepted
+            .request
+            .ui_source()
+            .and_then(|ui| ui.eligible_automatic_transaction_id.as_ref())
+            && target_tree
+                .is_some_and(|tree| !tree.manual_ui_compaction_may_follow_automatic(predecessor))
+        {
+            // The automatic terminal either satisfies the intent or releases
+            // it.
+            return true;
+        }
         let current_model = self.model_for_agent_role(target);
         if current_model.as_ref() != Some(&accepted.request.model) {
             self.fail_accepted_manual_compaction(
@@ -987,37 +1008,28 @@ impl Harness {
                         current_head,
                     )
                 });
-        let safe_boundary = self
-            .session_runtime
-            .agent_store
-            .agent(accepted.request.target_agent_id.as_str())
-            .is_some_and(|tree| {
-                if ui_request {
-                    tree.contains_head_ancestry(
-                        accepted.request.requested_target_head,
-                        current_head,
-                    ) && (blocked_recovery.is_some() && normalized_blocked_cut.is_some()
+        let safe_boundary = target_tree.is_some_and(|tree| {
+            if ui_request {
+                tree.contains_head_ancestry(accepted.request.requested_target_head, current_head)
+                    && (blocked_recovery.is_some() && normalized_blocked_cut.is_some()
                         || tree.closed_provider_prefix_at_or_before(current_head) == current_head)
-                        && tree.ordinary_inference_generation()
-                            == accepted.request.target_generation
-                } else if accepted.request.required_tool_source().resume_inference {
-                    tree.contains_head_ancestry(
-                        accepted.request.requested_target_head,
-                        current_head,
-                    ) && tree.has_complete_tool_round_for(
+                    && tree.ordinary_inference_generation() == accepted.request.target_generation
+            } else if accepted.request.required_tool_source().resume_inference {
+                tree.contains_head_ancestry(accepted.request.requested_target_head, current_head)
+                    && tree.has_complete_tool_round_for(
                         current_head.as_option(),
                         &accepted
                             .request
                             .required_tool_source()
                             .initiating_tool_call_id,
                     )
-                } else {
-                    blocked_recovery.as_ref().map_or_else(
-                        || current_head == accepted.request.requested_target_head,
-                        |_| normalized_blocked_cut.is_some(),
-                    )
-                }
-            });
+            } else {
+                blocked_recovery.as_ref().map_or_else(
+                    || current_head == accepted.request.requested_target_head,
+                    |_| normalized_blocked_cut.is_some(),
+                )
+            }
+        });
         if !safe_boundary {
             self.fail_accepted_manual_compaction(
                 target_cid,
@@ -1116,6 +1128,28 @@ impl Harness {
                     request_id: request.request_id.clone(),
                     target_agent_id: request.target_agent_id.clone(),
                     reason,
+                },
+            ),
+        );
+    }
+
+    /// Complete a queued UI intent using its durable successful automatic
+    /// transaction.
+    pub(super) fn satisfy_accepted_ui_compaction(
+        &mut self,
+        cid: &AgentId,
+        batch_parent: tau_proto::AgentHead,
+        request: &tau_proto::AgentManualCompactionRequested,
+        transaction_id: &tau_proto::CompactionTransactionId,
+    ) {
+        self.publish_owed_compaction_fact(
+            cid,
+            batch_parent,
+            Event::AgentManualCompactionRequestSatisfied(
+                tau_proto::AgentManualCompactionRequestSatisfied {
+                    request_id: request.request_id.clone(),
+                    target_agent_id: request.target_agent_id.clone(),
+                    transaction_id: transaction_id.clone(),
                 },
             ),
         );
@@ -2056,13 +2090,11 @@ impl Harness {
                             AcceptedManualCompactionTool {
                                 request: request.clone(),
                                 visible_tool_name: tool_name,
+                                awaiting_restore_discovery: request.is_ui_request(),
                             },
                         );
                     if request.is_ui_request() {
-                        waiting.push((
-                            target_cid,
-                            ManualCompactionRequestKey::for_request(&request),
-                        ));
+                        self.restore_ui_compaction_satisfaction(&target_cid, &request);
                         continue;
                     }
                     if let Some(caller_cid) = self.runtime_agent_id_for_target_agent(Some(
@@ -2407,6 +2439,57 @@ impl Harness {
                 self.start_accepted_manual_compaction(&target_cid, &request_key);
             }
         }
+    }
+
+    /// An automatic boundary may have committed immediately before the crash,
+    /// leaving only its UI completion fact to publish.
+    fn restore_ui_compaction_satisfaction(
+        &mut self,
+        cid: &AgentId,
+        request: &tau_proto::AgentManualCompactionRequested,
+    ) {
+        if let Some(transaction_id) = request
+            .ui_source()
+            .and_then(|ui| ui.eligible_automatic_transaction_id.as_ref())
+            && self
+                .session_runtime
+                .agent_store
+                .agent(request.target_agent_id.as_str())
+                .is_some_and(|tree| tree.automatic_compaction_satisfied_ui_request(transaction_id))
+            && let Some(head) = self.selected_head_for_agent(cid)
+        {
+            self.satisfy_accepted_ui_compaction(cid, head, request, transaction_id);
+        }
+    }
+
+    /// Adjudicate restored UI intents against the models published by startup.
+    pub(super) fn resume_restored_ui_compactions(&mut self) {
+        let restored: Vec<_> = self
+            .prompt_coordination
+            .compaction_runtime
+            .accepted_manual_tools
+            .iter()
+            .filter(|(_, accepted)| accepted.awaiting_restore_discovery)
+            .map(|(key, accepted)| (key.clone(), accepted.request.target_agent_id.clone()))
+            .collect();
+        for (key, target) in restored {
+            if let Some(cid) = self.runtime_agent_id_for_target_agent(Some(target.as_str()))
+                && let Some(accepted) = self
+                    .prompt_coordination
+                    .compaction_runtime
+                    .accepted_manual_tools
+                    .get_mut(&key)
+            {
+                accepted.awaiting_restore_discovery = false;
+                let committed_activation = self.has_selected_committed_activation(&cid);
+                self.start_accepted_manual_compaction_at_activation(
+                    &cid,
+                    &key,
+                    committed_activation,
+                );
+            }
+        }
+        self.drain_publish_idle_dispatches();
     }
 
     pub(super) fn restore_manual_tool_runtime(

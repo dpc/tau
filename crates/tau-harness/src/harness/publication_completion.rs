@@ -3213,6 +3213,7 @@ impl Harness {
                             AcceptedManualCompactionTool {
                                 request: requested.clone(),
                                 visible_tool_name: staged.visible_tool_name,
+                                awaiting_restore_discovery: false,
                             },
                         );
                     if self
@@ -3885,16 +3886,11 @@ impl Harness {
                 let batch_parent = append_outcome
                     .and_then(|outcome| outcome.folded_node_id)
                     .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node);
-                self.publish_owed_compaction_fact(
+                self.satisfy_accepted_ui_compaction(
                     &cid,
                     batch_parent,
-                    Event::AgentManualCompactionRequestSatisfied(
-                        tau_proto::AgentManualCompactionRequestSatisfied {
-                            request_id: request.request_id,
-                            target_agent_id: request.target_agent_id,
-                            transaction_id: compacted.transaction_id.clone(),
-                        },
-                    ),
+                    &request,
+                    &compacted.transaction_id,
                 );
             }
         }

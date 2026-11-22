@@ -1,0 +1,282 @@
+//! Cold recovery of accepted UI compaction intents.
+
+use super::*;
+
+/// Cold restore must not adjudicate model drift until startup has discovered
+/// the provider models, even when no role requires startup tools.
+#[test]
+fn waiting_ui_compaction_replay_uses_discovered_model() {
+    for model in ["test/model", "old/model"] {
+        let td = TempDir::new().expect("tempdir");
+        let state = td.path().join("state");
+        let request_id = tau_proto::CompactionRequestId::parse("cr-waiting").expect("request id");
+        let (agent_id, closed_head) = seed_closed_round(&state, &request_id, model);
+
+        let mut resumed = quiet_standalone_provider_harness_for_with_start_reason_and_storage_mode(
+            "s1",
+            &state,
+            tau_proto::SessionStartReason::Resume,
+            crate::HarnessStorageMode::Durable,
+        )
+        .expect("resume with a provider that advertises test/model at Ready");
+        let events = event_log_events(&resumed);
+        let starts: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::AgentStandaloneCompactionStarted(started)
+                    if matches!(&started.trigger, tau_proto::StandaloneCompactionTrigger::ManualUi {
+                        request_id: started_id,
+                    } if started_id == &request_id) =>
+                {
+                    Some(started)
+                }
+                _ => None,
+            })
+            .collect();
+        let failures: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::AgentManualCompactionRequestFailed(failed)
+                    if failed.request_id == request_id =>
+                {
+                    Some(failed)
+                }
+                _ => None,
+            })
+            .collect();
+        if model == "test/model" {
+            assert!(failures.is_empty(), "unchanged model failed: {failures:?}");
+            assert!(
+                matches!(starts.as_slice(), [started]
+                    if started.agent_id == agent_id && started.resume_through == Some(closed_head)),
+                "manual compaction must inherit the pending tool continuation: {starts:?}"
+            );
+            let compact = read_nth_prompt_created(&resumed, 0);
+            assert_eq!(
+                compact.operation,
+                tau_proto::PromptOperation::StandaloneCompaction
+            );
+            resumed
+                .handle_provider_response_finished(
+                    strict_fake_compact_response(&compact).expect("valid compact request"),
+                )
+                .expect("complete compaction");
+            assert_eq!(
+                read_nth_prompt_created(&resumed, 1).operation,
+                tau_proto::PromptOperation::Inference
+            );
+            assert_eq!(
+                event_log_count(&resumed, |event| matches!(
+                    event,
+                    Event::AgentPromptCreated(_)
+                )),
+                2
+            );
+        } else {
+            assert!(starts.is_empty());
+            assert!(matches!(failures.as_slice(), [failed]
+                if failed.target_agent_id == agent_id
+                    && failed.reason == tau_proto::ManualCompactionRequestFailureReason::ModelChanged));
+        }
+        resumed.shutdown().expect("shutdown");
+    }
+}
+
+/// Automatic success already owns the replacement when startup only owes the
+/// UI request's satisfaction fact.
+#[test]
+fn waiting_ui_compaction_replay_records_automatic_satisfaction() {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    let (request_id, transaction_id);
+    {
+        let mut h = quiet_standalone_provider_harness_for_with_start_reason_and_storage_mode(
+            "s1",
+            &state,
+            tau_proto::SessionStartReason::Initial,
+            crate::HarnessStorageMode::Durable,
+        )
+        .expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        establish_exact_provider_usage(&mut h, &cid, 900);
+        h.provider_runtime
+            .model_info
+            .get_mut(&"test/model".into())
+            .expect("test model")
+            .standalone_compaction_threshold = Some(tau_proto::TokenCount::new(900));
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("owed activation".to_owned()))
+            .expect("start automatic compaction");
+        let started = event_log_events(&h)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::AgentStandaloneCompactionStarted(started) => Some(started),
+                _ => None,
+            })
+            .expect("automatic start");
+        transaction_id = started.transaction_id.clone();
+        h.handle_compact_request(
+            crate::harness::harness_connection_id(),
+            test_session_id("s1"),
+            Some(started.agent_id.as_str()),
+        );
+        let tree = h
+            .session_runtime
+            .agent_store
+            .agent(started.agent_id.as_str())
+            .expect("agent tree");
+        let recoveries = tree.manual_compaction_recoveries();
+        let [tau_core::ManualCompactionRecovery::Waiting(request)] = recoveries.as_slice() else {
+            panic!("UI intent did not wait for automatic compaction");
+        };
+        request_id = request.request_id.clone();
+        let suffix_end = h.selected_head_for_agent(&cid).expect("selected head");
+        h.session_runtime
+            .agent_store
+            .append_agent_event_at(
+                started.agent_id.as_str(),
+                None,
+                tau_core::AgentEventParent::InheritHead,
+                Event::AgentCompacted(tau_proto::AgentCompacted {
+                    effectiveness: None,
+                    compaction_input_bytes: None,
+                    original_input_tokens: None,
+                    compaction_output_tokens: None,
+                    agent_id: started.agent_id.clone(),
+                    transaction_id: transaction_id.clone(),
+                    cut: started.cut,
+                    suffix_end,
+                    compact_prompt_id: started.compact_prompt_id,
+                    model: started.model,
+                    operation: tau_proto::PromptOperation::StandaloneCompaction,
+                    replacement_window: vec![ContextItem::Message(MessageItem {
+                        role: ContextRole::Assistant,
+                        content: vec![ContentPart::Text {
+                            text: "already compacted".to_owned(),
+                        }],
+                        phase: None,
+                        responses_raw_json: None,
+                    })],
+                }),
+                tau_proto::UnixMicros::new(1),
+            )
+            .expect("append the automatic boundary without running its live reaction");
+        h.shutdown().expect("shutdown");
+    }
+    wait_for_session_unlock(&state, "s1");
+
+    let mut resumed = quiet_standalone_provider_harness_for_with_start_reason_and_storage_mode(
+        "s1",
+        &state,
+        tau_proto::SessionStartReason::Resume,
+        crate::HarnessStorageMode::Durable,
+    )
+    .expect("resume");
+    let events = event_log_events(&resumed);
+    assert_eq!(events.iter().filter(|event| matches!(event,
+        Event::AgentManualCompactionRequestSatisfied(satisfied)
+            if satisfied.request_id == request_id && satisfied.transaction_id == transaction_id
+    )).count(), 1);
+    assert!(events.iter().all(|event| !matches!(
+        event,
+        Event::AgentManualCompactionRequestFailed(_)
+            | Event::AgentPromptCreated(tau_proto::AgentPromptCreated {
+                operation: tau_proto::PromptOperation::StandaloneCompaction,
+                ..
+            })
+    )));
+    resumed.shutdown().expect("shutdown");
+}
+
+/// Persist the crash cut after the result, before either provider successor.
+fn seed_closed_round(
+    state: &Path,
+    request_id: &tau_proto::CompactionRequestId,
+    model: &str,
+) -> (tau_proto::AgentId, tau_proto::AgentHead) {
+    let mut h = quiet_standalone_provider_harness_for_with_start_reason_and_storage_mode(
+        "s1",
+        state,
+        tau_proto::SessionStartReason::Initial,
+        crate::HarnessStorageMode::Durable,
+    )
+    .expect("start");
+    assert!(
+        h.required_tool_roles_before_restore()
+            .expect("restore prerequisites")
+            .is_empty()
+    );
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    connect_ready_configured_extension(
+        &mut h,
+        "work-tool",
+        "work-tool",
+        tau_proto::ClientKind::Tool,
+    );
+    h.tool_routing.registry.register(
+        &crate::test_connection_id("work-tool"),
+        shared_test_tool_spec("do_work"),
+    );
+    submit_authenticated_ui_prompt(
+        &mut h,
+        agent_id.clone(),
+        "start work",
+        tau_proto::PromptMessageClass::User,
+    )
+    .expect("submit work");
+    let first = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_tool_response(
+        &first,
+        "work",
+        "do_work",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("start foreground tool");
+    let requested_target_head = h.selected_head_for_agent(&cid).expect("target head");
+    let store = &mut h.session_runtime.agent_store;
+    let target_generation = store
+        .agent(agent_id.as_str())
+        .expect("agent tree")
+        .ordinary_inference_generation();
+    let request = tau_proto::AgentManualCompactionRequested {
+        request_id: request_id.clone(),
+        target_agent_id: agent_id.clone(),
+        source: tau_proto::ManualCompactionSource::UiCompact {
+            ui_compact: tau_proto::UiManualCompactionSource {
+                eligible_automatic_transaction_id: None,
+                target_role: h.config.selected_role.clone(),
+            },
+        },
+        requested_target_head,
+        target_generation,
+        model: model.into(),
+    };
+    for (i, event) in [
+        Event::AgentManualCompactionRequested(request),
+        Event::ProviderToolResult(final_tool_result("work", "do_work", "finished")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        store
+            .append_agent_event_at(
+                agent_id.as_str(),
+                None,
+                tau_core::AgentEventParent::InheritHead,
+                event,
+                tau_proto::UnixMicros::new(i as u64 + 1),
+            )
+            .expect("persist the crash cut without running live post-commit reactions");
+    }
+    let tree = store.agent(agent_id.as_str()).expect("agent tree");
+    assert!(matches!(
+        tree.manual_compaction_recoveries().as_slice(),
+        [tau_core::ManualCompactionRecovery::Waiting(waiting)]
+            if &waiting.request_id == request_id
+    ));
+    assert!(tree.pending_tool_round_continuation().is_some());
+    let closed_head = tau_proto::AgentHead::Node(tree.head().expect("closed tool head"));
+    h.shutdown().expect("shutdown");
+    wait_for_session_unlock(state, "s1");
+    (agent_id, closed_head)
+}

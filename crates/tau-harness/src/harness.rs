@@ -1076,6 +1076,8 @@ struct AcceptedManualCompactionTool {
     request: tau_proto::AgentManualCompactionRequested,
     /// Prompt-visible name used by the originating call.
     visible_tool_name: ToolName,
+    /// A restored UI intent cannot resolve its model before startup discovery.
+    awaiting_restore_discovery: bool,
 }
 
 #[derive(Clone)]

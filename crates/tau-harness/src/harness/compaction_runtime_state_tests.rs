@@ -186,6 +186,7 @@ fn pending_manual_acceptances_scope_equal_request_ids_to_target_agent() {
         PendingManualCompactionAcceptance::Ui(AcceptedManualCompactionTool {
             request: ui_b.clone(),
             visible_tool_name: tau_proto::ToolName::new("compact"),
+            awaiting_restore_discovery: false,
         }),
     );
 

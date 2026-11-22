@@ -1644,6 +1644,50 @@ impl AgentTree {
         }
     }
 
+    /// Whether a queued manual UI request may follow its pinned automatic
+    /// predecessor. Success satisfies the request instead of allowing a start.
+    #[must_use]
+    pub fn manual_ui_compaction_may_follow_automatic(
+        &self,
+        id: &tau_proto::CompactionTransactionId,
+    ) -> bool {
+        self.compaction_transactions.get(id).map_or_else(
+            || {
+                self.automatic_compaction_decisions
+                    .get(id)
+                    .is_some_and(|decision| decision.state.is_closed())
+            },
+            |transaction| {
+                matches!(
+                    transaction.outcome,
+                    Some(CompactionTransactionOutcome::Failed(_))
+                )
+            },
+        )
+    }
+
+    /// Whether the pinned automatic transaction has a durable successful
+    /// boundary.
+    #[must_use]
+    pub fn automatic_compaction_satisfied_ui_request(
+        &self,
+        id: &tau_proto::CompactionTransactionId,
+    ) -> bool {
+        self.compaction_transactions
+            .get(id)
+            .is_some_and(|transaction| {
+                matches!(
+                    transaction.outcome,
+                    Some(CompactionTransactionOutcome::Succeeded(_))
+                ) && !matches!(
+                    transaction.started.trigger,
+                    tau_proto::StandaloneCompactionTrigger::Manual
+                        | tau_proto::StandaloneCompactionTrigger::ManualAgentTool { .. }
+                        | tau_proto::StandaloneCompactionTrigger::ManualUi { .. }
+                )
+            })
+    }
+
     /// Historical journal validation: whether a typed exhausted-transient or
     /// unusable-summary failure has a fresh ordinary inference terminal on
     /// the selected lineage. The optional prompt is the exact terminal
@@ -6154,21 +6198,7 @@ impl AgentTree {
             let eligible_automatic_finished = accepted
                 .ui_source()
                 .and_then(|source| source.eligible_automatic_transaction_id.as_ref())
-                .is_none_or(|id| {
-                    self.compaction_transactions.get(id).map_or_else(
-                        || {
-                            self.automatic_compaction_decisions
-                                .get(id)
-                                .is_some_and(|decision| decision.state.is_closed())
-                        },
-                        |transaction| {
-                            matches!(
-                                transaction.outcome,
-                                Some(CompactionTransactionOutcome::Failed(_))
-                            )
-                        },
-                    )
-                });
+                .is_none_or(|id| self.manual_ui_compaction_may_follow_automatic(id));
             if !matches!(request.state, ManualCompactionRequestState::Waiting)
                 || !matches!(
                     accepted.source,
@@ -7224,20 +7254,6 @@ impl AgentTree {
                 "manual compaction satisfaction references unknown request",
             ));
         };
-        let successful_automatic = self
-            .compaction_transactions
-            .get(&satisfied.transaction_id)
-            .is_some_and(|transaction| {
-                matches!(
-                    transaction.outcome,
-                    Some(CompactionTransactionOutcome::Succeeded(_))
-                ) && !matches!(
-                    transaction.started.trigger,
-                    tau_proto::StandaloneCompactionTrigger::Manual
-                        | tau_proto::StandaloneCompactionTrigger::ManualAgentTool { .. }
-                        | tau_proto::StandaloneCompactionTrigger::ManualUi { .. }
-                )
-            });
         if request.requested.target_agent_id != satisfied.target_agent_id
             || !matches!(
                 request.requested.source,
@@ -7249,7 +7265,7 @@ impl AgentTree {
                 .and_then(|source| source.eligible_automatic_transaction_id.as_ref())
                 != Some(&satisfied.transaction_id)
             || !matches!(request.state, ManualCompactionRequestState::Waiting)
-            || !successful_automatic
+            || !self.automatic_compaction_satisfied_ui_request(&satisfied.transaction_id)
         {
             return Err(AgentEventValidationError::new(
                 "queued UI compaction is not satisfiable by this transaction",

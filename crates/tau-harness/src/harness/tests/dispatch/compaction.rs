@@ -11,6 +11,7 @@ mod inline_wait;
 mod local_effectiveness;
 mod native_publication;
 mod restore_collision;
+mod restore_ui;
 mod role_drift;
 mod self_terminal_recovery;
 mod stale_terminal;
