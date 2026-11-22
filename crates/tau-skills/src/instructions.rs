@@ -23,42 +23,38 @@ pub struct DiscoveredAgentsFile {
 pub fn discover_agents_files_from_roots(
     roots: impl IntoIterator<Item = PathBuf>,
 ) -> Vec<DiscoveredAgentsFile> {
-    let mut seen = path_std_collections::HashSet::new();
-    let mut discovered = Vec::new();
-    for dir in roots {
-        for candidate in agents_file_candidates(&dir) {
-            let Ok(metadata) = fs::metadata(&candidate) else {
-                continue;
-            };
-            if !metadata.is_file() {
-                continue;
-            }
-            if MAX_AGENTS_FILE_BYTES < metadata.len() {
-                continue;
-            }
+    agents_files_from_roots(roots).collect()
+}
 
-            let Ok(content) = read_agents_file(&candidate) else {
-                continue;
-            };
+pub(crate) fn agents_files_from_roots(
+    roots: impl IntoIterator<Item = PathBuf>,
+) -> impl Iterator<Item = DiscoveredAgentsFile> {
+    let mut seen = path_std_collections::HashSet::new();
+    roots
+        .into_iter()
+        .flat_map(|dir| agents_file_candidates(&dir))
+        .filter_map(move |candidate| {
+            let metadata = fs::metadata(&candidate).ok()?;
+            if !metadata.is_file() || MAX_AGENTS_FILE_BYTES < metadata.len() {
+                return None;
+            }
+            let content = read_agents_file(&candidate).ok()?;
             if content.trim().is_empty() {
-                continue;
+                return None;
             }
 
             let file_path = candidate
                 .canonicalize()
                 .unwrap_or_else(|_| candidate.clone());
             if !seen.insert(file_path.clone()) {
-                continue;
+                return None;
             }
-            discovered.push(DiscoveredAgentsFile {
+            Some(DiscoveredAgentsFile {
                 file_path,
                 display_path: candidate,
                 content,
-            });
-        }
-    }
-
-    discovered
+            })
+        })
 }
 
 fn read_agents_file(path: &Path) -> std::io::Result<String> {

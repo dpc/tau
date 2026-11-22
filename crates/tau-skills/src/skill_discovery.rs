@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::time::SystemTime;
 
+use tau_proto::skill_catalog::sampled_time;
+
 use crate::{
     DEFAULT_DISCOVERY_LIMITS, DiagnosticKind, DiscoveryLimits, LoadSkillsResult, Skill,
     SkillDiagnostic, SkillDir, collision_message, compare_skill_candidate,
@@ -49,9 +51,6 @@ struct SampledSkill {
     source_precedence: Option<u32>,
 }
 
-/// Lossless signed timestamps, including files dated before the Unix epoch.
-mod sampled_time;
-
 impl SkillDiscovery {
     /// Scan roots in order with the same traversal and read limits as skill
     /// loading.
@@ -88,7 +87,7 @@ impl SkillDiscovery {
                         continue;
                     }
                 };
-                let (skill, diagnostics) = load_skill_from_content(&content, &path);
+                let (skill, diagnostics) = load_skill_from_content(&content.raw, &path);
                 entries.extend(diagnostics.into_iter().map(DiscoveryEntry::Diagnostic));
                 if let Some(mut skill) = skill {
                     if !skill.add_to_prompt_explicit {

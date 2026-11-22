@@ -21,6 +21,7 @@ use serde_yaml_ng::Value as YamlValue;
 use tau_proto::{ContextVisibility, SkillName};
 
 pub mod instructions;
+pub mod owned_catalog;
 mod skill_discovery;
 pub use skill_discovery::SkillDiscovery;
 
@@ -183,7 +184,7 @@ pub struct LoadedSkillContent {
 
 /// Source byte limit shared by discovery fingerprints, content search and
 /// invocation.
-pub const MAX_SKILL_CONTENT_BYTES: usize = 64 * 1024;
+pub use tau_proto::skill_catalog::MAX_SKILL_CONTENT_BYTES;
 
 /// A bounded skill read plus its prepared model-facing body.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -262,7 +263,7 @@ impl LoadedSkillContent {
 const MAX_NAME_LENGTH: usize = 64;
 pub const MAX_DESCRIPTION_LENGTH: usize = 1024;
 pub const MAX_ARGUMENT_HINT_LENGTH: usize = 256;
-const MAX_SKILL_DISCOVERY_BYTES: usize = 64 * 1024;
+const MAX_SKILL_DISCOVERY_BYTES: usize = MAX_SKILL_CONTENT_BYTES;
 const SKILL_FILENAME: &str = "SKILL.md";
 const SELF_KNOWLEDGE_VERSION_TOKEN: &str = "__TAU_SELF_KNOWLEDGE_VERSION__";
 const TAU_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -469,6 +470,15 @@ pub fn read_skill_file_prefix(
     path: &Path,
     max_bytes: usize,
 ) -> std::io::Result<LoadedSkillContent> {
+    let (bytes, truncated, total_bytes) = read_file_bytes(path, max_bytes)?;
+    Ok(LoadedSkillContent {
+        raw: String::from_utf8_lossy(&bytes).into_owned(),
+        truncated,
+        total_bytes,
+    })
+}
+
+fn read_file_bytes(path: &Path, max_bytes: usize) -> std::io::Result<(Vec<u8>, bool, u64)> {
     let mut file = fs::File::open(path)?;
     let total_bytes = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
     let mut bytes = Vec::new();
@@ -479,11 +489,7 @@ pub fn read_skill_file_prefix(
     if truncated {
         bytes.truncate(max_bytes);
     }
-    Ok(LoadedSkillContent {
-        raw: String::from_utf8_lossy(&bytes).into_owned(),
-        truncated,
-        total_bytes,
-    })
+    Ok((bytes, truncated, total_bytes))
 }
 
 /// Read at most `max_bytes` from in-memory skill text on a UTF-8 boundary.
@@ -1402,29 +1408,16 @@ fn collision_message(name: &str, kept_path: &Path, ignored_path: &Path, reason: 
     )
 }
 
-fn read_skill_discovery_content(path: &Path) -> Result<String, SkillDiagnostic> {
-    let mut file = fs::File::open(path).map_err(|error| SkillDiagnostic {
-        path: path.to_owned(),
-        kind: DiagnosticKind::Warning,
-        message: format!("failed to read: {error}"),
-    })?;
-    let total_bytes = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-    let mut bytes = Vec::new();
-    file.by_ref()
-        .take(MAX_SKILL_DISCOVERY_BYTES.saturating_add(1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|error| SkillDiagnostic {
+fn read_skill_discovery_content(path: &Path) -> Result<LoadedSkillContent, SkillDiagnostic> {
+    let loaded = read_skill_file_prefix(path, MAX_SKILL_DISCOVERY_BYTES).map_err(|error| {
+        SkillDiagnostic {
             path: path.to_owned(),
             kind: DiagnosticKind::Warning,
             message: format!("failed to read: {error}"),
-        })?;
-
-    let truncated = MAX_SKILL_DISCOVERY_BYTES < bytes.len();
-    if truncated {
-        bytes.truncate(MAX_SKILL_DISCOVERY_BYTES);
-    }
-    let content = String::from_utf8_lossy(&bytes).into_owned();
-    if truncated && has_unclosed_frontmatter(&content) {
+        }
+    })?;
+    if loaded.truncated && has_unclosed_frontmatter(&loaded.raw) {
+        let total_bytes = loaded.total_bytes;
         return Err(SkillDiagnostic {
             path: path.to_owned(),
             kind: DiagnosticKind::Skipped,
@@ -1434,7 +1427,7 @@ fn read_skill_discovery_content(path: &Path) -> Result<String, SkillDiagnostic> 
         });
     }
 
-    Ok(content)
+    Ok(loaded)
 }
 
 // ---------------------------------------------------------------------------

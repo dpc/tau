@@ -39,6 +39,8 @@ mod cwd_state;
 mod diff;
 mod dir_lock;
 mod discovery_source;
+mod project_catalog;
+pub use project_catalog::scan_project_catalog;
 mod display;
 mod isolation;
 mod path_completion;

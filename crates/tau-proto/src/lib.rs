@@ -69,6 +69,7 @@ mod image_reference;
 mod inter_session_notice;
 mod internal_prompt_content;
 mod rendered_discovery_envelope;
+pub mod skill_catalog;
 pub use image_reference::ImageReference;
 mod interception;
 mod local_summary_continuation;

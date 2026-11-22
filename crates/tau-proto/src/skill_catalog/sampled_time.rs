@@ -6,7 +6,7 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Serialize absent or signed timestamps without losing subsecond precision.
-pub(super) fn serialize<S: Serializer>(
+pub fn serialize<S: Serializer>(
     time: &Option<SystemTime>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -22,7 +22,7 @@ pub(super) fn serialize<S: Serializer>(
 
 /// Restore the exact sampled timestamp, rejecting invalid or unrepresentable
 /// values.
-pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+pub fn deserialize<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<SystemTime>, D::Error> {
     Option::<(bool, u64, u32)>::deserialize(deserializer)?
