@@ -1,8 +1,8 @@
 //! User-facing `:skill` command parsing and prompt expansion helpers.
 
-use crate::discovery::DiscoveredSkillSource;
+pub(super) use tau_skills::MAX_SKILL_CONTENT_BYTES as MAX_USER_INVOKED_SKILL_BYTES;
 
-pub(super) const MAX_USER_INVOKED_SKILL_BYTES: usize = 64 * 1024;
+use crate::discovery::DiscoveredSkillSource;
 
 pub(super) fn parse_user_skill_command(text: &str) -> Option<(&str, &str)> {
     let trimmed = text.trim_start();
@@ -29,33 +29,9 @@ fn split_skill_name_and_args(rest: &str) -> (&str, &str) {
     (name, args)
 }
 
-#[derive(Debug)]
-pub(super) struct LoadedSkillBody {
-    /// Malformed live header encountered without resampling role eligibility.
-    pub(super) frontmatter_warning: Option<String>,
-    pub(super) body: String,
-    pub(super) truncated: bool,
-    pub(super) total_bytes: u64,
-}
-
-impl LoadedSkillBody {
-    /// Hash exactly the bounded body and any model-visible truncation metadata.
-    pub(super) fn discovery_fingerprint(&self) -> blake3::Hash {
-        let mut hash = blake3::Hasher::new();
-        let truncated_size = if self.truncated { self.total_bytes } else { 0 };
-        hash.update(&truncated_size.to_le_bytes());
-        hash.update(self.body.as_bytes());
-        hash.finalize()
-    }
-}
-
 pub(super) fn read_user_invoked_skill_body(
     source: &DiscoveredSkillSource,
-) -> Result<LoadedSkillBody, String> {
-    // Keep this behavior in sync with tau-harness-tools' model-visible `skill`
-    // tool: both read a bounded prefix, reject frontmatter truncated before the
-    // closing fence, filter the model-facing body, and append a truncation note
-    // at the call site.
+) -> Result<tau_skills::PreparedSkillContent, String> {
     let loaded = match source {
         DiscoveredSkillSource::File(path) => {
             tau_skills::read_skill_file_prefix(path, MAX_USER_INVOKED_SKILL_BYTES)
@@ -65,18 +41,7 @@ pub(super) fn read_user_invoked_skill_body(
             tau_skills::read_skill_text_prefix(content.as_ref(), MAX_USER_INVOKED_SKILL_BYTES)
         }
     };
-    let total_bytes = loaded.total_bytes;
-    let prepared = loaded.prepare().map_err(|error| match error {
-        tau_skills::SkillContentPreparationError::FrontmatterTruncated => format!(
-            "frontmatter closing fence was not found before the {MAX_USER_INVOKED_SKILL_BYTES} byte read limit; file has {total_bytes} bytes"
-        ),
-    })?;
-    Ok(LoadedSkillBody {
-        frontmatter_warning: prepared.frontmatter_warning,
-        body: prepared.model_body,
-        truncated: prepared.truncated,
-        total_bytes: prepared.total_bytes,
-    })
+    loaded.prepare_for_invocation()
 }
 
 pub(super) fn format_user_invoked_skill_prompt(

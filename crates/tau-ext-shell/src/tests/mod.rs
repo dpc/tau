@@ -17,12 +17,12 @@ use tau_proto::{
     HarnessOutputMessage, HarnessOutputWriter, ToolCancelRequest, ToolStarted, ToolUsePayload,
     ToolUseStatus,
 };
+use tau_skills::instructions::{
+    ancestor_agents_roots, discover_agents_files_from_roots, user_agents_roots,
+};
 use tempfile::TempDir;
 
 use super::*;
-use crate::agents::{
-    discover_agents_files_from, discover_agents_files_from_roots, user_agents_roots,
-};
 use crate::argument::optional_argument_bool;
 use crate::dir_lock::DIR_LOCK_TOOL_NAME;
 use crate::tool_lifecycle::{ToolCancellationState, ToolLifecycleRegistry};

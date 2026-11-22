@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use tau_proto::{DiscoveryAgentsFile, DiscoverySkillCandidate};
+use tau_skills::instructions::{
+    ancestor_agents_roots, discover_agents_files_from_roots, user_agents_roots,
+};
 use tau_skills::{SkillDir, SkillDiscovery};
 
-use crate::agents::{ancestor_agents_roots, discover_agents_files_from_roots, user_agents_roots};
 use crate::{
     DiscoveryScan, discovery_skill_candidate, project_skill_dirs, push_skill_diagnostic_requests,
-    session_skill_dirs,
 };
 
 #[cfg(test)]
@@ -117,7 +118,10 @@ impl DiscoverySource {
     /// Capture user roots once, preserving their existing discovery lifecycle.
     pub(crate) fn new(home: Option<PathBuf>) -> Self {
         let user = CapturedScope::scan(
-            &session_skill_dirs(None, home.clone()),
+            &home
+                .as_deref()
+                .map(tau_skills::user_skill_dirs)
+                .unwrap_or_default(),
             home.as_deref().map(user_agents_roots).unwrap_or_default(),
             tau_proto::DiscoveryScope::User,
         );

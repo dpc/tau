@@ -2263,7 +2263,7 @@ impl Harness {
                 let mut text = user_skill_invocation::format_user_invoked_skill_prompt(
                     name,
                     &skill.source,
-                    &loaded.body,
+                    &loaded.model_body,
                     loaded.truncated.then_some(loaded.total_bytes),
                     "",
                 );

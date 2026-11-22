@@ -20,8 +20,28 @@ use std::time::SystemTime;
 use serde_yaml_ng::Value as YamlValue;
 use tau_proto::{ContextVisibility, SkillName};
 
+pub mod instructions;
 mod skill_discovery;
 pub use skill_discovery::SkillDiscovery;
+
+/// Ordered user skill roots on the host that owns `home`. Prefer the XDG
+/// locations over the alternate home locations, independent of modification
+/// time.
+pub fn user_skill_dirs(home: &Path) -> Vec<SkillDir> {
+    [
+        (".config/agents", 0),
+        (".config/agents.local", 0),
+        (".agents", 1),
+        (".agents.local", 1),
+    ]
+    .into_iter()
+    .map(|(root, precedence)| SkillDir {
+        path: home.join(root).join("skills"),
+        add_to_prompt_by_default: false,
+        source_precedence: Some(precedence),
+    })
+    .collect()
+}
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -161,6 +181,10 @@ pub struct LoadedSkillContent {
     pub total_bytes: u64,
 }
 
+/// Source byte limit shared by discovery fingerprints, content search and
+/// invocation.
+pub const MAX_SKILL_CONTENT_BYTES: usize = 64 * 1024;
+
 /// A bounded skill read plus its prepared model-facing body.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PreparedSkillContent {
@@ -179,6 +203,18 @@ pub struct PreparedSkillContent {
     pub total_bytes: u64,
 }
 
+impl PreparedSkillContent {
+    /// Fingerprint the bounded model body and its visible truncation size.
+    /// Maintenance comments stay searchable but do not change this observation.
+    pub fn discovery_fingerprint(&self) -> blake3::Hash {
+        let mut hash = blake3::Hasher::new();
+        let truncated_size = if self.truncated { self.total_bytes } else { 0 };
+        hash.update(&truncated_size.to_le_bytes());
+        hash.update(self.model_body.as_bytes());
+        hash.finalize()
+    }
+}
+
 /// Failure to prepare a bounded skill source for model context.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SkillContentPreparationError {
@@ -187,6 +223,17 @@ pub enum SkillContentPreparationError {
 }
 
 impl LoadedSkillContent {
+    /// Prepare an invocation-sized prefix, preserving the diagnostic used by
+    /// search, explicit invocation, and discovery sampling.
+    pub fn prepare_for_invocation(self) -> Result<PreparedSkillContent, String> {
+        let total_bytes = self.total_bytes;
+        self.prepare().map_err(|error| match error {
+            SkillContentPreparationError::FrontmatterTruncated => format!(
+                "frontmatter closing fence was not found before the {MAX_SKILL_CONTENT_BYTES} byte read limit; file has {total_bytes} bytes"
+            ),
+        })
+    }
+
     /// Preserve the raw loaded text and derive its model-facing body.
     pub fn prepare(self) -> Result<PreparedSkillContent, SkillContentPreparationError> {
         if self.truncated && has_unclosed_frontmatter(&self.raw) {

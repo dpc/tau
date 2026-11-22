@@ -1,4 +1,4 @@
-//! `AGENTS.md` and `AGENTS.*.md` discovery used at `SessionStarted` time.
+//! Bounded discovery of instructions on the filesystem that owns the roots.
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -9,21 +9,18 @@ const MAX_AGENTS_FILE_BYTES: u64 = 1024 * 1024;
 
 /// Sampled instructions with separate canonical identity and discovery
 /// spelling.
-pub(crate) struct DiscoveredAgentsFile {
+pub struct DiscoveredAgentsFile {
     /// Resolved identity used for deduplication and model context.
-    pub(crate) file_path: PathBuf,
+    pub file_path: PathBuf,
     /// Original discovered path, retained only for user-facing display.
-    pub(crate) display_path: PathBuf,
+    pub display_path: PathBuf,
     /// Bounded contents read through the discovered path.
-    pub(crate) content: String,
+    pub content: String,
 }
 
-#[cfg(test)]
-pub(crate) fn discover_agents_files_from(cwd: &Path) -> Vec<DiscoveredAgentsFile> {
-    discover_agents_files_from_roots(ancestor_agents_roots(cwd))
-}
-
-pub(crate) fn discover_agents_files_from_roots(
+/// Capture eligible instruction files in root order, deduplicated by local
+/// identity.
+pub fn discover_agents_files_from_roots(
     roots: impl IntoIterator<Item = PathBuf>,
 ) -> Vec<DiscoveredAgentsFile> {
     let mut seen = path_std_collections::HashSet::new();
@@ -105,7 +102,8 @@ fn agents_file_sort_key(path: &Path) -> (u8, String) {
     (rank, name.to_owned())
 }
 
-pub(crate) fn ancestor_agents_roots(cwd: &Path) -> Vec<PathBuf> {
+/// Return instruction roots in project-ancestor order.
+pub fn ancestor_agents_roots(cwd: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for dir in ancestor_dirs(cwd) {
         dirs.push(dir.clone());
@@ -114,7 +112,8 @@ pub(crate) fn ancestor_agents_roots(cwd: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-pub(crate) fn user_agents_roots(home: &Path) -> Vec<PathBuf> {
+/// Return explicit user instruction roots in precedence order.
+pub fn user_agents_roots(home: &Path) -> Vec<PathBuf> {
     vec![
         home.join(".config").join("agents"),
         home.join(".config").join("agents.local"),
@@ -123,7 +122,8 @@ pub(crate) fn user_agents_roots(home: &Path) -> Vec<PathBuf> {
     ]
 }
 
-pub(crate) fn ancestor_dirs(cwd: &Path) -> Vec<PathBuf> {
+/// Return ancestors from the outermost directory through `cwd`.
+pub fn ancestor_dirs(cwd: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut current = cwd.to_path_buf();
     loop {

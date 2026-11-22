@@ -24,6 +24,7 @@ use tau_proto::{
     BackgroundSupport, CborValue, Event, StartAgentRequest, ToolCallId, ToolName, ToolSpec,
     ToolStarted, ToolType, ToolUsePayload, ToolUseState, ToolUseStats, ToolUseStatus,
 };
+use tau_skills::MAX_SKILL_CONTENT_BYTES;
 
 const SKILL_TOOL_NAME: &str = "skill";
 const AGENT_START_TOOL_NAME: &str = "agent_start";
@@ -853,7 +854,6 @@ fn started_call(
     host.internal_started_call(started)
 }
 
-const MAX_SKILL_CONTENT_BYTES: usize = 64 * 1024;
 const MAX_SKILL_SEARCH_MATCHES: usize = 50;
 
 fn handle_skill_tool_call(
@@ -953,7 +953,8 @@ fn read_skill_by_name(
         let message = format!("failed to read skill file: {e}");
         (message.clone(), Some(skill_error_display(name, &message)))
     })?;
-    let prepared = prepare_skill_content(read)
+    let prepared = read
+        .prepare_for_invocation()
         .map_err(|message| (message.clone(), Some(skill_error_display(name, &message))))?;
     if let Some(warning) = &prepared.frontmatter_warning {
         host.emit_context_frontmatter_warning(&source_label, warning);
@@ -1047,7 +1048,7 @@ fn search_discovered_skills(
             }
             if search_content {
                 let body = body.get_or_insert_with(|| match read_skill_source_prefix(&skill.source, MAX_SKILL_CONTENT_BYTES) {
-                    Ok(read) => match prepare_skill_content(read) {
+                    Ok(read) => match read.prepare_for_invocation() {
                         Ok(prepared) => {
                             if let Some(warning) = prepared.frontmatter_warning {
                                 frontmatter_warnings.push((skill.source.label(), warning));
@@ -1192,21 +1193,6 @@ fn skill_search_result(
     )
 }
 
-// Keep this behavior in sync with harness/user_skill_invocation.rs: user
-// `:skill` and the model-visible `skill` tool intentionally share bounded
-// prefix reads, frontmatter truncation rejection, model-context filtering for
-// returned bodies, and call-site truncation notes. Content search intentionally
-// uses the unfiltered source body so maintenance comments remain searchable.
-fn prepare_skill_content(
-    read: tau_skills::LoadedSkillContent,
-) -> Result<tau_skills::PreparedSkillContent, String> {
-    let total_bytes = read.total_bytes;
-    read.prepare().map_err(|error| match error {
-        tau_skills::SkillContentPreparationError::FrontmatterTruncated => format!(
-            "frontmatter closing fence was not found before the {MAX_SKILL_CONTENT_BYTES} byte read limit; file has {total_bytes} bytes"
-        ),
-    })
-}
 fn read_skill_source_prefix(
     source: &InternalSkillSource,
     max_bytes: usize,

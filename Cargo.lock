@@ -1293,6 +1293,7 @@ dependencies = [
 name = "dpc-tau-skills"
 version = "0.3.0"
 dependencies = [
+ "blake3",
  "dpc-tau-proto",
  "serde",
  "serde_yaml_ng",

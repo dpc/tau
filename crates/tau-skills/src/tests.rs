@@ -1603,6 +1603,46 @@ fn prepares_raw_body_and_model_projections() {
     assert_eq!(prepared.total_bytes, raw.len() as u64);
 }
 
+/// A discovery fingerprint tracks what a bounded invocation would show, not
+/// every byte available to content search or every byte on disk.
+#[test]
+fn file_fingerprint_tracks_model_body_and_truncation_notice() {
+    let dir = tempfile::tempdir().expect("skill directory");
+    let path = dir.path().join("skill.md");
+    let sample = |text: &str| {
+        fs::write(&path, text).expect("write skill");
+        read_skill_file_prefix(&path, MAX_SKILL_CONTENT_BYTES)
+            .expect("read skill")
+            .prepare_for_invocation()
+            .expect("prepare skill")
+    };
+    let original = sample("visible\n<!-- note -->\n");
+    let edited = sample("visible\n<!-- searchable replacement -->\n");
+    assert_ne!(original.body, edited.body);
+    assert_eq!(
+        original.discovery_fingerprint(),
+        edited.discovery_fingerprint()
+    );
+    assert_ne!(
+        original.discovery_fingerprint(),
+        sample("changed").discovery_fingerprint()
+    );
+
+    let prefix = "a".repeat(MAX_SKILL_CONTENT_BYTES);
+    let exact = sample(&prefix);
+    let longer = sample(&format!("{prefix}b"));
+    let longest = sample(&format!("{prefix}bc"));
+    assert_eq!(exact.model_body, longest.model_body);
+    assert_ne!(
+        exact.discovery_fingerprint(),
+        longer.discovery_fingerprint()
+    );
+    assert_ne!(
+        longer.discovery_fingerprint(),
+        longest.discovery_fingerprint()
+    );
+}
+
 /// Bounded text reads must truncate on UTF-8 boundaries and retain the original
 /// total byte count for existing skill-loading diagnostics.
 #[test]

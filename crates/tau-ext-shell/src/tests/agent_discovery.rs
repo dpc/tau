@@ -27,7 +27,7 @@ fn discover_agents_files_walks_ancestor_chain_in_order() {
     fs::write(&pkg_extra_agents, "# Package extra\n- rule zeta\n").expect("write pkg extra");
     fs::write(&empty_agents, "   \n").expect("write empty");
 
-    let discovered = discover_agents_files_from(&nested);
+    let discovered = discover_agents_files_from_roots(ancestor_agents_roots(&nested));
     assert_eq!(discovered.len(), 4);
     assert_eq!(discovered[0].display_path, root_agents);
     assert_eq!(
@@ -135,7 +135,7 @@ fn discover_agents_files_includes_local_agent_dirs_after_regular_paths() {
     fs::write(&nested_agents, "# Nested\n").expect("write nested");
     fs::write(&nested_local_agents, "# Nested local\n").expect("write nested local");
 
-    let discovered = discover_agents_files_from(&nested);
+    let discovered = discover_agents_files_from_roots(ancestor_agents_roots(&nested));
     let paths: Vec<PathBuf> = discovered.iter().map(|f| f.file_path.clone()).collect();
     assert_eq!(
         paths,

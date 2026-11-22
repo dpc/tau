@@ -32,7 +32,6 @@ use crate::{
     dir_lock as path_crate_dir_lock, display as path_crate_display, tools as path_crate_tools,
 };
 
-mod agents;
 mod argument;
 mod blob_transfer;
 mod config;
@@ -62,7 +61,8 @@ mod test_output;
 #[cfg(test)]
 mod tests;
 
-use crate::agents::ancestor_dirs;
+use tau_skills::instructions::ancestor_dirs;
+
 use crate::blob_transfer::{BlobTransferControl, BlobTransferManager};
 use crate::config::{ExtConfig, ShellConfig};
 use crate::cwd_state::{CwdState, WorkdirSnapshot};
@@ -388,8 +388,6 @@ const SHELL_DIR_FORCE_UNLOCK_ACTION_ID: &str = "shell.dir.force_unlock";
 
 const SLOW_LOCK_WAIT_THRESHOLD_SECS: u64 = 5;
 const LOCK_WAIT_DURATION_SECONDS_HEADER: &str = "lock_wait_duration_seconds";
-const XDG_USER_SKILL_SOURCE_PRECEDENCE: u32 = 0;
-const LEGACY_USER_SKILL_SOURCE_PRECEDENCE: u32 = 1;
 
 #[derive(Clone, Copy)]
 enum DiscoverySourcePolicy {
@@ -3069,28 +3067,14 @@ fn push_skill_diagnostic_requests(
     }
 }
 
+#[cfg(test)]
 fn session_skill_dirs(
     cwd: Option<std::path::PathBuf>,
     home: Option<std::path::PathBuf>,
 ) -> Vec<tau_skills::SkillDir> {
     let mut skill_dirs = project_skill_dirs(cwd.as_deref(), home.as_deref());
     if let Some(home) = home {
-        skill_dirs.push(user_skill_dir_precedence(
-            home.join(".config").join("agents").join("skills"),
-            XDG_USER_SKILL_SOURCE_PRECEDENCE,
-        ));
-        skill_dirs.push(user_skill_dir_precedence(
-            home.join(".config").join("agents.local").join("skills"),
-            XDG_USER_SKILL_SOURCE_PRECEDENCE,
-        ));
-        skill_dirs.push(user_skill_dir_precedence(
-            home.join(".agents").join("skills"),
-            LEGACY_USER_SKILL_SOURCE_PRECEDENCE,
-        ));
-        skill_dirs.push(user_skill_dir_precedence(
-            home.join(".agents.local").join("skills"),
-            LEGACY_USER_SKILL_SOURCE_PRECEDENCE,
-        ));
+        skill_dirs.extend(tau_skills::user_skill_dirs(&home));
     }
     skill_dirs
 }
@@ -3142,16 +3126,5 @@ fn project_skill_dir(path: std::path::PathBuf) -> tau_skills::SkillDir {
         path,
         add_to_prompt_by_default: true,
         source_precedence: None,
-    }
-}
-
-fn user_skill_dir_precedence(
-    path: std::path::PathBuf,
-    source_precedence: u32,
-) -> tau_skills::SkillDir {
-    tau_skills::SkillDir {
-        path,
-        add_to_prompt_by_default: false,
-        source_precedence: Some(source_precedence),
     }
 }

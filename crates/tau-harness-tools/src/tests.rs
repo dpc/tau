@@ -284,7 +284,9 @@ fn hidden_repository_tool_verification_skills_load_by_exact_query() {
             .expect("exact-query selection");
         let read = read_skill_source_prefix(&selected.source, MAX_SKILL_CONTENT_BYTES)
             .expect("bounded exact-name skill read");
-        let prepared = prepare_skill_content(read).expect("prepare exact-name skill");
+        let prepared = read
+            .prepare_for_invocation()
+            .expect("prepare exact-name skill");
         assert!(prepared.model_body.contains("# Tau Tool Verification"));
     }
 }
@@ -518,7 +520,9 @@ fn installed_guide_search_and_load(
     }
     let read = read_skill_source_prefix(&skills[0].source, MAX_SKILL_CONTENT_BYTES)
         .expect("bounded packaged guide read");
-    let prepared = prepare_skill_content(read).expect("prepare packaged guide");
+    let prepared = read
+        .prepare_for_invocation()
+        .expect("prepare packaged guide");
     assert!(!prepared.truncated);
     assert!(prepared.model_body.contains(body_needle));
     assert!(!prepared.model_body.starts_with("---"));
@@ -535,7 +539,10 @@ fn exact_skill_loading_filters_comments_but_content_search_keeps_them() {
         total_bytes: 0,
     };
 
-    let prepared = prepare_skill_content(read.clone()).expect("prepared content");
+    let prepared = read
+        .clone()
+        .prepare_for_invocation()
+        .expect("prepared content");
     assert!(prepared.body.contains("searchable note"));
     assert_eq!(prepared.model_body, "visible\nend");
     assert_eq!(prepared.raw, read.raw);
@@ -569,10 +576,10 @@ fn context_live_skill_body_recovery_does_not_resample_visibility() {
         assert_eq!(outcome.total_matches, hits);
         assert_eq!(outcome.frontmatter_warnings.len(), 1);
     }
-    let prepared = prepare_skill_content(
-        read_skill_source_prefix(&skills[0].source, MAX_SKILL_CONTENT_BYTES).expect("bounded read"),
-    )
-    .expect("raw recovery");
+    let prepared = read_skill_source_prefix(&skills[0].source, MAX_SKILL_CONTENT_BYTES)
+        .expect("bounded read")
+        .prepare_for_invocation()
+        .expect("raw recovery");
     assert_eq!(prepared.model_body, raw);
     assert!(prepared.frontmatter_warning.is_some());
     skills[0].source = InternalSkillSource::BuiltIn {
@@ -587,10 +594,10 @@ fn context_live_skill_body_recovery_does_not_resample_visibility() {
             .iter()
             .any(|(_, warning)| warning.contains("user-invocable"))
     );
-    let prepared = prepare_skill_content(
-        read_skill_source_prefix(&skills[0].source, MAX_SKILL_CONTENT_BYTES).expect("read"),
-    )
-    .expect("scalar recovery");
+    let prepared = read_skill_source_prefix(&skills[0].source, MAX_SKILL_CONTENT_BYTES)
+        .expect("read")
+        .prepare_for_invocation()
+        .expect("scalar recovery");
     assert_eq!(prepared.model_body, "SCALAR NEEDLE");
     assert!(
         prepared

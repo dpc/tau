@@ -52,7 +52,7 @@ fn filters_comments_without_modifying_user_skill_source() {
 
     let loaded = read_user_invoked_skill_body(&source).expect("load skill body");
 
-    assert_eq!(loaded.body, "visible\nend");
+    assert_eq!(loaded.model_body, "visible\nend");
     assert_eq!(std::fs::read_to_string(path).expect("read source"), content);
 }
 
