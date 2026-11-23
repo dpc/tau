@@ -1,7 +1,7 @@
 use super::*;
 
 /// Ensures the public color grammar accepts every documented spelling and
-/// rejects malformed RGB, prefixes, and names without relaxing ASCII checks.
+/// rejects malformed RGB, palette indices, prefixes, and names.
 #[test]
 fn parses_public_color_grammar() {
     for (input, expected) in [
@@ -47,6 +47,9 @@ fn parses_public_color_grammar() {
         ("darkgrey", Color::DarkGrey),
         ("dark_gray", Color::DarkGrey),
         ("darkgray", Color::DarkGrey),
+        ("ansi256:0", Color::Indexed(0)),
+        ("ANSI256:75", Color::Indexed(75)),
+        ("ansi256:255", Color::Indexed(255)),
     ] {
         assert_eq!(
             Color::parse(input).unwrap_or_else(|error| panic!("{input} should parse: {error}")),
@@ -63,6 +66,13 @@ fn parses_public_color_grammar() {
         "#ff88gg",
         "#12 345",
         "bright_red",
+        "ansi256:",
+        "ansi256:256",
+        "ansi256:-1",
+        "ansi256:+1",
+        "ansi256: 1",
+        "ansi256:１２",
+        "ansi256:0xff",
     ] {
         assert!(Color::parse(input).is_err(), "{input} should be rejected");
     }

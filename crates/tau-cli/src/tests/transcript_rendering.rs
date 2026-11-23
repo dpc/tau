@@ -3082,7 +3082,7 @@ fn thinking_code_uses_its_own_palette_live_and_settled() {
         r##"{
             styles: {
                 "agent.thinking": { fg: "#808080", italic: true },
-                "markdown.code.thinking": { fg: "#999999" },
+                "markdown.code.thinking": { fg: "ansi256:246" },
                 "markdown.code": { fg: "#0000cc" },
                 "markdown.code.block": { fg: "#007777" },
             }
@@ -3113,7 +3113,7 @@ fn thinking_code_uses_its_own_palette_live_and_settled() {
             tau_proto::PromptOriginator::User,
         ),
     ));
-    let code = Rgb(0x99, 0x99, 0x99);
+    let code = vt100::Color::Idx(246);
     for settled in [false, true] {
         if settled {
             renderer.handle(&Event::ProviderResponseFinished(finished_response(

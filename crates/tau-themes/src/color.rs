@@ -2,6 +2,7 @@
 //!
 //! Colors can be specified as:
 //! - Named: `"red"`, `"dark_blue"`, `"grey"`, etc.
+//! - Indexed: `"ansi256:75"` (decimal index 0–255)
 //! - Hex RGB: `"#ff8800"`
 
 use std::fmt;
@@ -43,6 +44,8 @@ pub enum Color {
     White,
     /// ANSI bright grey.
     Grey,
+    /// An index in the terminal's 256-color palette.
+    Indexed(u8),
     /// A 24-bit RGB color.
     Rgb {
         /// Red channel value.
@@ -55,12 +58,22 @@ pub enum Color {
 }
 
 impl Color {
-    /// Parses a color from a string (named or `#rrggbb` hex).
+    /// Parses a named color, an `ansi256:<index>` color, or `#rrggbb` hex RGB.
     pub fn parse(s: &str) -> Result<Self, ColorParseError> {
         if let Some(hex) = s.strip_prefix('#') {
             return Self::parse_hex(hex);
         }
-        match s.to_lowercase().as_str() {
+        let lowercase = s.to_lowercase();
+        if let Some(index) = lowercase.strip_prefix("ansi256:") {
+            if !index.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(ColorParseError(s.to_owned()));
+            }
+            return index
+                .parse::<u8>()
+                .map(Self::Indexed)
+                .map_err(|_| ColorParseError(s.to_owned()));
+        }
+        match lowercase.as_str() {
             "black" => Ok(Self::Black),
             "dark_red" | "darkred" => Ok(Self::DarkRed),
             "dark_green" | "darkgreen" => Ok(Self::DarkGreen),

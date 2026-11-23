@@ -33,11 +33,10 @@ fn builtin_fenced_body_colors() {
         ] {
             assert_ne!(code, prose, "{builtin}");
             assert!(
-                match code {
-                    Some(Color::DarkGrey | Color::Grey) => true,
-                    Some(Color::Rgb { r, g, b }) => r == g && g == b,
-                    _ => false,
-                },
+                matches!(
+                    code,
+                    Some(Color::DarkGrey | Color::Grey | Color::Indexed(232..=255))
+                ),
                 "{builtin}: expected a neutral code foreground, got {code:?}"
             );
         }
@@ -71,19 +70,7 @@ fn builtins_keep_quota_surface_separate_from_pacing_foregrounds() {
         let light = *builtin == "tau-plain-light";
         assert_eq!(
             surface.bg,
-            Some(if light {
-                Color::Rgb {
-                    r: 0xe0,
-                    g: 0xe0,
-                    b: 0xe0,
-                }
-            } else {
-                Color::Rgb {
-                    r: 0x30,
-                    g: 0x30,
-                    b: 0x30,
-                }
-            }),
+            Some(Color::Indexed(if light { 254 } else { 236 })),
             "{builtin}"
         );
         assert_eq!(surface.fg, None);
@@ -454,12 +441,7 @@ fn builtin_compaction_name_is_brown_and_differs_from_tool_name() {
         assert!(
             matches!(
                 compaction_name.fg,
-                Some(Color::DarkYellow)
-                    | Some(Color::Rgb {
-                        r: 0x87,
-                        g: 0x5f,
-                        b: 0x00
-                    })
+                Some(Color::DarkYellow | Color::Indexed(94))
             ),
             "{name} must default compaction.name to brown"
         );
@@ -502,6 +484,23 @@ fn builtin_themes_style_markdown_links_bold_red() {
     }
 }
 
+/// Ensures that the full color range of every built-in fits a 256-color
+/// terminal.
+#[test]
+fn builtins_do_not_require_truecolor() {
+    for builtin in BUILTIN_THEME_NAMES {
+        let theme = Theme::builtin_named(builtin).expect("registered built-in theme");
+        for (name, style) in &theme.styles {
+            for color in [style.fg, style.bg] {
+                assert!(
+                    !matches!(color, Some(Color::Rgb { .. })),
+                    "{builtin}: {name} uses truecolor ({color:?})"
+                );
+            }
+        }
+    }
+}
+
 /// Ensures every explicitly configured style in the conservative default theme
 /// stays within the allowed foreground color set and does not set backgrounds,
 /// except for the aligned-quota foreground, quota surface, and neutral code
@@ -513,14 +512,7 @@ fn builtin_default_theme_styles_stay_palette_safe() {
     for (name, style) in &theme.styles {
         if name.as_str() == crate::names::STATUS_QUOTA {
             assert_eq!(style.fg, None);
-            assert_eq!(
-                style.bg,
-                Some(Color::Rgb {
-                    r: 0x30,
-                    g: 0x30,
-                    b: 0x30
-                })
-            );
+            assert_eq!(style.bg, Some(Color::Indexed(236)));
             continue;
         }
         if name.as_str() == crate::names::STATUS_QUOTA_ALIGNED {

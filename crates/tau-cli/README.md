@@ -11,6 +11,17 @@ totals.
 
 `tau-cli` is Tau's terminal application layer. It connects to the harness daemon, owns the interactive chat loop, interprets application commands, and renders protocol events through `tau-cli-term`.
 
+## Theme colors
+
+The built-in themes work in 256-color terminals without truecolor.
+
+In a custom JSON5 theme, set `fg` or `bg` to any of these:
+
+- An ANSI color name, such as `"dark_blue"`.
+- A decimal palette index from 0 to 255, such as `"ansi256:75"`.
+- A hex RGB color, such as `"#5fafff"`. Tau uses truecolor for hex RGB even
+  when the same color is in the 256-color palette.
+
 ## Event flow
 
 The interactive UI has three main flows:

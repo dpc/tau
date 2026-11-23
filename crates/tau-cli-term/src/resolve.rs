@@ -75,6 +75,7 @@ pub fn convert_color(c: tau_themes::Color) -> Color {
         TC::Cyan => Color::Cyan,
         TC::White => Color::White,
         TC::Grey => Color::Grey,
+        TC::Indexed(index) => Color::AnsiValue(index),
         TC::Rgb { r, g, b } => Color::Rgb { r, g, b },
     }
 }
