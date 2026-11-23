@@ -46,7 +46,12 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
     let captured = fixture.artifact_path("capture-editor.txt");
     path_std_fs::write(
         &editor,
-        "#!/bin/sh\ncount=0\n[ ! -f \"$EDIT_CAPTURE.count\" ] || read -r count < \"$EDIT_CAPTURE.count\"\n\
+        "#!/bin/sh\nIFS= read -r first_line < \"$1\"\n\
+         if [ \"$first_line\" = 'keep this draft' ]; then\n\
+           printf 'failed editor output\\n' > \"$1\"\n\
+           exit 127\n\
+         fi\n\
+         count=0\n[ ! -f \"$EDIT_CAPTURE.count\" ] || read -r count < \"$EDIT_CAPTURE.count\"\n\
          count=$((count + 1))\nprintf '%s\\n' \"$count\" > \"$EDIT_CAPTURE.count\"\n\
          while IFS= read -r line; do printf '%s\\n' \"$line\"; done < \"$1\" > \"$EDIT_CAPTURE\"\n\
          printf '%s' \"$line\" >> \"$EDIT_CAPTURE\"\n\
@@ -69,6 +74,19 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
     wait_extensions(&mut observer, deadline)?;
     wait_for_dummy_role_selection(&mut observer, deadline)?;
     term.wait_ready_to_start_role(DUMMY_ROLE, deadline)?;
+    term.send_text("keep this draft")?;
+    term.wait_for("keep this draft", deadline)?;
+    term.send_text("\x0f")?; // Ctrl-O
+    term.wait_for(
+        "editor command exited with status 127; draft unchanged",
+        deadline,
+    )?;
+    let generation = term.read_generation()?;
+    term.send_text(" and keep typing")?;
+    term.wait_for_frame_after(generation, deadline, |frame| {
+        frame.contains("keep this draft and keep typing")
+    })?;
+    term.send_clear_prompt_key()?;
     term.resize(TerminalSize { rows: 24, cols: 40 })?;
 
     term.send_text(":prompt import template pre")?;

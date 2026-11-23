@@ -1051,7 +1051,7 @@ impl HighTerm {
             Ok(Some(PromptShellResult::RawEvent(raw))) => {
                 return self.apply_raw_prompt_event(raw);
             }
-            Ok(None) => {} // shell exited non-zero or no output applies.
+            Ok(None) => {} // The action produced no applicable output.
             Err(error) if error.is_foreground_ownership_unconfirmed() => {
                 return PromptActionOutcome::Fatal(fatal_terminal_ownership(error));
             }
@@ -1870,7 +1870,13 @@ fn run_prompt_edit_command(
         ProcessOwnership::ForegroundProcessGroup,
     )?
     .status;
-    Ok(status.success().then_some(PromptShellCommandOutput::Edited))
+    match status.code() {
+        Some(0) => Ok(Some(PromptShellCommandOutput::Edited)),
+        Some(code) => {
+            Err(format!("editor command exited with status {code}; draft unchanged").into())
+        }
+        None => Ok(None), // The directly waited-on shell was terminated by a signal.
+    }
 }
 
 fn run_prompt_capture_command(
