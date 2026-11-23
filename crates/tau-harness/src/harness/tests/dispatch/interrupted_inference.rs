@@ -95,6 +95,54 @@ fn completed_tool_round_cut(
     (source, cut)
 }
 
+/// A resumed open turn has no live evidence that it was tool-free, so a fresh
+/// Unreported final after a completed tool round keeps the status gate.
+#[test]
+fn resumed_tool_round_keeps_unreported_final_gate() {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    completed_tool_round_cut(&state);
+    let mut h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+        "s1",
+        &state,
+        tau_proto::SessionStartReason::Resume,
+        crate::HarnessStorageMode::Durable,
+        Some(Box::new(|h| {
+            h.install_internal_tool_handlers(vec![Arc::new(RejectingStatusTool)]);
+        })),
+    )
+    .expect("resume after real tool round");
+    let next = read_nth_prompt_created(&h, 0);
+    assert!(
+        h.prompt_coordination.prompt_runtime.tool_specs[&next.agent_prompt_id]
+            .iter()
+            .any(|spec| h.tool_model_visible_name(spec).as_str() == "status"),
+    );
+    h.handle_provider_response_finished(provider_text_response(
+        &next.agent_prompt_id,
+        next.agent_id,
+        "ready to finish",
+    ))
+    .expect("handle fresh final");
+    assert_eq!(
+        event_log_count(&h, |event| matches!(
+            event,
+            Event::ProviderResponseFinished(response)
+                if response.agent_prompt_id == next.agent_prompt_id
+                    && response.final_status_disposition == tau_proto::FinalStatusDisposition::Challenged
+        )),
+        1
+    );
+    assert_eq!(
+        event_log_count(&h, |event| matches!(
+            event,
+            Event::AgentOuterTurnFinished(_)
+        )),
+        0
+    );
+    h.shutdown().expect("shutdown");
+}
+
 /// A committed last tool result owes fresh inference even when no successor
 /// checkpoint or new input exists. Cold restore must not replay the tool.
 #[test]

@@ -129,6 +129,9 @@ pub(crate) struct FinalStatusInput {
     pub(crate) successful: bool,
     /// Whether the immutable dispatched prompt surface exposed `status`.
     pub(crate) status_was_available: bool,
+    /// Whether the active outer turn is known not to have admitted substantive
+    /// work.
+    pub(crate) known_tool_free_turn: bool,
 }
 
 /// Gate decision for one no-tool final with unresolved status.
@@ -366,7 +369,9 @@ impl WorkStatus {
     /// Decide the exact post-commit behavior for one no-tool final.
     pub(crate) fn decide_final(&self, input: FinalStatusInput) -> Option<FinalStatusDecision> {
         let gated = self.phase == AgentWorkStatusPhase::Working
-            || (self.phase == AgentWorkStatusPhase::Unreported && input.status_was_available);
+            || (self.phase == AgentWorkStatusPhase::Unreported
+                && input.status_was_available
+                && !input.known_tool_free_turn);
         if !gated {
             return None;
         }

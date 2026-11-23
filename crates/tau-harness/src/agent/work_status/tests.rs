@@ -12,6 +12,7 @@ fn final_input(successful: bool, status_was_available: bool) -> FinalStatusInput
     FinalStatusInput {
         successful,
         status_was_available,
+        known_tool_free_turn: true,
     }
 }
 
@@ -143,16 +144,21 @@ fn working_final_gate_has_bounded_escape() {
     assert_eq!(status.decide_final(final_input(true, true)), None);
 }
 
-/// Unreported finals use the same two-challenge escape only when the immutable
-/// prompt surface exposed status; status-less agents remain unaffected.
+/// Unreported finals challenge only if the turn isn't known to be tool-free
+/// and the immutable prompt surface exposed status.
 #[test]
-fn unreported_final_gate_requires_status_tool_and_has_bounded_escape() {
+fn unreported_final_gate_requires_status_tool_and_no_tool_free_exemption() {
     let mut status = WorkStatus::default();
-    assert_eq!(status.decide_final(final_input(true, false)), None);
-    assert_eq!(status.decide_final(final_input(false, true)), None);
+    let after_work = |successful, status_was_available| FinalStatusInput {
+        known_tool_free_turn: false,
+        ..final_input(successful, status_was_available)
+    };
+    assert_eq!(status.decide_final(final_input(true, true)), None);
+    assert_eq!(status.decide_final(after_work(true, false)), None);
+    assert_eq!(status.decide_final(after_work(false, true)), None);
     for _ in 0..2 {
         let Some(FinalStatusDecision::Challenge(challenge)) =
-            status.decide_final(final_input(true, true))
+            status.decide_final(after_work(true, true))
         else {
             panic!("Unreported final must be challenged");
         };
@@ -160,7 +166,7 @@ fn unreported_final_gate_requires_status_tool_and_has_bounded_escape() {
         status.record_final_challenge(&challenge);
     }
     assert_eq!(
-        status.decide_final(final_input(true, true)),
+        status.decide_final(after_work(true, true)),
         Some(FinalStatusDecision::Accept)
     );
     assert_eq!(status.phase(), AgentWorkStatusPhase::Unreported);
@@ -173,7 +179,10 @@ fn working_epoch_resets_unreported_final_challenge_budget() {
     let mut status = WorkStatus::default();
     for _ in 0..2 {
         let Some(FinalStatusDecision::Challenge(challenge)) =
-            status.decide_final(final_input(true, true))
+            status.decide_final(FinalStatusInput {
+                known_tool_free_turn: false,
+                ..final_input(true, true)
+            })
         else {
             panic!("Unreported final must be challenged");
         };

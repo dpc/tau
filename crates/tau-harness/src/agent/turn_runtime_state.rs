@@ -82,6 +82,9 @@ pub(crate) struct AgentTurnRuntimeState {
     pub(crate) turn_generation: tau_proto::AgentOuterTurnGeneration,
     /// Runtime-only semantic progress reported through the status tool.
     pub(crate) work_status: WorkStatus,
+    /// Outer turn opened here and known not to have admitted substantive tool
+    /// work.
+    pub(crate) tool_free_outer_turn: Option<tau_proto::AgentOuterTurnId>,
     /// Whether the final canonical prompt of the current outer turn exposed
     /// status.
     pub(crate) terminal_status_was_available: bool,

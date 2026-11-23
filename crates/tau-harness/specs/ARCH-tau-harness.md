@@ -373,16 +373,23 @@ The harness also owns the detailed transient turn-activity reducer. It combines
 provider activity, prompt-frozen static tool categories, and the union of
 configured Tool/Core ambient-indicator contributions without changing binary
 runtime or outer-turn semantics.
-Successful no-tool responses while Working, or while Unreported for a prompt
-whose frozen tool surface exposes `status`, remain durable assistant transcript
-entries but withhold watch, worker-result, and detach projections for at most two
-challenges in each unresolved phase. Entering Working resets the budget even
-after Unreported challenges in the same outer turn. Waiting, Done, or Blocked permits the
-next successful final to project; otherwise the third successful final within
-the current unresolved phase escapes the guard. Working becomes Unknown on
-escape, while Unreported remains unchanged. Agents without `status` remain
+The harness challenges successful no-tool responses while Working. While
+Unreported, it challenges a response if the dispatched prompt's frozen tool
+surface exposes `status`, unless it knows the current outer turn admitted no
+substantive model tool work. Inference count and calls to `status` or `wait`
+do not affect this runtime-only exemption. On cold recovery, the harness keeps
+the gate for an open turn unless it knows the turn admitted no substantive
+model tool work; resuming the turn does not establish that fact. It replays
+existing durable final-status dispositions unchanged. Challenged responses
+remain durable assistant transcript entries, but the harness withholds their
+watch, worker-result, and detach projections.
+Each unresolved phase allows two challenges. Entering Working resets the budget
+even after Unreported challenges in the same outer turn. Waiting, Done, or
+Blocked permits the next successful final to project. Otherwise, the third
+successful final in the unresolved phase escapes the guard, changing Working to
+Unknown or leaving Unreported unchanged. Agents without `status` remain
 unaffected. Every accepted final projects only after its exact append commits.
-Unsuccessful terminals invalidate Working to Unknown without a challenge.
+Unsuccessful terminals change Working to Unknown without a challenge.
 Activating-input wait timeouts remain successful scheduling results. The third
 consecutive timeout without a status report or substantive tool admission adds
 one bounded harness-authored advisory; later timeouts in that no-progress run

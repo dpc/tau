@@ -486,6 +486,7 @@ impl Harness {
                 let outer_turn_id = tau_proto::AgentOuterTurnId::for_prompt(&prompt_id);
                 agent.turn.outer_turn =
                     path_crate_agent::OuterTurnRuntimeState::Active(outer_turn_id.clone());
+                agent.turn.tool_free_outer_turn = Some(outer_turn_id.clone());
                 agent.turn.terminal_status_was_available = false;
                 agent.turn.terminal_notice_eligible = false;
                 agent.turn.terminal_notice_outer_turn_id = None;

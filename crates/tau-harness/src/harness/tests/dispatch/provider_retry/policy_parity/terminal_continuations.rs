@@ -31,6 +31,17 @@ fn assert_terminal_continuation_admission(status_challenge: bool, delayed: bool)
         f.h.install_internal_tool_handlers(vec![Arc::new(RejectingStatusTool)]);
     }
     let cid = f.ordinary();
+    if status_challenge {
+        f.h.report_agent_work_status(
+            &cid,
+            crate::WorkStatusReport::new(
+                tau_proto::AgentWorkStatusPhase::Working,
+                "Exercise final status admission".to_owned(),
+            )
+            .expect("valid Working report"),
+        )
+        .expect("accept Working");
+    }
     let first = f.request(&cid);
     f.admit(&first);
     let prompt = f.executions(&cid).pop().expect("initial execution");

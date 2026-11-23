@@ -142,15 +142,21 @@ accepted or current status. This event-payload semantic was explicitly approved
 under
 [GATE-persistence-and-extension-interface-change-approval](GATE-persistence-and-extension-interface-change-approval.md).
 
-Successful no-tool finals while Working, and while Unreported when the immutable
-dispatched prompt tool surface exposes model-visible `status`, are durable
-candidate responses. Watch, delegated result, and detach projections for each
-challenged candidate remain permanently withheld after its semantic append;
-post-commit handling only queues guidance and continues the same outer turn.
-The canonical response's required harness-authored final-status disposition
-preserves this distinction at response-only cold-recovery cuts; historical
-responses lacking it are rejected rather than guessed. Provider reports have no
-final-status authority. See
+The harness challenges successful no-tool finals while Working. While
+Unreported, if the dispatched prompt's frozen tool surface exposes `status`,
+the harness challenges a final unless it knows the current outer turn admitted
+no substantive model tool work. Inference count and calls to `status` or `wait`
+do not affect that exemption. When resuming an open turn from cold recovery,
+the harness keeps the gate unless it knows the turn admitted no substantive
+model tool work; resuming the turn does not establish that fact. When the
+exemption applies, the harness accepts the final and leaves status Unreported.
+After the semantic append, the harness never projects a challenged candidate
+to watch, delegated results, or detach. Post-commit handling only queues
+guidance and continues the same outer turn.
+At response-only cold-recovery cuts, the harness uses the canonical response's
+required harness-authored final-status disposition to distinguish challenged
+and accepted finals. It rejects historical responses that lack this
+disposition. Provider reports have no final-status authority. See
 [SPEC-provider-execution-reports-and-canonical-facts](SPEC-provider-execution-reports-and-canonical-facts.md).
 Each unresolved phase has its own two-challenge budget; entering Working resets
 the budget even when Unreported challenges already occurred in the same outer

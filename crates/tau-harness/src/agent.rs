@@ -924,6 +924,7 @@ impl Agent {
                 published_runtime_state: tau_proto::AgentRuntimeState::Idle,
                 turn_generation: tau_proto::AgentOuterTurnGeneration::initial(),
                 work_status: WorkStatus::default(),
+                tool_free_outer_turn: None,
                 terminal_status_was_available: false,
                 terminal_notice_eligible: false,
                 terminal_notice_outer_turn_id: None,

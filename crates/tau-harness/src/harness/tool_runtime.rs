@@ -2420,6 +2420,7 @@ impl Harness {
                         .is_some_and(|agent| !agent.turn.lifecycle_notification_only_turn)
                     && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
                 {
+                    agent.turn.tool_free_outer_turn = None;
                     if status_was_available {
                         agent.turn.work_status.record_substantive_tool_admission();
                     } else {

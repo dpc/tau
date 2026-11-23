@@ -1290,9 +1290,78 @@ fn working_final_gate_uses_bounded_escape() {
     h.shutdown().expect("shutdown");
 }
 
-/// Unreported agents with a frozen status-capable prompt surface receive two
-/// final challenges, while a prompt whose frozen surface lacks status finishes
-/// immediately.
+/// An Unreported agent with a status-capable prompt can answer immediately,
+/// even after a rejected status call caused a second inference.
+#[test]
+fn unreported_final_without_substantive_work_finishes_unchallenged() {
+    for rejected_status in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = echo_harness(td.path().join("state")).expect("start");
+        h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
+        let cid = ensure_test_user_agent(&mut h);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("say hello".to_owned()))
+            .expect("dispatch status-capable prompt");
+        let initial = read_nth_prompt_created(&h, 0);
+        let prompt = if rejected_status {
+            h.handle_provider_response_finished(provider_tool_response(
+                &initial,
+                "rejected-status",
+                "status",
+                CborValue::Map(Vec::new()),
+            ))
+            .expect("handle status-only response");
+            assert_eq!(
+                event_log_count(&h, |event| matches!(
+                    event,
+                    Event::ToolStarted(started) if started.call_id.as_str() == "rejected-status"
+                )),
+                1
+            );
+            read_nth_prompt_created(&h, 1)
+        } else {
+            initial
+        };
+        assert!(
+            h.prompt_coordination.prompt_runtime.tool_specs[&prompt.agent_prompt_id]
+                .iter()
+                .any(|spec| h.tool_model_visible_name(spec).as_str() == "status"),
+        );
+        let prompt_id = prompt.agent_prompt_id;
+        h.handle_provider_response_finished(provider_text_response(
+            &prompt_id,
+            prompt.agent_id,
+            "hello",
+        ))
+        .expect("accept final");
+        assert_eq!(
+            event_log_count(&h, |event| matches!(
+                event,
+                Event::ProviderResponseFinished(response)
+                    if response.agent_prompt_id == prompt_id
+                        && response.final_status_disposition == tau_proto::FinalStatusDisposition::Accepted
+            )),
+            1
+        );
+        assert_eq!(
+            event_log_count(&h, |event| matches!(
+                event,
+                Event::AgentOuterTurnFinished(_)
+            )),
+            1
+        );
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .turn
+                .work_status
+                .phase(),
+            tau_proto::AgentWorkStatusPhase::Unreported
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// Substantive work followed by Unreported finals receives two challenges if
+/// status is exposed, whereas a status-less prompt finishes immediately.
 #[test]
 fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
     let td = TempDir::new().expect("tempdir");
@@ -1303,6 +1372,13 @@ fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
 
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("report status".to_owned()))
         .expect("dispatch status-capable prompt");
+    h.handle_provider_response_finished(provider_tool_response(
+        &read_nth_prompt_created(&h, 0),
+        "substantive-self-info",
+        "self_info",
+        CborValue::Map(Vec::new()),
+    ))
+    .expect("handle substantive tool response");
     let mut completed_prompt_ids = Vec::new();
     for index in 0..2 {
         let prompt_id = match &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state {
@@ -1370,6 +1446,14 @@ fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
             PendingPrompt::user("finish without status tool".to_owned()),
         )
         .expect("dispatch status-less prompt");
+    statusless_h
+        .handle_provider_response_finished(provider_tool_response(
+            &read_nth_prompt_created(&statusless_h, 0),
+            "statusless-self-info",
+            "self_info",
+            CborValue::Map(Vec::new()),
+        ))
+        .expect("handle substantive tool response");
     let statusless_prompt_id = match &statusless_h.agent_runtime.agent_registry.agents
         [&statusless_cid]
         .turn
@@ -1397,12 +1481,32 @@ fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
             .turn_state,
         AgentTurnState::Idle
     ));
-    assert_eq!(
-        event_log_events(&statusless_h)
+    statusless_h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
+    statusless_h
+        .dispatch_prompt_for_agent(
+            &statusless_cid,
+            PendingPrompt::user("now say hello".to_owned()),
+        )
+        .expect("dispatch a new status-capable outer turn");
+    let next = read_nth_prompt_created(&statusless_h, 2);
+    assert!(
+        statusless_h.prompt_coordination.prompt_runtime.tool_specs[&next.agent_prompt_id]
             .iter()
-            .filter(|event| matches!(event, Event::ProviderResponseFinished(_)))
-            .count(),
-        1
+            .any(|spec| statusless_h.tool_model_visible_name(spec).as_str() == "status"),
+    );
+    statusless_h
+        .handle_provider_response_finished(provider_text_response(
+            &next.agent_prompt_id,
+            next.agent_id,
+            "hello",
+        ))
+        .expect("accept final without carrying over substantive work from the preceding turn");
+    assert_eq!(
+        event_log_count(&statusless_h, |event| matches!(
+            event,
+            Event::AgentOuterTurnFinished(_)
+        )),
+        2
     );
     statusless_h
         .shutdown()
@@ -1604,6 +1708,16 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
             .expect("valid Working report"),
         )
         .expect("accept Working");
+    } else {
+        let mut response = provider_tool_response(
+            &read_nth_prompt_created(&h, 0),
+            "cold-final-self-info",
+            "self_info",
+            CborValue::Map(Vec::new()),
+        );
+        response.originator = originator.clone();
+        h.handle_provider_response_finished(response)
+            .expect("handle substantive tool response");
     }
     for index in 0..3 {
         let prompt_id = match &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state {
@@ -1643,7 +1757,8 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
         .enumerate()
         .filter_map(|(index, record)| {
             if let Event::ProviderResponseFinished(response) = &record.event {
-                Some((index, response.final_status_disposition))
+                (response.stop_reason != tau_proto::ProviderStopReason::ToolCalls)
+                    .then_some((index, response.final_status_disposition))
             } else {
                 None
             }

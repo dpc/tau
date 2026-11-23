@@ -4647,6 +4647,9 @@ impl Harness {
                 agent.turn.work_status.decide_final(FinalStatusInput {
                     successful,
                     status_was_available,
+                    known_tool_free_turn: agent.turn.outer_turn.active_id().is_some_and(
+                        |turn_id| agent.turn.tool_free_outer_turn.as_ref() == Some(turn_id),
+                    ),
                 })
             }) {
             Some(path_crate_agent::FinalStatusDecision::Challenge(challenge)) => {
