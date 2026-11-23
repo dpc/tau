@@ -127,8 +127,6 @@ impl EventRenderer {
         terminal_tool_calls: &TerminalToolCalls,
         recorded_at: UnixMicros,
     ) -> FinishedResponseProjection {
-        use tau_themes::names;
-
         let prompt_state = self
             .transcript
             .runtime
@@ -174,9 +172,8 @@ impl EventRenderer {
                 } else {
                     ""
                 };
-                let block = markdown_block_with_osc8(
+                let block = render_thinking_block(
                     &self.resources.theme,
-                    names::AGENT_THINKING,
                     display,
                     self.presentation.osc8_links,
                 );

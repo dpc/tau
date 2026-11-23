@@ -2997,13 +2997,13 @@ fn thinking_renders_as_separate_block_above_response() {
         provider_response_delta_update(
             test_agent_prompt_id("sp-0"),
             String::new(),
-            Some("planning the answer".into()),
+            Some("planning the answer\nchecking the details".into()),
             tau_proto::PromptOriginator::User,
         ),
     ));
     sync(&handle);
     assert!(
-        vt.screen_contains(80, "planning the answer"),
+        vt.screen_contains(80, "◈ planning the answer"),
         "thinking block should be live: {:?}",
         vt.screen_text(80)
     );
@@ -3025,11 +3025,11 @@ fn thinking_renders_as_separate_block_above_response() {
     let live = vt.screen_text(80);
     let live_thinking = live
         .iter()
-        .position(|l| l.contains("planning the answer"))
+        .position(|l| l.contains("◈ planning the answer"))
         .unwrap_or_else(|| panic!("live thinking missing: {live:?}"));
     let live_response = live
         .iter()
-        .position(|l| l.contains("actual answer"))
+        .position(|l| l.contains("◇ actual answer"))
         .unwrap_or_else(|| panic!("live response missing: {live:?}"));
     assert!(
         live_thinking < live_response,
@@ -3046,16 +3046,30 @@ fn thinking_renders_as_separate_block_above_response() {
     let lines = vt.screen_text(80);
     let thinking_row = lines
         .iter()
-        .position(|l| l.contains("planning the answer"))
+        .position(|l| l.contains("◈ planning the answer"))
         .unwrap_or_else(|| panic!("thinking should remain in history: {lines:?}"));
     let response_row = lines
         .iter()
-        .position(|l| l.contains("actual answer"))
+        .position(|l| l.contains("◆ actual answer"))
         .unwrap_or_else(|| panic!("response should remain in history: {lines:?}"));
     assert!(
         thinking_row < response_row,
         "thinking should render above response (thinking @ {thinking_row}, response @ {response_row}); lines: {lines:?}",
     );
+    for frame in [&live, &lines] {
+        assert!(
+            frame
+                .iter()
+                .any(|line| line.contains("checking the details"))
+        );
+        assert_eq!(
+            frame
+                .iter()
+                .map(|line| line.matches('◈').count())
+                .sum::<usize>(),
+            1
+        );
+    }
 }
 
 #[test]

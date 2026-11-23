@@ -1,5 +1,7 @@
 //! Bounded prompt, response, message-label, and timer projections.
 
+use tau_themes::names;
+
 use super::{EventRenderer, InternalPromptBlockEntry, InternalPromptProjection};
 use crate::event_renderer::TIMER_WAKEUP_CTX_PREFIX;
 use crate::markdown_render::markdown_block_with_osc8;
@@ -162,6 +164,24 @@ impl EventRenderer {
 pub(super) const COMPLETED_AGENT_RESPONSE_PREFIX: &str = "◆ ";
 /// Prefix for streaming assistant response rows.
 pub(super) const STREAMING_AGENT_RESPONSE_PREFIX: &str = "◇ ";
+/// Prefix for visible thinking blocks, whether streaming or settled.
+pub(super) const THINKING_PREFIX: &str = "◈ ";
+
+/// Renders settled thinking without leaving a marker when the text is hidden.
+pub(super) fn render_thinking_block(
+    theme: &tau_themes::Theme,
+    text: &str,
+    osc8_links: bool,
+) -> tau_cli_term::StyledBlock {
+    crate::markdown_render::markdown_prefixed_block_with_osc8(
+        theme,
+        names::AGENT_THINKING,
+        if text.is_empty() { "" } else { THINKING_PREFIX },
+        text,
+        osc8_links,
+    )
+}
+
 /// Maximum rendered terminal columns for a supplemental agent message name.
 pub(super) const AGENT_MESSAGE_NAME_MAX_COLUMNS: usize = 48;
 /// Maximum rendered UTF-8 bytes for a supplemental agent message name.

@@ -1470,7 +1470,7 @@ fn set_show_thinking_round_trip_restores_history() {
         vec![assistant_message_item("the_response")],
     )));
     sync(&handle);
-    assert!(vt.screen_contains(80, "the_thinking_text"));
+    assert!(vt.screen_contains(80, "◈ the_thinking_text"));
     assert!(vt.screen_contains(80, "the_response"));
 
     // Off — thinking content disappears, no placeholder, no
@@ -1485,6 +1485,7 @@ fn set_show_thinking_round_trip_restores_history() {
     renderer.apply_setting("show-thinking", "false");
     sync(&handle);
     assert!(!vt.screen_contains(80, "the_thinking_text"));
+    assert!(!vt.screen_contains(80, "◈"));
     assert!(!vt.screen_contains(80, "thinking hidden"));
     assert!(vt.screen_contains(80, "the_response"));
     let lines_after = vt
@@ -1503,7 +1504,7 @@ fn set_show_thinking_round_trip_restores_history() {
     let lines = vt.screen_text(80);
     let thinking_row = lines
         .iter()
-        .position(|l| l.contains("the_thinking_text"))
+        .position(|l| l.contains("◈ the_thinking_text"))
         .unwrap_or_else(|| panic!("thinking should reappear: {lines:?}"));
     let response_row = lines
         .iter()

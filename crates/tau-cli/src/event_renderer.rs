@@ -35,7 +35,8 @@ use self::presentation_facts::presentation_fact_name;
 use self::presentation_facts::{HandlerProgress, presentation_fact};
 use self::prompt_projection::{
     AGENT_MESSAGE_NAME_MAX_BYTES, AGENT_MESSAGE_NAME_MAX_COLUMNS, COMPLETED_AGENT_RESPONSE_PREFIX,
-    STREAMING_AGENT_RESPONSE_PREFIX, queued_prompt_projection,
+    STREAMING_AGENT_RESPONSE_PREFIX, THINKING_PREFIX, queued_prompt_projection,
+    render_thinking_block,
 };
 #[cfg(test)]
 use self::prompt_projection::{
@@ -53,9 +54,8 @@ use crate::chat::cold_attach_stager::ShellStartPresentation;
 use crate::chat::{DraftSlot, invalidate_pending_draft, retarget_prompt_draft_snapshot};
 use crate::estimated_cost::AgentCostSnapshot;
 use crate::markdown_render::{
-    MarkdownStreamCache, MarkdownStreamUpdate, markdown_block_with_osc8,
-    markdown_prefixed_block_with_osc8, markdown_prefixed_streaming_block_with_osc8,
-    markdown_prompt_block_with_osc8, markdown_streaming_block_with_osc8,
+    MarkdownStreamCache, MarkdownStreamUpdate, markdown_prefixed_block_with_osc8,
+    markdown_prefixed_streaming_block_with_osc8, markdown_prompt_block_with_osc8,
 };
 use crate::renderer_handle::RendererHandle;
 use crate::skill_commands::SkillCommandState;
@@ -2972,12 +2972,7 @@ impl EventRenderer {
             };
             self.resources.handle.set_block(
                 entry.block_id,
-                markdown_block_with_osc8(
-                    &self.resources.theme,
-                    names::AGENT_THINKING,
-                    display,
-                    self.presentation.osc8_links,
-                ),
+                render_thinking_block(&self.resources.theme, display, self.presentation.osc8_links),
             );
         }
         for state in self.transcript.runtime.prompts.values_mut() {
@@ -2985,21 +2980,17 @@ impl EventRenderer {
                 continue;
             };
             let block = if self.presentation.verbose_mode && self.presentation.show_thinking {
-                markdown_streaming_block_with_osc8(
+                markdown_prefixed_streaming_block_with_osc8(
                     &self.resources.theme,
                     names::AGENT_THINKING,
+                    THINKING_PREFIX,
                     state.thinking_text.as_deref().unwrap_or_default(),
                     &mut state.thinking_markdown_cache,
                     MarkdownStreamUpdate::Append,
                     self.presentation.osc8_links,
                 )
             } else {
-                markdown_block_with_osc8(
-                    &self.resources.theme,
-                    names::AGENT_THINKING,
-                    "",
-                    self.presentation.osc8_links,
-                )
+                render_thinking_block(&self.resources.theme, "", self.presentation.osc8_links)
             };
             self.resources.handle.set_block(bid, block);
         }
@@ -3224,7 +3215,6 @@ impl EventRenderer {
     }
 
     fn rerender_visible_for_current_settings(&mut self) {
-        use tau_themes::names;
         self.rerender_message_history();
         for entry in &self.transcript.history.compaction_history {
             self.resources.handle.set_block(
@@ -3257,12 +3247,7 @@ impl EventRenderer {
             };
             self.resources.handle.set_block(
                 entry.block_id,
-                markdown_block_with_osc8(
-                    &self.resources.theme,
-                    names::AGENT_THINKING,
-                    display,
-                    self.presentation.osc8_links,
-                ),
+                render_thinking_block(&self.resources.theme, display, self.presentation.osc8_links),
             );
         }
         for entry in &self.transcript.history.turn_stats_history {
@@ -3333,21 +3318,17 @@ impl EventRenderer {
             .filter_map(|state| {
                 let block_id = state.thinking_block_id?;
                 let block = if self.presentation.verbose_mode && self.presentation.show_thinking {
-                    markdown_streaming_block_with_osc8(
+                    markdown_prefixed_streaming_block_with_osc8(
                         &self.resources.theme,
                         names::AGENT_THINKING,
+                        THINKING_PREFIX,
                         state.thinking_text.as_deref().unwrap_or_default(),
                         &mut state.thinking_markdown_cache,
                         MarkdownStreamUpdate::Append,
                         self.presentation.osc8_links,
                     )
                 } else {
-                    markdown_block_with_osc8(
-                        &self.resources.theme,
-                        names::AGENT_THINKING,
-                        "",
-                        self.presentation.osc8_links,
-                    )
+                    render_thinking_block(&self.resources.theme, "", self.presentation.osc8_links)
                 };
                 Some((block_id, block))
             })
@@ -7853,9 +7834,10 @@ impl EventRenderer {
             }
             return;
         }
-        let block = markdown_streaming_block_with_osc8(
+        let block = markdown_prefixed_streaming_block_with_osc8(
             &self.resources.theme,
             names::AGENT_THINKING,
+            THINKING_PREFIX,
             thinking,
             &mut state.thinking_markdown_cache,
             update,

@@ -84,8 +84,9 @@ notices/diagnostics stay on their existing renderers.
 Transcript state markers distinguish message lifecycle at a glance. By default,
 submitted user prompts use `⬤`, while queued prompts and the currently composed
 prompt use `◯`; configured submitted and prompt symbols replace those respective
-defaults. Completed agent responses use `◆`, while responses still streaming
-use `◇`.
+defaults. Agent responses use `◇` while streaming and `◆` when complete.
+Prefix each visible thinking block with one `◈` in both live streaming and
+history.
 
 Built-in themes use normal weight for submitted user prompt text so Markdown
 strong text remains distinguishable. The submitted prompt marker retains its own

@@ -482,6 +482,7 @@ pub(crate) fn markdown_prompt_block_with_osc8(
 
 /// Render live text with stable complete lines cached, table-dependent complete
 /// lines formatted provisionally, and only the current incomplete line plain.
+#[cfg(test)]
 pub(crate) fn markdown_streaming_block_with_osc8(
     theme: &tau_themes::Theme,
     base_style_name: &str,
