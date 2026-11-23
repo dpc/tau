@@ -17,10 +17,10 @@ fn builtin_fenced_body_colors() {
         assert_eq!(agent_body, Some(Color::DarkCyan), "{builtin}");
         assert_eq!(
             user_body,
-            Some(if *builtin == "tau-plain-light" {
-                Color::DarkGrey
-            } else {
-                Color::Grey
+            Some(match *builtin {
+                "tau-plain-light" => Color::DarkGrey,
+                "tau-dpc" => Color::Indexed(246),
+                _ => Color::Grey,
             }),
             "{builtin}"
         );

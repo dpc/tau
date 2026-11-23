@@ -4332,9 +4332,9 @@ fn submitted_prompt_projections_render_default_bright_white() {
 }
 
 /// Ensures the active `tau-dpc` theme renders every submitted-prompt
-/// projection bright white rather than inheriting the terminal-default color.
+/// projection with bright white prose and plain gray fenced code.
 #[test]
-fn submitted_prompt_projections_render_dpc_bright_white() {
+fn submitted_prompt_projections_render_dpc_white_prose_and_gray_code() {
     let vt = render_submitted_prompt_projections(tau_themes::Theme::builtin_dpc());
 
     for text in [
@@ -4344,6 +4344,13 @@ fn submitted_prompt_projections_render_dpc_bright_white() {
         "replayed submitted prompt",
     ] {
         assert_rendered_bright_white(&vt, 100, text);
+    }
+    for (text, index) in [("```rust", 248), ("fn main() {}", 246)] {
+        assert_eq!(
+            rendered_cell_attributes(&vt, 100, text).0,
+            expected_rendered_color(vt100::Color::Idx(index)),
+            "{text}"
+        );
     }
 }
 

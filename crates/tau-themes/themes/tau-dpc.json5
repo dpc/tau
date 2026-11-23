@@ -24,7 +24,7 @@
     "markdown.code":        { fg: "ansi256:75" },
     "markdown.code.user":   { fg: "ansi256:248" },
     "markdown.code.block":  { fg: "dark_cyan" },
-    "markdown.code.block.user": { fg: "grey" },
+    "markdown.code.block.user": { fg: "ansi256:246" },
     "markdown.code.thinking": { fg: "ansi256:246" },
     "markdown.link":        { fg: "red", bold: true },
     "markdown.escape":      { bg: "ansi256:235" },

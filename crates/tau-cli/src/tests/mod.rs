@@ -688,7 +688,9 @@ fn render_submitted_prompt_projections(theme: tau_themes::Theme) -> VtWriter {
         })
     };
 
-    renderer.handle(&ui_prompt("immediate submitted prompt"));
+    renderer.handle(&ui_prompt(
+        "immediate submitted prompt\n```rust\nfn main() {}\n```",
+    ));
     renderer.handle(&Event::AgentPromptQueued(AgentPromptQueued {
         text: "promoted queued prompt".to_owned(),
         agent_id: agent_id("main"),
