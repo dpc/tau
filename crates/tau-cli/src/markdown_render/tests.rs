@@ -30,8 +30,39 @@ fn markdown_test_theme() -> tau_themes::Theme {
     .expect("valid markdown test theme")
 }
 
+/// A custom theme can leave thinking code at the base thinking style.
+#[test]
+fn thinking_code_inherits_base_when_custom_theme_omits_its_style() {
+    let theme = tau_themes::Theme::parse(
+        r#"{
+            styles: {
+                "agent.thinking": { fg: "dark_grey", bg: "black", italic: true },
+                "markdown.code": { fg: "blue" },
+                "markdown.code.block": { fg: "dark_cyan" },
+            }
+        }"#,
+    )
+    .expect("valid custom theme");
+    let source = "plain `inline`\n    indented\n```\nliteral\n```\n";
+    let block = markdown_block(&theme, names::AGENT_THINKING, source);
+    assert_eq!(
+        block
+            .content
+            .spans()
+            .iter()
+            .map(|span| span.text.as_str())
+            .collect::<String>(),
+        source
+    );
+    for span in block.content.spans() {
+        assert_eq!(span.style.fg, Some(tau_cli_term::Color::DarkGrey));
+        assert_eq!(span.style.bg, Some(tau_cli_term::Color::Black));
+        assert!(span.style.italic);
+    }
+}
+
 /// Fenced bodies must have independent role-aware styles in static and streamed
-/// rendering without changing delimiters, inline code, or literal body text.
+/// rendering while preserving delimiters, inline code, and literal body text.
 #[test]
 fn fenced_bodies_use_role_styles_in_static_and_streaming_rendering() {
     let theme = tau_themes::Theme::parse(
@@ -41,6 +72,7 @@ fn fenced_bodies_use_role_styles_in_static_and_streaming_rendering() {
                 "user.prompt": { fg: "white" },
                 "user.prompt.queued": { fg: "white" },
                 "markdown.code": { fg: "blue" },
+                "markdown.code.user": { fg: "magenta" },
                 "markdown.code.block": { fg: "dark_cyan" },
                 "markdown.code.block.user": { fg: "grey" },
             }
@@ -53,11 +85,12 @@ fn fenced_bodies_use_role_styles_in_static_and_streaming_rendering() {
         names::USER_PROMPT_QUEUED,
     ] {
         for fence in ["```", "~~~"] {
-            let source = format!("plain `inline`\n{fence}rust\n**literal**\n{fence}\nend\n");
-            let expected = if base == names::AGENT_RESPONSE {
-                tau_cli_term::Color::DarkCyan
+            let source =
+                format!("plain `inline`\n    indented\n{fence}rust\n**literal**\n{fence}\nend\n");
+            let (expected_body, expected_code) = if base == names::AGENT_RESPONSE {
+                (tau_cli_term::Color::DarkCyan, tau_cli_term::Color::Blue)
             } else {
-                tau_cli_term::Color::Grey
+                (tau_cli_term::Color::Grey, tau_cli_term::Color::Magenta)
             };
             let mut cache = MarkdownStreamCache::default();
             for end in source
@@ -92,14 +125,19 @@ fn fenced_bodies_use_role_styles_in_static_and_streaming_rendering() {
                 .iter()
                 .find(|s| s.text == "**literal**")
                 .expect("literal fenced body");
-            assert_eq!(body.style.fg, Some(expected));
+            assert_eq!(body.style.fg, Some(expected_body));
             assert!(!body.style.bold);
-            for delimiter in [format!("{fence}rust"), fence.to_owned(), "`inline`".into()] {
+            for code in [
+                format!("{fence}rust"),
+                fence.to_owned(),
+                "`inline`".into(),
+                "    indented".into(),
+            ] {
                 let span = spans
                     .iter()
-                    .find(|s| s.text == delimiter)
-                    .expect("unchanged code delimiter");
-                assert_eq!(span.style.fg, Some(tau_cli_term::Color::Blue));
+                    .find(|s| s.text == code)
+                    .expect("delimiter, inline, or indented code");
+                assert_eq!(span.style.fg, Some(expected_code));
             }
         }
     }

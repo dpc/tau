@@ -126,6 +126,12 @@ impl Theme {
         self.styles.get(name).copied().unwrap_or_default()
     }
 
+    /// Reports whether the theme explicitly defines a style, even if it is
+    /// empty.
+    pub fn has_style(&self, name: &StyleName) -> bool {
+        self.styles.contains_key(name)
+    }
+
     /// Resolves a [`ThemedText`] into spans with concrete styles.
     pub fn resolve<'a>(&self, themed: &'a ThemedText) -> Vec<ResolvedSpan<'a>> {
         let mut out = Vec::new();

@@ -22,8 +22,10 @@
     "markdown.heading":     { bold: true },
     "markdown.list.marker": { bold: true },
     "markdown.code":        { fg: "#005fff" },
+    "markdown.code.user":   { fg: "#606060" },
     "markdown.code.block":  { fg: "dark_cyan" },
     "markdown.code.block.user": { fg: "dark_grey" },
+    "markdown.code.thinking": { fg: "#727272" },
     "markdown.link":        { fg: "red", bold: true },
     "markdown.escape":      { bg: "#f1e8f5" },
 

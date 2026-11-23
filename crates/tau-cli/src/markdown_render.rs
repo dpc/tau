@@ -556,17 +556,20 @@ fn styled_block_from_runs(
     let heading = themed.add_style(names::MARKDOWN_HEADING);
     let list_marker = themed.add_style(names::MARKDOWN_LIST_MARKER);
     let prompt_marker = themed.add_style(names::PROMPT_MARKER_SUBMITTED);
-    let code = themed.add_style(names::MARKDOWN_CODE);
-    let code_block = themed.add_style(
-        if matches!(
-            base_style_name,
-            names::USER_PROMPT | names::USER_PROMPT_QUEUED
-        ) {
-            names::MARKDOWN_CODE_BLOCK_USER
-        } else {
-            names::MARKDOWN_CODE_BLOCK
-        },
-    );
+    let (code, code_block) = match base_style_name {
+        names::AGENT_THINKING => (names::MARKDOWN_CODE_THINKING, names::MARKDOWN_CODE_THINKING),
+        names::USER_PROMPT | names::USER_PROMPT_QUEUED => {
+            let code = if theme.has_style(&StyleName::new(names::MARKDOWN_CODE_USER)) {
+                names::MARKDOWN_CODE_USER
+            } else {
+                names::MARKDOWN_CODE
+            };
+            (code, names::MARKDOWN_CODE_BLOCK_USER)
+        }
+        _ => (names::MARKDOWN_CODE, names::MARKDOWN_CODE_BLOCK),
+    };
+    let code = themed.add_style(code);
+    let code_block = themed.add_style(code_block);
     let escape = themed.add_style(names::MARKDOWN_ESCAPE);
     let link = themed.add_style(names::MARKDOWN_LINK);
     let progress_style = themed.add_style(names::PROGRESS_INDICATOR);

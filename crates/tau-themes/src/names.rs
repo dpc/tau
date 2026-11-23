@@ -22,10 +22,15 @@ pub const MARKDOWN_STRIKETHROUGH: &str = "markdown.strikethrough";
 pub const MARKDOWN_HEADING: &str = "markdown.heading";
 pub const MARKDOWN_LIST_MARKER: &str = "markdown.list.marker";
 pub const MARKDOWN_CODE: &str = "markdown.code";
+/// Inline code, indented code, and fence delimiters in submitted and queued
+/// prompts.
+pub const MARKDOWN_CODE_USER: &str = "markdown.code.user";
 /// Literal fenced-block bodies in agent prose, excluding delimiter lines.
 pub const MARKDOWN_CODE_BLOCK: &str = "markdown.code.block";
 /// Literal fenced-block bodies in submitted and queued user prompts.
 pub const MARKDOWN_CODE_BLOCK_USER: &str = "markdown.code.block.user";
+/// Inline, indented, and fenced code within provider thinking.
+pub const MARKDOWN_CODE_THINKING: &str = "markdown.code.thinking";
 pub const MARKDOWN_ESCAPE: &str = "markdown.escape";
 /// Markdown link labels and recognized URL autolinks.
 pub const MARKDOWN_LINK: &str = "markdown.link";

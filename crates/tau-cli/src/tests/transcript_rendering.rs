@@ -3072,6 +3072,76 @@ fn thinking_renders_as_separate_block_above_response() {
     }
 }
 
+/// Long code blocks remain visually part of thinking both live and in history.
+#[test]
+fn thinking_code_uses_its_own_palette_live_and_settled() {
+    use vt100::Color::Rgb;
+
+    let width = 64;
+    let theme = tau_themes::Theme::parse(
+        r##"{
+            styles: {
+                "agent.thinking": { fg: "#808080", italic: true },
+                "markdown.code.thinking": { fg: "#999999" },
+                "markdown.code": { fg: "#0000cc" },
+                "markdown.code.block": { fg: "#007777" },
+            }
+        }"##,
+    )
+    .expect("valid thinking code test theme");
+    let thinking = concat!(
+        "thinking prose `inline thought`\n",
+        "    indented thought\n",
+        "```rust\n",
+        "first thinking code row\n",
+        "the middle of the thinking code block has several lines\n",
+        "and eventually the last thinking code row\n",
+        "```\n",
+    );
+    let response = "response prose `inline answer`\n~~~rust\nanswer code row\n~~~\n";
+    let (_term, handle, vt) = setup(width, 24);
+    let mut renderer =
+        EventRenderer::new(handle.clone(), tau_cli_term::CompletionData::new(), theme);
+    renderer.handle(&Event::AgentPromptCreated(agent_prompt_created(
+        "sp-0", "s1",
+    )));
+    renderer.handle(&Event::ProviderResponseUpdated(
+        provider_response_delta_update(
+            test_agent_prompt_id("sp-0"),
+            response,
+            Some(thinking.to_owned()),
+            tau_proto::PromptOriginator::User,
+        ),
+    ));
+    let code = Rgb(0x99, 0x99, 0x99);
+    for settled in [false, true] {
+        if settled {
+            renderer.handle(&Event::ProviderResponseFinished(finished_response(
+                "sp-0",
+                vec![assistant_message_item(response)],
+            )));
+        }
+        sync(&handle);
+        for (text, expected, italic) in [
+            ("◈ thinking prose", Rgb(0x80, 0x80, 0x80), true),
+            ("`inline thought`", code, true),
+            ("indented thought", code, true),
+            ("```rust", code, true),
+            ("first thinking code row", code, true),
+            ("last thinking code row", code, true),
+            ("`inline answer`", Rgb(0x00, 0x00, 0xcc), false),
+            ("answer code row", Rgb(0x00, 0x77, 0x77), false),
+        ] {
+            let (fg, _, _, is_italic, _) = rendered_cell_attributes(&vt, width, text);
+            assert_eq!(
+                (fg, is_italic),
+                (expected_rendered_color(expected), italic),
+                "{text:?}, settled={settled}"
+            );
+        }
+    }
+}
+
 #[test]
 fn no_thinking_block_when_summary_absent() {
     let (_term, handle, vt) = setup(80, 24);

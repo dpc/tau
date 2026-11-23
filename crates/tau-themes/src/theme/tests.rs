@@ -1,19 +1,22 @@
 use super::*;
 
-/// Every built-in separates fenced bodies from delimiters and gives user code
-/// a darker neutral foreground rather than the agent's darker cyan.
+/// Every built-in separates response and prompt fence bodies from delimiters,
+/// and uses distinct neutral foregrounds for code against thinking and prompt
+/// prose.
 #[test]
 fn builtin_fenced_body_colors() {
     use crate::names;
 
     for builtin in BUILTIN_THEME_NAMES {
         let theme = Theme::builtin_named(builtin).expect("registered built-in theme");
-        let agent = theme.resolve_style(&StyleName::new(names::MARKDOWN_CODE_BLOCK));
-        let user = theme.resolve_style(&StyleName::new(names::MARKDOWN_CODE_BLOCK_USER));
-        let delimiter = theme.resolve_style(&StyleName::new(names::MARKDOWN_CODE));
-        assert_eq!(agent.fg, Some(Color::DarkCyan), "{builtin}");
+        let fg = |name| theme.resolve_style(&StyleName::new(name)).fg;
+        let agent_body = fg(names::MARKDOWN_CODE_BLOCK);
+        let user_body = fg(names::MARKDOWN_CODE_BLOCK_USER);
+        let user_code = fg(names::MARKDOWN_CODE_USER);
+        let thinking_code = fg(names::MARKDOWN_CODE_THINKING);
+        assert_eq!(agent_body, Some(Color::DarkCyan), "{builtin}");
         assert_eq!(
-            user.fg,
+            user_body,
             Some(if *builtin == "tau-plain-light" {
                 Color::DarkGrey
             } else {
@@ -21,8 +24,23 @@ fn builtin_fenced_body_colors() {
             }),
             "{builtin}"
         );
-        assert_ne!(agent.fg, delimiter.fg, "{builtin}");
-        assert_ne!(user.fg, delimiter.fg, "{builtin}");
+        assert_ne!(agent_body, fg(names::MARKDOWN_CODE), "{builtin}");
+        assert_ne!(user_body, user_code, "{builtin}");
+        for (code, prose) in [
+            (user_code, fg(names::USER_PROMPT)),
+            (user_code, fg(names::USER_PROMPT_QUEUED)),
+            (thinking_code, fg(names::AGENT_THINKING)),
+        ] {
+            assert_ne!(code, prose, "{builtin}");
+            assert!(
+                match code {
+                    Some(Color::DarkGrey | Color::Grey) => true,
+                    Some(Color::Rgb { r, g, b }) => r == g && g == b,
+                    _ => false,
+                },
+                "{builtin}: expected a neutral code foreground, got {code:?}"
+            );
+        }
     }
 }
 
@@ -486,7 +504,8 @@ fn builtin_themes_style_markdown_links_bold_red() {
 
 /// Ensures every explicitly configured style in the conservative default theme
 /// stays within the allowed foreground color set and does not set backgrounds,
-/// except for the blue aligned-quota foreground and contrasting quota surface.
+/// except for the aligned-quota foreground, quota surface, and neutral code
+/// accents.
 #[test]
 fn builtin_default_theme_styles_stay_palette_safe() {
     let theme = Theme::builtin();
@@ -509,18 +528,24 @@ fn builtin_default_theme_styles_stay_palette_safe() {
             assert!(style.bg.is_none());
             continue;
         }
+        // Use the darker palette grey here instead of introducing RGB accents.
+        let dark_code_accent = matches!(
+            name.as_str(),
+            crate::names::MARKDOWN_CODE_THINKING | crate::names::MARKDOWN_CODE_USER
+        ) && style.fg == Some(Color::DarkGrey);
         assert!(
-            matches!(
-                style.fg,
-                None | Some(Color::Yellow)
-                    | Some(Color::DarkYellow)
-                    | Some(Color::Cyan)
-                    | Some(Color::Green)
-                    | Some(Color::Red)
-                    | Some(Color::White)
-                    | Some(Color::DarkCyan)
-                    | Some(Color::Grey)
-            ),
+            dark_code_accent
+                || matches!(
+                    style.fg,
+                    None | Some(Color::Yellow)
+                        | Some(Color::DarkYellow)
+                        | Some(Color::Cyan)
+                        | Some(Color::Green)
+                        | Some(Color::Red)
+                        | Some(Color::White)
+                        | Some(Color::DarkCyan)
+                        | Some(Color::Grey)
+                ),
             "{name} sets an unsafe foreground color: {:?}",
             style.fg
         );
