@@ -7623,15 +7623,7 @@ impl RateLimitedResponseUpdateEmitter {
                                 } else {
                                     tau_proto::ToolUseStatus::Success
                                 },
-                                status_text: if active {
-                                    "pending".to_owned()
-                                } else {
-                                    "ok".to_owned()
-                                },
-                                ..action.cloned().unwrap_or_else(|| tau_proto::ToolUseState {
-                                    info_chips: vec!["action unavailable".to_owned()],
-                                    ..Default::default()
-                                })
+                                ..action.cloned().unwrap_or_default()
                             },
                             phase: if active {
                                 tau_proto::ProviderNativeToolPhase::Started

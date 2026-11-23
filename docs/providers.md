@@ -1798,17 +1798,16 @@ selected profiles. Named candidates merge by name and select once, in
 Standard Responses routes default to cached hosted `web_search`; Lite and exact
 routes without that capability select `websearch_hybrid_search`.
 `websearch_hybrid_fetch` remains external.
-Hosted `web_search` may search, open a page, or find text within an open page.
-Its transient native activity row shows the recognized action and any
-search query or page URL the provider supplies, using the first nonempty
-query from a query list. The provider visibly escapes and shortens targets for
-compact display. Missing targets show `query unavailable` or `URL unavailable`;
-unknown or missing actions show `action unavailable` rather than implying a
-search. The upstream provider may withhold the action or target until completion,
-or omit it. Tau updates the same row when metadata arrives; it cannot
-show a query or URL the provider has not supplied.
-Completed rows remain visible only in the current UI session, not after a cold
-restart. This does not make hosted `web_search` an arbitrary-URL extraction tool.
+Hosted `web_search` runs inside the provider and may search, open a page, or find
+text within a page. Tau shows `web_search …` while the activity is in progress.
+Tau shows the recognized action and any query or URL as soon as the provider
+supplies them, typically on completion. A completed row might read
+`web_search open https://example.com/ ok`, or `web_search ok` if the provider
+supplies no usable details. Tau displays the first nonempty query from a query
+list in the header, visibly escapes control characters, and shortens long
+targets. Completed rows stay in the current UI session; a cold restart does not
+recreate them.
+Hosted `web_search` is not an arbitrary-URL extraction tool.
 `web_fetch` uses a separate external extractor
 pool and is useful when native page access is unavailable, stale, or incomplete,
 not a required second fetch after every search result. Neither path guarantees

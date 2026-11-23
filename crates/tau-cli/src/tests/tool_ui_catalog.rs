@@ -16,7 +16,7 @@ struct DescriptorFixture {
     tool_name: String,
     /// Actual producer-generated descriptor, not a rendered approximation.
     display: ToolUseState,
-    /// Use the existing native-provider projection instead of ordinary tools.
+    /// Omit the harness tool duration for provider-native activities.
     #[serde(default)]
     native: bool,
 }
@@ -54,22 +54,7 @@ fn render_tool_ui_catalog() {
         "# Actual tool UI samples\n\nSynthetic producer descriptors, rendered by the generic CLI at 100 and 36 columns. Fixed elapsed time: 0s. Full text is wrapped by the terminal layout, not manually formatted. Every case checks tool-name and text-body theme styles.\n",
     );
     for fixture in fixtures {
-        let mut rendered = if fixture.native {
-            crate::event_renderer::provider_native_tool_display(
-                &tau_proto::ProviderNativeToolStatusUpdate {
-                    call_id: fixture.case.clone(),
-                    tool_name: tau_proto::ToolName::new(&fixture.tool_name),
-                    display: fixture.display.clone(),
-                    phase: if fixture.display.status == tau_proto::ToolUseStatus::InProgress {
-                        tau_proto::ProviderNativeToolPhase::Started
-                    } else {
-                        tau_proto::ProviderNativeToolPhase::Completed
-                    },
-                },
-            )
-        } else {
-            render_tool_use_state(&fixture.tool_name, &fixture.display)
-        };
+        let mut rendered = render_tool_use_state(&fixture.tool_name, &fixture.display);
         let status_index = rendered.suffixes.len().saturating_sub(1);
         if !fixture.native {
             rendered.suffixes.insert(

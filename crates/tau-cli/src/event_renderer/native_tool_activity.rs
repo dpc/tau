@@ -2,23 +2,6 @@
 
 use super::*;
 
-/// Renders a provider-native tool through the generic tool state while keeping
-/// the execution-boundary qualifier as a subdued informational segment.
-pub(crate) fn provider_native_tool_display(
-    update: &tau_proto::ProviderNativeToolStatusUpdate,
-) -> ToolCallDisplay {
-    let mut display = render_tool_use_state(&update.tool_name, &update.display);
-    display.leading_segments.insert(
-        0,
-        ToolLineSegment {
-            text: "(native)".to_owned(),
-            status: ToolStatus::Info,
-            no_leading_space: false,
-        },
-    );
-    display
-}
-
 impl EventRenderer {
     /// Projects one transient provider-native lifecycle through the generic
     /// tool renderer without creating Tau tool runtime state or counters.
@@ -28,7 +11,7 @@ impl EventRenderer {
         update: &tau_proto::ProviderNativeToolStatusUpdate,
     ) {
         let key = (prompt_id.clone(), update.call_id.clone());
-        let display = provider_native_tool_display(update);
+        let display = render_tool_use_state(&update.tool_name, &update.display);
         match update.phase {
             tau_proto::ProviderNativeToolPhase::Started => {
                 let live_block = self.render_live_tool_block(&display);

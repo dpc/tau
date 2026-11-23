@@ -6274,7 +6274,7 @@ fn canceled_provider_retry_status_does_not_survive_backoff() {
     panic!("fixture must exercise retry backoff");
 }
 
-/// Native lifecycle rows replace unavailable metadata in place, put the action
+/// Native lifecycle rows add metadata in place, put the action
 /// before its target, and retain targets through completion, including targets
 /// shortened by the generic adaptive header.
 #[test]
@@ -6309,11 +6309,6 @@ fn provider_native_tool_lifecycle_renders_live_and_completed_rows() {
                         tool_name: tau_proto::ToolName::new("web_search"),
                         display: tau_proto::ToolUseState {
                             status,
-                            status_text: if phase == tau_proto::ProviderNativeToolPhase::Started {
-                                "pending".to_owned()
-                            } else {
-                                "ok".to_owned()
-                            },
                             args: if available {
                                 target.clone()
                             } else {
@@ -6323,11 +6318,6 @@ fn provider_native_tool_lifecycle_renders_live_and_completed_rows() {
                                 action.to_owned()
                             } else {
                                 String::new()
-                            },
-                            info_chips: if available {
-                                Vec::new()
-                            } else {
-                                vec!["action unavailable".to_owned()]
                             },
                             ..Default::default()
                         },
@@ -6346,9 +6336,10 @@ fn provider_native_tool_lifecycle_renders_live_and_completed_rows() {
             false,
         ));
         sync(&handle);
-        assert!(vt.screen_contains(width, "action unavailable"));
-        assert!(vt.screen_contains(width, "pending"));
-        assert!(!vt.screen_contains(width, "open page"));
+        assert!(vt.screen_contains(
+            width,
+            &format!("web_search {}", tau_proto::PROGRESS_INDICATOR_TEXT)
+        ));
 
         renderer.handle(&update(
             tau_proto::ProviderNativeToolPhase::Started,
@@ -6380,7 +6371,10 @@ fn provider_native_tool_lifecycle_renders_live_and_completed_rows() {
             assert!(
                 vt.screen_contains(
                     width,
-                    &format!("web_search (native) {action} {target} pending")
+                    &format!(
+                        "web_search {action} {target} {}",
+                        tau_proto::PROGRESS_INDICATOR_TEXT
+                    )
                 ),
                 "{:?}",
                 vt.screen_text(width)
@@ -6402,10 +6396,9 @@ fn provider_native_tool_lifecycle_renders_live_and_completed_rows() {
             "{screen:?}"
         );
         if width == 100 {
-            assert!(vt.screen_contains(width, "web_search (native)"));
             assert!(vt.screen_contains(width, &target));
             assert!(
-                vt.screen_contains(width, &format!("web_search (native) {action} {target} ok")),
+                vt.screen_contains(width, &format!("web_search {action} {target} ok")),
                 "{screen:?}"
             );
         } else {
@@ -6415,24 +6408,58 @@ fn provider_native_tool_lifecycle_renders_live_and_completed_rows() {
     }
 }
 
-/// The native qualifier uses the generic informational style rather than the
-/// primary tool-name color, keeping the execution distinction visually subdued.
+/// If details never arrive, the generic status is all the completed row needs.
 #[test]
-fn provider_native_tool_qualifier_uses_info_style() {
-    let display = crate::event_renderer::provider_native_tool_display(
-        &tau_proto::ProviderNativeToolStatusUpdate {
-            call_id: "ws_1".to_owned(),
-            tool_name: tau_proto::ToolName::new("web_search"),
-            display: tau_proto::ToolUseState::default(),
-            phase: tau_proto::ProviderNativeToolPhase::Started,
-        },
+fn provider_native_tool_can_complete_without_action_details() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
     );
-    assert_eq!(display.leading_segments.len(), 1);
-    assert_eq!(display.leading_segments[0].text, "(native)");
-    assert!(matches!(
-        display.leading_segments[0].status,
-        ToolStatus::Info
+    let mut event = native_tool_started_update("sp-native-no-details");
+    renderer.handle(&event);
+    let Event::ProviderResponseUpdated(update) = &mut event else {
+        unreachable!();
+    };
+    let native = update
+        .status
+        .as_mut()
+        .and_then(|status| status.native_tool.as_mut())
+        .expect("native activity");
+    native.phase = tau_proto::ProviderNativeToolPhase::Completed;
+    native.display.status = tau_proto::ToolUseStatus::Success;
+    renderer.handle(&event);
+    let completed_item = tau_proto::OpaqueProviderItem::from_raw_json(
+        r#"{"type":"web_search_call","id":"ws_1","status":"completed"}"#,
+    )
+    .expect("opaque hosted completion");
+    let terminal = Event::ProviderResponseFinished(finished_response(
+        "sp-native-no-details",
+        vec![ContextItem::UnknownProviderItem(completed_item)],
     ));
+    renderer.handle(&terminal);
+    sync(&handle);
+    let screen = vt.screen_text(100);
+    assert_eq!(
+        screen
+            .iter()
+            .filter(|line| line.contains("web_search"))
+            .map(|line| line.trim())
+            .collect::<Vec<_>>(),
+        ["web_search ok"],
+        "{screen:?}"
+    );
+
+    let (_term, replay_handle, replay_vt) = setup(100, 24);
+    let mut replay = EventRenderer::new(
+        replay_handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    replay.handle(&terminal);
+    sync(&replay_handle);
+    assert!(!replay_vt.screen_contains(100, "web_search"));
 }
 
 /// Provider finalization must remove an unfinished native live row rather than
@@ -6447,14 +6474,14 @@ fn provider_finished_retires_unfinished_native_tool_row() {
     );
     renderer.handle(&native_tool_started_update("sp-native-finished"));
     sync(&handle);
-    assert!(vt.screen_contains(100, "web_search (native)"));
+    assert!(vt.screen_contains(100, "web_search"));
 
     renderer.handle(&Event::ProviderResponseFinished(finished_response(
         "sp-native-finished",
         Vec::new(),
     )));
     sync(&handle);
-    assert!(!vt.screen_contains(100, "web_search (native)"));
+    assert!(!vt.screen_contains(100, "web_search"));
 }
 
 /// Prompt cancellation must remove an unfinished native live row even when no
@@ -6469,7 +6496,7 @@ fn prompt_termination_retires_unfinished_native_tool_row() {
     );
     renderer.handle(&native_tool_started_update("sp-native-terminated"));
     sync(&handle);
-    assert!(vt.screen_contains(100, "web_search (native)"));
+    assert!(vt.screen_contains(100, "web_search"));
 
     renderer.handle(&Event::AgentPromptTerminated(AgentPromptTerminated {
         automatic_compaction_decision: None,
@@ -6479,7 +6506,7 @@ fn prompt_termination_retires_unfinished_native_tool_row() {
         originator: tau_proto::PromptOriginator::User,
     }));
     sync(&handle);
-    assert!(!vt.screen_contains(100, "web_search (native)"));
+    assert!(!vt.screen_contains(100, "web_search"));
 }
 
 fn native_tool_started_update(prompt_id: &str) -> Event {

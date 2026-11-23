@@ -6294,7 +6294,7 @@ fn chatgpt_response_update_emitter_rate_limits_non_terminal_updates() {
     );
 }
 
-/// Hosted activity must honestly mark missing metadata and enrich the same call
+/// Hosted activity starts without invented metadata and enriches the same call
 /// immediately when its action arrives, bypassing ordinary stream cadence.
 #[test]
 fn chatgpt_response_update_emitter_publishes_typed_native_web_search() {
@@ -6350,18 +6350,22 @@ fn chatgpt_response_update_emitter_publishes_typed_native_web_search() {
         })
         .collect::<Vec<_>>();
     assert_eq!(updates.len(), 3);
-    let pending = updates[0]
+    let started = updates[0]
         .status
         .as_ref()
         .and_then(|status| status.native_tool.as_ref())
         .expect("native status without action metadata");
-    assert_eq!(pending.call_id, "ws_1");
-    assert_eq!(pending.phase, tau_proto::ProviderNativeToolPhase::Started);
-    assert_eq!(pending.display.info_chips, ["action unavailable"]);
-    assert!(pending.display.args.is_empty());
-    assert_eq!(pending.display.status_text, "pending");
+    assert_eq!(started.call_id, "ws_1");
+    assert_eq!(started.phase, tau_proto::ProviderNativeToolPhase::Started);
     assert_eq!(
-        updates[0].status.as_ref().expect("pending status").text,
+        started.display,
+        tau_proto::ToolUseState {
+            status: tau_proto::ToolUseStatus::InProgress,
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        updates[0].status.as_ref().expect("started status").text,
         "Using web…"
     );
     for (update, phase, status) in [
@@ -6385,6 +6389,7 @@ fn chatgpt_response_update_emitter_publishes_typed_native_web_search() {
         assert_eq!(native.tool_name.as_str(), "web_search");
         assert_eq!(native.phase, phase);
         assert_eq!(native.display.status, status);
+        assert!(native.display.status_text.is_empty());
         assert_eq!(native.display.mode, "open");
         assert!(native.display.info_chips.is_empty());
         assert_eq!(native.display.args, "https://example.com/page");

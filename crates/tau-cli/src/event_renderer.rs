@@ -26,8 +26,6 @@ const MAX_SUBMITTED_PROMPT_CORRELATIONS: usize = 64;
 
 use self::compaction_presentation::{append_compaction_progress, update_compaction_status};
 use self::completed_prompt_ids::CompletedPromptIds;
-#[cfg(test)]
-pub(crate) use self::native_tool_activity::provider_native_tool_display;
 use self::prepared_renderer_event::{DeferredRendererEvent, PreparedRendererEvent};
 pub(crate) use self::presentation_facts::PresentationFactClass;
 #[cfg(test)]

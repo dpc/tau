@@ -15,19 +15,21 @@ available, while byte counts, interval throughput, and first-semantic-output
 duration remain provider-owned.
 
 Terminal streaming accumulates `provider.response_updated.deltas` per prompt and provider output index. If a UI sees a delta for an unknown in-flight prompt, it may create a live block with an ellipsis prefix to indicate missed earlier transient deltas; the final `provider.response_finished` replaces live content with complete durable output. Provider status updates are rendered as transient status text and do not enter assistant response accumulation.
-Typed provider-native tool status uses the generic `ToolUseState` renderer and
-labels the row `<name> (native)`, with the qualifier visually subdued. A started
-phase creates a live row and a completed phase settles it into current-session
-history. These rows are transient UI projection: they do not enter Tau tool
-state or counters and cannot be reconstructed after cold restart.
-For hosted web activity, the provider may use the generic execution-mode field
-to show a recognized action label (search, open, or find in page) before any
-available search query or page URL. The provider bounds and visibly escapes
-targets before projection; the generic renderer applies its normal width limits. Missing
-targets show `query unavailable` or `URL unavailable` alongside the action label.
-Missing or unknown actions show `action unavailable` rather than implying a
-search. The provider updates the same live row as metadata arrives. It does not
-project find patterns.
+Typed provider-native tool status uses the generic `ToolUseState` renderer with
+the tool name and standard status, without a provider-specific prefix or
+qualifier. The started phase creates a live row; the completed phase updates
+that row and keeps it in current-session history. If the prompt ends before
+completion arrives, the CLI removes the unfinished row without marking it
+complete. These rows do not enter Tau tool state or counters, and cold replay
+does not recreate them.
+
+For hosted web activity, the CLI shows `web_search …` while running with no
+details. The provider can supply a recognized action label (search, open, or find in
+page) in the generic execution-mode field and an optional query or page URL as
+the target, typically on completion. The provider bounds and visibly escapes
+targets before supplying them; the renderer applies its usual width limits.
+Missing or unusable details leave the corresponding fields empty. The provider does not project find
+patterns.
 
 At renderer dequeue, the CLI may fold a contiguous, already-admitted run of
 ordinary `provider.response_updated` facts for the same agent, prompt, and

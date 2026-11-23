@@ -138,8 +138,10 @@ preserves history rather than stripping opaque bytes or falling back accounts.
 Audited Standard routes advertise hosted search; Lite does not.
 `agents.web_tools` selects the implementation, cached by default. Hosted search
 runs inside inference, not as a Tau tool; ambiguous retries may repeat paid search.
-Its transient `web_search (native)` UI rows do not survive cold restart or count
-as tool facts. Hosted search may navigate accessible pages without `web_fetch`;
+The UI shows `web_search …` during hosted search and updates the same row on
+completion with any recognized action and optional target the provider supplies.
+These transient rows do not survive cold restart or count as tool facts.
+Hosted search may navigate accessible pages without `web_fetch`;
 fetch only when content is missing, stale, unreadable, or needs another extraction.
 Neither path guarantees complete or current text.
 

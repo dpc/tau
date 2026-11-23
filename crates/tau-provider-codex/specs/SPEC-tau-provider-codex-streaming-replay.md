@@ -31,17 +31,17 @@ normal bypass and is allowed immediately before the provider prompt closes. The 
 validates provider ownership and broadcasts these stats unchanged; UI clients render
 them directly from provider updates.
 
-Hosted Responses `web_search_call` added/done items bypass the ordinary sampling
-interval to publish typed transient provider-native started/completed status
-with the upstream call id and generic display state. Their completed upstream
-item remains an opaque replay sidecar; the native lifecycle does not become a
-Tau tool call or durable transcript fact.
-The provider may project known action types as display labels with any available
-search query or page URL, using the first nonempty query from a query list. It
-bounds and visibly escapes targets for compact transient display. Missing
-targets show `query unavailable` or `URL unavailable`; the extension marks unknown
-or missing actions as `action unavailable`. The provider updates the same call's
-live row as metadata arrives. Other action arguments remain opaque.
+For hosted Responses `web_search_call` added/done items, the provider bypasses
+the ordinary sampling interval and publishes the existing typed transient
+provider-native started/completed status with the upstream call id and generic
+display state. The completed upstream item remains an opaque replay sidecar;
+the lifecycle creates neither a Tau tool call nor a durable transcript fact.
+
+When details arrive, typically on completion, the provider may project a known
+action as a display label and supply a query or page URL for the same call's row.
+For a query list, it uses the first nonempty query. It bounds and visibly escapes
+targets, omits unusable targets and missing or unrecognized actions, and leaves other
+action arguments opaque.
 
 The response sampler also captures first semantic output against the backend's
 single finite-attempt dispatch instant before rate limiting. Assistant text,
