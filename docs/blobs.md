@@ -75,8 +75,8 @@ uploading the edited result fails after a successful editor exit, Tau retains
 the copy and prints its local path so you can recover your work; remove that
 directory when finished.
 Editing uses the 512 MiB blob size limit, not `clipboard_export_max_bytes`.
-The editor has the same one-hour timeout and terminal ownership handling as
-prompt editing. Downloads and uploads each have a separate 50-second budget;
+As with prompt editing, Tau hands the terminal to the editor and waits without
+a runtime deadline. Downloads and uploads each have a separate 50-second budget;
 time spent in the editor does not consume either budget.
 
 ## Copy a blob to your clipboard

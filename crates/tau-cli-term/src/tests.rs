@@ -164,7 +164,6 @@ fn picker_post_spawn_restoration_failure_does_not_resume() {
         .pick_agent_row_with_command_and_terminal(
             program.as_os_str(),
             "",
-            path_std_time::Duration::from_secs(2),
             ProcessOwnership::ForegroundProcessGroup,
             AgentPickerHooks {
                 pause: || Ok(()),
@@ -1745,7 +1744,6 @@ printf 'agent-1\tlive\tidle\tidle\tactive\tdurable\tavailable\trole\t-\t1\tname\
     let selected = run_agent_fzf_command_with_ownership(
         program.as_os_str(),
         "agent-1\tlive\tidle\tidle\tactive\tdurable\tavailable\trole\t-\t1\tname\t$.00/$.00\t🚀\ttitle\t💤\tdisplay\n",
-        AGENT_PICKER_TIMEOUT,
         ProcessOwnership::ProcessGroup,
         || Ok(()),
     )
@@ -1769,7 +1767,6 @@ fn agent_fzf_command_treats_cancel_statuses_as_cancel() {
         let selected = run_agent_fzf_command_with_ownership(
             program.as_os_str(),
             "agent-1\tlive\n",
-            AGENT_PICKER_TIMEOUT,
             ProcessOwnership::ProcessGroup,
             || Ok(()),
         )
@@ -1797,7 +1794,6 @@ fn agent_picker_empty_roster_still_invokes_fzf() {
         .pick_agent_row_with_command_and_terminal(
             program.as_os_str(),
             "",
-            AGENT_PICKER_TIMEOUT,
             ProcessOwnership::ProcessGroup,
             AgentPickerHooks {
                 pause: move || {
@@ -1835,7 +1831,6 @@ fn agent_fzf_command_reports_missing_program_and_failure_status() {
         run_agent_fzf_command_with_ownership(
             missing.as_os_str(),
             "agent-1\tlive\n",
-            AGENT_PICKER_TIMEOUT,
             ProcessOwnership::ProcessGroup,
             || Ok(()),
         )
@@ -1846,7 +1841,6 @@ fn agent_fzf_command_reports_missing_program_and_failure_status() {
     let error = run_agent_fzf_command_with_ownership(
         failed.as_os_str(),
         "agent-1\tlive\n",
-        AGENT_PICKER_TIMEOUT,
         ProcessOwnership::ProcessGroup,
         || Ok(()),
     )
@@ -1854,24 +1848,17 @@ fn agent_fzf_command_reports_missing_program_and_failure_status() {
     assert!(error.to_string().contains("status 2"));
 }
 
-/// The production picker wiring must retain the documented interactive bound
-/// rather than regressing to the prompt command's one-hour allowance.
-#[test]
-fn agent_picker_production_timeout_is_five_minutes() {
-    assert_eq!(AGENT_PICKER_TIMEOUT, std::time::Duration::from_secs(300));
-}
-
-/// A nonterminating picker must return promptly, kill descendants in its owned
-/// process group, and invoke terminal resume with an actionable picker error.
+/// A picker that exits leaving a descendant with the stdout pipe must kill
+/// that descendant and resume the terminal with an actionable error.
 #[cfg(target_os = "linux")]
 #[test]
-fn agent_picker_timeout_resumes_terminal_and_kills_descendants() {
+fn agent_picker_leaked_stdout_resumes_terminal_and_kills_descendants() {
     let _guard = AGENT_FZF_TEST_LOCK.lock().expect("agent fzf test lock");
     let pid_dir = tempfile::tempdir().expect("descendant pid directory");
     let pending_pid_file = pid_dir.path().join("descendant.pid.pending");
     let pid_file = pid_dir.path().join("descendant.pid");
     let program = fake_fzf(&format!(
-        "sleep 30 &\necho $! > '{}'\nmv '{}' '{}'\nwait",
+        "sleep 30 &\necho $! > '{}'\nmv '{}' '{}'",
         pending_pid_file.display(),
         pending_pid_file.display(),
         pid_file.display()
@@ -1886,7 +1873,6 @@ fn agent_picker_timeout_resumes_terminal_and_kills_descendants() {
         .pick_agent_row_with_command_and_terminal(
             program.as_os_str(),
             "agent-1\tlive\tidle\tidle\tactive\tdurable\tavailable\trole\t-\t1\tname\t$.00/$.00\t🚀\ttitle\t💤\n",
-            path_std_time::Duration::from_millis(100),
             ProcessOwnership::ProcessGroup,
             AgentPickerHooks {
                 pause: move || {
@@ -1910,10 +1896,14 @@ fn agent_picker_timeout_resumes_terminal_and_kills_descendants() {
                 },
             },
         )
-        .expect_err("nonterminating picker times out");
+        .expect_err("inherited stdout must not hold the terminal indefinitely");
 
     assert!(started.elapsed() < std::time::Duration::from_secs(3));
-    assert!(error.to_string().contains("fzf failed: command exceeded"));
+    assert!(
+        error
+            .to_string()
+            .contains("fzf failed: command stdout pipe did not close")
+    );
     assert!(!terminal_paused.get(), "picker left terminal paused");
     let descendant_pid: i32 = std::fs::read_to_string(&pid_file)
         .expect("read descendant pid")

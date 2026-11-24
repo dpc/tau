@@ -189,9 +189,8 @@ writes, and it does not drain the worker on exit. See
 cooperative multi-process file contract.
 
 `shell-prompt-insert` and `prompt-history-search` capture at most 1 MiB of
-stdout and discard stderr. `shell-prompt-edit` and `shell-prompt-edit-chat`
-inherit terminal stdio so
-interactive editors can use the terminal directly. All prompt shell actions time
-out after 1 hour. `complete_with_command` completion commands capture at most
-256 KiB of stdout, discard stderr, and time out after 10 seconds. Failures are
-shown as local prompt/completion notices rather than submitted to the agent.
+stdout and discard stderr. External editors inherit terminal stdio. Explicit
+prompt shell actions, external editors, and the agent picker have no runtime
+limit. Automatic `complete_with_command` commands capture at most 256 KiB of
+stdout, discard stderr, and time out after 10 seconds. Failures are shown as
+local prompt/completion notices rather than submitted to the agent.

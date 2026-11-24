@@ -42,7 +42,7 @@ Routing and typed literal provenance belong to `tau-cli`, as specified by
 
 ## Subprocess ownership
 
-Bounded subprocess execution lives in `src/bounded_command.rs`.
+Subprocess ownership lives in `src/bounded_command.rs`.
 
 - The raw terminal owns one retained cooperative poll/read helper. Before any
   foreground callback or interactive exit, it proves that helper terminated;
@@ -88,14 +88,16 @@ Bounded subprocess execution lives in `src/bounded_command.rs`.
 - Bounded command monitoring is event-driven, not poll/sleep based. Captured
   output commands use one monitor channel fed by the direct-child waiter thread,
   stdout reader thread, and optional stdin writer thread. The monitor blocks on
-  that channel until the command deadline and treats timeout, stdout overflow,
-  stdin failure, and inherited-pipe failure as process-group cleanup paths.
+  that channel with a deadline for automatic command completion. Explicit
+  prompt actions and the agent picker wait with no wall-clock deadline.
+  Timeout, stdout overflow, stdin failure, and inherited-pipe failure remain
+  process-group cleanup paths.
   After the direct child exits, short bounded post-exit waits for stdout/stdin
   pipe closure remain intentional so Tau can detect descendants that inherited
   prompt-owned pipes without waiting indefinitely.
-- Inherited-stdio commands use a child-waiter event for timeout monitoring, but
-  do not spawn stdout/stdin workers because stdio remains owned by the
-  caller/terminal.
+- Foreground editors inherit the terminal's stdio and wait for the editor command
+  to exit without a wall-clock deadline. This applies to prompt edits and to
+  editors opened on files.
 
 ## External-editor prompt trailer
 

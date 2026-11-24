@@ -1,4 +1,4 @@
-//! Bounded subprocess execution for CLI prompt/completion commands.
+//! Subprocess execution for CLI editors and bounded prompt/completion commands.
 //!
 //! This module centralizes stdout limits, elapsed timeouts, inherited-pipe
 //! handling, process-group cleanup, and foreground-terminal ownership for
@@ -249,7 +249,8 @@ impl std::fmt::Display for ForegroundRestorationError {
     }
 }
 
-/// Runs a child process while bounding captured stdout and elapsed time.
+/// Runs a child process while bounding captured stdout, with an optional
+/// timeout.
 ///
 /// Callers must configure stderr before calling. This helper always captures
 /// stdout and sets stdin to a pipe when `stdin_input` is present; otherwise
@@ -264,7 +265,7 @@ pub(crate) fn run_with_bounded_stdout(
     command: &mut std::process::Command,
     stdin_input: Option<&[u8]>,
     stdout_limit: usize,
-    timeout: std::time::Duration,
+    timeout: Option<std::time::Duration>,
     ownership: ProcessOwnership,
 ) -> Result<BoundedCommandOutput, BoundedCommandError> {
     run_with_bounded_stdout_after_spawn(
@@ -282,7 +283,7 @@ pub(crate) fn run_with_bounded_stdout_after_spawn(
     command: &mut std::process::Command,
     stdin_input: Option<&[u8]>,
     stdout_limit: usize,
-    timeout: std::time::Duration,
+    timeout: Option<std::time::Duration>,
     ownership: ProcessOwnership,
     after_spawn: impl FnOnce() -> Result<(), String>,
 ) -> Result<BoundedCommandOutput, BoundedCommandError> {
@@ -325,7 +326,7 @@ pub(crate) fn run_with_bounded_stdout_after_spawn(
 ///
 /// The direct-child waiter, stdout reader, and optional stdin writer each send
 /// completion events into one channel. [`Self::finish`] blocks on that channel
-/// with the command deadline as its `recv_timeout` limit, so child monitoring
+/// with the command deadline, if any, as its wait limit, so child monitoring
 /// does not need a poll/sleep loop. After the direct child exits, stdout and
 /// stdin still receive short bounded post-exit grace waits; those waits detect
 /// descendants that inherited prompt-owned pipes without letting Tau wait
@@ -390,7 +391,7 @@ impl BoundedStdoutRun {
     /// expires.
     fn finish(
         mut self,
-        timeout: std::time::Duration,
+        timeout: Option<std::time::Duration>,
     ) -> Result<BoundedCommandOutput, BoundedCommandError> {
         let result = self.wait_for_completion(timeout);
         settle_after_child(&mut self.process_group, result, |output| {
@@ -400,25 +401,32 @@ impl BoundedStdoutRun {
 
     fn wait_for_completion(
         &mut self,
-        timeout: std::time::Duration,
+        timeout: Option<std::time::Duration>,
     ) -> Result<BoundedCommandOutput, String> {
-        let deadline = path_std_time::Instant::now() + timeout;
+        use path_std_sync_mpsc::RecvTimeoutError;
+
+        let deadline = timeout.map(|timeout| path_std_time::Instant::now() + timeout);
         loop {
-            let Some(remaining) = deadline.checked_duration_since(path_std_time::Instant::now())
-            else {
-                self.terminate();
-                self.wait_for_stdin_writer();
-                return Err(format!("command exceeded {}s timeout", timeout.as_secs()));
+            let event = match deadline {
+                Some(deadline) => deadline
+                    .checked_duration_since(path_std_time::Instant::now())
+                    .ok_or(RecvTimeoutError::Timeout)
+                    .and_then(|remaining| self.event_rx.recv_timeout(remaining)),
+                None => self
+                    .event_rx
+                    .recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected),
             };
 
-            match self.event_rx.recv_timeout(remaining) {
+            match event {
                 Ok(event) => self.handle_event(event)?,
-                Err(path_std_sync_mpsc::RecvTimeoutError::Timeout) => {
+                Err(RecvTimeoutError::Timeout) => {
                     self.terminate();
                     self.wait_for_stdin_writer();
+                    let timeout = timeout.expect("only a timed command can expire");
                     return Err(format!("command exceeded {}s timeout", timeout.as_secs()));
                 }
-                Err(path_std_sync_mpsc::RecvTimeoutError::Disconnected) => {
+                Err(RecvTimeoutError::Disconnected) => {
                     self.terminate();
                     self.wait_for_stdin_writer();
                     return Err("command monitor stopped unexpectedly".to_owned());
@@ -616,16 +624,6 @@ fn spawn_bounded_stdout_child_waiter(
     });
 }
 
-fn spawn_child_waiter(
-    mut child: std::process::Child,
-) -> path_std_sync::mpsc::Receiver<io::Result<std::process::ExitStatus>> {
-    let (tx, rx) = path_std_sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait());
-    });
-    rx
-}
-
 /// Bounded stdout read result from the reader thread.
 struct LimitedRead {
     /// Captured bytes up to the configured limit.
@@ -634,7 +632,7 @@ struct LimitedRead {
     overflowed: bool,
 }
 
-/// Runs a child process while bounding elapsed time without capturing output.
+/// Waits for an interactive child to exit without imposing a deadline.
 ///
 /// Callers must configure stdin/stdout/stderr before calling. This is intended
 /// for terminal-releasing prompt edit actions where the child needs the real
@@ -642,17 +640,15 @@ struct LimitedRead {
 /// foreground ownership behavior matches [`run_with_bounded_stdout`].
 pub(crate) fn run_with_inherited_stdio(
     command: &mut std::process::Command,
-    timeout: std::time::Duration,
     ownership: ProcessOwnership,
 ) -> Result<BoundedCommandStatus, BoundedCommandError> {
-    run_with_inherited_stdio_after_spawn(command, timeout, ownership, || Ok(()))
+    run_with_inherited_stdio_after_spawn(command, ownership, || Ok(()))
 }
 
 /// Runs an inherited-stdio command after exposing deterministic child
 /// readiness.
 fn run_with_inherited_stdio_after_spawn(
     command: &mut std::process::Command,
-    timeout: std::time::Duration,
     ownership: ProcessOwnership,
     after_spawn: impl FnOnce() -> Result<(), String>,
 ) -> Result<BoundedCommandStatus, BoundedCommandError> {
@@ -677,21 +673,11 @@ fn run_with_inherited_stdio_after_spawn(
         });
     }
 
-    let child_rx = spawn_child_waiter(child);
-    let result = match child_rx.recv_timeout(timeout) {
-        Ok(Ok(status)) => Ok(BoundedCommandStatus { status }),
-        Ok(Err(error)) => {
+    let result = match child.wait() {
+        Ok(status) => Ok(BoundedCommandStatus { status }),
+        Err(error) => {
             terminate_process_group_if_owned(process_group.child_pgid());
             Err(format!("could not wait for command: {error}"))
-        }
-        Err(path_std_sync_mpsc::RecvTimeoutError::Timeout) => {
-            terminate_process_group_if_owned(process_group.child_pgid());
-            let _ = child_rx.recv_timeout(POST_EXIT_PIPE_CLOSE_TIMEOUT);
-            Err(format!("command exceeded {}s timeout", timeout.as_secs()))
-        }
-        Err(path_std_sync_mpsc::RecvTimeoutError::Disconnected) => {
-            terminate_process_group_if_owned(process_group.child_pgid());
-            Err("command monitor stopped unexpectedly".to_owned())
         }
     };
     settle_after_child(&mut process_group, result, |output| {

@@ -53,9 +53,7 @@ const PROMPT_TRAILER_MARKER: &str =
 const PROMPT_COMMAND_OUTPUT_LIMIT_BYTES: usize = 1024 * 1024;
 const COMPLETION_COMMAND_OUTPUT_LIMIT_BYTES: usize = 256 * 1024;
 const COMPLETION_COMMAND_TIMEOUT: std::time::Duration = path_std_time::Duration::from_secs(10);
-const PROMPT_COMMAND_TIMEOUT: std::time::Duration = path_std_time::Duration::from_secs(60 * 60);
 const AGENT_PICKER_OUTPUT_LIMIT_BYTES: usize = 64 * 1024;
-const AGENT_PICKER_TIMEOUT: std::time::Duration = path_std_time::Duration::from_secs(5 * 60);
 // Keep the first eleven fields synchronized with docs/list-agents.md#output.
 // The final four source fields are picker-only cost/work status/activity; the
 // presentation field is removed after fzf returns the complete input row.
@@ -705,9 +703,9 @@ impl HighTerm {
     /// mode.
     ///
     /// `rows` must be headerless TSV with the stable agent id in field one.
-    /// Cancellation returns `Ok(None)`. The external `fzf` interaction uses a
-    /// five-minute command timeout, including for an empty input roster. Tau
-    /// checks foreground restoration after settling `fzf` and preserves the
+    /// Cancellation returns `Ok(None)`. The external `fzf` interaction has no
+    /// wall-clock deadline. Tau checks foreground restoration after settling
+    /// `fzf` and preserves the
     /// primary outcome or failure alongside any restoration failure. If
     /// ownership remains unconfirmed, the caller must exit the affected
     /// attachment without resuming terminal input or output.
@@ -718,23 +716,20 @@ impl HighTerm {
         self.pick_agent_row_with_command(
             path_std_ffi::OsStr::new("fzf"),
             rows,
-            AGENT_PICKER_TIMEOUT,
             ProcessOwnership::ForegroundProcessGroup,
         )
     }
 
-    /// Runs an injected picker with explicit execution bounds and ownership.
+    /// Runs an injected picker with explicit process ownership.
     fn pick_agent_row_with_command(
         &self,
         program: &std::ffi::OsStr,
         rows: &str,
-        timeout: std::time::Duration,
         ownership: ProcessOwnership,
     ) -> Result<Option<String>, ExternalProgramError> {
         self.pick_agent_row_with_command_and_terminal(
             program,
             rows,
-            timeout,
             ownership,
             AgentPickerHooks {
                 pause: || self.term.pause_for_external(),
@@ -750,7 +745,6 @@ impl HighTerm {
         &self,
         program: &std::ffi::OsStr,
         rows: &str,
-        timeout: std::time::Duration,
         ownership: ProcessOwnership,
         hooks: AgentPickerHooks<
             impl FnOnce() -> io::Result<()>,
@@ -765,7 +759,6 @@ impl HighTerm {
         let selection = run_agent_fzf_command_with_ownership(
             program,
             &picker_rows,
-            timeout,
             ownership,
             hooks.after_spawn,
         );
@@ -1283,7 +1276,6 @@ pub fn canonical_literal_colon_prompt(line: &str) -> Option<String> {
 fn run_agent_fzf_command_with_ownership(
     program: &std::ffi::OsStr,
     rows: &str,
-    timeout: std::time::Duration,
     ownership: ProcessOwnership,
     after_spawn: impl FnOnce() -> Result<(), String>,
 ) -> Result<Option<String>, BoundedCommandError> {
@@ -1296,7 +1288,7 @@ fn run_agent_fzf_command_with_ownership(
         &mut command,
         Some(rows.as_bytes()),
         AGENT_PICKER_OUTPUT_LIMIT_BYTES,
-        timeout,
+        None,
         ownership,
         after_spawn,
     )
@@ -1478,7 +1470,7 @@ fn run_completion_command(
             &mut command_builder,
             None,
             COMPLETION_COMMAND_OUTPUT_LIMIT_BYTES,
-            COMPLETION_COMMAND_TIMEOUT,
+            Some(COMPLETION_COMMAND_TIMEOUT),
             ProcessOwnership::ForegroundProcessGroup,
         ),
     )?;
@@ -1850,26 +1842,22 @@ fn run_external_prompt_shell_command(
     history_picker: Option<&PromptHistoryPicker>,
 ) -> Result<Option<PromptShellCommandOutput>, BoundedCommandError> {
     match kind {
-        PromptShellExternalKind::Edit => run_prompt_edit_command(command_builder),
+        PromptShellExternalKind::Edit => run_foreground_editor(command_builder),
         PromptShellExternalKind::Insert | PromptShellExternalKind::HistorySearch => {
             run_prompt_capture_command(command_builder, history_picker)
         }
     }
 }
 
-fn run_prompt_edit_command(
+fn run_foreground_editor(
     command_builder: &mut std::process::Command,
 ) -> Result<Option<PromptShellCommandOutput>, BoundedCommandError> {
     command_builder
         .stdin(path_std_process::Stdio::inherit())
         .stdout(path_std_process::Stdio::inherit())
         .stderr(path_std_process::Stdio::inherit());
-    let status = run_with_inherited_stdio(
-        command_builder,
-        PROMPT_COMMAND_TIMEOUT,
-        ProcessOwnership::ForegroundProcessGroup,
-    )?
-    .status;
+    let status =
+        run_with_inherited_stdio(command_builder, ProcessOwnership::ForegroundProcessGroup)?.status;
     match status.code() {
         Some(0) => Ok(Some(PromptShellCommandOutput::Edited)),
         Some(code) => {
@@ -1896,7 +1884,7 @@ fn run_prompt_capture_command(
         command_builder,
         stdin_input,
         PROMPT_COMMAND_OUTPUT_LIMIT_BYTES,
-        PROMPT_COMMAND_TIMEOUT,
+        None,
         ProcessOwnership::ForegroundProcessGroup,
     )?;
     Ok(output

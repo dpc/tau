@@ -626,11 +626,11 @@ fn restoration_failure_matrix_preserves_primary_outcomes() {
     }
 }
 
-/// Timeout cleanup reaches bounded non-runnable child-group termination and
-/// retains both timeout and persistent foreground-restoration failures.
+/// A failure after foreground handoff terminates the child group and retains
+/// both the original failure and the foreground-restoration failure.
 #[cfg(target_os = "linux")]
 #[test]
-fn inherited_timeout_restoration_failure_kills_child_group() {
+fn inherited_setup_and_restoration_failure_kills_child_group() {
     let _guard = FOREGROUND_CLAIM_TEST_LOCK
         .lock()
         .expect("foreground restore test lock");
@@ -655,7 +655,6 @@ fn inherited_timeout_restoration_failure_kills_child_group() {
 
     let error = run_with_inherited_stdio_after_spawn(
         &mut command,
-        path_std_time::Duration::from_millis(100),
         ProcessOwnership::ForegroundProcessGroup,
         || {
             let deadline = path_std_time::Instant::now() + path_std_time::Duration::from_secs(2);
@@ -666,10 +665,10 @@ fn inherited_timeout_restoration_failure_kills_child_group() {
                 std::thread::yield_now();
             }
             cleanup_started.set(Some(path_std_time::Instant::now()));
-            Ok(())
+            Err("injected editor setup failure".to_owned())
         },
     )
-    .expect_err("timeout plus restoration failure must fail stop");
+    .expect_err("setup plus restoration failure must fail stop");
     FAIL_FOREGROUND_RESTORE.store(false, Ordering::SeqCst);
 
     let BoundedCommandError::ForegroundOwnershipUnconfirmed {
@@ -679,7 +678,10 @@ fn inherited_timeout_restoration_failure_kills_child_group() {
     else {
         panic!("wrong failure classification");
     };
-    assert!(primary.contains("timeout"), "primary was {primary:?}");
+    assert!(
+        primary.contains("injected editor setup failure"),
+        "{primary}"
+    );
     assert_eq!(
         restoration.diagnostic(),
         ForegroundRestorationDiagnostic::tcsetpgrp_unconfirmed(path_nix_errno::Errno::EIO as i32)
@@ -767,7 +769,7 @@ fn bounded_command_propagates_foreground_restore_failure() {
         &mut command,
         None,
         1024,
-        path_std_time::Duration::from_secs(2),
+        None,
         ProcessOwnership::ForegroundProcessGroup,
     )
     .expect_err("restore failure must replace otherwise successful output");
@@ -805,7 +807,7 @@ fn bounded_command_kills_child_on_stdout_overflow() {
         &mut command,
         None,
         1024,
-        path_std_time::Duration::from_secs(5),
+        None,
         ProcessOwnership::ProcessGroup,
     )
     .expect_err("overflow should fail");
@@ -830,7 +832,7 @@ fn bounded_command_drains_stdout_while_writing_stdin() {
         &mut command,
         Some(&stdin),
         200_000,
-        path_std_time::Duration::from_secs(5),
+        None,
         ProcessOwnership::ProcessGroup,
     )
     .expect("interleaved stdin/stdout command should finish");
@@ -859,7 +861,7 @@ fn bounded_command_errors_when_stdout_holder_survives_child() {
         &mut command,
         None,
         1024,
-        path_std_time::Duration::from_secs(5),
+        None,
         ProcessOwnership::ProcessGroup,
     )
     .expect_err("inherited stdout holder should fail promptly");
@@ -892,7 +894,7 @@ fn bounded_command_times_out_quiet_hung_child() {
         &mut command,
         None,
         1024,
-        path_std_time::Duration::from_millis(100),
+        Some(path_std_time::Duration::from_millis(100)),
         ProcessOwnership::ProcessGroup,
     )
     .expect_err("quiet hung child should time out");
@@ -930,7 +932,7 @@ fn process_group_timeout_kills_descendant() {
         &mut command,
         None,
         1024,
-        path_std_time::Duration::from_millis(100),
+        Some(path_std_time::Duration::from_millis(100)),
         ProcessOwnership::ProcessGroup,
         || {
             let deadline = path_std_time::Instant::now() + path_std_time::Duration::from_secs(2);
@@ -976,7 +978,7 @@ fn process_group_setup_failure_kills_spawned_child() {
         &mut command,
         None,
         1024,
-        path_std_time::Duration::from_secs(5),
+        None,
         ProcessOwnership::ForegroundProcessGroup,
     )
     .expect_err("foreground handoff should fail");
@@ -996,33 +998,7 @@ fn process_group_setup_failure_kills_spawned_child() {
     assert!(!alive, "spawned child {pid} should have been killed");
 }
 
-/// Covers terminal-style prompt edit actions that inherit stdio instead of
-/// capturing stdout; they must still be bounded by timeout and process-group
-/// cleanup so a stuck editor cannot leave Tau paused indefinitely.
-#[test]
-fn inherited_stdio_command_times_out_quiet_hung_child() {
-    let mut command = path_std_process::Command::new("sh");
-    command
-        .arg("-c")
-        .arg("sleep 5")
-        .stdin(path_std_process::Stdio::null())
-        .stdout(path_std_process::Stdio::null())
-        .stderr(path_std_process::Stdio::null());
-
-    let start = path_std_time::Instant::now();
-    let err = run_with_inherited_stdio(
-        &mut command,
-        path_std_time::Duration::from_millis(100),
-        ProcessOwnership::ProcessGroup,
-    )
-    .expect_err("quiet hung child should time out");
-
-    assert!(err.to_string().contains("timeout"));
-    assert!(start.elapsed() < std::time::Duration::from_secs(2));
-}
-
-/// Covers the successful inherited-stdio path so child-waiter event handling
-/// returns the direct child's status without requiring captured pipe workers.
+/// Inherited-stdio commands return the direct child's exit status.
 #[test]
 fn inherited_stdio_command_returns_child_status() {
     let mut command = path_std_process::Command::new("sh");
@@ -1033,12 +1009,8 @@ fn inherited_stdio_command_returns_child_status() {
         .stdout(path_std_process::Stdio::null())
         .stderr(path_std_process::Stdio::null());
 
-    let output = run_with_inherited_stdio(
-        &mut command,
-        path_std_time::Duration::from_secs(5),
-        ProcessOwnership::ProcessGroup,
-    )
-    .expect("short inherited-stdio command should finish");
+    let output = run_with_inherited_stdio(&mut command, ProcessOwnership::ProcessGroup)
+        .expect("inherited-stdio command should finish");
 
     assert_eq!(output.status.code(), Some(7));
 }
