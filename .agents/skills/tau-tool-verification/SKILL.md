@@ -363,7 +363,10 @@ output rules; the focused skills contain the detailed tool-specific plans.
   delegate interruption, isolation, and event-log checks.
 * `tau-tool-verification-directory-locks` — `dir_lock` conflict behavior,
   automatic lock scopes, lock wait metadata, cancellation, force unlock, and
-  lifecycle cleanup. When an automatic mutation mixes covered and uncovered
+  lifecycle cleanup. Check that only the owner of an outstanding manual grant
+  receives the advisory before the first automatic cold continuation. Check that
+  an acknowledged advisory does not repeat for that grant.
+  When an automatic mutation mixes covered and uncovered
   targets for the same owner, its diagnostic must distinguish the uncovered
   requested canonical directory from the manual directory already held.
 * `tau-tool-verification-agent-coordination` — `message`, `agent_start`, and

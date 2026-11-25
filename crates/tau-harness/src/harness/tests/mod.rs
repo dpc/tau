@@ -1983,6 +1983,24 @@ fn quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
     storage_mode: crate::HarnessStorageMode,
     before_session_init: Option<crate::harness::BeforeSessionInitHook>,
 ) -> Result<Harness, HarnessError> {
+    quiet_provider_with_tools(
+        session_id,
+        state_dir,
+        start_reason,
+        storage_mode,
+        before_session_init,
+        Vec::new(),
+    )
+}
+
+fn quiet_provider_with_tools(
+    session_id: &str,
+    state_dir: impl Into<PathBuf>,
+    start_reason: tau_proto::SessionStartReason,
+    storage_mode: crate::HarnessStorageMode,
+    before_session_init: Option<crate::harness::BeforeSessionInitHook>,
+    tools: Vec<crate::harness::InProcessTool>,
+) -> Result<Harness, HarnessError> {
     fn quiet_provider_runner(r: UnixStream, w: UnixStream) -> Result<(), String> {
         fn inner(r: UnixStream, w: UnixStream) -> Result<(), Box<dyn std::error::Error>> {
             let mut reader = TestOutputReader::new(BufReader::new(r));
@@ -2060,7 +2078,7 @@ fn quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
         state_dir,
         dirs,
         quiet_provider_runner,
-        Vec::new(),
+        tools,
         crate::harness::TestProviderHarnessStartup {
             session_id,
             reason: start_reason,

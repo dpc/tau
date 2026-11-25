@@ -184,6 +184,12 @@ path-local FIFO fairness, same-owner rules, cancellation, cleanup, force unlock,
 backend parity, lease reaping, reconfiguration, cross-instance identity, adaptive
 polling, and predicate-backed same-process wakeups. See
 [`SPEC-tau-ext-shell-directory-locking`](specs/SPEC-tau-ext-shell-directory-locking.md).
+The harness cold-repair regression runs the real shell. It cuts the journal at
+a foreground shell call with a manual grant outstanding, then checks the first
+automatic provider prompt for the uncertainty error and the manual lock
+advisory. Shell protocol tests cover replay, retirement, and unconfirmed
+appends.
+
 
 Scheduler tests cover bounded admission, queued cancellation, drop, worker wakeup,
 running-work joins, and cancellation after search work starts. Deterministic

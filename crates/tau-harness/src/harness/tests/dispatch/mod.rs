@@ -2960,6 +2960,7 @@ mod delayed_user_prompt;
 mod extension_routing;
 mod internal_tool_dispatch;
 mod interrupted_inference;
+mod lock_loss;
 mod loop_guard;
 mod prompt_lifecycle;
 mod provider_accounting_preparation;

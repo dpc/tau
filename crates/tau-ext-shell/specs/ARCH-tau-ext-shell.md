@@ -286,6 +286,14 @@ each `session.started`. For every `session.agent_loaded`, it publishes one
 complete snapshot correlated to that load's `agent_initialization_id`, then
 correlated workdir context and readiness. Replay defers this sequence until the
 per-agent replay boundary so restored metadata wins over process defaults.
+When the shell grants a manual lock, it stores a receipt as noninheritable agent
+metadata. On load, it uses outstanding receipts from an earlier incarnation of
+that owner to send advisories through
+[SPEC-passive-extension-context](../../../specs/SPEC-passive-extension-context.md)
+before per-agent readiness. The shell retires the receipt on ordinary unlock or
+when it receives acknowledgment of the advisory. If the append fails or remains
+unconfirmed, the shell keeps the receipt for a later load without blocking
+initialization indefinitely.
 The shell uses the remembered cwd for the per-agent scan. For a canonical cwd
 refresh correlated by the harness, the shell scans on its execution host and
 replies under the same load identity. If project roots are unavailable, the

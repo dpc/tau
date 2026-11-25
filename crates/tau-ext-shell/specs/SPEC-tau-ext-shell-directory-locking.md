@@ -85,6 +85,20 @@ start operation finishes, whether it succeeds or fails. It also releases them
 when the owner unloads or the session ends through shutdown, disconnect, or EOF.
 During session cleanup, the extension also cancels queued waiters.
 
+On cold resume or owner reload, the shell uses outstanding receipts from this
+session and configured shell to advise the owner before ordinary continuation.
+It aims to notify the owner once per manual grant. The notice names the original
+canonical directory so the owner can reacquire the lock if needed. UI reattach,
+live owner replay, and restart after normal unlock do not trigger a notice. The
+shell does not recover the lock.
+
+The shell records receipts as it grants locks. Delivery is best effort: an
+interrupted receipt write can leave no notice, and a force release or interrupted
+retirement can leave an extra notice. A retry is tied to the grant, not the
+directory. The receipt does not establish when ownership ended. The notice
+carries no timing guarantee for work already in flight or when the configured
+shell is unavailable.
+
 The `:shell-dir-force-unlock DIRECTORY` UI action releases all overlapping
 manual locks regardless of owner. It neither cancels nor releases automatic
 locks held by running tools. Blocked calls publish bounded progress identifying

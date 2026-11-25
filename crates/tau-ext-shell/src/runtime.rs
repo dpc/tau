@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Instant;
 
 use tau_proto::skill_catalog::{CatalogTarget, SkillRead, SkillReadError, SkillReadReply};
 use tau_proto::{
@@ -40,6 +41,8 @@ enum StartupCwdSource {
 }
 
 pub(super) struct ShellRuntime {
+    /// Prospective manual grants and in-flight owner advisories.
+    pub(super) lock_receipts: crate::lock_receipts::LockReceipts,
     /// Configured instance plus a fresh process incarnation, never persisted.
     interaction_target: tau_shell_interaction::Target,
     /// Endpoint-owned admission tombstones and active command snapshots.
@@ -153,6 +156,7 @@ impl ShellRuntime {
         blob_transfers: BlobTransferManager,
     ) -> Self {
         Self {
+            lock_receipts: Default::default(),
             interaction_target: tau_shell_interaction::Target {
                 instance: "unconfigured".parse().expect("static instance"),
                 nonce: tau_shell_interaction::nonce(),
@@ -384,7 +388,7 @@ impl ShellRuntime {
     }
 
     fn handle_tool_started(
-        &self,
+        &mut self,
         invoke: tau_proto::ToolStarted,
         local_tool_name: &tau_proto::ToolName,
         is_replay: bool,
@@ -392,10 +396,20 @@ impl ShellRuntime {
         if is_replay || !is_shell_tool(local_tool_name.as_str()) {
             return Ok(());
         }
+        let mut tx = self.tx.clone();
+        if local_tool_name.as_str() == crate::dir_lock::DIR_LOCK_TOOL_NAME
+            && let Some(session) = &self.bound_session_id
+        {
+            tx.grant_writer = Some(self.lock_receipts.writer(
+                &self.interaction_target.instance,
+                session,
+                &invoke.agent_id,
+            ));
+        }
         if let Err(error) = schedule_tool_started(
             (invoke, local_tool_name),
             self.scheduler()?,
-            &self.tx,
+            &tx,
             self.config.clone(),
             self.lock_manager.clone(),
             self.cancellation.clone(),
@@ -420,6 +434,7 @@ impl ShellRuntime {
     fn handle_session_agent_unloaded(&mut self, unloaded: tau_proto::SessionAgentUnloaded) {
         self.cancel_user_commands_for_agent(&unloaded.agent_id);
         self.lock_manager.release_agent(&unloaded.agent_id);
+        self.lock_receipts.unload(&unloaded.agent_id);
         if let Some(scheduler) = &self.scheduler {
             scheduler.cancel_agent(&unloaded.agent_id);
         }
@@ -444,6 +459,10 @@ impl ShellRuntime {
         set: tau_proto::AgentMetadataSet,
         is_replay: bool,
     ) -> tau_client::ClientResult<()> {
+        if is_replay {
+            self.lock_receipts
+                .restore(&self.interaction_target.instance, &set);
+        }
         if set.key != self.cwd_state.key() {
             return Ok(());
         }
@@ -595,6 +614,7 @@ impl ShellRuntime {
         unset: tau_proto::AgentMetadataUnset,
         is_replay: bool,
     ) -> tau_client::ClientResult<()> {
+        self.lock_receipts.unset(&unset);
         if unset.key != self.cwd_state.key() {
             return Ok(());
         }
@@ -659,21 +679,28 @@ impl ShellRuntime {
     }
 
     fn publish_ready_if_pending(
-        &self,
+        &mut self,
         agent_id: tau_proto::AgentId,
     ) -> tau_client::ClientResult<()> {
         if let Some((session_id, agent_initialization_id)) =
             self.cwd_state.take_pending_ready(&agent_id)
         {
-            self.tx.send_checked(HarnessInputMessage::emit_transient(
-                Event::ExtensionContextReady(ExtensionContextReady {
+            self.lock_receipts.ready(
+                &self.tx,
+                &self.interaction_target.instance,
+                ExtensionContextReady {
                     session_id,
                     agent_id,
                     agent_initialization_id,
-                }),
-            ))?;
+                },
+            )?;
         }
         Ok(())
+    }
+
+    /// Release any initialization whose passive acknowledgement went missing.
+    pub(super) fn expire_lock_advisories(&mut self) -> tau_client::ClientResult<()> {
+        self.lock_receipts.expire(&self.tx, Instant::now())
     }
 
     fn handle_agent_replay_complete(

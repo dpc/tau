@@ -1,0 +1,216 @@
+//! Cold automatic continuation with a real shell extension and an exact crash
+//! cut.
+use super::*;
+
+fn boot(state: &Path, reason: tau_proto::SessionStartReason) -> Harness {
+    quiet_provider_with_tools(
+        "s1",
+        state,
+        reason,
+        crate::HarnessStorageMode::Durable,
+        Some(Box::new(|h| {
+            // Enable memory locks in this private in-process shell fixture.
+            let shell = h
+                .extensions
+                .entries
+                .values()
+                .find(|e| e.name.as_str() == "shell")
+                .expect("configured shell");
+            h.runtime_io
+                .bus
+                .send_to(
+                    &shell.connection_id,
+                    None,
+                    tau_proto::HarnessOutputMessage::Configure(tau_proto::Configure {
+                        instance_name: shell.name.clone(),
+                        purpose: tau_proto::ConfigurePurpose::Runtime,
+                        harness_protocol_version: Some(tau_proto::PROTOCOL_VERSION),
+                        config: tau_proto::json_to_cbor(
+                            &serde_json::json!({"dir_lock":{"enable":true}}),
+                        ),
+                        blob_limits: Default::default(),
+                        tool_prefix: None,
+                        state_dir: None,
+                        secrets: Default::default(),
+                        absent_optional_secrets: Default::default(),
+                        settings_files: Default::default(),
+                    }),
+                )
+                .expect("enable test locking");
+            for role in h.config.available_roles.values_mut() {
+                role.enable_tools
+                    .extend([ToolName::new("dir_lock"), ToolName::new("shell")]);
+            }
+        })),
+        vec![crate::harness::InProcessTool {
+            name: "shell",
+            runner: |r, w, root| {
+                tau_ext_shell::run_for_test_harness(r, w, root).map_err(|e| e.to_string())
+            },
+        }],
+    )
+    .expect("boot real shell and quiet provider")
+}
+
+fn pump_until(h: &mut Harness, mut done: impl FnMut(&Harness) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done(h) {
+        let event = h
+            .recv_event_until(deadline)
+            .expect("expected recovery progress");
+        h.handle_runtime_event(event, &mut 0)
+            .expect("handle runtime ingress");
+    }
+}
+
+/// Cut at a real foreground shell call, with or without a preceding clean
+/// unlock.
+fn resume_shell_round(state: &Path, released: bool) -> (Harness, AgentPromptCreated) {
+    let mut h = boot(state, tau_proto::SessionStartReason::Initial);
+    let cid = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    pump_until(&mut h, |h| h.agent_context_ready_for(&cid));
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("check the project".to_owned()))
+        .expect("start user prompt");
+    let first = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_tool_response(
+        &first,
+        "manual-grant",
+        "dir_lock",
+        tau_proto::json_to_cbor(&serde_json::json!({"command":"update","directory":"."})),
+    ))
+    .expect("issue manual grant");
+    pump_until(&mut h, |h| {
+        event_log_contains_any_source(
+            h,
+            |e| matches!(e,Event::ProviderToolResult(r) if r.call_id.as_str()=="manual-grant"),
+        )
+    });
+    let mut next = read_nth_prompt_created(&h, 1);
+    if released {
+        h.handle_provider_response_finished(provider_tool_response(
+            &next,
+            "ordinary-release",
+            "dir_lock",
+            tau_proto::json_to_cbor(&serde_json::json!({"command":"unlock","directory":"."})),
+        ))
+        .expect("issue ordinary unlock");
+        pump_until(&mut h, |h| {
+            event_log_contains_any_source(
+                h,
+                |e| matches!(e, Event::ProviderToolResult(result) if result.call_id.as_str()=="ordinary-release"),
+            )
+        });
+        next = read_nth_prompt_created(&h, 2);
+    }
+    h.handle_provider_response_finished(provider_tool_response(
+        &next,
+        "cut-shell",
+        "shell",
+        tau_proto::json_to_cbor(&serde_json::json!({"command":"true"})),
+    ))
+    .expect("issue bounded shell command");
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ToolStarted(t) if t.call_id.as_str()=="cut-shell")
+    ));
+    let cut = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(first.agent_id.as_str())
+        .expect("snapshot crash cut")
+        .to_vec();
+    assert!(cut.iter().any(|r|matches!(&r.event,Event::AgentMetadataSet(m) if !m.inheritable && m.value==CborValue::Text(state.join("test-project").canonicalize().expect("canonical project").display().to_string()))));
+    h.shutdown().expect("stop initial harness");
+    drop(h);
+    interrupted_inference::install_agent_crash_cut(state, first.agent_id.as_str(), &cut);
+    let mut h = boot(state, tau_proto::SessionStartReason::Resume);
+    pump_until(&mut h, |h| {
+        event_log_contains_any_source(h, |e| matches!(e, Event::AgentPromptCreated(_)))
+    });
+    let recovery = read_nth_prompt_created(&h, 0);
+    assert!(recovery.context.flatten_iter().any(|item| matches!(item,ContextItem::ToolResult(r) if r.call_id.as_str()=="cut-shell" && r.render_provider_text().contains("Side effects may have occurred"))));
+    (h, recovery)
+}
+
+fn lock_warnings(recovery: &AgentPromptCreated) -> Vec<String> {
+    recovery
+        .context
+        .flatten_iter()
+        .filter_map(|item| match item {
+            ContextItem::Message(message) if message.role == tau_proto::ContextRole::ToolData => {
+                Some(message.content)
+            }
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|part| match part {
+            tau_proto::ContentPart::Text { text }
+                if text.contains("Your previous directory update lock") =>
+            {
+                Some(text)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn ordinary_unlock_keeps_first_automatic_shell_repair_prompt_quiet() {
+    let td = TempDir::new().expect("private fixture root");
+    let (mut h, recovery) = resume_shell_round(td.path(), true);
+    assert!(lock_warnings(&recovery).is_empty());
+    assert!(!event_log_contains_any_source(&h, |e| matches!(
+        e,
+        Event::ExtPassiveContextAppendRequest(_)
+    )));
+    h.shutdown().expect("stop resumed harness");
+}
+
+#[test]
+fn lost_lock_reaches_first_automatic_shell_repair_prompt() {
+    let td = TempDir::new().expect("private fixture root");
+    let state = td.path();
+    let (mut h, recovery) = resume_shell_round(state, false);
+    let warnings = lock_warnings(&recovery);
+    assert_eq!(warnings.len(), 1);
+    assert!(tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE.matches_whole(&warnings[0]));
+    assert!(warnings[0].contains(&state.join("test-project").display().to_string()));
+    // A second restart after the append committed but before the shell received
+    // its ACK must settle the original operation without another transcript
+    // item.
+    let mut ack_cut = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(recovery.agent_id.as_str())
+        .expect("snapshot acknowledged append window")
+        .to_vec();
+    let end = ack_cut
+        .iter()
+        .position(|r| matches!(r.event, Event::AgentPassiveContextAppended(_)))
+        .expect("committed passive context")
+        + 1;
+    ack_cut.truncate(end);
+    h.shutdown().expect("stop before lost-ack cut");
+    drop(h);
+    interrupted_inference::install_agent_crash_cut(state, recovery.agent_id.as_str(), &ack_cut);
+    let mut h = boot(state, tau_proto::SessionStartReason::Resume);
+    pump_until(&mut h, |h| {
+        event_log_contains_any_source(h, |e| matches!(e, Event::AgentMetadataUnset(_)))
+    });
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(recovery.agent_id.as_str())
+        .expect("replayed grant history");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(r.event, Event::AgentPassiveContextAppended(_)))
+            .count(),
+        1
+    );
+    h.shutdown().expect("stop final harness");
+}

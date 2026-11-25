@@ -172,6 +172,11 @@ Tau releases a delegate/side agent's manual reservation when its tracked start
 operation finishes, even if the agent remains loaded. Reacquire before resumed
 mutations; a recovery summary does not prove ownership.
 
+On cold resume or agent reload, the shell may warn you about a previous manual
+grant and name its directory. The shell aims to notify you once per grant and
+does not reacquire the lock. Reacquire it before continuing work that needs it;
+silence does not establish ownership.
+
 For immutable long-running work that needs no checkout, launch the built
 executable from a dedicated task directory outside the source tree, with outputs
 and any required manual write lock there. Do not use another cwd to hide checkout

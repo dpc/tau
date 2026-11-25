@@ -30,7 +30,7 @@ fn start_agent_result_removes_queued_tool_lifecycle() {
         .insert("delegate-query".to_owned(), agent_id.clone());
     let call_id = tau_proto::ToolCallId::new("delegate-queued-read");
     schedule_runtime_tool(
-        &runtime,
+        &mut runtime,
         call_id.clone(),
         crate::tools::READ_TOOL_NAME,
         CborValue::Map(vec![(
@@ -86,7 +86,7 @@ fn config_disable_reports_waiting_automatic_call_cancelled_once() {
         .set(agent_id.clone(), tempdir.path().to_path_buf());
     let call_id = tau_proto::ToolCallId::new("config-disable-waiter");
     schedule_runtime_tool(
-        &runtime,
+        &mut runtime,
         call_id.clone(),
         crate::tools::REPLACE_TOOL_NAME,
         CborValue::Map(vec![
@@ -148,7 +148,7 @@ fn tool_cancel_request_cancels_waiting_direct_dir_lock_once() {
     runtime.cwd_state.set(waiter_id.clone(), dir.clone());
     let call_id = tau_proto::ToolCallId::new("direct-lock-waiter");
     schedule_runtime_tool(
-        &runtime,
+        &mut runtime,
         call_id.clone(),
         crate::dir_lock::DIR_LOCK_TOOL_NAME,
         CborValue::Map(vec![
@@ -208,7 +208,7 @@ fn tool_cancel_request_bridges_direct_dir_lock_waiter_registration() {
     runtime.cwd_state.set(waiter_id.clone(), dir.clone());
     let call_id = tau_proto::ToolCallId::new("direct-lock-registration-gap");
     schedule_runtime_tool(
-        &runtime,
+        &mut runtime,
         call_id.clone(),
         crate::dir_lock::DIR_LOCK_TOOL_NAME,
         CborValue::Map(vec![
@@ -388,7 +388,7 @@ fn schedule_tool_paused_before_active_registration(
 
 /// Schedule one model tool through the production runtime admission path.
 fn schedule_runtime_tool(
-    runtime: &ShellRuntime,
+    runtime: &mut ShellRuntime,
     call_id: tau_proto::ToolCallId,
     tool_name: &str,
     arguments: CborValue,

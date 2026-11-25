@@ -346,6 +346,7 @@ impl ShellRuntime {
         {
             return Ok(());
         }
+        self.lock_receipts.outcome(&self.tx, result)?;
         let mut registry = self.user_commands.lock().expect("user command registry");
         if registry
             .pending_context

@@ -36,6 +36,7 @@ mod config;
 mod cwd_state;
 mod diff;
 mod dir_lock;
+mod lock_receipts;
 
 mod project_catalog;
 pub use project_catalog::scan_project_catalog;
@@ -93,6 +94,8 @@ use crate::ui_shell_shutdown_generation::{
 /// adapter for direct state-machine coverage.
 #[derive(Clone)]
 pub(crate) struct Output {
+    /// Manual-lock advisory bookkeeping for the invocation owner.
+    grant_writer: Option<lock_receipts::GrantWriter>,
     /// Endpoint protocol adapter present only for one user command's workers.
     user_shell: Option<user_shell_output::UserShellOutput>,
     /// Production client or test channel receiving output frames.
@@ -127,6 +130,7 @@ enum OutputInner {
 impl Output {
     fn client(handle: tau_client::ClientHandle) -> Self {
         Self {
+            grant_writer: None,
             user_shell: None,
             inner: OutputInner::Client(handle),
             tool_name_scope: None,
@@ -137,6 +141,7 @@ impl Output {
     #[cfg(test)]
     fn channel(tx: mpsc::Sender<HarnessInputMessage>) -> Self {
         Self {
+            grant_writer: None,
             user_shell: None,
             inner: OutputInner::Channel(tx),
             tool_name_scope: None,
@@ -146,6 +151,7 @@ impl Output {
 
     fn scoped_tool(&self, local: tau_proto::ToolName, wire: tau_proto::ToolName) -> Self {
         Self {
+            grant_writer: self.grant_writer.clone(),
             user_shell: None,
             inner: self.inner.clone(),
             tool_name_scope: Some((local, wire)),
@@ -1179,6 +1185,7 @@ fn run_shell_manual_loop(
     runtime: &mut tau_client::ManualExtensionRuntime<ShellRuntime>,
 ) -> tau_client::ClientResult<()> {
     loop {
+        runtime.state_mut().expire_lock_advisories()?;
         runtime.state_mut().drain_blob_commands()?;
         runtime.state().take_mandatory_output_failure()?;
         match runtime.try_recv()? {
@@ -1202,7 +1209,14 @@ fn run_shell_manual_loop(
                 }
             }
             tau_client::ManualRuntimePoll::InputClosed => return Ok(()),
-            tau_client::ManualRuntimePoll::Empty => runtime.wait_for_wake(),
+            tau_client::ManualRuntimePoll::Empty => {
+                match runtime.state().lock_receipts.deadline() {
+                    Some(at) => {
+                        runtime.wait_for_wake_timeout(at.saturating_duration_since(Instant::now()))
+                    }
+                    None => runtime.wait_for_wake(),
+                }
+            }
         }
     }
 }

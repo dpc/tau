@@ -1501,7 +1501,12 @@ fn dispatch_dir_lock_update(
     });
 
     match acquire_result {
-        Ok(()) => send_dir_lock_update_result(&invoke, tx, &request),
+        Ok(()) => {
+            if let Some(writer) = &tx.grant_writer {
+                writer.acquired(tx, &request.dir);
+            }
+            send_dir_lock_update_result(&invoke, tx, &request);
+        }
         Err(ManualLockAcquireError::Cancelled) => send_event(tx, cancelled_event(invoke)),
         Err(ManualLockAcquireError::AlreadyHeld { dir: held_dir }) => {
             send_duplicate_dir_lock_error(&invoke, tx, &request.dir, &held_dir);
@@ -1532,6 +1537,11 @@ fn dispatch_dir_lock_unlock(
         }
     };
 
+    let writer = tx
+        .grant_writer
+        .as_ref()
+        .filter(|_| owner.agent_id == invoke.agent_id);
+    let key = writer.and_then(|writer| writer.key(&request.dir));
     let unlock_result = match owner.scope {
         UnlockOwnerScope::CurrentInstance => manager.unlock_manual(&owner.agent_id, &request.dir),
         UnlockOwnerScope::AnyInstanceWithAgentId => manager.unlock_manual_with_scope(
@@ -1541,7 +1551,12 @@ fn dispatch_dir_lock_unlock(
         ),
     };
     match unlock_result {
-        Ok(()) => send_dir_lock_unlock_result(&invoke, tx, &request),
+        Ok(()) => {
+            if let (Some(writer), Some(key)) = (writer, key) {
+                writer.released(tx, &request.dir, key);
+            }
+            send_dir_lock_unlock_result(&invoke, tx, &request);
+        }
         Err(message) => send_event(
             tx,
             tool_error_with_args(
