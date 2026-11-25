@@ -107,7 +107,7 @@
 
     // -- Prompt --
     "prompt.marker":           { bold: true },
-    "prompt.cwd":              { fg: "dark_blue" },
+    "prompt.cwd":              { fg: "dark_blue", bold: true },
     "prompt.placeholder":      { fg: "grey", italic: true },
     "prompt.marker.engineer":  { fg: "dark_cyan", bold: true },
     "prompt.marker.assistant": { fg: "red", bold: true },

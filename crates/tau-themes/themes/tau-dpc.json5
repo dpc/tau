@@ -112,7 +112,7 @@
     // -- Prompt --
     "prompt.input":            { bg: "black" },
     "prompt.marker":           { bold: true },
-    "prompt.cwd":              { fg: "dark_grey" },
+    "prompt.cwd":              { fg: "grey" }, // Standard ANSI white (palette index 7).
     "prompt.placeholder":      { fg: "dark_grey", italic: true },
     "prompt.marker.engineer":  { fg: "cyan", bold: true },
     "prompt.marker.assistant": { fg: "red", bold: true },
