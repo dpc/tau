@@ -855,7 +855,7 @@ impl Harness {
             declaration,
             output_length,
             final_status_plan,
-            trailer,
+            trailers,
             status_was_available,
             final_status_challenged,
             continues_for_pending_message_wake,
@@ -907,7 +907,7 @@ impl Harness {
             ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge {
                 challenge,
             }) => Some(AgentPublishCompletion::GatedFinal {
-                response_trailer: None,
+                response_trailers: Vec::new(),
                 batch_parent: self
                     .agent_runtime
                     .agent_registry
@@ -920,7 +920,7 @@ impl Harness {
             }),
             ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Accept) => {
                 Some(AgentPublishCompletion::GatedFinal {
-                    response_trailer: None,
+                    response_trailers: Vec::new(),
                     batch_parent: self
                         .agent_runtime
                         .agent_registry
@@ -990,7 +990,7 @@ impl Harness {
             ProviderTerminalPlan::AutomaticCompactionOrPendingMessageWake(
                 AutomaticCompactionOrPendingMessageWakePlan { tool_effect },
             ) => Some(AgentPublishCompletion::GatedFinal {
-                response_trailer: None,
+                response_trailers: Vec::new(),
                 batch_parent: self
                     .agent_runtime
                     .agent_registry
@@ -1068,7 +1068,7 @@ impl Harness {
             ProviderTerminalPlan::OutputLengthContinuationTerminal(
                 OutputLengthContinuationTerminalPlan { reducer },
             ) => Some(AgentPublishCompletion::GatedFinal {
-                response_trailer: None,
+                response_trailers: Vec::new(),
                 batch_parent: self
                     .agent_runtime
                     .agent_registry
@@ -1117,7 +1117,7 @@ impl Harness {
         // admission may both defer it.
         let completion = completion.or_else(|| {
             Some(AgentPublishCompletion::GatedFinal {
-                response_trailer: None,
+                response_trailers: Vec::new(),
                 batch_parent: self
                     .agent_runtime
                     .agent_registry
@@ -1151,10 +1151,10 @@ impl Harness {
         });
         let mut completion = completion;
         if let Some(AgentPublishCompletion::GatedFinal {
-            response_trailer, ..
+            response_trailers, ..
         }) = &mut completion
         {
-            *response_trailer = trailer;
+            *response_trailers = trailers;
         }
         self.publish_finished_response_for_agent(&cid, source, &response, completion, false);
         if !requested_tool_calls {
@@ -4629,7 +4629,7 @@ impl Harness {
         cid: &AgentId,
         response: &ProviderResponseFinished,
         requested_tool_calls: bool,
-        report: Option<&crate::WorkStatusReport>,
+        trailers: &[response_trailer::ResponseTrailer],
     ) -> (ProviderTerminalPlan, Option<bool>) {
         if requested_tool_calls || response.stop_reason == ProviderStopReason::Continue {
             return (ProviderTerminalPlan::Other, None);
@@ -4659,12 +4659,15 @@ impl Harness {
             .get(cid)
             .and_then(|agent| {
                 let mut preview;
-                let status = if let Some(report) = report {
-                    preview = agent.turn.work_status.clone();
-                    preview.report_at(report.clone(), Instant::now(), false);
-                    &preview
-                } else {
+                let status = if trailers.is_empty() {
                     &agent.turn.work_status
+                } else {
+                    preview = agent.turn.work_status.clone();
+                    let now = Instant::now();
+                    for trailer in trailers {
+                        preview.report_at(trailer.report().clone(), now, false);
+                    }
+                    &preview
                 };
                 status.decide_final(FinalStatusInput {
                     successful,
@@ -4917,6 +4920,7 @@ impl Harness {
             && !requested_tool_calls
             && successful
             && let Some(message) = assistant_text.clone()
+            && !message.trim().is_empty()
         {
             self.notify_agent_watchers_about_response(cid, message);
         }

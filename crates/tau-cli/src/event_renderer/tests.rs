@@ -21,17 +21,17 @@ use crate::tool_render::render_tool_use_state;
 use crate::ui_prompt::CreateUserAgentPromptOptions;
 
 #[test]
-fn final_response_trailer_waits_for_authoritative_terminal() {
+fn response_trailer_waits_for_authoritative_terminal() {
     let mut renderer = renderer_for_agent_id_tests();
-    let mut append = |chunk: &str| {
+    let mut append = |output_index, phase, chunk: &str| {
         let update = tau_proto::ProviderResponseUpdated {
             agent_prompt_id: tau_proto::AgentPromptId::parse("sp-trailer")
                 .expect("valid prompt id"),
             agent_id: agent_id("main"),
             deltas: vec![tau_proto::ProviderResponseTextDelta::Message {
-                output_index: 0,
+                output_index,
                 text: chunk.to_owned(),
-                phase: None,
+                phase,
             }],
             compaction: None,
             status: None,
@@ -40,13 +40,27 @@ fn final_response_trailer_waits_for_authoritative_terminal() {
         };
         renderer.accumulate_response_update(&update).0
     };
-    assert_eq!(append("Answer.\nt"), "Answer.\n");
+    assert_eq!(
+        append(0, Some(tau_proto::MessagePhase::Commentary), "Answer.\nt"),
+        "Answer.\n"
+    );
     for piece in ["au-", "status: ", "done - Tested", "\n\n"] {
-        assert_eq!(append(piece), "Answer.\n");
+        assert_eq!(
+            append(0, Some(tau_proto::MessagePhase::Commentary), piece),
+            "Answer.\n"
+        );
     }
     assert_eq!(
-        append("More prose"),
-        "Answer.\ntau-status: done - Tested\n\nMore prose"
+        append(
+            2,
+            Some(tau_proto::MessagePhase::PartialAnswer),
+            "Next.\ntau-status: done - Finished"
+        ),
+        "Answer.\nNext.\n"
+    );
+    assert_eq!(
+        append(0, Some(tau_proto::MessagePhase::Commentary), "More prose"),
+        "Answer.\ntau-status: done - Tested\n\nMore proseNext.\n"
     );
 }
 
@@ -5668,16 +5682,20 @@ fn indexed_stream_join_checks_capacity_and_bounds_large_chunk_retention() {
     let mut allocation_capacities = Vec::new();
     let mut copied_bucket_visits = 0;
     let mut copied_bytes = 0;
-    let joined = super::join_indexed_text_observed(&indexed_chunks, true, |step| match step {
-        super::IndexedTextJoinStep::CapacityBucket => capacity_bucket_visits += 1,
-        super::IndexedTextJoinStep::Allocation(capacity) => {
-            allocation_capacities.push(capacity);
-        }
-        super::IndexedTextJoinStep::CopyBucket(bytes) => {
-            copied_bucket_visits += 1;
-            copied_bytes += bytes;
-        }
-    });
+    let joined = super::join_indexed_text_observed(
+        indexed_chunks.values().map(String::as_str),
+        true,
+        |step| match step {
+            super::IndexedTextJoinStep::CapacityBucket => capacity_bucket_visits += 1,
+            super::IndexedTextJoinStep::Allocation(capacity) => {
+                allocation_capacities.push(capacity);
+            }
+            super::IndexedTextJoinStep::CopyBucket(bytes) => {
+                copied_bucket_visits += 1;
+                copied_bytes += bytes;
+            }
+        },
+    );
     assert_eq!(capacity_bucket_visits, 64);
     assert_eq!(allocation_capacities, [64 * 1024 + '…'.len_utf8()]);
     assert_eq!(copied_bucket_visits, 64);

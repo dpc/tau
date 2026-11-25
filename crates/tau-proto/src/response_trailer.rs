@@ -1,5 +1,5 @@
-//! Shared syntax for final-response controls. Only the harness authorizes and
-//! executes a control; a renderer can merely delay a plausible last line.
+//! Shared syntax for assistant message controls. Only the harness authorizes
+//! and executes a control; a renderer can merely delay a plausible last line.
 
 /// Registered control names include their exact separator.
 pub const STATUS_PREFIX: &str = "tau-status: ";

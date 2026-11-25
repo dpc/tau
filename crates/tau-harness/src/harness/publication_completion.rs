@@ -929,7 +929,7 @@ impl Harness {
         }
         if let AgentPublishCompletion::GatedFinal {
             disposition,
-            response_trailer,
+            response_trailers,
             ..
         } = completion
         {
@@ -938,7 +938,7 @@ impl Harness {
                 .start_stage(provider_terminal_timing::ProviderTerminalStage::CommitGatedReducer);
             match disposition {
                 GatedFinalDisposition::Challenge { challenge } => {
-                    if let Some(trailer) = response_trailer {
+                    for trailer in response_trailers {
                         trailer.apply(self, cid);
                     }
                     if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
@@ -970,14 +970,25 @@ impl Harness {
                         );
                         return;
                     }
-                    if terminal.response.stop_reason == ProviderStopReason::EndTurn
-                        && terminal.response.error.is_none()
+                    // Cancellation can replace a prepared success at the
+                    // publication boundary. Only the committed success reports.
+                    if matches!(
+                        terminal.response.stop_reason,
+                        ProviderStopReason::EndTurn
+                            | ProviderStopReason::Continue
+                            | ProviderStopReason::ToolCalls
+                    ) && terminal.response.error.is_none()
                         && terminal.response.failure_kind.is_none()
-                        && let Some(trailer) = response_trailer
                     {
-                        trailer.apply(self, cid);
+                        for trailer in response_trailers {
+                            trailer.apply(self, cid);
+                        }
                     }
                     if terminal.response.stop_reason != ProviderStopReason::Continue
+                        && !matches!(
+                            terminal.tool_effect,
+                            CommittedOutputLengthToolEffect::Dispatch(_)
+                        )
                         && !matches!(terminal.reducer, CommittedGatedFinalReducer::Ordinary)
                         && self
                             .agent_runtime

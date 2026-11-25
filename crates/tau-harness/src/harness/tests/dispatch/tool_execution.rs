@@ -5941,7 +5941,7 @@ fn accepted_working_final_stats_converge_for_live_and_late_subscribers() {
     response.error = Some("provider failed".to_owned());
     response.failure_kind = Some(tau_proto::ProviderFailureKind::Unknown);
     assert!(matches!(
-        h.prepare_final_status_provider_terminal(&cid, &response, false, None)
+        h.prepare_final_status_provider_terminal(&cid, &response, false, &[])
             .0,
         crate::harness::ProviderTerminalPlan::FinalStatusGated(
             crate::harness::FinalStatusGatedPlan::Accept

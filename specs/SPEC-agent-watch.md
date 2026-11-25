@@ -140,15 +140,16 @@ trailer. The model-visible status argument names this label
 opaque identifier or task/ticket number alone; internal events and projections
 continue to call the canonical metadata `title`.
 
-On a successful no-tool final, an agent with the status capability for that
-prompt can report status on the last nonblank line:
-`tau-status: <state> - <task_name>`. The harness uses the same validation and
-transition as the `status` tool. It evaluates final policy using the reported
-status and applies the report once on live commit. The canonical answer and
-watcher response omit the control line; a trailer alone leaves no response
-prose. Unknown or malformed controls, quoted and fenced examples, and nonfinal
-output remain ordinary text. Raw provider reports and provisional deltas
-retain the provider's output.
+An agent with the status capability for a prompt can report status on the last
+nonblank line of any assistant message committed as part of a successful
+ordinary response: `tau-status: <state> - <task_name>`. This includes commentary,
+partial answers, messages accompanying tool calls, and final answers. The
+harness validates each trailer like a `status` call. At commit, it applies the
+reports in message order before dispatching tools or continuing inference, and
+uses the last report for final policy. Canonical messages and watcher responses
+omit accepted trailers; raw provider reports and provisional deltas retain the
+original bytes. Unknown or malformed controls and quoted or fenced examples
+remain prose. Failed and truncated responses do not report status.
 Rejected `status` calls emit and persist their human-readable diagnostic with
 no `ToolError.details`; rejected state and `task_name` fields must not resemble an
 accepted or current status. This event-payload semantic was explicitly approved

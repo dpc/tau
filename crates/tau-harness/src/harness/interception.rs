@@ -674,8 +674,8 @@ pub(crate) enum AgentPublishCompletion {
     /// Apply one gated-final disposition only after its durable append
     /// commits.
     GatedFinal {
-        /// Optional model-authored control applied only after this append.
-        response_trailer: Option<super::response_trailer::ResponseTrailer>,
+        /// Model-authored controls applied in order after this append.
+        response_trailers: Vec<super::response_trailer::ResponseTrailer>,
         /// Selected transcript head that owned the provider response.
         batch_parent: tau_proto::AgentHead,
         /// Exact post-commit terminal or continuation behavior.

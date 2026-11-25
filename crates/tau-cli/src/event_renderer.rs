@@ -852,8 +852,6 @@ struct PromptState {
     thinking_text: Option<String>,
     /// Accumulated live assistant text by provider output index.
     response_text_by_index: BTreeMap<u32, String>,
-    /// Highest message index observed and whether its phase permits a final.
-    trailer_candidate_item: Option<(u32, bool)>,
     /// Accumulated live reasoning text by provider output index.
     thinking_text_by_index: BTreeMap<u32, String>,
     /// Whether this live response started after missed earlier deltas.
@@ -885,7 +883,11 @@ struct PromptState {
 /// Joins output-index buckets in ascending index order without cloning the
 /// bucket strings. A missing-prefix marker is part of the checked allocation.
 fn join_indexed_text(text_by_index: &BTreeMap<u32, String>, missing_prefix: bool) -> String {
-    join_indexed_text_observed(text_by_index, missing_prefix, |_| {})
+    join_indexed_text_observed(
+        text_by_index.values().map(String::as_str),
+        missing_prefix,
+        |_| {},
+    )
 }
 
 /// One exact unit of work performed while joining indexed streaming text.
@@ -901,13 +903,13 @@ enum IndexedTextJoinStep {
 
 /// Joins indexed text while exposing deterministic allocation and copy work to
 /// focused tests. A no-op observer compiles away on the production call path.
-fn join_indexed_text_observed(
-    text_by_index: &BTreeMap<u32, String>,
+fn join_indexed_text_observed<'a>(
+    chunks: impl Iterator<Item = &'a str> + Clone,
     missing_prefix: bool,
     mut observe: impl FnMut(IndexedTextJoinStep),
 ) -> String {
     let content_len = checked_streamed_text_capacity(
-        text_by_index.values().map(|text| {
+        chunks.clone().map(|text| {
             observe(IndexedTextJoinStep::CapacityBucket);
             text.len()
         }),
@@ -922,7 +924,7 @@ fn join_indexed_text_observed(
     if prefix {
         joined.push('…');
     }
-    for text in text_by_index.values() {
+    for text in chunks {
         observe(IndexedTextJoinStep::CopyBucket(text.len()));
         joined.push_str(text);
     }
@@ -7426,7 +7428,6 @@ impl EventRenderer {
             return;
         };
         state.response_text_by_index.clear();
-        state.trailer_candidate_item = None;
         state.thinking_text_by_index.clear();
         state.thinking_text = None;
         state.missing_response_prefix = false;
@@ -7689,7 +7690,6 @@ impl EventRenderer {
     fn clear_live_response_accumulators(&mut self, spid: &tau_proto::AgentPromptId) {
         if let Some(state) = self.transcript.runtime.prompts.get_mut(spid) {
             state.response_text_by_index.clear();
-            state.trailer_candidate_item = None;
             state.thinking_text_by_index.clear();
             state.thinking_text = None;
             state.missing_response_prefix = false;
@@ -7767,19 +7767,8 @@ impl EventRenderer {
             match delta {
                 ProviderResponseTextDelta::Suppressed => {}
                 ProviderResponseTextDelta::Message {
-                    output_index,
-                    text,
-                    phase,
+                    output_index, text, ..
                 } => {
-                    if state
-                        .trailer_candidate_item
-                        .is_none_or(|(last, _)| last <= *output_index)
-                    {
-                        state.trailer_candidate_item = Some((
-                            *output_index,
-                            matches!(phase, None | Some(tau_proto::MessagePhase::FinalAnswer)),
-                        ));
-                    }
                     if state
                         .response_text_by_index
                         .range((Bound::Excluded(*output_index), Bound::Unbounded))
@@ -7811,17 +7800,14 @@ impl EventRenderer {
                 }
             }
         }
-        let mut text =
-            join_indexed_text(&state.response_text_by_index, state.missing_response_prefix);
-        if let Some((index, true)) = state.trailer_candidate_item
-            && let Some(last) = state.response_text_by_index.get(&index)
-        {
-            let held = tau_proto::response_trailer::provisional_suffix_len(last);
-            text.truncate(text.len() - held);
-            if held != 0 && text == "…" && state.missing_response_prefix {
-                text.clear();
-            }
-        }
+        let text = join_indexed_text_observed(
+            state.response_text_by_index.values().map(|raw| {
+                let held = tau_proto::response_trailer::provisional_suffix_len(raw);
+                &raw[..raw.len() - held]
+            }),
+            state.missing_response_prefix,
+            |_| {},
+        );
         let thinking =
             join_indexed_text(&state.thinking_text_by_index, state.missing_thinking_prefix);
         state.thinking_text = (!thinking.is_empty()).then_some(thinking);

@@ -1,6 +1,7 @@
 //! Tests for status reporting behavior.
 
 use tau_config::settings::AgentWatchRetryNotificationPolicy;
+use tau_proto::ProviderStopReason;
 
 use super::*;
 use crate::harness::assistant_text_from_output_items;
@@ -12,7 +13,11 @@ fn final_response_trailer_closes_work_and_projects_only_prose() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("start");
-    h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
+    let recorder = path_std_sync::Arc::new(RecordingSelfInfoTool(path_std_sync::Mutex::new(None)));
+    h.install_internal_tool_handlers(vec![
+        path_std_sync::Arc::new(RejectingStatusTool),
+        recorder.clone(),
+    ]);
     let cid = ensure_test_user_agent(&mut h);
     let id = durable_agent_id_for_conversation(&h, &cid);
     let watcher = h.create_durable_user_agent(
@@ -28,15 +33,17 @@ fn final_response_trailer_closes_work_and_projects_only_prose() {
         tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
     );
     for (index, body) in ["", "Finished."].into_iter().enumerate() {
-        h.report_agent_work_status(
-            &cid,
-            crate::WorkStatusReport::new(
-                tau_proto::AgentWorkStatusPhase::Working,
-                "Building".into(),
+        if index == 0 {
+            h.report_agent_work_status(
+                &cid,
+                crate::WorkStatusReport::new(
+                    tau_proto::AgentWorkStatusPhase::Working,
+                    "Building".into(),
+                )
+                .expect("valid Working report"),
             )
-            .expect("valid Working report"),
-        )
-        .expect("report Working");
+            .expect("report Working");
+        }
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("finish".into()))
             .expect("dispatch prompt");
         let mut prompt = match &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state {
@@ -53,20 +60,98 @@ fn final_response_trailer_closes_work_and_projects_only_prose() {
                     _ => None,
                 })
                 .expect("dispatched prompt");
-            h.handle_provider_response_finished(provider_tool_response(
+            let mut response = provider_tool_response(
                 &snapshot,
                 "check-first",
-                "self_info",
+                "record_self_info",
                 CborValue::Map(Vec::new()),
-            ))
-            .expect("dispatch tool continuation");
+            );
+            for (position, phase, text) in [
+                (
+                    0,
+                    tau_proto::MessagePhase::Commentary,
+                    "Checking.\n```sh\nmake\n```\ntau-status: working - Starting checks\n",
+                ),
+                (
+                    2,
+                    tau_proto::MessagePhase::PartialAnswer,
+                    "In progress.\ntau-status: working - Running checks",
+                ),
+            ] {
+                let mut msg = provider_text_response(&prompt, id.clone(), text)
+                    .output_items
+                    .remove(0);
+                let ContextItem::Message(item) = &mut msg else {
+                    panic!("message fixture")
+                };
+                item.phase = Some(phase);
+                response.output_items.insert(position, msg);
+            }
+            response
+                .output_items
+                .extend(provider_text_response(&prompt, id.clone(), "Next.").output_items);
+            h.handle_provider_response_finished(response.clone())
+                .expect("dispatch tool continuation");
+            h.handle_provider_response_finished(response)
+                .expect("ignore duplicate");
+            // This snapshot was taken inside the tool, before it settled.
+            let observed = recorder.0.lock().expect("recorder");
+            let status = &observed.as_ref().expect("tool ran").work_status;
+            assert_eq!(status.phase(), tau_proto::AgentWorkStatusPhase::Working);
+            assert_eq!(status.title(), Some("Running checks"));
+            for label in ["Starting checks", "Running checks"] {
+                assert_eq!(
+                    session_agent_message_received_events(&h)
+                        .iter()
+                        .filter(
+                            |msg| msg.kind == tau_proto::AgentMessageKind::WatchWorkStatus
+                                && msg.sender_id == id
+                                && msg
+                                    .watch_work_status
+                                    .as_ref()
+                                    .and_then(|notice| notice.work_status.title())
+                                    == Some(label)
+                        )
+                        .count(),
+                    1
+                );
+            }
+            let terminal = event_log_events(&h)
+                .into_iter()
+                .find_map(|e| match e {
+                    Event::ProviderResponseFinished(r) if r.agent_prompt_id == prompt => Some(r),
+                    _ => None,
+                })
+                .expect("committed intermediate response");
+            assert_eq!(
+                assistant_text_from_output_items(&terminal.output_items).as_deref(),
+                Some("Checking.\n```sh\nmake\n```\nNext.")
+            );
+            assert!(
+                matches!(&terminal.output_items[2], ContextItem::Message(item) if matches!(item.content.as_slice(), [ContentPart::Text { text }] if text == "In progress.\n"))
+            );
             prompt = match &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state {
                 AgentTurnState::AgentThinking { agent_prompt_id } => agent_prompt_id.clone(),
                 state => panic!("no continuation: {state:?}"),
             };
         }
         let text = format!("{body}\ntau-status: done - Build complete\n\n");
-        let response = provider_text_response(&prompt, id.clone(), &text);
+        let mut response = provider_text_response(&prompt, id.clone(), &text);
+        if index == 0 {
+            let mut partial = provider_text_response(&prompt, id.clone(), "Draft.\n")
+                .output_items
+                .remove(0);
+            let ContextItem::Message(message) = &mut partial else {
+                panic!("message fixture")
+            };
+            message.phase = Some(tau_proto::MessagePhase::PartialAnswer);
+            response.output_items.insert(0, partial);
+            for _ in 0..2 {
+                response
+                    .output_items
+                    .extend(provider_text_response(&prompt, id.clone(), &text).output_items);
+            }
+        }
         h.handle_provider_response_finished(response.clone())
             .expect("accept final");
         h.handle_provider_response_finished(response)
@@ -97,7 +182,8 @@ fn final_response_trailer_closes_work_and_projects_only_prose() {
         assert_eq!(
             assistant_text_from_output_items(&finals[0].output_items)
                 .as_deref()
-                .unwrap_or(""),
+                .unwrap_or("")
+                .trim_end(),
             body
         );
         let delivered: Vec<_> = session_agent_message_received_events(&h)
@@ -131,8 +217,57 @@ fn final_response_trailer_closes_work_and_projects_only_prose() {
     );
 }
 
+/// An explicit continuation can report before its next sampling. Truncated
+/// and unsuccessful responses keep their candidate as ordinary text.
+#[test]
+fn response_trailer_requires_success_but_not_end_turn() {
+    for (reason, accepted) in [
+        (ProviderStopReason::Continue, true),
+        (ProviderStopReason::Length, false),
+        (ProviderStopReason::Error, false),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("start");
+        h.install_internal_tool_handlers(vec![path_std_sync::Arc::new(RejectingStatusTool)]);
+        let cid = ensure_test_user_agent(&mut h);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("check".into()))
+            .expect("dispatch");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let raw = "Checking.\ntau-status: working - Check continuation";
+        let mut response = provider_text_response(&prompt.agent_prompt_id, prompt.agent_id, raw);
+        response.stop_reason = reason;
+        if reason == ProviderStopReason::Error {
+            response.error = Some("provider failed".into());
+        }
+        h.handle_provider_response_finished(response)
+            .expect("terminal");
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .turn
+                .work_status
+                .title(),
+            accepted.then_some("Check continuation")
+        );
+        let body = event_log_events(&h)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::ProviderResponseFinished(r)
+                    if r.agent_prompt_id == prompt.agent_prompt_id =>
+                {
+                    assistant_text_from_output_items(&r.output_items)
+                }
+                _ => None,
+            });
+        assert_eq!(
+            body.as_deref(),
+            Some(if accepted { "Checking." } else { raw })
+        );
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// Message boundaries do not close Markdown fences or introduce new lines.
-/// Only the last eligible assistant message can contain a complete directive.
+/// A complete directive must be standalone in the originating message.
 #[test]
 fn final_response_trailer_cannot_escape_its_text_or_tool_authority() {
     let td = TempDir::new().expect("tempdir");
@@ -145,8 +280,18 @@ fn final_response_trailer_cannot_escape_its_text_or_tool_authority() {
         ("```\n", line, None, true),
         ("inline ", line, None, true),
         ("tau-", "status: done - Example", None, true),
-        ("", line, Some(tau_proto::MessagePhase::Commentary), true),
-        ("", line, Some(tau_proto::MessagePhase::PartialAnswer), true),
+        (
+            "inline ",
+            line,
+            Some(tau_proto::MessagePhase::Commentary),
+            true,
+        ),
+        (
+            "```\n",
+            line,
+            Some(tau_proto::MessagePhase::PartialAnswer),
+            true,
+        ),
         ("", line, None, false),
     ] {
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("example".into()))

@@ -17,8 +17,8 @@ pub(super) struct PreparedOrdinaryProviderTerminal {
     pub(super) output_length: prepared_output_length_continuation::PreparedOutputLengthContinuation,
     /// Final-status gate decided against the prepared response.
     pub(super) final_status_plan: ProviderTerminalPlan,
-    /// Validated control withheld until this terminal commits.
-    pub(super) trailer: Option<response_trailer::ResponseTrailer>,
+    /// Validated controls withheld until this terminal commits.
+    pub(super) trailers: Vec<response_trailer::ResponseTrailer>,
     /// Prompt-frozen availability to install before outer-turn policy effects.
     pub(super) status_was_available: Option<bool>,
     /// Whether the final-status gate challenges this response.
@@ -101,14 +101,16 @@ impl Harness {
                     | ProviderStopReason::Error
                     | ProviderStopReason::RepetitionDetected
             );
-        let trailer = (!requested_tool_calls && !missing_tool_calls && !is_non_tool_prompt_surface)
-            .then(|| self.take_response_trailer(cid, response, projection))
-            .flatten();
-        let report = trailer
-            .as_ref()
+        let trailers = if successful && !missing_tool_calls && !is_non_tool_prompt_surface {
+            self.take_response_trailers(cid, response, projection)
+        } else {
+            Vec::new()
+        };
+        let report = trailers
+            .last()
             .map(response_trailer::ResponseTrailer::report);
         let (final_status_plan, status_was_available) = self
-            .prepare_final_status_provider_terminal(cid, response, requested_tool_calls, report);
+            .prepare_final_status_provider_terminal(cid, response, requested_tool_calls, &trailers);
         let final_status_challenged = matches!(
             final_status_plan,
             ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge { .. })
@@ -188,7 +190,7 @@ impl Harness {
             declaration,
             output_length,
             final_status_plan,
-            trailer,
+            trailers,
             status_was_available,
             final_status_challenged,
             continues_for_pending_message_wake,
