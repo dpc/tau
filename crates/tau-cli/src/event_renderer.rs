@@ -852,6 +852,8 @@ struct PromptState {
     thinking_text: Option<String>,
     /// Accumulated live assistant text by provider output index.
     response_text_by_index: BTreeMap<u32, String>,
+    /// Highest message index observed and whether its phase permits a final.
+    trailer_candidate_item: Option<(u32, bool)>,
     /// Accumulated live reasoning text by provider output index.
     thinking_text_by_index: BTreeMap<u32, String>,
     /// Whether this live response started after missed earlier deltas.
@@ -7424,6 +7426,7 @@ impl EventRenderer {
             return;
         };
         state.response_text_by_index.clear();
+        state.trailer_candidate_item = None;
         state.thinking_text_by_index.clear();
         state.thinking_text = None;
         state.missing_response_prefix = false;
@@ -7686,6 +7689,7 @@ impl EventRenderer {
     fn clear_live_response_accumulators(&mut self, spid: &tau_proto::AgentPromptId) {
         if let Some(state) = self.transcript.runtime.prompts.get_mut(spid) {
             state.response_text_by_index.clear();
+            state.trailer_candidate_item = None;
             state.thinking_text_by_index.clear();
             state.thinking_text = None;
             state.missing_response_prefix = false;
@@ -7763,8 +7767,19 @@ impl EventRenderer {
             match delta {
                 ProviderResponseTextDelta::Suppressed => {}
                 ProviderResponseTextDelta::Message {
-                    output_index, text, ..
+                    output_index,
+                    text,
+                    phase,
                 } => {
+                    if state
+                        .trailer_candidate_item
+                        .is_none_or(|(last, _)| last <= *output_index)
+                    {
+                        state.trailer_candidate_item = Some((
+                            *output_index,
+                            matches!(phase, None | Some(tau_proto::MessagePhase::FinalAnswer)),
+                        ));
+                    }
                     if state
                         .response_text_by_index
                         .range((Bound::Excluded(*output_index), Bound::Unbounded))
@@ -7796,7 +7811,17 @@ impl EventRenderer {
                 }
             }
         }
-        let text = join_indexed_text(&state.response_text_by_index, state.missing_response_prefix);
+        let mut text =
+            join_indexed_text(&state.response_text_by_index, state.missing_response_prefix);
+        if let Some((index, true)) = state.trailer_candidate_item
+            && let Some(last) = state.response_text_by_index.get(&index)
+        {
+            let held = tau_proto::response_trailer::provisional_suffix_len(last);
+            text.truncate(text.len() - held);
+            if held != 0 && text == "…" && state.missing_response_prefix {
+                text.clear();
+            }
+        }
         let thinking =
             join_indexed_text(&state.thinking_text_by_index, state.missing_thinking_prefix);
         state.thinking_text = (!thinking.is_empty()).then_some(thinking);

@@ -1282,7 +1282,9 @@ impl Harness {
             projection
                 .status_was_available
                 .unwrap_or(conv.turn.terminal_status_was_available),
-            conv.turn.work_status.phase(),
+            projection
+                .reported_phase
+                .unwrap_or(conv.turn.work_status.phase()),
         );
         let matches = policies
             .iter()

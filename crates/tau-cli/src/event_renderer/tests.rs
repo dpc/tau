@@ -20,6 +20,36 @@ use crate::chat::{DraftSlot, queue_prompt_draft_snapshot};
 use crate::tool_render::render_tool_use_state;
 use crate::ui_prompt::CreateUserAgentPromptOptions;
 
+#[test]
+fn final_response_trailer_waits_for_authoritative_terminal() {
+    let mut renderer = renderer_for_agent_id_tests();
+    let mut append = |chunk: &str| {
+        let update = tau_proto::ProviderResponseUpdated {
+            agent_prompt_id: tau_proto::AgentPromptId::parse("sp-trailer")
+                .expect("valid prompt id"),
+            agent_id: agent_id("main"),
+            deltas: vec![tau_proto::ProviderResponseTextDelta::Message {
+                output_index: 0,
+                text: chunk.to_owned(),
+                phase: None,
+            }],
+            compaction: None,
+            status: None,
+            response_stats: None,
+            originator: tau_proto::PromptOriginator::User,
+        };
+        renderer.accumulate_response_update(&update).0
+    };
+    assert_eq!(append("Answer.\nt"), "Answer.\n");
+    for piece in ["au-", "status: ", "done - Tested", "\n\n"] {
+        assert_eq!(append(piece), "Answer.\n");
+    }
+    assert_eq!(
+        append("More prose"),
+        "Answer.\ntau-status: done - Tested\n\nMore prose"
+    );
+}
+
 /// Task presentation removes only typed spans, including overlapping bootstrap
 /// ranges, and fails closed on corrupt UTF-8 offsets rather than leaking them.
 #[test]

@@ -3684,6 +3684,7 @@ fn earlier_gated_terminal_cannot_claim_later_prompt_cancellation() {
     let make = |prompt_id: &tau_proto::AgentPromptId| {
         let response = provider_text_response(prompt_id, agent_id.clone(), "candidate");
         let completion = AgentPublishCompletion::GatedFinal {
+            response_trailer: None,
             batch_parent: tau_proto::AgentHead::Root,
             disposition: GatedFinalDisposition::Accept {
                 terminal: Box::new(CommittedGatedFinal {

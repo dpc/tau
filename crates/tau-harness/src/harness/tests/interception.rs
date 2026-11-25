@@ -702,6 +702,7 @@ fn challenged_working_final_append_failure_retains_retry_owner() {
     assert!(matches!(
         retained,
         AgentPublishCompletion::GatedFinal {
+            response_trailer: None,
             batch_parent,
             disposition:
                 GatedFinalDisposition::Challenge {
@@ -947,6 +948,7 @@ fn retained_working_final_rejects_root_and_descendant_head_drift() {
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
 
     let make_completion = |batch_parent, suffix: &str| AgentPublishCompletion::GatedFinal {
+        response_trailer: None,
         batch_parent,
         disposition: GatedFinalDisposition::Challenge {
             challenge: path_crate_agent::FinalStatusChallenge::Working {

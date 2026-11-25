@@ -568,6 +568,24 @@ fn one_shot_waits_for_explicit_continuation_and_excludes_partial_summary() {
     assert_eq!(output.final_response.as_deref(), Some("Final"));
 }
 
+/// A Working trailer can challenge even the first tool-free terminal. Keep
+/// waiting, and never restore consumed control text from provisional deltas.
+#[test]
+fn one_shot_final_response_trailer_waits_for_acceptance() {
+    let mut output = OneShotOutput::default();
+    let mut candidate =
+        assistant_finished("sp-working", "Still working", ProviderStopReason::EndTurn);
+    candidate.final_status_disposition = tau_proto::FinalStatusDisposition::Challenged;
+    assert!(!output.capture_finished(&candidate));
+    output.capture_update(&user_update("sp-done", "tau-status: done - Finished", None));
+    assert!(output.capture_finished(&assistant_finished(
+        "sp-done",
+        "",
+        ProviderStopReason::EndTurn
+    )));
+    assert_eq!(output.final_response, None);
+}
+
 /// A planned output-length source is an intermediate boundary, while the
 /// successor's incomplete terminal ends the one-shot wait without inventing a
 /// successful assistant answer.

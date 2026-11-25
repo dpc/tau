@@ -133,7 +133,8 @@ use crate::{
 };
 
 /// Model-visible reminder to report work status.
-pub(crate) const STATUS_REMINDER: &str = "Use the `status` tool to reflect your state, ideally in parallel with the first and last steps of each task.";
+pub(crate) const STATUS_REMINDER: &str =
+    "Use the `tau-status` response trailer line to update your current state.";
 
 /// Diagnostic-only lag that indicates a component is pathologically behind.
 const LIVE_EGRESS_LAG_WARNING_POSITIONS: u64 = 10_000;
@@ -1762,6 +1763,7 @@ mod publication_completion;
 mod publication_state;
 mod reactive_context_recovery_reducer;
 mod response_continuation;
+mod response_trailer;
 mod retained_tool_terminal;
 mod runtime_io_state;
 mod runtime_loop;

@@ -41,6 +41,7 @@ mod provider_attempt_preparation;
 mod provider_attempt_release;
 mod provider_profile_epoch_report;
 mod provider_retry_plan;
+pub mod response_trailer;
 pub mod timer_preset;
 pub use provider_attempt_admission_report::{
     ProviderAttemptAdmissionReport, ProviderAttemptAdmissionStage,

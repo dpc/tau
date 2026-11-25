@@ -927,12 +927,20 @@ impl Harness {
                 .insert(cid.clone(), correlation);
             return;
         }
-        if let AgentPublishCompletion::GatedFinal { disposition, .. } = completion {
+        if let AgentPublishCompletion::GatedFinal {
+            disposition,
+            response_trailer,
+            ..
+        } = completion
+        {
             self.runtime_io
                 .provider_terminal_timing
                 .start_stage(provider_terminal_timing::ProviderTerminalStage::CommitGatedReducer);
             match disposition {
                 GatedFinalDisposition::Challenge { challenge } => {
+                    if let Some(trailer) = response_trailer {
+                        trailer.apply(self, cid);
+                    }
                     if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
                         agent.turn.work_status.record_final_challenge(&challenge);
                         agent
@@ -961,6 +969,13 @@ impl Harness {
                             provider_terminal_timing::ProviderTerminalStage::CommitGatedReducer,
                         );
                         return;
+                    }
+                    if terminal.response.stop_reason == ProviderStopReason::EndTurn
+                        && terminal.response.error.is_none()
+                        && terminal.response.failure_kind.is_none()
+                        && let Some(trailer) = response_trailer
+                    {
+                        trailer.apply(self, cid);
                     }
                     if terminal.response.stop_reason != ProviderStopReason::Continue
                         && !matches!(terminal.reducer, CommittedGatedFinalReducer::Ordinary)

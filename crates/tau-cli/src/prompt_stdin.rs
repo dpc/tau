@@ -530,6 +530,7 @@ impl OneShotOutput {
         }
         if finished.stop_reason.requests_tool_calls()
             || finished.stop_reason == tau_proto::ProviderStopReason::Continue
+            || finished.final_status_disposition == tau_proto::FinalStatusDisposition::Challenged
         {
             return false;
         }

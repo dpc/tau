@@ -131,11 +131,24 @@ trigger readiness and wait interruption; they do not turn a status report into a
 mechanical suspension. Replay never recreates watch topology or refans a watch
 notification.
 Tool guidance asks agents to report meaningful user-level work rather than
-routine progress or label-only changes, and to batch status with independent tool
-calls when possible. The model-visible status argument names this label
+routine progress or label-only changes. Agents can report status using the
+`status` tool or a `tau-status` response trailer. If they use the tool, they
+should call it in parallel with other calls whenever possible. The injected
+reminder tells agents to use the `tau-status` response
+trailer. The model-visible status argument names this label
 `task_name` and asks for an independently informative label rather than an
 opaque identifier or task/ticket number alone; internal events and projections
 continue to call the canonical metadata `title`.
+
+On a successful no-tool final, an agent with the status capability for that
+prompt can report status on the last nonblank line:
+`tau-status: <state> - <task_name>`. The harness uses the same validation and
+transition as the `status` tool. It evaluates final policy using the reported
+status and applies the report once on live commit. The canonical answer and
+watcher response omit the control line; a trailer alone leaves no response
+prose. Unknown or malformed controls, quoted and fenced examples, and nonfinal
+output remain ordinary text. Raw provider reports and provisional deltas
+retain the provider's output.
 Rejected `status` calls emit and persist their human-readable diagnostic with
 no `ToolError.details`; rejected state and `task_name` fields must not resemble an
 accepted or current status. This event-payload semantic was explicitly approved

@@ -3,6 +3,188 @@
 use tau_config::settings::AgentWatchRetryNotificationPolicy;
 
 use super::*;
+use crate::harness::assistant_text_from_output_items;
+
+/// A trailer closes a Working task without a status tool continuation; the
+/// watcher gets the ordinary transition and only the actual response body.
+#[test]
+fn final_response_trailer_closes_work_and_projects_only_prose() {
+    let td = TempDir::new().expect("tempdir");
+    let sp = td.path().join("state");
+    let mut h = echo_harness(&sp).expect("start");
+    h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let watcher = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    let watcher_id = durable_agent_id_for_conversation(&h, &watcher);
+    finish_test_agent_context_wait(&mut h, &watcher_id);
+    h.set_agent_watch(
+        watcher_id.as_str(),
+        id.as_str(),
+        true,
+        tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
+    );
+    for (index, body) in ["", "Finished."].into_iter().enumerate() {
+        h.report_agent_work_status(
+            &cid,
+            crate::WorkStatusReport::new(
+                tau_proto::AgentWorkStatusPhase::Working,
+                "Building".into(),
+            )
+            .expect("valid Working report"),
+        )
+        .expect("report Working");
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("finish".into()))
+            .expect("dispatch prompt");
+        let mut prompt = match &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state {
+            AgentTurnState::AgentThinking { agent_prompt_id } => agent_prompt_id.clone(),
+            state => panic!("no prompt: {state:?}"),
+        };
+        if index == 1 {
+            let snapshot = event_log_events(&h)
+                .into_iter()
+                .find_map(|e| match e {
+                    Event::AgentPromptCreated(created) if created.agent_prompt_id == prompt => {
+                        Some(created)
+                    }
+                    _ => None,
+                })
+                .expect("dispatched prompt");
+            h.handle_provider_response_finished(provider_tool_response(
+                &snapshot,
+                "check-first",
+                "self_info",
+                CborValue::Map(Vec::new()),
+            ))
+            .expect("dispatch tool continuation");
+            prompt = match &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state {
+                AgentTurnState::AgentThinking { agent_prompt_id } => agent_prompt_id.clone(),
+                state => panic!("no continuation: {state:?}"),
+            };
+        }
+        let text = format!("{body}\ntau-status: done - Build complete\n\n");
+        let response = provider_text_response(&prompt, id.clone(), &text);
+        h.handle_provider_response_finished(response.clone())
+            .expect("accept final");
+        h.handle_provider_response_finished(response)
+            .expect("ignore duplicate");
+        let agent = &h.agent_runtime.agent_registry.agents[&cid];
+        assert!(matches!(agent.turn.turn_state, AgentTurnState::Idle));
+        assert_eq!(
+            agent.turn.work_status.phase(),
+            tau_proto::AgentWorkStatusPhase::Done
+        );
+        assert_eq!(agent.turn.work_status.title(), Some("Build complete"));
+        let finals: Vec<_> = event_log_events(&h)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::ProviderResponseFinished(r) if r.agent_prompt_id == prompt => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finals.len(), 1);
+        assert_eq!(
+            finals[0].final_status_disposition,
+            tau_proto::FinalStatusDisposition::Accepted
+        );
+        assert!(
+            !finals[0].output_items.is_empty(),
+            "canonical empty message suppresses stdin stream fallback"
+        );
+        assert_eq!(
+            assistant_text_from_output_items(&finals[0].output_items)
+                .as_deref()
+                .unwrap_or(""),
+            body
+        );
+        let delivered: Vec<_> = session_agent_message_received_events(&h)
+            .into_iter()
+            .filter(|m| m.kind == tau_proto::AgentMessageKind::WatchResponse && m.sender_id == id)
+            .map(|m| m.message.body().to_owned())
+            .collect();
+        assert_eq!(
+            delivered,
+            if body.is_empty() {
+                vec![]
+            } else {
+                vec![body.to_owned()]
+            }
+        );
+    }
+    h.shutdown().expect("shutdown");
+    drop(h);
+    wait_for_session_unlock(&sp, "s1");
+    let resumed = echo_harness_with_start_reason("s1", &sp, tau_proto::SessionStartReason::Resume)
+        .expect("resume");
+    assert!(resumed.agent_runtime.agent_watch.forward.is_empty());
+    assert!(
+        resumed
+            .agent_runtime
+            .agent_registry
+            .agents
+            .values()
+            .all(|agent| agent.turn.work_status.phase()
+                == tau_proto::AgentWorkStatusPhase::Unreported)
+    );
+}
+
+/// Message boundaries do not close Markdown fences or introduce new lines.
+/// Only the last eligible assistant message can contain a complete directive.
+#[test]
+fn final_response_trailer_cannot_escape_its_text_or_tool_authority() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path().join("state")).expect("start");
+    h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let line = "tau-status: done - Example";
+    for (before, last, phase, visible) in [
+        ("```\n", line, None, true),
+        ("inline ", line, None, true),
+        ("tau-", "status: done - Example", None, true),
+        ("", line, Some(tau_proto::MessagePhase::Commentary), true),
+        ("", line, Some(tau_proto::MessagePhase::PartialAnswer), true),
+        ("", line, None, false),
+    ] {
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("example".into()))
+            .expect("dispatch prompt");
+        let AgentTurnState::AgentThinking { agent_prompt_id } =
+            &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state
+        else {
+            panic!("expected dispatched prompt")
+        };
+        let prompt = agent_prompt_id.clone();
+        if !visible {
+            h.prompt_coordination
+                .prompt_runtime
+                .tool_specs
+                .get_mut(&prompt)
+                .expect("frozen tool specs")
+                .clear();
+        }
+        let mut response = provider_text_response(&prompt, id.clone(), before);
+        let mut suffix = provider_text_response(&prompt, id.clone(), last);
+        if let ContextItem::Message(msg) = &mut suffix.output_items[0] {
+            msg.phase = phase;
+        }
+        response.output_items.append(&mut suffix.output_items);
+        let expected = response.output_items.clone();
+        h.handle_provider_response_finished(response)
+            .expect("accept ordinary final");
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .turn
+                .work_status
+                .phase(),
+            tau_proto::AgentWorkStatusPhase::Unreported
+        );
+        assert!(event_log_events(&h).iter().any(|event| matches!(event, Event::ProviderResponseFinished(r) if r.agent_prompt_id == prompt && r.output_items == expected)));
+    }
+    h.shutdown().expect("shutdown");
+}
 
 /// An exact current prompt snapshot without status must not inherit stale
 /// status availability from a prior terminal.
@@ -777,7 +959,7 @@ fn watch_chain_provider_status_turn_does_not_fan_out_final_response() {
 fn status_reminder_uses_approved_wording() {
     assert_eq!(
         STATUS_REMINDER,
-        "Use the `status` tool to reflect your state, ideally in parallel with the first and last steps of each task."
+        "Use the `tau-status` response trailer line to update your current state."
     );
 }
 

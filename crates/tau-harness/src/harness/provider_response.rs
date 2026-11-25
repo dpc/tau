@@ -855,6 +855,7 @@ impl Harness {
             declaration,
             output_length,
             final_status_plan,
+            trailer,
             status_was_available,
             final_status_challenged,
             continues_for_pending_message_wake,
@@ -906,6 +907,7 @@ impl Harness {
             ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Challenge {
                 challenge,
             }) => Some(AgentPublishCompletion::GatedFinal {
+                response_trailer: None,
                 batch_parent: self
                     .agent_runtime
                     .agent_registry
@@ -918,6 +920,7 @@ impl Harness {
             }),
             ProviderTerminalPlan::FinalStatusGated(FinalStatusGatedPlan::Accept) => {
                 Some(AgentPublishCompletion::GatedFinal {
+                    response_trailer: None,
                     batch_parent: self
                         .agent_runtime
                         .agent_registry
@@ -987,6 +990,7 @@ impl Harness {
             ProviderTerminalPlan::AutomaticCompactionOrPendingMessageWake(
                 AutomaticCompactionOrPendingMessageWakePlan { tool_effect },
             ) => Some(AgentPublishCompletion::GatedFinal {
+                response_trailer: None,
                 batch_parent: self
                     .agent_runtime
                     .agent_registry
@@ -1064,6 +1068,7 @@ impl Harness {
             ProviderTerminalPlan::OutputLengthContinuationTerminal(
                 OutputLengthContinuationTerminalPlan { reducer },
             ) => Some(AgentPublishCompletion::GatedFinal {
+                response_trailer: None,
                 batch_parent: self
                     .agent_runtime
                     .agent_registry
@@ -1112,6 +1117,7 @@ impl Harness {
         // admission may both defer it.
         let completion = completion.or_else(|| {
             Some(AgentPublishCompletion::GatedFinal {
+                response_trailer: None,
                 batch_parent: self
                     .agent_runtime
                     .agent_registry
@@ -1143,6 +1149,13 @@ impl Harness {
                 owned_publication: None,
             })
         });
+        let mut completion = completion;
+        if let Some(AgentPublishCompletion::GatedFinal {
+            response_trailer, ..
+        }) = &mut completion
+        {
+            *response_trailer = trailer;
+        }
         self.publish_finished_response_for_agent(&cid, source, &response, completion, false);
         if !requested_tool_calls {
             self.clear_prompt_tool_snapshot(&response.agent_prompt_id);
@@ -4616,6 +4629,7 @@ impl Harness {
         cid: &AgentId,
         response: &ProviderResponseFinished,
         requested_tool_calls: bool,
+        report: Option<&crate::WorkStatusReport>,
     ) -> (ProviderTerminalPlan, Option<bool>) {
         if requested_tool_calls || response.stop_reason == ProviderStopReason::Continue {
             return (ProviderTerminalPlan::Other, None);
@@ -4644,7 +4658,15 @@ impl Harness {
             .agents
             .get(cid)
             .and_then(|agent| {
-                agent.turn.work_status.decide_final(FinalStatusInput {
+                let mut preview;
+                let status = if let Some(report) = report {
+                    preview = agent.turn.work_status.clone();
+                    preview.report_at(report.clone(), Instant::now(), false);
+                    &preview
+                } else {
+                    &agent.turn.work_status
+                };
+                status.decide_final(FinalStatusInput {
                     successful,
                     status_was_available,
                     known_tool_free_turn: agent.turn.outer_turn.active_id().is_some_and(
