@@ -67,7 +67,7 @@ pub(crate) fn prompt_input_placeholder(
         _ => match target {
             PromptInputTarget::Agent(agent_id) => vec![
                 SpanTree::text("Write a message to "),
-                SpanTree::span(role_style, vec![SpanTree::text(agent_id)]),
+                SpanTree::span(role_style, vec![SpanTree::text(format!("@{agent_id}"))]),
                 SpanTree::text("…"),
             ],
             PromptInputTarget::Creating => vec![

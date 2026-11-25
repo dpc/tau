@@ -909,7 +909,7 @@ fn status_identity_matches_no_agent_placeholder_semantics() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@engineer_abc"))
+        .find(|row| row.split_whitespace().any(|word| word == "@engineer_abc"))
         .expect("status row after agent selection");
     assert!(status_row.starts_with("❓💤 @engineer_abc"));
     assert!(!status_row.contains("+engineer"));
@@ -1070,7 +1070,10 @@ fn status_agent_chip_keeps_id_primary_and_display_name_secondary() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@engineer-junior_b"))
+        .find(|row| {
+            row.split_whitespace()
+                .any(|word| word == "@engineer-junior_b")
+        })
         .expect("status row after agent selection");
     assert!(status_row.starts_with("❓💤 @engineer-junior_b (engineer-junior)"));
     assert!(!status_row.contains("@engineer-junior (engineer-junior_b)"));
@@ -1201,7 +1204,10 @@ fn status_agent_chip_omits_parenthetical_for_unnamed_agent() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@engineer-junior_b"))
+        .find(|row| {
+            row.split_whitespace()
+                .any(|word| word == "@engineer-junior_b")
+        })
         .expect("status row after agent selection");
     assert!(status_row.starts_with("❓💤 @engineer-junior_b"));
     assert!(!status_row.contains("(engineer-junior)"));
@@ -1258,7 +1264,7 @@ fn status_agent_chip_shows_current_agent_watchers() {
     let status_row = vt
         .screen_text(120)
         .into_iter()
-        .find(|row| row.contains("@engineer_child"))
+        .find(|row| row.split_whitespace().any(|word| word == "@engineer_child"))
         .expect("status row after watch update");
     assert!(status_row.contains("@engineer_child (fix streaming ellipsis)"));
     assert!(status_row.contains("manager-AjhD"));
@@ -1306,7 +1312,7 @@ fn status_agent_chip_truncates_multiple_current_agent_watchers() {
     let status_row = vt
         .screen_text(120)
         .into_iter()
-        .find(|row| row.contains("@engineer_child"))
+        .find(|row| row.split_whitespace().any(|word| word == "@engineer_child"))
         .expect("status row after watch updates");
     assert!(status_row.contains("manager-AjhD, +1 more agents"));
     assert!(!status_row.contains("watched by:"));
@@ -1422,7 +1428,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row after main response");
     assert!(
         status_row.ends_with("%0/2 #12k/200k -/- ▏ "),
@@ -1463,7 +1469,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row after tool result");
     assert!(status_row.ends_with("%1/2 #12k/200k -/- ▏ "));
 
@@ -1484,7 +1490,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row after side prompt starts");
     assert!(
         status_row.ends_with("@1 %1/2 #12k/200k -/- ▏ "),
@@ -1509,7 +1515,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row after second main tool result during side turn");
     assert!(status_row.ends_with("@1 %2/2 #12k/200k -/- ▏ "));
     assert!(status_row.contains('%'));
@@ -1524,7 +1530,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row after main prompt resumes");
     assert!(status_row.ends_with("@1 %2/2 #12k/200k -/- ▏ "));
 
@@ -1538,7 +1544,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row after final main response");
     assert!(status_row.ends_with("@1 #12k/200k -/- ▏ "));
     assert!(!status_row.contains('%'));
@@ -1559,7 +1565,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row after next prompt");
     assert!(status_row.ends_with("@1 #12k/200k -/- ▏ "));
     assert!(!status_row.contains('%'));
@@ -1577,7 +1583,7 @@ fn model_status_shows_active_agents_then_tools_context_and_quota() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row with optional diagnostics");
     assert!(
         status_row.ends_with(&format!(
@@ -4227,7 +4233,7 @@ fn model_status_shows_inner_turns_after_context() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row");
     assert!(
         status_row.contains("#12k/200k *123 $3.1/$10"),
@@ -4318,7 +4324,7 @@ fn model_status_shows_inner_turns_after_context() {
     let narrow_status_row = narrow_vt
         .screen_text(24)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("narrow status row");
     assert!(
         narrow_status_row.contains("#12k/200k"),
@@ -4483,7 +4489,7 @@ fn delegate_side_conversation_keeps_parent_tool_status_visible() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row during delegate side conversation");
     assert!(status_row.ends_with("@1 %0/1 #12k/200k -/-"));
 
@@ -4541,7 +4547,7 @@ fn delegate_side_conversation_keeps_parent_tool_status_visible() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row after delegate cancellation");
     assert!(status_row.ends_with("@1 #12k/200k -/-"));
 }

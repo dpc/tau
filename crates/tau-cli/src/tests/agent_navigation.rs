@@ -514,7 +514,7 @@ fn clear_selection_first_frame_has_new_agent_placeholder() {
     assert!(
         !frame
             .iter()
-            .any(|row| row.contains("Write a message to worker-1"))
+            .any(|row| row.contains("Write a message to @worker-1"))
     );
 }
 
@@ -1499,7 +1499,7 @@ fn selected_hidden_agent_placeholder_distinguishes_modes() {
     apply_test_navigation_mode(&mut renderer, tau_proto::AgentNavigationMode::Suspended);
     let generation = vt.wait_for_frame_containing_after(generation, "This agent is suspended");
     apply_test_navigation_mode(&mut renderer, tau_proto::AgentNavigationMode::Active);
-    vt.wait_for_frame_containing_after(generation, "Write a message to worker-1");
+    vt.wait_for_frame_containing_after(generation, "Write a message to @worker-1");
 }
 
 /// Ensures a delayed renderer refresh after unload cannot resurrect membership
@@ -2167,7 +2167,7 @@ fn focused_agent_context_usage_event_replaces_unknown_context_window() {
     let status_row = vt
         .screen_text(100)
         .into_iter()
-        .find(|row| row.contains("@main"))
+        .find(|row| row.split_whitespace().any(|word| word == "@main"))
         .expect("status row");
     assert!(status_row.ends_with("#12k/200k -/-"));
     assert!(!status_row.contains("#-/200k"));

@@ -635,7 +635,7 @@ fn visible_provider_final_requests_one_settled_redraw() {
             && text.contains("settled reasoning")
             && text.contains("compact ok")
             && text.contains(" ↑120 ↓12")
-            && text.contains("@main")
+            && text.split_whitespace().any(|word| word == "@main")
             && text.contains("%0/2")
             && !text.contains("◇ live answer")
             && !text.contains("live reasoning");
@@ -883,7 +883,8 @@ fn deferred_initial_discovery_final_uses_atomic_publication_cut() {
     let mut saw_live = false;
     for frame in &frames[generation..final_generation] {
         let text = frame.join("\n");
-        let before_replay = (text.contains("@main") || text.contains("deferred overview once"))
+        let before_replay = (text.split_whitespace().any(|word| word == "@main")
+            || text.contains("deferred overview once"))
             && !text.contains("deferred live")
             && !text.contains("deferred settled");
         let live = text.contains("deferred live")
@@ -1026,15 +1027,17 @@ fn agent_switch_first_frame_has_matching_transcript_and_placeholder() {
     assert!(
         frame
             .iter()
-            .any(|row| row.contains("Write a message to worker-1"))
+            .any(|row| row.contains("Write a message to @worker-1"))
     );
     assert!(
         !frame
             .iter()
-            .any(|row| row.contains("Write a message to worker-2"))
+            .any(|row| row.contains("Write a message to @worker-2"))
     );
     assert!(
-        frame.iter().any(|row| row.contains("@worker-1")),
+        frame
+            .iter()
+            .any(|row| row.split_whitespace().any(|word| word == "@worker-1")),
         "the status identity must change in the same redraw-suppressed frame: {frame:?}"
     );
 }

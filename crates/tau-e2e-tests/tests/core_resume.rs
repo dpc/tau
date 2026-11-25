@@ -614,15 +614,11 @@ fn assert_settled_attach_semantics(
     frame: &str,
     agent_id: &AgentId,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    for needle in [
-        format!("Write a message to {}…", agent_id.as_str()),
-        format!("@{}", agent_id.as_str()),
-    ] {
-        if !frame.lines().any(|row| row.contains(&needle)) {
-            return Err(format!("missing settled semantic row `{needle}` in:\n{frame}").into());
-        }
+    let placeholder = format!("Write a message to @{agent_id}…");
+    if !frame.contains(&placeholder) {
+        return Err(format!("missing settled prompt `{placeholder}` in:\n{frame}").into());
     }
-    Ok(())
+    assert_live_attach_semantics(frame, agent_id)
 }
 
 /// Checks stable selected-agent and session status semantics shared by both
@@ -631,8 +627,8 @@ fn assert_live_attach_semantics(
     frame: &str,
     agent_id: &AgentId,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let needle = format!("@{}", agent_id.as_str());
-    if !frame.lines().any(|row| row.contains(&needle)) {
+    let needle = format!("@{agent_id}");
+    if !frame.split_whitespace().any(|word| word == needle) {
         return Err(format!("missing semantic row `{needle}` in:\n{frame}").into());
     }
     Ok(())
@@ -811,8 +807,12 @@ fn assert_attach_semantics(
 
     let submitted = find(prompt)?;
     let answered = find(response)?;
-    let editable = find(&format!("Write a message to {}…", agent_id.as_str()))?;
-    let status = find(&format!("@{}", agent_id.as_str()))?;
+    let editable = find(&format!("Write a message to @{agent_id}…"))?;
+    let identity = format!("@{agent_id}");
+    let status = rows
+        .iter()
+        .position(|row| row.split_whitespace().any(|word| word == identity))
+        .ok_or_else(|| format!("missing status identity `{identity}` in:\n{frame}"))?;
     let valid_order = if attached {
         let announcement = find("attached session:")?;
         !frame.contains(&format!("initialized {}", agent_id.as_str()))

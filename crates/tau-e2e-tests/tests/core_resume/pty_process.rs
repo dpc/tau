@@ -424,7 +424,7 @@ impl PtyProcess {
         agent_id: &str,
         deadline: Instant,
     ) -> Result<String, Box<dyn std::error::Error>> {
-        let needle = format!("Write a message to {agent_id}…");
+        let needle = format!("Write a message to @{agent_id}…");
         self.wait_for_prompt(&format!("prompt `{needle}`"), deadline, |parser| {
             prompt_ready_for(parser, &needle)
         })
@@ -956,7 +956,7 @@ fn selected_agent_status_styles(
 }
 
 fn prompt_ready(parser: &vt100::Parser) -> bool {
-    prompt_ready_for(parser, "Write a message to main…")
+    prompt_ready_for(parser, "Write a message to @main…")
 }
 
 fn prompt_ready_for(parser: &vt100::Parser, needle: &str) -> bool {
