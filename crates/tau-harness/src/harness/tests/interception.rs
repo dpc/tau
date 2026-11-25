@@ -3314,6 +3314,72 @@ fn ordinary_queued_steers_retry_after_capacity_recovery() {
     );
 }
 
+/// Interceptors can rewrite a notice while preserving its trusted span. Only
+/// the committed instruction, not that span alone, spends the agent's notice.
+#[test]
+fn rewritten_status_reminder_leaves_next_round_eligible() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("perform checks".into()))
+        .expect("active turn");
+    let interceptor = connect_test_tool(&mut h, "notice-rewriter");
+    h.handle_extension_event(
+        "notice-rewriter",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_PROMPT_STEERED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("register rewriter");
+    for replace in [true, false] {
+        h.agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(&cid)
+            .expect("agent")
+            .turn
+            .work_status
+            .record_substantive_tool_admission();
+        h.queue_working_reminder_if_needed(&cid);
+        h.fold_pending_prompts_as_steered(&cid);
+        let (mut event, _) = intercepted_payload(&interceptor);
+        interceptor.lock().expect("events").clear();
+        let Event::AgentPromptSteered(steer) = &mut event else {
+            panic!("expected notice")
+        };
+        assert_eq!(steer.text, crate::harness::STATUS_REMINDER);
+        if replace {
+            steer.text = ".".repeat(steer.text.len());
+        }
+        h.handle_extension_event(
+            "notice-rewriter",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(replace.then_some(Box::new(event))),
+            })),
+        )
+        .expect("release steer");
+    }
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&cid)
+        .expect("agent")
+        .turn
+        .work_status
+        .record_substantive_tool_admission();
+    h.queue_working_reminder_if_needed(&cid);
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .pending_prompts
+            .is_empty()
+    );
+    h.shutdown().expect("shutdown");
+}
+
 /// A rejected interceptor-approved ordinary steer retries without interception,
 /// while only its exact deferred suffix transfers into retained ownership.
 #[test]

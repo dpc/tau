@@ -34,8 +34,7 @@ use crate::scenario::{
 const MAX_TURNS: usize = 8;
 const MAX_SCENARIO_BYTES: usize = 16 * 1024;
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
-const STATUS_REMINDER: &str =
-    "Use the `tau-status` response trailer line to update your current state.";
+const STATUS_REMINDER: &str = "Put the `tau-status` trailer line in a response or call `status` to reflect your current state.";
 const MAX_DELTAS: usize = 8;
 const MAX_AGENT_START_PAIRS: usize = 2;
 

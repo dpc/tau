@@ -143,6 +143,16 @@ pub(crate) enum FinalStatusDecision {
     Accept,
 }
 
+/// A round can request a notice, but only an accepted report rearms a notice
+/// that was already committed to this agent's transcript.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum Reminder {
+    #[default]
+    Ready,
+    Pending,
+    Sent,
+}
+
 /// Runtime-only self-reported work state for one loaded agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WorkStatus {
@@ -152,9 +162,8 @@ pub(crate) struct WorkStatus {
     title: Option<String>,
     /// Runtime-local generation incremented by a new working epoch.
     epoch: tau_proto::AgentWorkStatusEpoch,
-    /// Whether the current foreground tool round began substantive work before
-    /// an accepted Working report.
-    working_reminder_pending: bool,
+    /// Shared by substantive tool rounds and final-status challenges.
+    reminder: Reminder,
     /// Number of committed successful finals challenged while the current
     /// Unreported or Working phase remains unresolved.
     final_challenges_sent: u8,
@@ -180,7 +189,7 @@ impl Default for WorkStatus {
             phase: AgentWorkStatusPhase::Unreported,
             title: None,
             epoch: tau_proto::AgentWorkStatusEpoch::initial(),
-            working_reminder_pending: false,
+            reminder: Reminder::Ready,
             final_challenges_sent: 0,
             completed_wait: Duration::ZERO,
             wait_started_at: None,
@@ -217,10 +226,10 @@ impl WorkStatus {
         wait_installed: bool,
     ) -> bool {
         let WorkStatusReport { phase, title } = report;
+        self.reminder = Reminder::Ready;
         self.reset_repeated_wait_guard();
         if self.phase == phase && self.title.as_deref() == Some(title.as_str()) {
             if phase == AgentWorkStatusPhase::Working {
-                self.working_reminder_pending = false;
                 self.synchronize_wait_at(wait_installed, now);
             }
             return false;
@@ -238,9 +247,6 @@ impl WorkStatus {
         }
         self.phase = phase;
         self.title = Some(title);
-        if phase == AgentWorkStatusPhase::Working {
-            self.working_reminder_pending = false;
-        }
         true
     }
 
@@ -379,7 +385,7 @@ impl WorkStatus {
             return (self.phase == AgentWorkStatusPhase::Working)
                 .then_some(FinalStatusDecision::Accept);
         }
-        if MAX_FINAL_CHALLENGES <= self.final_challenges_sent {
+        if self.reminder == Reminder::Sent || MAX_FINAL_CHALLENGES <= self.final_challenges_sent {
             return Some(FinalStatusDecision::Accept);
         }
         let challenge = match self.phase {
@@ -410,8 +416,8 @@ impl WorkStatus {
     /// Working.
     pub(crate) fn record_substantive_tool_admission(&mut self) {
         self.record_substantive_tool_progress();
-        if self.phase != AgentWorkStatusPhase::Working {
-            self.working_reminder_pending = true;
+        if self.phase != AgentWorkStatusPhase::Working && self.reminder == Reminder::Ready {
+            self.reminder = Reminder::Pending;
         }
     }
 
@@ -423,13 +429,25 @@ impl WorkStatus {
 
     /// Consume the current foreground round's reminder obligation.
     pub(crate) fn take_working_reminder(&mut self) -> bool {
-        std::mem::take(&mut self.working_reminder_pending)
+        if self.reminder != Reminder::Pending {
+            return false;
+        }
+        self.reminder = Reminder::Ready;
+        true
+    }
+
+    /// A queued steer may be intercepted or cancelled. Only its committed
+    /// harness-authored prompt spends the shared notice.
+    pub(crate) fn record_reminder_delivery(&mut self) {
+        self.reminder = Reminder::Sent;
     }
 
     /// Discard a reminder obligation when its foreground round is suppressed or
     /// cancelled.
     pub(crate) fn clear_working_reminder(&mut self) {
-        self.working_reminder_pending = false;
+        if self.reminder == Reminder::Pending {
+            self.reminder = Reminder::Ready;
+        }
     }
 
     /// Record one activating-input wait timeout and return whether to attach

@@ -2949,6 +2949,29 @@ impl Harness {
         if let Some(sync) = sync_head_for.as_ref()
             && let Some(c) = self.agent_runtime.agent_registry.agents.get_mut(&sync.cid)
         {
+            if let Event::AgentPromptSteered(tau_proto::AgentPromptSteered {
+                submission_source: tau_proto::PromptSubmissionSource::HarnessInternal,
+                trusted_internal_spans,
+                text,
+                ..
+            })
+            | Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
+                submission_source: tau_proto::PromptSubmissionSource::HarnessInternal,
+                trusted_internal_spans,
+                text,
+                ..
+            }) = &event
+                // An open inference or tool round may defer the context node
+                // even though the journal now owns the accepted prompt.
+                && append_outcome.is_some()
+                && trusted_internal_spans.iter().any(|span| {
+                    span.envelope == Some(tau_proto::SemanticEnvelope::StatusReminder)
+                        && span.authority == tau_proto::ContextAuthority::System
+                        && text.get(span.start as usize..span.end as usize) == Some(STATUS_REMINDER)
+                })
+            {
+                c.turn.work_status.record_reminder_delivery();
+            }
             match (&event, append_outcome.as_ref()) {
                 (Event::AgentHeadMoved(moved), _) => {
                     c.identity.head = moved.head.as_option();

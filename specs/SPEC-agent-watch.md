@@ -101,18 +101,21 @@ historical notification fails closed with one bounded diagnostic; consumers rece
 no compatibility representation.
 
 The default `status` tool remains subject to each effective prompt's ordinary
-tool policy. When the harness admits a model-originated substantive tool request
-other than lifecycle-only `status` and `wait`, and that prompt's frozen
-effective tool surface contains `status`, current Working status suppresses the
-start reminder. If current status is not Working, the complete foreground round
-receives a reminder to set Working after its tools settle. An accepted Working
-report later in the same parallel batch suppresses that reminder regardless of
-provider call order; a rejected or failed status call does not. Pure
-conversation, status-only, wait-only, status-unavailable,
-passive background completion, and isolated watch-notification turns do not
-create a reminder obligation. An activating background-completion turn that
-admits substantive status-visible tool work follows the same reminder rule as
-any other activation.
+tool policy. If the harness admits a substantive model tool request other than
+lifecycle-only `status` and `wait`, and the prompt's frozen effective tool
+surface exposes `status`, it checks for a start reminder. Working suppresses
+the reminder. Otherwise, the harness queues a notice after the tools settle
+in the first eligible foreground round. For each loaded agent, start reminders
+and final challenges share one unanswered notice. The harness skips further
+notices while that notice is unanswered. Any accepted `status` call or
+`tau-status` trailer clears it, even if the state and title stay the same.
+Invalid or unauthorized reports leave it unanswered. An accepted Working
+report in the same parallel batch suppresses the reminder regardless of
+provider call order. Pure conversation, status-only, wait-only,
+status-unavailable, passive background completion, and isolated
+watch-notification turns do not require a reminder. An activating
+background-completion turn follows the same rule as any other activation
+that admits substantive tool work with `status` exposed.
 
 Work status is current agent state, not an activation acknowledgement. Working
 therefore suppresses start reminders across later prompts, messages, and tool
@@ -131,14 +134,12 @@ trigger readiness and wait interruption; they do not turn a status report into a
 mechanical suspension. Replay never recreates watch topology or refans a watch
 notification.
 Tool guidance asks agents to report meaningful user-level work rather than
-routine progress or label-only changes. Agents can report status using the
-`status` tool or a `tau-status` response trailer. If they use the tool, they
-should call it in parallel with other calls whenever possible. The injected
-reminder tells agents to use the `tau-status` response
-trailer. The model-visible status argument names this label
-`task_name` and asks for an independently informative label rather than an
-opaque identifier or task/ticket number alone; internal events and projections
-continue to call the canonical metadata `title`.
+routine progress or label-only changes. The injected reminder offers two
+ways to report: the `status` tool or a `tau-status` response trailer. Agents
+that use the tool should call it in parallel with other calls whenever
+possible. The model-visible `task_name` argument asks for a label that makes
+sense on its own, rather than just an opaque identifier or task/ticket number.
+Internal events and projections call the canonical metadata `title`.
 
 An agent with the status capability for a prompt can report status on the last
 nonblank line of any assistant message committed as part of a successful
@@ -172,14 +173,14 @@ required harness-authored final-status disposition to distinguish challenged
 and accepted finals. It rejects historical responses that lack this
 disposition. Provider reports have no final-status authority. See
 [SPEC-provider-execution-reports-and-canonical-facts](SPEC-provider-execution-reports-and-canonical-facts.md).
-Each unresolved phase has its own two-challenge budget; entering Working resets
-the budget even when Unreported challenges already occurred in the same outer
-turn. An accepted Waiting, Done, or Blocked transition, or the third successful final
-within the current unresolved phase, allows that later final to project and
-finish the turn after its own exact append commits. Budget escape changes
-Working to Unknown and leaves Unreported unchanged. Agents whose
-dispatched prompt did not expose `status` remain unaffected. Unsuccessful
-terminals bypass the challenge and change Working to Unknown once.
+If a notice remains unanswered, the harness accepts the final rather than
+scheduling another inference. The separate two-challenge limit per unresolved
+phase still bounds retries when the agent keeps reporting Working. Entering
+Working starts a new budget. An accepted Waiting, Done, or Blocked report also
+releases the gate. Escape changes Working to Unknown and leaves Unreported
+unchanged. Agents whose dispatched prompt did not expose `status` remain
+unaffected. Unsuccessful terminals bypass the challenge and change Working to
+Unknown once.
 Current status is runtime-only; durable typed message facts provide projection
 and replay authority. A newly enabled watcher receives only the current snapshot,
 never historical transitions or thresholds.

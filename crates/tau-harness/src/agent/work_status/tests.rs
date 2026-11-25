@@ -119,6 +119,13 @@ fn working_final_gate_has_bounded_escape() {
         "must finish explicitly"
     ));
     for _ in 0..2 {
+        // Correctly repeating the same Working report rearms the reminder,
+        // but does not grant unlimited final retries in this Working epoch.
+        assert!(!report(
+            &mut status,
+            AgentWorkStatusPhase::Working,
+            "must finish explicitly"
+        ));
         let Some(FinalStatusDecision::Challenge(challenge)) =
             status.decide_final(final_input(true, true))
         else {
@@ -131,6 +138,7 @@ fn working_final_gate_has_bounded_escape() {
             }
         );
         status.record_final_challenge(&challenge);
+        status.record_reminder_delivery();
     }
     assert_eq!(
         status.decide_final(final_input(true, true)),
@@ -156,7 +164,7 @@ fn unreported_final_gate_requires_status_tool_and_no_tool_free_exemption() {
     assert_eq!(status.decide_final(final_input(true, true)), None);
     assert_eq!(status.decide_final(after_work(true, false)), None);
     assert_eq!(status.decide_final(after_work(false, true)), None);
-    for _ in 0..2 {
+    {
         let Some(FinalStatusDecision::Challenge(challenge)) =
             status.decide_final(after_work(true, true))
         else {
@@ -164,6 +172,7 @@ fn unreported_final_gate_requires_status_tool_and_no_tool_free_exemption() {
         };
         assert_eq!(challenge, FinalStatusChallenge::Unreported);
         status.record_final_challenge(&challenge);
+        status.record_reminder_delivery();
     }
     assert_eq!(
         status.decide_final(after_work(true, true)),
@@ -177,7 +186,7 @@ fn unreported_final_gate_requires_status_tool_and_no_tool_free_exemption() {
 #[test]
 fn working_epoch_resets_unreported_final_challenge_budget() {
     let mut status = WorkStatus::default();
-    for _ in 0..2 {
+    {
         let Some(FinalStatusDecision::Challenge(challenge)) =
             status.decide_final(FinalStatusInput {
                 known_tool_free_turn: false,
@@ -187,6 +196,7 @@ fn working_epoch_resets_unreported_final_challenge_budget() {
             panic!("Unreported final must be challenged");
         };
         status.record_final_challenge(&challenge);
+        status.record_reminder_delivery();
     }
     assert!(report(
         &mut status,
@@ -194,13 +204,24 @@ fn working_epoch_resets_unreported_final_challenge_budget() {
         "new working epoch"
     ));
     for _ in 0..2 {
+        assert!(!report(
+            &mut status,
+            AgentWorkStatusPhase::Working,
+            "new working epoch"
+        ));
         let Some(FinalStatusDecision::Challenge(challenge)) =
             status.decide_final(final_input(true, true))
         else {
             panic!("Working final must receive a fresh challenge budget");
         };
         status.record_final_challenge(&challenge);
+        status.record_reminder_delivery();
     }
+    assert!(!report(
+        &mut status,
+        AgentWorkStatusPhase::Working,
+        "new working epoch"
+    ));
     assert_eq!(
         status.decide_final(final_input(true, true)),
         Some(FinalStatusDecision::Accept)
