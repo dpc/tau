@@ -1104,7 +1104,7 @@ fn watch_chain_provider_status_turn_does_not_fan_out_final_response() {
 fn status_reminder_uses_approved_wording() {
     assert_eq!(
         STATUS_REMINDER,
-        "Put the `tau-status` trailer line in a response or call `status` to reflect your current state."
+        "Reminder: Promptly, in parallel to your work, update your `status`."
     );
 }
 

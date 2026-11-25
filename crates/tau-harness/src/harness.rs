@@ -133,7 +133,8 @@ use crate::{
 };
 
 /// Model-visible reminder to report work status.
-pub(crate) const STATUS_REMINDER: &str = "Put the `tau-status` trailer line in a response or call `status` to reflect your current state.";
+pub(crate) const STATUS_REMINDER: &str =
+    "Reminder: Promptly, in parallel to your work, update your `status`.";
 
 /// Diagnostic-only lag that indicates a component is pathologically behind.
 const LIVE_EGRESS_LAG_WARNING_POSITIONS: u64 = 10_000;
