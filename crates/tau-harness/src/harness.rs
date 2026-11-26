@@ -2408,6 +2408,10 @@ pub(crate) enum BackgroundCompletionPromptMode {
     /// Publish the durable terminal without a generic completion prompt.
     /// Dedicated control flows may deliver and consume it separately.
     DoNotQueue,
+    /// Restore the wait receipt without acquiring a live notification target.
+    /// Restart repair reports the interruption through a separate session
+    /// notice.
+    RestoreWaitOnly,
 }
 
 /// Candidate canonical terminal identity retained until one terminal commits.

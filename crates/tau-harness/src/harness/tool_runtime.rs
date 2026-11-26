@@ -781,6 +781,7 @@ impl Harness {
         if !matches!(
             completion_prompt_mode,
             BackgroundCompletionPromptMode::DoNotQueue
+                | BackgroundCompletionPromptMode::RestoreWaitOnly
         ) && self
             .tool_routing
             .tool_runtime
@@ -789,7 +790,12 @@ impl Harness {
         {
             self.record_wait_exact_all_notice_blocked(call_id);
         }
-        if !consumed {
+        if !consumed
+            && !matches!(
+                completion_prompt_mode,
+                BackgroundCompletionPromptMode::RestoreWaitOnly
+            )
+        {
             self.tool_routing
                 .tool_runtime
                 .background_completion_targets
@@ -825,7 +831,8 @@ impl Harness {
                     self.queue_passive_background_completion_prompt(cid, call_id);
                 }
             }
-            BackgroundCompletionPromptMode::DoNotQueue => {}
+            BackgroundCompletionPromptMode::DoNotQueue
+            | BackgroundCompletionPromptMode::RestoreWaitOnly => {}
         }
         self.clear_tool_call_tracking(call_id.as_str());
         // Recording the terminal can synchronously satisfy a wait before this

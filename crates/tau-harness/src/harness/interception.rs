@@ -31,6 +31,7 @@ use tau_proto::{
 
 use super::gated_final::GatedFinalDisposition;
 use super::prompt_materialization_timing::PromptMaterializationTiming;
+use super::prompt_runtime_state::UncertainInferenceTerminal;
 use super::start_coordinator::StartPhaseOwner;
 use crate::debug_log::DebugEventSensitivity;
 use crate::harness::compaction_runtime_state::ManualCompactionRequestKey;
@@ -2291,6 +2292,18 @@ impl Harness {
                         AgentPublishCompletion::UncertainSupersession { .. }
                     )
             );
+        let resume_interrupted = matches!(
+            &completion,
+            AgentPublishCompletion::ToolTerminal { .. }
+                | AgentPublishCompletion::UncertainSupersession { .. }
+        ) && self
+            .prompt_coordination
+            .prompt_runtime
+            .pending_uncertain_supersessions
+            .get(cid)
+            .is_some_and(|pending| {
+                matches!(pending.terminal, UncertainInferenceTerminal::Interrupted(_))
+            });
         self.commit_event(
             source,
             &PeerPublicationContext {
@@ -2325,6 +2338,12 @@ impl Harness {
             },
         );
         self.drain_deferred_publishes();
+        // Retrying a tool terminal can release the last blocker, and retrying
+        // the interrupted terminal itself can leave a successor ready to run.
+        if resume_interrupted {
+            self.try_publish_ready_uncertain_supersession(cid);
+            self.drain_publish_idle_dispatches();
+        }
     }
 
     /// Rewrite queued canonical model state to an empty snapshot after its

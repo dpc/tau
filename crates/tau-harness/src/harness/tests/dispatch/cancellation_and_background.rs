@@ -13,6 +13,171 @@ fn completion_receipt_matches(value: &CborValue, call: &str, outcome: &str) -> b
         && cbor_map_text(value, "outcome") == Some(outcome)
 }
 
+/// A crash can interrupt both a background tool and the inference following
+/// its placeholder. Repair the tool before retrying inference with queued
+/// input.
+#[test]
+fn repaired_background_tool_allows_interrupted_inference_to_resume() {
+    assert_repaired_background_tool_allows_resume(RepairAdmission::Immediate);
+}
+
+#[test]
+fn retained_background_repair_allows_interrupted_inference_to_resume_on_commit() {
+    assert_repaired_background_tool_allows_resume(RepairAdmission::CapacityWake);
+}
+
+#[test]
+fn extension_frame_retry_before_capacity_wake_resumes_interrupted_inference() {
+    assert_repaired_background_tool_allows_resume(RepairAdmission::ExtensionFrame);
+}
+
+#[derive(Clone, Copy)]
+enum RepairAdmission {
+    Immediate,
+    CapacityWake,
+    ExtensionFrame,
+}
+
+fn assert_repaired_background_tool_allows_resume(admission: RepairAdmission) {
+    let retain_repair = !matches!(admission, RepairAdmission::Immediate);
+    let (td, mut h) = setup_routed_test_tool_calls_with_background(
+        &["lost-bg"],
+        "slow_bg",
+        Some(tau_proto::BackgroundSupport::Instant),
+    );
+    let state = td.path().join("state");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let interrupted = active_prompt_for(&h, &cid);
+    h.publish_event(
+        Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
+        Event::MessageDelivered(tau_proto::MessageDelivered::new(
+            tau_proto::MessagePublisherId::parse("test-bridge").expect("publisher"),
+            tau_proto::MessageAgentTarget::new(agent.as_str()),
+            tau_proto::MessageFactId::new("queued-work"),
+            tau_proto::MessageParty {
+                stable_id: "external".to_owned(),
+                display_name: None,
+                sender_auth: None,
+                sender_trust: None,
+            },
+            None,
+            "queued before crash",
+        )),
+    );
+    let cut = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("pre-crash journal")
+        .to_vec();
+    h.shutdown().expect("shutdown");
+    drop(h);
+    super::interrupted_inference::install_agent_crash_cut(&state, agent.as_str(), &cut);
+
+    let mut h = echo_harness_with_start_reason_before_session_init(
+        "s1",
+        &state,
+        tau_proto::SessionStartReason::Resume,
+        Box::new(move |h| {
+            if retain_repair {
+                connect_test_tool(h, "repair-interceptor");
+                h.handle_extension_event(
+                    "repair-interceptor",
+                    TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                        selectors: vec![EventSelector::Exact(
+                            tau_proto::EventName::TOOL_BACKGROUND_ERROR,
+                        )],
+                        priority: InterceptionPriority::new(0),
+                    })),
+                )
+                .expect("intercept restart repair");
+            }
+        }),
+    )
+    .expect("resume interrupted inference");
+    if retain_repair {
+        reject_next_semantic_admission(&h);
+        h.handle_extension_event(
+            "repair-interceptor",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                action: InterceptAction::Pass(None),
+            })),
+        )
+        .expect("reject repair admission");
+        assert_eq!(
+            durable_background_outcome_counts(&h, &agent, "lost-bg"),
+            (0, 0)
+        );
+        assert!(!event_log_contains_any_source(&h, |event| matches!(
+            event,
+            Event::AgentPromptCreated(_) | Event::ProviderResponseFinished(_)
+        )));
+        if matches!(admission, RepairAdmission::ExtensionFrame) {
+            h.handle_extension_event(
+                "repair-interceptor",
+                TestProtocolItem::Message(TestMessage::Subscribe(Subscribe {
+                    historical_selectors: vec![],
+                    live_selectors: vec![],
+                })),
+            )
+            .expect("retry repair on extension traffic");
+            assert!(
+                event_log_contains_any_source(&h, |event| matches!(
+                    event, Event::AgentPromptCreated(prompt) if prompt.agent_prompt_id != interrupted
+                )),
+                "the extension frame alone must dispatch the successor"
+            );
+        }
+        h.handle_publication_capacity_ready();
+    }
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("records");
+    assert_eq!(
+        durable_background_outcome_counts(&h, &agent, "lost-bg"),
+        (0, 1)
+    );
+    let recovered = records.iter().filter(|record| {
+        matches!(&record.event, Event::ProviderResponseFinished(response)
+            if response.agent_prompt_id == interrupted && response.interrupted_retry)
+    });
+    assert_eq!(
+        recovered.count(),
+        1,
+        "the committed repair must release the interrupted inference"
+    );
+    assert_eq!(
+        event_log_events(&h)
+            .iter()
+            .filter(|event| matches!(event, Event::AgentPromptCreated(_)))
+            .count(),
+        1
+    );
+    let successor = read_nth_prompt_created(&h, 0);
+    assert_ne!(successor.agent_prompt_id, interrupted);
+    assert_eq!(
+        serde_json::to_string(&successor.context)
+            .expect("successor context")
+            .matches("queued before crash")
+            .count(),
+        1
+    );
+    h.handle_provider_response_finished(provider_tool_response(
+        &successor,
+        "wait-lost",
+        "wait",
+        CborValue::Map(vec![("tool_call_id".into(), "lost-bg".into())]),
+    ))
+    .expect("wait for repaired call");
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolResult(result) if result.call_id.as_str() == "wait-lost"
+        && completion_receipt_matches(&result.result, "lost-bg", "error"))));
+    h.shutdown().expect("shutdown");
+}
+
 /// An accepted producer cancellation needs no observed harness request. Its
 /// typed outcome and available diagnostics survive live and cold exact/plural
 /// waits without deriving cancellation from prose or inventing causal evidence.

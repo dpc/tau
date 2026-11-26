@@ -1514,7 +1514,7 @@ impl Harness {
                     .insert(
                         call.call_id.clone(),
                         PendingBackgroundCompletion {
-                            mode: BackgroundCompletionPromptMode::DoNotQueue,
+                            mode: BackgroundCompletionPromptMode::RestoreWaitOnly,
                             terminal,
                             terminal_kind: PendingBackgroundTerminalKind::Error(
                                 BackgroundErrorOutcome::Error,
