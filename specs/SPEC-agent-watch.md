@@ -134,8 +134,11 @@ trigger readiness and wait interruption; they do not turn a status report into a
 mechanical suspension. Replay never recreates watch topology or refans a watch
 notification.
 Tool guidance asks agents to report meaningful user-level work rather than
-routine progress or label-only changes. The injected reminder asks agents to
-update their `status` promptly and in parallel with their work. Agents
+routine progress or label-only changes. If the `status` tool is available, the
+initial prompt tells agents to set `working` on a response trailer line when
+they start a task and update their status again before they finish or in their
+final response.
+Tau injects the message “Reminder: Stale `status` detected.” Agents
 that use the tool should call it in parallel with other calls whenever
 possible. The model-visible `task_name` argument asks for a label that makes
 sense on its own, rather than just an opaque identifier or task/ticket number.

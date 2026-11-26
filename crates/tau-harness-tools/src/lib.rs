@@ -243,6 +243,17 @@ impl InternalToolHandler for BuiltinTools {
         })
     }
 
+    fn tool_prompt_fragment(
+        &self,
+        internal_tool_name: &ToolName,
+    ) -> Option<tau_proto::PromptFragment> {
+        (internal_tool_name.as_str() == STATUS_TOOL_NAME).then(|| tau_proto::PromptFragment::new(
+            STATUS_TOOL_NAME,
+            tau_proto::PromptPriority::new(0),
+            "While starting a task update your status to `working` using response trailer line. Set it again before finishing, or in your final response.",
+        ))
+    }
+
     fn handles(&self, internal_tool_name: &ToolName) -> bool {
         matches!(
             internal_tool_name.as_str(),

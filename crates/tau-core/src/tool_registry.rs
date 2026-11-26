@@ -178,14 +178,13 @@ impl ToolRegistry {
         connection_id: &ConnectionId,
         tool: ToolSpec,
     ) -> RegisterToolReport {
-        self.register_provider(
+        self.register_internal_with_metadata(
             connection_id,
             ToolRegistration {
                 tool,
                 tool_group: None,
                 prompt_fragment: None,
             },
-            ToolProviderKind::Internal,
         )
     }
 
@@ -196,15 +195,24 @@ impl ToolRegistry {
         tool: ToolSpec,
         tool_group: tau_proto::ToolGroup,
     ) -> RegisterToolReport {
-        self.register_provider(
+        self.register_internal_with_metadata(
             connection_id,
             ToolRegistration {
                 tool,
                 tool_group: Some(tool_group),
                 prompt_fragment: None,
             },
-            ToolProviderKind::Internal,
         )
+    }
+
+    /// Registers a harness-owned tool with its policy group and prompt
+    /// guidance.
+    pub fn register_internal_with_metadata(
+        &mut self,
+        connection_id: &ConnectionId,
+        registration: ToolRegistration,
+    ) -> RegisterToolReport {
+        self.register_provider(connection_id, registration, ToolProviderKind::Internal)
     }
 
     /// Registers one tool for a live provider connection, including any prompt

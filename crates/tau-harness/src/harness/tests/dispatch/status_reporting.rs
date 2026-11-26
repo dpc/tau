@@ -1102,10 +1102,7 @@ fn watch_chain_provider_status_turn_does_not_fan_out_final_response() {
 /// Both reminder paths use the same phase-neutral wording.
 #[test]
 fn status_reminder_uses_approved_wording() {
-    assert_eq!(
-        STATUS_REMINDER,
-        "Reminder: Promptly, in parallel to your work, update your `status`."
-    );
+    assert_eq!(STATUS_REMINDER, "Reminder: Stale `status` detected.");
 }
 
 /// Count delivered notices, not provisional obligations or copies of prior

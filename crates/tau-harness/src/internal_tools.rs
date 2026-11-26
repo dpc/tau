@@ -32,6 +32,14 @@ pub trait InternalToolHandler: Send + Sync {
         None
     }
 
+    /// Optional prompt guidance shown only when this tool is available.
+    fn tool_prompt_fragment(
+        &self,
+        _internal_tool_name: &ToolName,
+    ) -> Option<tau_proto::PromptFragment> {
+        None
+    }
+
     /// Return true when this handler owns `internal_tool_name`.
     fn handles(&self, internal_tool_name: &ToolName) -> bool;
 
@@ -1545,12 +1553,16 @@ impl Harness {
         handlers.retain(|handler| !handler.handles(&reserved_name));
         handlers.insert(0, crate::self_info_tool::handler());
         self.tool_routing.internal_tool_handlers = handlers;
-        let handlers = self.tool_routing.internal_tool_handlers.clone();
-        let mut host = InternalToolHost::new(self);
-        for handler in handlers {
+        for handler in &self.tool_routing.internal_tool_handlers {
             for spec in handler.tool_specs() {
-                let group = handler.tool_group(&spec.name);
-                host.register_internal_tool(spec, group);
+                self.tool_routing.registry.register_internal_with_metadata(
+                    crate::harness::harness_connection_id(),
+                    tau_core::ToolRegistration {
+                        tool_group: handler.tool_group(&spec.name),
+                        prompt_fragment: handler.tool_prompt_fragment(&spec.name),
+                        tool: spec,
+                    },
+                );
             }
         }
     }

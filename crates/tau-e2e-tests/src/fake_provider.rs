@@ -34,7 +34,8 @@ use crate::scenario::{
 const MAX_TURNS: usize = 8;
 const MAX_SCENARIO_BYTES: usize = 16 * 1024;
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
-const STATUS_REMINDER: &str = "Reminder: Promptly, in parallel to your work, update your `status`.";
+const STATUS_REMINDER: &str = "Reminder: Stale `status` detected.";
+const STATUS_GUIDANCE: &str = "While starting a task update your status to `working` using response trailer line. Set it again before finishing, or in your final response.";
 const MAX_DELTAS: usize = 8;
 const MAX_AGENT_START_PAIRS: usize = 2;
 
@@ -1350,6 +1351,19 @@ impl FakeState {
         let Some(turn) = turn else {
             return Err(self.mismatch(index, "unexpected prompt after scenario consumption"));
         };
+        if index == 0 {
+            let status_visible = prompt
+                .tools
+                .iter()
+                .any(|tool| tool.name.as_str() == "status");
+            if prompt.system_prompt.matches(STATUS_GUIDANCE).count() != usize::from(status_visible)
+            {
+                return Err(self.mismatch(
+                    index,
+                    "status instructions do not match the initial tool surface",
+                ));
+            }
+        }
         if prompt.model.provider.as_str() != "fake"
             || prompt.model.model.as_str() != "test"
             || !prompt.operation.is_inference()
