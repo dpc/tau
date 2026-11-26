@@ -6,6 +6,7 @@ use tau_proto::{
 };
 
 use super::project_agent_chat;
+use crate::agent_responses::project_agent_responses;
 
 fn record(seq: u64, event: Event) -> PersistedAgentEvent {
     record_at(
@@ -132,6 +133,19 @@ fn response_with_originator(
 #[test]
 fn selected_branch_projects_only_human_conversation() {
     let agent_id = tau_proto::AgentId::parse("chat-agent").expect("agent id");
+    let Event::ProviderResponseFinished(mut tool_only) = response(&agent_id, "prompt-tool", "")
+    else {
+        unreachable!();
+    };
+    tool_only.output_items = vec![ContextItem::ToolCall(tau_proto::ToolCallItem {
+        call_id: "chat-test-tool".into(),
+        name: tau_proto::ToolName::new("shell"),
+        tool_type: tau_proto::ToolType::Function,
+        arguments: tau_proto::CborValue::Null,
+        raw_arguments_json: None,
+        responses_envelope: None,
+    })];
+    tool_only.stop_reason = ProviderStopReason::ToolCalls;
     let records = vec![
         record(
             0,
@@ -188,6 +202,7 @@ fn selected_branch_projects_only_human_conversation() {
             ),
         ),
         record(7, response(&agent_id, "prompt-2", "replacement answer")),
+        record(8, Event::ProviderResponseFinished(tool_only)),
     ];
 
     let chat = project_agent_chat(&agent_id, &records).expect("chat projection");
@@ -208,12 +223,17 @@ fn selected_branch_projects_only_human_conversation() {
     assert!(!chat.to_markdown().contains("private thought"));
     assert!(!chat.to_markdown().contains("hidden response"));
     assert_eq!(chat.response_relative(0), Some("replacement answer"));
+
+    let replies = project_agent_responses(&agent_id, &records).expect("reply projection");
+    assert_eq!(
+        replies.newest_first().collect::<Vec<_>>(),
+        [(7, "replacement answer"), (6, "hidden response")]
+    );
 }
 
-/// Reverse response indexing is stable for `:prompt respond N`: zero is newest,
-/// one is the previous assistant response, and out-of-range values fail closed.
+/// The human conversation projection indexes assistant responses newest first.
 #[test]
-fn response_relative_indexes_from_newest() {
+fn human_chat_indexes_responses_from_newest() {
     let agent_id = tau_proto::AgentId::parse("chat-agent").expect("agent id");
     let records = vec![
         record(

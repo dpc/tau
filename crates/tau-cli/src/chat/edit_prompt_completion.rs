@@ -1,5 +1,5 @@
-//! Response previews for `:prompt respond`, backed by the editor's durable chat
-//! projection.
+//! Response previews backed by the same durable replies as the editor and
+//! clipboard.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tau_cli_term::{ArgCompleter, CompletionItem, TermHandle};
 use tau_proto::AgentId;
-use tau_session_inspect::AgentChat;
+use tau_session_inspect::AgentResponses;
 use tau_term_screen::truncate_to_width;
 
 use super::InputRoutingState;
@@ -50,13 +50,16 @@ impl ResponseSelector {
 
     /// Resolves the selector without rebinding a completed response to a
     /// different occurrence.
-    pub(super) fn resolve<'a>(&self, chat: &'a AgentChat) -> Result<&'a str, String> {
+    pub(super) fn resolve<'a>(&self, replies: &'a AgentResponses) -> Result<&'a str, String> {
         match self {
-            Self::Relative(index) => chat
-                .response_relative(*index)
+            Self::Relative(index) => replies
+                .newest_first()
+                .nth(*index)
+                .map(|(_, text)| text)
                 .ok_or_else(|| format!("response index {index} is out of range")),
-            Self::Durable { agent_id, seq } if agent_id == &chat.agent_id => chat
-                .response_by_seq(*seq)
+            Self::Durable { agent_id, seq } if agent_id == &replies.agent_id => replies
+                .newest_first()
+                .find_map(|(candidate, text)| (*seq == candidate).then_some(text))
                 .ok_or_else(|| format!("response {agent_id}/{seq} is not on the selected branch")),
             Self::Durable { agent_id, seq } => Err(format!(
                 "response {agent_id}/{seq} belongs to a different agent"
@@ -221,8 +224,8 @@ fn load_previews(
         {
             continue;
         }
-        let items = tau_session_inspect::load_agent_chat(agents_dir, &request.agent_id)
-            .map_or_else(|_| Vec::new(), |chat| completion_items(&chat));
+        let items = tau_session_inspect::load_agent_responses(agents_dir, &request.agent_id)
+            .map_or_else(|_| Vec::new(), |replies| completion_items(&replies));
         let mut menu = menu.lock().expect("edit-prompt menu");
         if menu.request.as_ref() == Some(&request) {
             menu.items = Some(items);
@@ -234,9 +237,10 @@ fn load_previews(
 }
 
 /// Builds one inline preview per response without changing the editor's text.
-fn completion_items(chat: &AgentChat) -> Vec<CompletionItem> {
-    let agent_label = truncate_to_width(chat.agent_id.as_str(), MAX_AGENT_LABEL_WIDTH);
-    chat.responses_newest_first()
+fn completion_items(replies: &AgentResponses) -> Vec<CompletionItem> {
+    let agent_label = truncate_to_width(replies.agent_id.as_str(), MAX_AGENT_LABEL_WIDTH);
+    replies
+        .newest_first()
         .map(|(seq, response)| {
             let response = response.trim_start();
             let end = response.floor_char_boundary(MAX_PREVIEW_BYTES);
@@ -247,7 +251,7 @@ fn completion_items(chat: &AgentChat) -> Vec<CompletionItem> {
             if end < response.len() {
                 preview.push('…');
             }
-            CompletionItem::new(format!("{}/{seq}", chat.agent_id), preview)
+            CompletionItem::new(format!("{}/{seq}", replies.agent_id), preview)
                 .with_label(format!("{agent_label}/{seq}"))
         })
         .collect()

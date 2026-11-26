@@ -37,6 +37,7 @@ use std::io::BufReader;
 use std::io::{self, BufWriter, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -4430,7 +4431,7 @@ impl<'a> TerminalInputSession<'a> {
     /// Loads the selected durable conversation and opens the existing external
     /// prompt editor with its exact Markdown projection below the marker.
     fn edit_prompt_chat(&mut self) -> Result<(), CliError> {
-        let Some(chat) = self.load_selected_agent_chat() else {
+        let Some(chat) = self.load_selected_history(tau_session_inspect::load_agent_chat) else {
             return Ok(());
         };
         self.term
@@ -4447,8 +4448,8 @@ impl<'a> TerminalInputSession<'a> {
                 .command_feedback(&format!("usage: {command} [response_rel_idx|agent_id/seq]"));
             return None;
         };
-        let chat = self.load_selected_agent_chat()?;
-        match selector.resolve(&chat) {
+        let replies = self.load_selected_history(tau_session_inspect::load_agent_responses)?;
+        match selector.resolve(&replies) {
             Ok(response) => Some(response.to_owned()),
             Err(error) => {
                 self.output.command_feedback(&format!("{command}: {error}"));
@@ -4459,7 +4460,10 @@ impl<'a> TerminalInputSession<'a> {
 
     /// Loads the current durable journal without substituting retained UI
     /// fragments when no exact full-history source exists.
-    fn load_selected_agent_chat(&self) -> Option<tau_session_inspect::AgentChat> {
+    fn load_selected_history<T>(
+        &self,
+        load: impl FnOnce(&Path, &tau_proto::AgentId) -> Result<T, tau_session_inspect::InspectError>,
+    ) -> Option<T> {
         let Some(agent_id) = self.selected_agent_id() else {
             self.output
                 .command_feedback("select an agent before using conversation history");
@@ -4472,8 +4476,8 @@ impl<'a> TerminalInputSession<'a> {
             return None;
         }
         let agents_dir = conversation_agents_dir(&self.ctx.dirs);
-        match tau_session_inspect::load_agent_chat(&agents_dir, &agent_id) {
-            Ok(chat) => Some(chat),
+        match load(&agents_dir, &agent_id) {
+            Ok(history) => Some(history),
             Err(error) => {
                 self.output
                     .command_feedback(&format!("could not load conversation history: {error}"));

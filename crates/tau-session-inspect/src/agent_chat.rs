@@ -138,9 +138,26 @@ impl AgentChatSpeaker {
 
 /// Loads and validates one durable journal, then projects its selected branch.
 pub fn load_agent_chat(agents_dir: &Path, agent_id: &AgentId) -> Result<AgentChat, InspectError> {
-    let snapshot = AgentJournalSnapshot::capture(agents_dir, [agent_id.clone()])?;
-    let records = snapshot.records(agent_id)?.collect::<Result<Vec<_>, _>>()?;
+    let records = load_chat_records(agents_dir, agent_id)?;
     project_agent_chat(agent_id, &records)
+}
+
+/// Reads one validated journal cut for a selected-branch projection.
+pub(crate) fn load_chat_records(
+    agents_dir: &Path,
+    agent_id: &AgentId,
+) -> Result<Vec<tau_core::PersistedAgentEvent>, InspectError> {
+    let snapshot = AgentJournalSnapshot::capture(agents_dir, [agent_id.clone()])?;
+    Ok(snapshot.records(agent_id)?.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// Replays the durable tree that supplies branch membership and ordering.
+pub(crate) fn replay_chat_tree(
+    agent_id: &AgentId,
+    records: &[tau_core::PersistedAgentEvent],
+) -> Result<AgentTree, InspectError> {
+    AgentTree::try_from_events(agent_id.clone(), records)
+        .map_err(|error| InspectError::Trace(AgentTraceError::Projection(error.to_string())))
 }
 
 /// Returns a cheap change hint for the agent's atomically replaced checkpoint.
@@ -161,8 +178,7 @@ fn project_agent_chat(
     agent_id: &AgentId,
     records: &[tau_core::PersistedAgentEvent],
 ) -> Result<AgentChat, InspectError> {
-    let tree = AgentTree::try_from_events(agent_id.clone(), records)
-        .map_err(|error| InspectError::Trace(AgentTraceError::Projection(error.to_string())))?;
+    let tree = replay_chat_tree(agent_id, records)?;
     let mut conversation_nodes = HashMap::new();
     for record in records {
         if let Some((node_id, speaker)) = conversation_node(&tree, record) {
@@ -249,8 +265,8 @@ fn project_entry(
         (AgentEntry::UserInput { items, .. }, AgentChatSpeaker::User) => {
             visible_message_text(items, ContextRole::User)
         }
-        (AgentEntry::AssistantResponse { output_items, .. }, AgentChatSpeaker::Agent) => {
-            visible_message_text(output_items, ContextRole::Assistant)
+        (AgentEntry::AssistantResponse { .. }, AgentChatSpeaker::Agent) => {
+            visible_assistant_text(entry)
         }
         (
             AgentEntry::UserInput { .. }
@@ -268,6 +284,16 @@ fn project_entry(
         text,
         event_seq,
     })
+}
+
+/// Extracts ordinary assistant message text from a replayed response node.
+pub(crate) fn visible_assistant_text(entry: &AgentEntry) -> Option<String> {
+    match entry {
+        AgentEntry::AssistantResponse { output_items, .. } => {
+            visible_message_text(output_items, ContextRole::Assistant)
+        }
+        _ => None,
+    }
 }
 
 /// Concatenates ordinary text parts from messages with the requested role.

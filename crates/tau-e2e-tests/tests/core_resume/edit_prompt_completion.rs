@@ -1,12 +1,13 @@
 use std::fs as path_std_fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use tau_core::AgentJournalSnapshot;
-use tau_e2e_tests::{ScenarioActionV2, ScenarioLaneV2, ScenarioV2};
+use tau_e2e_tests::{ScenarioActionV2, ScenarioLaneV2, ScenarioV2, WatchNotificationV2};
 use tau_proto::{AgentId, Event};
 
 use super::{
@@ -42,26 +43,9 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
     );
     let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
     fixture.install_prompt_template()?;
-    let editor = fixture.artifact_path("capture-editor.sh");
     let captured = fixture.artifact_path("capture-editor.txt");
-    path_std_fs::write(
-        &editor,
-        "#!/bin/sh\nIFS= read -r first_line < \"$1\"\n\
-         if [ \"$first_line\" = 'keep this draft' ]; then\n\
-           printf 'failed editor output\\n' > \"$1\"\n\
-           exit 127\n\
-         fi\n\
-         count=0\n[ ! -f \"$EDIT_CAPTURE.count\" ] || read -r count < \"$EDIT_CAPTURE.count\"\n\
-         count=$((count + 1))\nprintf '%s\\n' \"$count\" > \"$EDIT_CAPTURE.count\"\n\
-         while IFS= read -r line; do printf '%s\\n' \"$line\"; done < \"$1\" > \"$EDIT_CAPTURE\"\n\
-         printf '%s' \"$line\" >> \"$EDIT_CAPTURE\"\n\
-         printf 'editor returned %s\\n' \"$count\" > \"$1\"\n",
-    )?;
-    path_std_fs::set_permissions(&editor, path_std_fs::Permissions::from_mode(0o700))?;
     let mut command = fixture.command(None);
-    command
-        .env("EDITOR", &editor)
-        .env("EDIT_CAPTURE", &captured);
+    install_capture_editor(&fixture, &captured, &mut command)?;
     let mut term = PtyProcess::spawn(command, false, None)?;
     let deadline = Instant::now() + DEADLINE;
     let (socket, session_id) = discover_daemon(fixture.runtime_home(), None, deadline)?;
@@ -207,6 +191,145 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
     quit_with_clipboard_fence(term, deadline)?;
     fixture.require_boot_gone(session_id.as_str())?;
     fixture.complete();
+    Ok(())
+}
+
+/// A production-started helper with no human prompts still offers its reply.
+#[test]
+fn prompt_response_selectors_include_delegated_worker_replies()
+-> Result<(), Box<dyn std::error::Error>> {
+    const MAIN_PROMPT: &str = "Start a helper for the prompt selector test.";
+    const WORKER_PROMPT: &str = "Reply with two lines.";
+    const WORKER_REPLY: &str = "Delegated response\nfull second line";
+    const WORKER_PREVIEW: &str = "Delegated response full second line";
+    let scenario = ScenarioV2::new(
+        "delegated-prompt-selector",
+        vec![
+            ScenarioLaneV2 {
+                ctx_id: "selector-main".to_owned(),
+                actions: vec![
+                    ScenarioActionV2::AgentStartCall {
+                        user_text: MAIN_PROMPT.to_owned(),
+                        call_id: "start-selector-worker".into(),
+                        prompt: WORKER_PROMPT.to_owned(),
+                        role: "deterministic-worker".to_owned(),
+                    },
+                    ScenarioActionV2::AgentStartResult {
+                        user_text: MAIN_PROMPT.to_owned(),
+                        call_id: "start-selector-worker".into(),
+                        response: "Started helper.".to_owned(),
+                    },
+                    ScenarioActionV2::WatchNotifications {
+                        notifications: vec![WatchNotificationV2::Response {
+                            content: WORKER_REPLY.to_owned(),
+                        }],
+                        response: "Helper finished.".to_owned(),
+                    },
+                ],
+            },
+            ScenarioLaneV2 {
+                ctx_id: "selector-worker".to_owned(),
+                actions: vec![ScenarioActionV2::Text {
+                    user_text: WORKER_PROMPT.to_owned(),
+                    response: WORKER_REPLY.to_owned(),
+                }],
+            },
+        ],
+    );
+    let fixture = GateFixture::new_multi_agent(&scenario, Path::new(FAKE_PROVIDER))?;
+    let captured = fixture.artifact_path("capture-editor.txt");
+    let mut command = fixture.command(None);
+    install_capture_editor(&fixture, &captured, &mut command)?;
+    let mut term = PtyProcess::spawn(command, false, None)?;
+    term.resize(TerminalSize {
+        rows: 24,
+        cols: 120,
+    })?;
+    let deadline = Instant::now() + DEADLINE;
+    let (socket, session_id) = discover_daemon(fixture.runtime_home(), None, deadline)?;
+    let mut observer = SideObserver::connect(
+        &socket,
+        &session_id,
+        fixture.artifact_path("delegated-selectors-observer.json"),
+        deadline,
+    )?;
+    observer.wait_for_extension("e2e-fake-provider", deadline)?;
+    observer.create_main(&session_id, "selector-main", MAIN_PROMPT)?;
+    let observed = observer.recv_until(deadline, |observed| {
+        !observed.replay && provider_finished_contains(&observed.event, WORKER_REPLY)
+    })?;
+    let Event::ProviderResponseFinished(response) = observed.event else {
+        unreachable!();
+    };
+    assert!(matches!(
+        response.originator,
+        tau_proto::PromptOriginator::Extension { ref name, .. } if name.as_str() == "__harness__"
+    ));
+    let worker = response.agent_id;
+    let agents_dir = fixture.tau_state().join("agents");
+    let seq = wait_for_checkpoint(&agents_dir, &worker, WORKER_REPLY, deadline)?;
+    let selector = format!("{worker}/{seq}");
+    let before_switch = term.read_generation()?;
+    term.send_line(&format!(":agent switch {worker}"))?;
+    term.wait_for_frame_after(before_switch, deadline, |frame| {
+        frame.contains("This active-auto agent is idle.")
+            && frame.contains(&format!("💤 @{worker}"))
+    })?;
+
+    term.send_text(":prompt respond ")?;
+    term.wait_for(WORKER_PREVIEW, deadline)?;
+    term.send_text("\t\r")?;
+    term.wait_for(&format!(":prompt respond {selector}"), deadline)?;
+    let before_editor = term.raw()?.len();
+    term.send_line("")?;
+    term.wait_for("editor returned 1", deadline)?;
+    assert_quoted_response(&captured, WORKER_REPLY)?;
+    let seed = path_std_fs::read(&captured)?;
+    term.wait_for_raw_after(before_editor, deadline, |raw| {
+        raw.windows(b"\x1b[?5522$p".len())
+            .any(|bytes| bytes == b"\x1b[?5522$p")
+            .then_some(())
+    })?;
+    term.send_text("\x1b[?5522;1$y")?;
+    term.send_clear_prompt_key()?;
+
+    assert_prompt_clipboard(&mut term, Some(""), &seed, deadline)?;
+    assert_prompt_clipboard(&mut term, Some(" 0"), &seed, deadline)?;
+    term.send_text(":prompt export clipboard 0")?;
+    term.wait_for(WORKER_PREVIEW, deadline)?;
+    term.send_text("\t\r")?;
+    term.wait_for(&format!(":prompt export clipboard {selector}"), deadline)?;
+    assert_prompt_clipboard(&mut term, None, &seed, deadline)?;
+
+    drop(observer);
+    quit_with_clipboard_fence(term, deadline)?;
+    fixture.require_boot_gone(session_id.as_str())?;
+    fixture.complete();
+    Ok(())
+}
+
+/// Installs an editor which captures its input and marks each successful edit.
+fn install_capture_editor(
+    fixture: &GateFixture,
+    captured: &Path,
+    command: &mut Command,
+) -> Result<(), std::io::Error> {
+    let editor = fixture.artifact_path("capture-editor.sh");
+    path_std_fs::write(
+        &editor,
+        "#!/bin/sh\nIFS= read -r first_line < \"$1\"\n\
+         if [ \"$first_line\" = 'keep this draft' ]; then\n\
+           printf 'failed editor output\\n' > \"$1\"\n\
+           exit 127\n\
+         fi\n\
+         count=0\n[ ! -f \"$EDIT_CAPTURE.count\" ] || read -r count < \"$EDIT_CAPTURE.count\"\n\
+         count=$((count + 1))\nprintf '%s\\n' \"$count\" > \"$EDIT_CAPTURE.count\"\n\
+         while IFS= read -r line; do printf '%s\\n' \"$line\"; done < \"$1\" > \"$EDIT_CAPTURE\"\n\
+         printf '%s' \"$line\" >> \"$EDIT_CAPTURE\"\n\
+         printf 'editor returned %s\\n' \"$count\" > \"$1\"\n",
+    )?;
+    path_std_fs::set_permissions(&editor, path_std_fs::Permissions::from_mode(0o700))?;
+    command.env("EDITOR", &editor).env("EDIT_CAPTURE", captured);
     Ok(())
 }
 

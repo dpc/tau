@@ -4,6 +4,7 @@
 //! dependency on the harness daemon, keeping inspection dependency-light.
 
 mod agent_chat;
+mod agent_responses;
 mod agent_trace;
 mod cache;
 mod lossless_json;
@@ -13,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 pub use agent_chat::*;
+pub use agent_responses::*;
 pub use agent_trace::*;
 pub use cache::*;
 pub use session_stats::*;
