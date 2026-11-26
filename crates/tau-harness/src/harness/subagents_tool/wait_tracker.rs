@@ -516,23 +516,6 @@ impl WaitTracker {
         self.input_wait_timeout_bounds
     }
 
-    /// Return owners that currently have at least one installed, unclaimed
-    /// wait.
-    pub(super) fn installed_wait_owners(&self) -> HashSet<AgentId> {
-        self.waiters
-            .values()
-            .map(|wait| wait.owner.clone())
-            .chain(
-                self.exact_all_waits
-                    .values()
-                    .map(|wait| wait.request.owner.clone()),
-            )
-            .chain(self.any_waiters.keys().cloned())
-            .chain(self.input_waiters.keys().cloned())
-            .chain(self.claimed_waits.keys().cloned())
-            .collect()
-    }
-
     /// Whether any installed or settling wait masks this owner's nonterminal
     /// tool-output wakes.
     pub(super) fn suppresses_tool_updates(&self, owner: &AgentId) -> bool {
@@ -1715,13 +1698,6 @@ impl WaitTracker {
     }
 
     /// Collect display IDs with retained output, including older generations
-    /// reserved by plural waits or released back into the completion FIFO.
-    pub(super) fn retained_completion_call_ids(&self) -> HashSet<ToolCallId> {
-        self.retained_completions()
-            .map(|(_, call_id)| call_id.clone())
-            .collect()
-    }
-
     /// Enumerate retained completion IDs by owner, independent of notice
     /// routing.
     pub(super) fn retained_completion_call_ids_for_owner<'a>(
@@ -1734,7 +1710,7 @@ impl WaitTracker {
 
     /// Enumerate all retained generations, including reserved and released
     /// output.
-    fn retained_completions(&self) -> impl Iterator<Item = (&AgentId, &ToolCallId)> {
+    pub(super) fn retained_completions(&self) -> impl Iterator<Item = (&AgentId, &ToolCallId)> {
         self.completed_membership
             .keys()
             .filter_map(|call_id| self.call_owners.get(call_id).map(|owner| (owner, call_id)))

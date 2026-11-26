@@ -1302,7 +1302,7 @@ impl Harness {
                     display,
                 };
                 if let Some(call_ref) = self.persisted_tool_call_ref(&cid, &call.call_id) {
-                    self.record_wait_tool_call_ref(call.call_id.clone(), call_ref);
+                    self.record_wait_tool_call_ref(&cid, call.call_id.clone(), call_ref);
                 }
                 self.publish_terminal_tool_error_with_cause(
                     Some(&cid),
@@ -1372,16 +1372,16 @@ impl Harness {
             for state in self.restored_background_tool_states_for_agent(&cid) {
                 let call = state.placeholder;
                 let call_id = call.call_id.clone();
-                self.tool_routing
-                    .tool_runtime
-                    .tool_agents
-                    .insert(call_id.clone(), cid.clone());
                 if let Some(call_ref) = state.call_ref {
-                    self.record_wait_tool_call_ref(call_id.clone(), call_ref);
+                    self.record_wait_tool_call_ref(&cid, call_id.clone(), call_ref);
                 }
                 match state.completion {
                     Some(tau_core::BackgroundToolCompletion::Result(result)) => {
-                        self.record_wait_background_result(result, state.terminal_observation);
+                        self.record_wait_background_result(
+                            &cid,
+                            result,
+                            state.terminal_observation,
+                        );
                     }
                     Some(tau_core::BackgroundToolCompletion::Error(error)) => {
                         if error.restart_repair
@@ -1394,19 +1394,24 @@ impl Harness {
                         }
                         let outcome = error.outcome;
                         self.record_wait_background_error(
+                            &cid,
                             error,
                             state.terminal_observation,
                             outcome,
                         );
                     }
                     None => {
+                        self.tool_routing
+                            .tool_runtime
+                            .tool_agents
+                            .insert(call_id.clone(), cid.clone());
                         if !self.is_pending_manual_compaction_call(&call_id) {
                             self.publish_restored_background_repair(&cid, call);
                         }
                         continue;
                     }
                 }
-                self.clear_tool_call_tracking(call_id.as_str());
+                self.remember_completed_tool_call(call_id.as_str(), Some(&cid));
             }
         }
     }

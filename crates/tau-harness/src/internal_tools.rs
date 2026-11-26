@@ -1011,7 +1011,7 @@ impl<'a> InternalToolHost<'a> {
         #[cfg(test)]
         record_internal_tool_dispatch_work(|work| work.argument_clones += 1);
         let call = AgentToolCall {
-            call_ref: self.harness.wait_tool_call_ref(&started.call_id),
+            call_ref: self.harness.wait_tool_call_ref(&cid, &started.call_id),
             id: started.call_id.clone(),
             name: internal_name,
             tool_type,
@@ -1045,7 +1045,7 @@ impl<'a> InternalToolHost<'a> {
         #[cfg(test)]
         record_internal_tool_dispatch_work(|work| work.argument_clones += 1);
         let call = AgentToolCall {
-            call_ref: self.harness.wait_tool_call_ref(&started.call_id),
+            call_ref: self.harness.wait_tool_call_ref(&cid, &started.call_id),
             id: started.call_id.clone(),
             name: internal_name,
             tool_type,

@@ -1242,6 +1242,31 @@ impl Harness {
             .clear_prompt_tool_snapshot(agent_prompt_id);
     }
 
+    /// Retain late-cancellation authority for both live and restored terminals.
+    pub(super) fn remember_completed_tool_call(&mut self, call_id: &str, owner: Option<&AgentId>) {
+        if owner
+            .and_then(|cid| self.agent_runtime.agent_registry.agents.get(cid))
+            .is_some_and(|agent| agent.identity.persistence.is_ephemeral())
+        {
+            self.tool_routing
+                .tool_runtime
+                .completed_ephemeral_tool_calls
+                .insert(call_id.into());
+        }
+        self.tool_routing
+            .tool_runtime
+            .completed_tool_calls
+            .insert(call_id.into());
+        if let Some(owner) = owner {
+            self.tool_routing
+                .tool_runtime
+                .completed_tool_agents
+                .entry(owner.clone())
+                .or_default()
+                .insert(call_id.into());
+        }
+    }
+
     /// Releases the conversation/name/provider mappings for a completed tool
     /// call. Must run *after* the result/error event has been published so
     /// terminal-event enrichment and transcript attribution can still read the
@@ -1270,20 +1295,7 @@ impl Harness {
         if let Some(cid) = &owner {
             self.release_materialized_tool_output(cid);
         }
-        if owner
-            .as_ref()
-            .and_then(|cid| self.agent_runtime.agent_registry.agents.get(cid))
-            .is_some_and(|agent| agent.identity.persistence.is_ephemeral())
-        {
-            self.tool_routing
-                .tool_runtime
-                .completed_ephemeral_tool_calls
-                .insert(call_id.into());
-        }
-        self.tool_routing
-            .tool_runtime
-            .completed_tool_calls
-            .insert(call_id.into());
+        self.remember_completed_tool_call(call_id, owner.as_ref());
         self.tool_routing
             .tool_runtime
             .peer_tool_requests
@@ -1292,12 +1304,6 @@ impl Harness {
             .tool_runtime
             .peer_internal_tool_agents
             .remove(call_id);
-        if let Some(owner) = owner {
-            self.tool_routing
-                .tool_runtime
-                .completed_tool_agents
-                .insert(call_id.into(), owner);
-        }
         self.tool_routing.tool_runtime.tool_agents.remove(call_id);
         self.tool_routing.tool_runtime.pending_tools.remove(call_id);
         self.tool_routing

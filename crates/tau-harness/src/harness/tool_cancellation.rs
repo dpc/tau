@@ -75,14 +75,16 @@ impl Harness {
     ) -> Result<(), String> {
         let runtime = &self.tool_routing.tool_runtime;
         if runtime.tool_agents.get(target) != Some(owner) {
-            return Err(
-                if runtime.completed_tool_agents.get(target) == Some(owner) {
-                    "tool-already-completed"
-                } else {
-                    "unknown-tool-call"
-                }
-                .to_owned(),
-            );
+            return Err(if runtime
+                .completed_tool_agents
+                .get(owner)
+                .is_some_and(|calls| calls.contains(target))
+            {
+                "tool-already-completed"
+            } else {
+                "unknown-tool-call"
+            }
+            .to_owned());
         }
         let tool = runtime
             .pending_tools
@@ -259,8 +261,8 @@ impl Harness {
                 .expect("due schedule exists");
             schedule.deadline = None;
             let cancel_call = schedule.cancel_call;
-            if let (Some(owner), Some(cancel_call), Some(target_call)) =
-                (owner, cancel_call, self.wait_tool_call_ref(&target))
+            if let (Some(owner), Some(cancel_call)) = (owner, cancel_call)
+                && let Some(target_call) = self.wait_tool_call_ref(&owner, &target)
             {
                 let request = tau_proto::ObservationId::random();
                 self.tool_routing

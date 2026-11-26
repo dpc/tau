@@ -2804,7 +2804,13 @@ impl Harness {
                     }
                 }
                 Event::ToolCancelled(_) => {
-                    self.record_wait_tool_cancelled(&HashSet::from([call_id.clone()]), None);
+                    if let Some(cid) = &runtime_cid {
+                        self.record_wait_tool_cancelled(
+                            cid,
+                            &HashSet::from([call_id.clone()]),
+                            None,
+                        );
+                    }
                     self.finish_harness_owned_tool_tracking(call_id);
                 }
                 _ => {}
@@ -2856,7 +2862,11 @@ impl Harness {
                     result,
                 )),
             );
-            self.record_wait_background_result(result.clone(), Some(append_outcome.observation_id));
+            self.record_wait_background_result(
+                &cid,
+                result.clone(),
+                Some(append_outcome.observation_id),
+            );
             let self_compaction_without_progress = self
                 .tool_routing
                 .tool_runtime
@@ -2907,6 +2917,7 @@ impl Harness {
                 self.queue_background_repair_notice(&cid, call_id);
             }
             self.record_wait_background_error(
+                &cid,
                 error.clone(),
                 Some(append_outcome.observation_id),
                 match pending.terminal_kind {
@@ -2932,7 +2943,7 @@ impl Harness {
             .tool_runtime
             .take_wait_settlement_for_terminal(call_id, append_outcome.observation_id)
         {
-            self.commit_exact_all_wait_terminal(call_id);
+            self.commit_exact_all_wait_terminal(&cid, call_id);
             self.append_best_effort_observation(
                 &cid,
                 tau_proto::ObservationId::random(),
@@ -2965,6 +2976,7 @@ impl Harness {
             }
             Event::ToolCancelled(_) => {
                 self.record_wait_tool_cancelled(
+                    &cid,
                     &HashSet::from([call_id.clone()]),
                     Some((call_id, append_outcome.observation_id)),
                 );
@@ -3734,16 +3746,18 @@ impl Harness {
                     },
                     BackgroundCompletionPromptMode::DoNotQueue,
                 );
-                self.consume_wait_background_completion(&call_id);
+
                 if let Some(cid) = self.runtime_agent_id_for_target_agent(Some(
                     pending
                         .request
                         .required_tool_source()
                         .caller_agent_id
                         .as_str(),
-                )) && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
-                {
-                    agent.dispatch.pending_prompts.push_back(prompt);
+                )) {
+                    self.consume_wait_background_completion(&cid, &call_id);
+                    if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
+                        agent.dispatch.pending_prompts.push_back(prompt);
+                    }
                 }
             } else {
                 self.finish_manual_compaction_tool_with_error(
@@ -3812,12 +3826,15 @@ impl Harness {
                         },
                         BackgroundCompletionPromptMode::DoNotQueue,
                     );
-                    self.consume_wait_background_completion(&call_id);
+
                     if let Some(cid) = self
                         .runtime_agent_id_for_target_agent(Some(pending.caller_agent_id.as_str()))
-                        && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
                     {
-                        agent.dispatch.pending_prompts.push_back(prompt);
+                        self.consume_wait_background_completion(&cid, &call_id);
+                        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
+                        {
+                            agent.dispatch.pending_prompts.push_back(prompt);
+                        }
                     }
                 } else {
                     self.finish_manual_compaction_tool_with_error(
@@ -4043,12 +4060,12 @@ impl Harness {
                     BackgroundCompletionPromptMode::QueueAndAdvance
                 },
             );
-            if let Some(prompt) = direct_prompt {
-                self.consume_wait_background_completion(&call_id);
-                if let Some(cid) =
+            if let Some(prompt) = direct_prompt
+                && let Some(cid) =
                     self.runtime_agent_id_for_target_agent(Some(pending.caller_agent_id.as_str()))
-                    && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
-                {
+            {
+                self.consume_wait_background_completion(&cid, &call_id);
+                if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                     agent.dispatch.pending_prompts.push_back(prompt);
                 }
             }
@@ -4644,7 +4661,7 @@ impl Harness {
                 .agent_registry
                 .stopped_ids
                 .insert(unloaded.agent_id.clone());
-            self.discard_input_wait_for(&cid);
+            self.discard_background_completion_target_before_teardown(&cid);
             self.prompt_coordination
                 .prompt_runtime
                 .pending_publish_completions

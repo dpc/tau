@@ -166,7 +166,7 @@ fn direct_consumption_preserves_other_generation_notice_without_late_wake() {
         Some(old_call),
     );
     let before = event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_)));
-    h.consume_wait_background_completion(&"receipt-source".into());
+    h.consume_wait_background_completion(&cid, &"receipt-source".into());
     h.process_runtime_deadlines_at(deadline + Duration::from_secs(1));
     let prompts = &h.agent_runtime.agent_registry.agents[&cid]
         .dispatch

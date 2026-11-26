@@ -2928,7 +2928,7 @@ impl Harness {
                     Some(crate::harness::harness_connection_id()),
                     Event::ToolCancelled(cancelled),
                 );
-                self.record_wait_tool_cancelled(&HashSet::from([call_id.clone()]), None);
+                self.record_wait_tool_cancelled(&cid, &HashSet::from([call_id.clone()]), None);
                 self.on_tool_call_complete(call_id.as_str());
                 self.clear_tool_call_tracking(call_id.as_str());
             }

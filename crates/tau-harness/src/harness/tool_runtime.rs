@@ -187,7 +187,7 @@ pub(crate) struct ToolRuntimeState {
     /// generations temporarily suppressed by plural waits. Recovery has no
     /// monotonic receipt and remains immediately ready.
     pub(super) background_completion_receipts:
-        HashMap<tau_proto::ObservationId, (ToolCallId, Instant)>,
+        HashMap<tau_proto::ObservationId, (AgentId, ToolCallId, Instant)>,
     /// First authenticated terminal report receipt while its call is live.
     /// Canonical publication may wait behind interception, images or output.
     pub(super) terminal_report_receipts: HashMap<ToolCallId, Instant>,
@@ -211,7 +211,7 @@ pub(crate) struct ToolRuntimeState {
     ///
     /// Internal tools use this retained authority to scope late cancellation
     /// diagnostics to the original conversation.
-    pub(super) completed_tool_agents: HashMap<ToolCallId, AgentId>,
+    pub(super) completed_tool_agents: HashMap<AgentId, HashSet<ToolCallId>>,
     /// Extension connection currently servicing each in-flight call.
     ///
     /// Cancellation must return to this exact selected provider rather than
@@ -220,7 +220,7 @@ pub(crate) struct ToolRuntimeState {
     /// Foreground and background tool-round state machine.
     pub(crate) tool_turn: ToolTurnMachine,
     /// Calls whose background terminal suppresses a generic completion prompt.
-    pub(super) suppressed_background_completion_prompts: HashSet<ToolCallId>,
+    pub(super) suppressed_background_completion_prompts: HashSet<(AgentId, ToolCallId)>,
     /// Successful self-compaction results that must count as another loop cycle
     /// rather than generic successful-tool progress when their terminal
     /// commits.
@@ -298,7 +298,7 @@ impl Harness {
             };
             let call_id = invocation.id.clone();
             if let Some(call) = invocation.call_ref {
-                self.record_wait_tool_call_ref(call_id.clone(), call);
+                self.record_wait_tool_call_ref(&conversation_id, call_id.clone(), call);
                 self.append_best_effort_observation(
                     &conversation_id,
                     tau_proto::ObservationId::random(),
@@ -362,9 +362,6 @@ impl Harness {
             let cancellations = self.provider_runtime.cache_residency.close_window();
             self.send_cache_refresh_cancellations(cancellations);
         }
-        let Some(call) = self.wait_tool_call_ref(call_id) else {
-            return;
-        };
         let Some(owner) = self
             .tool_routing
             .tool_runtime
@@ -378,6 +375,9 @@ impl Harness {
             })
             .cloned()
         else {
+            return;
+        };
+        let Some(call) = self.wait_tool_call_ref(&owner, call_id) else {
             return;
         };
         self.append_best_effort_observation(
@@ -586,13 +586,13 @@ impl Harness {
                 Some(source_id),
                 Event::ToolBackgroundResult(background.clone()),
             );
-            self.record_wait_background_result(background, None);
+            self.record_wait_background_result(&cid, background, None);
             self.finish_harness_owned_tool_tracking(&call_id);
             return;
         }
         let terminal =
             self.observe_tool_terminal(&cid, &call_id, tau_proto::ToolTerminalCause::Completed);
-        self.remember_background_completion_receipt(&call_id, terminal);
+        self.remember_background_completion_receipt(&cid, &call_id, terminal);
         let pending = PendingBackgroundCompletion {
             mode: completion_prompt_mode,
             terminal,
@@ -739,12 +739,12 @@ impl Harness {
             // Settle ownerless runtime/wait state without creating transcript
             // or background-completion-prompt ownership.
             self.publish_event(source, Event::ToolBackgroundError(background.clone()));
-            self.record_wait_background_error(background, None, error_outcome);
+            self.record_wait_background_error(&cid, background, None, error_outcome);
             self.finish_harness_owned_tool_tracking(&call_id);
             return;
         }
         let terminal = self.observe_tool_terminal(&cid, &call_id, cause);
-        self.remember_background_completion_receipt(&call_id, terminal);
+        self.remember_background_completion_receipt(&cid, &call_id, terminal);
         let pending = PendingBackgroundCompletion {
             mode: completion_prompt_mode,
             terminal,
@@ -776,7 +776,7 @@ impl Harness {
         // Recording this terminal can synchronously publish a plural wait and
         // clear its suppression. Do not recreate ownership or a notice for
         // output that publication already consumed.
-        let consumed = self.wait_background_terminal_is_consumed(call_id, terminal);
+        let consumed = self.wait_background_terminal_is_consumed(cid, call_id, terminal);
         if !matches!(
             completion_prompt_mode,
             BackgroundCompletionPromptMode::DoNotQueue
@@ -785,9 +785,9 @@ impl Harness {
             .tool_routing
             .tool_runtime
             .suppressed_background_completion_prompts
-            .contains(call_id)
+            .contains(&(cid.clone(), call_id.clone()))
         {
-            self.record_wait_exact_all_notice_blocked(call_id);
+            self.record_wait_exact_all_notice_blocked(cid, call_id);
         }
         if !consumed
             && !matches!(
@@ -842,6 +842,7 @@ impl Harness {
     /// Freeze the first accepted terminal receipt, never debouncing retries.
     fn remember_background_completion_receipt(
         &mut self,
+        owner: &AgentId,
         call_id: &ToolCallId,
         terminal: Option<tau_proto::ObservationId>,
     ) {
@@ -857,7 +858,7 @@ impl Harness {
                 .tool_runtime
                 .background_completion_receipts
                 .entry(terminal)
-                .or_insert_with(|| (call_id.clone(), received_at));
+                .or_insert_with(|| (owner.clone(), call_id.clone(), received_at));
         }
     }
 
@@ -917,8 +918,8 @@ impl Harness {
             call_id,
             advance_queue,
             BackgroundCompletionPromptSource {
-                terminal: self.wait_tool_terminal_observation(call_id),
-                call: self.wait_tool_call_ref(call_id),
+                terminal: self.wait_tool_terminal_observation(cid, call_id),
+                call: self.wait_tool_call_ref(cid, call_id),
             },
             make_prompt,
         );
@@ -975,7 +976,7 @@ impl Harness {
             .tool_routing
             .tool_runtime
             .suppressed_background_completion_prompts
-            .contains(call_id)
+            .contains(&(cid.clone(), call_id.clone()))
         {
             return;
         }
@@ -991,7 +992,7 @@ impl Harness {
                 .tool_runtime
                 .background_completion_receipts
                 .get(&terminal)
-                .map(|(_, received_at)| *received_at)
+                .map(|(_, _, received_at)| *received_at)
         });
         let schedule = received_at.map(|received_at| {
             DeliverySchedule::advised(
@@ -1067,33 +1068,39 @@ impl Harness {
 
     pub(super) fn queue_existing_passive_background_completion_prompt(
         &mut self,
+        cid: &AgentId,
         call_id: &ToolCallId,
     ) {
         self.tool_routing
             .tool_runtime
             .suppressed_background_completion_prompts
-            .remove(call_id);
+            .remove(&(cid.clone(), call_id.clone()));
         if let Some(cid) = self
             .tool_routing
             .tool_runtime
             .background_completion_targets
             .get(call_id)
+            .filter(|owner| *owner == cid)
             .cloned()
         {
             self.queue_passive_background_completion_prompt(&cid, call_id);
         }
     }
 
-    pub(super) fn suppress_background_completion_prompt(&mut self, call_id: ToolCallId) -> bool {
-        let current_call = self.wait_tool_call_ref(&call_id);
-        let current_terminal = self.wait_tool_terminal_observation(&call_id);
+    pub(super) fn suppress_background_completion_prompt(
+        &mut self,
+        cid: &AgentId,
+        call_id: ToolCallId,
+    ) -> bool {
+        let current_call = self.wait_tool_call_ref(cid, &call_id);
+        let current_terminal = self.wait_tool_terminal_observation(cid, &call_id);
         self.tool_routing
             .tool_runtime
             .suppressed_background_completion_prompts
-            .insert(call_id.clone());
+            .insert((cid.clone(), call_id.clone()));
         let prompt = background_completion_prompt(&call_id);
         let mut removed = false;
-        for conv in self.agent_runtime.agent_registry.agents.values_mut() {
+        if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             conv.dispatch.pending_prompts.retain(|pending| {
                 let matches_generation =
                     pending
@@ -1115,22 +1122,24 @@ impl Harness {
 
     pub(super) fn release_background_completion_prompt_suppression(
         &mut self,
+        cid: &AgentId,
         call_id: &ToolCallId,
     ) {
         self.tool_routing
             .tool_runtime
             .suppressed_background_completion_prompts
-            .remove(call_id);
+            .remove(&(cid.clone(), call_id.clone()));
     }
 
     pub(super) fn remove_pending_background_completion_notice(
         &mut self,
+        cid: &AgentId,
         call_id: &ToolCallId,
         source_call: Option<tau_proto::ToolCallRef>,
         source_terminal: Option<tau_proto::ObservationId>,
     ) {
         let prompt = background_completion_prompt(call_id);
-        for conv in self.agent_runtime.agent_registry.agents.values_mut() {
+        if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             conv.dispatch.pending_prompts.retain(|pending| {
                 if pending.text != prompt {
                     return true;
@@ -1146,16 +1155,21 @@ impl Harness {
         }
     }
 
-    pub(super) fn unsuppress_background_completion_prompt(&mut self, call_id: ToolCallId) {
+    pub(super) fn unsuppress_background_completion_prompt(
+        &mut self,
+        cid: &AgentId,
+        call_id: ToolCallId,
+    ) {
         self.tool_routing
             .tool_runtime
             .suppressed_background_completion_prompts
-            .remove(&call_id);
+            .remove(&(cid.clone(), call_id.clone()));
         if let Some(cid) = self
             .tool_routing
             .tool_runtime
             .background_completion_targets
             .get(&call_id)
+            .filter(|owner| *owner == cid)
             .cloned()
         {
             self.queue_background_completion_prompt(&cid, &call_id);
@@ -1173,23 +1187,26 @@ impl Harness {
     }
 
     pub(super) fn discard_background_completion_target_before_teardown(&mut self, cid: &AgentId) {
+        // Consumed wait-only receipts may have suppression but no live notice
+        // route.
+        let runtime = &mut self.tool_routing.tool_runtime;
+        runtime
+            .suppressed_background_completion_prompts
+            .retain(|(owner, _)| owner != cid);
+        runtime
+            .background_completion_receipts
+            .retain(|_, (owner, _, _)| owner != cid);
         for call_id in self.background_completion_call_ids_for_teardown(cid) {
-            self.tool_routing
-                .tool_runtime
-                .suppressed_background_completion_prompts
-                .remove(&call_id);
             self.tool_routing
                 .tool_runtime
                 .background_completion_targets
                 .remove(&call_id);
-            self.tool_routing
-                .tool_runtime
-                .background_completion_receipts
-                .retain(|_, (owner_call, _)| owner_call != &call_id);
             self.clear_tool_call_tracking(call_id.as_str());
         }
         for call_id in self.discard_wait_owner_before_teardown(cid) {
-            self.clear_tool_call_tracking(call_id.as_str());
+            if self.wait_owner_for_call(&call_id).as_ref() == Some(cid) {
+                self.clear_tool_call_tracking(call_id.as_str());
+            }
         }
     }
 

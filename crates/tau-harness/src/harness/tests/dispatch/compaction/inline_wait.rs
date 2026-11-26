@@ -168,6 +168,7 @@ fn wake(h: &mut Harness, cid: &AgentId, kind: Wake, deadline: Option<Instant>) {
         Wake::Timeout => h.process_input_wait_deadlines(deadline.expect("input deadline")),
         Wake::Input => h.activate_waits_for(cid, tau_proto::ObservationId::random()),
         Wake::Exact | Wake::Bare => h.record_wait_background_result(
+            cid,
             tau_proto::ToolBackgroundResult {
                 captured_output: None,
                 call_id: "inline-background".into(),

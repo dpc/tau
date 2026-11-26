@@ -2563,7 +2563,7 @@ impl Harness {
                     self.tool_routing
                         .tool_runtime
                         .suppressed_background_completion_prompts
-                        .remove(&call_id);
+                        .remove(&(cid.clone(), call_id.clone()));
                 }
                 self.finish_backgrounded_tool_cancelled_by_harness(
                     target,
@@ -2573,7 +2573,7 @@ impl Harness {
                     background_completion_prompt_mode,
                     BackgroundCompletionPromptMode::QueuePassive
                 ) {
-                    self.queue_existing_passive_background_completion_prompt(&call_id);
+                    self.queue_existing_passive_background_completion_prompt(cid, &call_id);
                 }
                 continue;
             }
@@ -2613,7 +2613,7 @@ impl Harness {
                     Some(crate::harness::harness_connection_id()),
                     Event::ToolCancelled(cancelled),
                 );
-                self.record_wait_tool_cancelled(&HashSet::from([call_id.clone()]), None);
+                self.record_wait_tool_cancelled(cid, &HashSet::from([call_id.clone()]), None);
                 self.finish_tool_call_runtime_state(call_id.as_str());
                 self.clear_tool_call_tracking(call_id.as_str());
             }
@@ -2670,8 +2670,8 @@ impl Harness {
         self.tool_routing
             .tool_runtime
             .completed_tool_agents
-            .get(target_call_id)
-            == Some(conversation_id)
+            .get(conversation_id)
+            .is_some_and(|calls| calls.contains(target_call_id))
     }
 
     pub(crate) fn publish_tool_cancel_request_for(
@@ -2702,8 +2702,10 @@ impl Harness {
             });
         if let Some((start_id, phase)) = coordinated_start {
             self.emit_info("tool call cancellation request");
-            if suppress_background_completion_prompt {
-                self.suppress_background_completion_prompt(target_call_id.clone());
+            if suppress_background_completion_prompt
+                && let Some(owner) = self.wait_owner_for_call(target_call_id)
+            {
+                self.suppress_background_completion_prompt(&owner, target_call_id.clone());
             }
             if phase == StartPhase::AwaitAcceptedCommit {
                 self.abort_preaccept_start(start_id, tau_proto::AgentStartFailure::Canceled);
@@ -2749,8 +2751,10 @@ impl Harness {
         };
 
         self.emit_info("tool call cancellation request");
-        if suppress_background_completion_prompt {
-            self.suppress_background_completion_prompt(target_call_id.clone());
+        if suppress_background_completion_prompt
+            && let Some(owner) = self.wait_owner_for_call(target_call_id)
+        {
+            self.suppress_background_completion_prompt(&owner, target_call_id.clone());
         }
         self.cancel_delegate_side_conversation(target_call_id);
         let result = tau_proto::StartAgentResult {

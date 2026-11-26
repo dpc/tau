@@ -138,7 +138,8 @@ impl ImageFixture {
             .h
             .persisted_tool_call_ref(&self.cid, &call_id)
             .expect("real declaration");
-        self.h.record_wait_tool_call_ref(call_id, declaration);
+        self.h
+            .record_wait_tool_call_ref(&self.cid, call_id, declaration);
         self.h
             .tool_routing
             .tool_runtime

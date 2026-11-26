@@ -303,9 +303,6 @@ impl Harness {
         {
             return;
         }
-        let Some(call) = self.wait_tool_call_ref(&report.call_id) else {
-            return;
-        };
         let Some(tool) = self
             .tool_routing
             .tool_runtime
@@ -325,6 +322,9 @@ impl Harness {
             .get(&report.call_id)
             .cloned()
         else {
+            return;
+        };
+        let Some(call) = self.wait_tool_call_ref(&cid, &report.call_id) else {
             return;
         };
         let Some(lane) = self

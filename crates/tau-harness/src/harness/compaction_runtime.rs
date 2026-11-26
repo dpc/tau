@@ -1698,12 +1698,19 @@ impl Harness {
                     })
                     .and_then(|(source, tree)| {
                         tree.self_compaction_delivery(&requested.request_id)
-                            .map(|_| source.initiating_tool_call_id.clone())
+                            .map(|_| {
+                                (
+                                    source.caller_agent_id.clone(),
+                                    source.initiating_tool_call_id.clone(),
+                                )
+                            })
                     }),
             })
             .collect::<Vec<_>>();
-        for call_id in delivered {
-            self.consume_wait_background_completion(&call_id);
+        for (agent, call_id) in delivered {
+            if let Some(cid) = self.runtime_agent_id_for_target_agent(Some(agent.as_str())) {
+                self.consume_wait_background_completion(&cid, &call_id);
+            }
         }
     }
 
@@ -1887,6 +1894,7 @@ impl Harness {
                         && !self.self_compaction_terminal_delivered(&requested)
                     {
                         self.consume_wait_background_completion(
+                            &caller_cid,
                             &requested.required_tool_source().initiating_tool_call_id,
                         );
                         if let Some(agent) = self
@@ -1940,6 +1948,7 @@ impl Harness {
                     && !self.self_compaction_terminal_delivered(&request)
                 {
                     self.consume_wait_background_completion(
+                        &caller_cid,
                         &request.required_tool_source().initiating_tool_call_id,
                     );
                     let terminal = match outcome.as_deref() {
@@ -2039,6 +2048,7 @@ impl Harness {
                         );
                     if request.required_tool_source().resume_inference {
                         self.consume_wait_background_completion(
+                            &caller_cid,
                             &request.required_tool_source().initiating_tool_call_id,
                         );
                         self.restore_self_compaction_continuation(
@@ -2087,7 +2097,7 @@ impl Harness {
                             started.transaction_id.clone(),
                         );
                     if request.required_tool_source().resume_inference {
-                        self.consume_wait_background_completion(&call_id);
+                        self.consume_wait_background_completion(&caller_cid, &call_id);
                         if let Some(agent) = self
                             .agent_runtime
                             .agent_registry

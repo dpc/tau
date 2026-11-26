@@ -386,12 +386,12 @@ fn owner_teardown_retires_claimed_wait() {
             .is_none()
     );
     assert!(tracker.claim_wait_for_manual_compaction(&owner, &wait_call));
-    assert!(tracker.installed_wait_owners().contains(&owner));
+    assert!(tracker.installed_wait_kind(&owner).is_some());
 
     let retired = tracker.discard_owner(&owner);
 
     assert!(retired.contains(&wait_call));
-    assert!(!tracker.installed_wait_owners().contains(&owner));
+    assert!(tracker.installed_wait_kind(&owner).is_none());
     assert!(!tracker.wait_claimed_for_manual_compaction(&owner, &wait_call));
 }
 

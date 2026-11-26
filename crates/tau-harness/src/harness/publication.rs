@@ -455,7 +455,7 @@ impl Harness {
         {
             return Some(terminal.observation_id);
         }
-        let call = self.wait_tool_call_ref(call_id)?;
+        let call = self.wait_tool_call_ref(cid, call_id)?;
         let terminal = tau_proto::ObservationId::random();
         self.tool_routing
             .tool_runtime

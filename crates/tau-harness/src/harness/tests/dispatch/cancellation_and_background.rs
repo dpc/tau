@@ -53,7 +53,7 @@ fn held_restart_repair_settles_exact_wait_and_queues_passive_notice_only_on_comm
         "exact wait must register"
     );
     assert!(h.wait_call_is_backgrounded_for_test(&target));
-    assert_eq!(h.wait_tool_terminal_observation(&target), None);
+    assert_eq!(h.wait_tool_terminal_observation(&owner, &target), None);
     assert!(
         h.take_pending_restore_prompts_for_user_prompt(&owner)
             .iter()
@@ -70,7 +70,7 @@ fn held_restart_repair_settles_exact_wait_and_queues_passive_notice_only_on_comm
         Event::ToolResult(result) if result.call_id == wait.id && completion_receipt_matches(&result.result, "lost-bg", "error")
     )));
     assert_eq!(
-        h.wait_tool_terminal_observation(&target),
+        h.wait_tool_terminal_observation(&owner, &target),
         Some(persisted_background_terminal(&h, &owner, "lost-bg"))
     );
     assert!(!event_log_contains_any_source(&h, |event| matches!(
@@ -886,7 +886,7 @@ fn consumed_background_wait_allows_idle_shutdown() {
                 let notice_deadline = h
                     .next_notification_delivery_deadline()
                     .expect("delayed notice");
-                h.consume_wait_background_completion(&ToolCallId::from("idle-source"));
+                h.consume_wait_background_completion(&cid, &ToolCallId::from("idle-source"));
                 h.process_notification_delivery_deadlines_at(
                     notice_deadline + Duration::from_secs(1),
                 );
@@ -2670,7 +2670,7 @@ fn background_notification_suppression_keeps_error_event_but_skips_prompt() {
     })
     .expect("background tool call");
 
-    h.suppress_background_completion_prompt("fail-call".into());
+    h.suppress_background_completion_prompt(&cid, "fail-call".into());
     h.handle_extension_event_inner(
         &crate::test_connection_id("conn-fail"),
         Event::ToolErrorReported(tau_proto::ToolError {
@@ -2731,8 +2731,8 @@ fn background_notification_unsuppress_before_completion_allows_later_prompt() {
     let cid = ensure_test_user_agent(&mut h);
     let call_id: ToolCallId = "bg-unsuppress-before".into();
 
-    h.suppress_background_completion_prompt(call_id.clone());
-    h.unsuppress_background_completion_prompt(call_id.clone());
+    h.suppress_background_completion_prompt(&cid, call_id.clone());
+    h.unsuppress_background_completion_prompt(&cid, call_id.clone());
 
     h.agent_runtime
         .agent_registry
@@ -2772,7 +2772,7 @@ fn background_notification_unsuppress_after_suppressed_completion_queues_prompt(
     let cid = ensure_test_user_agent(&mut h);
     let call_id: ToolCallId = "bg-unsuppress-after".into();
 
-    h.suppress_background_completion_prompt(call_id.clone());
+    h.suppress_background_completion_prompt(&cid, call_id.clone());
     h.tool_routing
         .tool_runtime
         .background_completion_targets
@@ -2799,7 +2799,7 @@ fn background_notification_unsuppress_after_suppressed_completion_queues_prompt(
         .turn_state = AgentTurnState::ToolsRunning {
         remaining_calls: Vec::new().into(),
     };
-    h.unsuppress_background_completion_prompt(call_id.clone());
+    h.unsuppress_background_completion_prompt(&cid, call_id.clone());
 
     let conv = h
         .agent_runtime
@@ -2829,7 +2829,7 @@ fn background_notification_repeated_suppress_unsuppress_after_completion_requeue
         .background_completion_targets
         .insert(call_id.clone(), cid.clone());
     h.queue_background_completion_prompt(&cid, &call_id);
-    h.suppress_background_completion_prompt(call_id.clone());
+    h.suppress_background_completion_prompt(&cid, call_id.clone());
     assert!(
         h.agent_runtime
             .agent_registry
@@ -2842,8 +2842,8 @@ fn background_notification_repeated_suppress_unsuppress_after_completion_requeue
             .all(|prompt| prompt.text != background_completion_prompt(&call_id))
     );
 
-    h.unsuppress_background_completion_prompt(call_id.clone());
-    h.suppress_background_completion_prompt(call_id.clone());
+    h.unsuppress_background_completion_prompt(&cid, call_id.clone());
+    h.suppress_background_completion_prompt(&cid, call_id.clone());
     assert!(
         h.agent_runtime
             .agent_registry
@@ -2856,7 +2856,7 @@ fn background_notification_repeated_suppress_unsuppress_after_completion_requeue
             .all(|prompt| prompt.text != background_completion_prompt(&call_id))
     );
 
-    h.unsuppress_background_completion_prompt(call_id.clone());
+    h.unsuppress_background_completion_prompt(&cid, call_id.clone());
     let conv = h
         .agent_runtime
         .agent_registry
@@ -2906,7 +2906,7 @@ fn background_notification_suppression_removes_queued_prompt() {
             .any(|prompt| prompt.text == background_completion_prompt(&call_id))
     );
 
-    h.suppress_background_completion_prompt(call_id.clone());
+    h.suppress_background_completion_prompt(&cid, call_id.clone());
     assert!(
         h.agent_runtime
             .agent_registry
@@ -3058,6 +3058,7 @@ fn no_arg_wait_after_background_completion_removes_queued_completion_prompt() {
         .background_completion_targets
         .insert(call_id.clone(), cid.clone());
     h.record_wait_tool_call_ref(
+        &cid,
         call_id.clone(),
         tau_proto::ToolCallRef {
             declaration: tau_proto::ObservationId::from_bytes([61; 16]),
@@ -3065,6 +3066,7 @@ fn no_arg_wait_after_background_completion_removes_queued_completion_prompt() {
         },
     );
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: call_id.clone(),
@@ -3103,7 +3105,7 @@ fn no_arg_wait_after_background_completion_removes_queued_completion_prompt() {
         h.tool_routing
             .tool_runtime
             .suppressed_background_completion_prompts
-            .contains(&call_id)
+            .contains(&(cid.clone(), call_id.clone()))
     );
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]
@@ -3129,6 +3131,7 @@ fn wait_after_notice_publication_transfer_remains_receipt_only() {
         .background_completion_targets
         .insert(call_id.clone(), cid.clone());
     h.record_wait_tool_call_ref(
+        &cid,
         call_id.clone(),
         tau_proto::ToolCallRef {
             declaration: tau_proto::ObservationId::from_bytes([81; 16]),
@@ -3136,6 +3139,7 @@ fn wait_after_notice_publication_transfer_remains_receipt_only() {
         },
     );
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: call_id.clone(),
@@ -3204,8 +3208,9 @@ fn passive_completion_notices_do_not_copy_payload_into_provider_context() {
             .tool_runtime
             .background_completion_targets
             .insert(call_id.clone(), cid.clone());
-        h.record_wait_tool_call_ref(call_id.clone(), call_ref);
+        h.record_wait_tool_call_ref(&cid, call_id.clone(), call_ref);
         h.record_wait_background_result(
+            &cid,
             tau_proto::ToolBackgroundResult {
                 captured_output: None,
                 call_id: call_id.clone(),
@@ -3347,12 +3352,13 @@ fn plural_wait_publishes_ordered_aggregate_and_durable_correlation() {
                 image_storage: Default::default(),
             },
         );
-        h.record_wait_tool_call_ref(call_id.clone(), call_ref);
+        h.record_wait_tool_call_ref(&cid, call_id.clone(), call_ref);
         h.record_wait_tool_request(&call_id);
     }
     let terminal_a = tau_proto::ObservationId::from_bytes([31; 16]);
     let terminal_b = tau_proto::ObservationId::from_bytes([32; 16]);
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: source_a.clone(),
@@ -3368,6 +3374,7 @@ fn plural_wait_publishes_ordered_aggregate_and_durable_correlation() {
         Some(terminal_a),
     );
     h.record_wait_background_error(
+        &cid,
         tau_proto::ToolBackgroundError {
             restart_repair: false,
             outcome: Default::default(),
@@ -3457,7 +3464,7 @@ fn plural_wait_final_background_member_does_not_recreate_completion_notice() {
         let call_ref = h
             .persisted_tool_call_ref(&cid, call_id)
             .expect("source ref");
-        h.record_wait_tool_call_ref(call_id.clone(), call_ref);
+        h.record_wait_tool_call_ref(&cid, call_id.clone(), call_ref);
         h.record_wait_tool_request(call_id);
     }
     let mut wait = AgentToolCall {
@@ -3567,6 +3574,7 @@ fn plural_wait_terminal_append_retries_before_atomic_consumption() {
         },
     );
     h.record_wait_tool_call_ref(
+        &cid,
         source.clone(),
         tau_proto::ToolCallRef {
             declaration: tau_proto::ObservationId::from_bytes([51; 16]),
@@ -3575,6 +3583,7 @@ fn plural_wait_terminal_append_retries_before_atomic_consumption() {
     );
     h.record_wait_tool_request(&source);
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: source.clone(),
@@ -3703,6 +3712,7 @@ fn plural_wait_call_cancellation_restores_notice_without_consuming_source() {
             },
         );
         h.record_wait_tool_call_ref(
+            &cid,
             call_id.clone(),
             tau_proto::ToolCallRef {
                 declaration: tau_proto::ObservationId::from_bytes(
@@ -3714,6 +3724,7 @@ fn plural_wait_call_cancellation_restores_notice_without_consuming_source() {
         h.record_wait_tool_request(call_id);
     }
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: completed.clone(),
@@ -3767,6 +3778,7 @@ fn plural_wait_call_cancellation_restores_notice_without_consuming_source() {
     );
 
     h.record_wait_tool_cancelled(
+        &cid,
         &HashSet::from([wait.id.clone()]),
         Some((&wait.id, tau_proto::ObservationId::from_bytes([65; 16]))),
     );
@@ -3775,13 +3787,13 @@ fn plural_wait_call_cancellation_restores_notice_without_consuming_source() {
         !h.tool_routing
             .tool_runtime
             .suppressed_background_completion_prompts
-            .contains(&completed)
+            .contains(&(cid.clone(), completed.clone()))
     );
     assert!(
         !h.tool_routing
             .tool_runtime
             .suppressed_background_completion_prompts
-            .contains(&running)
+            .contains(&(cid.clone(), running.clone()))
     );
     assert_eq!(
         h.agent_runtime.agent_registry.agents[&cid]
@@ -3821,6 +3833,7 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
             },
         );
         h.record_wait_tool_call_ref(
+            &cid,
             call_id.clone(),
             tau_proto::ToolCallRef {
                 declaration: tau_proto::ObservationId::from_bytes(
@@ -3832,6 +3845,7 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
         h.record_wait_tool_request(call_id);
     }
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: reused.clone(),
@@ -3870,6 +3884,7 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
         .expect("active plural wait");
 
     h.record_wait_tool_call_ref(
+        &cid,
         reused.clone(),
         tau_proto::ToolCallRef {
             declaration: tau_proto::ObservationId::from_bytes([75; 16]),
@@ -3878,6 +3893,7 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
     );
     h.record_wait_tool_request(&reused);
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: reused.clone(),
@@ -3976,6 +3992,7 @@ fn plural_wait_old_generation_delivery_removes_stale_notice_until_reuse_complete
             },
         );
         h.record_wait_tool_call_ref(
+            &cid,
             call_id.clone(),
             tau_proto::ToolCallRef {
                 declaration: tau_proto::ObservationId::from_bytes(
@@ -3987,6 +4004,7 @@ fn plural_wait_old_generation_delivery_removes_stale_notice_until_reuse_complete
         h.record_wait_tool_request(call_id);
     }
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: reused.clone(),
@@ -4023,6 +4041,7 @@ fn plural_wait_old_generation_delivery_removes_stale_notice_until_reuse_complete
     h.handle_wait_tool_call(&cid, &plural, ToolName::new("wait"))
         .expect("active plural wait");
     h.record_wait_tool_call_ref(
+        &cid,
         reused.clone(),
         tau_proto::ToolCallRef {
             declaration: tau_proto::ObservationId::from_bytes([85; 16]),
@@ -4079,6 +4098,7 @@ fn plural_wait_old_generation_delivery_removes_stale_notice_until_reuse_complete
     );
 
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: reused.clone(),
@@ -4139,6 +4159,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
             },
         );
         h.record_wait_tool_call_ref(
+            &cid,
             call_id.clone(),
             tau_proto::ToolCallRef {
                 declaration: tau_proto::ObservationId::from_bytes(
@@ -4151,6 +4172,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
     }
     let notice = background_completion_prompt(&reused);
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: reused.clone(),
@@ -4189,6 +4211,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
         .expect("first plural wait");
 
     h.record_wait_tool_call_ref(
+        &cid,
         reused.clone(),
         tau_proto::ToolCallRef {
             declaration: tau_proto::ObservationId::from_bytes([97; 16]),
@@ -4207,6 +4230,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
         }),
     );
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: reused.clone(),
@@ -4244,6 +4268,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
     h.handle_wait_tool_call(&cid, &second_plural, ToolName::new("wait"))
         .expect("second plural wait");
     h.record_wait_tool_call_ref(
+        &cid,
         reused.clone(),
         tau_proto::ToolCallRef {
             declaration: tau_proto::ObservationId::from_bytes([100; 16]),
@@ -4301,6 +4326,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
     }
 
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: reused.clone(),
@@ -4424,6 +4450,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
                 },
             );
             h.record_wait_tool_call_ref(
+                &cid,
                 call_id.clone(),
                 if call_id == &reused {
                     old_call_ref
@@ -4439,6 +4466,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
             h.record_wait_tool_request(call_id);
         }
         h.record_wait_background_result(
+            &cid,
             tau_proto::ToolBackgroundResult {
                 captured_output: None,
                 call_id: reused.clone(),
@@ -4481,6 +4509,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
         h.handle_wait_tool_call(&cid, &reserving_wait, ToolName::new("wait"))
             .expect("reserve old generation");
         h.record_wait_tool_call_ref(
+            &cid,
             reused.clone(),
             tau_proto::ToolCallRef {
                 declaration: tau_proto::ObservationId::from_bytes([115; 16]),
@@ -4505,6 +4534,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
         );
 
         h.record_wait_background_result(
+            &cid,
             tau_proto::ToolBackgroundResult {
                 captured_output: None,
                 call_id: reused.clone(),
@@ -4602,6 +4632,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
         }
         if plural {
             h.record_wait_background_result(
+                &cid,
                 tau_proto::ToolBackgroundResult {
                     captured_output: None,
                     call_id: other.clone(),
@@ -4667,7 +4698,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
         h.handle_wait_tool_call(&cid, &current_wait, ToolName::new("wait"))
             .expect("consume current generation");
         if plural {
-            h.commit_exact_all_wait_terminal(&current_wait.id);
+            h.commit_exact_all_wait_terminal(&cid, &current_wait.id);
         }
         let pending_notice_count = h.agent_runtime.agent_registry.agents[&cid]
             .dispatch
@@ -4697,7 +4728,7 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
             !h.tool_routing
                 .tool_runtime
                 .suppressed_background_completion_prompts
-                .contains(&reused),
+                .contains(&(cid.clone(), reused.clone())),
             "{plural:?} current-generation wait must release display-ID suppression"
         );
 
@@ -6279,7 +6310,7 @@ fn live_cancel_backgrounded_builtin_agent_start_keeps_passive_completion_notice(
         !h.tool_routing
             .tool_runtime
             .suppressed_background_completion_prompts
-            .contains(&call_id)
+            .contains(&(parent_cid.clone(), call_id.clone()))
     );
     assert!(
         !h.tool_routing
@@ -6980,6 +7011,7 @@ fn background_wait_rejections_do_not_count_as_input_timeouts() {
         Some(tau_proto::ObservationId::random()),
     );
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: background_id,
@@ -7188,6 +7220,7 @@ fn background_completion_wakes_input_wait_without_consuming_result() {
         .background_completion_targets
         .insert(background_id.clone(), cid.clone());
     h.record_wait_background_result(
+        &cid,
         tau_proto::ToolBackgroundResult {
             captured_output: None,
             call_id: background_id.clone(),
@@ -7553,11 +7586,11 @@ fn resumed_completed_background_result_can_be_consumed_by_no_arg_wait() {
         .expect("restored declaration occurrence");
     let source_terminal = persisted_background_terminal(&h, &cid, "restored-any");
     assert_eq!(
-        h.wait_tool_call_ref(&ToolCallId::from("restored-any")),
+        h.wait_tool_call_ref(&cid, &ToolCallId::from("restored-any")),
         Some(source_call)
     );
     assert_eq!(
-        h.wait_tool_terminal_observation(&ToolCallId::from("restored-any")),
+        h.wait_tool_terminal_observation(&cid, &ToolCallId::from("restored-any")),
         Some(source_terminal)
     );
     h.submit_user_prompt(
@@ -7630,11 +7663,11 @@ fn resumed_completed_background_result_preserves_exact_wait_correlation() {
         .expect("restored declaration occurrence");
     let source_terminal = persisted_background_terminal(&h, &cid, "restored-exact");
     assert_eq!(
-        h.wait_tool_call_ref(&ToolCallId::from("restored-exact")),
+        h.wait_tool_call_ref(&cid, &ToolCallId::from("restored-exact")),
         Some(source_call)
     );
     assert_eq!(
-        h.wait_tool_terminal_observation(&ToolCallId::from("restored-exact")),
+        h.wait_tool_terminal_observation(&cid, &ToolCallId::from("restored-exact")),
         Some(source_terminal)
     );
     h.submit_user_prompt(
@@ -7683,11 +7716,11 @@ fn resumed_completed_background_result_preserves_exact_wait_correlation() {
     .expect("exact wait on restored completion");
 
     assert_eq!(
-        h.wait_tool_call_ref(&ToolCallId::from("restored-exact")),
+        h.wait_tool_call_ref(&cid, &ToolCallId::from("restored-exact")),
         Some(source_call)
     );
     assert_eq!(
-        h.wait_tool_terminal_observation(&ToolCallId::from("restored-exact")),
+        h.wait_tool_terminal_observation(&cid, &ToolCallId::from("restored-exact")),
         Some(source_terminal)
     );
     h.shutdown().expect("shutdown");
@@ -7774,7 +7807,7 @@ fn scheduler_wait_for_completed_background_call_retains_durable_correlation() {
         })
         .expect("source terminal observation");
     let source_call = h
-        .wait_tool_call_ref(&source_call_id)
+        .wait_tool_call_ref(&cid, &source_call_id)
         .expect("source call reference");
 
     let wait_call_id = ToolCallId::from("wait-for-completed-source");
@@ -8011,10 +8044,10 @@ fn scheduler_plural_wait_retains_ordered_durable_correlation() {
         .expect("complete plural background source");
     }
     let source_a_ref = h
-        .wait_tool_call_ref(&source_a)
+        .wait_tool_call_ref(&cid, &source_a)
         .expect("source a call reference");
     let source_b_ref = h
-        .wait_tool_call_ref(&source_b)
+        .wait_tool_call_ref(&cid, &source_b)
         .expect("source b call reference");
     let records = h
         .session_runtime
@@ -8206,4 +8239,253 @@ fn restored_background_notices_are_delivered_to_owning_agent() {
     );
 
     h.shutdown().expect("shutdown");
+}
+
+/// Independently accepted display IDs retain each owner's unread terminal when
+/// their histories are loaded into one session and that session resumes cold.
+#[test]
+fn resumed_independent_background_completions_with_shared_display_id_keep_their_owners() {
+    const SHARED_ID: &str = "shared-background";
+    const TOOL_NAME: &str = "background_work";
+
+    for exact in [true, false] {
+        let td = TempDir::new().expect("tempdir");
+        let state = td.path().join("state");
+        let open_session = |session, reason| {
+            quiet_provider_harness_for_with_start_reason_and_storage_mode(
+                session,
+                &state,
+                reason,
+                crate::HarnessStorageMode::Durable,
+            )
+            .expect("open session")
+        };
+        let run_source = |session, failed| {
+            let mut h = open_session(session, tau_proto::SessionStartReason::Initial);
+            let connection_name = "independent-background-worker";
+            let connection = crate::test_connection_id(connection_name);
+            let _tool_events = connect_ready_configured_extension(
+                &mut h,
+                connection_name,
+                connection_name,
+                tau_proto::ClientKind::Tool,
+            );
+            h.tool_routing
+                .registry
+                .register(&connection, instant_background_test_tool_spec(TOOL_NAME));
+
+            let cid = ensure_test_user_agent(&mut h);
+            let agent = durable_agent_id_for_conversation(&h, &cid);
+            start_background_tool_and_finish_placeholder_turn(&mut h, &cid, SHARED_ID, TOOL_NAME);
+            let terminal = if failed {
+                Event::ToolErrorReported(tool_error(SHARED_ID, TOOL_NAME, "source failed"))
+            } else {
+                Event::ToolResultReported(final_tool_result(SHARED_ID, TOOL_NAME, "source done"))
+            };
+            h.handle_extension_event_inner(&connection, terminal)
+                .expect("commit background terminal");
+            let call_ref = h
+                .persisted_tool_call_ref(&cid, &SHARED_ID.into())
+                .expect("provider retained the original display ID");
+            let terminal = persisted_background_terminal(&h, &cid, SHARED_ID);
+            h.shutdown().expect("flush independent history");
+            (agent, call_ref, terminal)
+        };
+
+        let (success, success_call, success_terminal) = run_source("source-a", false);
+        let (failure, failure_call, failure_terminal) = run_source("source-b", true);
+        assert_ne!(success, failure);
+        assert_ne!(success_call, failure_call);
+        assert_ne!(success_terminal, failure_terminal);
+
+        {
+            let mut h = open_session("combined", tau_proto::SessionStartReason::Initial);
+            for agent_id in [&success, &failure] {
+                let mut agent = Agent::new(
+                    agent_id.clone(),
+                    h.mint_agent_runtime_incarnation(),
+                    h.session_runtime.current_session_id.clone(),
+                    tau_proto::PromptOriginator::User,
+                    None,
+                    None,
+                );
+                agent.identity.agent_id = Some(agent_id.clone());
+                agent.identity.role = Some(h.config.selected_role.clone());
+                h.agent_runtime
+                    .agent_registry
+                    .agents
+                    .insert(agent_id.clone(), agent);
+                h.ensure_loaded_agent_for_agent(agent_id, agent_id);
+            }
+            h.shutdown().expect("flush combined session membership");
+        }
+        wait_for_session_unlock(&state, "combined");
+
+        let mut h = open_session("combined", tau_proto::SessionStartReason::Resume);
+        let operator = crate::test_connection_id("receipt-operator");
+        let frames = connect_test_client_with_origin(
+            &mut h,
+            operator.as_str(),
+            tau_proto::ClientKind::Ui,
+            ConnectionOrigin::Socket,
+        );
+        let unload = |h: &mut Harness, agent: &AgentId, request_id: &str| {
+            let request = tau_proto::UnloadSessionAgent {
+                session_id: test_session_id("combined"),
+                request_id: request_id.to_owned(),
+                agent_id: agent.clone(),
+            };
+            h.handle_client_message(
+                &operator,
+                HarnessInputMessage::UnloadSessionAgent(request.clone()),
+            )
+            .expect("unload request");
+            agent_unload::directed_outcome(&frames, &request)
+        };
+        let suppression = |h: &Harness, cid: &AgentId| {
+            h.tool_routing
+                .tool_runtime
+                .suppressed_background_completion_prompts
+                .contains(&(cid.clone(), SHARED_ID.into()))
+        };
+        let first = success.clone();
+        for (agent, source_call, source_terminal, outcome, wait_id) in [
+            (
+                success,
+                success_call,
+                success_terminal,
+                "completed",
+                "wait-success",
+            ),
+            (
+                failure,
+                failure_call,
+                failure_terminal,
+                "error",
+                "wait-failure",
+            ),
+        ] {
+            let cid = h.agent_runtime.agent_registry.agent_routes[&agent].clone();
+            assert!(h.is_completed_tool_call_for(&cid, &SHARED_ID.into()));
+            assert_eq!(
+                unload(&mut h, &agent, &format!("before-{wait_id}")),
+                Some(tau_proto::UnloadSessionAgentOutcome::AgentBusy)
+            );
+            h.submit_prompt_to_agent(
+                test_session_id("combined"),
+                agent.as_str(),
+                "collect my background completion".to_owned(),
+            )
+            .expect("submit to restored owner");
+            let prompt_id = active_prompt_for(&h, &cid);
+            let prompt = event_log_events(&h)
+                .into_iter()
+                .find_map(|event| match event {
+                    Event::AgentPromptCreated(prompt) if prompt.agent_prompt_id == prompt_id => {
+                        Some(prompt)
+                    }
+                    _ => None,
+                })
+                .expect("restored owner's prompt");
+            let args = if exact {
+                vec![("tool_call_id".into(), SHARED_ID.into())]
+            } else {
+                Vec::new()
+            };
+            h.handle_provider_response_finished(provider_tool_response(
+                &prompt,
+                wait_id,
+                "wait",
+                CborValue::Map(args),
+            ))
+            .expect("dispatch provider wait");
+
+            assert!(
+                event_log_contains_any_source(&h, |event| matches!(
+                    event,
+                    Event::ToolResult(result)
+                        if result.call_id.as_str() == wait_id
+                            && completion_receipt_matches(&result.result, SHARED_ID, outcome)
+                )),
+                "{agent} must receive its own {outcome} receipt (exact: {exact})"
+            );
+            let wait_call = h
+                .persisted_tool_call_ref(&cid, &wait_id.into())
+                .expect("persisted wait declaration");
+            let records = h
+                .session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(agent.as_str())
+                .expect("owner's journal");
+            let (wait_observation, mode) = records
+                .iter()
+                .find_map(|record| match &record.event {
+                    Event::AgentToolWaitObserved(observed) if observed.wait_call == wait_call => {
+                        Some((record.observation_id, &observed.mode))
+                    }
+                    _ => None,
+                })
+                .expect("durable wait observation");
+            assert_eq!(
+                mode,
+                &if exact {
+                    tau_proto::ToolWaitMode::Exact {
+                        target: source_call,
+                    }
+                } else {
+                    tau_proto::ToolWaitMode::NextBackground
+                }
+            );
+            let settlements = records
+                .iter()
+                .filter_map(|record| match &record.event {
+                    Event::AgentToolWaitSettled(settled) if settled.wait_call == wait_call => {
+                        Some(settled)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(settlements.len(), 1);
+            let settled = settlements[0];
+            assert_eq!(settled.wait_observation, wait_observation);
+            assert_eq!(
+                settled.outcome,
+                tau_proto::ToolWaitOutcome::CompletionDelivered {
+                    source_call,
+                    source_terminal,
+                    source_phase: tau_proto::ToolSourcePhase::Background,
+                    envelope: tau_proto::ToolOutputEnvelope::Identity,
+                }
+            );
+
+            let followup = active_prompt_for(&h, &cid);
+            h.handle_provider_response_finished(provider_text_response(
+                &followup,
+                agent.clone(),
+                "receipt acknowledged",
+            ))
+            .expect("finish wait followup");
+            if !exact && agent == first {
+                // Keep the first consumed bare wait's marker through the second
+                // unload.
+                assert!(suppression(&h, &cid));
+                continue;
+            }
+            assert_eq!(
+                unload(&mut h, &agent, &format!("after-{wait_id}")),
+                Some(tau_proto::UnloadSessionAgentOutcome::Unloaded)
+            );
+            assert!(!suppression(&h, &cid));
+        }
+        if !exact {
+            let cid = h.agent_runtime.agent_registry.agent_routes[&first].clone();
+            assert!(suppression(&h, &cid));
+            assert_eq!(
+                unload(&mut h, &first, "after-both"),
+                Some(tau_proto::UnloadSessionAgentOutcome::Unloaded)
+            );
+            assert!(!suppression(&h, &cid));
+        }
+        h.shutdown().expect("shutdown");
+    }
 }

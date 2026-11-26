@@ -307,7 +307,7 @@ fn claimed_wait_keeps_accounting_until_rollback_or_commit() {
         Some(start + Duration::from_secs(30 * 60))
     );
     assert!(harness.claim_wait_for_manual_compaction(&cid, &wait_call));
-    harness.record_wait_tool_cancelled(&HashSet::from([wait_call]), None);
+    harness.record_wait_tool_cancelled(&cid, &HashSet::from([wait_call]), None);
     assert_eq!(harness.next_work_wait_threshold_deadline(), None);
     harness.shutdown().expect("shutdown");
 }

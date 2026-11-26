@@ -1518,11 +1518,11 @@ fn restored_background_completion_does_not_block_human_ui_uncertain_supersession
         .expect("restored background declaration");
     let source_terminal = persisted_background_terminal(&restored, &cid, background_call.as_str());
     assert_eq!(
-        restored.wait_tool_call_ref(&background_call),
+        restored.wait_tool_call_ref(&cid, &background_call),
         Some(source_call)
     );
     assert_eq!(
-        restored.wait_tool_terminal_observation(&background_call),
+        restored.wait_tool_terminal_observation(&cid, &background_call),
         Some(source_terminal)
     );
     assert!(
@@ -1624,12 +1624,12 @@ fn restored_background_completion_does_not_block_human_ui_uncertain_supersession
         "successful supersession must leave no retained publication completion"
     );
     assert_eq!(
-        restored.wait_tool_call_ref(&background_call),
+        restored.wait_tool_call_ref(&cid, &background_call),
         Some(source_call),
         "supersession must not consume the restored background result"
     );
     assert_eq!(
-        restored.wait_tool_terminal_observation(&background_call),
+        restored.wait_tool_terminal_observation(&cid, &background_call),
         Some(source_terminal)
     );
     restored.shutdown().expect("shutdown restored harness");
