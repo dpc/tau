@@ -18,6 +18,7 @@ enum ManualBoundaryPlan {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum BoundaryBlocker {
     ProviderDiscovery,
+    InterruptedInference,
     AutomaticPredecessor,
     RetainedPublication,
 }
@@ -203,6 +204,16 @@ impl Harness {
         let Some(target) = self.agent_runtime.agent_registry.agents.get(target_cid) else {
             return reject(tau_proto::ManualCompactionRequestFailureReason::TargetUnloaded);
         };
+        // A provider-closed transcript prefix does not settle the outstanding
+        // checkpoint. Its committed restart terminal supplies the activation
+        // that this request must carry through compaction.
+        if accepted.request.is_ui_request()
+            && matches!(&target.dispatch.activation_dispatch,
+                ActivationDispatchState::DispatchUncertain { agent_prompt_id, .. }
+                    if self.has_interrupted_inference_terminal(target_cid, agent_prompt_id))
+        {
+            return ManualBoundaryPlan::Blocked(BoundaryBlocker::InterruptedInference);
+        }
         let target_tree = self
             .session_runtime
             .agent_store

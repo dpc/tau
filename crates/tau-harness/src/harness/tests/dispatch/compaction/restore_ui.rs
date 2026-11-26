@@ -1,6 +1,164 @@
 //! Cold recovery of accepted UI compaction intents.
 
+use super::super::interrupted_inference::install_agent_crash_cut;
 use super::*;
+
+/// An accepted UI intent waits for the interrupted call's canonical terminal,
+/// then owns the compaction and the one inference still owed after success.
+#[test]
+fn queued_ui_compaction_waits_for_interrupted_inference_on_restart() {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    let open = |reason, hook| {
+        quiet_standalone_provider_harness_for_with_start_reason_storage_mode_and_hook(
+            "s1",
+            &state,
+            reason,
+            crate::HarnessStorageMode::Durable,
+            hook,
+        )
+        .expect("open")
+    };
+    let mut h = open(tau_proto::SessionStartReason::Initial, None);
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    submit_authenticated_ui_prompt(
+        &mut h,
+        id.clone(),
+        "do work",
+        tau_proto::PromptMessageClass::User,
+    )
+    .expect("submit work");
+    let old = read_nth_prompt_created(&h, 0).agent_prompt_id;
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        test_session_id("s1"),
+        Some(id.as_str()),
+    );
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(id.as_str())
+        .expect("agent");
+    let requests = tree.manual_compaction_recoveries();
+    let [tau_core::ManualCompactionRecovery::Waiting(request)] = requests.as_slice() else {
+        panic!("expected one queued UI request")
+    };
+    let request_id = request.request_id.clone();
+    h.shutdown().expect("shutdown");
+    drop(h);
+    wait_for_session_unlock(&state, "s1");
+
+    let mut h = open(
+        tau_proto::SessionStartReason::Resume,
+        Some(Box::new(|h| {
+            connect_test_tool(h, "cold-interceptor");
+            h.handle_extension_event(
+                "cold-interceptor",
+                TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                    selectors: vec![EventSelector::Exact(
+                        tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
+                    )],
+                    priority: InterceptionPriority::new(0),
+                })),
+            )
+            .expect("hold interrupted terminal through startup");
+        })),
+    );
+    let cid = h
+        .runtime_agent_id_for_target_agent(Some(id.as_str()))
+        .expect("restored agent");
+    assert_eq!(
+        h.try_start_queued_ui_compaction(&cid),
+        crate::harness::provider_closed_boundary::BoundaryOutcome::Blocked(
+            crate::harness::provider_closed_boundary::BoundaryBlocker::InterruptedInference
+        )
+    );
+    let held = h
+        .runtime_io
+        .publication
+        .pending_intercept
+        .as_ref()
+        .expect("intercepted terminal");
+    assert!(matches!(&held.event, Event::ProviderResponseFinished(r)
+        if r.agent_prompt_id == old && r.interrupted_retry));
+    h.handle_disconnect(&crate::test_connection_id("cold-interceptor"));
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(id.as_str())
+        .expect("journal");
+    let handoff: Vec<_> = records
+        .iter()
+        .map(|r| &r.event)
+        .filter(|e| {
+            matches!(
+                e,
+                Event::ProviderResponseFinished(_) | Event::AgentStandaloneCompactionStarted(_)
+            )
+        })
+        .collect();
+    let [
+        Event::ProviderResponseFinished(terminal),
+        Event::AgentStandaloneCompactionStarted(start),
+    ] = handoff.as_slice()
+    else {
+        panic!("expected one terminal followed by one manual start")
+    };
+    assert_eq!(terminal.agent_prompt_id, old);
+    assert!(terminal.interrupted_retry);
+    assert!(
+        matches!(&start.trigger, tau_proto::StandaloneCompactionTrigger::ManualUi { request_id: key } if key == &request_id)
+    );
+    let tx = start.transaction_id.clone();
+    let compact = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(
+        strict_fake_compact_response(&compact).expect("compact request"),
+    )
+    .expect("compact success");
+
+    let assert_successor = |h: &Harness, index| {
+        let prompt = read_nth_prompt_created(h, index);
+        assert_ne!(prompt.agent_prompt_id, old);
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(id.as_str())
+            .expect("journal");
+        let checkpoints: Vec<_> = records
+            .iter()
+            .filter_map(|r| match &r.event {
+                Event::AgentInferenceDispatchStarted(checkpoint) => Some(checkpoint),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(checkpoints.as_slice(), [source, successor] if source.agent_prompt_id == old
+            && successor.agent_prompt_id == prompt.agent_prompt_id && successor.transaction_id.as_ref() == Some(&tx))
+        );
+    };
+    assert_successor(&h, 1);
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(id.as_str())
+        .expect("journal");
+    let success = records
+        .iter()
+        .position(|r| matches!(&r.event, Event::AgentCompacted(s) if s.transaction_id == tx))
+        .expect("manual success");
+    let cut = records[..=success].to_vec();
+    h.shutdown().expect("shutdown");
+    drop(h);
+    install_agent_crash_cut(&state, id.as_str(), &cut);
+    let mut h = open(tau_proto::SessionStartReason::Resume, None);
+    assert_successor(&h, 0);
+    assert!(!event_log_events(&h).iter().any(|e| matches!(
+        e,
+        Event::AgentStandaloneCompactionStarted(_) | Event::ProviderResponseFinished(_)
+    )));
+    h.shutdown().expect("shutdown");
+}
 
 /// Cold restore must not adjudicate model drift until startup has discovered
 /// the provider models, even when no role requires startup tools.

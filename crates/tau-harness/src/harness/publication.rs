@@ -2165,15 +2165,7 @@ impl Harness {
                 .any(|pending| compaction_publication_targets_agent(pending.event()));
         // Only the retained cold-recovery terminal may release a successful
         // compaction's inference owner. HumanUI Stale authority stays ordinary.
-        let interrupted_recovery = self
-            .prompt_coordination
-            .prompt_runtime
-            .pending_uncertain_supersessions
-            .get(cid)
-            .is_some_and(|pending| {
-                matches!(&pending.terminal, UncertainInferenceTerminal::Interrupted(response)
-                    if &response.agent_prompt_id == agent_prompt_id)
-            });
+        let interrupted_recovery = self.has_interrupted_inference_terminal(cid, agent_prompt_id);
         let eligible = self.uncertain_supersession_owner_exists(cid, agent_prompt_id)
             && agent.dispatch.in_flight_prompt.is_none()
             && agent.dispatch.pending_cancel.is_none()
@@ -2220,8 +2212,11 @@ impl Harness {
                     .any(|key| key.belongs_to(agent_id))
                     && !compaction
                         .accepted_manual_tools
-                        .keys()
-                        .any(|key| key.belongs_to(agent_id))
+                        .iter()
+                        .any(|(key, accepted)| {
+                            key.belongs_to(agent_id)
+                                && !(interrupted_recovery && accepted.request.is_ui_request())
+                        })
                     && !compaction.pending_ui_after_wait.contains_key(cid)
                     && !compaction.rejected_ui_boundary_facts.contains_key(cid)
             });
@@ -2260,17 +2255,7 @@ impl Harness {
         let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
             return false;
         };
-        let interrupted = self
-            .prompt_coordination
-            .prompt_runtime
-            .pending_uncertain_supersessions
-            .get(cid)
-            .is_some_and(|pending| {
-                matches!(
-                    &pending.terminal, UncertainInferenceTerminal::Interrupted(response)
-                        if &response.agent_prompt_id == agent_prompt_id
-                )
-            });
+        let interrupted = self.has_interrupted_inference_terminal(cid, agent_prompt_id);
         matches!(
             &agent.dispatch.activation_dispatch,
             ActivationDispatchState::DispatchUncertain { owner, agent_prompt_id: prompt_id, .. }
@@ -2290,6 +2275,25 @@ impl Harness {
                 } else {
                     tree.marked_inference_through(agent_prompt_id).is_some()
                 }
+            })
+    }
+
+    /// Only the exact retained cold terminal can settle a checkpoint ahead of
+    /// queued UI work.
+    pub(super) fn has_interrupted_inference_terminal(
+        &self,
+        cid: &AgentId,
+        agent_prompt_id: &AgentPromptId,
+    ) -> bool {
+        self.prompt_coordination
+            .prompt_runtime
+            .pending_uncertain_supersessions
+            .get(cid)
+            .is_some_and(|pending| {
+                matches!(
+                    &pending.terminal, UncertainInferenceTerminal::Interrupted(response)
+                        if &response.agent_prompt_id == agent_prompt_id
+                )
             })
     }
 
