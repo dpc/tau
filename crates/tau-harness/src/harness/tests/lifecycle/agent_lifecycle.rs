@@ -3290,6 +3290,16 @@ fn canceled_retained_tool_terminal_never_dispatches_calls() {
         )
         .expect("intercept");
         let call_id = ToolCallId::from("must-not-execute");
+        for phase in [
+            tau_proto::AgentWorkStatusPhase::Blocked,
+            tau_proto::AgentWorkStatusPhase::Working,
+        ] {
+            h.report_agent_work_status(
+                &cid,
+                crate::WorkStatusReport::new(phase, "Finishing".into()).expect("valid report"),
+            )
+            .expect("accept status report");
+        }
         h.handle_provider_response_finished(provider_tool_response(
             &prompt,
             call_id.as_str(),
@@ -3324,6 +3334,14 @@ fn canceled_retained_tool_terminal_never_dispatches_calls() {
             release(&mut h);
         }
         h.retry_pending_agent_publish_completion(&cid);
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .turn
+                .work_status
+                .phase(),
+            tau_proto::AgentWorkStatusPhase::Unknown,
+            "the committed cancellation invalidates Working despite the earlier settled report"
+        );
         assert!(
             h.prompt_coordination
                 .prompt_runtime

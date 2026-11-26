@@ -122,9 +122,12 @@ therefore suppresses start reminders across later prompts, messages, and tool
 rounds until an accepted Waiting, Done, or Blocked report changes it. Waiting
 means progress is paused pending an expected self-resolving event; Blocked means
 progress requires external intervention. Waiting, Done, and Blocked mutate
-reported status only, never close a turn or install a wait; later
-substantive work while any is current receives a fresh reminder to set
-Working.
+reported status only, never close a turn or install a wait. Once the harness
+accepts a Waiting, Done, or Blocked report from a `status` call or `tau-status`
+trailer, it skips both start reminders and final challenges for the rest of
+that outer turn. This applies even if the report leaves the phase and title
+unchanged or the agent later reports Working. The usual reminder policy applies
+in the next outer turn; starting a turn does not clear an unanswered notice.
 
 Noninitial provider, work, long-wait, and lifecycle notifications use the
 harness-owned status delivery policy. An exact tool wait selects its wait-tool
@@ -135,9 +138,9 @@ mechanical suspension. Replay never recreates watch topology or refans a watch
 notification.
 Tool guidance asks agents to report meaningful user-level work rather than
 routine progress or label-only changes. If the `status` tool is available, the
-initial prompt tells agents to set `working` on a response trailer line when
-they start a task and update their status again before they finish or in their
-final response.
+initial prompt tells agents to set `working` when they start or resume work.
+It asks them to update their status again before finishing or in their final
+response.
 Tau injects the message “Reminder: Stale `status` detected.” Agents
 that use the tool should call it in parallel with other calls whenever
 possible. The model-visible `task_name` argument asks for a label that makes
@@ -148,9 +151,11 @@ An agent with the status capability for a prompt can report status on the last
 nonblank line of any assistant message committed as part of a successful
 ordinary response: `tau-status: <state> - <task_name>`. This includes commentary,
 partial answers, messages accompanying tool calls, and final answers. The
-harness validates each trailer like a `status` call. At commit, it applies the
-reports in message order before dispatching tools or continuing inference, and
-uses the last report for final policy. Canonical messages and watcher responses
+harness validates each trailer like a `status` call. At commit, the harness
+applies the reports in message order before dispatching tools or continuing
+inference. The last accepted report sets the current phase. Any accepted
+Waiting, Done, or Blocked report in the sequence suppresses reminders for the
+rest of the outer turn. Canonical messages and watcher responses
 omit accepted trailers; raw provider reports and provisional deltas retain the
 original bytes. Unknown or malformed controls and quoted or fenced examples
 remain prose. Failed and truncated responses do not report status.
@@ -160,8 +165,12 @@ accepted or current status. This event-payload semantic was explicitly approved
 under
 [GATE-persistence-and-extension-interface-change-approval](GATE-persistence-and-extension-interface-change-approval.md).
 
-The harness challenges successful no-tool finals while Working. While
-Unreported, if the dispatched prompt's frozen tool surface exposes `status`,
+The harness challenges successful no-tool finals while Working unless it
+accepted a Waiting, Done, or Blocked report in the same outer turn. If it
+accepted one, it accepts the final and leaves the current reported status
+unchanged.
+
+While Unreported, if the dispatched prompt's frozen tool surface exposes `status`,
 the harness challenges a final unless it knows the current outer turn admitted
 no substantive model tool work. Inference count and calls to `status` or `wait`
 do not affect that exemption. When resuming an open turn from cold recovery,

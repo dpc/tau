@@ -1285,6 +1285,7 @@ impl Harness {
             projection
                 .reported_phase
                 .unwrap_or(conv.turn.work_status.phase()),
+            projection.preserve_working,
         );
         let matches = policies
             .iter()
@@ -1373,11 +1374,12 @@ impl Harness {
     pub(super) fn finalizing_outer_turn_policy_status(
         status_was_available: bool,
         phase: tau_proto::AgentWorkStatusPhase,
+        preserve_working: bool,
     ) -> tau_proto::AgentWorkStatusPhase {
         if !status_was_available {
             return tau_proto::AgentWorkStatusPhase::Done;
         }
-        if phase == tau_proto::AgentWorkStatusPhase::Working {
+        if phase == tau_proto::AgentWorkStatusPhase::Working && !preserve_working {
             // An accepted settled final invalidates an unresolved Working epoch
             // immediately after this canonical terminal commits.
             tau_proto::AgentWorkStatusPhase::Unknown

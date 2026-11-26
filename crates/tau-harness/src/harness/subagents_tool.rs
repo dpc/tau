@@ -2042,7 +2042,12 @@ impl Harness {
                 return Err("status caller is no longer loaded".to_owned());
             };
             let current = &mut agent.turn.work_status;
-            if !current.report_at(report, now, wait_installed) {
+            if !current.report_in_turn_at(
+                report,
+                agent.turn.outer_turn.active_id(),
+                now,
+                wait_installed,
+            ) {
                 return Ok(false);
             }
             (true, agent.identity.agent_id.clone())

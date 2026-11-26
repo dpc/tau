@@ -309,6 +309,7 @@ fn side_agent_pending_message_wake_defers_automatic_decision_until_final_respons
     let durable_agent_id;
     {
         let mut h = quiet_provider_harness(&state).expect("start");
+        h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
         enable_remote_compaction_for_test_model(&mut h);
         h.provider_runtime
             .model_info
@@ -327,7 +328,7 @@ fn side_agent_pending_message_wake_defers_automatic_decision_until_final_respons
                     enable: true,
                     when: tau_config::settings::ContextPolicyWhen {
                         at: path_tau_config_settings::ContextPolicyPoint::OuterTurnFinished,
-                        statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Done]),
+                        statuses: Some(vec![tau_proto::AgentWorkStatusPhase::Working]),
                     },
                 },
             );
@@ -389,6 +390,18 @@ fn side_agent_pending_message_wake_defers_automatic_decision_until_final_respons
         );
 
         let first_prompt = read_prompt_created(&h, &first_prompt_id);
+        // The pending-message wake still owns this terminal, but must preserve
+        // the explicit Working report after the agent settled this turn.
+        for phase in [
+            tau_proto::AgentWorkStatusPhase::Done,
+            tau_proto::AgentWorkStatusPhase::Working,
+        ] {
+            h.report_agent_work_status(
+                &side_cid,
+                crate::WorkStatusReport::new(phase, "Finishing".into()).expect("valid report"),
+            )
+            .expect("accept status report");
+        }
         let mut first_response = provider_text_response(
             &first_prompt.agent_prompt_id,
             first_prompt.agent_id,
@@ -449,6 +462,13 @@ fn side_agent_pending_message_wake_defers_automatic_decision_until_final_respons
         );
         h.retry_pending_agent_publications();
 
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&side_cid]
+                .turn
+                .work_status
+                .phase(),
+            tau_proto::AgentWorkStatusPhase::Working
+        );
         let after_first = event_log_events(&h);
         let first_terminal = after_first
             .iter()

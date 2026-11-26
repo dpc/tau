@@ -1106,8 +1106,8 @@ fn status_reminder_uses_approved_wording() {
 }
 
 /// Count delivered notices, not provisional obligations or copies of prior
-/// notices in the provider context. A same-state trailer rearms the next
-/// substantive round; an ignored notice survives subsequent turns.
+/// notices in the provider context. A settled report rearms the notice but
+/// suppresses it until the next outer turn. An ignored notice spans turns.
 #[test]
 fn status_reminder_rearms_only_on_accepted_report() {
     let td = TempDir::new().expect("tempdir");
@@ -1116,21 +1116,27 @@ fn status_reminder_rearms_only_on_accepted_report() {
     let cid = ensure_test_user_agent(&mut h);
     let id = durable_agent_id_for_conversation(&h, &cid);
     let mut prompt_index = 0;
-    for turn in 0..2 {
+    let done = Some("tau-status: done - Reported");
+    let turns: &[&[(_, _, usize)]] = &[
+        &[
+            (Some("tau-status: bad - Invalid"), "self_info", 1),
+            (None, "status", 1),
+            (None, "self_info", 1),
+            (done, "self_info", 1),
+            (None, "self_info", 1),
+        ],
+        &[(done, "self_info", 1), (None, "self_info", 1)], // unchanged report in a new turn
+        &[(None, "self_info", 2), (None, "self_info", 2)], // inherited Done
+        &[
+            (None, "self_info", 2), // unanswered notice crosses the turn boundary
+            (Some("tau-status: waiting - Waiting"), "self_info", 2),
+            (Some("tau-status: working - Resumed"), "self_info", 2),
+        ],
+    ];
+    for (turn, rounds) in turns.iter().enumerate() {
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("work".into()))
             .expect("dispatch");
-        for (round, (trailer, tool, expected)) in [
-            (None, "self_info", 1),
-            (Some("tau-status: bad - Invalid"), "self_info", 1),
-            (None, "status", 1), // rejected by this fixture
-            (None, "self_info", 1),
-            (Some("tau-status: done - Reported"), "self_info", 2),
-            (None, "self_info", 2),
-            (Some("tau-status: done - Reported"), "self_info", 3),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (round, &(trailer, tool, expected)) in rounds.iter().enumerate() {
             let prompt = read_nth_prompt_created(&h, prompt_index);
             let mut response = provider_tool_response(
                 &prompt,
@@ -1151,7 +1157,7 @@ fn status_reminder_rearms_only_on_accepted_report() {
                     &h,
                     |event| matches!(event, Event::AgentPromptSteered(p) if p.agent_id == id && p.text == STATUS_REMINDER)
                 ),
-                expected + 2 * turn,
+                expected,
                 "turn={turn} round={round}"
             );
         }
@@ -1162,8 +1168,39 @@ fn status_reminder_rearms_only_on_accepted_report() {
             "Finished.",
         ))
         .expect("finish");
+        assert_eq!(
+            event_log_count(
+                &h,
+                |event| matches!(event, Event::ProviderResponseFinished(r)
+            if r.agent_prompt_id == prompt.agent_prompt_id && r.final_status_disposition == tau_proto::FinalStatusDisposition::Accepted)
+            ),
+            1
+        );
         prompt_index += 1;
     }
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .turn
+            .work_status
+            .phase(),
+        tau_proto::AgentWorkStatusPhase::Working
+    );
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("finish resumed work".into()))
+        .expect("next turn");
+    let prompt = read_nth_prompt_created(&h, prompt_index);
+    h.handle_provider_response_finished(provider_text_response(
+        &prompt.agent_prompt_id,
+        id.clone(),
+        "Finished.",
+    ))
+    .expect("challenge inherited Working");
+    assert_eq!(
+        event_log_count(
+            &h,
+            |event| matches!(event, Event::AgentPromptSteered(p) if p.agent_id == id && p.text == STATUS_REMINDER)
+        ),
+        3
+    );
     h.shutdown().expect("shutdown");
 }
 
@@ -2525,18 +2562,22 @@ fn outer_finish_policy_status_matrix_is_closed_and_policy_only() {
     use tau_proto::AgentWorkStatusPhase::{Blocked, Done, Unknown, Unreported, Waiting, Working};
 
     assert_eq!(
-        Harness::finalizing_outer_turn_policy_status(false, Working),
+        Harness::finalizing_outer_turn_policy_status(false, Working, false),
         Done
     );
     for phase in [Done, Waiting, Blocked, Unknown, Unreported] {
         assert_eq!(
-            Harness::finalizing_outer_turn_policy_status(true, phase),
+            Harness::finalizing_outer_turn_policy_status(true, phase, false),
             phase
         );
     }
     assert_eq!(
-        Harness::finalizing_outer_turn_policy_status(true, Working),
+        Harness::finalizing_outer_turn_policy_status(true, Working, false),
         Unknown
+    );
+    assert_eq!(
+        Harness::finalizing_outer_turn_policy_status(true, Working, true),
+        Working
     );
 }
 

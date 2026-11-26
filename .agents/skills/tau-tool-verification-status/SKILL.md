@@ -38,11 +38,9 @@ distinct nonce.
   prompt, a direct agent message, and a watched child's final response. Each
   activation should cause at most one acknowledgement request for that work,
   not a reminder loop.
-* Steering and watched progress use concise, generic shapes:
-  `Reminder: when working on a task use \`status\` tool to acknowledge it.`,
-  `Your \`status\` is set to \`working\` on "<title>". Set it to \`done\`,
-  \`waiting\`, or \`blocked\` to finish or call \`wait\` when waiting for external events.`,
-  and status watch notices with agent, status, and task attributes.
+* The harness uses “Reminder: Stale `status` detected.” for both start
+  reminders and final challenges. Status watch notices carry agent, status,
+  and task attributes.
 
 ## Efficient live plan
 
@@ -74,18 +72,18 @@ mistake them for current state.
 
 ### Working persistence across routine rounds
 
-Call `status(working)` once, then perform at least five ordinary tool rounds
-with no genuine activating input. Mix quick read-only calls rather than using a
-single batch. Record every acknowledgement directive and status call. Finish
-with one `done` transition, remain alive only long enough to detect a bounded
-post-Done repeat (for example, two further turns), then stop the delegate.
+Call `status(working)` once. Run at least five ordinary tool rounds without
+genuine activating input, mixing quick read-only calls across rounds. Record
+every acknowledgement directive and status call. Report `done` once, then run
+two more substantive tool rounds in the same outer turn. Start a new outer
+turn and run another substantive tool round.
 
-Pass when no routine round requests or causes another Working acknowledgement.
-Report post-Done directives separately. With no new substantive tool call,
-there must be no spontaneous reminder. A post-Done `self_info`, skill, shell,
-or other substantive tool admission correctly requests one fresh Working
-acknowledgement; `status` and `wait` are exempt. A repeated reminder without
-another substantive admission is a defect.
+Pass if no routine round requests or causes another Working acknowledgement.
+After the Done report, expect no reminder for the rest of that outer turn. In
+the next outer turn, admitting `self_info`, skill, shell, or another
+substantive tool call can trigger one fresh reminder. Calls to `status` and
+`wait` are exempt. Leave the notice unanswered and verify that the harness
+skips further notices until it accepts a status report.
 
 ### Watched progress isolation
 

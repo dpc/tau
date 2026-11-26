@@ -972,14 +972,14 @@ impl Harness {
                     }
                     // Cancellation can replace a prepared success at the
                     // publication boundary. Only the committed success reports.
-                    if matches!(
+                    let successful = matches!(
                         terminal.response.stop_reason,
                         ProviderStopReason::EndTurn
                             | ProviderStopReason::Continue
                             | ProviderStopReason::ToolCalls
                     ) && terminal.response.error.is_none()
-                        && terminal.response.failure_kind.is_none()
-                    {
+                        && terminal.response.failure_kind.is_none();
+                    if successful {
                         for trailer in response_trailers {
                             trailer.apply(self, cid);
                         }
@@ -989,13 +989,21 @@ impl Harness {
                             terminal.tool_effect,
                             CommittedOutputLengthToolEffect::Dispatch(_)
                         )
-                        && !matches!(terminal.reducer, CommittedGatedFinalReducer::Ordinary)
                         && self
                             .agent_runtime
                             .agent_registry
                             .agents
                             .get_mut(cid)
-                            .is_some_and(|agent| agent.turn.work_status.invalidate_working())
+                            .is_some_and(|agent| {
+                                let status = &mut agent.turn.work_status;
+                                let preserve = successful
+                                    && (matches!(
+                                        terminal.reducer,
+                                        CommittedGatedFinalReducer::Ordinary
+                                    ) || status
+                                        .has_settled_report_in(agent.turn.outer_turn.active_id()));
+                                !preserve && status.invalidate_working()
+                            })
                     {
                         self.notify_work_status_transition(cid);
                     }

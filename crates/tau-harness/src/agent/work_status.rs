@@ -164,6 +164,9 @@ pub(crate) struct WorkStatus {
     epoch: tau_proto::AgentWorkStatusEpoch,
     /// Shared by substantive tool rounds and final-status challenges.
     reminder: Reminder,
+    /// Most recent outer turn in which the agent explicitly reported a
+    /// non-working phase. Later Working reports do not revoke this exemption.
+    settled_report_turn: Option<tau_proto::AgentOuterTurnId>,
     /// Number of committed successful finals challenged while the current
     /// Unreported or Working phase remains unresolved.
     final_challenges_sent: u8,
@@ -190,6 +193,7 @@ impl Default for WorkStatus {
             title: None,
             epoch: tau_proto::AgentWorkStatusEpoch::initial(),
             reminder: Reminder::Ready,
+            settled_report_turn: None,
             final_challenges_sent: 0,
             completed_wait: Duration::ZERO,
             wait_started_at: None,
@@ -217,15 +221,37 @@ impl WorkStatus {
         self.epoch
     }
 
-    /// Apply a validated model report at `now` and return whether its snapshot
-    /// changed.
+    /// Apply a test report without an active outer turn.
+    #[cfg(test)]
     pub(crate) fn report_at(
         &mut self,
         report: WorkStatusReport,
         now: Instant,
         wait_installed: bool,
     ) -> bool {
+        self.report_in_turn_at(report, None, now, wait_installed)
+    }
+
+    /// Has the agent explicitly reported a non-working phase in this turn?
+    pub(crate) fn has_settled_report_in(&self, turn: Option<&tau_proto::AgentOuterTurnId>) -> bool {
+        turn.is_some_and(|id| self.settled_report_turn.as_ref() == Some(id))
+    }
+
+    /// Apply a validated model report at `now` and return whether its snapshot
+    /// changed.
+    pub(crate) fn report_in_turn_at(
+        &mut self,
+        report: WorkStatusReport,
+        turn: Option<&tau_proto::AgentOuterTurnId>,
+        now: Instant,
+        wait_installed: bool,
+    ) -> bool {
         let WorkStatusReport { phase, title } = report;
+        if phase != AgentWorkStatusPhase::Working
+            && let Some(turn) = turn
+        {
+            self.settled_report_turn = Some(turn.clone());
+        }
         self.reminder = Reminder::Ready;
         self.reset_repeated_wait_guard();
         if self.phase == phase && self.title.as_deref() == Some(title.as_str()) {

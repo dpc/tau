@@ -4665,10 +4665,18 @@ impl Harness {
                     preview = agent.turn.work_status.clone();
                     let now = Instant::now();
                     for trailer in trailers {
-                        preview.report_at(trailer.report().clone(), now, false);
+                        preview.report_in_turn_at(
+                            trailer.report().clone(),
+                            agent.turn.outer_turn.active_id(),
+                            now,
+                            false,
+                        );
                     }
                     &preview
                 };
+                if successful && status.has_settled_report_in(agent.turn.outer_turn.active_id()) {
+                    return None;
+                }
                 status.decide_final(FinalStatusInput {
                     successful,
                     status_was_available,

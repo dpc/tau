@@ -176,6 +176,8 @@ impl Harness {
                 terminal_policy_projection::TerminalPolicyProjection {
                     status_was_available,
                     reported_phase: report.map(crate::WorkStatusReport::phase),
+                    preserve_working: successful
+                        && matches!(final_status_plan, ProviderTerminalPlan::Other),
                     next_prompt_index: output_length.next_prompt_index,
                 },
             )

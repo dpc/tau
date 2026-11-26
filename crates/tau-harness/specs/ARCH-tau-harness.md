@@ -373,7 +373,10 @@ The harness also owns the detailed transient turn-activity reducer. It combines
 provider activity, prompt-frozen static tool categories, and the union of
 configured Tool/Core ambient-indicator contributions without changing binary
 runtime or outer-turn semantics.
-The harness challenges successful no-tool responses while Working. While
+The harness challenges successful no-tool responses while Working unless it has
+accepted a Waiting, Done, or Blocked report in the current outer turn. Once
+the harness accepts such a report, it skips both start reminders and final
+challenges for the rest of that turn, even if the agent returns to Working. While
 Unreported, it challenges a response if the dispatched prompt's frozen tool
 surface exposes `status`, unless it knows the current outer turn admitted no
 substantive model tool work. Inference count and calls to `status` or `wait`

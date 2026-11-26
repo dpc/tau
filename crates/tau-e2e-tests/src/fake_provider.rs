@@ -35,7 +35,7 @@ const MAX_TURNS: usize = 8;
 const MAX_SCENARIO_BYTES: usize = 16 * 1024;
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
 const STATUS_REMINDER: &str = "Reminder: Stale `status` detected.";
-const STATUS_GUIDANCE: &str = "While starting a task update your status to `working` using response trailer line. Set it again before finishing, or in your final response.";
+const STATUS_GUIDANCE: &str = "While starting or resuming work update your status to `working`. Set it again before finishing, or in your final response.";
 const MAX_DELTAS: usize = 8;
 const MAX_AGENT_START_PAIRS: usize = 2;
 
@@ -1172,14 +1172,7 @@ impl FakeState {
                 InitialStatusOutcome::Rejected => "bad\nprobe",
             },
         );
-        let work = ContextItem::ToolCall(ToolCallItem {
-            call_id: "status-policy-work".into(),
-            name: ToolName::new(tau_ext_test_dummy::RESTART_TEST_DUMMY_TOOL_NAME),
-            tool_type: ToolType::Function,
-            arguments: CborValue::Map(Vec::new()),
-            raw_arguments_json: Some("{}".to_owned()),
-            responses_envelope: None,
-        });
+        let work = status_policy_work("status-policy-work");
         let output_items = match order {
             StatusToolOrder::StatusFirst => vec![status, work],
             StatusToolOrder::WorkFirst => vec![work, status],
@@ -1233,14 +1226,9 @@ impl FakeState {
             }
         }
         let continuation = match initial_status {
-            InitialStatusOutcome::AcceptedWorking => ContextItem::ToolCall(ToolCallItem {
-                call_id: "status-policy-followup-work".into(),
-                name: ToolName::new(tau_ext_test_dummy::RESTART_TEST_DUMMY_TOOL_NAME),
-                tool_type: ToolType::Function,
-                arguments: CborValue::Map(Vec::new()),
-                raw_arguments_json: Some("{}".to_owned()),
-                responses_envelope: None,
-            }),
+            InitialStatusOutcome::AcceptedWorking => {
+                status_policy_work("status-policy-followup-work")
+            }
             InitialStatusOutcome::Rejected => status_call(
                 "status-policy-recovery-working",
                 "working",
@@ -1291,23 +1279,24 @@ impl FakeState {
         prompt: &tau_proto::AgentPromptCreated,
         terminal_phase: StatusTerminalPhase,
     ) -> ClientResult<Event> {
-        if !matches!(
-            prompt.context.flatten_iter().last(),
-            Some(ContextItem::Message(message)) if message.content.iter().any(|part| matches!(
-                part,
-                ContentPart::Text { text } | ContentPart::HarnessInternalText { text, .. }
-                    if text.contains(STATUS_REMINDER)
-            ))
-        ) {
+        if !prompt
+            .context
+            .flatten_iter()
+            .last()
+            .is_some_and(is_status_notice)
+        {
             return Err(self.mismatch(index, "Working final challenge is absent"));
         }
         Ok(Event::ProviderResponseFinishedReported(finished(
             prompt,
-            vec![status_call(
-                "status-policy-terminal",
-                terminal_phase.as_str(),
-                "Exercise current status policy",
-            )],
+            vec![
+                status_call(
+                    "status-policy-terminal",
+                    terminal_phase.as_str(),
+                    "Exercise current status policy",
+                ),
+                status_policy_work("status-policy-finishing-work"),
+            ],
             ProviderStopReason::ToolCalls,
         )))
     }
@@ -1321,6 +1310,13 @@ impl FakeState {
     ) -> ClientResult<Event> {
         require_tool_result(prompt, "status-policy-terminal", "")
             .map_err(|message| self.mismatch(index, message))?;
+        require_tool_result(prompt, "status-policy-finishing-work", "restart succeeded")
+            .map_err(|message| self.mismatch(index, message))?;
+        if prompt.context.flatten_iter()
+            .skip_while(|item| !matches!(item, ContextItem::ToolCall(call) if call.call_id.as_str() == "status-policy-terminal"))
+            .any(is_status_notice) {
+            return Err(self.mismatch(index, "settled status did not suppress finishing-work reminder"));
+        }
         Ok(Event::ProviderResponseFinishedReported(finished(
             prompt,
             vec![assistant_message(response)],
@@ -4229,6 +4225,24 @@ fn assistant_message(text: String) -> ContextItem {
         content: vec![ContentPart::Text { text }],
         phase: None,
         responses_raw_json: None,
+    })
+}
+
+fn is_status_notice(item: ContextItem) -> bool {
+    matches!(item, ContextItem::Message(message) if message.content.iter().any(|part| matches!(
+        part, ContentPart::Text { text } | ContentPart::HarnessInternalText { text, .. } if text.contains(STATUS_REMINDER)
+    )))
+}
+
+/// Build one substantive dummy call for the status-policy fixture.
+fn status_policy_work(call_id: &str) -> ContextItem {
+    ContextItem::ToolCall(ToolCallItem {
+        call_id: call_id.into(),
+        name: ToolName::new(tau_ext_test_dummy::RESTART_TEST_DUMMY_TOOL_NAME),
+        tool_type: ToolType::Function,
+        arguments: CborValue::Map(Vec::new()),
+        raw_arguments_json: Some("{}".to_owned()),
+        responses_envelope: None,
     })
 }
 

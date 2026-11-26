@@ -926,13 +926,13 @@ fn deterministic_current_status_policy_round() -> Result<(), Box<dyn std::error:
                 )?;
                 let outcome = fixture.run_turn(&prompt)?;
                 assert_eq!(outcome.response, "status policy completed");
-                assert_eq!(outcome.tool_calls.len(), 4);
+                assert_eq!(outcome.tool_calls.len(), 5);
                 assert_eq!(
                     outcome.tool_results.len(),
                     if initial_status == InitialStatusOutcome::AcceptedWorking {
-                        4
+                        5
                     } else {
-                        3
+                        4
                     }
                 );
                 assert_eq!(

@@ -8,6 +8,8 @@ pub(super) struct TerminalPolicyProjection {
     pub(super) status_was_available: Option<bool>,
     /// Phase a committed response trailer will install before finalization.
     pub(super) reported_phase: Option<tau_proto::AgentWorkStatusPhase>,
+    /// A successful final outside the status gate preserves its last report.
+    pub(super) preserve_working: bool,
     /// Cursor after any output-length continuation identity consumption.
     pub(super) next_prompt_index: Option<u64>,
 }

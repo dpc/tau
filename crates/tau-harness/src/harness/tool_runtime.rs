@@ -1466,7 +1466,12 @@ impl Harness {
         let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
             return;
         };
-        if agent.turn.lifecycle_notification_only_turn {
+        if agent.turn.lifecycle_notification_only_turn
+            || agent
+                .turn
+                .work_status
+                .has_settled_report_in(agent.turn.outer_turn.active_id())
+        {
             agent.turn.work_status.clear_working_reminder();
             return;
         }
