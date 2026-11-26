@@ -2776,9 +2776,14 @@ impl Harness {
                 if let Some(timing) = prompt_acceptance.take() {
                     timing.finish(PromptAcceptanceTerminal::SemanticAdmissionRejected);
                 }
-                self.rollback_rejected_activation_successor(&event);
+                let held_retry = capacity_full && self.park_capacity_blocked_provider_retry(&event);
+                if !held_retry {
+                    self.rollback_rejected_activation_successor(&event);
+                }
                 if capacity_full {
-                    self.retain_admission_rejected_activation_successor(&event);
+                    if !held_retry {
+                        self.retain_admission_rejected_activation_successor(&event);
+                    }
                     self.retain_capacity_rejected_discovery_install(&event);
                 }
                 self.rollback_rejected_ui_compaction_acceptance(&event);

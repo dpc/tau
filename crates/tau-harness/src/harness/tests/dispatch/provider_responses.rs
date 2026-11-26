@@ -1967,6 +1967,7 @@ fn blocked_compaction_history_does_not_mask_uncertain_inference_replay() {
             .expect("agent")
             .dispatch
             .activation_dispatch = ActivationDispatchState::AwaitingCheckpoint {
+            retry: None,
             owner: InferenceCheckpointOwner::Inference,
             agent_prompt_id: test_agent_prompt_id("ap-historical-after-failure"),
             through: compact_cut,

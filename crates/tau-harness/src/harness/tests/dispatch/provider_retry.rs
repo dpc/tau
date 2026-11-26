@@ -3,6 +3,7 @@
 use super::super::lifecycle::reasoning_only_length_response;
 use super::*;
 
+mod checkpoint_capacity;
 mod initial_reconciliation;
 mod policy_parity;
 

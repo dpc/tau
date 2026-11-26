@@ -3163,6 +3163,7 @@ fn restored_continuation_terminalizes_on_explicit_model_removal() {
         .expect("agent")
         .dispatch
         .activation_dispatch = path_crate_agent::ActivationDispatchState::AwaitingCheckpoint {
+        retry: None,
         owner: path_crate_agent::InferenceCheckpointOwner::Standalone {
             id: transaction_id.clone(),
         },

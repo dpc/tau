@@ -1746,6 +1746,7 @@ impl Harness {
         conv.dispatch.next_prompt_index = conv.dispatch.next_prompt_index.saturating_add(1);
         conv.dispatch.activation_dispatch =
             path_crate_agent::ActivationDispatchState::AwaitingCheckpoint {
+                retry: None,
                 owner: path_crate_agent::InferenceCheckpointOwner::Standalone {
                     id: transaction_id.clone(),
                 },

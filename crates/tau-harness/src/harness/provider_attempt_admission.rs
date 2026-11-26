@@ -273,7 +273,7 @@ impl Harness {
             .provider_admission
             .retries
             .get(cid)
-            .is_some_and(|retry| retry.due > Instant::now())
+            .is_some_and(|retry| retry.waiting_for_capacity || retry.due > Instant::now())
         {
             return false;
         }

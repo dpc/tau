@@ -174,6 +174,7 @@ impl Harness {
 
     /// Wake every publication owner retained by temporary admission pressure.
     pub(super) fn handle_publication_capacity_ready(&mut self) {
+        self.resume_capacity_blocked_provider_retries();
         if self.session_runtime.retry_timer_presets
             && let Some(main) = self.main_agent_id().cloned()
         {
@@ -823,6 +824,7 @@ impl Harness {
             agent_prompt_id,
             through,
             dispatch,
+            ..
         } = &agent.dispatch.activation_dispatch
         else {
             return false;
@@ -1258,6 +1260,7 @@ impl Harness {
             agent.dispatch.next_prompt_index = agent.dispatch.next_prompt_index.saturating_add(1);
             agent.dispatch.activation_dispatch =
                 path_crate_agent::ActivationDispatchState::AwaitingCheckpoint {
+                    retry: None,
                     owner: path_crate_agent::InferenceCheckpointOwner::Standalone {
                         id: transaction_id.clone(),
                     },
@@ -2073,6 +2076,7 @@ impl Harness {
                         agent_prompt_id,
                         through,
                         dispatch,
+                        ..
                     } = &agent.dispatch.activation_dispatch
                     else {
                         return None;
@@ -4192,6 +4196,7 @@ impl Harness {
                             agent_prompt_id,
                             through,
                             dispatch,
+                            ..
                         } if owner.transaction_id() == started.transaction_id.as_ref()
                             && agent_prompt_id == &started.agent_prompt_id
                             && through == &started.through
@@ -5242,17 +5247,18 @@ impl Harness {
         }
         let agent = self.agent_runtime.agent_registry.agents.get_mut(cid)?;
         let durable_agent_id = agent.identity.agent_id.clone()?;
-        let (agent_prompt_id, through, output_length_continuation) = if let Some(retry) = retry {
+        let (agent_prompt_id, through, output_length_continuation) = if let Some(retry) = &retry {
             let through = agent
                 .identity
                 .head
                 .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node);
             (
-                retry.failed.retry.successor_agent_prompt_id,
+                retry.failed.retry.successor_agent_prompt_id.clone(),
                 through,
                 retry
                     .checkpoint
-                    .and_then(|checkpoint| checkpoint.output_length_continuation),
+                    .as_ref()
+                    .and_then(|checkpoint| checkpoint.output_length_continuation.clone()),
             )
         } else if let Some(continuation) = agent.turn.output_length_continuation.claim_pending() {
             (
@@ -5281,6 +5287,7 @@ impl Harness {
         };
         agent.dispatch.activation_dispatch =
             path_crate_agent::ActivationDispatchState::AwaitingCheckpoint {
+                retry: retry.map(Box::new),
                 owner: path_crate_agent::InferenceCheckpointOwner::Inference,
                 agent_prompt_id: agent_prompt_id.clone(),
                 through,

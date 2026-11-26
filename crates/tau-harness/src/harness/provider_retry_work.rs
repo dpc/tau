@@ -31,7 +31,11 @@ pub(super) fn retry_deadline(now: Instant, delay: Duration) -> Instant {
 
 /// Content-free retry work reconstructed only from an accepted failure
 /// boundary.
-pub(super) struct ProviderRetryWork {
+#[derive(Clone, Debug)]
+pub(crate) struct ProviderRetryWork {
+    /// The due attempt must wait for semantic checkpoint capacity before
+    /// preparing again.
+    pub(super) waiting_for_capacity: bool,
     /// Exact canonical failure, including the reserved successor and cadence.
     pub(super) failed: tau_proto::ProviderAttemptFailed,
     /// Original ordinary checkpoint; standalone transactions keep their own

@@ -24,6 +24,73 @@ fn retry_class(category: tau_proto::ProviderRetryCategory) -> RetryClass {
 }
 
 impl Harness {
+    /// Return a rejected checkpoint's retry to the scheduler without starting a
+    /// new activation or keeping the provider's execution grant.
+    pub(super) fn park_capacity_blocked_provider_retry(&mut self, event: &Event) -> bool {
+        let Event::AgentInferenceDispatchStarted(started) = event else {
+            return false;
+        };
+        let Some(cid) = self.runtime_agent_id_for_target_agent(Some(started.agent_id.as_str()))
+        else {
+            return false;
+        };
+        let agent = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get_mut(&cid)
+            .expect("loaded agent");
+        let path_crate_agent::ActivationDispatchState::AwaitingCheckpoint {
+            agent_prompt_id,
+            through,
+            retry,
+            ..
+        } = &mut agent.dispatch.activation_dispatch
+        else {
+            return false;
+        };
+        if *agent_prompt_id != started.agent_prompt_id || *through != started.through {
+            return false;
+        }
+        let Some(mut retry) = retry.take() else {
+            return false;
+        };
+        retry.waiting_for_capacity = true;
+        agent.dispatch.activation_dispatch = path_crate_agent::ActivationDispatchState::None;
+        self.prompt_coordination
+            .provider_admission
+            .retries
+            .insert(cid, *retry);
+        self.prompt_coordination
+            .prompt_runtime
+            .pending_materialization_timings
+            .remove(&started.agent_prompt_id);
+        self.release_provider_attempt_tracking(&started.agent_prompt_id);
+        true
+    }
+
+    /// Reprepare each held attempt once on this capacity edge. Another Full
+    /// can park it again while this batch runs.
+    pub(super) fn resume_capacity_blocked_provider_retries(&mut self) {
+        let ready = self
+            .prompt_coordination
+            .provider_admission
+            .retries
+            .iter_mut()
+            .filter_map(|(cid, retry)| {
+                std::mem::take(&mut retry.waiting_for_capacity).then(|| {
+                    (
+                        cid.clone(),
+                        retry.checkpoint.as_ref().map(|c| c.activation_cut),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        for (cid, cut) in ready {
+            self.checkpoint_or_send_prompt(&cid, cut);
+        }
+    }
+
     /// Publishes display/watch state from committed retry authority, not from
     /// provider-owned scheduling or another accounting report.
     fn publish_committed_retry_status(
@@ -282,6 +349,7 @@ impl Harness {
         state.retries.insert(
             cid.clone(),
             provider_retry_work::ProviderRetryWork {
+                waiting_for_capacity: false,
                 failed,
                 checkpoint,
                 due,
@@ -348,6 +416,7 @@ impl Harness {
         state.retries.insert(
             cid.clone(),
             provider_retry_work::ProviderRetryWork {
+                waiting_for_capacity: false,
                 failed,
                 checkpoint: Some(checkpoint),
                 due,

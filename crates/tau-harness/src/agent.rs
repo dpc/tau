@@ -40,6 +40,7 @@ pub(crate) use work_status::{
 };
 
 use crate::dedup::ResultDedupMap;
+use crate::harness::provider_retry_work::ProviderRetryWork;
 
 /// Runtime ownership state for durable activation dispatch.
 #[derive(Clone, Debug, Default)]
@@ -68,6 +69,9 @@ pub(crate) enum ActivationDispatchState {
     /// Compaction succeeded and the durable inference checkpoint is not
     /// committed yet.
     AwaitingCheckpoint {
+        /// Reserved retry to return to scheduling if checkpoint admission is
+        /// full.
+        retry: Option<Box<ProviderRetryWork>>,
         /// Durable owner of the inference checkpoint.
         owner: InferenceCheckpointOwner,
         /// Exact provider prompt id reserved by the checkpoint.

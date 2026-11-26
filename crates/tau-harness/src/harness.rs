@@ -1751,7 +1751,7 @@ mod provider_closed_boundary;
 #[cfg(test)]
 mod provider_report_ownership;
 mod provider_response;
-mod provider_retry_work;
+pub(crate) mod provider_retry_work;
 mod provider_terminal_plan;
 mod provider_terminal_timing;
 #[cfg(test)]

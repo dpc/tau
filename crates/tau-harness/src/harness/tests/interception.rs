@@ -4105,6 +4105,7 @@ fn unloading_intercepted_checkpoint_preserves_other_agent_deferred_publish() {
         .expect("agent A")
         .dispatch
         .activation_dispatch = path_crate_agent::ActivationDispatchState::AwaitingCheckpoint {
+        retry: None,
         owner: path_crate_agent::InferenceCheckpointOwner::Inference,
         agent_prompt_id: agent_prompt_id.clone(),
         through: tau_proto::AgentHead::Root,
@@ -4210,6 +4211,7 @@ fn suspended_interceptor_disconnect_reconnects_unsuspended() {
         .expect("agent")
         .dispatch
         .activation_dispatch = path_crate_agent::ActivationDispatchState::AwaitingCheckpoint {
+        retry: None,
         owner: path_crate_agent::InferenceCheckpointOwner::Inference,
         agent_prompt_id: agent_prompt_id.clone(),
         through: tau_proto::AgentHead::Root,

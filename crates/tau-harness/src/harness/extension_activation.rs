@@ -755,6 +755,7 @@ impl Harness {
                         agent_prompt_id,
                         through,
                         dispatch,
+                        ..
                     } => Some(RestoredCompactionCheckpoint {
                         cid: cid.clone(),
                         agent_id: agent.identity.agent_id.clone()?,
