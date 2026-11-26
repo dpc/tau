@@ -168,8 +168,6 @@ pub(crate) struct ToolRuntimeState {
     pub(crate) tool_agents: HashMap<ToolCallId, AgentId>,
     /// Tool metadata retained while a call awaits its terminal fact.
     pub(crate) pending_tools: HashMap<ToolCallId, PendingTool>,
-    /// Envelope identities reserved for provider declarations awaiting commit.
-    pub(super) pending_declaration_observations: HashMap<AgentPromptId, tau_proto::ObservationId>,
     /// Envelope identities reserved for canonical tool terminals awaiting
     /// commit.
     pub(super) pending_terminal_observations: HashMap<ToolCallId, PendingTerminalObservation>,

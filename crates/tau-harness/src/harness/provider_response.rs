@@ -852,7 +852,6 @@ impl Harness {
             requested_tool_calls,
             missing_tool_calls,
             mut normalized_tool_calls,
-            declaration,
             output_length,
             final_status_plan,
             trailers,
@@ -870,21 +869,6 @@ impl Harness {
             ));
         }
         self.apply_output_length_preparation(&cid, output_length);
-        if let Some(declaration) = declaration {
-            for entry in &normalized_tool_calls.calls {
-                self.prompt_coordination
-                    .prompt_runtime
-                    .record_tool_call_prompt(
-                        entry.call.id.clone(),
-                        response.agent_prompt_id.clone(),
-                    );
-            }
-            self.tool_routing
-                .tool_runtime
-                .pending_declaration_observations
-                .insert(response.agent_prompt_id.clone(), declaration);
-        }
-
         if let Some(status_was_available) = status_was_available
             && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
         {
@@ -4775,6 +4759,16 @@ impl Harness {
         cid: &AgentId,
         terminal: CommittedGatedFinal,
     ) {
+        if let CommittedOutputLengthToolEffect::Dispatch(calls) = &terminal.tool_effect {
+            for entry in &calls.calls {
+                self.prompt_coordination
+                    .prompt_runtime
+                    .record_tool_call_prompt(
+                        entry.call.id.clone(),
+                        terminal.response.agent_prompt_id.clone(),
+                    );
+            }
+        }
         match terminal.reducer {
             CommittedGatedFinalReducer::Ordinary | CommittedGatedFinalReducer::Shared => {
                 self.complete_committed_gated_final_state(cid, terminal);
@@ -4995,6 +4989,29 @@ impl Harness {
                 .iter()
                 .cloned(),
         );
+        // The frozen dispatch owns the reservation until commit or discard.
+        // Inspect its actual custody rather than maintaining a second lifetime.
+        let publication = &self.runtime_io.publication;
+        for calls in publication
+            .pending_intercept
+            .iter()
+            .filter_map(|pending| pending.sync_head_for.as_ref()?.completion())
+            .chain(
+                publication
+                    .deferred
+                    .iter()
+                    .filter_map(|pending| pending.completion()),
+            )
+            .chain(
+                self.prompt_coordination
+                    .prompt_runtime
+                    .pending_publish_completions
+                    .values(),
+            )
+            .filter_map(AgentPublishCompletion::frozen_tool_calls)
+        {
+            ids.extend(calls.calls.iter().map(|entry| entry.call.id.clone()));
+        }
         ids
     }
 

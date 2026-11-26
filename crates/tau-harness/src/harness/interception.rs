@@ -813,6 +813,21 @@ pub(crate) enum AgentPublishCompletion {
 }
 
 impl AgentPublishCompletion {
+    /// Tool declarations reserved by this exact publication until its
+    /// disposition settles.
+    pub(super) fn frozen_tool_calls(&self) -> Option<&super::NormalizedFinishedToolCalls> {
+        if let Self::GatedFinal {
+            disposition: GatedFinalDisposition::Accept { terminal },
+            ..
+        } = self
+            && let super::CommittedOutputLengthToolEffect::Dispatch(calls) = &terminal.tool_effect
+        {
+            Some(calls)
+        } else {
+            None
+        }
+    }
+
     /// Return the retained owned publication, when admission has rejected it.
     pub(super) fn owned_publication(&self) -> Option<&OwnedPublication> {
         match self {

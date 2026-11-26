@@ -3080,6 +3080,138 @@ fn output_length_append_rejected_terminal_cancellation_repairs_once() {
     h.shutdown().expect("shutdown");
 }
 
+/// Only the publication that first reserved an ID may dispatch it. Replacing
+/// that publication with cancellation releases the uncommitted ID for reuse.
+#[test]
+fn frozen_tool_declaration_owns_id_until_commit_or_cancel() {
+    for cancel in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("start");
+        let first = ensure_test_user_agent(&mut h);
+        let second = h.create_durable_user_agent(
+            h.session_runtime.current_session_id.clone(),
+            &h.config.selected_role.clone(),
+        );
+        for cid in [&first, &second] {
+            h.dispatch_prompt_for_agent(cid, PendingPrompt::user("identify".to_owned()))
+                .expect("dispatch");
+        }
+        let a = read_nth_prompt_created(&h, 0);
+        let b = read_nth_prompt_created(&h, 1);
+        assert_ne!(a.agent_id, b.agent_id);
+        let id = "frozen-call";
+        let response =
+            |prompt| provider_tool_response(prompt, id, "self_info", CborValue::Map(Vec::new()));
+        let interceptor = "declaration-interceptor";
+        connect_test_tool(&mut h, interceptor);
+        h.handle_extension_event(
+            interceptor,
+            TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                selectors: vec![
+                    EventSelector::Exact(tau_proto::EventName::UI_PROMPT_DRAFT),
+                    EventSelector::Exact(tau_proto::EventName::PROVIDER_RESPONSE_FINISHED),
+                ],
+                priority: InterceptionPriority::new(0),
+            })),
+        )
+        .expect("intercept canonical declaration");
+        let pass = |h: &mut Harness| {
+            h.handle_extension_event(
+                interceptor,
+                TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+                    action: InterceptAction::Pass(None),
+                })),
+            )
+            .expect("pass declaration")
+        };
+        // Queue an extension request ahead of the provider declaration. When
+        // routing that request, the only reservation is still in the FIFO.
+        connect_ready_configured_extension(
+            &mut h,
+            "direct-requester",
+            "direct-requester",
+            tau_proto::ClientKind::Tool,
+        );
+        h.publish_event(None, draft_event("hold publications"));
+        h.handle_extension_event(
+            "direct-requester",
+            TestProtocolItem::Message(TestMessage::Emit(tau_proto::Emit {
+                event: Box::new(Event::ToolRequest(tau_proto::ToolRequest {
+                    call_id: id.into(),
+                    tool_name: ToolName::new("read"),
+                    tool_type: tau_proto::ToolType::Function,
+                    arguments: CborValue::Map(Vec::new()),
+                    agent_id: b.agent_id.clone(),
+                    originator: tau_proto::PromptOriginator::User,
+                })),
+                persist: false,
+            })),
+        )
+        .expect("queue direct request");
+        h.handle_provider_response_finished(response(&a))
+            .expect("prepare first declaration");
+        pass(&mut h); // Draft passes; canonical declaration parks.
+        assert!(h.known_tool_call_ids().contains(id));
+        reject_next_semantic_admission(&h);
+        pass(&mut h);
+        assert!(event_log_events(&h).iter().any(|event| matches!(event, Event::HarnessNotice(notice) if notice.message.contains("already-known call_id `frozen-call`"))));
+        let call_ref = h
+            .prompt_coordination
+            .prompt_runtime
+            .pending_publish_completions[&first]
+            .frozen_tool_calls()
+            .expect("retained dispatch")
+            .calls[0]
+            .call
+            .call_ref
+            .expect("frozen declaration");
+        h.handle_provider_response_finished(response(&b))
+            .expect("prepare competing declaration");
+        if cancel {
+            h.handle_cancel_prompt(
+                crate::harness::harness_connection_id(),
+                &tau_proto::UiCancelPrompt {
+                    session_id: h.session_runtime.current_session_id.clone(),
+                    target_agent_id: Some(a.agent_id.clone()),
+                    agent_prompt_id: None,
+                },
+            );
+        }
+        pass(&mut h);
+        let records = |h: &Harness, prompt: &AgentPromptCreated| {
+            h.session_runtime
+                .agent_store
+                .snapshot_agent_events_for_test(prompt.agent_id.as_str())
+                .expect("agent records")
+        };
+        let repaired = records(&h, &b)
+            .into_iter()
+            .find_map(|r| match r.event {
+                Event::ProviderToolError(error)
+                    if error.message.contains("reused prior tool call_id") =>
+                {
+                    Some(error.call_id)
+                }
+                _ => None,
+            })
+            .expect("second owner receives its own rejected duplicate");
+        assert_ne!(repaired.as_str(), id);
+        h.retry_pending_agent_publish_completion(&first);
+        let first_records = records(&h, &a);
+        let terminal = first_records.iter().find(|r| matches!(&r.event, Event::ProviderResponseFinished(response) if response.agent_prompt_id == a.agent_prompt_id)).expect("first terminal admitted");
+        if cancel {
+            assert!(
+                matches!(&terminal.event, Event::ProviderResponseFinished(response) if response.error.as_deref() == Some("cancelled"))
+            );
+            assert!(!h.known_tool_call_ids().contains(id));
+        } else {
+            assert_eq!(terminal.observation_id, call_ref.declaration);
+            assert!(first_records.iter().any(|r| matches!(&r.event, Event::ProviderToolResult(result) if result.call_id.as_str() == id)));
+        }
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// Plain terminals without status or compaction policy must retain their exact
 /// completion through admission rejection. Initial and post-tool responses may
 /// settle (or cancel) only after commit, and replay must not repeat either

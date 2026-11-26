@@ -5393,16 +5393,14 @@ impl Harness {
                 .agent_store
                 .reserve_new_agent(agent_id.as_str())?;
         }
-        let outcome = if let Event::ProviderResponseFinished(response) = event
-            && let Some(observation_id) = self
-                .tool_routing
-                .tool_runtime
-                .pending_declaration_observations
-                .get(&response.agent_prompt_id)
-                .copied()
+        let outcome = if matches!(event, Event::ProviderResponseFinished(_))
+            && let Some(observation_id) = sync_head_for
+                .and_then(ConversationHeadSync::completion)
+                .and_then(AgentPublishCompletion::frozen_tool_calls)
+                .and_then(|calls| calls.calls.first()?.call.call_ref)
+                .map(|call_ref| call_ref.declaration)
         {
-            let outcome = self
-                .session_runtime
+            self.session_runtime
                 .agent_store
                 .append_agent_event_at_with_observation_id(
                     agent_id.as_str(),
@@ -5411,12 +5409,7 @@ impl Harness {
                     event.clone(),
                     recorded_at,
                     observation_id,
-                )?;
-            self.tool_routing
-                .tool_runtime
-                .pending_declaration_observations
-                .remove(&response.agent_prompt_id);
-            outcome
+                )?
         } else if let Some(call_id) = canonical_tool_terminal_call_id(event)
             && let Some(observation_id) = self
                 .tool_routing

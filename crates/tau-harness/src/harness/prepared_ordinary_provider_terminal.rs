@@ -11,8 +11,6 @@ pub(super) struct PreparedOrdinaryProviderTerminal {
     pub(super) missing_tool_calls: bool,
     /// Normalized declarations and their prompt-frozen execution policies.
     pub(super) normalized_tool_calls: NormalizedFinishedToolCalls,
-    /// Declaration identity allocated only when the terminal contains calls.
-    pub(super) declaration: Option<tau_proto::ObservationId>,
     /// Continuation ownership and cursor to install at the old effect boundary.
     pub(super) output_length: prepared_output_length_continuation::PreparedOutputLengthContinuation,
     /// Final-status gate decided against the prepared response.
@@ -189,7 +187,6 @@ impl Harness {
             requested_tool_calls,
             missing_tool_calls,
             normalized_tool_calls,
-            declaration,
             output_length,
             final_status_plan,
             trailers,
