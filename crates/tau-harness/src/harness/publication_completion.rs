@@ -4268,7 +4268,17 @@ impl Harness {
                             operation: Some(started.operation),
                             activation_cut: Some(started.activation_cut),
                         };
-                    if matches!(
+                    let retry_lineage_owner = self
+                        .session_runtime
+                        .agent_store
+                        .agent(started.agent_id.as_str())
+                        .and_then(|tree| {
+                            tree.provider_retry_source(&started.agent_prompt_id)?;
+                            tree.output_length_lineage_owner_for_prompt(&started.agent_prompt_id)
+                        });
+                    if let Some(owner) = retry_lineage_owner {
+                        agent.turn.activate_output_length_checkpoint(started, owner);
+                    } else if matches!(
                         &agent.turn.output_length_continuation,
                         path_crate_agent::OutputLengthContinuationState::OwnerPending(continuation)
                             if continuation.plan.agent_prompt_id == started.agent_prompt_id

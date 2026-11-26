@@ -1,5 +1,6 @@
 //! Observable finite-failure retry behavior through the real harness pipeline.
 
+use super::super::lifecycle::reasoning_only_length_response;
 use super::*;
 
 mod initial_reconciliation;
@@ -10,8 +11,21 @@ mod policy_parity;
 /// the failed request.
 #[test]
 fn provider_retry_cold_crash_cut_rebuilds_reserved_successor_once() {
+    check_cold_reserved_successor(false, false);
+}
+
+/// A known failed output-length attempt owns ordinary retry debt; an
+/// operator can cancel it or let its exact reserved attempt run.
+#[test]
+fn cold_failed_output_length_successor_restores_reserved_retry() {
+    for cancel in [false, true] {
+        check_cold_reserved_successor(true, cancel);
+    }
+}
+
+fn check_cold_reserved_successor(output_length: bool, cancel: bool) {
     let temp = TempDir::new().expect("temp");
-    let (mut h, cid, source) = parked_retry_fixture(temp.path());
+    let (mut h, cid, source) = parked_retry_fixture_for(temp.path(), output_length);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
     let failed = h.prompt_coordination.provider_admission.retries[&cid]
         .failed
@@ -49,6 +63,32 @@ fn provider_retry_cold_crash_cut_rebuilds_reserved_successor_once() {
         )),
         0
     );
+    let state = &restored.prompt_coordination.provider_admission;
+    let debt = &state.retries[&cid];
+    assert_eq!(debt.failed, failed);
+    assert!(state.deadlines.contains(&(debt.due, cid.clone())));
+    if cancel {
+        assert!(restored.cancel_provider_retry(&cid, Some(&source)));
+        restored.process_provider_retry_deadlines(Instant::now() + Duration::from_secs(3600));
+        assert_eq!(
+            event_log_count(&restored, |event| matches!(
+                event,
+                Event::AgentPromptCreated(_)
+            )),
+            0
+        );
+        assert!(
+            restored
+                .session_runtime
+                .agent_store
+                .agent(agent_id.as_str())
+                .expect("agent tree")
+                .pending_inference_retry()
+                .is_none()
+        );
+        restored.shutdown().expect("shutdown");
+        return;
+    }
     make_retry_due(&mut restored, &cid);
     let successor = read_nth_prompt_created(&restored, 0);
     assert_eq!(
@@ -185,6 +225,13 @@ pub(super) fn make_retry_due(h: &mut Harness, cid: &AgentId) {
 /// Starts and fails an ordinary request using the actual report publication
 /// path.
 fn parked_retry_fixture(root: &std::path::Path) -> (Harness, AgentId, AgentPromptId) {
+    parked_retry_fixture_for(root, false)
+}
+
+fn parked_retry_fixture_for(
+    root: &std::path::Path,
+    output_length: bool,
+) -> (Harness, AgentId, AgentPromptId) {
     let mut h = quiet_provider_harness(root).expect("harness");
     connect_ready_configured_extension(
         &mut h,
@@ -198,7 +245,13 @@ fn parked_retry_fixture(root: &std::path::Path) -> (Harness, AgentId, AgentPromp
         .insert("test/model".into(), source.clone());
     let cid = ensure_test_user_agent(&mut h);
     append_user_message_via_event(&mut h, "s1", "original input");
-    let prompt = h.send_prompt_to_agent("s1");
+    let mut prompt = h.send_prompt_to_agent("s1");
+    if output_length {
+        let initial = read_nth_prompt_created(&h, 0);
+        h.handle_provider_response_finished(reasoning_only_length_response(&initial, 3))
+            .expect("output-length continuation");
+        prompt = read_nth_prompt_created(&h, 1).agent_prompt_id;
+    }
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
     h.handle_extension_event_inner(
         &source,

@@ -105,5 +105,30 @@ pub(crate) struct AgentTurnRuntimeState {
     pub(crate) lifecycle_notification_only_turn: bool,
 }
 
+impl AgentTurnRuntimeState {
+    /// Bind an admitted output-length descendant to its original turn and
+    /// budget.
+    pub(crate) fn activate_output_length_checkpoint(
+        &mut self,
+        checkpoint: &tau_proto::AgentInferenceDispatchStarted,
+        owner: tau_proto::OutputLengthContinuationOwner,
+    ) {
+        self.outer_turn = OuterTurnRuntimeState::Active(owner.outer_turn_id.clone());
+        self.output_length_continuation =
+            OutputLengthContinuationState::Active(super::OutputLengthContinuationDispatch {
+                plan: super::OutputLengthContinuationPlan {
+                    agent_prompt_id: checkpoint.agent_prompt_id.clone(),
+                    owner,
+                    dispatch: super::InferenceDispatchOwnership {
+                        model: checkpoint.model.clone(),
+                        operation: checkpoint.operation,
+                        activation_cut: checkpoint.activation_cut,
+                    },
+                },
+                through: checkpoint.through,
+            });
+    }
+}
+
 #[cfg(test)]
 mod tests;

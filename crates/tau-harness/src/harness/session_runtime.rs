@@ -3035,25 +3035,8 @@ impl Harness {
                     let output_length_uncertain = restored_lineage_owner.is_some();
                     if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                         if let Some(owner) = restored_lineage_owner {
-                            conv.turn.outer_turn = path_crate_agent::OuterTurnRuntimeState::Active(
-                                owner.outer_turn_id.clone(),
-                            );
-                            conv.turn.output_length_continuation =
-                                path_crate_agent::OutputLengthContinuationState::Active(
-                                    path_crate_agent::OutputLengthContinuationDispatch {
-                                        plan: path_crate_agent::OutputLengthContinuationPlan {
-                                            agent_prompt_id: checkpoint.agent_prompt_id.clone(),
-                                            owner,
-                                            dispatch:
-                                                path_crate_agent::InferenceDispatchOwnership {
-                                                    model: checkpoint.model.clone(),
-                                                    operation: checkpoint.operation,
-                                                    activation_cut: checkpoint.activation_cut,
-                                                },
-                                        },
-                                        through: checkpoint.through,
-                                    },
-                                );
+                            conv.turn
+                                .activate_output_length_checkpoint(&checkpoint, owner);
                         }
                         conv.dispatch.activation_dispatch =
                             path_crate_agent::ActivationDispatchState::DispatchUncertain {
@@ -3114,24 +3097,8 @@ impl Harness {
                         tree.output_length_lineage_owner_for_prompt(&checkpoint.agent_prompt_id)
                     })
                 {
-                    conv.turn.outer_turn = path_crate_agent::OuterTurnRuntimeState::Active(
-                        owner.outer_turn_id.clone(),
-                    );
-                    conv.turn.output_length_continuation =
-                        path_crate_agent::OutputLengthContinuationState::Active(
-                            path_crate_agent::OutputLengthContinuationDispatch {
-                                plan: path_crate_agent::OutputLengthContinuationPlan {
-                                    agent_prompt_id: checkpoint.agent_prompt_id.clone(),
-                                    owner,
-                                    dispatch: path_crate_agent::InferenceDispatchOwnership {
-                                        model: checkpoint.model.clone(),
-                                        operation: checkpoint.operation,
-                                        activation_cut: checkpoint.activation_cut,
-                                    },
-                                },
-                                through: checkpoint.through,
-                            },
-                        );
+                    conv.turn
+                        .activate_output_length_checkpoint(&checkpoint, owner);
                 }
                 conv.dispatch.activation_dispatch =
                     path_crate_agent::ActivationDispatchState::ContextRecoveryPending {
@@ -3154,24 +3121,8 @@ impl Harness {
                 let output_length_uncertain = restored_lineage_owner.is_some();
                 if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                     if let Some(owner) = restored_lineage_owner {
-                        conv.turn.outer_turn = path_crate_agent::OuterTurnRuntimeState::Active(
-                            owner.outer_turn_id.clone(),
-                        );
-                        conv.turn.output_length_continuation =
-                            path_crate_agent::OutputLengthContinuationState::Active(
-                                path_crate_agent::OutputLengthContinuationDispatch {
-                                    plan: path_crate_agent::OutputLengthContinuationPlan {
-                                        agent_prompt_id: checkpoint.agent_prompt_id.clone(),
-                                        owner,
-                                        dispatch: path_crate_agent::InferenceDispatchOwnership {
-                                            model: checkpoint.model.clone(),
-                                            operation: checkpoint.operation,
-                                            activation_cut: checkpoint.activation_cut,
-                                        },
-                                    },
-                                    through: checkpoint.through,
-                                },
-                            );
+                        conv.turn
+                            .activate_output_length_checkpoint(&checkpoint, owner);
                     }
                     conv.dispatch.activation_dispatch =
                         path_crate_agent::ActivationDispatchState::DispatchUncertain {

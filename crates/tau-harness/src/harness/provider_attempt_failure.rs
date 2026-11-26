@@ -321,9 +321,6 @@ impl Harness {
         else {
             return false;
         };
-        if checkpoint.output_length_continuation.is_some() {
-            return false; // Paid output-length recovery retains its explicit gate.
-        }
         let wall = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
