@@ -35,7 +35,9 @@ const MAX_TURNS: usize = 8;
 const MAX_SCENARIO_BYTES: usize = 16 * 1024;
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
 const STATUS_REMINDER: &str = "Reminder: Stale `status` detected.";
-const STATUS_GUIDANCE: &str = "While starting or resuming work update your status. Update it again before finishing, or in your final response.";
+const STATUS_GUIDANCE: &str = "While starting or resuming work update your status. Update it again before finishing, or in your final response. Prefer trailer line in the responses over tool calls.\n\n\
+                               Trailer line format:\n\n\
+                               `tau-status: <state> - <task_name>`";
 const MAX_DELTAS: usize = 8;
 const MAX_AGENT_START_PAIRS: usize = 2;
 

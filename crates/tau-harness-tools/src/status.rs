@@ -14,8 +14,7 @@ pub(crate) fn tool_spec() -> ToolSpec {
         name: ToolName::new("status"),
         model_visible_name: None,
         description: Some(
-            "Report high-level status with this tool or a response trailer line: `tau-status: <state> - <task_name>`. When using the tool version, call it in parallel with other calls whenever possible."
-                .to_owned(),
+            "Report high-level status. Prefer using response trailer line instead.".to_owned(),
         ),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({

@@ -250,7 +250,9 @@ impl InternalToolHandler for BuiltinTools {
         (internal_tool_name.as_str() == STATUS_TOOL_NAME).then(|| tau_proto::PromptFragment::new(
             STATUS_TOOL_NAME,
             tau_proto::PromptPriority::new(0),
-            "While starting or resuming work update your status. Update it again before finishing, or in your final response.",
+            "While starting or resuming work update your status. Update it again before finishing, or in your final response. Prefer trailer line in the responses over tool calls.\n\n\
+             Trailer line format:\n\n\
+             `tau-status: <state> - <task_name>`",
         ))
     }
 
