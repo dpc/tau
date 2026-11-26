@@ -5970,6 +5970,7 @@ fn background_terminal_cause_restore_requires_exact_call_and_terminal() {
     });
     let terminal = tau_proto::ObservationId::from_bytes([204; 16]);
     let error = Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+        restart_repair: false,
         outcome: Default::default(),
         captured_output: None,
         call_id: call_id.clone(),

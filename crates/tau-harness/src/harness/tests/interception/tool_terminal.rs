@@ -1215,6 +1215,7 @@ fn direct_append_fault_retains_deferred_terminal() {
     harness.publish_event(
         None,
         Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+            restart_repair: false,
             outcome: Default::default(),
             captured_output: None,
             call_id: "ownerless-background-after-fault".into(),

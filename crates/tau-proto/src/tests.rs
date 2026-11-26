@@ -1685,6 +1685,7 @@ fn representative_events() -> Vec<Event> {
             originator: PromptOriginator::User,
         }),
         Event::ToolBackgroundError(ToolBackgroundError {
+            restart_repair: false,
             outcome: Default::default(),
             captured_output: None,
             call_id: "call-bg-err".into(),

@@ -733,16 +733,6 @@ impl Harness {
             })
     }
 
-    pub(super) fn publish_terminal_background_error(
-        &mut self,
-        cid: &AgentId,
-        source: Option<&tau_proto::ConnectionId>,
-        error: ToolBackgroundError,
-    ) {
-        self.publish_for_agent_from(cid, source, Event::ToolBackgroundError(error.clone()));
-        self.record_wait_background_error(error, None, BackgroundErrorOutcome::Error);
-    }
-
     /// Like [`publish_for_agent`] but lets the caller record source metadata on
     /// the persisted record. Peer reports retain their authenticated extension
     /// source; derived canonical terminal facts use the harness source. The

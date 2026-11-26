@@ -13,6 +13,147 @@ fn completion_receipt_matches(value: &CborValue, call: &str, outcome: &str) -> b
         && cbor_map_text(value, "outcome") == Some(outcome)
 }
 
+/// Probe exact wait at the held startup publication boundary, independently
+/// of provider dispatch (which is itself blocked on the repair).
+#[test]
+fn held_restart_repair_settles_exact_wait_and_queues_passive_notice_only_on_commit() {
+    let td = TempDir::new().expect("tempdir");
+    let state = td.path().join("state");
+    seed_background_placeholder(&state, "lost-bg", "slow_bg");
+    seed_agent_loaded(&state, "s1", "other");
+    let mut h = echo_harness_with_start_reason_before_session_init(
+        "s1",
+        &state,
+        tau_proto::SessionStartReason::Resume,
+        Box::new(|h| {
+            connect_test_tool(h, "repair-interceptor");
+            h.handle_extension_event(
+                "repair-interceptor",
+                TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+                    selectors: vec![EventSelector::Exact(
+                        tau_proto::EventName::TOOL_BACKGROUND_ERROR,
+                    )],
+                    priority: InterceptionPriority::new(0),
+                })),
+            )
+            .expect("hold repair");
+        }),
+    )
+    .expect("resume");
+    let owner = ensure_test_user_agent(&mut h);
+    let target = ToolCallId::from("lost-bg");
+    let notice = restored_background_notice(target.as_str());
+    let mut wait = wait_no_args_call("repair-wait");
+    wait.arguments = CborValue::Map(vec![("tool_call_id".into(), "lost-bg".into())]);
+    h.handle_wait_tool_call(&owner, &wait, ToolName::new("wait"))
+        .expect("exact wait");
+    assert!(
+        h.installed_notification_wait_kind(&owner).is_some(),
+        "exact wait must register"
+    );
+    assert!(h.wait_call_is_backgrounded_for_test(&target));
+    assert_eq!(h.wait_tool_terminal_observation(&target), None);
+    assert!(
+        h.take_pending_restore_prompts_for_user_prompt(&owner)
+            .iter()
+            .all(|p| p.text != notice)
+    );
+    h.handle_extension_event(
+        "repair-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Pass(None),
+        })),
+    )
+    .expect("release repair");
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolResult(result) if result.call_id == wait.id && completion_receipt_matches(&result.result, "lost-bg", "error")
+    )));
+    assert_eq!(
+        h.wait_tool_terminal_observation(&target),
+        Some(persisted_background_terminal(&h, &owner, "lost-bg"))
+    );
+    assert!(!event_log_contains_any_source(&h, |event| matches!(
+        event,
+        Event::AgentPromptCreated(_)
+    )));
+    let other = h.agent_runtime.agent_registry.agent_routes["other"].clone();
+    for (cid, notice_count) in [(&other, 0), (&owner, 1), (&owner, 1)] {
+        h.dispatch_prompt_for_agent(cid, PendingPrompt::user("after restore".into()))
+            .expect("submit real user input");
+        assert_eq!(
+            agent_event_count(
+                &h,
+                |event| matches!(event, Event::AgentPromptSubmitted(prompt)
+            if prompt.text == notice && prompt.agent_id == owner && !prompt.inference_activation)
+            ),
+            notice_count
+        );
+        let prompt = active_prompt_for(&h, cid);
+        h.handle_provider_response_finished(provider_text_response(&prompt, cid.clone(), "done"))
+            .expect("finish prompt");
+    }
+    h.shutdown().expect("shutdown");
+}
+
+/// The canonical marker survives missing observation evidence. Older journals
+/// need the exact classified terminal; sentinel text alone proves nothing.
+#[test]
+fn cold_restart_notice_requires_repair_provenance() {
+    for (marked, classified, cancelled) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, false),
+        (false, false, true),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let state = td.path().join("state");
+        seed_background_placeholder(&state, "lost-bg", "slow_bg");
+        let resume = || {
+            quiet_provider_harness_with_start_reason(&state, tau_proto::SessionStartReason::Resume)
+                .expect("resume")
+        };
+        let mut h = resume();
+        let mut records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test("main")
+            .expect("records")
+            .to_vec();
+        h.shutdown().expect("shutdown");
+        drop(h);
+        records.retain(|r| classified || !matches!(r.event, Event::AgentToolTerminalClassified(_)));
+        for (index, r) in records.iter_mut().enumerate() {
+            r.seq = tau_core::PersistedAgentEventSeq::new(index as u64);
+            if let Event::ToolBackgroundError(error) = &mut r.event {
+                assert!(error.restart_repair);
+                error.restart_repair = marked;
+                if cancelled {
+                    error.outcome = tau_proto::ToolBackgroundErrorOutcome::Cancelled;
+                }
+            }
+        }
+        super::interrupted_inference::install_agent_crash_cut(&state, "main", &records);
+        let mut h = resume();
+        let owner = ensure_test_user_agent(&mut h);
+        let notice = restored_background_notice("lost-bg");
+        assert_eq!(
+            h.take_pending_restore_prompts_for_user_prompt(&owner)
+                .iter()
+                .any(|p| p.text == notice),
+            marked || classified
+        );
+        let wait = wait_no_args_call("read-legacy");
+        h.handle_wait_tool_call(&owner, &wait, ToolName::new("wait"))
+            .expect("wait");
+        assert!(event_log_contains_any_source(
+            &h,
+            |event| matches!(event, Event::ToolResult(result)
+            if result.call_id == wait.id && completion_receipt_matches(&result.result, "lost-bg", if cancelled { "canceled" } else { "error" }))
+        ));
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// A crash can interrupt both a background tool and the inference following
 /// its placeholder. Repair the tool before retrying inference with queued
 /// input.
@@ -175,6 +316,23 @@ fn assert_repaired_background_tool_allows_resume(admission: RepairAdmission) {
     assert!(event_log_contains_any_source(&h, |event| matches!(event,
         Event::ToolResult(result) if result.call_id.as_str() == "wait-lost"
         && completion_receipt_matches(&result.result, "lost-bg", "error"))));
+    let source = h
+        .persisted_tool_call_ref(&cid, &"lost-bg".into())
+        .expect("source declaration");
+    let wait = h
+        .persisted_tool_call_ref(&cid, &"wait-lost".into())
+        .expect("wait declaration");
+    let terminal = persisted_background_terminal(&h, &cid, "lost-bg");
+    assert_eq!(
+        agent_event_count(&h, |event| matches!(event,
+            Event::AgentToolWaitSettled(settled) if settled.wait_call == wait &&
+            matches!(settled.outcome, tau_proto::ToolWaitOutcome::CompletionDelivered {
+                source_call, source_terminal, ..
+            } if source_call == source && source_terminal == terminal)
+        )),
+        1,
+        "the provider wait must settle against the committed repair exactly once"
+    );
     h.shutdown().expect("shutdown");
 }
 
@@ -400,6 +558,8 @@ fn unread_background_completion_allows_idle_shutdown_and_cold_wait() {
             assert_eq!(h.runtime_io.idle_session.deadline(), None, "running tool");
             let output = if summary {
                 "x".repeat(16 * 1024)
+            } else if failed {
+                restored_background_notice("idle-source")
             } else {
                 "original output".to_owned()
             };
@@ -502,6 +662,14 @@ fn unread_background_completion_allows_idle_shutdown_and_cold_wait() {
             )
             .expect("cold resume");
             let cid = ensure_test_user_agent(&mut h);
+            if failed {
+                assert!(
+                    h.take_pending_restore_prompts_for_user_prompt(&cid)
+                        .iter()
+                        .all(|p| p.text != output),
+                    "a routed producer error is not evidence of restart, even with identical text"
+                );
+            }
             assert!(
                 h.idle_recoverable_background_completion(&"idle-source".into(), &cid),
                 "cold replay must rebuild exact declaration ancestry"
@@ -713,6 +881,7 @@ fn provider_owner_validation_rejects_external_background_error() {
     h.handle_extension_event_inner(
         &crate::test_connection_id("conn-wrong"),
         Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+            restart_repair: false,
             outcome: Default::default(),
             captured_output: None,
             call_id: "owner-background-error-call".into(),
@@ -3090,6 +3259,7 @@ fn plural_wait_publishes_ordered_aggregate_and_durable_correlation() {
     );
     h.record_wait_background_error(
         tau_proto::ToolBackgroundError {
+            restart_repair: false,
             outcome: Default::default(),
             captured_output: None,
             call_id: source_b.clone(),

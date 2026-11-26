@@ -552,6 +552,22 @@ impl Harness {
         }
     }
 
+    /// Register a restored placeholder as waitable until repair commits.
+    pub(super) fn restore_wait_background_placeholder(
+        &mut self,
+        owner: &AgentId,
+        call: &tau_core::BackgroundToolPlaceholder,
+    ) {
+        self.agent_runtime
+            .subagents
+            .wait_tracker
+            .restore_background_placeholder(
+                call.call_id.clone(),
+                call.tool_name.clone(),
+                owner.clone(),
+            );
+    }
+
     /// Retain the exact provider declaration before runtime dispatch.
     pub(crate) fn record_wait_tool_call_ref(&mut self, call_id: ToolCallId, call_ref: ToolCallRef) {
         if let Some(previous_ref) = self.wait_tool_call_ref(&call_id)

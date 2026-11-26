@@ -429,6 +429,7 @@ fn background_result(call_id: &str) -> Event {
 
 fn background_error(call_id: &str) -> Event {
     Event::ToolBackgroundError(ToolBackgroundError {
+        restart_repair: false,
         outcome: Default::default(),
         captured_output: None,
         call_id: ToolCallId::from(call_id),

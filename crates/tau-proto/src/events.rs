@@ -1684,6 +1684,10 @@ impl From<&ToolBackgroundResult> for ToolBackgroundResultDisplay {
 /// with a synthetic background placeholder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolBackgroundError {
+    /// The harness committed this error to repair an interrupted background
+    /// call on restart.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restart_repair: bool,
     /// Actual terminal outcome, independent of optional cancellation causality.
     #[serde(default)]
     pub outcome: ToolBackgroundErrorOutcome,

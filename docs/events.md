@@ -721,7 +721,9 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   Background errors carry a typed `outcome` that distinguishes error from
   cancellation. This outcome survives replay independently of optional
   request-cause evidence. An accepted unsolicited cancellation still yields a
-  cancelled wait receipt.
+  cancelled wait receipt. The harness sets `restart_repair: true` when it
+  closes a background call lost on restart. Only that repair warrants a
+  passive interruption notice; producer error text is not evidence of a restart.
   Protected canonical terminal for non-UI consumers when a backgrounded tool
   finishes. Opted-in streams retain bounded captured final text and process
   metadata instead of an unbounded raw body. Other tools retain their

@@ -998,49 +998,25 @@ impl Harness {
             .insert(session_id.clone(), last_recorded_at);
     }
 
-    pub(super) fn queue_restore_background_notices_for_resumed_session(
-        &mut self,
-        session_id: &SessionId,
-    ) {
-        if session_id != &self.session_runtime.current_session_id {
+    /// Stage a passive notice for this repair's owner. Consumption also checks
+    /// the durable prompt history, so restarting before or after a fold is
+    /// safe.
+    pub(super) fn queue_background_repair_notice(&mut self, cid: &AgentId, call_id: &ToolCallId) {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get(cid) else {
             return;
-        }
-        let mut notices_by_agent = HashMap::new();
-        for cid in self.restored_agent_ids(session_id) {
-            let mut seen = HashSet::new();
-            let mut notices = Vec::new();
-            for state in self.restored_background_tool_states_for_agent(&cid) {
-                let Some(tau_core::BackgroundToolCompletion::Error(error)) = state.completion
-                else {
-                    continue;
-                };
-                let notice = restored_background_tool_call_error_message(&error.call_id);
-                if error.message != notice || !seen.insert(notice.clone()) {
-                    continue;
-                }
-                if self.agent_internal_prompt_already_persisted(&cid, &notice) {
-                    continue;
-                }
-                notices.push(notice);
-            }
-            if !notices.is_empty() {
-                notices_by_agent.insert((session_id.clone(), cid), notices);
-            }
-        }
-        if notices_by_agent.is_empty() {
-            self.prompt_coordination
-                .pending_notices
-                .restore_background_notices
-                .retain(|(queued_session_id, _), _| queued_session_id != session_id);
-        } else {
-            self.prompt_coordination
-                .pending_notices
-                .restore_background_notices
-                .retain(|(queued_session_id, _), _| queued_session_id != session_id);
-            self.prompt_coordination
-                .pending_notices
-                .restore_background_notices
-                .extend(notices_by_agent);
+        };
+        let Some(agent_id) = agent.identity.agent_id.clone() else {
+            return;
+        };
+        let notices = self
+            .prompt_coordination
+            .pending_notices
+            .restore_background_notices
+            .entry((agent.identity.session_id.clone(), agent_id))
+            .or_default();
+        let notice = restored_background_tool_call_error_message(call_id);
+        if !notices.contains(&notice) {
+            notices.push(notice);
         }
     }
 
@@ -1387,10 +1363,15 @@ impl Harness {
             .collect()
     }
 
-    pub(super) fn seed_restored_wait_background_completions(&mut self, session_id: &SessionId) {
+    fn restore_background_tool_calls(&mut self, session_id: &SessionId) {
+        self.prompt_coordination
+            .pending_notices
+            .restore_background_notices
+            .retain(|(queued, _), _| queued != session_id);
         for cid in self.restored_agent_ids(session_id) {
             for state in self.restored_background_tool_states_for_agent(&cid) {
-                let call_id = state.placeholder.call_id.clone();
+                let call = state.placeholder;
+                let call_id = call.call_id.clone();
                 self.tool_routing
                     .tool_runtime
                     .tool_agents
@@ -1398,144 +1379,86 @@ impl Harness {
                 if let Some(call_ref) = state.call_ref {
                     self.record_wait_tool_call_ref(call_id.clone(), call_ref);
                 }
-                let terminal = state.terminal_observation;
                 match state.completion {
                     Some(tau_core::BackgroundToolCompletion::Result(result)) => {
-                        self.record_wait_background_result(result, terminal);
-                        self.clear_tool_call_tracking(call_id.as_str());
+                        self.record_wait_background_result(result, state.terminal_observation);
                     }
                     Some(tau_core::BackgroundToolCompletion::Error(error)) => {
-                        let error_outcome = error.outcome;
-                        self.record_wait_background_error(error, terminal, error_outcome);
-                        self.clear_tool_call_tracking(call_id.as_str());
+                        if error.restart_repair
+                            || matches!(
+                                state.terminal_cause,
+                                Some(tau_proto::ToolTerminalCause::RestartRepair)
+                            )
+                        {
+                            self.queue_background_repair_notice(&cid, &call_id);
+                        }
+                        let outcome = error.outcome;
+                        self.record_wait_background_error(
+                            error,
+                            state.terminal_observation,
+                            outcome,
+                        );
                     }
-                    None => {}
+                    None => {
+                        if !self.is_pending_manual_compaction_call(&call_id) {
+                            self.publish_restored_background_repair(&cid, call);
+                        }
+                        continue;
+                    }
                 }
+                self.clear_tool_call_tracking(call_id.as_str());
             }
         }
     }
 
-    pub(super) fn repair_restored_background_tool_calls(
+    fn publish_restored_background_repair(
         &mut self,
-        session_id: &SessionId,
-    ) -> usize {
-        if session_id != &self.session_runtime.current_session_id {
-            return 0;
-        }
-        let mut count = 0;
-        for cid in self.restored_agent_ids(session_id) {
-            let Some(head) = self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .get(&cid)
-                .map(|conv| conv.identity.head)
-            else {
-                continue;
-            };
-            let Some(agent_id) = self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .get(&cid)
-                .and_then(|conv| conv.identity.agent_id.as_deref())
-            else {
-                continue;
-            };
-            let Ok(events) = self.session_runtime.agent_store.agent_events(agent_id) else {
-                tracing::warn!(target: "tau_harness", %agent_id, "failed to load restored agent events");
-                continue;
-            };
-            let calls = self
-                .session_runtime
-                .agent_store
-                .agent(agent_id)
-                .map(|tree| tree.unresolved_background_tool_calls_from(head, &events))
-                .unwrap_or_default();
-            let call_refs = events
-                .iter()
-                .flat_map(|record| {
-                    let Event::ProviderResponseFinished(response) = &record.event else {
-                        return Vec::new();
-                    };
-                    response
-                        .output_items
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(item_index, item)| {
-                            let ContextItem::ToolCall(call) = item else {
-                                return None;
-                            };
-                            Some((
-                                call.call_id.clone(),
-                                tau_proto::ToolCallRef {
-                                    declaration: record.observation_id,
-                                    item_index: u32::try_from(item_index).ok()?,
-                                },
-                            ))
-                        })
-                        .collect()
-                })
-                .collect::<HashMap<_, _>>();
-            for call in calls {
-                if self.is_pending_manual_compaction_call(&call.call_id) {
-                    continue;
-                }
-                count += 1;
-                self.tool_routing
-                    .tool_runtime
-                    .tool_agents
-                    .insert(call.call_id.clone(), cid.clone());
-                let terminal = if let Some(call_ref) = call_refs.get(&call.call_id).copied() {
-                    self.record_wait_tool_call_ref(call.call_id.clone(), call_ref);
-                    self.observe_tool_terminal(
-                        &cid,
-                        &call.call_id,
-                        tau_proto::ToolTerminalCause::RestartRepair,
-                    )
-                } else {
-                    None
-                };
-                let error = ToolBackgroundError {
-                    outcome: Default::default(),
-                    captured_output: None,
-                    call_id: call.call_id.clone(),
-                    tool_name: call.tool_name,
-                    tool_type: call.tool_type,
-                    message: restored_background_tool_call_error_message(&call.call_id),
-                    details: None,
-                    originator: call.originator,
+        cid: &AgentId,
+        call: tau_core::BackgroundToolPlaceholder,
+    ) {
+        self.restore_wait_background_placeholder(cid, &call);
+        let terminal = self.observe_tool_terminal(
+            cid,
+            &call.call_id,
+            tau_proto::ToolTerminalCause::RestartRepair,
+        );
+        let error = ToolBackgroundError {
+            restart_repair: true,
+            outcome: Default::default(),
+            captured_output: None,
+            call_id: call.call_id.clone(),
+            tool_name: call.tool_name,
+            tool_type: call.tool_type,
+            message: restored_background_tool_call_error_message(&call.call_id),
+            details: None,
+            originator: call.originator,
 
-                    display: None,
-                };
-                self.tool_routing
-                    .tool_runtime
-                    .pending_background_completions
-                    .insert(
-                        call.call_id.clone(),
-                        PendingBackgroundCompletion {
-                            mode: BackgroundCompletionPromptMode::RestoreWaitOnly,
-                            terminal,
-                            terminal_kind: PendingBackgroundTerminalKind::Error(
-                                BackgroundErrorOutcome::Error,
-                            ),
-                        },
-                    );
-                self.publish_terminal_background_error(
-                    &cid,
-                    Some(crate::harness::harness_connection_id()),
-                    error,
-                );
-            }
-        }
-        count
+            display: None,
+        };
+        self.tool_routing
+            .tool_runtime
+            .pending_background_completions
+            .insert(
+                call.call_id.clone(),
+                PendingBackgroundCompletion {
+                    mode: BackgroundCompletionPromptMode::RestoreWaitOnly,
+                    terminal,
+                    terminal_kind: PendingBackgroundTerminalKind::Error(
+                        BackgroundErrorOutcome::Error,
+                    ),
+                },
+            );
+        self.publish_for_agent_from(
+            cid,
+            Some(crate::harness::harness_connection_id()),
+            Event::ToolBackgroundError(error),
+        );
     }
 
     pub(super) fn repair_restored_session_tool_state(&mut self, session_id: &SessionId) {
         self.restore_tool_output_residencies(session_id);
         self.repair_restored_foreground_tool_calls(session_id);
-        self.repair_restored_background_tool_calls(session_id);
-        self.seed_restored_wait_background_completions(session_id);
+        self.restore_background_tool_calls(session_id);
         let ready_requests: Vec<_> = self
             .prompt_coordination
             .compaction_runtime
@@ -1559,7 +1482,6 @@ impl Harness {
         for (target_cid, request_id) in ready_requests {
             self.start_accepted_manual_compaction(&target_cid, &request_id);
         }
-        self.queue_restore_background_notices_for_resumed_session(session_id);
     }
 
     /// Publish a single ordered timer mutation for this process's binding.

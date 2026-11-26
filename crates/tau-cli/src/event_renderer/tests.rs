@@ -1938,6 +1938,7 @@ fn large_background_error_borrows_descriptor_and_details() {
     let details_text = "d".repeat(2 * 1024 * 1024);
     let details_pointer = details_text.as_ptr();
     let event = tau_proto::Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+        restart_repair: false,
         outcome: Default::default(),
         captured_output: None,
         call_id: "large-background-error".into(),
@@ -2303,6 +2304,7 @@ fn background_terminal_handlers_normalize_status() {
     );
     renderer.handle_socket_delivery(
         &tau_proto::Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+            restart_repair: false,
             outcome: Default::default(),
             captured_output: None,
             call_id: "background-error".into(),
@@ -2395,6 +2397,7 @@ fn transcript_tool_runtime_retains_typed_ids_across_background_and_terminal_even
     assert!(typed_backgrounds.contains(&call_id));
 
     let terminal = tau_proto::Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+        restart_repair: false,
         outcome: Default::default(),
         captured_output: None,
         call_id: call_id.clone(),

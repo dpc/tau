@@ -169,6 +169,7 @@ fn background_error(
     details: Option<CborValue>,
 ) -> ToolBackgroundError {
     ToolBackgroundError {
+        restart_repair: false,
         outcome: Default::default(),
         captured_output: None,
         call_id: call_id.into(),

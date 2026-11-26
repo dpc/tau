@@ -833,6 +833,7 @@ fn seed_background_error(state_dir: &Path, call_id: &str, tool_name: &str, messa
             "main",
             None,
             Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+                restart_repair: false,
                 outcome: Default::default(),
                 captured_output: None,
                 call_id: call_id.into(),

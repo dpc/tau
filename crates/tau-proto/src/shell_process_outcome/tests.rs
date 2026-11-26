@@ -331,6 +331,7 @@ fn terminal_event_mapping_preserves_source_and_omits_placeholders() {
     ));
 
     let background_error = Event::ToolBackgroundError(crate::ToolBackgroundError {
+        restart_repair: false,
         outcome: Default::default(),
         captured_output: None,
         call_id: "call".into(),

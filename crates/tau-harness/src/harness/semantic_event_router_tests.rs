@@ -626,6 +626,7 @@ fn persist_false_preserves_every_persistence_exception() {
             originator: PromptOriginator::User,
         }),
         Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+            restart_repair: false,
             outcome: Default::default(),
             captured_output: None,
             call_id: "call-1".into(),

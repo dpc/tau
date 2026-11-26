@@ -634,6 +634,7 @@ fn canonical_tool_terminal_matrix_excludes_background_placeholder() {
             originator: tau_proto::PromptOriginator::User,
         }),
         Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+            restart_repair: false,
             outcome: Default::default(),
             captured_output: None,
             call_id: "call".into(),

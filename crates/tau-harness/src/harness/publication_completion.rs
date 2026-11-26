@@ -2903,6 +2903,9 @@ impl Harness {
                 .pending_background_completions
                 .remove(call_id);
             self.finish_tool_call_runtime_state(call_id.as_str());
+            if error.restart_repair {
+                self.queue_background_repair_notice(&cid, call_id);
+            }
             self.record_wait_background_error(
                 error.clone(),
                 Some(append_outcome.observation_id),

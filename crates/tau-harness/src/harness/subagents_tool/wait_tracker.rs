@@ -956,6 +956,7 @@ impl WaitTracker {
                         member.call_id.clone(),
                         WaitCallState::ReservedError(
                             ToolBackgroundError {
+                                restart_repair: false,
                                 outcome: Default::default(),
                                 captured_output: None,
                                 call_id: member.call_id.clone(),
@@ -1049,14 +1050,34 @@ impl WaitTracker {
         tool_name: ToolName,
         owner: AgentId,
     ) {
+        self.track_open_call(call_id, tool_name, owner, WaitCallState::Pending);
+    }
+
+    /// Rehydrate the owner's waitable placeholder while its repair is in
+    /// flight.
+    pub(super) fn restore_background_placeholder(
+        &mut self,
+        call_id: ToolCallId,
+        tool_name: ToolName,
+        owner: AgentId,
+    ) {
+        self.track_open_call(call_id, tool_name, owner, WaitCallState::Backgrounded);
+    }
+
+    fn track_open_call(
+        &mut self,
+        call_id: ToolCallId,
+        tool_name: ToolName,
+        owner: AgentId,
+        state: WaitCallState,
+    ) {
         if tool_name.as_str() != WAIT_TOOL_NAME {
-            self.call_tool_names
-                .insert(call_id.clone(), tool_name.clone());
+            self.call_tool_names.insert(call_id.clone(), tool_name);
             self.call_owners.insert(call_id.clone(), owner);
             self.remove_terminal_observation(&call_id);
             self.remove_completed(&call_id);
             self.terminal_order.retain(|terminal| terminal != &call_id);
-            self.calls.insert(call_id, WaitCallState::Pending);
+            self.calls.insert(call_id, state);
         }
     }
 
@@ -2618,6 +2639,7 @@ impl WaitTracker {
                         call_id.clone(),
                         WaitCallState::BackgroundError(
                             ToolBackgroundError {
+                                restart_repair: false,
                                 outcome: Default::default(),
                                 captured_output: None,
                                 call_id: call_id.clone(),
@@ -2642,6 +2664,7 @@ impl WaitTracker {
                     call_id.clone(),
                     WaitCallState::BackgroundError(
                         ToolBackgroundError {
+                            restart_repair: false,
                             outcome: Default::default(),
                             captured_output: None,
                             call_id: call_id.clone(),

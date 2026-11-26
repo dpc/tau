@@ -19,6 +19,7 @@ fn result(tool: &str, value: CborValue) -> ToolBackgroundResult {
 
 fn error(tool: &str, message: &str, details: Option<CborValue>) -> ToolBackgroundError {
     ToolBackgroundError {
+        restart_repair: false,
         call_id: "call-error".into(),
         tool_name: tau_proto::ToolName::new(tool),
         tool_type: tau_proto::ToolType::Function,

@@ -3861,6 +3861,7 @@ fn late_joining_ui_client_replays_terminal_tool_events() {
     h.publish_for_agent(
         &cid,
         Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
+            restart_repair: false,
             outcome: Default::default(),
             captured_output: None,
             call_id: "background-error-call".into(),

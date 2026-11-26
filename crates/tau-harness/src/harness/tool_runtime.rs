@@ -726,6 +726,7 @@ impl Harness {
             error.tool_type = tool.tool_type;
         }
         let background = ToolBackgroundError {
+            restart_repair: false,
             outcome: error_outcome,
             captured_output: error.captured_output,
             call_id: error.call_id,
