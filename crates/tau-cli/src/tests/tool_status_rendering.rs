@@ -4,11 +4,6 @@ use tau_cli_term::RendererDeliveryId;
 
 use super::super::event_renderer::{ToolTimerNotifier, UiIoStats, unix_time_millis};
 use super::*;
-use crate::tool_render::format_turn_stats_line_with_projection;
-use crate::turn_stats_projection::{
-    CacheEstimateCalibration, CacheEstimateContext, CacheEstimateGeometry, CacheEstimateModel,
-    PreviousTurnUsageProjection,
-};
 
 /// Any extension's ordered text updates share the existing live payload path.
 /// They keep the argument label and disappear with the terminal, including late
@@ -3963,7 +3958,7 @@ fn format_turn_stats_line_shows_zero_hit_when_no_prompt_sent() {
     let usage = tau_proto::ProviderTokenUsage::default();
     let line = format_turn_stats_line(&usage, &Default::default(), None, None, None);
 
-    assert_eq!(line, "Δ—? 0/0? ↑0 ↓0 Σ↑0/0 ↓0");
+    assert_eq!(line, "Δ 0 ↑0 ↓0 Σ↑0/0 ↓0");
 }
 
 /// Context-size magnitudes retain useful precision at small scales, round
@@ -7839,10 +7834,9 @@ fn format_turn_stats_line_uses_previous_turn_for_hit_percent() {
     assert_eq!(line, "Δ95% 19k/20k ↑100 ↓0 Σ↑19k/40.1k ↓0");
 }
 
-/// Ensures a missing provider ceiling uses the existing bounded reusable-prefix
-/// calculation and visibly marks both the derived ratio and denominator.
+/// Unknown routes show the read count without guessing a denominator.
 #[test]
-fn format_turn_stats_line_estimates_unknown_cache_ceiling() {
+fn format_turn_stats_line_shows_raw_cache_read_on_unknown_route() {
     let usage = tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 121_300,
         prompt_cached_tokens: 120_300,
@@ -7862,172 +7856,7 @@ fn format_turn_stats_line_estimates_unknown_cache_ceiling() {
         None,
     );
 
-    assert_eq!(line, "Δ99%? 120.3k/121.3k? ↑0 ↓0 Σ↑0/0 ↓0");
-}
-
-fn private_cache_context(model: CacheEstimateModel) -> CacheEstimateContext {
-    CacheEstimateContext::private(model, tau_proto::ModelParams::default())
-}
-
-fn calibrated_predecessor(
-    sent: u64,
-    received: u64,
-    context: CacheEstimateContext,
-    geometry: CacheEstimateGeometry,
-) -> PreviousTurnUsageProjection {
-    PreviousTurnUsageProjection {
-        prompt_sent_tokens: sent,
-        response_received_tokens: received,
-        cache_estimate_context: context,
-        cache_estimate_calibration: CacheEstimateCalibration::Confirmed(geometry),
-    }
-}
-
-/// Ensures calibration stays within the observed prefix range and preserves
-/// the distinct later and earlier 1,024-token phases.
-#[test]
-fn cache_estimate_geometries_preserve_evidence_boundaries() {
-    assert_eq!(CacheEstimateGeometry::Step128Lag182.estimate(9_999), None);
-    assert_eq!(
-        CacheEstimateGeometry::Step1024Residue256.estimate(23_757),
-        Some(22_784)
-    );
-    assert_eq!(
-        CacheEstimateGeometry::Step1024Residue512.estimate(23_757),
-        Some(23_040)
-    );
-}
-
-/// Ensures the motivating Sol row uses a previously observed 128-token regime
-/// while retaining the uncertainty marker.
-#[test]
-fn format_turn_stats_line_uses_calibrated_sol_regime() {
-    let context = private_cache_context(CacheEstimateModel::Sol);
-    let usage = tau_proto::ProviderTokenUsage {
-        prompt_sent_tokens: 23_962,
-        prompt_cached_tokens: 23_552,
-        ..Default::default()
-    };
-
-    let line = format_turn_stats_line_with_projection(
-        &usage,
-        context,
-        Some(calibrated_predecessor(
-            23_757,
-            166,
-            context,
-            CacheEstimateGeometry::Step128Lag182,
-        )),
-    );
-
-    assert_eq!(line, "Δ100%? 23.5k/23.5k? ↑410 ↓0 Σ↑0/0 ↓0");
-}
-
-/// Ensures the calibrated 1,024/256 regime remains distinct from the Sol
-/// 128-token geometry.
-#[test]
-fn format_turn_stats_line_uses_calibrated_terra_plateau() {
-    let context = private_cache_context(CacheEstimateModel::Terra);
-    let usage = tau_proto::ProviderTokenUsage {
-        prompt_sent_tokens: 23_962,
-        prompt_cached_tokens: 22_784,
-        ..Default::default()
-    };
-
-    let line = format_turn_stats_line_with_projection(
-        &usage,
-        context,
-        Some(calibrated_predecessor(
-            23_757,
-            166,
-            context,
-            CacheEstimateGeometry::Step1024Residue256,
-        )),
-    );
-
-    assert_eq!(line, "Δ100%? 22.7k/22.7k? ↑1.1k ↓0 Σ↑0/0 ↓0");
-}
-
-/// Ensures a same-model regime change invalidates the inherited calibration
-/// instead of making the current read its own 100-percent denominator.
-#[test]
-fn format_turn_stats_line_falls_back_when_same_model_regime_changes() {
-    let context = private_cache_context(CacheEstimateModel::Sol);
-    let usage = tau_proto::ProviderTokenUsage {
-        prompt_sent_tokens: 30_600,
-        prompt_cached_tokens: 30_208,
-        ..Default::default()
-    };
-
-    let line = format_turn_stats_line_with_projection(
-        &usage,
-        context,
-        Some(calibrated_predecessor(
-            30_423,
-            100,
-            context,
-            CacheEstimateGeometry::Step1024Residue256,
-        )),
-    );
-
-    assert_eq!(line, "Δ98%? 30.2k/30.5k? ↑77 ↓0 Σ↑0/0 ↓0");
-}
-
-/// Ensures a model/control discontinuity does not apply a calibrated boundary
-/// to an unrelated preceding response.
-#[test]
-fn format_turn_stats_line_uses_generic_estimate_across_scope_discontinuity() {
-    let previous_context = private_cache_context(CacheEstimateModel::Sol);
-    let current_context = CacheEstimateContext::private(
-        CacheEstimateModel::Sol,
-        tau_proto::ModelParams {
-            service_tier: Some(tau_proto::ServiceTier::Fast),
-            ..Default::default()
-        },
-    );
-    let usage = tau_proto::ProviderTokenUsage {
-        prompt_sent_tokens: 23_962,
-        prompt_cached_tokens: 23_552,
-        ..Default::default()
-    };
-
-    let line = format_turn_stats_line_with_projection(
-        &usage,
-        current_context,
-        Some(calibrated_predecessor(
-            23_757,
-            166,
-            previous_context,
-            CacheEstimateGeometry::Step128Lag182,
-        )),
-    );
-
-    assert_eq!(line, "Δ98%? 23.5k/23.9k? ↑39 ↓0 Σ↑0/0 ↓0");
-}
-
-/// Ensures a nonzero reusable prefix with no provider cache read remains a
-/// visibly approximate zero-percent estimate rather than an exact cache miss.
-#[test]
-fn format_turn_stats_line_marks_estimated_zero_cache_read() {
-    let usage = tau_proto::ProviderTokenUsage {
-        prompt_sent_tokens: 121_300,
-        ..Default::default()
-    };
-    let previous_usage = tau_proto::ProviderTokenUsage {
-        prompt_sent_tokens: 120_000,
-        response_received_tokens: 1_300,
-        ..Default::default()
-    };
-
-    let line = format_turn_stats_line(
-        &usage,
-        &Default::default(),
-        Some(&previous_usage),
-        None,
-        None,
-    );
-
-    assert_eq!(line, "Δ0%? 0/121.3k? ↑0 ↓0 Σ↑0/0 ↓0");
+    assert_eq!(line, "Δ 120.3k ↑0 ↓0 Σ↑0/0 ↓0");
 }
 
 /// Ensures a provider chain reset cannot show more cacheable tokens than the
@@ -8058,7 +7887,7 @@ fn format_turn_stats_line_caps_cache_possible_after_chain_reset() {
 }
 
 #[test]
-fn format_turn_stats_line_shows_zero_hit_when_nothing_could_be_cached() {
+fn format_turn_stats_line_shows_zero_read_without_a_baseline() {
     let usage = tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 1_000,
         ..Default::default()
@@ -8074,7 +7903,7 @@ fn format_turn_stats_line_shows_zero_hit_when_nothing_could_be_cached() {
         None,
     );
 
-    assert_eq!(line, "Δ—? 0/0? ↑1k ↓0 Σ↑0/1k ↓0");
+    assert_eq!(line, "Δ 0 ↑1k ↓0 Σ↑0/1k ↓0");
 }
 
 /// Optional diagnostics must stay absent when disabled and, when enabled, hide
@@ -8362,16 +8191,16 @@ fn message_tool_receiver_rejection_renders_actionable_detail() {
     );
 }
 
-/// Ensures malformed totals and cache counts that exceed the bounded estimate
-/// retain invalid rendering instead of displaying an impossible percentage.
+/// Only contradictory reported counts are invalid, not a read that exceeds the
+/// prior request's size.
 #[test]
-fn format_turn_stats_line_rejects_invalid_or_inconsistent_cache_counts() {
+fn format_turn_stats_line_rejects_cache_counts_above_current_input() {
     let malformed = tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 1_000,
         prompt_cached_tokens: 1_001,
         ..Default::default()
     };
-    let inconsistent = tau_proto::ProviderTokenUsage {
+    let above_previous_input = tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 20_000,
         prompt_cached_tokens: 15_000,
         ..Default::default()
@@ -8388,20 +8217,20 @@ fn format_turn_stats_line_rejects_invalid_or_inconsistent_cache_counts() {
     );
     assert_eq!(
         format_turn_stats_line(
-            &inconsistent,
+            &above_previous_input,
             &Default::default(),
             Some(&previous_usage),
             None,
             None
         ),
-        "Δ! 15k/? ↑9.9k ↓0 Σ↑0/0 ↓0"
+        "Δ 15k ↑9.9k ↓0 Σ↑0/0 ↓0"
     );
 }
 
-/// Ensures cached tokens without any reusable predecessor are treated as
-/// invalid for an estimated ceiling, just like an invalid exact ceiling.
+/// Cache reads with no local predecessor are valid; cache reads above a
+/// producer-supplied exact ceiling are not.
 #[test]
-fn format_turn_stats_line_rejects_cache_without_reusable_prefix() {
+fn format_turn_stats_line_distinguishes_no_baseline_from_invalid_ceiling() {
     let unknown = tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 2_000,
         prompt_cached_tokens: 1_500,
@@ -8415,7 +8244,7 @@ fn format_turn_stats_line_rejects_cache_without_reusable_prefix() {
     };
     assert!(
         format_turn_stats_line(&unknown, &Default::default(), None, None, None)
-            .starts_with("Δ! 1.5k/?")
+            .starts_with("Δ 1.5k ↑")
     );
     assert!(
         format_turn_stats_line(&invalid, &Default::default(), None, None, None)

@@ -1,5 +1,6 @@
 //! Tests for agent navigation behavior.
 
+use super::transcript_rendering::comparable_cache_turn;
 use super::*;
 use crate::agent_navigation::AgentNavigation;
 use crate::chat::InputRoutingState;
@@ -533,31 +534,24 @@ fn switching_agents_preserves_estimated_cache_efficiency() {
     renderer.apply_setting("show-turn-stats", "true");
     renderer.switch_agent(agent_id("worker-1"));
 
-    renderer.handle(&Event::ProviderResponseFinished(
-        finished_response_with_usage(
-            "worker-1-sp-0",
-            "worker-1",
-            20_000,
-            0,
-            0,
-            "first worker response",
-        ),
-    ));
-    renderer.handle(&Event::ProviderResponseFinished(
-        finished_response_with_usage(
-            "worker-1-sp-1",
-            "worker-1",
-            20_100,
-            19_000,
-            0,
-            "second worker response",
-        ),
-    ));
+    for (id, sent, cached) in [
+        ("worker-1-sp-0", 20_000, 0),
+        ("worker-1-sp-1", 20_100, 19_000),
+    ] {
+        let (prompt, finished) = comparable_cache_turn(id, "worker-1", sent, cached);
+        renderer.handle(&Event::AgentPromptCreated(prompt));
+        renderer.handle(&Event::ProviderResponseFinished(finished));
+    }
     renderer.switch_agent(agent_id("worker-2"));
+    let (prompt, finished) = comparable_cache_turn("worker-2-sp-0", "worker-2", 20_200, 0);
+    renderer.handle(&Event::AgentPromptCreated(prompt));
+    renderer.handle(&Event::ProviderResponseFinished(finished));
+    sync(&handle);
+    assert!(vt.screen_contains(80, "Δ 0 ↑20.2k"));
     renderer.switch_agent(agent_id("worker-1"));
     sync(&handle);
 
-    assert!(vt.screen_contains(80, "Δ95%? 19k/20k?"));
+    assert!(vt.screen_contains(80, "Δ 19k/20k"));
 }
 
 /// Ensures a hidden agent's cached response retains the same bounded estimate
@@ -576,30 +570,18 @@ fn switching_to_hidden_agent_preserves_estimated_cache_efficiency() {
     renderer.apply_setting("show-turn-stats", "true");
     renderer.switch_agent(agent_id("worker-1"));
 
-    renderer.handle(&Event::ProviderResponseFinished(
-        finished_response_with_usage(
-            "worker-2-sp-0",
-            "worker-2",
-            20_000,
-            0,
-            0,
-            "hidden first response",
-        ),
-    ));
-    renderer.handle(&Event::ProviderResponseFinished(
-        finished_response_with_usage(
-            "worker-2-sp-1",
-            "worker-2",
-            20_100,
-            19_000,
-            0,
-            "hidden second response",
-        ),
-    ));
+    for (id, sent, cached) in [
+        ("worker-2-sp-0", 20_000, 0),
+        ("worker-2-sp-1", 20_100, 19_000),
+    ] {
+        let (prompt, finished) = comparable_cache_turn(id, "worker-2", sent, cached);
+        renderer.handle(&Event::AgentPromptCreated(prompt));
+        renderer.handle(&Event::ProviderResponseFinished(finished));
+    }
     renderer.switch_agent(agent_id("worker-2"));
     sync(&handle);
 
-    assert!(vt.screen_contains(80, "Δ95%? 19k/20k?"));
+    assert!(vt.screen_contains(80, "Δ 19k/20k"));
 }
 
 #[test]

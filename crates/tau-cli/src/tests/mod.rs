@@ -104,6 +104,7 @@ pub(crate) fn cli_test_theme() -> tau_themes::Theme {
                 "token.stats": { fg: "dark_grey" },
                 "token.stats.symbol.delta": { bold: true },
                 "token.stats.symbol.sigma": { bold: true },
+                "token.stats.metric.cache_hit": { fg: "green" },
                 "token.stats.metric.cache_warn": { fg: "dark_yellow" },
                 "token.stats.metric.cache_miss": { fg: "red" },
                 "markdown.strong": { fg: "red", bold: true },

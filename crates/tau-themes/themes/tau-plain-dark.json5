@@ -74,6 +74,7 @@
     // -- Token stats --
     "token.stats.symbol.delta": { bold: true },
     "token.stats.symbol.sigma": { bold: true },
+    "token.stats.metric.cache_hit": { fg: "green" },
     "token.stats.metric.cache_warn": { fg: "yellow" },
     "token.stats.metric.cache_miss": { fg: "red" },
 

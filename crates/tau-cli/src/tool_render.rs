@@ -9,10 +9,9 @@ use std::time::Duration;
 use tau_proto::{CborValue, ToolUsePayload, ToolUseState, ToolUseStatus};
 
 #[cfg(test)]
-use crate::turn_stats_projection::CacheEstimateContext;
+use crate::turn_stats_projection::TurnStatsPredecessor;
 use crate::turn_stats_projection::{
-    CacheEstimateCalibration, CacheEstimateGeometry, CacheReadCeilingProjection,
-    CumulativeTurnUsageProjection, PreviousTurnUsageProjection, TurnStatsPresentationProjection,
+    CacheReadOpportunity, CumulativeTurnUsageProjection, TurnStatsPresentationProjection,
     TurnStatsUsageProjection,
 };
 
@@ -27,30 +26,9 @@ pub(crate) fn format_turn_stats_line(
     turn_stats_parts_from_provider(
         usage,
         cumulative,
-        CacheEstimateContext::default(),
         previous_usage,
-        CacheEstimateContext::default(),
         turn_latency,
         total_latency,
-    )
-    .into_iter()
-    .map(|part| part.text)
-    .collect()
-}
-
-/// Formats one turn-stat line from an explicit retained predecessor projection.
-#[cfg(test)]
-pub(crate) fn format_turn_stats_line_with_projection(
-    usage: &tau_proto::ProviderTokenUsage,
-    cache_estimate_context: CacheEstimateContext,
-    previous_usage: Option<PreviousTurnUsageProjection>,
-) -> String {
-    turn_stats_parts(
-        TurnStatsUsageProjection::from(usage).with_estimate_context(cache_estimate_context),
-        CumulativeTurnUsageProjection::default(),
-        previous_usage,
-        None,
-        None,
     )
     .into_iter()
     .map(|part| part.text)
@@ -89,9 +67,7 @@ pub(crate) fn render_provider_turn_stats_block_with_cumulative_usage(
         turn_stats_parts_from_provider(
             usage,
             cumulative_usage,
-            CacheEstimateContext::default(),
             previous_usage,
-            CacheEstimateContext::default(),
             turn_latency,
             total_latency,
         ),
@@ -109,7 +85,7 @@ pub(crate) fn render_turn_stats_projection_block(
     let mut parts = turn_stats_parts(
         projection.usage,
         projection.cumulative_usage,
-        projection.previous_usage,
+        projection.new_prompt_tokens,
         projection.turn_latency,
         projection.total_latency,
     );
@@ -153,11 +129,12 @@ enum CacheEfficiency {
     },
     Estimated {
         cached: u64,
-        ceiling: u64,
-        percent: u8,
+        expected: u64,
     },
     NoOpportunity,
-    EstimatedNoOpportunity,
+    ReadOnly {
+        cached: u64,
+    },
     Invalid {
         cached: u64,
     },
@@ -180,17 +157,15 @@ impl TurnStatsPart {
 fn turn_stats_parts(
     usage: TurnStatsUsageProjection,
     cumulative_usage: CumulativeTurnUsageProjection,
-    previous_usage: Option<PreviousTurnUsageProjection>,
+    new_prompt_tokens: u64,
     turn_latency: Option<Duration>,
     total_latency: Option<Duration>,
 ) -> Vec<TurnStatsPart> {
     use tau_themes::names;
 
-    let turn_cache_possible = reusable_prompt_prefix_tokens(usage, previous_usage);
-    let new_prompt_tokens = usage.prompt_sent_tokens.saturating_sub(turn_cache_possible);
     let mut parts = Vec::new();
 
-    let efficiency = cache_efficiency(usage, turn_cache_possible);
+    let efficiency = cache_efficiency(usage);
     let (marker, detail, style) = match efficiency {
         CacheEfficiency::Exact {
             cached,
@@ -205,28 +180,22 @@ fn turn_stats_parts(
             ),
             cache_hit_style_name(percent),
         ),
-        CacheEfficiency::Estimated {
-            cached,
-            ceiling,
-            percent,
-        } => (
-            format!("Δ{percent}%?"),
+        CacheEfficiency::Estimated { cached, expected } => (
+            "Δ".to_owned(),
             format!(
-                " {}/{}?",
+                " {}/{}",
                 format_token_count(cached),
-                format_token_count(ceiling)
+                format_token_count(expected)
             ),
-            cache_hit_style_name(percent),
+            estimated_cache_style(cached, expected),
         ),
-        CacheEfficiency::NoOpportunity => (
-            "Δ—".to_owned(),
-            " 0/0".to_owned(),
-            names::TOKEN_STATS_CACHE_HIT,
-        ),
-        CacheEfficiency::EstimatedNoOpportunity => (
-            "Δ—?".to_owned(),
-            " 0/0?".to_owned(),
-            names::TOKEN_STATS_CACHE_HIT,
+        CacheEfficiency::NoOpportunity => {
+            ("Δ—".to_owned(), " 0/0".to_owned(), names::TOKEN_STATS_INPUT)
+        }
+        CacheEfficiency::ReadOnly { cached } => (
+            "Δ".to_owned(),
+            format!(" {}", format_token_count(cached)),
+            names::TOKEN_STATS_INPUT,
         ),
         CacheEfficiency::Invalid { cached } => (
             "Δ!".to_owned(),
@@ -282,18 +251,16 @@ fn turn_stats_parts(
 fn turn_stats_parts_from_provider(
     usage: &tau_proto::ProviderTokenUsage,
     cumulative_usage: &tau_proto::TokenUsageCounts,
-    cache_estimate_context: CacheEstimateContext,
     previous_usage: Option<&tau_proto::ProviderTokenUsage>,
-    previous_cache_estimate_context: CacheEstimateContext,
     turn_latency: Option<Duration>,
     total_latency: Option<Duration>,
 ) -> Vec<TurnStatsPart> {
+    let usage = TurnStatsUsageProjection::from(usage);
+    let previous = previous_usage.map(|usage| TurnStatsPredecessor::new(usage.into(), None));
     turn_stats_parts(
-        TurnStatsUsageProjection::from(usage).with_estimate_context(cache_estimate_context),
+        usage,
         CumulativeTurnUsageProjection::from(*cumulative_usage),
-        previous_usage
-            .map(TurnStatsUsageProjection::from)
-            .map(|usage| (usage, previous_cache_estimate_context).into()),
+        usage.new_prompt_tokens(previous.as_ref()),
         turn_latency,
         total_latency,
     )
@@ -328,65 +295,33 @@ fn cache_hit_style_name(percent: u8) -> &'static str {
     }
 }
 
-/// Returns the current prompt prefix that can be reused from the preceding
-/// turn.
-fn reusable_prompt_prefix_tokens(
-    usage: TurnStatsUsageProjection,
-    previous_usage: Option<PreviousTurnUsageProjection>,
-) -> u64 {
-    let cache_estimate_context = usage.estimate_context();
-    let generic = previous_usage.map_or(0, |previous| {
-        previous
-            .prompt_sent_tokens
-            .saturating_add(previous.response_received_tokens)
-    });
-    let estimated = previous_usage
-        .filter(|previous| cache_estimate_context.continues(previous.cache_estimate_context))
-        .and_then(|previous| {
-            let CacheEstimateCalibration::Confirmed(geometry) = previous.cache_estimate_calibration
-            else {
-                return None;
-            };
-            let calibrated = geometry.estimate(previous.prompt_sent_tokens)?;
-            let observed_geometry = CacheEstimateGeometry::infer(
-                previous.prompt_sent_tokens,
-                usage.prompt_cached_tokens,
-            );
-            // A newly observed incompatible regime invalidates inherited
-            // calibration immediately. A shorter read remains a meaningful miss
-            // against the retained envelope rather than silently recalibrating
-            // it.
-            if observed_geometry.is_some_and(|observed| observed != geometry)
-                || usage.prompt_cached_tokens > calibrated
-            {
-                None
-            } else {
-                Some(calibrated)
-            }
-        })
-        .unwrap_or(generic);
-    estimated.min(usage.prompt_sent_tokens)
+fn estimated_cache_style(cached: u64, expected: u64) -> &'static str {
+    use tau_themes::names;
+
+    let shortfall = expected.saturating_sub(cached);
+    // This is a display allowance from comparable traces, not a claim about
+    // provider cache granularity. Require both a large and material loss.
+    if shortfall <= 256 {
+        names::TOKEN_STATS_CACHE_HIT
+    } else if 1_024 < shortfall && expected / 20 < shortfall {
+        names::TOKEN_STATS_CACHE_WARN
+    } else {
+        names::TOKEN_STATS_INPUT
+    }
 }
 
-fn cache_efficiency(usage: TurnStatsUsageProjection, estimated_ceiling: u64) -> CacheEfficiency {
+fn cache_efficiency(usage: TurnStatsUsageProjection) -> CacheEfficiency {
     let cached = usage.prompt_cached_tokens;
     let sent = usage.prompt_sent_tokens;
     if sent < cached {
         return CacheEfficiency::Invalid { cached };
     }
-    let CacheReadCeilingProjection::Exact { ceiling, .. } = usage.cache_read_ceiling else {
-        if estimated_ceiling < cached {
-            return CacheEfficiency::Invalid { cached };
+    let ceiling = match usage.cache_read_opportunity {
+        CacheReadOpportunity::Exact(ceiling) => ceiling,
+        CacheReadOpportunity::Estimated(expected) => {
+            return CacheEfficiency::Estimated { cached, expected };
         }
-        if estimated_ceiling == 0 {
-            return CacheEfficiency::EstimatedNoOpportunity;
-        }
-        let percent = (u128::from(cached) * 100 / u128::from(estimated_ceiling)) as u8;
-        return CacheEfficiency::Estimated {
-            cached,
-            ceiling: estimated_ceiling,
-            percent,
-        };
+        CacheReadOpportunity::Unknown => return CacheEfficiency::ReadOnly { cached },
     };
     if sent < ceiling || ceiling < cached {
         return CacheEfficiency::Invalid { cached };

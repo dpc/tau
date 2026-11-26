@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::markdown_render::is_markdown_link_to;
-use crate::turn_stats_projection::{PreviousTurnUsageProjection, TurnStatsUsageProjection};
+use crate::turn_stats_projection::{
+    CacheEstimateContext, TurnStatsPredecessor, TurnStatsUsageProjection,
+};
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +29,8 @@ pub(super) struct FinishedResponseProjection {
     /// Optional minimal usage projection and its already-rendered settled
     /// block.
     turn_stats: Option<(TurnStatsPresentationProjection, tau_cli_term::StyledBlock)>,
+    /// The current terminal's cache comparison scope for the next turn.
+    cache_estimate_context: Option<CacheEstimateContext>,
     /// Settled status block built from the projected final logical state.
     status_block: Option<tau_cli_term::StyledBlock>,
 }
@@ -222,13 +226,14 @@ impl EventRenderer {
         let turn_stats = finished.usage.as_ref().map(|usage| {
             let mut cumulative = self.transcript.status.cumulative_agent_token_usage;
             Self::add_finished_token_usage(&mut cumulative, usage);
-            let previous = self.transcript.history.turn_stats_predecessor;
+            let previous = self.transcript.history.turn_stats_predecessor.as_ref();
+            let usage = TurnStatsUsageProjection::from(usage)
+                .with_cache_baseline(previous, cache_estimate_context.as_ref());
             let projection = TurnStatsPresentationProjection {
                 finished_local_time: local_turn_time(recorded_at),
-                usage: TurnStatsUsageProjection::from(usage)
-                    .with_estimate_context(cache_estimate_context),
+                usage,
                 cumulative_usage: cumulative.into(),
-                previous_usage: previous,
+                new_prompt_tokens: usage.new_prompt_tokens(previous),
                 turn_latency,
                 total_latency: Some(
                     self.transcript.status.cumulative_agent_latency
@@ -263,6 +268,7 @@ impl EventRenderer {
             placeholder,
             turn_latency,
             turn_stats,
+            cache_estimate_context,
             status_block: Some(status_block),
         }
     }
@@ -365,7 +371,10 @@ impl EventRenderer {
         }
 
         self.record_finished_assistant_context(projection.editor_response.take());
-        self.record_finished_turn_stats(projection.turn_stats.take());
+        self.record_finished_turn_stats(
+            projection.turn_stats.take(),
+            projection.cache_estimate_context.take(),
+        );
         let status_block = projection
             .status_block
             .take()
@@ -465,6 +474,7 @@ impl EventRenderer {
     fn record_finished_turn_stats(
         &mut self,
         staged: Option<(TurnStatsPresentationProjection, tau_cli_term::StyledBlock)>,
+        cache_estimate_context: Option<CacheEstimateContext>,
     ) {
         let Some((projection, block)) = staged else {
             self.transcript.history.turn_stats_predecessor = None;
@@ -482,9 +492,8 @@ impl EventRenderer {
             .saturating_add(projection.usage.response_received_tokens);
         let bid = self.resources.handle.print_output("turn-stats", block);
         let usage = projection.usage;
-        self.transcript.history.turn_stats_predecessor = Some(
-            PreviousTurnUsageProjection::from_completed(usage, projection.previous_usage),
-        );
+        self.transcript.history.turn_stats_predecessor =
+            Some(TurnStatsPredecessor::new(usage, cache_estimate_context));
         self.transcript
             .history
             .turn_stats_history
@@ -827,27 +836,17 @@ fn local_turn_time(recorded_at: UnixMicros) -> Option<(u8, u8)> {
     ))
 }
 
-/// Classifies one private route/model/control scope eligible for passive cache
-/// calibration. Missing prompt provenance, controls, stale-chain repair, or any
-/// route/model mismatch retains the generic uncertain estimate.
+/// Qualifies a response on a known private route for a cache comparison.
 fn cache_estimate_context(
     model: Option<&tau_proto::ModelId>,
     model_params: Option<tau_proto::ModelParams>,
     finished: &tau_proto::ProviderResponseFinished,
-) -> crate::turn_stats_projection::CacheEstimateContext {
+) -> Option<CacheEstimateContext> {
     use tau_proto::{ProviderBackendKind, ProviderBackendTransport};
 
-    use crate::turn_stats_projection::{CacheEstimateContext, CacheEstimateModel};
-
-    let Some(model) = model else {
-        return CacheEstimateContext::default();
-    };
-    let Some(model_params) = model_params else {
-        return CacheEstimateContext::default();
-    };
-    let Some(backend) = finished.backend.as_ref() else {
-        return CacheEstimateContext::default();
-    };
+    let model = model?;
+    let model_params = model_params?;
+    let backend = finished.backend.as_ref()?;
     if backend.kind != ProviderBackendKind::Responses
         || backend.base_url != "https://chatgpt.com/backend-api"
         || backend.transport != ProviderBackendTransport::Websocket
@@ -857,16 +856,16 @@ fn cache_estimate_context(
             .ws_pool_delta
             .is_some_and(|delta| delta.upgrades != 0 || delta.silent_reconnects != 0)
     {
-        return CacheEstimateContext::default();
+        return None;
     }
-    let model = match model.model.as_str() {
-        "gpt-5.6-sol" => CacheEstimateModel::Sol,
-        "gpt-5.6-terra" => CacheEstimateModel::Terra,
-        "gpt-5.6-luna" => CacheEstimateModel::Luna,
-        "gpt-6-astra" => CacheEstimateModel::Astra,
-        _ => return CacheEstimateContext::default(),
-    };
-    CacheEstimateContext::private(model, model_params)
+    // The cache allowance was assessed on these private model families. The
+    // provider alias can be configured locally but must match across the pair.
+    match model.model.as_str() {
+        "gpt-6-astra" | "gpt-6.1-terra" | "gpt-6.2-astra" | "gpt-6.2-sol" => {
+            Some(CacheEstimateContext::private(model.clone(), model_params))
+        }
+        _ => None,
+    }
 }
 
 /// Project assistant text while turning validated semantic citation ranges into

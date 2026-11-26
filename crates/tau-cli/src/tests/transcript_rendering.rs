@@ -2077,7 +2077,7 @@ fn turn_stats_retain_only_scalar_projection_with_exact_legacy_rendering() {
     assert!(!vt.screen_contains(100, "Δ"));
     renderer.apply_setting("show-turn-stats", "true");
     sync(&handle);
-    assert!(vt.screen_contains(100, "Δ! 1k/?"));
+    assert!(vt.screen_contains(100, "Δ 1k ↑"));
 
     let (_cold_term, cold_handle, cold_vt) = setup(100, 30);
     let mut cold = EventRenderer::new(
@@ -2117,27 +2117,13 @@ fn turn_stats_retain_only_scalar_projection_with_exact_legacy_rendering() {
         retained[1].content.spans()[0],
         "cold replay preserves the original completion time"
     );
-    assert!(cold_vt.screen_contains(100, "Δ! 1k/?"));
+    assert!(cold_vt.screen_contains(100, "Δ 1k ↑"));
 }
 
-/// Ensures renderer wiring requires two matching qualified observations before
-/// applying a regime to the following adjacent uncertain turn.
+/// Comparable turns distinguish normal cache slack from large losses, including
+/// after substantial input growth and when the current input is shorter.
 #[test]
-fn cache_turn_stats_calibrate_after_exact_ceiling_observation() {
-    let backend = || tau_proto::ProviderBackend {
-        kind: tau_proto::ProviderBackendKind::Responses,
-        base_url: "https://chatgpt.com/backend-api".to_owned(),
-        transport: tau_proto::ProviderBackendTransport::Websocket,
-        stale_chain_fallback: false,
-    };
-    let usage = |sent, cached, ceiling, received| tau_proto::ProviderTokenUsage {
-        prompt_sent_tokens: sent,
-        prompt_cached_tokens: cached,
-        prompt_cache_read_ceiling_tokens: ceiling,
-        response_received_tokens: received,
-        ..Default::default()
-    };
-
+fn turn_stats_cache_signal_on_comparable_responses() {
     let (_term, handle, _vt) = setup(100, 30);
     let mut renderer = EventRenderer::new(
         handle,
@@ -2147,94 +2133,147 @@ fn cache_turn_stats_calibrate_after_exact_ceiling_observation() {
     renderer.switch_agent(agent_id("main"));
     renderer.apply_setting("show-turn-stats", "true");
 
-    let mut first_prompt = agent_prompt_created("sol-before-observation", "s1");
-    first_prompt.model = "chatgpt-fedi/gpt-5.6-sol".parse().expect("Sol model");
-    renderer.handle(&Event::AgentPromptCreated(first_prompt));
-    let mut first = finished_response("sol-before-observation", Vec::new());
-    first.backend = Some(backend());
-    first.usage = Some(usage(23_757, 0, None, 166));
-    renderer.handle(&Event::ProviderResponseFinished(first));
+    let cases = [
+        (
+            "initial",
+            58_706,
+            0,
+            None,
+            20_000,
+            "Δ",
+            " 0",
+            Color::DarkGrey,
+        ),
+        (
+            "small-gap",
+            58_814,
+            58_624,
+            None,
+            0,
+            "Δ",
+            " 58.6k/58.7k",
+            Color::Green,
+        ),
+        (
+            "growth",
+            134_528,
+            58_752,
+            None,
+            0,
+            "Δ",
+            " 58.7k/58.8k",
+            Color::Green,
+        ),
+        (
+            "loss",
+            134_600,
+            3_840,
+            None,
+            0,
+            "Δ",
+            " 3.8k/134.5k",
+            Color::DarkYellow,
+        ),
+        (
+            "shorter-absolute-gate",
+            10_000,
+            9_000,
+            None,
+            0,
+            "Δ",
+            " 9k/10k",
+            Color::DarkGrey,
+        ),
+        (
+            "over-both-thresholds",
+            100_000,
+            8_960,
+            None,
+            0,
+            "Δ",
+            " 8.9k/10k",
+            Color::DarkYellow,
+        ),
+        (
+            "relative-only",
+            110_000,
+            96_000,
+            None,
+            0,
+            "Δ",
+            " 96k/100k",
+            Color::DarkGrey,
+        ),
+        (
+            "exact",
+            120_000,
+            19_456,
+            Some(19_500),
+            0,
+            "Δ99%",
+            " 19.4k/19.5k",
+            Color::DarkYellow,
+        ),
+    ];
+    for (id, sent, cached, ceiling, received, ..) in cases {
+        let (prompt, mut finished) = comparable_cache_turn(id, "main", sent, cached);
+        let usage = finished.usage.as_mut().expect("terminal usage");
+        usage.prompt_cache_read_ceiling_tokens = ceiling;
+        usage.response_received_tokens = received;
+        renderer.handle(&Event::AgentPromptCreated(prompt));
+        renderer.handle(&Event::ProviderResponseFinished(finished));
+    }
 
-    let mut second_prompt = agent_prompt_created("sol-observation", "s1");
-    second_prompt.model = "chatgpt-fedi/gpt-5.6-sol".parse().expect("Sol model");
-    renderer.handle(&Event::AgentPromptCreated(second_prompt));
-    let mut second = finished_response("sol-observation", Vec::new());
-    second.backend = Some(backend());
-    second.usage = Some(usage(23_962, 23_552, Some(23_552), 138));
-    renderer.handle(&Event::ProviderResponseFinished(second));
-
-    let mut third_prompt = agent_prompt_created("sol-calibrated", "s1");
-    third_prompt.model = "chatgpt-fedi/gpt-5.6-sol".parse().expect("Sol model");
-    renderer.handle(&Event::AgentPromptCreated(third_prompt));
-    let mut third = finished_response("sol-calibrated", Vec::new());
-    third.backend = Some(backend());
-    third.usage = Some(usage(24_100, 23_680, None, 0));
-    renderer.handle(&Event::ProviderResponseFinished(third));
-
-    let mut fourth_prompt = agent_prompt_created("sol-calibrated-use", "s1");
-    fourth_prompt.model = "chatgpt-fedi/gpt-5.6-sol".parse().expect("Sol model");
-    renderer.handle(&Event::AgentPromptCreated(fourth_prompt));
-    let mut fourth = finished_response("sol-calibrated-use", Vec::new());
-    fourth.backend = Some(backend());
-    fourth.usage = Some(usage(24_300, 23_808, None, 0));
-    renderer.handle(&Event::ProviderResponseFinished(fourth));
-
-    let mut reconnect_prompt = agent_prompt_created("sol-reconnect", "s1");
-    reconnect_prompt.model = "chatgpt-fedi/gpt-5.6-sol".parse().expect("Sol model");
-    renderer.handle(&Event::AgentPromptCreated(reconnect_prompt));
-    let mut reconnect = finished_response("sol-reconnect", Vec::new());
-    reconnect.backend = Some(backend());
-    reconnect.ws_pool_delta = Some(tau_proto::WsPoolDelta {
-        upgrades: 1,
-        silent_reconnects: 0,
-    });
-    reconnect.usage = Some(usage(24_500, 24_064, None, 100));
-    renderer.handle(&Event::ProviderResponseFinished(reconnect));
-
-    let mut after_reconnect_prompt = agent_prompt_created("sol-after-reconnect", "s1");
-    after_reconnect_prompt.model = "chatgpt-fedi/gpt-5.6-sol".parse().expect("Sol model");
-    renderer.handle(&Event::AgentPromptCreated(after_reconnect_prompt));
-    let mut after_reconnect = finished_response("sol-after-reconnect", Vec::new());
-    after_reconnect.backend = Some(backend());
-    after_reconnect.usage = Some(usage(24_700, 24_192, None, 0));
-    renderer.handle(&Event::ProviderResponseFinished(after_reconnect));
-
-    let retained = renderer.retained_turn_stats_blocks_for_test();
-    let candidate_line = retained[2]
-        .content
-        .spans()
-        .iter()
-        .map(|span| span.text.as_str())
-        .collect::<String>();
-    assert!(candidate_line.contains(" Δ98%? 23.6k/24.1k? ↑0"));
-    let line = retained[3]
-        .content
-        .spans()
-        .iter()
-        .map(|span| span.text.as_str())
-        .collect::<String>();
-    assert!(line.contains(" Δ100%? 23.8k/23.8k? ↑492"));
-    let reconnect_line = retained[4]
-        .content
-        .spans()
-        .iter()
-        .map(|span| span.text.as_str())
-        .collect::<String>();
-    assert!(reconnect_line.contains(" Δ99%? 24k/24.3k? ↑200"));
-    let after_reconnect_line = retained[5]
-        .content
-        .spans()
-        .iter()
-        .map(|span| span.text.as_str())
-        .collect::<String>();
-    assert!(after_reconnect_line.contains(" Δ98%? 24.1k/24.6k? ↑100"));
+    let blocks = renderer.retained_turn_stats_blocks_for_test();
+    assert_eq!(blocks.len(), cases.len());
+    for (block, (id, _, _, _, _, marker, detail, color)) in blocks.iter().zip(cases) {
+        let spans = block.content.spans();
+        assert_eq!(spans[1].text, marker, "{id}");
+        assert_eq!(spans[2].text, detail, "{id}");
+        assert_eq!(spans[2].style.fg, Some(color), "{id}");
+    }
 }
 
-/// Ensures an intervening usage-less ordinary or standalone terminal breaks
-/// calibrated predecessor continuity instead of reaching past the gap.
+/// Makes a measured-route prompt and its matching terminal for renderer tests.
+pub(super) fn comparable_cache_turn(
+    id: &str,
+    agent: &str,
+    sent: u64,
+    cached: u64,
+) -> (
+    tau_proto::AgentPromptCreated,
+    tau_proto::ProviderResponseFinished,
+) {
+    let mut prompt = agent_prompt_created(id, "s1");
+    prompt.agent_id = agent_id(agent);
+    prompt.model = "test-cache/gpt-6.2-astra".parse().expect("model");
+    let mut finished = finished_response(id, Vec::new());
+    finished.agent_id = agent_id(agent);
+    finished.backend = Some(tau_proto::ProviderBackend {
+        kind: tau_proto::ProviderBackendKind::Responses,
+        base_url: "https://chatgpt.com/backend-api".to_owned(),
+        transport: tau_proto::ProviderBackendTransport::Websocket,
+        stale_chain_fallback: false,
+    });
+    finished.usage = Some(tau_proto::ProviderTokenUsage {
+        prompt_sent_tokens: sent,
+        prompt_cached_tokens: cached,
+        ..Default::default()
+    });
+    (prompt, finished)
+}
+
+/// An interrupted or changed response cannot reuse an unrelated baseline.
 #[test]
-fn calibrated_turn_stats_do_not_reach_past_usage_less_terminal() {
-    for standalone in [false, true] {
+fn turn_stats_cache_signal_respects_request_scope() {
+    for change in [
+        "unknown-model",
+        "http",
+        "provider-alias",
+        "tier",
+        "upgrade",
+        "reconnect",
+    ] {
         let (_term, handle, _vt) = setup(100, 30);
         let mut renderer = EventRenderer::new(
             handle,
@@ -2243,63 +2282,101 @@ fn calibrated_turn_stats_do_not_reach_past_usage_less_terminal() {
         );
         renderer.switch_agent(agent_id("main"));
         renderer.apply_setting("show-turn-stats", "true");
-
-        let mut first_prompt = agent_prompt_created("astra-before-gap", "s1");
-        first_prompt.model = "chatgpt-fedi/gpt-6-astra".parse().expect("Astra model");
+        let (first_prompt, first) = comparable_cache_turn("before-switch", "main", 20_000, 0);
         renderer.handle(&Event::AgentPromptCreated(first_prompt));
-        let mut first = finished_response("astra-before-gap", Vec::new());
-        first.backend = Some(tau_proto::ProviderBackend {
-            kind: tau_proto::ProviderBackendKind::Responses,
-            base_url: "https://chatgpt.com/backend-api".to_owned(),
-            transport: tau_proto::ProviderBackendTransport::Websocket,
-            stale_chain_fallback: false,
-        });
-        first.usage = Some(tau_proto::ProviderTokenUsage {
-            prompt_sent_tokens: 2_031,
-            response_received_tokens: 269,
-            ..Default::default()
-        });
         renderer.handle(&Event::ProviderResponseFinished(first));
 
-        let mut gap_prompt = agent_prompt_created("cache-gap", "s1");
-        gap_prompt.model = "other/model".parse().expect("other model");
-        if standalone {
-            gap_prompt.operation = tau_proto::PromptOperation::StandaloneCompaction;
+        let (mut changed_prompt, mut changed) =
+            comparable_cache_turn("changed", "main", 30_000, 3_840);
+        match change {
+            "unknown-model" => {
+                changed_prompt.model = "test-cache/unmeasured".parse().expect("model");
+            }
+            "http" => {
+                changed.backend.as_mut().expect("backend").transport =
+                    tau_proto::ProviderBackendTransport::HttpSse;
+            }
+            "provider-alias" => {
+                changed_prompt.model = "other-cache/gpt-6.2-astra".parse().expect("model");
+            }
+            "tier" => changed_prompt.model_params.service_tier = Some(tau_proto::ServiceTier::Fast),
+            "upgrade" | "reconnect" => {
+                changed.ws_pool_delta = Some(tau_proto::WsPoolDelta {
+                    upgrades: u32::from(change == "upgrade"),
+                    silent_reconnects: u32::from(change == "reconnect"),
+                });
+            }
+            _ => unreachable!(),
         }
-        renderer.handle(&Event::AgentPromptCreated(gap_prompt));
-        renderer.handle(&Event::ProviderResponseFinished(finished_response(
-            "cache-gap",
-            Vec::new(),
-        )));
-
-        let mut final_prompt = agent_prompt_created("astra-after-gap", "s1");
-        final_prompt.model = "chatgpt-fedi/gpt-6-astra".parse().expect("Astra model");
-        renderer.handle(&Event::AgentPromptCreated(final_prompt));
-        let mut final_response = finished_response("astra-after-gap", Vec::new());
-        final_response.backend = Some(tau_proto::ProviderBackend {
-            kind: tau_proto::ProviderBackendKind::Responses,
-            base_url: "https://chatgpt.com/backend-api".to_owned(),
-            transport: tau_proto::ProviderBackendTransport::Websocket,
-            stale_chain_fallback: false,
-        });
-        final_response.usage = Some(tau_proto::ProviderTokenUsage {
-            prompt_sent_tokens: 2_300,
-            prompt_cached_tokens: 1_792,
-            ..Default::default()
-        });
-        renderer.handle(&Event::ProviderResponseFinished(final_response));
+        renderer.handle(&Event::AgentPromptCreated(changed_prompt));
+        renderer.handle(&Event::ProviderResponseFinished(changed));
+        for id in ["return", "comparable-again"] {
+            let (prompt, finished) = comparable_cache_turn(id, "main", 30_000, 3_840);
+            renderer.handle(&Event::AgentPromptCreated(prompt));
+            renderer.handle(&Event::ProviderResponseFinished(finished));
+        }
 
         let retained = renderer.retained_turn_stats_blocks_for_test();
-        let line = retained[1]
-            .content
-            .spans()
-            .iter()
-            .map(|span| span.text.as_str())
-            .collect::<String>();
-        assert!(
-            line.contains(" Δ! 1.7k/? ↑2.3k"),
-            "standalone={standalone}: {line}"
+        for block in &retained[1..3] {
+            let spans = block.content.spans();
+            assert_eq!(spans[2].text, " 3.8k", "{change}");
+            assert_eq!(spans[2].style.fg, Some(Color::DarkGrey), "{change}");
+        }
+        assert_eq!(retained[3].content.spans()[2].text, " 3.8k/30k", "{change}");
+    }
+}
+
+/// Intervening terminals or compaction break adjacency even when the next
+/// response uses the same request route.
+#[test]
+fn turn_stats_cache_signal_does_not_reach_past_context_gaps() {
+    for gap in ["missing-usage", "standalone-terminal", "compacted"] {
+        let (_term, handle, _vt) = setup(100, 30);
+        let mut renderer = EventRenderer::new(
+            handle,
+            tau_cli_term::CompletionData::new(),
+            cli_test_theme(),
         );
+        renderer.switch_agent(agent_id("main"));
+        renderer.apply_setting("show-turn-stats", "true");
+        let (prompt, finished) = comparable_cache_turn("before-gap", "main", 20_000, 0);
+        renderer.handle(&Event::AgentPromptCreated(prompt));
+        renderer.handle(&Event::ProviderResponseFinished(finished));
+        if gap == "compacted" {
+            renderer.handle(&Event::AgentCompacted(AgentCompacted {
+                effectiveness: None,
+                compaction_input_bytes: None,
+                original_input_tokens: None,
+                compaction_output_tokens: None,
+                agent_id: agent_id("main"),
+                transaction_id: tau_proto::CompactionTransactionId::parse("ct-cache-gap")
+                    .expect("compaction transaction ID"),
+                cut: tau_proto::AgentHead::Root,
+                suffix_end: tau_proto::AgentHead::Root,
+                compact_prompt_id: test_agent_prompt_id("cache-gap"),
+                model: "test-cache/gpt-6.2-astra".parse().expect("model"),
+                operation: tau_proto::PromptOperation::StandaloneCompaction,
+                replacement_window: Vec::new(),
+            }));
+        } else {
+            let mut prompt = agent_prompt_created("cache-gap", "s1");
+            if gap == "standalone-terminal" {
+                prompt.operation = tau_proto::PromptOperation::StandaloneCompaction;
+            }
+            renderer.handle(&Event::AgentPromptCreated(prompt));
+            renderer.handle(&Event::ProviderResponseFinished(finished_response(
+                "cache-gap",
+                Vec::new(),
+            )));
+        }
+        let (prompt, finished) = comparable_cache_turn("after-gap", "main", 40_000, 3_840);
+        renderer.handle(&Event::AgentPromptCreated(prompt));
+        renderer.handle(&Event::ProviderResponseFinished(finished));
+
+        let retained = renderer.retained_turn_stats_blocks_for_test();
+        let spans = retained[1].content.spans();
+        assert_eq!(spans[2].text, " 3.8k", "{gap}");
+        assert_eq!(spans[2].style.fg, Some(Color::DarkGrey), "{gap}");
     }
 }
 
