@@ -705,64 +705,56 @@ pub enum ScenarioTurnV1 {
         /// Complete final assistant response.
         response: String,
     },
-    /// Request Working status and substantive dummy work in one parallel batch.
-    StatusPolicyToolCall {
+    /// Report Working and request substantive dummy work in one response.
+    StatusPolicyMixedResponse {
         /// Exact final user-authored text.
         user_text: String,
         /// Exact provider output order.
-        order: StatusToolOrder,
-        /// Whether the initial Working call is accepted or rejected.
+        order: StatusOutputOrder,
+        /// Whether the initial Working trailer is accepted.
         initial_status: InitialStatusOutcome,
-        /// Phase used to release the later Working-final challenge.
-        terminal_phase: StatusTerminalPhase,
     },
-    /// Accept both successful parallel results and request more work while
-    /// Working.
+    /// Accept the dummy result and request more work while Working.
     StatusPolicyToolResult {
-        /// Whether the initial Working call is accepted or rejected.
+        /// Whether the initial Working trailer was accepted.
         initial_status: InitialStatusOutcome,
-        /// Phase used to release the Working-final challenge.
-        terminal_phase: StatusTerminalPhase,
     },
     /// Accept later substantive work without a repeated start reminder, then
     /// attempt a final while Working.
     WorkingFollowupToolResult {
-        /// Whether this continuation carries follow-up work or recovery status.
+        /// Whether the follow-up round should still see the initial reminder.
         initial_status: InitialStatusOutcome,
+    },
+    /// Match the Working-final challenge and report terminal status.
+    WorkingFinalStatusTrailer {
         /// Phase used to release the Working-final challenge.
         terminal_phase: StatusTerminalPhase,
     },
-    /// Match the Working-final challenge and request its terminal status.
-    WorkingFinalStatusCall {
-        /// Phase used to release the Working-final challenge.
-        terminal_phase: StatusTerminalPhase,
-    },
-    /// Accept the terminal status result and complete normally.
-    TerminalStatusResult {
-        /// Exact accepted terminal phase.
-        terminal_phase: StatusTerminalPhase,
+    /// Accept the final dummy result after reporting terminal status.
+    TerminalStatusToolResult {
         /// Complete final assistant response.
         response: String,
     },
 }
 
-/// Closed provider order for status plus substantive work.
+/// Closed provider order for a message with a status trailer and substantive
+/// work.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StatusToolOrder {
+pub enum StatusOutputOrder {
     /// Emit Working status before substantive work.
     StatusFirst,
     /// Emit substantive work before Working status.
     WorkFirst,
 }
 
-/// Closed initial status-call outcome for policy coverage.
+/// Closed initial status-trailer outcome for policy coverage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InitialStatusOutcome {
     /// A valid accepted Working report.
     AcceptedWorking,
-    /// A well-formed call whose state value is rejected.
+    /// An invalid trailer that stays visible as prose.
     Rejected,
 }
 
@@ -777,7 +769,7 @@ pub enum StatusTerminalPhase {
 }
 
 impl StatusTerminalPhase {
-    /// Return the model-visible status argument.
+    /// Return the model-visible status phase.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -830,47 +822,42 @@ impl ScenarioV1 {
         }
     }
 
-    /// Creates the complete current-status policy path: parallel Working plus
-    /// work, challenged final, terminal transition, and accepted final.
+    /// Creates the current-status policy path from a mixed Working response
+    /// through a final challenge to Done alone or Blocked alongside work.
     #[must_use]
     pub fn status_policy_round_v1(
         user_text: impl Into<String>,
-        order: StatusToolOrder,
+        order: StatusOutputOrder,
         initial_status: InitialStatusOutcome,
         terminal_phase: StatusTerminalPhase,
     ) -> Self {
+        let mut turns = vec![
+            ScenarioTurnV1::StatusPolicyMixedResponse {
+                user_text: user_text.into(),
+                order,
+                initial_status,
+            },
+            ScenarioTurnV1::StatusPolicyToolResult { initial_status },
+            ScenarioTurnV1::WorkingFollowupToolResult { initial_status },
+            ScenarioTurnV1::WorkingFinalStatusTrailer { terminal_phase },
+        ];
+        if terminal_phase == StatusTerminalPhase::Blocked {
+            turns.push(ScenarioTurnV1::TerminalStatusToolResult {
+                response: "status policy completed".to_owned(),
+            });
+        }
         Self {
             version: 0,
             name: "status_policy_round_v1".to_owned(),
-            turns: vec![
-                ScenarioTurnV1::StatusPolicyToolCall {
-                    user_text: user_text.into(),
-                    order,
-                    initial_status,
-                    terminal_phase,
-                },
-                ScenarioTurnV1::StatusPolicyToolResult {
-                    initial_status,
-                    terminal_phase,
-                },
-                ScenarioTurnV1::WorkingFollowupToolResult {
-                    initial_status,
-                    terminal_phase,
-                },
-                ScenarioTurnV1::WorkingFinalStatusCall { terminal_phase },
-                ScenarioTurnV1::TerminalStatusResult {
-                    terminal_phase,
-                    response: "status policy completed".to_owned(),
-                },
-            ],
+            turns,
         }
     }
 
-    /// Return whether this scenario requires status and parallel tool calls.
+    /// Return whether this scenario enables status trailers.
     #[must_use]
     pub fn uses_status_policy(&self) -> bool {
         self.turns
             .iter()
-            .any(|turn| matches!(turn, ScenarioTurnV1::StatusPolicyToolCall { .. }))
+            .any(|turn| matches!(turn, ScenarioTurnV1::StatusPolicyMixedResponse { .. }))
     }
 }

@@ -28,13 +28,14 @@ adapter's safe scheduling threshold. Disable the built-in policy with
 `compactions.default.enable: false`, not by adding another named policy.
 Policies at one lifecycle point combine: the lowest matching threshold
 wins, and at most one standalone compaction starts. Status conditions are
-optional. With no `status` tool in the frozen prompt, open/settled turns
-match `working`/`done` for this purpose.
+optional. If the frozen prompt does not permit status trailers, open turns match
+`working` and settled turns match `done` for this purpose.
 
 `when.at: outer_turn_starting` compacts before a new turn's first inference,
 not same-turn continuations or merely queued work. Status filters use the last
-runtime status, lost on reload; without a visible status tool this checkpoint
-matches `working`. It coalesces with `before_inference` at the lowest threshold.
+runtime status, lost on reload. If the prompt does not permit status trailers,
+this checkpoint matches `working`. It coalesces with `before_inference` at the
+lowest threshold.
 Keep a `before_inference` safety rule for mid-turn pressure.
 
 Manual UI `:compact`, the model's `compact` tool, optional same-session

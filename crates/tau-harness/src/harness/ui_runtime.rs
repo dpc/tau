@@ -1131,13 +1131,8 @@ impl Harness {
             let status_was_available = self
                 .prompt_coordination
                 .prompt_runtime
-                .tool_specs
-                .get(&canceled_prompt_id)
-                .is_some_and(|specs| {
-                    specs
-                        .iter()
-                        .any(|spec| self.tool_model_visible_name(spec).as_str() == "status")
-                });
+                .status_prompts
+                .contains(&canceled_prompt_id);
             if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
                 agent.turn.terminal_status_was_available = status_was_available;
                 agent.turn.terminal_notice_eligible = false;
@@ -1233,13 +1228,8 @@ impl Harness {
         let status_was_available = self
             .prompt_coordination
             .prompt_runtime
-            .tool_specs
-            .get(&canceled_prompt_id)
-            .is_some_and(|specs| {
-                specs
-                    .iter()
-                    .any(|spec| self.tool_model_visible_name(spec).as_str() == "status")
-            });
+            .status_prompts
+            .contains(&canceled_prompt_id);
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.turn.terminal_status_was_available = status_was_available;
             agent.turn.terminal_notice_eligible = false;

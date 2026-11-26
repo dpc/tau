@@ -1512,7 +1512,10 @@ impl Harness {
             } else {
                 self.gather_effective_tool_specs_for_role_model(&role_name, Some(&model))
                     .iter()
-                    .any(|spec| self.tool_model_visible_name(spec).as_str() == "status")
+                    .any(|spec| {
+                        self.is_status_capability(spec)
+                            && self.tool_identity_is_authorized(&spec.name, Some(cid))
+                    })
             };
         let logical_status = if status_available {
             conv.turn.work_status.phase()

@@ -30,7 +30,7 @@ pub use provider_builtin_fixture::{
 pub use scenario::{
     AgentWatchResultExpectationV2, CANONICAL_OPAQUE_COMPACTION_JSON, FAKE_MODEL_ID,
     InitialStatusOutcome, ScenarioActionV2, ScenarioLaneV2, ScenarioTurnV1, ScenarioV1, ScenarioV2,
-    StatusTerminalPhase, StatusToolOrder, WatchNotificationV2,
+    StatusOutputOrder, StatusTerminalPhase, WatchNotificationV2,
 };
 use tau_harness::{EmbeddedOptions, InteractionOutcome, run_embedded_message_with_options};
 use tempfile::TempDir;

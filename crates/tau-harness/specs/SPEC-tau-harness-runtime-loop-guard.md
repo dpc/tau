@@ -39,6 +39,6 @@ The separate repeated-wait guard counts consecutive activating-input waits that
 time out without a substantive tool admission or a new status report. The third
 timeout adds one model-visible advisory to finish the current turn and rely on a
 message or trigger to wake it instead of repeatedly calling `wait`. This advice
-does not require a status tool. The guard does not reject, shorten, or otherwise
-change the wait. It emits the advisory once per no-progress run unless the agent
+does not require permission to report status. The guard does not reject, shorten,
+or otherwise change the wait. It emits the advisory once per no-progress run unless the agent
 has already reported a `waiting` phase.

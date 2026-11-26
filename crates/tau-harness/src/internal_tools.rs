@@ -696,18 +696,6 @@ impl<'a> InternalToolHost<'a> {
             .emit_context_frontmatter_warning(Path::new(source), warning);
     }
 
-    /// Apply a canonical work-status report to the calling agent only.
-    ///
-    /// Returns whether the runtime snapshot changed.
-    pub fn report_work_status(
-        &mut self,
-        owner: &AgentOwnedInternalToolCall,
-        report: crate::WorkStatusReport,
-    ) -> Result<bool, String> {
-        self.harness
-            .report_agent_work_status(owner.conversation_id(), report)
-    }
-
     /// Ensure and return the agent id for a conversation.
     pub fn ensure_agent_id_for_agent(&mut self, conversation_id: &AgentId) -> Option<String> {
         self.harness

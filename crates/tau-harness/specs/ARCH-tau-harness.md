@@ -377,9 +377,9 @@ The harness challenges successful no-tool responses while Working unless it has
 accepted a Waiting, Done, or Blocked report in the current outer turn. Once
 the harness accepts such a report, it skips both start reminders and final
 challenges for the rest of that turn, even if the agent returns to Working. While
-Unreported, it challenges a response if the dispatched prompt's frozen tool
-surface exposes `status`, unless it knows the current outer turn admitted no
-substantive model tool work. Inference count and calls to `status` or `wait`
+Unreported, it challenges a response if the frozen prompt permits status
+trailers, unless it knows the current outer turn admitted no substantive model
+tool work. Inference count and calls to `wait`
 do not affect this runtime-only exemption. On cold recovery, the harness keeps
 the gate for an open turn unless it knows the turn admitted no substantive
 model tool work; resuming the turn does not establish that fact. It replays

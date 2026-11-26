@@ -114,9 +114,10 @@ fn resumed_tool_round_keeps_unreported_final_gate() {
     .expect("resume after real tool round");
     let next = read_nth_prompt_created(&h, 0);
     assert!(
-        h.prompt_coordination.prompt_runtime.tool_specs[&next.agent_prompt_id]
-            .iter()
-            .any(|spec| h.tool_model_visible_name(spec).as_str() == "status"),
+        h.prompt_coordination
+            .prompt_runtime
+            .status_prompts
+            .contains(&next.agent_prompt_id),
     );
     h.handle_provider_response_finished(provider_text_response(
         &next.agent_prompt_id,

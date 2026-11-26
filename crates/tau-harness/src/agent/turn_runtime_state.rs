@@ -80,7 +80,7 @@ pub(crate) struct AgentTurnRuntimeState {
     /// Runtime-scoped outer agent-turn generation used by provider-status
     /// notifications.
     pub(crate) turn_generation: tau_proto::AgentOuterTurnGeneration,
-    /// Runtime-only semantic progress reported through the status tool.
+    /// Runtime-only semantic progress reported through status trailers.
     pub(crate) work_status: WorkStatus,
     /// Outer turn opened here and known not to have admitted substantive tool
     /// work.

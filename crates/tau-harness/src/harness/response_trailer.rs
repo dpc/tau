@@ -9,7 +9,7 @@ use super::*;
 /// A validated control retained with its owning terminal publication.
 #[derive(Clone, Debug)]
 pub(crate) enum ResponseTrailer {
-    /// The same model-authored report accepted by the foreground status tool.
+    /// A model-authored status report.
     Status(crate::WorkStatusReport),
 }
 
@@ -37,20 +37,13 @@ impl ResponseTrailer {
     /// Check this control's capability on the originating prompt and live
     /// route.
     fn authorized(&self, harness: &Harness, cid: &AgentId, prompt: &AgentPromptId) -> bool {
-        let name = match self {
-            Self::Status(_) => "status",
-        };
         harness
-            .resolve_enabled_tool_spec_for_prompt(&ToolName::new(name), prompt)
-            .is_some_and(|spec| {
-                spec.name.as_str() == name
-                    && harness.tool_identity_is_authorized(&spec.name, Some(cid))
-                    && harness
-                        .tool_routing
-                        .registry
-                        .resolve_provider(name)
-                        .is_some_and(|owner| owner.kind == tau_core::ToolProviderKind::Internal)
-            })
+            .prompt_coordination
+            .prompt_runtime
+            .status_prompts
+            .contains(prompt)
+            && harness.tool_identity_is_authorized(&ToolName::new("status"), Some(cid))
+            && harness.has_internal_status_capability()
     }
 
     /// Project the report for final-status and compaction policy before commit.

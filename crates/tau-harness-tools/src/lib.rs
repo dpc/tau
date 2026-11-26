@@ -18,8 +18,6 @@ mod message_release;
 mod owner_skill_query;
 mod status;
 
-#[cfg(test)]
-use status::parse_args as parse_status_args;
 use tau_harness::internal_tools::{InternalAgentState, InternalSkill, InternalSkillSource};
 use tau_harness::{AgentId, AgentToolCall, HarnessError, InternalToolHandler, InternalToolHost};
 use tau_proto::{
@@ -152,7 +150,6 @@ impl BuiltinState {
                     tau_proto::PROGRESS_INDICATOR_TEXT,
                 ));
             }
-            STATUS_TOOL_NAME => return status::initial_display(&call.arguments),
             _ => return None,
         };
         Some(ToolUseState {
@@ -250,9 +247,9 @@ impl InternalToolHandler for BuiltinTools {
         (internal_tool_name.as_str() == STATUS_TOOL_NAME).then(|| tau_proto::PromptFragment::new(
             STATUS_TOOL_NAME,
             tau_proto::PromptPriority::new(0),
-            "While starting or resuming work update your status. Update it again before finishing, or in your final response. Prefer trailer line in the responses over tool calls.\n\n\
-             Trailer line format:\n\n\
-             `tau-status: <state> - <task_name>`",
+            "When starting or resuming work, and when finishing, report status on the last nonblank line of an assistant message (including commentary alongside tool calls or your final answer):\n\n\
+             `tau-status: <state> - <task_name>`\n\n\
+             Use working, waiting (expect an event), blocked (need external help), or done. Give the task a short label that makes sense on its own.",
         ))
     }
 
@@ -376,20 +373,15 @@ impl InternalToolHandler for BuiltinTools {
                         visible_tool_name,
                     ),
                     STATUS_TOOL_NAME => {
-                        let Some(owned) = host.agent_owned_internal_started_call(started) else {
-                            host.finish_tool_with_error(
-                                &conversation_id,
-                                call.id.clone(),
-                                visible_tool_name,
-                                call.tool_type,
-                                "unsupported-caller".to_owned(),
-                                error_output("configured extensions cannot invoke `status`"),
-                            );
-                            return Ok(());
-                        };
-                        debug_assert_eq!(owned.conversation_id(), &conversation_id);
-                        debug_assert_eq!(owned.call().id, call.id);
-                        status::handle_tool_call(host, &owned)
+                        host.finish_tool_with_error(
+                            &conversation_id,
+                            call.id.clone(),
+                            visible_tool_name,
+                            call.tool_type,
+                            "unsupported-caller".to_owned(),
+                            error_output("status is reported via an assistant response trailer"),
+                        );
+                        Ok(())
                     }
                     _ => Ok(()),
                 }

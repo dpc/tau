@@ -179,6 +179,9 @@ pub(super) struct MaterializedPromptSurface {
     discovery_render: super::prompt_discovery_render::PromptDiscoveryRender,
     /// Authorized and selected ordinary tool metadata.
     tool_specs: Vec<tau_proto::ToolSpec>,
+    /// Whether this prompt accepts status trailers under its effective role
+    /// policy.
+    status_enabled: bool,
     /// Provider-facing ordinary tool definitions.
     tool_definitions: Vec<ToolDefinition>,
     /// Provider-facing hosted tool definitions.
@@ -1458,6 +1461,7 @@ impl Harness {
         };
         let MaterializedPromptSurface {
             mut discovery_render,
+            status_enabled,
             tool_specs,
             tool_definitions: tools,
             hosted_tools,
@@ -1552,6 +1556,17 @@ impl Harness {
             ),
         );
         let backing_connections = self.selected_backing_connections(&tool_specs);
+        if status_enabled {
+            self.prompt_coordination
+                .prompt_runtime
+                .status_prompts
+                .insert(agent_prompt_id.clone());
+        } else {
+            self.prompt_coordination
+                .prompt_runtime
+                .status_prompts
+                .remove(&agent_prompt_id);
+        }
         self.prompt_coordination
             .prompt_runtime
             .backing_tool_connections
@@ -2234,10 +2249,12 @@ impl Harness {
                 examples: Vec::new(),
             });
         }
-        let effective_tool_names = capability_specs
-            .iter()
-            .map(|spec| spec.name.clone())
-            .collect::<HashSet<_>>();
+        let effective_tool_names = self.split_prompt_capabilities(&mut capability_specs);
+        let status_enabled =
+            effective_tool_names.contains("status") && self.has_internal_status_capability();
+        // Keep the policy selector for trailer guidance, but never route it as
+        // a model call.
+        specs.retain(|spec| !self.is_status_capability(spec));
         let tools = self.tool_definitions_from_specs(&specs);
         if let Some(timing) = timing {
             timing.record(
@@ -2280,6 +2297,7 @@ impl Harness {
                 effective_names: effective_tool_names,
                 history_provenance: contains_payload_envelope_provenance_projection,
             },
+            status_enabled,
             tool_specs: specs,
             tool_definitions: tools,
             hosted_tools,
@@ -2349,10 +2367,8 @@ impl Harness {
         contains_payload_envelope_provenance_projection: bool,
     ) -> Result<String, handlebars::RenderError> {
         let providers = self.sorted_prompt_tool_providers();
-        let effective_tool_names = tool_specs
-            .iter()
-            .map(|spec| spec.name.clone())
-            .collect::<HashSet<_>>();
+        let mut callable_specs = tool_specs.to_vec();
+        let effective_tool_names = self.split_prompt_capabilities(&mut callable_specs);
         let model_metadata = PromptModelMetadata::capture(
             model.and_then(|id| self.provider_runtime.model_info.get(id)),
         );
@@ -2360,7 +2376,7 @@ impl Harness {
             role_name,
             agent_id,
             context_agent_id,
-            tool_specs,
+            &callable_specs,
             model,
             &model_metadata,
             contains_payload_envelope_provenance_projection,
@@ -2773,6 +2789,17 @@ impl Harness {
                 && let Some(fragment) = &provider.prompt_fragment
             {
                 let visible_name = self.tool_model_visible_name(&provider.tool);
+                if provider.kind == tau_core::ToolProviderKind::Internal
+                    && provider.tool.name.as_str() == "status"
+                {
+                    fragments.push(SourcedPromptFragment {
+                        source: PromptFragmentSource::Tool {
+                            connection_id: provider.connection_id.clone(),
+                        },
+                        fragment: fragment.clone(),
+                    });
+                    continue;
+                }
                 tool_fragments.push(SourcedToolPromptFragment {
                     source: PromptFragmentSource::Tool {
                         connection_id: provider.connection_id.clone(),
@@ -2803,12 +2830,35 @@ impl Harness {
         (fragments, tool_fragments)
     }
 
+    /// The internal `status` registration is a role policy selector, not a
+    /// callable tool.
+    pub(super) fn has_internal_status_capability(&self) -> bool {
+        self.tool_routing
+            .registry
+            .resolve_provider("status")
+            .is_some_and(|owner| owner.kind == tau_core::ToolProviderKind::Internal)
+    }
+
+    /// Identify the registration reserved for role-controlled status reporting.
+    pub(super) fn is_status_capability(&self, spec: &tau_proto::ToolSpec) -> bool {
+        spec.name.as_str() == "status" && self.has_internal_status_capability()
+    }
+
+    /// Keep fragment selectors for all authorized capabilities, and expose only
+    /// callable tools to system prompt templates in both previews and dispatch.
+    fn split_prompt_capabilities(&self, specs: &mut Vec<tau_proto::ToolSpec>) -> HashSet<ToolName> {
+        let selectors = specs.iter().map(|spec| spec.name.clone()).collect();
+        specs.retain(|spec| !self.is_status_capability(spec));
+        selectors
+    }
+
     pub(super) fn tool_definitions_from_specs(
         &self,
         specs: &[tau_proto::ToolSpec],
     ) -> Vec<ToolDefinition> {
         specs
             .iter()
+            .filter(|spec| !self.is_status_capability(spec))
             .map(|spec| ToolDefinition {
                 name: spec.name.clone(),
                 model_visible_name: spec.model_visible_name.clone(),
@@ -2848,6 +2898,7 @@ impl Harness {
             return Ok(());
         }
         let mut specs = self.gather_effective_tool_specs_for_role_model(role_name, model);
+        specs.retain(|spec| !self.is_status_capability(spec));
         let declared = role.web_tools.declared_tool_names().collect::<HashSet<_>>();
         specs.retain(|spec| {
             let alias = self.tool_model_visible_name(spec);
@@ -3065,7 +3116,10 @@ impl Harness {
             .registry
             .all_tool_providers()
             .into_iter()
-            .filter(|provider| self.is_tool_provider_enabled_for_role(provider, role_name))
+            .filter(|provider| {
+                self.is_tool_provider_enabled_for_role(provider, role_name)
+                    && !self.is_status_capability(&provider.tool)
+            })
             .map(|provider| self.tool_model_visible_name(&provider.tool).as_str());
         nearest_name_suggestion(requested_name.as_str(), names)
     }
@@ -3491,7 +3545,10 @@ impl Harness {
         let Some(model) = model else {
             return self
                 .resolve_enabled_tool_spec_for_role(requested_name, &role_name)
-                .filter(|spec| self.tool_identity_is_authorized(&spec.name, Some(cid)))
+                .filter(|spec| {
+                    !self.is_status_capability(spec)
+                        && self.tool_identity_is_authorized(&spec.name, Some(cid))
+                })
                 .cloned();
         };
         self.prepare_prompt_surface_for_dispatch_timed(

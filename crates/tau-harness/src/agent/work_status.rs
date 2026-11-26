@@ -127,7 +127,7 @@ impl FinalStatusChallenge {
 pub(crate) struct FinalStatusInput {
     /// Whether the provider response is a successful terminal.
     pub(crate) successful: bool,
-    /// Whether the immutable dispatched prompt surface exposed `status`.
+    /// Whether the frozen prompt permitted status trailers.
     pub(crate) status_was_available: bool,
     /// Whether the active outer turn is known not to have admitted substantive
     /// work.

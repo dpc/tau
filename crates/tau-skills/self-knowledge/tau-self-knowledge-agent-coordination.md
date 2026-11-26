@@ -15,8 +15,8 @@ can be inherited. The result gives agent IDs and starts a watch; the child's
 final response arrives asynchronously. Use
 `message({"recipient_id":"<sub_agent_id>","message":"Also check the CLI path."})`
 for follow-up. Success confirms acceptance, not action or completion. Use
-`status({"state":"working","task_name":"Inspecting CLI behavior"})` to report
-progress; tool activity does not set status.
+`tau-status: working - Inspecting CLI behavior` on the last line of an assistant
+message to report progress; tool activity does not set status.
 
 `agent_watch({"agent_id":"<agent_id>","enable":true})` subscribes to another
 live same-session agent's responses, direct user prompts, and status changes,

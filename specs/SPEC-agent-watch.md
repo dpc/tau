@@ -100,22 +100,21 @@ and initial-delivery metadata stay outside the snapshot. A malformed live or
 historical notification fails closed with one bounded diagnostic; consumers receive
 no compatibility representation.
 
-The default `status` tool remains subject to each effective prompt's ordinary
-tool policy. If the harness admits a substantive model tool request other than
-lifecycle-only `status` and `wait`, and the prompt's frozen effective tool
-surface exposes `status`, it checks for a start reminder. Working suppresses
-the reminder. Otherwise, the harness queues a notice after the tools settle
-in the first eligible foreground round. For each loaded agent, start reminders
-and final challenges share one unanswered notice. The harness skips further
-notices while that notice is unanswered. Any accepted `status` call or
-`tau-status` trailer clears it, even if the state and title stay the same.
+The default `status` role selector authorizes status trailers. It does not expose
+a tool. The harness checks for a start reminder when the frozen prompt permits
+status trailers and the harness admits substantive model tool work (other than
+`wait`). Working suppresses the reminder. Otherwise, the harness queues a notice
+after the tools settle in the first eligible foreground round. For each loaded
+agent, start reminders and final challenges share one unanswered notice. The harness skips further
+notices while that notice is unanswered. Any accepted `tau-status` trailer clears
+it, even if the state and title stay the same.
 Invalid or unauthorized reports leave it unanswered. An accepted Working
 report in the same parallel batch suppresses the reminder regardless of
 provider call order. Pure conversation, status-only, wait-only,
 status-unavailable, passive background completion, and isolated
 watch-notification turns do not require a reminder. An activating
 background-completion turn follows the same rule as any other activation
-that admits substantive tool work with `status` exposed.
+that admits substantive tool work with status trailers enabled.
 
 Work status is current agent state, not an activation acknowledgement. Working
 therefore suppresses start reminders across later prompts, messages, and tool
@@ -123,10 +122,10 @@ rounds until an accepted Waiting, Done, or Blocked report changes it. Waiting
 means progress is paused pending an expected self-resolving event; Blocked means
 progress requires external intervention. Waiting, Done, and Blocked mutate
 reported status only, never close a turn or install a wait. Once the harness
-accepts a Waiting, Done, or Blocked report from a `status` call or `tau-status`
-trailer, it skips both start reminders and final challenges for the rest of
-that outer turn. This applies even if the report leaves the phase and title
-unchanged or the agent later reports Working. The usual reminder policy applies
+accepts a Waiting, Done, or Blocked report from a `tau-status` trailer, it skips
+both start reminders and final challenges for the rest of that outer turn. This
+applies even if the report leaves the phase and title unchanged or the agent
+later reports Working. The usual reminder policy applies
 in the next outer turn; starting a turn does not clear an unanswered notice.
 
 Noninitial provider, work, long-wait, and lifecycle notifications use the
@@ -136,21 +135,17 @@ wait-any. `Done` and `Blocked` select idle. These scheduling meanings affect onl
 trigger readiness and wait interruption; they do not turn a status report into a
 mechanical suspension. Replay never recreates watch topology or refans a watch
 notification.
-Tool guidance asks agents to report meaningful user-level work rather than
-routine progress or label-only changes. If the `status` tool is available, the
-initial prompt asks agents to update their status when they start or resume
-work and again before finishing or in their final response.
-Tau injects the message “Reminder: Stale `status` detected.” Agents
-that use the tool should call it in parallel with other calls whenever
-possible. The model-visible `task_name` argument asks for a label that makes
-sense on its own, rather than just an opaque identifier or task/ticket number.
+When the prompt permits status trailers, it asks agents to report meaningful
+user-level work when they start or resume, and again before finishing or in the
+final answer. Tau injects “Reminder: Stale `status` detected.” The task label should
+make sense on its own.
 Internal events and projections call the canonical metadata `title`.
 
 An agent with the status capability for a prompt can report status on the last
 nonblank line of any assistant message committed as part of a successful
 ordinary response: `tau-status: <state> - <task_name>`. This includes commentary,
 partial answers, messages accompanying tool calls, and final answers. The
-harness validates each trailer like a `status` call. At commit, the harness
+harness validates the state and single-line task label. At commit, it
 applies the reports in message order before dispatching tools or continuing
 inference. The last accepted report sets the current phase. Any accepted
 Waiting, Done, or Blocked report in the sequence suppresses reminders for the
@@ -158,10 +153,11 @@ rest of the outer turn. Canonical messages and watcher responses
 omit accepted trailers; raw provider reports and provisional deltas retain the
 original bytes. Unknown or malformed controls and quoted or fenced examples
 remain prose. Failed and truncated responses do not report status.
-Rejected `status` calls emit and persist their human-readable diagnostic with
-no `ToolError.details`; rejected state and `task_name` fields must not resemble an
-accepted or current status. This event-payload semantic was explicitly approved
-under
+
+The former `status` tool emitted and persisted human-readable diagnostics for
+rejected calls without `ToolError.details`. Rejected state and `task_name` fields
+could not resemble accepted or current status. That event-payload behavior
+received explicit approval under
 [GATE-persistence-and-extension-interface-change-approval](GATE-persistence-and-extension-interface-change-approval.md).
 
 The harness challenges successful no-tool finals while Working unless it
@@ -169,9 +165,9 @@ accepted a Waiting, Done, or Blocked report in the same outer turn. If it
 accepted one, it accepts the final and leaves the current reported status
 unchanged.
 
-While Unreported, if the dispatched prompt's frozen tool surface exposes `status`,
+While Unreported, if the frozen prompt permits status trailers,
 the harness challenges a final unless it knows the current outer turn admitted
-no substantive model tool work. Inference count and calls to `status` or `wait`
+no substantive model tool work. Inference count and calls to `wait`
 do not affect that exemption. When resuming an open turn from cold recovery,
 the harness keeps the gate unless it knows the turn admitted no substantive
 model tool work; resuming the turn does not establish that fact. When the
@@ -189,7 +185,7 @@ scheduling another inference. The separate two-challenge limit per unresolved
 phase still bounds retries when the agent keeps reporting Working. Entering
 Working starts a new budget. An accepted Waiting, Done, or Blocked report also
 releases the gate. Escape changes Working to Unknown and leaves Unreported
-unchanged. Agents whose dispatched prompt did not expose `status` remain
+unchanged. Agents whose dispatched prompt did not permit status trailers remain
 unaffected. Unsuccessful terminals bypass the challenge and change Working to
 Unknown once.
 Current status is runtime-only; durable typed message facts provide projection

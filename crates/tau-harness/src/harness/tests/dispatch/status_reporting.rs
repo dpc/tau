@@ -305,10 +305,8 @@ fn final_response_trailer_cannot_escape_its_text_or_tool_authority() {
         if !visible {
             h.prompt_coordination
                 .prompt_runtime
-                .tool_specs
-                .get_mut(&prompt)
-                .expect("frozen tool specs")
-                .clear();
+                .status_prompts
+                .remove(&prompt);
         }
         let mut response = provider_text_response(&prompt, id.clone(), before);
         let mut suffix = provider_text_response(&prompt, id.clone(), last);
@@ -911,13 +909,14 @@ fn isolated_watch_notification_does_not_request_status_acknowledgement() {
     let mut h = echo_harness(&sp).expect("start");
     let cid = ensure_test_user_agent(&mut h);
     let prompt_id = test_agent_prompt_id("isolated-watch-status");
-    h.prompt_coordination.prompt_runtime.tool_specs.insert(
-        prompt_id.clone(),
-        vec![
-            shared_test_tool_spec("status"),
-            shared_test_tool_spec("skill"),
-        ],
-    );
+    h.prompt_coordination
+        .prompt_runtime
+        .status_prompts
+        .insert(prompt_id.clone());
+    h.prompt_coordination
+        .prompt_runtime
+        .tool_specs
+        .insert(prompt_id.clone(), vec![shared_test_tool_spec("skill")]);
     h.prompt_coordination
         .prompt_runtime
         .record_tool_call_prompt("isolated-watch-call".into(), prompt_id);
@@ -1273,10 +1272,13 @@ fn working_reminder_is_recorded_at_substantive_tool_admission() {
     }
 
     let prompt_id = test_agent_prompt_id("working-reminder-admission");
+    h.prompt_coordination
+        .prompt_runtime
+        .status_prompts
+        .insert(prompt_id.clone());
     h.prompt_coordination.prompt_runtime.tool_specs.insert(
         prompt_id.clone(),
         vec![
-            shared_test_tool_spec("status"),
             shared_test_tool_spec("skill"),
             shared_test_tool_spec("wait"),
         ],
@@ -1365,10 +1367,10 @@ fn working_reminder_is_recorded_at_substantive_tool_admission() {
 
     h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
     let rejected_status_prompt = test_agent_prompt_id("working-reminder-rejected-status");
-    h.prompt_coordination.prompt_runtime.tool_specs.insert(
-        rejected_status_prompt.clone(),
-        vec![shared_test_tool_spec("status")],
-    );
+    h.prompt_coordination
+        .prompt_runtime
+        .tool_specs
+        .insert(rejected_status_prompt.clone(), Vec::new());
     let rejected_status = AgentToolCall {
         call_ref: None,
         id: "rejected-status-only".into(),
@@ -1465,13 +1467,14 @@ fn background_completion_substantive_tool_admission_records_working_reminder() {
         AgentTurnState::AgentThinking { agent_prompt_id } => agent_prompt_id.clone(),
         state => panic!("background completion did not activate: {state:?}"),
     };
-    h.prompt_coordination.prompt_runtime.tool_specs.insert(
-        prompt_id.clone(),
-        vec![
-            shared_test_tool_spec("status"),
-            shared_test_tool_spec("skill"),
-        ],
-    );
+    h.prompt_coordination
+        .prompt_runtime
+        .status_prompts
+        .insert(prompt_id.clone());
+    h.prompt_coordination
+        .prompt_runtime
+        .tool_specs
+        .insert(prompt_id.clone(), vec![shared_test_tool_spec("skill")]);
     let call = AgentToolCall {
         call_ref: None,
         id: "background-substantive-work".into(),
@@ -1757,16 +1760,17 @@ fn unreported_final_without_substantive_work_finishes_unchallenged() {
                     event,
                     Event::ToolStarted(started) if started.call_id.as_str() == "rejected-status"
                 )),
-                1
+                0
             );
             read_nth_prompt_created(&h, 1)
         } else {
             initial
         };
         assert!(
-            h.prompt_coordination.prompt_runtime.tool_specs[&prompt.agent_prompt_id]
-                .iter()
-                .any(|spec| h.tool_model_visible_name(spec).as_str() == "status"),
+            h.prompt_coordination
+                .prompt_runtime
+                .status_prompts
+                .contains(&prompt.agent_prompt_id),
         );
         let prompt_id = prompt.agent_prompt_id;
         h.handle_provider_response_finished(provider_text_response(
@@ -1880,9 +1884,11 @@ fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
         state => panic!("status-less prompt is not active: {state:?}"),
     };
     assert!(
-        statusless_h.prompt_coordination.prompt_runtime.tool_specs[&statusless_prompt_id]
-            .iter()
-            .all(|spec| statusless_h.tool_model_visible_name(spec).as_str() != "status"),
+        !statusless_h
+            .prompt_coordination
+            .prompt_runtime
+            .status_prompts
+            .contains(&statusless_prompt_id),
         "the immutable dispatched prompt surface must not expose status"
     );
     statusless_h
@@ -1907,9 +1913,11 @@ fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
         .expect("dispatch a new status-capable outer turn");
     let next = read_nth_prompt_created(&statusless_h, 2);
     assert!(
-        statusless_h.prompt_coordination.prompt_runtime.tool_specs[&next.agent_prompt_id]
-            .iter()
-            .any(|spec| statusless_h.tool_model_visible_name(spec).as_str() == "status"),
+        statusless_h
+            .prompt_coordination
+            .prompt_runtime
+            .status_prompts
+            .contains(&next.agent_prompt_id),
     );
     statusless_h
         .handle_provider_response_finished(provider_text_response(
@@ -2128,10 +2136,8 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
         let initial = read_nth_prompt_created(&h, 0);
         h.prompt_coordination
             .prompt_runtime
-            .tool_specs
-            .get_mut(&initial.agent_prompt_id)
-            .expect("frozen specs")
-            .retain(|spec| spec.name.as_str() != "status");
+            .status_prompts
+            .remove(&initial.agent_prompt_id);
         let mut response = provider_tool_response(
             &initial,
             "cold-final-self-info",
@@ -2148,9 +2154,10 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
             other => panic!("missing prompt {index}: {other:?}"),
         };
         assert!(
-            h.prompt_coordination.prompt_runtime.tool_specs[&prompt_id]
-                .iter()
-                .any(|spec| h.tool_model_visible_name(spec).as_str() == "status")
+            h.prompt_coordination
+                .prompt_runtime
+                .status_prompts
+                .contains(&prompt_id)
         );
         // Working exercises budget escape; Unreported exercises an
         // explicit terminal status after the same candidate cut.

@@ -755,15 +755,16 @@ captures crossed thresholds and their current subscriptions compactly, advances
 the timer cursor before later watch changes, and materializes at most 64 recipient
 occurrences per runtime scheduler cycle. A queued event runs between batches;
 without one, the remaining compact backlog schedules another immediate cycle.
-Only the model-owned, policy-authorized `status` call may mutate its calling
-agent. Configured extensions cannot invoke it directly or select a target agent.
+An agent can change its reported work status only through its own
+policy-authorized, model-authored `tau-status` trailer. Configured extensions
+cannot issue reports directly or select a target agent.
 The harness validates the closed phase, including self-resolving Waiting versus
 intervention-required Blocked, and canonical 160-byte, single-line title
-at both tool and durable boundaries. A challenged successful response remains
+at both trailer and durable boundaries. A challenged successful response remains
 permanently withheld from watch, delegated-result, and detach projection even
 though its semantic append remains in the transcript; post-commit handling only
 queues guidance. The same guard applies while status remains Unreported only
-when the immutable dispatched prompt surface exposed model-visible `status`.
+when the frozen prompt authorized status trailers.
 After an accepted Waiting, Done, or Blocked transition, a distinct later successful final
 may project and complete the outer turn, but only after its own exact append
 commits. Each unresolved phase has its own bounded escape: it challenges at most

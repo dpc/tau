@@ -65,9 +65,9 @@ TAU_E2E_TAU_BIN="$PWD/target/debug/tau" cargo nextest run -p dpc-tau-e2e-tests -
 The acceptance cases cover streaming/final text, a successful tool round
 through `tau-ext-test-dummy`, one typed-image tool round with exact durable
 replay after clean restart, current-status reminders and final gating through
-the real built-in `status` handler in both parallel orders with accepted and
-rejected reports plus Done/Blocked completion, one live supervised dummy
-disconnect after correlated observation with one harness-owned disconnected
+production status trailers paired with dummy tool calls in either order,
+malformed trailers that remain prose, Done/Blocked completion, one live
+supervised dummy disconnect after correlated observation with one harness-owned disconnected
 terminal, provider repair, one replacement Ready, and a later explicit
 replacement-tool success, explicit local-only standalone-compaction
 replacement plus terminal provider-error/cancellation recovery and later

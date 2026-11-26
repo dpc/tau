@@ -2426,19 +2426,12 @@ impl Harness {
                 {
                     pending.image_storage = route.invoke.invocation_policy.prepared_image_storage;
                 }
-                let status_was_available = prompt_id
-                    .as_ref()
-                    .and_then(|prompt_id| {
-                        self.prompt_coordination
-                            .prompt_runtime
-                            .tool_specs
-                            .get(prompt_id)
-                    })
-                    .is_some_and(|specs| {
-                        specs
-                            .iter()
-                            .any(|spec| self.tool_model_visible_name(spec).as_str() == "status")
-                    });
+                let status_was_available = prompt_id.as_ref().is_some_and(|prompt_id| {
+                    self.prompt_coordination
+                        .prompt_runtime
+                        .status_prompts
+                        .contains(prompt_id)
+                });
                 if !matches!(visible_tool_name.as_str(), "status" | "wait")
                     && self
                         .agent_runtime

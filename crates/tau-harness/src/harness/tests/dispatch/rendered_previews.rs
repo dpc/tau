@@ -44,6 +44,41 @@ fn canonical_main_tools_are_hidden_from_full_prompt_preview() {
     h.shutdown().expect("shutdown");
 }
 
+/// A role may enable status trailers without providing a callable prerequisite
+/// or advertising a tool to a custom system prompt.
+#[test]
+fn status_selector_is_not_a_preview_tool_or_callable_prerequisite() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
+    let role = h.config.selected_role.clone();
+    h.prompt_coordination
+        .context_discovery
+        .system_prompt_templates
+        .insert(
+            "status-preview".to_owned(),
+            "callable={{tool_available capabilities.tools \"status\"}}".to_owned(),
+        );
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("role")
+        .prompt_override = Some("status-preview".into());
+    let preview = request_rendered_prompt(&mut h, &role, false);
+    assert!(preview.prompt.expect("preview").contains("callable=false"));
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("role")
+        .required_tools = vec![ToolName::new("status")];
+    assert!(
+        h.validate_required_tools_for_role_model(&role, None)
+            .expect_err("no callable status")
+            .contains("`status`")
+    );
+    h.shutdown().expect("shutdown");
+}
+
 /// A prospective role's preview must use its own filtered bootstrap and skill
 /// advertisement, never the selected UI role or raw session AGENTS inventory.
 #[test]

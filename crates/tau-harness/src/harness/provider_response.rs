@@ -2881,10 +2881,11 @@ impl Harness {
                         .get(cid)
                         .is_some_and(|agent| agent.turn.terminal_status_was_available)
                 },
-                |specs| {
-                    specs
-                        .iter()
-                        .any(|spec| self.tool_model_visible_name(spec).as_str() == "status")
+                |_| {
+                    self.prompt_coordination
+                        .prompt_runtime
+                        .status_prompts
+                        .contains(agent_prompt_id)
                 },
             );
         let logical_status = self.agent_runtime.agent_registry.agents.get(cid).map_or(
@@ -4629,13 +4630,8 @@ impl Harness {
         let status_was_available = self
             .prompt_coordination
             .prompt_runtime
-            .tool_specs
-            .get(&response.agent_prompt_id)
-            .is_some_and(|specs| {
-                specs
-                    .iter()
-                    .any(|spec| self.tool_model_visible_name(spec).as_str() == "status")
-            });
+            .status_prompts
+            .contains(&response.agent_prompt_id);
         let plan = match self
             .agent_runtime
             .agent_registry

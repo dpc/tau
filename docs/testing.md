@@ -305,9 +305,10 @@ authority.
 test-only `tau-e2e-fake-provider` by exact path through normal extension
 supervision. Its strict inline `ScenarioV1` drives synthetic streaming and a
 real deterministic `tau-ext-test-dummy` tool continuation. Its closed
-current-status sequence also installs the production `status` handler before the
-first prompt and checks both parallel orders, accepted/rejected Working, repeated
-work while Working, the Working-final challenge, and Done/Blocked release.
+current-status sequence enables production status trailers before the first
+prompt. It checks both message/tool orders, valid Working trailers, malformed
+trailers that remain prose, repeated work while Working, the Working-final
+challenge, and Done/Blocked release.
 `ScenarioV2` adds
 bounded exact-correlation lanes for typed failures, one canonical
 context-window failure that durably starts reactive opaque compaction and one

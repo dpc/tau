@@ -278,12 +278,14 @@ failure from those producer outcomes. No production configuration or durable
 fact represents the barrier, and the protocol does not claim to repair an
 underlying crash-cut miss.
 
-V1's closed current-status sequence emits Working plus one dummy call in either
-provider order, optionally substitutes one rejected status state, validates the
-resulting reminder behavior, performs another Working-state tool round, attempts
-a final, and then requires Done or Blocked before the accepted final. The fake
-matches typed tool results/errors and exact reminder text; it cannot generalize
-to other status values, tools, or call sequences.
+V1's closed current-status sequence pairs a Working trailer with one dummy call
+in either provider order, checks the reminder behavior with a valid trailer or
+with a malformed trailer that remains prose, then performs another tool round
+while Working and attempts a final. In the Done case, a trailer-only final
+leaves the canonical text empty. In the Blocked case, a trailer accompanies a
+dummy call and an ordinary final follows without another reminder. The fake
+matches typed dummy results and exact reminder text; it cannot generalize to
+other status values, tools, or call sequences.
 
 S1 also adds one bounded `WatchNotifications` action containing one to four
 typed `Response` or `Prompt` records. Each provider prompt consumes and validates

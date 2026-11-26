@@ -412,7 +412,7 @@ role/policy/model diagnostic.
 Matching policies at one lifecycle point OR together and produce one
 standalone compaction using the lowest resolved matching threshold. Omitted
 `statuses` means any status; an empty list is invalid. If the frozen prompt did
-not expose the `status` tool, Tau treats an open turn as `working` and its
+not authorize status trailers, Tau treats an open turn as `working` and its
 settled finish as `done` for policy matching only.
 
 For lazy task-boundary compaction, select `outer_turn_starting` instead of
@@ -422,7 +422,7 @@ continuations. Nothing runs merely because the previous turn finished. Queued
 messages folded into an active turn do not qualify; queued/coalesced work that
 starts the next turn does. Optional `statuses: [done]` matches the last reported
 work status, before the new inference; status remains runtime-only across reload.
-Without a visible status tool this checkpoint matches `working`.
+If the prompt does not permit status trailers, this checkpoint matches `working`.
 
 ```yaml
 agents:
@@ -700,9 +700,9 @@ quota usage for windows bound to the exact model. Context usage is the last
 provider observation rather than a reconstruction of suffix growth after that
 observation. Quota output includes reset seconds when known and adds pool/window
 identity only when several applicable windows require disambiguation; it does not
-infer billing limits or make a pacing policy decision. Before the first `status`
-call, it reports `status: unreported` and
-`status_task_name: (none)`. An unavailable session directory is also `(none)`.
+infer billing limits or make a pacing policy decision. Before the first status
+report, it shows `status: unreported` and `status_task_name: (none)`.
+An unavailable session directory is also `(none)`.
 The built-in prompt template omits agent identity; custom templates retain the
 explicit `agent_id` input.
 

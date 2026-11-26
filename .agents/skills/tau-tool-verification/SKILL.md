@@ -114,8 +114,8 @@ Restore the original workdir with a separate setter when the probe finishes.
 
 Header-only tool results join records with LF and have no final LF, including
 workdir receipts and empty timer lists. Separate headers from a nonempty payload
-with two LF, and preserve the payload's whitespace. Empty status output stays
-empty. Check exact bytes rather than whitespace around a Markdown fence.
+with two LF, and preserve the payload's whitespace. Check exact bytes rather
+than whitespace around a Markdown fence.
 Persistent `workdir` setters return an empty result when the committed path matches
 the supplied spelling, or the canonical `path` when canonicalization adds information;
 getters return canonical `path` without routine `status: available`; degraded availability remains reported. Missing directories use `error: directory-not-found` and an underlying diagnostic.
@@ -373,9 +373,9 @@ output rules; the focused skills contain the detailed tool-specific plans.
   `agent_watch`, including routing, validation, queued and active-wait
   interruption, notification formatting, and deduplication. Always pair it
   with `tau-tool-verification-background-cancel` when verifying `agent_start`.
-* `tau-tool-verification-status` — `status` transitions, validation, Working
-  acknowledgement persistence, and activation steering around routine tool
-  rounds and watched-agent events.
+* `tau-tool-verification-status` — trailer validation, status transitions, and
+  Working acknowledgement behavior across routine tool rounds and watched-agent
+  events.
 
 If a request spans groups, load all applicable focused skills. Apply the shared
 guidelines in this index to every group, and explicitly report unavailable or

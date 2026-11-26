@@ -759,7 +759,8 @@ Matching start and before-inference policies coalesce into one protected
 threshold-evidence transaction. Successful compaction proceeds to its owned
 inference without another policy pass. Selection uses the last runtime work
 status before the new inference; it neither resets nor persists that status.
-Without a visible status tool, this pre-inference checkpoint matches `working`.
+If the prompt does not permit status trailers, this pre-inference checkpoint
+matches `working`.
 Queued or coalesced work becomes eligible only when it actually starts a new
 outer turn. Existing admission, cancellation, rejected-publication, and recovery
 ownership applies unchanged; a dispatch attempt is not a new turn.

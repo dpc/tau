@@ -189,8 +189,7 @@ ownership. Provider cursor and harness journal writes are not transactional, so
 crash-exact replay is explicitly outside this boundary. The fixture does not
 claim broad terminal rendering or universal packaging.
 
-The current-status scenario narrowly adds the production harness-owned `status`
-handler and parallel-call capability to the otherwise dummy-only embedded
+The current-status scenario enables production status trailers in the dummy-only
 fixture. Its closed grammar permits only fixed Working, invalid, Done, and
 Blocked reports plus fixed no-side-effect dummy calls. It adds no network,
 shell, arbitrary tool, or provider authority.

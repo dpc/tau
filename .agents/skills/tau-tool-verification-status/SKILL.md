@@ -7,9 +7,9 @@ advertise: false
 # Tau Tool Verification: Status
 
 Load `tau-tool-verification` first for shared verification and reporting rules.
-Use this focused plan for the `status` tool. Pair it with
-`tau-tool-verification-agent-coordination` when testing watched agents or direct
-messages.
+Use this plan to verify `tau-status: <state> - <task_name>` trailers and their
+role authorization. Pair it with `tau-tool-verification-agent-coordination` when
+testing watched agents or direct messages.
 
 Keep durable expectations below separate from observed quirks. Run live probes
 through the provider and harness; do not infer activation behavior from source
@@ -18,13 +18,13 @@ distinct nonce.
 
 ## Durable expectations
 
-* `status` accepts `working`, `waiting`, `blocked`, and `done`. `waiting` means
+* The harness accepts `working`, `waiting`, `blocked`, and `done`. `waiting` means
   progress is paused pending an expected self-resolving event; `blocked` means
   progress needs external intervention. It trims the title, then
   requires a non-empty, single-line canonical title of at most 160 UTF-8 bytes
   with no control characters, U+2028, or U+2029.
-* A successful call clearly reports the accepted state and title. A rejected
-  call must not imply that the requested state became current.
+* An accepted trailer updates status and disappears from canonical assistant text.
+  Invalid or unauthorized trailers remain prose and leave status unchanged.
 * Ordinary transitions work in both directions: initial Working, Working title
   update, Waiting, recovery from Waiting to Working, Blocked, recovery from
   Blocked to Working, and Done. Watched status projection preserves Waiting as
@@ -33,7 +33,7 @@ distinct nonce.
   Routine results must not repeatedly steer the agent to acknowledge the same
   work.
 * Watched-child progress and status updates remain deliverable but do not steer
-  the watcher into `status(working)`.
+  the watcher into reporting Working.
 * Genuine activating inputs still activate appropriately: a visible user
   prompt, a direct agent message, and a watched child's final response. Each
   activation should cause at most one acknowledgement request for that work,
@@ -56,34 +56,38 @@ Use a nonce-tagged title and record exact results for:
 1. `working`, a second `working` title, `waiting`, recovery to `working`,
    `blocked`, another recovery to `working`, and `done`; verify watched
    projections preserve both paused phases exactly;
-2. invalid state and omitted title, which may be rejected by tool-schema
-   validation before invocation;
+2. invalid state and omitted title, which remain visible prose;
 3. empty, whitespace-only, and surrounding-whitespace titles; verify that
-   accepted output uses the trimmed canonical title;
+   a watcher or `self_info` reports the trimmed canonical title;
 4. LF, CR, tab, another ASCII control, U+2028, and U+2029 in a title;
 5. titles of exactly 160 and 161 UTF-8 bytes after trimming;
 6. a multibyte boundary case to confirm that the limit counts UTF-8 bytes, not
    characters.
 
-Do not claim rejected calls preserved or changed state unless a separate
-observable proves it; the tool has no status-query operation. Flag an error
-that echoes the requested `state` and `title` as ambiguous if readers could
-mistake them for current state.
+Use a watcher or `self_info` to verify the current phase and title after each
+report. Verify that the tool list omits `status` even when the prompt authorizes
+trailers.
+
+The former `status` tool could echo the requested state and title in
+empty-title or overlong-title errors, making a rejection look like current
+status. Verify that these invalid trailers remain prose and leave status
+unchanged.
 
 ### Working persistence across routine rounds
 
-Call `status(working)` once. Run at least five ordinary tool rounds without
-genuine activating input, mixing quick read-only calls across rounds. Record
-every acknowledgement directive and status call. Report `done` once, then run
+Include a Working trailer alongside the first tool call. Run at least five
+ordinary tool rounds without genuine activating input, mixing quick read-only
+calls across rounds. Record every acknowledgement directive and status report.
+Report `done` once, then run
 two more substantive tool rounds in the same outer turn. Start a new outer
 turn and run another substantive tool round.
 
 Pass if no routine round requests or causes another Working acknowledgement.
 After the Done report, expect no reminder for the rest of that outer turn. In
 the next outer turn, admitting `self_info`, skill, shell, or another
-substantive tool call can trigger one fresh reminder. Calls to `status` and
-`wait` are exempt. Leave the notice unanswered and verify that the harness
-skips further notices until it accepts a status report.
+substantive tool call can trigger one fresh reminder. A `wait` call alone is
+exempt. Leave the notice unanswered and verify that the harness skips further
+notices until it accepts a status report.
 
 ### Watched progress isolation
 
@@ -129,9 +133,6 @@ repeated acknowledgement directives, provider retries, and extra turns.
 These observations can regress or disappear; verify them rather than assuming
 them:
 
-* Implementation-level empty and overlong-title errors may echo the requested
-  state and title, which looks like current-state output even though no
-  acceptance occurred.
 * A delegate that reports Done can receive repeated directives to return to
   Working after subsequent parent/delegate messages or lifecycle events. Bound
   the observation window and report the exact triggering sequence; do not keep

@@ -47,69 +47,30 @@ pub(super) fn validate_v1(scenario: &ScenarioV1) -> ClientResult<()> {
             && call_id.len() <= 256
             && call_id == result_id => {}
         [
-            ScenarioTurnV1::StatusPolicyToolCall {
-                user_text: _,
-                order: _,
-                initial_status: call_status,
-                terminal_phase: call_phase,
-            },
+            ScenarioTurnV1::StatusPolicyMixedResponse { initial_status, .. },
             ScenarioTurnV1::StatusPolicyToolResult {
                 initial_status: result_status,
-                terminal_phase: result_phase,
             },
             ScenarioTurnV1::WorkingFollowupToolResult {
                 initial_status: followup_status,
-                terminal_phase: followup_phase,
             },
-            ScenarioTurnV1::WorkingFinalStatusCall {
-                terminal_phase: challenge_phase,
+            ScenarioTurnV1::WorkingFinalStatusTrailer {
+                terminal_phase: StatusTerminalPhase::Done,
             },
-            ScenarioTurnV1::TerminalStatusResult {
-                terminal_phase,
-                response: _,
-            },
-        ] if call_status == result_status
-            && result_status == followup_status
-            && call_phase == result_phase
-            && result_phase == followup_phase
-            && followup_phase == challenge_phase
-            && challenge_phase == terminal_phase => {}
-        [
-            ScenarioTurnV1::StatusPolicyToolCall {
-                user_text: _,
-                order: _,
-                initial_status: call_status,
-                terminal_phase: call_phase,
-            },
+        ]
+        | [
+            ScenarioTurnV1::StatusPolicyMixedResponse { initial_status, .. },
             ScenarioTurnV1::StatusPolicyToolResult {
                 initial_status: result_status,
-                terminal_phase: result_phase,
             },
             ScenarioTurnV1::WorkingFollowupToolResult {
                 initial_status: followup_status,
-                terminal_phase: followup_phase,
             },
-            ScenarioTurnV1::WorkingFinalStatusCall {
-                terminal_phase: challenge_phase,
+            ScenarioTurnV1::WorkingFinalStatusTrailer {
+                terminal_phase: StatusTerminalPhase::Blocked,
             },
-            ScenarioTurnV1::TerminalStatusResult {
-                terminal_phase,
-                response: _,
-            },
-            ScenarioTurnV1::Text {
-                user_text: _,
-                deltas,
-                response,
-            },
-        ] if call_status == result_status
-            && result_status == followup_status
-            && call_phase == result_phase
-            && result_phase == followup_phase
-            && followup_phase == challenge_phase
-            && challenge_phase == terminal_phase
-            && !deltas.is_empty()
-            && deltas.len() <= MAX_DELTAS
-            && deltas.concat() == *response => {}
+            ScenarioTurnV1::TerminalStatusToolResult { .. },
+        ] if initial_status == result_status && result_status == followup_status => {}
         [
             ScenarioTurnV1::Text {
                 user_text: _,

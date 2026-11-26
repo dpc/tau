@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use tau_e2e_tests::{
     DeterministicFixture, DurableSnapshot, InitialStatusOutcome, ScenarioActionV2, ScenarioLaneV2,
-    ScenarioV1, ScenarioV2, StatusTerminalPhase, StatusToolOrder,
+    ScenarioV1, ScenarioV2, StatusOutputOrder, StatusTerminalPhase,
 };
 use tau_proto::{
     AgentId, AgentRuntimeState, CborValue, ClientKind, ContextItem, Event, EventName,
@@ -900,12 +900,12 @@ fn assert_exit_once_respawn_events(
     Ok(())
 }
 
-/// The real provider, status handler, and dummy tool preserve current-status
-/// policy in either parallel order: Working suppresses the tool-start reminder,
-/// blocks a final, and Done or Blocked releases that final.
+/// Working trailers suppress reminders in either mixed-response order.
+/// Done permits a trailer-only final, and Blocked suppresses reminders for
+/// further work before the final response.
 #[test]
 fn deterministic_current_status_policy_round() -> Result<(), Box<dyn std::error::Error>> {
-    for order in [StatusToolOrder::StatusFirst, StatusToolOrder::WorkFirst] {
+    for order in [StatusOutputOrder::StatusFirst, StatusOutputOrder::WorkFirst] {
         for initial_status in [
             InitialStatusOutcome::AcceptedWorking,
             InitialStatusOutcome::Rejected,
@@ -925,22 +925,30 @@ fn deterministic_current_status_policy_round() -> Result<(), Box<dyn std::error:
                     Some(DUMMY_TOOL.into()),
                 )?;
                 let outcome = fixture.run_turn(&prompt)?;
-                assert_eq!(outcome.response, "status policy completed");
-                assert_eq!(outcome.tool_calls.len(), 5);
-                assert_eq!(
-                    outcome.tool_results.len(),
-                    if initial_status == InitialStatusOutcome::AcceptedWorking {
-                        5
-                    } else {
-                        4
+                let mut expected_calls = vec!["status-policy-work", "status-policy-followup-work"];
+                let expected_response = match terminal_phase {
+                    StatusTerminalPhase::Done => "",
+                    StatusTerminalPhase::Blocked => {
+                        expected_calls.push("status-policy-finishing-work");
+                        "status policy completed"
                     }
+                };
+                assert_eq!(outcome.response, expected_response);
+                assert_eq!(
+                    outcome
+                        .tool_calls
+                        .iter()
+                        .map(|call| call.call_id.as_str())
+                        .collect::<Vec<_>>(),
+                    expected_calls
                 );
                 assert_eq!(
-                    outcome.tool_results.iter().any(|result| {
-                        result.call_id.as_str() == "status-policy-working"
-                            && result.result == CborValue::Text(String::new())
-                    }),
-                    initial_status == InitialStatusOutcome::AcceptedWorking
+                    outcome
+                        .tool_results
+                        .iter()
+                        .map(|result| result.call_id.as_str())
+                        .collect::<Vec<_>>(),
+                    expected_calls
                 );
             }
         }

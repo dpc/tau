@@ -30,8 +30,8 @@ metadata. After the third consecutive activating-input timeout without a status
 report or substantive tool admission, that result also carries one bounded
 `advice` string telling the agent to finish the current turn and rely on a
 message or trigger to wake it instead of repeatedly calling `wait`. This advice
-does not require a status tool. The harness emits it once per no-progress run
-unless the agent has a current Waiting status. It never rejects or shortens a
+does not require permission to report status. The harness emits it once per
+no-progress run unless the agent has a current Waiting status. It never rejects or shortens a
 wait. Event-loop processing order
 decides races exactly once.
 
