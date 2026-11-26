@@ -1,5 +1,9 @@
 //! Width-independent styled table cells, projected only at line-layout time.
 
+use std::ops::Range;
+
+use unicode_segmentation::UnicodeSegmentation as _;
+
 use crate::style::{screen_grapheme_width, visit_styled_graphemes};
 use crate::{Span, Style, StyledText, display_width};
 
@@ -102,16 +106,20 @@ impl StyledTable {
         {
             return None;
         }
-        let mut widths = self.delimiter_widths.clone();
-        for (index, minimum) in minima.iter().enumerate() {
-            widths[index] = widths[index].max(*minimum);
-        }
-        for row in &self.rows {
-            for (index, cell) in row.iter().enumerate() {
-                widths[index] = widths[index].max(cell.char_count());
-            }
-        }
-        shrink_widths(&mut widths, &minima, budget)?;
+        let (baseline, candidate) =
+            table_widths(&self.rows, &self.delimiter_widths, &minima, budget)?;
+        candidate
+            .and_then(|widths| self.project_widths(&widths, preceding_width, reserved))
+            .or_else(|| self.project_widths(&baseline, preceding_width, reserved))
+    }
+
+    /// Renders a fixed grid without exceeding the caller's output limit.
+    fn project_widths(
+        &self,
+        widths: &[usize],
+        preceding_width: usize,
+        reserved: usize,
+    ) -> Option<StyledText> {
         let physical_width = widths
             .iter()
             .try_fold(reserved, |total, width| total.checked_add(*width))?;
@@ -143,7 +151,7 @@ impl StyledTable {
             } else {
                 self.rows[row_index]
                     .iter()
-                    .zip(&widths)
+                    .zip(widths)
                     .map(|(cell, width)| wrap_cell(cell, *width))
                     .collect::<Option<Vec<_>>>()?
             };
@@ -180,7 +188,7 @@ impl StyledTable {
                     &mut bytes,
                     self.max_output_bytes,
                 )?;
-                for index in 0..columns {
+                for index in 0..widths.len() {
                     let fragment = cells[index].get(physical);
                     let visible = fragment.map_or(0, StyledText::char_count);
                     let (left, right) = self.alignments[index].padding(widths[index] - visible);
@@ -221,6 +229,133 @@ impl StyledTable {
         }
         Some(output)
     }
+}
+
+/// Keeps intrinsic widths on fitting tables, otherwise tries one content-aware
+/// redistribution of the common-cap allocation.
+fn table_widths(
+    rows: &[Vec<StyledText>],
+    delimiter_widths: &[usize],
+    minima: &[usize],
+    budget: usize,
+) -> Option<(Vec<usize>, Option<Vec<usize>>)> {
+    let mut content_widths = minima.to_vec();
+    let measures = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .zip(&mut content_widths)
+                .map(|(cell, maximum)| {
+                    let width = cell.char_count();
+                    *maximum = (*maximum).max(width);
+                    width
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let mut baseline = content_widths
+        .iter()
+        .zip(delimiter_widths)
+        .map(|(&content, &delimiter)| content.max(delimiter))
+        .collect::<Vec<_>>();
+    let intrinsic = baseline
+        .iter()
+        .try_fold(0usize, |total, width| total.checked_add(*width))?;
+    if intrinsic <= budget {
+        return Some((baseline, None));
+    }
+    shrink_widths(&mut baseline, minima, budget)?;
+
+    let (mut candidate, floors) =
+        content_width_candidate(&measures, content_widths, minima, &baseline);
+    shrink_widths(&mut candidate, &floors, budget)?;
+    let candidate = (candidate != baseline
+        && improves_height(rows, &measures, &baseline, &candidate))
+    .then_some(candidate);
+    Some((baseline, candidate))
+}
+
+/// Reclaim space from cells that are not expected to set any row's height.
+/// Reserve one line of slack for word breaks when sizing those cells, and
+/// only redistribute spare width to columns with height-driving content.
+fn content_width_candidate(
+    measures: &[Vec<usize>],
+    mut content_widths: Vec<usize>,
+    minima: &[usize],
+    baseline: &[usize],
+) -> (Vec<usize>, Vec<usize>) {
+    let mut floors = minima.to_vec();
+    let mut drives_height = vec![false; baseline.len()];
+    for row in measures {
+        let height = row
+            .iter()
+            .zip(baseline)
+            .map(|(width, available)| width.div_ceil(*available))
+            .max()
+            .unwrap_or(0);
+        let target = height.saturating_sub(1).max(1);
+        for (index, width) in row.iter().enumerate() {
+            let baseline_width = baseline[index];
+            drives_height[index] |= 1 < height && width.div_ceil(baseline_width) == height;
+            floors[index] = floors[index].max(width.div_ceil(target).min(baseline_width));
+        }
+    }
+    for (index, drives_height) in drives_height.into_iter().enumerate() {
+        if drives_height {
+            floors[index] = baseline[index];
+        } else {
+            content_widths[index] = floors[index];
+        }
+    }
+    (content_widths, floors)
+}
+
+/// Check the estimate against real wrapping, without constructing styled rows.
+/// A shorter table wins; a narrower one may tie (e.g. excess delimiter
+/// padding).
+fn improves_height(
+    rows: &[Vec<StyledText>],
+    measures: &[Vec<usize>],
+    baseline: &[usize],
+    candidate: &[usize],
+) -> bool {
+    let mut scratch = String::new();
+    let mut graphemes = Vec::new();
+    let mut heights = [0, 0];
+    for (row, row_measures) in rows.iter().zip(measures) {
+        let mut row_heights = [1, 1];
+        for (index, (cell, &measure)) in row.iter().zip(row_measures).enumerate() {
+            let widths = [baseline[index], candidate[index]];
+            if measure <= widths[0].min(widths[1]) {
+                continue;
+            }
+            scratch.clear();
+            for span in cell.spans() {
+                scratch.push_str(&span.text);
+            }
+            graphemes.clear();
+            graphemes.extend(scratch.graphemes(true).map(|text| {
+                (
+                    (),
+                    screen_grapheme_width(text),
+                    text.chars().all(char::is_whitespace),
+                )
+            }));
+            for (height, width) in row_heights.iter_mut().zip(widths) {
+                let mut lines = 0;
+                if wrap_ranges(&graphemes, width, |_| lines += 1).is_none() {
+                    return false;
+                }
+                *height = (*height).max(lines);
+            }
+        }
+        for (total, height) in heights.iter_mut().zip(row_heights) {
+            *total += height;
+        }
+    }
+    heights[1] < heights[0]
+        || (heights[1] == heights[0]
+            && candidate.iter().sum::<usize>() < baseline.iter().sum::<usize>())
 }
 
 /// Shrinks widest columns to a common ceiling; ties shrink earlier columns
@@ -288,6 +423,27 @@ fn wrap_cell(cell: &StyledText, width: usize) -> Option<Vec<StyledText>> {
         return None;
     }
     let mut lines = Vec::new();
+    wrap_ranges(&graphemes, width, |range| {
+        lines.push(StyledText::from(
+            graphemes[range]
+                .iter()
+                .map(|(span, _, _)| span.clone())
+                .collect::<Vec<_>>(),
+        ));
+    })?;
+    if lines.is_empty() {
+        lines.push(StyledText::new());
+    }
+    Some(lines)
+}
+
+/// Visits the nonempty grapheme ranges in each physical line. The optional
+/// payload is meaningful to the renderer but ignored during measurement.
+fn wrap_ranges<T>(
+    graphemes: &[(T, usize, bool)],
+    width: usize,
+    mut emit: impl FnMut(Range<usize>),
+) -> Option<()> {
     let mut start = 0;
     while start < graphemes.len() {
         let mut end = start;
@@ -315,19 +471,11 @@ fn wrap_cell(cell: &StyledText, width: usize) -> Option<Vec<StyledText>> {
             }
         }
         if start < end {
-            lines.push(StyledText::from(
-                graphemes[start..end]
-                    .iter()
-                    .map(|(span, _, _)| span.clone())
-                    .collect::<Vec<_>>(),
-            ));
+            emit(start..end);
         }
         start = next;
     }
-    if lines.is_empty() {
-        lines.push(StyledText::new());
-    }
-    Some(lines)
+    Some(())
 }
 
 /// Adds generated text only while the caller's output ceiling permits it.

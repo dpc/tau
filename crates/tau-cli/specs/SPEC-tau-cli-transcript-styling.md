@@ -25,20 +25,20 @@ Markdown-lite styling; escaped marker sequences get escape styling. This keeps
 live terminal wrapping, scrollback, and copy/paste behavior stable outside
 intentional table layout.
 
-Table bounds and alignment use terminal display columns, including the visible
-OSC 8 link-label projection (or the label plus target fallback when OSC 8 is
-disabled), rather than source bytes or Unicode scalar counts. The delimiter row
-selects left (`---`/`:---`), right (`---:`), or centered (`:---:`) placement for
-header and body cells; centered odd spare columns put the smaller share on the
-left. Tau preserves delimiter colons, shrinks the widest columns first without
-expanding small tables, and wraps on word or grapheme boundaries without
-truncating non-whitespace cell content or losing styles/structured links.
-Whitespace selected as a wrap separator becomes a physical line break; other
-interior whitespace remains visible. Source and generated
-output bounds remain independent of pane width. When the minimum grid cannot
-fit, or projection exceeds those bounds, ordinary unpadded source rendering
-remains the fallback. Finalized, streaming, and restored blocks retain semantic
-cells so resizing reprojects the table rather than wrapping stale padded rows.
+Table bounds and alignment use terminal display columns, counting the visible
+link label with OSC 8 enabled and the label plus target otherwise. Tau keeps
+intrinsic column widths when the table fits. When space is tight, it tries to
+give more room to columns whose wrapped content drives row height. The delimiter
+row sets alignment for header and body cells: left (`---`/`:---`), right
+(`---:`), or center (`:---:`). For centered cells with an odd amount of spare
+space, Tau puts less padding on the left. Tau keeps delimiter colons and wraps
+at word or grapheme boundaries without cutting non-whitespace cell content or
+losing styles or structured links. It replaces whitespace used as a wrap
+separator with a line break and leaves other interior whitespace visible.
+Source and generated output bounds do not depend on pane width. Tau falls back
+to unpadded source if the minimum grid cannot fit or the projection exceeds
+those bounds. Finalized, streaming, and restored blocks retain semantic cells
+so Tau can lay out the table again on resize rather than wrap old padded rows.
 
 Inline links (`[label](target)`), HTTP(S) autolinks (`<url>`), and recognized
 bare HTTP(S) URLs are the other intentional text transformation. With

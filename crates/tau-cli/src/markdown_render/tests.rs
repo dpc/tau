@@ -957,6 +957,63 @@ fn prose_tables_wrap_at_pane_width_without_changing_source() {
     }
 }
 
+/// A long Choice label can wrap without claiming the same space as either prose
+/// column. The old common cap used [26, 26, 26] columns and 19 lines at width
+/// 88.
+#[test]
+fn markdown_table_gives_prose_the_width_a_short_choice_column_does_not_need() {
+    let theme = markdown_test_theme();
+    let source = concat!(
+        "| Choice | When to use it | What to expect |\n",
+        "| -------------------------------- | :--------------------------------------- | ---------------------------------------: |\n",
+        "| virtio-fs | Use it when the guest needs fast, direct access to a live directory on the host. | Start the share with `virtiofsd` and follow the [guest setup guide](https://example.test/virtio-fs) before mounting it. |\n",
+        "| virtio-9p | Use this if the VM already exposes a 9p device and you cannot change its setup. | Mount the share with `mount -t 9p` and expect slower performance when walking lots of small files. |\n",
+        "| Network share | Pick this when several guests need to read the same files over a private network. | The host runs a file server, so configure authentication and check that guests can reach it. |\n",
+        "| Filesystem image or selected disk image | Pick this for a snapshot that should stay independent of later edits on the host. | Use a read-only image or a separate overlay so writes stay out of the original disk image. |\n",
+    );
+    let block = markdown_block_with_osc8(&theme, names::SHELL_OUTPUT, source, true);
+    let table = block.content.spans()[0]
+        .table
+        .as_ref()
+        .expect("semantic table");
+    let width = 88;
+    let projected = table.project(width, 0).expect("minimum grid fits");
+    let visible = projected
+        .spans()
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect::<String>();
+    assert_table_pipe_columns_align(&visible);
+    let widths = visible
+        .lines()
+        .next()
+        .expect("header row")
+        .split('|')
+        .filter(|cell| !cell.is_empty())
+        .map(|cell| cell.len() - 2)
+        .collect::<Vec<_>>();
+    assert!(
+        widths[0] <= 15 && widths[1] > 26 && widths[2] > 26,
+        "{widths:?}"
+    );
+    assert!(visible.contains("| Network share |"));
+    assert!(
+        visible
+            .lines()
+            .all(|line| tau_term_screen::display_width(line) <= width)
+    );
+    let rows = tau_term_screen::layout_block(&block, width);
+    assert!(rows.len() <= 16, "{visible}");
+    assert_eq!(
+        rows.iter()
+            .flatten()
+            .filter(|cell| cell.hyperlink.as_deref() == Some("https://example.test/virtio-fs"))
+            .map(|cell| cell.ch)
+            .collect::<String>(),
+        "guest setup guide"
+    );
+}
+
 /// Sealed streaming tables retain semantic cells, so A→B→A pane changes produce
 /// the same static rows without reparsing settled prose or cached table source.
 #[test]

@@ -60,6 +60,78 @@ fn widest_first_allocation_respects_minima_and_does_not_expand() {
     );
 }
 
+/// Source delimiter padding has intrinsic width on a wide pane, but should
+/// not dictate spacing once it cannot fit.
+#[test]
+fn constrained_grid_can_drop_excess_delimiter_padding() {
+    let mut table = table();
+    table.rows[1][1] = "short".into();
+    table.delimiter_widths = vec![100, 100, 100];
+    let compact = text(&table.project(40, 0).expect("content grid fits"));
+    let wide = text(&table.project(400, 0).expect("intrinsic grid fits"));
+    assert_eq!(
+        compact.lines().map(display_width).collect::<Vec<_>>(),
+        [31; 3]
+    );
+    assert_eq!(
+        wide.lines().map(display_width).collect::<Vec<_>>(),
+        [310; 3]
+    );
+}
+
+/// Content-width estimates can miss the effect of word boundaries. Keep the
+/// common cap if redistributing width would make the rendered table taller.
+#[test]
+fn grid_rejects_an_estimate_that_wraps_to_more_lines() {
+    let mut table = table();
+    table.alignments.truncate(2);
+    table.delimiter_widths.truncate(2);
+    table.rows[0].truncate(2);
+    table.rows[1] = vec![
+        "directory directory directory directory directory".into(),
+        "x".repeat(61).into(),
+    ];
+    let projected = text(&table.project(47, 0).expect("minimum grid fits"));
+    let lines = projected.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 6);
+    assert_eq!(
+        lines[0].match_indices('|').collect::<Vec<_>>(),
+        [(0, "|"), (23, "|"), (46, "|")]
+    );
+}
+
+/// Fewer physical lines do not always mean fewer UTF-8 bytes. Keep a grid
+/// when the shorter layout exceeds the output limit but the common cap fits.
+#[test]
+fn grid_retries_common_cap_when_compact_layout_exceeds_byte_limit() {
+    let mut table = table();
+    table.alignments.truncate(2);
+    table.delimiter_widths = vec![20, 4];
+    table.rows = vec![
+        vec!["An example option".into(), "Value".into()],
+        vec!["short".into(), "x".repeat(61).into()],
+    ];
+    // The candidate retains three em spaces per row that the common cap
+    // replaces with a line break. Their extra bytes outweigh one saved line.
+    table.rows.extend(std::iter::repeat_n(
+        vec![
+            "short".into(),
+            "x\u{2003}\u{2003}\u{2003}yyyyyyyyyyyyyyyy zzz".into(),
+        ],
+        9,
+    ));
+    table.indents.resize(table.rows.len() + 1, String::new());
+    let compact = text(&table.project(47, 0).expect("compact layout fits"));
+    assert_eq!(compact.lines().count(), 23);
+    assert_eq!(compact.matches('\u{2003}').count(), 27);
+
+    table.max_output_bytes = 24 * (47 + 1);
+    let baseline = text(&table.project(47, 0).expect("common-cap layout fits"));
+    assert_eq!(baseline.len(), table.max_output_bytes);
+    assert_eq!(baseline.lines().count(), 24);
+    assert!(!baseline.contains('\u{2003}'));
+}
+
 /// Exhaustive small cases compare the optimized common-cap allocator against
 /// literal widest-first shrinking, including uneven minima and remainder ties.
 #[test]
