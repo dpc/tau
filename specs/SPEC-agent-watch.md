@@ -138,9 +138,8 @@ mechanical suspension. Replay never recreates watch topology or refans a watch
 notification.
 Tool guidance asks agents to report meaningful user-level work rather than
 routine progress or label-only changes. If the `status` tool is available, the
-initial prompt tells agents to set `working` when they start or resume work.
-It asks them to update their status again before finishing or in their final
-response.
+initial prompt asks agents to update their status when they start or resume
+work and again before finishing or in their final response.
 Tau injects the message “Reminder: Stale `status` detected.” Agents
 that use the tool should call it in parallel with other calls whenever
 possible. The model-visible `task_name` argument asks for a label that makes
