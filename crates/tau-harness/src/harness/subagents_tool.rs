@@ -741,7 +741,7 @@ impl Harness {
             .terminal_is_consumed(call_id, terminal)
     }
 
-    /// Routing ownership must not outlive the retained output it protects.
+    /// Notice routing must not outlive its retained output.
     /// Pending wait terminals have their own publication and tool-work owners.
     pub(super) fn retire_consumed_background_completion_targets(&mut self) {
         let retained = self
@@ -760,6 +760,18 @@ impl Harness {
                 retained.contains(call_id)
                     || runtime.pending_background_completions.contains_key(call_id)
             });
+    }
+
+    /// Enumerate an agent's unread completions, including wait-only cold
+    /// restores.
+    pub(super) fn retained_wait_completion_call_ids<'a>(
+        &'a self,
+        owner: &'a AgentId,
+    ) -> impl Iterator<Item = &'a ToolCallId> {
+        self.agent_runtime
+            .subagents
+            .wait_tracker
+            .retained_completion_call_ids_for_owner(owner)
     }
 
     /// Only an unreserved current-generation canonical background terminal can

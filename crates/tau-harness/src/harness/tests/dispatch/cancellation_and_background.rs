@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use super::super::super::CancelTarget;
+use super::super::agent_unload;
 use super::*;
 use crate::agent::PendingPromptSource;
 use crate::background_completion_outcome::BackgroundErrorOutcome;
@@ -297,7 +298,7 @@ fn assert_repaired_background_tool_allows_resume(admission: RepairAdmission) {
             .count(),
         1
     );
-    let successor = read_nth_prompt_created(&h, 0);
+    let mut successor = read_nth_prompt_created(&h, 0);
     assert_ne!(successor.agent_prompt_id, interrupted);
     assert_eq!(
         serde_json::to_string(&successor.context)
@@ -306,6 +307,21 @@ fn assert_repaired_background_tool_allows_resume(admission: RepairAdmission) {
             .count(),
         1
     );
+    if matches!(admission, RepairAdmission::Immediate) {
+        h.handle_provider_response_finished(provider_text_response(
+            &successor.agent_prompt_id,
+            agent.clone(),
+            "finished without waiting",
+        ))
+        .expect("finish recovered turn");
+        assert_unread_restored_receipt_blocks_teardown(&mut h, &cid, &agent);
+        h.submit_user_prompt(
+            test_session_id("s1"),
+            "wait for the recovered tool".to_owned(),
+        )
+        .expect("start another turn");
+        successor = read_nth_prompt_created(&h, 1);
+    }
     h.handle_provider_response_finished(provider_tool_response(
         &successor,
         "wait-lost",
@@ -334,6 +350,79 @@ fn assert_repaired_background_tool_allows_resume(admission: RepairAdmission) {
         "the provider wait must settle against the committed repair exactly once"
     );
     h.shutdown().expect("shutdown");
+}
+
+/// Exercise operator unload and the idle loop's shutdown gate with no in-flight
+/// work to keep the owner alive. Returning to the original branch allows idle
+/// shutdown again and leaves the receipt available to the caller.
+fn assert_unread_restored_receipt_blocks_teardown(
+    h: &mut Harness,
+    cid: &AgentId,
+    agent_id: &tau_proto::AgentId,
+) {
+    let connection = crate::test_connection_id("receipt-operator");
+    let frames = connect_test_client_with_origin(
+        h,
+        connection.as_str(),
+        tau_proto::ClientKind::Ui,
+        ConnectionOrigin::Socket,
+    );
+    let request = agent_unload::request(agent_id.clone());
+    h.handle_client_message(
+        &connection,
+        HarnessInputMessage::UnloadSessionAgent(request.clone()),
+    )
+    .expect("request operator unload");
+    assert_eq!(
+        agent_unload::directed_outcome(&frames, &request),
+        Some(tau_proto::UnloadSessionAgentOutcome::AgentBusy)
+    );
+    assert_eq!(
+        h.agent_runtime.agent_registry.agent_routes.get(agent_id),
+        Some(cid),
+        "busy unload must preserve the existing route"
+    );
+    assert!(!event_log_contains_any_source(h, |event| matches!(event,
+        Event::SessionAgentUnloaded(unloaded) if &unloaded.agent_id == agent_id
+    )));
+
+    h.config.accepted_harness_settings.session_idle_shutdown =
+        Some("1s".parse().expect("duration"));
+    let delay = Duration::from_secs(1);
+    h.runtime_io.idle_session = IdleSession::new(Some(delay));
+    let now = Instant::now();
+    h.checkpoint_idle_session(now, true);
+    assert_eq!(h.runtime_io.idle_session.deadline(), Some(now + delay));
+
+    let saved_head = h.agent_runtime.agent_registry.agents[cid]
+        .identity
+        .head
+        .expect("restored branch");
+    let navigate = |h: &mut Harness, target| {
+        h.handle_ui_navigate_tree(
+            &connection,
+            tau_proto::UiNavigateTree {
+                session_id: test_session_id("s1"),
+                target_agent_id: Some(agent_id.clone()),
+                target,
+            },
+        )
+        .expect("navigate tree");
+    };
+    navigate(h, tau_proto::UiTreeNavigationTarget::Root);
+    let after_deadline = now + 2 * delay;
+    h.checkpoint_idle_session(after_deadline, false);
+    assert_eq!(
+        h.runtime_io.idle_session.deadline(),
+        None,
+        "idle expiry would lose the unread receipt off its declaration branch"
+    );
+    navigate(h, tau_proto::UiTreeNavigationTarget::Node(saved_head));
+    h.checkpoint_idle_session(after_deadline, false);
+    assert!(
+        h.runtime_io.idle_session.deadline().is_some(),
+        "returning to the declaration branch makes idle shutdown safe again"
+    );
 }
 
 /// An accepted producer cancellation needs no observed harness request. Its
@@ -662,6 +751,9 @@ fn unread_background_completion_allows_idle_shutdown_and_cold_wait() {
             )
             .expect("cold resume");
             let cid = ensure_test_user_agent(&mut h);
+            if !failed && !summary && exact {
+                assert_unread_restored_receipt_blocks_teardown(&mut h, &cid, &agent_id);
+            }
             if failed {
                 assert!(
                     h.take_pending_restore_prompts_for_user_prompt(&cid)
@@ -700,6 +792,24 @@ fn unread_background_completion_allows_idle_shutdown_and_cold_wait() {
                 !h.idle_recoverable_background_completion(&"idle-source".into(), &cid),
                 "wait consumes the restored result exactly once"
             );
+            if !failed && !summary && exact {
+                let request = agent_unload::request(agent_id);
+                let frames = connect_test_client_with_origin(
+                    &mut h,
+                    "post-wait-operator",
+                    tau_proto::ClientKind::Ui,
+                    ConnectionOrigin::Socket,
+                );
+                h.handle_client_message(
+                    &crate::test_connection_id("post-wait-operator"),
+                    HarnessInputMessage::UnloadSessionAgent(request.clone()),
+                )
+                .expect("unload after wait");
+                assert_eq!(
+                    agent_unload::directed_outcome(&frames, &request),
+                    Some(tau_proto::UnloadSessionAgentOutcome::Unloaded)
+                );
+            }
             h.shutdown().expect("shutdown resumed harness");
         }
     }

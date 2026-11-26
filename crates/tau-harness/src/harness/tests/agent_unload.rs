@@ -4,7 +4,7 @@ use super::*;
 use crate::harness::operator_agent_unload::PendingOperatorUnload;
 use crate::harness::standalone_execution_accounting_state::StandaloneExecutionAccountingOwner;
 
-fn request(agent_id: tau_proto::AgentId) -> tau_proto::UnloadSessionAgent {
+pub(super) fn request(agent_id: tau_proto::AgentId) -> tau_proto::UnloadSessionAgent {
     tau_proto::UnloadSessionAgent {
         request_id: "unload-1".to_owned(),
         session_id: "s1".parse().expect("valid session id"),
@@ -72,7 +72,7 @@ fn assert_busy_with(setup: impl FnOnce(&mut Harness, &AgentId, &tau_proto::Agent
     )));
 }
 
-fn directed_outcome(
+pub(super) fn directed_outcome(
     frames: &Arc<Mutex<Vec<RoutedFrame>>>,
     expected: &tau_proto::UnloadSessionAgent,
 ) -> Option<tau_proto::UnloadSessionAgentOutcome> {

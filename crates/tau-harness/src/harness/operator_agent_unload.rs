@@ -134,12 +134,7 @@ impl Harness {
         agent_id: &tau_proto::AgentId,
     ) -> bool {
         self.agent_has_idle_preventing_work(cid, agent_id)
-            || self
-                .tool_routing
-                .tool_runtime
-                .background_completion_targets
-                .values()
-                .any(|owner| owner == cid)
+            || self.retained_wait_completion_call_ids(cid).next().is_some()
     }
 
     /// Preserve active work and nonrecoverable output, but allow ordinary
@@ -219,17 +214,11 @@ impl Harness {
                 .peer_internal_tool_agents
                 .values()
                 .any(|owner| owner == cid)
-            || self
-                .tool_routing
-                .tool_runtime
-                .background_completion_targets
-                .iter()
-                .any(|(call_id, owner)| {
-                    owner == cid
-                        && (self.session_runtime.storage_mode.is_ephemeral()
-                            || agent.identity.persistence.is_ephemeral()
-                            || !self.idle_recoverable_background_completion(call_id, cid))
-                })
+            || self.retained_wait_completion_call_ids(cid).any(|call_id| {
+                self.session_runtime.storage_mode.is_ephemeral()
+                    || agent.identity.persistence.is_ephemeral()
+                    || !self.idle_recoverable_background_completion(call_id, cid)
+            })
             || self.input_wait_pending_for(cid)
             || self.has_agent_owned_publication(cid, agent_id)
             || self

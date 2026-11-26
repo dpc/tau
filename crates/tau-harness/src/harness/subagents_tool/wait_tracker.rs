@@ -55,7 +55,9 @@ struct CompletionNode {
 /// reused while a plural wait owned the old generation.
 #[derive(Clone, Debug)]
 struct ReleasedCompletion {
-    /// Display call ID whose routing ownership protects this retained output.
+    /// Agent that owned the reservation, even if the display ID changed hands.
+    owner: AgentId,
+    /// Display call ID of this retained output.
     call_id: ToolCallId,
     /// Stable declaration occurrence for durable settlement.
     call_ref: ToolCallRef,
@@ -914,6 +916,7 @@ impl WaitTracker {
                     self.released_completions.insert(
                         generation,
                         ReleasedCompletion {
+                            owner: wait.request.owner.clone(),
                             call_id: member.call_id.clone(),
                             call_ref: member.call_ref,
                             tool_name: member.tool_name.clone(),
@@ -1714,21 +1717,43 @@ impl WaitTracker {
     /// Collect display IDs with retained output, including older generations
     /// reserved by plural waits or released back into the completion FIFO.
     pub(super) fn retained_completion_call_ids(&self) -> HashSet<ToolCallId> {
-        let mut retained: HashSet<_> = self.completed_membership.keys().cloned().collect();
-        retained.extend(
-            self.released_completions
-                .values()
-                .map(|released| released.call_id.clone()),
-        );
-        retained.extend(
-            self.exact_all_waits
-                .values()
-                .chain(self.pending_exact_all_commits.values())
-                .flat_map(|wait| &wait.members)
-                .filter(|member| member.completion.is_some())
-                .map(|member| member.call_id.clone()),
-        );
-        retained
+        self.retained_completions()
+            .map(|(_, call_id)| call_id.clone())
+            .collect()
+    }
+
+    /// Enumerate retained completion IDs by owner, independent of notice
+    /// routing.
+    pub(super) fn retained_completion_call_ids_for_owner<'a>(
+        &'a self,
+        owner: &'a AgentId,
+    ) -> impl Iterator<Item = &'a ToolCallId> {
+        self.retained_completions()
+            .filter_map(move |(call_owner, call_id)| (call_owner == owner).then_some(call_id))
+    }
+
+    /// Enumerate all retained generations, including reserved and released
+    /// output.
+    fn retained_completions(&self) -> impl Iterator<Item = (&AgentId, &ToolCallId)> {
+        self.completed_membership
+            .keys()
+            .filter_map(|call_id| self.call_owners.get(call_id).map(|owner| (owner, call_id)))
+            .chain(
+                self.released_completions
+                    .values()
+                    .map(|released| (&released.owner, &released.call_id)),
+            )
+            .chain(
+                self.exact_all_waits
+                    .values()
+                    .chain(self.pending_exact_all_commits.values())
+                    .flat_map(|wait| {
+                        wait.members
+                            .iter()
+                            .filter(|member| member.completion.is_some())
+                            .map(|member| (&wait.request.owner, &member.call_id))
+                    }),
+            )
     }
 
     /// Ordinary cold restore reconstructs current canonical background

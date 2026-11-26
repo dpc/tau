@@ -3629,9 +3629,15 @@ fn wait_all_old_reservation_does_not_capture_reused_foreground_generation() {
 
 /// A reused generation's background terminal remains an independent FIFO
 /// completion while the old generation stays reserved; rollback exposes old
-/// then new in their original completion order.
+/// then new in their original completion order without moving custody.
 #[test]
 fn wait_all_old_reservation_does_not_capture_reused_background_generation() {
+    for new_owner in [conv("main"), conv("new-owner")] {
+        assert_reused_background_generation_keeps_custody(new_owner);
+    }
+}
+
+fn assert_reused_background_generation_keeps_custody(new_owner: AgentId) {
     let owner = conv("main");
     let mut tracker = WaitTracker::default();
     track_call(&mut tracker, &owner, "reused", call_ref(1, 0));
@@ -3659,27 +3665,41 @@ fn wait_all_old_reservation_does_not_capture_reused_background_generation() {
     );
 
     tracker.reset_call_ref("reused".into(), call_ref(9, 0));
-    tracker.record_tool_invoke("reused".into(), slow_tool_name(), owner.clone());
+    tracker.record_tool_invoke("reused".into(), slow_tool_name(), new_owner.clone());
     tracker.record_tool_result(
         &background_placeholder("reused"),
-        owner.clone(),
+        new_owner.clone(),
         observation(),
     );
     assert!(
         tracker
             .record_background_result(
                 background_result("reused", "new generation"),
-                owner.clone(),
+                new_owner.clone(),
                 observation(),
             )
             .is_empty()
     );
+    let assert_separate_custody = |tracker: &WaitTracker| {
+        if owner != new_owner {
+            for owner in [&owner, &new_owner] {
+                assert_eq!(
+                    tracker
+                        .retained_completion_call_ids_for_owner(owner)
+                        .collect::<Vec<_>>(),
+                    vec![&ToolCallId::from("reused")]
+                );
+            }
+        }
+    };
+    assert_separate_custody(&tracker);
     assert_eq!(
         tracker
             .activate_waits_for(&owner, observation().expect("observation"))
             .len(),
         1
     );
+    assert_separate_custody(&tracker);
 
     tracker.retain_call_ref("wait-old".into(), call_ref(10, 0));
     let old = start_reply(start_wait_any(&mut tracker, &owner, "wait-old"));
@@ -3700,7 +3720,7 @@ fn wait_all_old_reservation_does_not_capture_reused_background_generation() {
     ));
     assert_eq!(reply_result(old), expected_receipt("reused", "completed"));
     tracker.retain_call_ref("wait-new".into(), call_ref(11, 0));
-    let new = start_reply(start_wait_any(&mut tracker, &owner, "wait-new"));
+    let new = start_reply(start_wait_any(&mut tracker, &new_owner, "wait-new"));
     assert!(matches!(
         &new.settlement,
         Some(PendingWaitSettlement {
@@ -3970,6 +3990,7 @@ fn multiple_released_notice_generations_keep_exact_fifo_correlation() {
         tracker.released_completions.insert(
             generation,
             ReleasedCompletion {
+                owner: owner.clone(),
                 call_id: call_id.clone(),
                 call_ref,
                 tool_name: slow_tool_name(),
