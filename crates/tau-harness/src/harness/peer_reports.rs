@@ -1918,11 +1918,12 @@ impl Harness {
                     .peer_tool_requests
                     .contains(&progress.call_id))
             || !source_owns_route
-            || self
-                .tool_routing
-                .tool_runtime
-                .tool_turn
-                .is_backgrounded(&progress.call_id)
+            || (progress.display.is_none()
+                && self
+                    .tool_routing
+                    .tool_runtime
+                    .tool_turn
+                    .is_backgrounded(&progress.call_id))
         {
             return;
         }

@@ -25,8 +25,9 @@ the committed interception replacement against the immutable configured
 publisher, source connection, Tool/Core/Provider kind, and harness-assigned logical
 configured-instance identity captured when publication entered the generic
 queue. The report must name a currently tracked call routed to that exact live
-source. Progress for an unknown, completed, non-owned, harness-internal, or
-backgrounded call produces no canonical fact.
+source. For backgrounded calls, only reports with a structured display can
+update the live row and produce a canonical fact. Progress for an unknown,
+completed, non-owned, or harness-internal call produces no canonical fact.
 
 A valid report causes the harness to publish a separate protected, transient
 `tool.progress` fact with the committed report payload. The canonical event uses
@@ -43,9 +44,9 @@ cannot publish canonical progress or affect the replacement generation.
 ## Lifetime
 
 Reports and canonical progress facts are live process-lifetime observations.
-They do not enter agent or session semantic history and have no cold-restart
-replay contract. A report committed before a crash may therefore have no
-canonical successor.
+They do not wake the agent or enter agent or session semantic history and have
+no cold-restart replay contract. A report committed before a crash may
+therefore have no canonical successor.
 
 This implements the tool progress row of
 [SPEC-peer-event-publication](SPEC-peer-event-publication.md).

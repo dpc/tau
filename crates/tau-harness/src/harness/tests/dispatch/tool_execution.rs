@@ -448,6 +448,102 @@ fn provider_owner_validation_rejects_wrong_tool_progress() {
     h.shutdown().expect("shutdown");
 }
 
+/// A real background placeholder leaves the routed tool eligible for live UI
+/// updates until its terminal result, without starting inference or adding
+/// history.
+#[test]
+fn routed_background_tool_delivers_only_live_owner_progress_until_terminal() {
+    let call_id = "background-progress";
+    let tool_name = "owned_tool";
+    let (_td, mut h) = setup_routed_test_tool_calls_with_background(
+        &[call_id],
+        tool_name,
+        Some(tau_proto::BackgroundSupport::Instant),
+    );
+    assert!(event_log_contains_any_source(&h, |event| matches!(
+        event,
+        Event::ProviderToolResult(result)
+            if result.call_id.as_str() == call_id
+                && result.kind == tau_proto::ToolResultKind::BackgroundPlaceholder
+    )));
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    let history_len = |h: &Harness| {
+        h.session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent_id.as_str())
+            .expect("agent history")
+            .len()
+    };
+    let initial_history_len = history_len(&h);
+    let observer = connect_test_client(&mut h, "progress-ui", tau_proto::ClientKind::Ui);
+    h.complete_subscription(
+        &crate::test_connection_id("progress-ui"),
+        Vec::new(),
+        vec![
+            EventSelector::Exact(tau_proto::EventName::TOOL_PROGRESS),
+            EventSelector::Exact(tau_proto::EventName::TOOL_BACKGROUND_RESULT_DISPLAY),
+            EventSelector::Exact(tau_proto::EventName::AGENT_PROMPT_STARTED),
+        ],
+    )
+    .expect("subscribe to live progress and completion");
+    observer.lock().expect("observer").clear();
+
+    let display = tau_proto::ToolUseState {
+        args: "https://example.test/image".to_owned(),
+        stats: tau_proto::ToolUseStats {
+            bytes: Some(1024),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let report_progress = |h: &mut Harness, source| {
+        h.handle_extension_event_inner(
+            &crate::test_connection_id(source),
+            Event::ToolProgressReported(tau_proto::ToolProgress {
+                call_id: call_id.into(),
+                tool_name: ToolName::new("claimed_tool"),
+                display: Some(display.clone()),
+                message: None,
+                progress: None,
+            }),
+        )
+        .expect("submit progress report");
+    };
+    report_progress(&mut h, "conn-wrong");
+    report_progress(&mut h, "conn-owner");
+    assert_eq!(history_len(&h), initial_history_len);
+    let take_events = || {
+        observer
+            .lock()
+            .expect("observer")
+            .drain(..)
+            .filter_map(|routed| peel_inner_event(&routed.frame).cloned())
+            .collect::<Vec<_>>()
+    };
+    assert!(matches!(
+        take_events().as_slice(),
+        [Event::ToolProgress(progress)]
+            if progress.call_id.as_str() == call_id
+                && progress.tool_name.as_str() == tool_name
+                && progress.display.as_ref() == Some(&display)
+    ));
+
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("conn-owner"),
+        Event::ToolResultReported(final_tool_result(call_id, tool_name, "done")),
+    )
+    .expect("finish background call");
+    assert!(take_events().iter().any(|event| matches!(
+        event,
+        Event::ToolBackgroundResultDisplay(result) if result.call_id.as_str() == call_id
+    )));
+    report_progress(&mut h, "conn-owner");
+    assert!(take_events().is_empty());
+
+    h.shutdown().expect("shutdown");
+}
+
 #[test]
 fn provider_owner_validation_rejects_external_provider_tool_result() {
     let td = TempDir::new().expect("tempdir");

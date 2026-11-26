@@ -2377,7 +2377,7 @@ fn transcript_tool_runtime_retains_typed_ids_across_background_and_terminal_even
 
     let typed_calls: &HashMap<tau_proto::ToolCallId, super::ToolCallState> =
         &renderer.transcript.runtime.tool_calls;
-    assert!(typed_calls.contains_key(&call_id));
+    let live_block = typed_calls[&call_id].block_id.expect("live tool row");
     let typed_shell_blocks: &HashMap<tau_proto::ShellCommandId, super::ShellBlockState> =
         &renderer.transcript.runtime.shell_blocks;
     assert!(typed_shell_blocks.contains_key(&shell_id));
@@ -2395,6 +2395,26 @@ fn transcript_tool_runtime_retains_typed_ids_across_background_and_terminal_even
     let typed_backgrounds: &HashSet<tau_proto::ToolCallId> =
         &renderer.transcript.status.main_backgrounded_tools;
     assert!(typed_backgrounds.contains(&call_id));
+
+    for size in ["1 MiB", "2 MiB"] {
+        renderer.handle(&tau_proto::Event::ToolProgress(tau_proto::ToolProgress {
+            call_id: call_id.clone(),
+            tool_name: tau_proto::ToolName::new("extension_custom"),
+            display: Some(tau_proto::ToolUseState {
+                args: "https://example.test/image".to_owned(),
+                info_chips: vec![size.to_owned()],
+                ..Default::default()
+            }),
+            message: None,
+            progress: None,
+        }));
+        let state = &renderer.transcript.runtime.tool_calls[&call_id];
+        assert_eq!(state.block_id, Some(live_block));
+        let header = rendered_tool_header(state.live_display.as_ref().expect("progress row"));
+        assert!(header.contains("https://example.test/image"));
+        assert!(header.contains(size));
+        assert!(!header.contains("custom input"));
+    }
 
     let terminal = tau_proto::Event::ToolBackgroundError(tau_proto::ToolBackgroundError {
         restart_repair: false,

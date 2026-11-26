@@ -938,10 +938,10 @@ sanitization.
 
 The same configured Tool/Core/Provider boundary admits transient `tool.progress_reported`
 observations. The report commits before routed-call authorization; only the
-downstream consumer may validate the captured live source, suppress backgrounded
-calls, and publish immutable harness-sourced `tool.progress`. Parked reports
-retain their original configured identity, and stale generations cannot produce
-canonical progress. See
+downstream consumer may validate the captured live source and publish immutable
+harness-sourced `tool.progress`. Background progress requires a structured
+display. Parked reports retain their original configured identity, and stale
+generations cannot produce canonical progress. See
 [`SPEC-tool-progress-reports-and-canonical-facts`](specs/SPEC-tool-progress-reports-and-canonical-facts.md).
 Terminal Tool/Core/Provider reports use the same captured configured-generation
 boundary. Mutable `tool.result_reported`, `tool.error_reported`, and

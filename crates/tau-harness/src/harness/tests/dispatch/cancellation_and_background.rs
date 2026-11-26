@@ -1820,12 +1820,10 @@ fn live_cancel_tools_running_includes_already_backgrounded_siblings() {
     h.shutdown().expect("shutdown");
 }
 
-/// Late progress for a backgrounded tool must not be published. The foreground
-/// tool result has already closed the visible tool block, so orphan progress
-/// would render as confusing standalone text like `shell: running shell
-/// command`.
+/// Background progress without a structured display cannot update the live
+/// row and must not produce a canonical fact.
 #[test]
-fn backgrounded_tool_progress_is_not_published() {
+fn backgrounded_tool_progress_without_display_is_not_published() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("start");
@@ -1922,7 +1920,7 @@ fn backgrounded_tool_progress_is_not_published() {
             display: None,
         }),
     )
-    .expect("late progress");
+    .expect("submit message-only progress");
 
     assert!(!event_log_contains_any_source(&h, |event| matches!(
         event,

@@ -427,8 +427,8 @@ The exact flow is
 [SPEC-tool-declarations-and-canonical-state](../../../specs/SPEC-tool-declarations-and-canonical-state.md).
 Tool/Core/Provider peers likewise submit `tool.progress_reported` observations through
 ordinary generic publication. Only the post-commit consumer validates the
-captured live routed-call owner and background state, then publishes protected
-harness-sourced `tool.progress`; see
+captured live routed-call owner, then publishes protected harness-sourced
+`tool.progress`. Background updates require a structured display; see
 [SPEC-tool-progress-reports-and-canonical-facts](../../../specs/SPEC-tool-progress-reports-and-canonical-facts.md).
 They submit terminal result, error, and cancellation reports through the same
 generic commit boundary. The post-commit consumer revalidates the captured live
