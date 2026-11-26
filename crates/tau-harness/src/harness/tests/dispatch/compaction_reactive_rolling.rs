@@ -363,7 +363,11 @@ fn enable_backend_capacity_compaction(h: &mut Harness) {
 }
 
 /// Append eligible history without independently starting inference.
-fn append_capacity_history(h: &mut Harness, cid: &AgentId, text: &str) {
+pub(in crate::harness::tests) fn append_capacity_history(
+    h: &mut Harness,
+    cid: &AgentId,
+    text: &str,
+) {
     let agent_id = durable_agent_id_for_conversation(h, cid);
     h.publish_for_agent(
         cid,

@@ -731,6 +731,9 @@ struct InferenceDispatchFold {
     /// Latest observed failure; an interrupted unknown outcome does not add
     /// one.
     retry_failure_source: Option<tau_proto::AgentPromptId>,
+    /// Position of the explicit paid continuation in append-only dispatch
+    /// order. Validated compaction and retry descendants copy only this index.
+    output_length_owner_index: Option<usize>,
     recovery_disposition: tau_proto::ContextRecoveryDisposition,
     /// Output-length terminal or plan recorded by this exact response owner.
     output_length_disposition: tau_proto::OutputLengthDisposition,
@@ -883,7 +886,6 @@ struct CompactionTransactionFold {
     /// Durable failure order; absent until a failure commits.
     failure_event_seq: Option<PersistedAgentEventSeq>,
     checkpoint: Option<tau_proto::AgentInferenceDispatchStarted>,
-    inference_finished: bool,
     /// Canonical capacity or unusable-local-summary rejection awaiting its
     /// separate durable failure fact. Never contains a provisional draft.
     standalone_rejection: Option<tau_proto::ProviderResponseFinished>,
@@ -1397,7 +1399,10 @@ impl AgentTree {
                 })
             }
             (Some(CompactionTransactionOutcome::Succeeded(_)), Some(checkpoint))
-                if !transaction.inference_finished =>
+                if self
+                    .inference_dispatches
+                    .get(&checkpoint.agent_prompt_id)
+                    .is_some_and(|dispatch| !dispatch.finished) =>
             {
                 Some(StandaloneCompactionRecovery::DispatchUncertain(
                     checkpoint.clone(),
@@ -3742,28 +3747,44 @@ impl AgentTree {
                 }
             }
             Event::AgentPromptTerminated(terminated) => {
-                let Some(dispatch) = self
-                    .inference_dispatches
-                    .get(&terminated.agent_prompt_id)
-                    .filter(|dispatch| {
-                        dispatch.fold_semantics
-                            == AgentJournalFoldSemantics::InferenceDeferredInputV1
-                    })
-                else {
-                    return Err(AgentEventValidationError::new(
-                        "durable prompt termination requires a marked ordinary owner",
-                    ));
-                };
-                if dispatch.finished
-                    && (dispatch.cancelled_terminal_head.is_some()
-                        || !self.provider_retry_is_unclaimed(&terminated.agent_prompt_id))
-                {
-                    return Err(AgentEventValidationError::new(
-                        "durable prompt termination duplicated a closed owner",
-                    ));
-                }
+                self.validate_persisted_termination(terminated, record.parent)?;
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// Cancellation can retire an exact unclaimed retry even when compaction
+    /// owned its checkpoint. This does not mark the checkpoint for deferred
+    /// input.
+    fn validate_persisted_termination(
+        &self,
+        terminated: &tau_proto::AgentPromptTerminated,
+        parent: AgentEventParent,
+    ) -> Result<(), AgentEventValidationError> {
+        let prompt = &terminated.agent_prompt_id;
+        let Some(dispatch) = self.inference_dispatches.get(prompt) else {
+            return Err(AgentEventValidationError::new(
+                "durable prompt termination requires an inference owner",
+            ));
+        };
+        let retry = self.provider_retry_is_unclaimed(prompt);
+        let cancels_compaction_retry = terminated.automatic_compaction_decision.is_none()
+            && retry
+            && dispatch.checkpoint.transaction_id.is_some()
+            && terminated.reason == tau_proto::AgentPromptTerminationReason::Canceled
+            && parent == AgentEventParent::from_head(dispatch.checkpoint.through);
+        if dispatch.fold_semantics != AgentJournalFoldSemantics::InferenceDeferredInputV1
+            && !cancels_compaction_retry
+        {
+            return Err(AgentEventValidationError::new(
+                "durable prompt termination requires a marked ordinary owner or exact post-compaction retry cancellation",
+            ));
+        }
+        if dispatch.finished && (dispatch.cancelled_terminal_head.is_some() || !retry) {
+            return Err(AgentEventValidationError::new(
+                "durable prompt termination duplicated a closed owner",
+            ));
         }
         Ok(())
     }
@@ -4031,7 +4052,6 @@ impl AgentTree {
                         outcome: None,
                         failure_event_seq: None,
                         checkpoint: None,
-                        inference_finished: false,
                         standalone_rejection: None,
                     },
                 );
@@ -4174,6 +4194,7 @@ impl AgentTree {
                 let retry_failure_source = self
                     .provider_retry_state(lineage_prompt)
                     .map(|failed| failed.agent_prompt_id.clone());
+                let output_length_owner_index = self.output_length_owner_index(checkpoint);
                 self.inference_dispatch_order
                     .push(checkpoint.agent_prompt_id.clone());
                 self.inference_dispatches.insert(
@@ -4188,6 +4209,7 @@ impl AgentTree {
                         retry_terminal_head: None,
                         retry_episode_id,
                         retry_failure_source,
+                        output_length_owner_index,
                         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
                         output_length_disposition: tau_proto::OutputLengthDisposition::None,
                         provider_attempt: None,
@@ -4237,11 +4259,6 @@ impl AgentTree {
                         && response.standalone_rejection_reason().is_some()
                     {
                         transaction.standalone_rejection = Some(response.clone());
-                    }
-                    if transaction.checkpoint.as_ref().is_some_and(|checkpoint| {
-                        checkpoint.agent_prompt_id == response.agent_prompt_id
-                    }) {
-                        transaction.inference_finished = true;
                     }
                 }
             }
@@ -6750,63 +6767,86 @@ impl AgentTree {
             })
     }
 
-    /// Resolves the exact output-length lineage owner for either its reserved
-    /// successor or the one post-compaction inference descendant durably owned
-    /// by that successor's reactive recovery transaction.
+    /// Resolves an inference's original output-length owner through validated
+    /// compaction and reserved provider-retry predecessors.
     #[must_use]
     pub fn output_length_lineage_owner_for_prompt(
         &self,
         prompt_id: &tau_proto::AgentPromptId,
     ) -> Option<tau_proto::OutputLengthContinuationOwner> {
-        let dispatch = self.inference_dispatches.get(prompt_id)?;
-        if let Some(owner) = &dispatch.checkpoint.output_length_continuation {
-            return Some(owner.clone());
-        }
-        let transaction_id = dispatch.checkpoint.transaction_id.as_ref()?;
-        let transaction = self.compaction_transactions.get(transaction_id)?;
-        if transaction.checkpoint.as_ref() != Some(&dispatch.checkpoint)
-            || !matches!(
-                transaction.outcome,
-                Some(CompactionTransactionOutcome::Succeeded(_))
-            )
-        {
-            return None;
-        }
-        let tau_proto::StandaloneCompactionTrigger::ReactiveContextOverflow {
-            failed_agent_prompt_id,
-        } = &transaction.started.trigger
-        else {
-            return None;
-        };
-        let failed = self.inference_dispatches.get(failed_agent_prompt_id)?;
-        if !failed.recovery_disposition.plans_compaction() {
-            return None;
-        }
-        failed.checkpoint.output_length_continuation.clone()
+        self.output_length_lineage_owner(prompt_id).cloned()
     }
 
-    /// Resolves the original output-length owner for one successful reactive
-    /// transaction before its post-compaction inference checkpoint exists.
+    /// Borrow the explicit continuation from its exact reserved checkpoint.
+    fn output_length_lineage_owner(
+        &self,
+        prompt_id: &tau_proto::AgentPromptId,
+    ) -> Option<&tau_proto::OutputLengthContinuationOwner> {
+        let index = self
+            .inference_dispatches
+            .get(prompt_id)?
+            .output_length_owner_index?;
+        let root = self.inference_dispatch_order.get(index)?;
+        self.inference_dispatches
+            .get(root)?
+            .checkpoint
+            .output_length_continuation
+            .as_ref()
+    }
+
+    /// Fold the predecessor's index once rather than walking all earlier
+    /// provider attempts on every retry. Checkpoint validation has already
+    /// checked the exact reservation or the transaction's sole checkpoint.
+    fn output_length_owner_index(
+        &self,
+        checkpoint: &tau_proto::AgentInferenceDispatchStarted,
+    ) -> Option<usize> {
+        if checkpoint.output_length_continuation.is_some() {
+            return Some(self.inference_dispatch_order.len());
+        }
+        let source = if let Some(id) = &checkpoint.transaction_id {
+            self.successful_reactive_source(id)?
+        } else {
+            &self
+                .provider_retry_source(&checkpoint.agent_prompt_id)?
+                .agent_prompt_id
+        };
+        self.inference_dispatches
+            .get(source)?
+            .output_length_owner_index
+    }
+
+    /// Resolves the original output-length owner before a successful reactive
+    /// transaction has checkpointed its successor.
     #[must_use]
     pub fn output_length_lineage_owner_for_transaction(
         &self,
         transaction_id: &tau_proto::CompactionTransactionId,
     ) -> Option<tau_proto::OutputLengthContinuationOwner> {
-        let transaction = self.compaction_transactions.get(transaction_id)?;
+        self.output_length_lineage_owner_for_prompt(
+            self.successful_reactive_source(transaction_id)?,
+        )
+    }
+
+    /// A completed replacement may inherit the recovery owner of the exact
+    /// inference whose rejection authorized this compaction chain.
+    fn successful_reactive_source(
+        &self,
+        id: &tau_proto::CompactionTransactionId,
+    ) -> Option<&tau_proto::AgentPromptId> {
+        let transaction = self.compaction_transactions.get(id)?;
         if !matches!(
             transaction.outcome,
             Some(CompactionTransactionOutcome::Succeeded(_))
         ) {
             return None;
         }
-        let tau_proto::StandaloneCompactionTrigger::ReactiveContextOverflow {
-            failed_agent_prompt_id,
-        } = &transaction.started.trigger
-        else {
-            return None;
-        };
-        let failed = self.inference_dispatches.get(failed_agent_prompt_id)?;
-        failed.checkpoint.output_length_continuation.clone()
+        let source = self.reactive_compaction_source_prompt(id)?;
+        self.inference_dispatches
+            .get(source)?
+            .recovery_disposition
+            .plans_compaction()
+            .then_some(source)
     }
 
     /// Returns the durable harness-authored attempt for one finished inference.

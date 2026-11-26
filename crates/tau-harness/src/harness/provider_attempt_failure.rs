@@ -321,6 +321,14 @@ impl Harness {
         else {
             return false;
         };
+        if let Some(turn) = started
+            .as_ref()
+            .and_then(|started| started.outer_turn_id.as_ref())
+            && tree.outer_turn_is_open(turn)
+            && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
+        {
+            agent.turn.outer_turn = path_crate_agent::OuterTurnRuntimeState::Active(turn.clone());
+        }
         let wall = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();

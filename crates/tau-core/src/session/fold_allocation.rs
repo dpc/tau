@@ -744,29 +744,7 @@ fn prompt_parts_charge(text: &str, spans: usize) -> usize {
 impl AgentTree {
     /// Bounds the optional owner clone without calling the allocating query.
     fn lineage_owner_allocation_charge(&self, prompt: &tau_proto::AgentPromptId) -> usize {
-        let Some(dispatch) = self.inference_dispatches.get(prompt) else {
-            return 0;
-        };
-        if let Some(owner) = &dispatch.checkpoint.output_length_continuation {
-            return owned_value(owner);
-        }
-        let Some(transaction) = dispatch
-            .checkpoint
-            .transaction_id
-            .as_ref()
-            .and_then(|id| self.compaction_transactions.get(id))
-        else {
-            return 0;
-        };
-        let tau_proto::StandaloneCompactionTrigger::ReactiveContextOverflow {
-            failed_agent_prompt_id,
-        } = &transaction.started.trigger
-        else {
-            return 0;
-        };
-        self.inference_dispatches
-            .get(failed_agent_prompt_id)
-            .and_then(|failed| failed.checkpoint.output_length_continuation.as_ref())
+        self.output_length_lineage_owner(prompt)
             .map_or(0, owned_value)
     }
 

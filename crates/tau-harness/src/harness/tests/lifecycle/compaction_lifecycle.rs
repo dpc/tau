@@ -1,5 +1,6 @@
 //! Tests for compaction lifecycle behavior.
 
+use super::super::dispatch::compaction_reactive_rolling::append_capacity_history;
 use super::super::dispatch::{
     context_overflow_response, enable_remote_compaction_for_test_model, provider_text_response,
     standalone_compaction_success_response,
@@ -15,7 +16,20 @@ use super::*;
 fn cold_output_length_dispatch_cuts_remain_cancellable() {
     use crate::agent::OutputLengthContinuationState;
 
-    for reactive in [false, true] {
+    #[derive(Clone, Copy, Debug)]
+    enum Path {
+        Direct,
+        Reactive,
+        Retreat,
+        ProviderRetry,
+    }
+    for path in [
+        Path::Direct,
+        Path::Reactive,
+        Path::Retreat,
+        Path::ProviderRetry,
+    ] {
+        let reactive = !matches!(path, Path::Direct);
         for prompt_started in [false, true] {
             let td = TempDir::new().expect("tempdir");
             let mut h = quiet_provider_harness(td.path()).expect("start");
@@ -25,23 +39,51 @@ fn cold_output_length_dispatch_cuts_remain_cancellable() {
                 .get_mut(&"test/model".into())
                 .expect("model")
                 .supports_standalone_compaction = true;
+            if matches!(path, Path::Retreat) {
+                let cid = ensure_test_user_agent(&mut h);
+                for text in ["earliest prefix", "retreatable prefix"] {
+                    append_capacity_history(&mut h, &cid, text);
+                }
+            }
             h.submit_user_prompt(test_session_id("s1"), "cold length cut".to_owned())
                 .expect("submit");
             let source = read_nth_prompt_created(&h, 0);
             h.handle_provider_response_finished(reasoning_only_length_response(&source, 3))
                 .expect("source plan");
             let mut successor = read_nth_prompt_created(&h, 1);
+            let owner = h
+                .session_runtime
+                .agent_store
+                .agent(source.agent_id.as_str())
+                .expect("agent tree")
+                .output_length_lineage_owner_for_prompt(&successor.agent_prompt_id)
+                .expect("original continuation");
             if reactive {
                 h.handle_provider_response_finished(context_overflow_response(&successor))
                     .expect("reactive rejection");
-                let compact = read_nth_prompt_created(&h, 2);
+                let mut index = 2;
+                let mut compact = read_nth_prompt_created(&h, index);
+                if matches!(path, Path::Retreat) {
+                    h.handle_provider_response_finished(context_overflow_response(&compact))
+                        .expect("capacity rejection");
+                    index += 1;
+                    compact = read_nth_prompt_created(&h, index);
+                    assert!(event_log_events(&h).iter().any(|e| matches!(e, Event::AgentStandaloneCompactionStarted(start) if start.compact_prompt_id == compact.agent_prompt_id && matches!(start.trigger, tau_proto::StandaloneCompactionTrigger::AutomaticContextRetreat { .. }))));
+                }
                 h.handle_provider_response_finished(provider_text_response(
                     &compact.agent_prompt_id,
                     compact.agent_id,
                     "compact replacement",
                 ))
                 .expect("compact");
-                successor = read_nth_prompt_created(&h, 3);
+                successor = read_nth_prompt_created(&h, index + 1);
+                if matches!(path, Path::ProviderRetry) {
+                    use super::super::dispatch::provider_retry::{fail_transport, make_retry_due};
+                    let cid = ensure_test_user_agent(&mut h);
+                    fail_transport(&mut h, source.agent_id.clone(), &successor.agent_prompt_id);
+                    make_retry_due(&mut h, &cid);
+                    successor = read_nth_prompt_created(&h, index + 2);
+                }
             }
             let records = h
                 .session_runtime
@@ -62,13 +104,15 @@ fn cold_output_length_dispatch_cuts_remain_cancellable() {
                 })
                 .expect("exact cut")
                 + 1;
-            let owner = h
-                .session_runtime
-                .agent_store
-                .agent(source.agent_id.as_str())
-                .expect("tree")
-                .output_length_lineage_owner_for_prompt(&successor.agent_prompt_id)
-                .expect("lineage");
+            assert_eq!(
+                h.session_runtime
+                    .agent_store
+                    .agent(source.agent_id.as_str())
+                    .expect("tree")
+                    .output_length_lineage_owner_for_prompt(&successor.agent_prompt_id),
+                Some(owner.clone()),
+                "lineage: {path:?}"
+            );
             h.shutdown().expect("shutdown");
             drop(h);
             wait_for_session_unlock(td.path(), "s1");

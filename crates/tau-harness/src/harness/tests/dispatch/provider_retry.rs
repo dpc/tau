@@ -11,7 +11,7 @@ mod policy_parity;
 /// the failed request.
 #[test]
 fn provider_retry_cold_crash_cut_rebuilds_reserved_successor_once() {
-    check_cold_reserved_successor(false, false);
+    check_cold_reserved_successor(FailureSite::Initial, false);
 }
 
 /// A known failed output-length attempt owns ordinary retry debt; an
@@ -19,18 +19,77 @@ fn provider_retry_cold_crash_cut_rebuilds_reserved_successor_once() {
 #[test]
 fn cold_failed_output_length_successor_restores_reserved_retry() {
     for cancel in [false, true] {
-        check_cold_reserved_successor(true, cancel);
+        check_cold_reserved_successor(FailureSite::OutputLength, cancel);
     }
 }
 
-fn check_cold_reserved_successor(output_length: bool, cancel: bool) {
+/// A closed post-compaction checkpoint must not shadow its retry or a
+/// settled turn on restart.
+#[test]
+fn cold_failed_post_compaction_checkpoint_releases_recovery() {
+    for cancel in [false, true] {
+        check_cold_reserved_successor(FailureSite::PostCompaction, cancel);
+    }
+}
+
+/// An ordinary post-compaction retry still uses ordinary interruption policy:
+/// only the unknown retry gets an interrupted terminal and one fresh dispatch.
+#[test]
+fn cold_unknown_ordinary_post_compaction_retry_owns_its_checkpoint() {
     let temp = TempDir::new().expect("temp");
-    let (mut h, cid, source) = parked_retry_fixture_for(temp.path(), output_length);
+    let (mut h, cid, source) = parked_retry_fixture_for(temp.path(), FailureSite::PostCompaction);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    let retry = h.prompt_coordination.provider_admission.retries[&cid]
+        .failed
+        .retry
+        .successor_agent_prompt_id
+        .clone();
+    make_retry_due(&mut h, &cid);
+    let mut restored = crash_and_restart(h, temp.path(), &id);
+    assert_eq!(
+        event_log_count(
+            &restored,
+            |e| matches!(e, Event::ProviderResponseFinished(r) if r.interrupted_retry && r.agent_prompt_id == retry)
+        ),
+        1
+    );
+    assert_eq!(
+        event_log_count(&restored, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    let fresh = read_nth_prompt_created(&restored, 0);
+    assert_ne!(fresh.agent_prompt_id, source);
+    assert_ne!(fresh.agent_prompt_id, retry);
+    restored.shutdown().expect("shutdown");
+}
+
+#[derive(Clone, Copy)]
+enum FailureSite {
+    Initial,
+    OutputLength,
+    PostCompaction,
+}
+
+fn check_cold_reserved_successor(site: FailureSite, cancel: bool) {
+    let temp = TempDir::new().expect("temp");
+    let (mut h, cid, source) = parked_retry_fixture_for(temp.path(), site);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
     let failed = h.prompt_coordination.provider_admission.retries[&cid]
         .failed
         .clone();
-    append_user_message_via_event(&mut h, "s1", "committed during retry delay");
+    let turn = h
+        .session_runtime
+        .agent_store
+        .agent(agent_id.as_str())
+        .expect("agent tree")
+        .prompt_started(&source)
+        .expect("failed attempt")
+        .outer_turn_id
+        .clone()
+        .expect("original turn");
+    if !cancel {
+        append_user_message_via_event(&mut h, "s1", "committed during retry delay");
+    }
     let records = h
         .session_runtime
         .agent_store
@@ -40,6 +99,18 @@ fn check_cold_reserved_successor(output_length: bool, cancel: bool) {
     h.shutdown().expect("shutdown");
     super::interrupted_inference::install_agent_crash_cut(temp.path(), agent_id.as_str(), &records);
     let mut restored = super::interrupted_inference::resume_with_changed_model(temp.path());
+    if matches!(site, FailureSite::PostCompaction) {
+        assert!(
+            restored
+                .session_runtime
+                .agent_store
+                .agent(agent_id.as_str())
+                .expect("agent tree")
+                .standalone_compaction_recovery()
+                .is_none(),
+            "closed checkpoint still owns recovery"
+        );
+    }
     let cid = restored
         .runtime_agent_id_for_target_agent(Some(agent_id.as_str()))
         .expect("loaded agent");
@@ -84,9 +155,14 @@ fn check_cold_reserved_successor(output_length: bool, cancel: bool) {
                 .agent(agent_id.as_str())
                 .expect("agent tree")
                 .pending_inference_retry()
-                .is_none()
+                .is_none(),
+            "cancel errors: {:?}",
+            restored.runtime_io.publication.pending_error
         );
-        restored.shutdown().expect("shutdown");
+        if matches!(site, FailureSite::PostCompaction) {
+            assert_exact_post_compaction_cancellation(&restored, &agent_id, &source);
+        }
+        assert_settled_on_restart(restored, temp.path(), &agent_id, &turn);
         return;
     }
     make_retry_due(&mut restored, &cid);
@@ -124,6 +200,117 @@ fn check_cold_reserved_successor(output_length: bool, cancel: bool) {
             .prompt_runtime
             .pending_publish_completions
             .contains_key(&cid)
+    );
+    if !matches!(site, FailureSite::Initial) {
+        restored
+            .handle_provider_response_finished(provider_text_response(
+                &successor.agent_prompt_id,
+                agent_id.clone(),
+                "done",
+            ))
+            .expect("success");
+        if matches!(site, FailureSite::OutputLength) {
+            assert_eq!(
+                event_log_count(
+                    &restored,
+                    |e| matches!(e, Event::ProviderResponseFinished(r) if r.agent_prompt_id == successor.agent_prompt_id && matches!(r.output_length_disposition, tau_proto::OutputLengthDisposition::ContinuationTerminal { .. }))
+                ),
+                1,
+                "restored retry settles its original output-length owner"
+            );
+        }
+        assert_settled_on_restart(restored, temp.path(), &agent_id, &turn);
+    } else {
+        restored.shutdown().expect("shutdown");
+    }
+}
+
+/// A canonical retry cancellation is the narrow exception to the marked-owner
+/// rule: an unmarked checkpoint alone, stale reason or unrelated parent cannot
+/// close it.
+fn assert_exact_post_compaction_cancellation(
+    h: &Harness,
+    agent_id: &tau_proto::AgentId,
+    source: &AgentPromptId,
+) {
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent_id.as_str())
+        .expect("agent journal");
+    let at = records
+        .iter()
+        .position(
+            |r| matches!(&r.event, Event::AgentPromptTerminated(t) if &t.agent_prompt_id == source),
+        )
+        .expect("durable cancellation");
+    let mut prefix = records[..=at].to_vec();
+    prefix[at].parent = tau_core::AgentEventParent::Root;
+    assert!(tau_core::AgentTree::try_from_events(agent_id.clone(), &prefix).is_err());
+    prefix[at] = records[at].clone();
+    let Event::AgentPromptTerminated(cancel) = &mut prefix[at].event else {
+        unreachable!()
+    };
+    cancel.reason = tau_proto::AgentPromptTerminationReason::Stale;
+    assert!(tau_core::AgentTree::try_from_events(agent_id.clone(), &prefix).is_err());
+}
+
+fn crash_and_restart(mut h: Harness, path: &Path, agent_id: &tau_proto::AgentId) -> Harness {
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent_id.as_str())
+        .expect("agent journal")
+        .to_vec();
+    h.shutdown().expect("shutdown");
+    super::interrupted_inference::install_agent_crash_cut(path, agent_id.as_str(), &records);
+    super::interrupted_inference::resume_with_changed_model(path)
+}
+
+fn assert_settled_on_restart(
+    h: Harness,
+    path: &Path,
+    agent_id: &tau_proto::AgentId,
+    turn: &tau_proto::AgentOuterTurnId,
+) {
+    let mut restored = crash_and_restart(h, path, agent_id);
+    let tree = restored
+        .session_runtime
+        .agent_store
+        .agent(agent_id.as_str())
+        .expect("agent tree");
+    let records = restored
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent_id.as_str())
+        .expect("agent journal");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| matches!(&r.event, Event::AgentOuterTurnStarted(_)))
+            .count(),
+        1,
+        "cold retry cannot start a new turn"
+    );
+    assert_eq!(
+        records
+            .iter()
+            .filter(
+                |r| matches!(&r.event, Event::AgentOuterTurnFinished(f) if &f.outer_turn_id == turn)
+            )
+            .count(),
+        1,
+        "original turn closes once"
+    );
+    assert!(!tree.outer_turn_is_open(turn));
+    assert!(tree.standalone_compaction_recovery().is_none());
+    assert!(tree.pending_inference_retry().is_none());
+    assert_eq!(
+        event_log_count(&restored, |event| matches!(
+            event,
+            Event::AgentPromptCreated(_)
+        )),
+        0
     );
     restored.shutdown().expect("shutdown");
 }
@@ -201,7 +388,7 @@ pub(super) fn report_admission(
 }
 
 /// Drives the scheduler's monotonic due boundary without sleeping.
-pub(super) fn make_retry_due(h: &mut Harness, cid: &AgentId) {
+pub(in crate::harness::tests) fn make_retry_due(h: &mut Harness, cid: &AgentId) {
     let retry = h
         .prompt_coordination
         .provider_admission
@@ -225,12 +412,12 @@ pub(super) fn make_retry_due(h: &mut Harness, cid: &AgentId) {
 /// Starts and fails an ordinary request using the actual report publication
 /// path.
 fn parked_retry_fixture(root: &std::path::Path) -> (Harness, AgentId, AgentPromptId) {
-    parked_retry_fixture_for(root, false)
+    parked_retry_fixture_for(root, FailureSite::Initial)
 }
 
 fn parked_retry_fixture_for(
     root: &std::path::Path,
-    output_length: bool,
+    site: FailureSite,
 ) -> (Harness, AgentId, AgentPromptId) {
     let mut h = quiet_provider_harness(root).expect("harness");
     connect_ready_configured_extension(
@@ -245,16 +432,53 @@ fn parked_retry_fixture_for(
         .insert("test/model".into(), source.clone());
     let cid = ensure_test_user_agent(&mut h);
     append_user_message_via_event(&mut h, "s1", "original input");
+    if matches!(site, FailureSite::PostCompaction) {
+        enable_remote_compaction_for_test_model(&mut h);
+        h.provider_runtime
+            .model_info
+            .get_mut(&"test/model".into())
+            .expect("model")
+            .supports_standalone_compaction = true;
+    }
     let mut prompt = h.send_prompt_to_agent("s1");
-    if output_length {
+    if matches!(site, FailureSite::OutputLength) {
         let initial = read_nth_prompt_created(&h, 0);
         h.handle_provider_response_finished(reasoning_only_length_response(&initial, 3))
             .expect("output-length continuation");
         prompt = read_nth_prompt_created(&h, 1).agent_prompt_id;
+    } else if matches!(site, FailureSite::PostCompaction) {
+        let initial = read_nth_prompt_created(&h, 0);
+        h.handle_provider_response_finished(context_overflow_response(&initial))
+            .expect("reactive rejection");
+        let compact = read_nth_prompt_created(&h, 1);
+        h.handle_provider_response_finished(provider_text_response(
+            &compact.agent_prompt_id,
+            compact.agent_id,
+            "summary",
+        ))
+        .expect("compact replacement");
+        prompt = read_nth_prompt_created(&h, 2).agent_prompt_id;
     }
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    fail_transport(&mut h, agent_id, &prompt);
+    assert!(
+        h.prompt_coordination
+            .provider_admission
+            .retries
+            .contains_key(&cid)
+    );
+    (h, cid, prompt)
+}
+
+/// Fail the exact live provider attempt, preserving normal report admission.
+pub(in crate::harness::tests) fn fail_transport(
+    h: &mut Harness,
+    agent_id: tau_proto::AgentId,
+    prompt: &AgentPromptId,
+) {
+    let provider = h.provider_runtime.pending_prompts[prompt].clone();
     h.handle_extension_event_inner(
-        &source,
+        &provider,
         Event::ProviderAttemptFailedReported(tau_proto::ProviderAttemptFailedReport {
             agent_prompt_id: prompt.clone(),
             agent_id,
@@ -268,13 +492,6 @@ fn parked_retry_fixture_for(
         }),
     )
     .expect("failure");
-    assert!(
-        h.prompt_coordination
-            .provider_admission
-            .retries
-            .contains_key(&cid)
-    );
-    (h, cid, prompt)
 }
 
 /// Canceling parked work closes its owner once and makes later timer wakes
