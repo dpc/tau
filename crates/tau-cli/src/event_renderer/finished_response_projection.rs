@@ -1,6 +1,7 @@
 //! Stages and atomically publishes selected transcript provider finals.
 
 use super::*;
+use crate::markdown_render::is_markdown_link_to;
 use crate::turn_stats_projection::{PreviousTurnUsageProjection, TurnStatsUsageProjection};
 
 #[cfg(test)]
@@ -930,9 +931,15 @@ pub(super) fn assistant_text_with_citations<'a>(
     let mut cursor = 0;
     let mut rendered = String::with_capacity(text.len().saturating_add(valid_citations.len() * 32));
     for (start, end, url, _title) in valid_citations {
+        let span = &chars[start..end];
+        if matches!(span.first(), Some('[' | '('))
+            && is_markdown_link_to(&span.iter().collect::<String>(), url)
+        {
+            continue;
+        }
         rendered.extend(&chars[cursor..start]);
         rendered.push('[');
-        for character in &chars[start..end] {
+        for character in span {
             if matches!(character, '\\' | '[' | ']') {
                 rendered.push('\\');
             }

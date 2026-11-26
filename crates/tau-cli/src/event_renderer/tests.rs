@@ -211,6 +211,74 @@ fn typed_url_citations_project_links_and_invalid_diagnostic() {
     );
 }
 
+/// Settling a streamed link that the provider also annotated keeps its visible
+/// label and URL instead of displaying its Markdown syntax inside a new link.
+#[test]
+fn settled_citations_keep_existing_markdown_links() {
+    let text = "α result ([Docs](https://example.test/docs)). [Guide](<https://example.test/a)b>) and notes. [Old](https://example.test/old).\n\n`【0†source】 citeturn1view2`";
+    let mut content = vec![tau_proto::ContentPart::Text {
+        text: text.to_owned(),
+    }];
+    for (span, url) in [
+        (
+            "([Docs](https://example.test/docs))",
+            "https://example.test/docs",
+        ),
+        (
+            "[Guide](<https://example.test/a)b>)",
+            "https://example.test/a)b",
+        ),
+        ("notes", "https://example.test/notes"),
+        (
+            "[Old](https://example.test/old)",
+            "https://example.test/new",
+        ),
+    ] {
+        let (prefix, _) = text.split_once(span).expect("citation span");
+        let start = u32::try_from(prefix.chars().count()).expect("bounded test prefix");
+        let end = start + u32::try_from(span.chars().count()).expect("bounded test span");
+        content.push(tau_proto::ContentPart::UrlCitation {
+            citation: tau_proto::UrlCitation::try_new(start, end, url, "").expect("valid citation"),
+        });
+    }
+    let message = tau_proto::MessageItem {
+        role: tau_proto::ContextRole::Assistant,
+        content,
+        phase: None,
+        responses_raw_json: None,
+    };
+    let projected = assistant_text_with_citations(&message, &mut 0).expect("projection");
+    let block = crate::markdown_render::markdown_block_with_osc8(
+        &crate::tests::cli_test_theme(),
+        tau_themes::names::AGENT_RESPONSE,
+        &projected,
+        true,
+    );
+    let visible = block_text(&block);
+    assert!(visible.starts_with("α result (Docs). Guide and notes. "));
+    assert!(visible.ends_with("\n\n`【0†source】 citeturn1view2`"));
+    let links = block
+        .content
+        .spans()
+        .iter()
+        .filter_map(|span| {
+            span.hyperlink
+                .as_deref()
+                .map(|target| (span.text.as_str(), target))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(links.len(), 4);
+    assert_eq!(
+        links[..3],
+        [
+            ("Docs", "https://example.test/docs"),
+            ("Guide", "https://example.test/a)b"),
+            ("notes", "https://example.test/notes"),
+        ]
+    );
+    assert_eq!(links[3].1, "https://example.test/new");
+}
+
 /// Rendering uses the canonical URL owned by the validated citation and never
 /// rewrites a backslash into a different authority.
 #[test]

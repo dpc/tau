@@ -420,6 +420,22 @@ pub(crate) fn markdown_block_with_osc8(
     markdown_prefixed_block_with_osc8(theme, base_style_name, "", text, osc8_links)
 }
 
+/// Check whether a citation span is already a Markdown link to the same target.
+pub(crate) fn is_markdown_link_to(text: &str, target: &str) -> bool {
+    // Hosted citations can annotate the surrounding prose parentheses as well.
+    let text = text
+        .strip_prefix('(')
+        .and_then(|inner| inner.strip_suffix(')'))
+        .unwrap_or(text);
+    if !text.starts_with('[') || text.contains('\n') {
+        return false;
+    }
+    let mut work = InlineWork::default();
+    InlineScanner::new(text, &mut work)
+        .link(0, text.len(), &mut work)
+        .is_some_and(|(_, destination, len)| len == text.len() && destination == target)
+}
+
 /// Render final/static transcript text with a base-styled state marker before
 /// the Markdown-lite body.
 pub(crate) fn markdown_prefixed_block_with_osc8(
