@@ -30,7 +30,7 @@ fn info(status: tau_proto::WorkStatusSnapshot) -> InternalSelfInfo {
         agent_id: "engineer-test".parse().expect("agent id"),
         session_id: "session-test".parse().expect("session id"),
         session_dir: None,
-        model: "provider/model".parse().expect("model id"),
+        model: "provider/vendor/model".parse().expect("model id"),
         effort: tau_proto::ReasoningSelection::native(tau_proto::NativeReasoningEffort::High),
         context: InternalSelfContext::default(),
         compaction: InternalSelfCompaction {
@@ -58,7 +58,7 @@ fn self_info_ui_uses_known_context_without_private_configuration() {
         panic!("identity detail")
     };
     assert!(!text.contains("/private"));
-    assert!(text.contains("provider/model"));
+    assert_eq!(text.lines().last(), Some("model: vendor/model"));
     if let Ok(directory) = std::env::var("TAU_TOOL_UI_FIXTURE_DIR") {
         std::fs::write(Path::new(&directory).join("self-info.json"),
             serde_json::to_vec_pretty(&serde_json::json!([
@@ -118,7 +118,7 @@ fn production_result_has_exact_current_status_headers() {
     assert_eq!(
         resolve_result(&CborValue::Map(Vec::new()), Some(&info)),
         Ok(format!(
-            "agent_id: engineer-test\nsession_id: session-test\nsession_dir: (none)\ntau: {}\nmodel: provider/model\neffort_requested: 0.75\neffort_effective: high\nstatus: working\nstatus_task_name: Implement self information",
+            "agent_id: engineer-test\nsession_id: session-test\nsession_dir: (none)\ntau: {}\nmodel: vendor/model\neffort_requested: 0.75\neffort_effective: high\nstatus: working\nstatus_task_name: Implement self information",
             tau_version_label()
         ))
     );
@@ -273,6 +273,6 @@ fn headers_escape_controls_backslashes_and_invalid_path_bytes() {
         .expect("permissive model id");
     let output = format_headers(&info);
     assert!(output.contains("session_dir: /tmp/a\\\\b\\x0A\\xFF"));
-    assert!(output.contains("model: provider/model\\x0Aforged: yes"));
+    assert!(output.contains("model: model\\x0Aforged: yes"));
     assert_eq!(output.lines().count(), 9);
 }

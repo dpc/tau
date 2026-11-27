@@ -2531,7 +2531,7 @@ fn self_info_production_dispatch_reports_memory_only_current_status() {
             "agent_id: {}\nsession_id: s1\nsession_dir: (none)\ntau: {}\nmodel: {}\neffort_requested: {}\neffort_effective: {}\nstatus: working\nstatus_task_name: Inspect runtime identity",
             prompt.agent_id,
             crate::self_info_tool::tau_version_label(),
-            prompt.model,
+            prompt.model.model,
             prompt.model_params.effort.requested,
             prompt.model_params.effort.effective
         )

@@ -85,7 +85,7 @@ fn self_info_display(info: &InternalSelfInfo) -> ToolUseState {
                 info.agent_id,
                 info.session_id,
                 tau_version_label(),
-                info.model,
+                info.model.model,
             ),
         }),
         ..Default::default()
@@ -184,13 +184,12 @@ fn format_headers(info: &InternalSelfInfo) -> String {
         |path| escape_header_bytes(path.as_os_str().as_encoded_bytes()),
     );
     let task_name = work_status.title().unwrap_or("(none)");
-    let model = model.to_string();
     let tau = tau_version_label();
     let mut output = format!(
         "agent_id: {}\nsession_id: {}\nsession_dir: {session_dir}\ntau: {tau}\nmodel: {}\neffort_requested: {}\neffort_effective: {}\nstatus: {}\nstatus_task_name: {task_name}",
         agent_id,
         session_id,
-        escape_header_bytes(model.as_bytes()),
+        escape_header_bytes(model.model.as_str().as_bytes()),
         effort.requested,
         effort
             .effective
