@@ -1,5 +1,4 @@
-//! Exact tool-call identities derived from the trees resident in an agent
-//! store.
+//! Exact tool-call identities reserved by an agent store.
 
 use std::collections::HashSet;
 
@@ -8,11 +7,13 @@ use tau_proto::{ContextItem, ToolCallId};
 use crate::semantic_persistence::fold_memory::hash_growth;
 use crate::session::{AgentEntry, AgentNode, AgentTree};
 
-/// Non-persisted exact index of tool-call identities in resident agent trees.
+/// Non-persisted exact index of tool-call identities in live and retired trees.
 #[derive(Debug, Default)]
 pub(super) struct LoadedToolCallIds {
-    /// Unique provider-visible identities found in all indexed trees.
+    /// Unique provider-visible identities reserved by all indexed trees.
     ids: HashSet<ToolCallId>,
+    /// Existing identities held across rebuilds after an explicit unload.
+    retired_ids: HashSet<ToolCallId>,
     /// Exact nodes examined by rebuilds and incremental folds in tests.
     #[cfg(test)]
     nodes_examined: usize,
@@ -42,6 +43,17 @@ impl LoadedToolCallIds {
         ))
     }
 
+    /// Keeps exact identities reserved when the declaring tree leaves memory.
+    pub(super) fn reserve_retired(&mut self, ids: impl IntoIterator<Item = ToolCallId>) {
+        self.retired_ids
+            .extend(ids.into_iter().filter(|id| self.ids.contains(id)));
+    }
+
+    /// Ends the lifetime of the retired reservations at group shutdown.
+    pub(super) fn clear_retired(&mut self) {
+        self.retired_ids.clear();
+    }
+
     /// Adds identities from nodes appended by one successful canonical fold.
     pub(super) fn extend_nodes(&mut self, nodes: &[AgentNode]) {
         #[cfg(test)]
@@ -56,16 +68,31 @@ impl LoadedToolCallIds {
                 ContextItem::ToolCall(call) => Some(call.call_id.clone()),
                 _ => None,
             }) {
-                #[cfg(test)]
-                {
-                    if self.ids.insert(call_id) {
-                        self.mutations = self.mutations.saturating_add(1);
-                    }
-                }
-                #[cfg(not(test))]
-                self.ids.insert(call_id);
+                self.insert(call_id);
             }
         }
+    }
+
+    /// Merges an already indexed recovered tree without walking its nodes.
+    pub(super) fn merge_recovered(&mut self, recovered: Self) {
+        #[cfg(test)]
+        {
+            self.nodes_examined = self.nodes_examined.saturating_add(recovered.nodes_examined);
+        }
+        for call_id in recovered.ids {
+            self.insert(call_id);
+        }
+    }
+
+    fn insert(&mut self, call_id: ToolCallId) {
+        #[cfg(test)]
+        {
+            if self.ids.insert(call_id) {
+                self.mutations = self.mutations.saturating_add(1);
+            }
+        }
+        #[cfg(not(test))]
+        self.ids.insert(call_id);
     }
 
     /// Rebuilds the index after a loaded-tree set is replaced or cleared.
@@ -75,12 +102,13 @@ impl LoadedToolCallIds {
             self.mutations = self.mutations.saturating_add(self.ids.len());
         }
         self.ids.clear();
+        self.ids.extend(self.retired_ids.iter().cloned());
         for tree in trees {
             self.extend_nodes(tree.nodes());
         }
     }
 
-    /// Returns the exact identities currently present in loaded trees.
+    /// Returns the exact identities reserved by live and retired trees.
     pub(super) fn ids(&self) -> &HashSet<ToolCallId> {
         &self.ids
     }

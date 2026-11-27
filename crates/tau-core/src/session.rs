@@ -3135,6 +3135,19 @@ impl AgentTree {
         self.indexes.peer_review_notices.contains(source)
     }
 
+    /// Keeps only worker release and guidance receipts when a tree is retired.
+    pub(crate) fn into_peer_review_worker_receipts(
+        self,
+    ) -> (
+        HashSet<tau_proto::PeerMessageReviewReference>,
+        HashSet<tau_proto::PeerMessageReviewReference>,
+    ) {
+        (
+            self.indexes.released_peer_reviews,
+            self.indexes.peer_review_notices,
+        )
+    }
+
     /// Checks only this coordinator's communication permission for an exact
     /// pair.
     #[must_use]

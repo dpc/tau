@@ -34,8 +34,9 @@ pub use agent_retention::latest_agent_record_timestamp;
 pub use agent_store::{
     AgentAppendOutcome, AgentCreationFacts, AgentCreationFactsBudget,
     AgentCreationFactsBudgetExceeded, AgentJournalLocks, AgentJournalReader, AgentJournalSnapshot,
-    AgentPersistenceMode, AgentStore, AgentStoreError, PrefetchedAgentHistory, agent_is_locked,
-    read_agent_creation_record, retired_agent_tombstone, retired_agents_dir,
+    AgentPersistenceMode, AgentPreparation, AgentStore, AgentStoreError, PrefetchedAgentHistory,
+    RecoveredAgent, agent_is_locked, read_agent_creation_record, retired_agent_tombstone,
+    retired_agents_dir,
 };
 pub use bus::{DeliveryOutcomeCount, EventBus};
 pub use compaction_chain_view::{
@@ -51,11 +52,12 @@ pub use memory::{MemoryInbox, memory_connection};
 #[cfg(any(test, feature = "test-persistence"))]
 pub use semantic_persistence::DurabilityBarrierOutcome;
 pub use semantic_persistence::{
-    AgentHistoryPrefix, PersistenceAdmissionError, PersistenceCapacity, PersistenceCapacityLimit,
-    PersistenceCapacityPressure, PersistenceFailure, PersistenceFailureKind, PersistenceGeneration,
-    PersistenceLease, PersistenceOperationalStatus, PersistenceUsage, PreparedAgentStream,
-    PreparedSessionStreams, SemanticPersistenceOwner, SessionPreparationMode,
-    SessionPreparationStatus, SessionStartupAdmission, StreamIdentity,
+    AgentHistoryPrefix, PendingAgentRelease, PersistenceAdmissionError, PersistenceCapacity,
+    PersistenceCapacityLimit, PersistenceCapacityPressure, PersistenceFailure,
+    PersistenceFailureKind, PersistenceGeneration, PersistenceLease, PersistenceOperationalStatus,
+    PersistenceUsage, PreparedAgentStream, PreparedSessionStreams, ReleasedAgent,
+    SemanticPersistenceOwner, SessionPreparationMode, SessionPreparationStatus,
+    SessionStartupAdmission, StreamIdentity,
 };
 pub use session::{
     ActiveProviderWindow, AgentEntry, AgentEventParent, AgentEventValidationError,

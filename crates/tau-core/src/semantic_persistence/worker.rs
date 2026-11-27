@@ -348,15 +348,7 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
         if durability_barrier.is_none() {
             let command = {
                 let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                (state.available
-                    && head.is_none()
-                    && state.frames.is_empty()
-                    && state
-                        .commands
-                        .iter()
-                        .any(|command| matches!(command, WorkerCommand::Release { .. })))
-                .then(|| state.commands.pop_front())
-                .flatten()
+                ready_release_command(&mut state, head.as_ref())
             };
             if let Some(command) = command {
                 process_command(
@@ -420,6 +412,21 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
         }
         if !state.available && head.is_none() && state.frames.is_empty() {
             return;
+        }
+        // A release and later frames can arrive together while the worker
+        // sleeps. Select at the same mutex cut as the next frame, too.
+        if let Some(command) = ready_release_command(&mut state, head.as_ref()) {
+            drop(state);
+            process_command(
+                &shared,
+                &mut streams,
+                &mut poisoned_session_locks,
+                &mut debts,
+                &mut touches,
+                &mut durability_barrier,
+                command,
+            );
+            continue;
         }
         if !derived_since_frame
             && (head.is_some() || !state.frames.is_empty())
@@ -524,6 +531,30 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
             AppendDisposition::WorkerExit => return,
         }
     }
+}
+
+/// A live retirement drains the FIFO prefix admitted at its cut, not every
+/// later frame other writers may continue accepting. Whole-session and
+/// maintenance releases retain the ordinary command ordering.
+fn ready_release_command(
+    state: &mut super::owner::AdmissionState,
+    head: Option<&FrameJob>,
+) -> Option<WorkerCommand> {
+    if !state.available {
+        return None;
+    }
+    let Some(first) = head.or_else(|| state.frames.front()) else {
+        return state
+            .commands
+            .iter()
+            .any(|c| matches!(c, WorkerCommand::Release { .. }))
+            .then(|| state.commands.pop_front())
+            .flatten();
+    };
+    let index = state.commands.iter().position(|command| matches!(
+        command, WorkerCommand::Release { exclusive_cut: Some(cut), .. } if *cut <= first.admission_watermark
+    ))?;
+    state.commands.remove(index)
 }
 
 #[cfg(test)]
@@ -711,6 +742,7 @@ fn process_command(
             }
         }
         WorkerCommand::Release {
+            exclusive_cut,
             timer_stop,
             identities,
             deadline,
@@ -760,7 +792,12 @@ fn process_command(
             }
             #[cfg(test)]
             pause_preparation_for_test(shared, PreparationPauseCut::ReleaseHandlesDropped);
-            let _ = reply.send(publish_released(shared, &identities, deadline));
+            let _ = reply.send(publish_released(
+                shared,
+                &identities,
+                deadline,
+                exclusive_cut.is_some(),
+            ));
         }
         #[cfg(any(test, feature = "test-persistence"))]
         WorkerCommand::DurabilityBarrier { reply } => {
@@ -778,6 +815,7 @@ fn publish_released(
     shared: &Shared,
     identities: &[Arc<super::identity::LeaseIdentity>],
     deadline: Instant,
+    individual: bool,
 ) -> Result<(), PersistenceAdmissionError> {
     let mut state = shared
         .state
@@ -792,6 +830,7 @@ fn publish_released(
             .get(&identity.stream)
             .filter(|registered| {
                 registered.generation == identity.generation
+                    && registered.individual_retirement == individual
                     && matches!(
                         registered.lifecycle,
                         StreamLifecycle::Closing

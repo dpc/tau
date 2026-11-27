@@ -179,12 +179,17 @@ fn agent_io_guard_release_waits_for_physical_custody() {
     let first = HeldGuard::start(&fixture.lease);
     let second = HeldGuard::start(&fixture.lease);
     assert_eq!(weak.strong_count(), 3);
-    let owner = fixture.owner.clone();
-    let lease = fixture.lease.clone();
+    #[cfg(target_os = "linux")]
+    assert_eq!(agent_descriptor_count(&fixture.lock_path()), (1, 1));
+    let drain = fixture
+        .owner
+        .begin_agent_release(&fixture.lease, Duration::from_secs(2))
+        .expect("starting release never waits for outstanding guards");
+    assert_rejected_without_running(&fixture.lease);
     let (completed, received) = mpsc::sync_channel(1);
     let release = thread::spawn(move || {
         completed
-            .send(owner.release(&[lease], Duration::from_secs(2)))
+            .send(drain.wait().map(|_| ()))
             .expect("release result");
     });
     wait_for_release_drain(&fixture.lease);
@@ -213,6 +218,132 @@ fn agent_io_guard_release_waits_for_physical_custody() {
     release.join().expect("release thread");
     assert_eq!(weak.strong_count(), 0);
     assert_lock_held(&fixture.lock_path(), false);
+    #[cfg(target_os = "linux")]
+    assert_eq!(agent_descriptor_count(&fixture.lock_path()), (0, 0));
+}
+
+/// Count only this fixture's descriptors, not concurrent tests or the proc
+/// iterator.
+#[cfg(target_os = "linux")]
+fn agent_descriptor_count(lock: &std::path::Path) -> (usize, usize) {
+    let journal = lock.with_file_name("events.cbor");
+    std::fs::read_dir("/proc/self/fd")
+        .expect("fd table")
+        .flatten()
+        .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+        .fold((0, 0), |(locks, journals), target| {
+            (
+                locks + usize::from(target == lock),
+                journals + usize::from(target == journal),
+            )
+        })
+}
+
+/// An admitted pre-cut update drains before unlock, while a later frame in a
+/// second journal cannot extend the cut.
+#[test]
+fn agent_retirement_uses_a_finite_fifo_cut() {
+    let backend = Arc::new(WriteFaultBackend::new());
+    let mut fixture = AgentFixture::new(Some(backend.clone()));
+    let other: AgentId = "other-agent".parse().expect("id");
+    let other_lease = fixture.store.reserve_new_agent(&other).expect("reserve");
+    fixture
+        .store
+        .append_agent_event(&other, None, started_event(&other))
+        .expect("start");
+    assert_eq!(
+        fixture
+            .owner
+            .wait_for_latest_durability_for_test(Duration::from_secs(2)),
+        DurabilityBarrierOutcome::Durable
+    );
+    backend.hold_writes.store(true, Ordering::SeqCst);
+    fixture
+        .store
+        .append_agent_event(
+            &fixture.agent_id,
+            None,
+            display_name_event(&fixture.agent_id, "pre-cut"),
+        )
+        .expect("accepted");
+    backend.wait_until_write_held();
+    let release = fixture
+        .owner
+        .begin_agent_release(&fixture.lease, Duration::from_secs(3))
+        .expect("cut");
+    fixture
+        .store
+        .append_agent_event(&other, None, display_name_event(&other, "post-cut"))
+        .expect("other accepted");
+    fixture
+        .owner
+        .arm_preparation_pause_for_test(PreparationPauseCut::ReleaseHandlesDropped);
+    backend.release_writes();
+    let paused = fixture
+        .owner
+        .wait_for_preparation_pause_for_test(Duration::from_secs(2));
+    let frontier = other_lease
+        .agent_history_prefix()
+        .expect("other journal")
+        .expect("prefix")
+        .next_seq();
+    fixture.owner.release_preparation_pause_for_test();
+    assert!(paused);
+    assert_eq!(
+        frontier,
+        crate::PersistedAgentEventSeq::new(1),
+        "post-cut frame did not precede release"
+    );
+    let released = release.wait().expect("released");
+    fixture
+        .store
+        .finish_released_agent(&released)
+        .expect("handoff");
+    fixture
+        .store
+        .prepare_existing_agent(&fixture.agent_id)
+        .expect("recover");
+    assert_eq!(
+        fixture
+            .store
+            .agent(&fixture.agent_id)
+            .expect("tree")
+            .display_name(),
+        Some("pre-cut")
+    );
+}
+
+/// Store shutdown can reclaim an exact fenced generation whether the original
+/// caller abandoned the handoff, dropped its proof, or timed out.
+#[test]
+fn shutdown_adopts_unconsumed_or_timed_out_agent_retirement() {
+    for cut in 0..3 {
+        let mut fixture = AgentFixture::new(None);
+        let timeout = if cut == 2 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(2)
+        };
+        let release = fixture
+            .owner
+            .begin_agent_release(&fixture.lease, timeout)
+            .expect("cut");
+        match cut {
+            0 => drop(release),
+            1 => drop(release.wait().expect("physical release")),
+            _ => assert!(release.wait().is_err()),
+        }
+        fixture
+            .store
+            .release_managed_agents(Duration::from_secs(2))
+            .expect("shutdown adopts exact retirement");
+        assert_lock_held(&fixture.lock_path(), false);
+        fixture
+            .store
+            .prepare_existing_agent(&fixture.agent_id)
+            .expect("subsequent generation");
+        assert_rejected_without_running(&fixture.lease);
+    }
 }
 
 /// Reserved and queued Agent generations are not physically Prepared. Finishing

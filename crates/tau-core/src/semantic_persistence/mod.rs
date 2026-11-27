@@ -22,9 +22,9 @@ pub(crate) use journal_provenance::admit_read_only_agent_journal;
 #[cfg(any(test, feature = "test-persistence"))]
 pub use owner::DurabilityBarrierOutcome;
 pub use owner::{
-    PersistenceAdmissionError, PersistenceCapacityLimit, PersistenceCapacityPressure,
-    PersistenceFailure, PersistenceFailureKind, PersistenceOperationalStatus, PersistenceUsage,
-    SemanticPersistenceOwner,
+    PendingAgentRelease, PersistenceAdmissionError, PersistenceCapacityLimit,
+    PersistenceCapacityPressure, PersistenceFailure, PersistenceFailureKind,
+    PersistenceOperationalStatus, PersistenceUsage, ReleasedAgent, SemanticPersistenceOwner,
 };
 pub(crate) use owner::{RetentionCharge, StagedFrame};
 pub use preparation::{

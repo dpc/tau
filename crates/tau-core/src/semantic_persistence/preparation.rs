@@ -129,6 +129,8 @@ pub(crate) enum WorkerCommand {
     },
     /// Releases exact generations after all earlier authoritative frames.
     Release {
+        /// First FIFO token excluded from a single live agent's drain.
+        exclusive_cut: Option<FrameAdmissionToken>,
         /// Timer shutdown cut, only on explicit orderly session teardown.
         timer_stop: Option<tau_proto::UnixMicros>,
         /// Exact capabilities to release together.

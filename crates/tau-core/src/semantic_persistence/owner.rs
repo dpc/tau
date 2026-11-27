@@ -25,6 +25,110 @@ use super::worker::{
 
 static NEXT_OWNER_EPOCH: AtomicU64 = AtomicU64::new(1);
 
+/// One agent's pending drain. If its completion is lost, final shutdown can
+/// adopt the store's original lease without inferring that it unlocked.
+#[must_use]
+pub struct PendingAgentRelease {
+    /// Exact store generation selected at the admission cut.
+    lease: PersistenceLease,
+    /// Worker drain shared with the synchronous lifecycle operations.
+    drain: PendingStreamRelease,
+}
+
+impl PendingAgentRelease {
+    /// Waits off-loop for physical release. Registry ownership stays with the
+    /// store until it consumes the proof or adopts the generation at shutdown.
+    pub fn wait(self) -> Result<ReleasedAgent, PersistenceAdmissionError> {
+        self.drain.wait()?;
+        Ok(ReleasedAgent(self.lease))
+    }
+}
+
+/// Evidence that the persistence worker released one exact agent generation.
+pub struct ReleasedAgent(pub(crate) PersistenceLease);
+
+impl ReleasedAgent {
+    /// Dispose of the reserved identity only at the matching store handoff.
+    pub(crate) fn finalize(&self) -> Result<(), PersistenceAdmissionError> {
+        let identity = &self.0.identity;
+        let shared = identity
+            .shared
+            .upgrade()
+            .ok_or(PersistenceAdmissionError::Unavailable)?;
+        finalize_released(&shared, std::slice::from_ref(identity), true)
+    }
+}
+
+#[derive(Eq, PartialEq)]
+enum ReleaseMode {
+    Ordinary,
+    Shutdown,
+    Maintenance,
+    AgentRetirement,
+}
+
+struct PendingStreamRelease {
+    /// Registry that owns these exact closing generations.
+    shared: Arc<Shared>,
+    /// Only the filesystem worker can certify successful drain.
+    receive: mpsc::Receiver<Result<(), PersistenceAdmissionError>>,
+    /// Original deadline, including time spent in the command queue.
+    deadline: Instant,
+    /// Complete set closed in one admission cut.
+    identities: Vec<Arc<LeaseIdentity>>,
+    /// Maintenance retains released identities until its claim finishes.
+    finalize: bool,
+}
+
+impl PendingStreamRelease {
+    /// Waits off-loop for the original deadline and finalizes only a proven
+    /// release.
+    fn wait(self) -> Result<(), PersistenceAdmissionError> {
+        self.receive
+            .recv_timeout(self.deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| {
+                PersistenceAdmissionError::Lifecycle("release deadline elapsed".to_owned())
+            })??;
+        if self.finalize {
+            finalize_released(&self.shared, &self.identities, false)?;
+        }
+        Ok(())
+    }
+}
+
+fn finalize_released(
+    shared: &Shared,
+    identities: &[Arc<LeaseIdentity>],
+    individual: bool,
+) -> Result<(), PersistenceAdmissionError> {
+    let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    for identity in identities {
+        state
+            .streams
+            .get(&identity.stream)
+            .filter(|stream| {
+                stream.generation == identity.generation
+                    && stream.lifecycle == StreamLifecycle::Released
+                    && stream.individual_retirement == individual
+            })
+            .ok_or(PersistenceAdmissionError::StaleLease)?;
+    }
+    for identity in identities {
+        let registered = state
+            .streams
+            .remove(&identity.stream)
+            .expect("finalized release was prevalidated");
+        state.ledger.streams -= 1;
+        state.ledger.bytes = state
+            .ledger
+            .bytes
+            .checked_sub(registered.registry_charge)
+            .expect("final release charge exists");
+    }
+    report_capacity_recovered(shared, &mut state);
+    Ok(())
+}
+
 /// Positive owner-local FIFO identity assigned to one admitted frame.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct FrameAdmissionToken(u64);
@@ -709,6 +813,9 @@ pub(crate) struct ResourceLedger {
 }
 
 pub(crate) struct RegisteredStream {
+    /// Reserved for store handoff or adoption by final shutdown after live
+    /// retirement.
+    pub(super) individual_retirement: bool,
     /// Admitted producer folds whose staging and exclusive projection are live.
     pub(super) active_folds: usize,
     /// Weak physical Agent lock and scoped off-loop custody count.
@@ -1529,18 +1636,21 @@ impl SemanticPersistenceOwner {
         leases: &[PersistenceLease],
         timeout: Duration,
     ) -> Result<(), PersistenceAdmissionError> {
-        self.release_impl(leases, timeout, true, None)
+        self.begin_release(leases, timeout, ReleaseMode::Ordinary, None)?
+            .wait()
     }
 
     /// Release the session's streams, recording an optional clean timer cut
-    /// before the ordinary session lock is dropped.
+    /// before the ordinary session lock is dropped. This also takes ownership
+    /// of any exact individual agent retirements not handed back to the store.
     pub fn release_at_session_shutdown(
         &self,
         leases: &[PersistenceLease],
         timeout: Duration,
         timer_stop: Option<tau_proto::UnixMicros>,
     ) -> Result<(), PersistenceAdmissionError> {
-        self.release_impl(leases, timeout, true, timer_stop)
+        self.begin_release(leases, timeout, ReleaseMode::Shutdown, timer_stop)?
+            .wait()
     }
 
     /// Releases handles and debts while retaining exact leases for maintenance.
@@ -1549,16 +1659,38 @@ impl SemanticPersistenceOwner {
         leases: &[PersistenceLease],
         timeout: Duration,
     ) -> Result<(), PersistenceAdmissionError> {
-        self.release_impl(leases, timeout, false, None)
+        self.begin_release(leases, timeout, ReleaseMode::Maintenance, None)?
+            .wait()
     }
 
-    fn release_impl(
+    /// Closes admission for one exact agent generation and schedules its drain.
+    /// The caller can transfer the returned completion to a lifecycle worker.
+    pub fn begin_agent_release(
+        &self,
+        lease: &PersistenceLease,
+        timeout: Duration,
+    ) -> Result<PendingAgentRelease, PersistenceAdmissionError> {
+        if !matches!(lease.stream(), StreamIdentity::Agent(_)) {
+            return Err(PersistenceAdmissionError::StaleLease);
+        }
+        Ok(PendingAgentRelease {
+            lease: lease.clone(),
+            drain: self.begin_release(
+                std::slice::from_ref(lease),
+                timeout,
+                ReleaseMode::AgentRetirement,
+                None,
+            )?,
+        })
+    }
+
+    fn begin_release(
         &self,
         leases: &[PersistenceLease],
         timeout: Duration,
-        finalize: bool,
+        mode: ReleaseMode,
         timer_stop: Option<tau_proto::UnixMicros>,
-    ) -> Result<(), PersistenceAdmissionError> {
+    ) -> Result<PendingStreamRelease, PersistenceAdmissionError> {
         let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
             PersistenceAdmissionError::Lifecycle("release deadline overflow".to_owned())
         })?;
@@ -1567,6 +1699,7 @@ impl SemanticPersistenceOwner {
             .map(|lease| Arc::clone(&lease.identity))
             .collect();
         ensure_unique_identities(&identities)?;
+        let (reply, receive) = mpsc::sync_channel(1);
         {
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             for identity in &identities {
@@ -1580,14 +1713,22 @@ impl SemanticPersistenceOwner {
                     .get(&identity.stream)
                     .filter(|stream| stream.generation == identity.generation)
                     .ok_or(PersistenceAdmissionError::StaleLease)?;
-                if !matches!(
-                    registered.lifecycle,
-                    StreamLifecycle::ReservedNewAgent
-                        | StreamLifecycle::CreationQueued
-                        | StreamLifecycle::Prepared
-                        | StreamLifecycle::Poisoned
-                        | StreamLifecycle::CreationFailed
-                ) {
+                let adopt = mode == ReleaseMode::Shutdown
+                    && registered.individual_retirement
+                    && matches!(
+                        registered.lifecycle,
+                        StreamLifecycle::Closing | StreamLifecycle::Released
+                    );
+                if !adopt
+                    && !matches!(
+                        registered.lifecycle,
+                        StreamLifecycle::ReservedNewAgent
+                            | StreamLifecycle::CreationQueued
+                            | StreamLifecycle::Prepared
+                            | StreamLifecycle::Poisoned
+                            | StreamLifecycle::CreationFailed
+                    )
+                {
                     return Err(PersistenceAdmissionError::StaleLease);
                 }
             }
@@ -1597,12 +1738,12 @@ impl SemanticPersistenceOwner {
                     .get_mut(&identity.stream)
                     .expect("release set was prevalidated");
                 registered.lifecycle = StreamLifecycle::Closing;
+                registered.individual_retirement = mode == ReleaseMode::AgentRetirement;
             }
-        }
-        let (reply, receive) = mpsc::sync_channel(1);
-        {
-            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            let exclusive_cut =
+                (mode == ReleaseMode::AgentRetirement).then_some(state.next_frame_token);
             state.commands.push_back(WorkerCommand::Release {
+                exclusive_cut,
                 timer_stop,
                 identities: identities.clone(),
                 deadline,
@@ -1610,39 +1751,13 @@ impl SemanticPersistenceOwner {
             });
         }
         self.shared.wake.notify_one();
-        receive
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| {
-                PersistenceAdmissionError::Lifecycle("release deadline elapsed".to_owned())
-            })??;
-        if finalize {
-            let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            for identity in &identities {
-                let registered = state
-                    .streams
-                    .get(&identity.stream)
-                    .filter(|stream| {
-                        stream.generation == identity.generation
-                            && stream.lifecycle == StreamLifecycle::Released
-                    })
-                    .ok_or(PersistenceAdmissionError::StaleLease)?;
-                let _ = registered;
-            }
-            for identity in &identities {
-                let registered = state
-                    .streams
-                    .remove(&identity.stream)
-                    .expect("finalized release was prevalidated");
-                state.ledger.streams -= 1;
-                state.ledger.bytes = state
-                    .ledger
-                    .bytes
-                    .checked_sub(registered.registry_charge)
-                    .expect("final release charge exists");
-            }
-            report_capacity_recovered(&self.shared, &mut state);
-        }
-        Ok(())
+        Ok(PendingStreamRelease {
+            shared: Arc::clone(&self.shared),
+            receive,
+            deadline,
+            identities,
+            finalize: matches!(mode, ReleaseMode::Ordinary | ReleaseMode::Shutdown),
+        })
     }
 
     /// Claims read-only maintenance only after successful worker release.
@@ -1668,6 +1783,7 @@ impl SemanticPersistenceOwner {
                 .filter(|stream| {
                     stream.generation == lease.identity.generation
                         && stream.lifecycle == StreamLifecycle::Released
+                        && !stream.individual_retirement
                 })
                 .ok_or(PersistenceAdmissionError::StaleLease)?;
             let _ = registered;
@@ -1800,6 +1916,7 @@ impl SemanticPersistenceOwner {
         state.streams.insert(
             stream.clone(),
             RegisteredStream {
+                individual_retirement: false,
                 active_folds: 0,
                 agent_io: Default::default(),
                 readable_agent: None,

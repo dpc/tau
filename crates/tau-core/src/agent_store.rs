@@ -11,6 +11,8 @@
 mod agent_history;
 mod history_cache;
 mod loaded_tool_call_ids;
+mod preparation;
+mod retirement;
 mod snapshot;
 
 use std::collections::{HashMap, HashSet};
@@ -30,6 +32,8 @@ use agent_history::AgentHistory;
 use fs2::FileExt;
 pub use history_cache::PrefetchedAgentHistory;
 use loaded_tool_call_ids::LoadedToolCallIds;
+pub use preparation::{AgentPreparation, RecoveredAgent};
+use retirement::RetiredAgentFacts;
 use serde::Deserialize;
 pub use snapshot::{
     AgentJournalLocks, AgentJournalReader, AgentJournalSnapshot, read_agent_creation_record,
@@ -433,7 +437,7 @@ pub struct AgentStore {
     /// Trees for read-only inspection, memory-only agents, and not-yet-prepared
     /// fixtures. Prepared durable trees belong only to `managed_projections`.
     agents: HashMap<AgentId, AgentTree>,
-    /// Exact non-persisted tool-call identities in the currently loaded trees.
+    /// Exact non-persisted tool-call identities from loaded and retired trees.
     loaded_tool_call_ids: LoadedToolCallIds,
     /// Agents whose validated stream begins with their immutable creation fact.
     created_agents: HashSet<AgentId>,
@@ -450,6 +454,8 @@ pub struct AgentStore {
     /// Atomic per-agent fold, summary, records, and encoded-charge projection
     /// for managed streams.
     managed_projections: HashMap<AgentId, ManagedAgentProjection>,
+    /// Immutable historical facts, with no tree or write authority.
+    retired_agents: HashMap<AgentId, RetiredAgentFacts>,
 }
 
 /// Exclusive live projection advanced after admitting one managed agent frame.
@@ -629,6 +635,7 @@ impl AgentStore {
             persistence_owner: None,
             persistence_leases: HashMap::new(),
             managed_projections: HashMap::new(),
+            retired_agents: HashMap::new(),
         }
     }
 
@@ -683,6 +690,7 @@ impl AgentStore {
             persistence_owner: None,
             persistence_leases: HashMap::new(),
             managed_projections: HashMap::new(),
+            retired_agents: HashMap::new(),
         }
     }
 
@@ -711,6 +719,7 @@ impl AgentStore {
             persistence_owner: Some(owner),
             persistence_leases: HashMap::new(),
             managed_projections: HashMap::new(),
+            retired_agents: HashMap::new(),
         })
     }
 
@@ -766,7 +775,8 @@ impl AgentStore {
     ) -> Result<PersistenceLease, AgentStoreError> {
         let agent_id = parse_agent_id_for_store(agent_id)?;
         let live_path = self.agent_dir(agent_id.as_str());
-        if agent_path_reserves_id(&live_path)
+        if self.retired_agents.contains_key(&agent_id)
+            || agent_path_reserves_id(&live_path)
             || path_reserves_id(&retired_agent_tombstone(&self.agents_dir, &agent_id))
         {
             return Err(AgentStoreError::PersistenceConflict {
@@ -796,47 +806,8 @@ impl AgentStore {
         if self.persistence_leases.contains_key(&agent_id) {
             return Ok(());
         }
-        let owner =
-            self.persistence_owner
-                .as_ref()
-                .cloned()
-                .ok_or(AgentStoreError::Persistence(
-                    PersistenceAdmissionError::Unavailable,
-                ))?;
-        let prepared = owner
-            .prepare_existing_agent(
-                agent_id.clone(),
-                self.agent_dir(agent_id.as_str()).join("events.cbor"),
-            )
-            .map_err(AgentStoreError::Persistence)?;
-        let tree = AgentTree::try_from_events(agent_id.clone(), &prepared.events)
-            .map_err(|source| AgentStoreError::InvalidEvent { source })?;
-        let mut summary = AgentSummary::default();
-        for record in &prepared.events {
-            summary.apply(record);
-        }
-        if records_begin_with_creation(&agent_id, &prepared.events) {
-            self.created_agents.insert(agent_id.clone());
-        }
-        self.summaries.insert(agent_id.clone(), summary.clone());
-        // Preparation transfers any fixture inspection tree to the managed
-        // projection; keeping a second tree would retain stale recovered
-        // history.
-        self.agents.remove(&agent_id);
-        self.persistence_leases
-            .insert(agent_id.clone(), prepared.lease);
-        self.managed_projections.insert(
-            agent_id.clone(),
-            ManagedAgentProjection::from_replay(tree, summary, prepared.events),
-        );
-        self.loaded_tool_call_ids.extend_nodes(
-            self.managed_projections
-                .get(&agent_id)
-                .expect("prepared projection was installed")
-                .tree
-                .nodes(),
-        );
-        Ok(())
+        let recovered = self.existing_agent_preparation(&agent_id)?.recover()?;
+        self.install_recovered_agent(recovered)
     }
 
     /// Releases every managed agent generation before shutdown.
@@ -848,15 +819,12 @@ impl AgentStore {
             return Ok(());
         };
         let leases: Vec<_> = self.persistence_leases.values().cloned().collect();
-        if leases.is_empty() {
-            return Ok(());
+        if !leases.is_empty() {
+            owner
+                .release_at_session_shutdown(&leases, timeout, None)
+                .map_err(AgentStoreError::Persistence)?;
         }
-        owner
-            .release(&leases, timeout)
-            .map_err(AgentStoreError::Persistence)?;
-        self.persistence_leases.clear();
-        self.managed_projections.clear();
-        self.rebuild_loaded_tool_call_ids();
+        self.finish_managed_release();
         Ok(())
     }
 
@@ -883,6 +851,8 @@ impl AgentStore {
     pub fn finish_managed_release(&mut self) {
         self.persistence_leases.clear();
         self.managed_projections.clear();
+        self.retired_agents.clear();
+        self.loaded_tool_call_ids.clear_retired();
         self.rebuild_loaded_tool_call_ids();
     }
 
@@ -921,6 +891,7 @@ impl AgentStore {
         for agent_id in included {
             self.persistence_leases.remove(&agent_id);
             self.managed_projections.remove(&agent_id);
+            self.retired_agents.remove(&agent_id);
         }
         self.rebuild_loaded_tool_call_ids();
         finish.map_err(AgentStoreError::Persistence)?;
@@ -937,7 +908,10 @@ impl AgentStore {
         let Ok(aid) = AgentId::parse(agent_id) else {
             return false;
         };
-        if self.managed_projections.contains_key(&aid) || self.agents.contains_key(&aid) {
+        if self.managed_projections.contains_key(&aid)
+            || self.retired_agents.contains_key(&aid)
+            || self.agents.contains_key(&aid)
+        {
             return true;
         }
         if self.ephemeral_agents.contains(&aid) {
@@ -978,6 +952,9 @@ impl AgentStore {
                     records_begin_with_creation(agent_id, std::slice::from_ref(record))
                 });
         }
+        if let Some(facts) = self.retired_agents.get(agent_id) {
+            return facts.creation_record.is_some();
+        }
         if self.created_agents.contains(agent_id) {
             return true;
         }
@@ -1004,9 +981,10 @@ impl AgentStore {
     pub fn mark_agent_ephemeral(&mut self, agent_id: &str) -> Result<(), AgentStoreError> {
         let aid = parse_agent_id_for_store(agent_id)?;
         let agent_dir = self.agent_dir(agent_id);
-        if self.default_persistence.is_durable()
-            && (agent_path_reserves_id(&agent_dir)
-                || path_reserves_id(&retired_agent_tombstone(&self.agents_dir, &aid)))
+        if self.retired_agents.contains_key(&aid)
+            || (self.default_persistence.is_durable()
+                && (agent_path_reserves_id(&agent_dir)
+                    || path_reserves_id(&retired_agent_tombstone(&self.agents_dir, &aid))))
         {
             return Err(AgentStoreError::PersistenceConflict {
                 agent_id: aid,
@@ -1038,6 +1016,8 @@ impl AgentStore {
     pub fn loaded_agent_creation_record(&self, agent_id: &AgentId) -> Option<&PersistedAgentEvent> {
         let record = if let Some(projection) = self.managed_projections.get(agent_id) {
             projection.history.first_record.as_ref()
+        } else if let Some(facts) = self.retired_agents.get(agent_id) {
+            facts.creation_record.as_ref()
         } else {
             self.ephemeral_events
                 .get(agent_id)
@@ -1165,11 +1145,27 @@ impl AgentStore {
             max_record_bytes,
             remaining_bytes,
         } = budget;
-        if let Some(projection) = self.managed_projections.get(agent_id) {
-            let Some(record) = projection.history.first_record.as_ref() else {
+        let retained = self
+            .managed_projections
+            .get(agent_id)
+            .map(|projection| {
+                (
+                    projection.history.first_record.as_ref(),
+                    projection.tree.display_name(),
+                )
+            })
+            .or_else(|| {
+                self.retired_agents.get(agent_id).map(|facts| {
+                    (
+                        facts.creation_record.as_ref(),
+                        facts.display_name.as_deref(),
+                    )
+                })
+            });
+        if let Some((record, display_name)) = retained {
+            let Some(record) = record else {
                 return Ok(AgentCreationFacts::Missing);
             };
-            let display_name = projection.tree.display_name();
             let Some(record_bytes) = encoded_size_with_limit(record, max_record_bytes) else {
                 return Ok(AgentCreationFacts::Unreadable { bytes_read: 0 });
             };
@@ -1815,6 +1811,9 @@ impl AgentStore {
         {
             return Ok(projection.history.first_started_role.clone());
         }
+        if let Some(facts) = self.retired_agents.get(&parsed_agent_id) {
+            return Ok(facts.first_started_role.clone());
+        }
         self.agent_events(agent_id).map(|events| {
             events.into_iter().find_map(|record| {
                 let Event::AgentStarted(started) = record.event else {
@@ -1936,7 +1935,8 @@ impl AgentStore {
         }
     }
 
-    /// Returns the exact provider-visible tool-call identities in loaded trees.
+    /// Returns the exact provider-visible tool-call identities reserved by
+    /// loaded and retired trees.
     ///
     /// This runtime-only projection is seeded by replay and updated by the same
     /// accepted folds as [`Self::agents`].

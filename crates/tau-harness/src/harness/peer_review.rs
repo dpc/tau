@@ -190,14 +190,16 @@ impl Harness {
         if notice.is_some_and(|notice| notice.len() > 64 * 1024) {
             return Err("review notice exceeds 64 KiB".to_owned());
         }
-        let Some(worker) = self.session_runtime.agent_store.agent(local.as_str()) else {
-            return Err(
+        let already_delivered = self
+            .session_runtime
+            .agent_store
+            .worker_peer_review_receipt(&local, &source)
+            .ok_or_else(|| {
                 "reviewed worker history is unavailable; load the original worker before retrying"
-                    .to_owned(),
-            );
-        };
+                    .to_owned()
+            })?;
         if matches!(action, Action::Reject { .. })
-            && (worker.has_peer_review_receipt(&source) || tree.peer_review_sent(&source).is_some())
+            && (already_delivered || tree.peer_review_sent(&source).is_some())
         {
             return Err("a delivered or remotely accepted message cannot be rejected".to_owned());
         }
@@ -505,10 +507,10 @@ impl Harness {
             .expect("live review")
             .clone();
         let local = self.reviewed_local_agent(source)?;
-        let worker = self
+        let notice_delivered = self
             .session_runtime
             .agent_store
-            .agent(local.as_str())
+            .worker_peer_review_notice(&local, source)
             .ok_or_else(|| "original worker history must be loaded before retrying".to_owned())?;
         let notice = match &pending.action {
             Action::Approve { notice, .. } => notice.as_deref(),
@@ -516,7 +518,7 @@ impl Harness {
             Action::Sent { .. } => unreachable!(),
         };
         if let Some(notice) = notice
-            && !worker.has_peer_review_notice(source)
+            && !notice_delivered
         {
             return self.publish_review_notice(source, &local, notice);
         }

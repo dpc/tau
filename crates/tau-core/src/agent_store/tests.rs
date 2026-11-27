@@ -526,6 +526,77 @@ fn managed_history_cache_rejects_stale_completion_and_missing_suffix() {
     );
 }
 
+/// An off-loop completion must install only in its own store and generation,
+/// and must retain the original creation and replay facts.
+#[test]
+fn existing_agent_recovery_handoff_keeps_exact_ownership_and_history() {
+    let temp = tempfile::tempdir().expect("temporary root");
+    let agent_id = AgentId::parse("off-loop-recovery").expect("agent id");
+    let owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner"));
+    let mut store = AgentStore::open_managed(temp.path(), owner.clone()).expect("store");
+    store.reserve_new_agent(agent_id.as_str()).expect("reserve");
+    store
+        .append_agent_event(agent_id.as_str(), None, started_event(&agent_id))
+        .expect("creation");
+    store
+        .append_agent_event(
+            agent_id.as_str(),
+            None,
+            display_name_event(&agent_id, "recovered"),
+        )
+        .expect("name");
+    let original = store.agent_events(agent_id.as_str()).expect("live history");
+    let request = store
+        .existing_agent_preparation(&agent_id)
+        .expect("capture while the old lease is still active");
+    let timeout = Duration::from_secs(2);
+    store
+        .release_managed_agents(timeout)
+        .expect("release old lease");
+
+    let recovered = std::thread::spawn(move || request.recover())
+        .join()
+        .expect("worker joined")
+        .expect("recovered old journal");
+    assert_eq!(
+        recovered.creation_observation_id(),
+        Some(original[0].observation_id)
+    );
+    assert!(!store.has_managed_persistence_lease(&agent_id));
+    let cleanup = recovered.lease().clone();
+    let other_owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner"));
+    let mut other = AgentStore::open_managed(temp.path(), other_owner).expect("other store");
+    assert!(matches!(
+        other.install_recovered_agent(recovered),
+        Err(AgentStoreError::Persistence(
+            PersistenceAdmissionError::StaleLease
+        ))
+    ));
+    assert!(!other.has_managed_persistence_lease(&agent_id));
+    owner
+        .release(&[cleanup], timeout)
+        .expect("release rejected handoff");
+
+    let recovered = store
+        .existing_agent_preparation(&agent_id)
+        .expect("capture again")
+        .recover()
+        .expect("prepare new generation");
+    store.install_recovered_agent(recovered).expect("install");
+    assert_eq!(
+        store.agent_events(agent_id.as_str()).expect("history"),
+        original
+    );
+    assert_eq!(
+        store.loaded_agent_creation_record(&agent_id),
+        original.first()
+    );
+    assert_eq!(
+        store.agent(agent_id.as_str()).expect("tree").display_name(),
+        Some("recovered")
+    );
+}
+
 /// Exact facts survive disposal of replay records and retain the first tool
 /// declaration, including its item position, instead of recovery's last winner.
 #[test]
@@ -1442,6 +1513,172 @@ fn restored_managed_snapshot_leaves_no_stale_loaded_tree() {
     assert!(store.agent(agent_id.as_str()).is_none());
     assert!(store.agents().is_empty());
     assert!(!store.agents.contains_key(&agent_id));
+}
+
+/// Explicit release keeps exact warm reads without exposing the folded tree.
+/// The old capability cannot retire a newly prepared generation.
+#[test]
+fn individually_released_agent_keeps_only_historical_reads() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let agent_id = AgentId::parse("released-worker").expect("agent id");
+    let mut store = AgentStore::open_fixture(temp.path()).expect("store");
+    store
+        .append_agent_event(agent_id.as_str(), None, started_event(&agent_id))
+        .expect("creation");
+    store
+        .append_agent_event(
+            agent_id.as_str(),
+            None,
+            Event::AgentDisplayNameSet(tau_proto::AgentDisplayNameSet {
+                agent_id: agent_id.clone(),
+                display_name: "Latest worker name".to_owned(),
+            }),
+        )
+        .expect("name");
+    let main_id: AgentId = "review-main".parse().expect("main");
+    let source = tau_proto::PeerMessageReviewReference {
+        main_agent_id: main_id.clone(),
+        durable_event_seq: 3,
+    };
+    for (message_id, sender, sender_session_id, peer_review) in [
+        (
+            "guidance",
+            main_id,
+            None,
+            tau_proto::PeerMessageReview::Notice {
+                source: source.clone(),
+                allow: None,
+            },
+        ),
+        (
+            "original",
+            "review-sender".parse().expect("sender"),
+            Some("review-session".parse().expect("session")),
+            tau_proto::PeerMessageReview::Released {
+                source: source.clone(),
+            },
+        ),
+    ] {
+        store
+            .append_agent_event(
+                agent_id.as_str(),
+                None,
+                Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                    delivery_delay: None,
+                    message_id: message_id.parse().expect("message id"),
+                    sender_id: sender,
+                    sender_session_id,
+                    cli_origin: None,
+                    recipient_id: agent_id.clone(),
+                    kind: tau_proto::AgentMessageKind::Message,
+                    watch_provider_status: None,
+                    watch_work_status: None,
+                    watch_long_wait: None,
+                    watch_lifecycle: None,
+                    sender_notice: None,
+                    recipient_notice: None,
+                    peer_review: Some(peer_review),
+                    message: "message".to_owned().into(),
+                }),
+            )
+            .expect("worker receipt");
+    }
+    let Event::ProviderResponseFinished(mut response) =
+        history_response(&agent_id, "review-worker-tool-call")
+    else {
+        unreachable!("response fixture")
+    };
+    response.output_items.truncate(2);
+    store
+        .append_agent_event(
+            agent_id.as_str(),
+            None,
+            Event::ProviderResponseFinished(response),
+        )
+        .expect("tool declaration");
+    let tool_id = tau_proto::ToolCallId::new("repeated-call");
+    assert!(store.loaded_tool_call_ids().contains(&tool_id));
+    let creation = store.loaded_agent_creation_record(&agent_id).cloned();
+    assert!(creation.is_some());
+    let budget = facts_budget(256 * 1024, 256 * 1024);
+    let facts = store
+        .agent_creation_facts(&agent_id, budget)
+        .expect("facts");
+    let role = store.agent_started_role(agent_id.as_str()).expect("role");
+    let lease = store.managed_persistence_lease(&agent_id).expect("lease");
+    let released = store
+        .persistence_owner
+        .as_ref()
+        .expect("owner")
+        .begin_agent_release(&lease, Duration::from_secs(2))
+        .expect("begin release")
+        .wait()
+        .expect("release");
+    store.finish_released_agent(&released).expect("retire");
+
+    let journal = store.agent_dir(agent_id.as_str()).join("events.cbor");
+    let moved = journal.with_extension("hidden");
+    fs::rename(&journal, &moved).expect("hide journal from warm reads");
+    assert!(store.agent_id_is_reserved(agent_id.as_str()));
+    assert!(store.agent_has_committed_identity(&agent_id));
+    assert!(!store.has_managed_persistence_lease(&agent_id));
+    store.rebuild_loaded_tool_call_ids();
+    assert!(store.loaded_tool_call_ids().contains(&tool_id));
+    assert!(store.agent(agent_id.as_str()).is_none());
+    assert!(store.agents().is_empty());
+    assert_eq!(
+        store.loaded_agent_creation_record(&agent_id),
+        creation.as_ref()
+    );
+    assert_eq!(store.agent_creation_facts(&agent_id, budget), Ok(facts));
+    assert_eq!(
+        store.agent_creation_facts(&agent_id, facts_budget(256 * 1024, 1)),
+        Err(AgentCreationFactsBudgetExceeded)
+    );
+    assert_eq!(
+        store
+            .agent_started_role(agent_id.as_str())
+            .expect("warm role"),
+        role
+    );
+    assert_eq!(
+        store.worker_peer_review_receipt(&agent_id, &source),
+        Some(true)
+    );
+    assert_eq!(
+        store.worker_peer_review_notice(&agent_id, &source),
+        Some(true)
+    );
+    let different_occurrence = tau_proto::PeerMessageReviewReference {
+        durable_event_seq: 4,
+        ..source.clone()
+    };
+    assert_eq!(
+        store.worker_peer_review_receipt(&agent_id, &different_occurrence),
+        Some(false)
+    );
+    assert_eq!(
+        store.worker_peer_review_notice(&agent_id, &different_occurrence),
+        Some(false)
+    );
+
+    fs::rename(moved, journal).expect("restore journal");
+    store
+        .prepare_existing_agent(agent_id.as_str())
+        .expect("prepare again");
+    assert!(matches!(
+        store.finish_released_agent(&released),
+        Err(AgentStoreError::Persistence(
+            PersistenceAdmissionError::StaleLease
+        ))
+    ));
+    assert!(store.has_managed_persistence_lease(&agent_id));
+    assert!(store.agent(agent_id.as_str()).is_some());
+    store
+        .release_managed_agents(Duration::from_secs(2))
+        .expect("shutdown");
+    assert_eq!(store.worker_peer_review_receipt(&agent_id, &source), None);
+    assert_eq!(store.worker_peer_review_notice(&agent_id, &source), None);
 }
 
 /// A present managed projection without a creation event returns no role and

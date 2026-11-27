@@ -40,15 +40,15 @@ impl Harness {
             .and_then(|tree| tree.peer_review_source(&source))
             .ok_or_else(|| "reference does not identify a retained peer review".to_owned())?;
         let recipient = &received.recipient_id;
-        let worker = self
+        let already_delivered = self
             .session_runtime
             .agent_store
-            .agent(recipient.as_str())
+            .worker_peer_review_receipt(recipient, &source)
             .ok_or_else(|| {
                 "reviewed worker history is unavailable; load the original worker before retrying"
                     .to_owned()
             })?;
-        if worker.has_peer_review_receipt(&source) {
+        if already_delivered {
             return Ok(true);
         }
         if !self.review_continuation_is_live(&source) {
