@@ -37,6 +37,8 @@ impl std::fmt::LowerHex for SessionGeneration {
 
 /// Harness storage plus the active session's binding and lifecycle state.
 pub(crate) struct SessionRuntimeState {
+    /// Exact writer lifecycle for durably unloaded local agents.
+    pub(super) retired_storage: super::retired_agent_storage::RetiredAgentStorage,
     /// Pending bounded history reads and their accepted-suffix ownership.
     pub(crate) history: super::history_runtime::HistoryRuntime,
     /// Unique lifecycle owner for every durable semantic stream.

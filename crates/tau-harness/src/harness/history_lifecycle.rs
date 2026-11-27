@@ -1,5 +1,7 @@
 //! Independent lifecycle owners of full accepted-record residency.
 
+use std::sync::Arc;
+
 use super::history_runtime::HistoryOperation;
 use super::start_coordinator::StartPhase;
 use super::*;
@@ -23,6 +25,8 @@ pub(super) struct HistoryLifecycle {
 
 /// Original load publication parameters retained across an off-loop cold read.
 pub(super) struct HistoryLoad {
+    /// Exact transient writer handoff, carried through read and publication.
+    pub(super) reload: Option<Arc<super::retired_agent_storage::ReloadTicket>>,
     /// Exact session, agent and initialization identity.
     pub(super) loaded: tau_proto::SessionAgentLoaded,
     /// Existing correlated start publication owner, when present.
@@ -120,6 +124,26 @@ impl Harness {
         self.evict_eligible_history();
     }
 
+    /// Roll back only the uncommitted load's independent history barriers.
+    pub(super) fn abandon_retired_history_load(
+        &mut self,
+        agent: &AgentId,
+        init: &tau_proto::AgentInitializationId,
+    ) {
+        self.cancel_exact_agent_history_load(agent, init);
+        let state = &mut self.session_runtime.history.lifecycle;
+        for pins in [
+            &mut state.loading,
+            &mut state.awaiting_load,
+            &mut state.discovering,
+        ] {
+            if pins.get(agent) == Some(init) {
+                pins.remove(agent);
+            }
+        }
+        self.evict_eligible_history();
+    }
+
     /// Teardown removes per-agent reasons, never the session startup reason.
     pub(super) fn retire_history_load(&mut self, agent: &AgentId) {
         self.cancel_agent_history_load(agent);
@@ -164,6 +188,7 @@ impl Harness {
                 self.record_history_error(error);
             }
         }
+        self.drive_retired_storage();
     }
 
     /// Submits a cold load after its discovery barrier exists; resident loads
@@ -187,6 +212,12 @@ impl Harness {
     /// Revalidates the exact pending initialization before publishing
     /// membership.
     pub(super) fn publish_history_ready_load(&mut self, load: HistoryLoad) {
+        if let Some(reload) = load.reload {
+            if self.reload_may_commit(&reload, &load.loaded) {
+                self.enqueue_retired_reload(reload, load.start_id);
+            }
+            return;
+        }
         if load.loaded.session_id != self.session_runtime.current_session_id
             || !self
                 .prompt_coordination
@@ -221,6 +252,12 @@ impl Harness {
     /// Read admission failures use the existing initialization/start failure
     /// lifecycle rather than allowing ungated dispatch or inventing a retry.
     pub(super) fn fail_history_load(&mut self, load: &HistoryLoad, message: &str) {
+        if load.reload.is_some() {
+            // Dropping the exact load ticket wakes its FIFO owner to reject the
+            // request, clean its pins, and drain the suffix.
+            self.emit_harness_failure(message);
+            return;
+        }
         if load.loaded.main {
             self.fail_ui_main_demands(message);
         }

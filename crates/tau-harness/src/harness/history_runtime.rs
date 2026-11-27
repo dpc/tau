@@ -678,8 +678,25 @@ impl Harness {
 
     /// Teardown cancels only the exact agent's load continuations.
     pub(super) fn cancel_agent_history_load(&mut self, agent: &tau_proto::AgentId) {
+        self.cancel_history_load_matching(agent, None);
+    }
+
+    /// Cancel the read owned by one abandoned handoff, not a replacement.
+    pub(super) fn cancel_exact_agent_history_load(
+        &mut self,
+        agent: &AgentId,
+        init: &tau_proto::AgentInitializationId,
+    ) {
+        self.cancel_history_load_matching(agent, Some(init));
+    }
+
+    fn cancel_history_load_matching(
+        &mut self,
+        agent: &AgentId,
+        init: Option<&tau_proto::AgentInitializationId>,
+    ) {
         self.session_runtime.history.pending.retain(|_, pending| {
-            if matches!(&pending.operation, HistoryOperation::Load(load) if &load.loaded.agent_id == agent) {
+            if matches!(&pending.operation, HistoryOperation::Load(load) if &load.loaded.agent_id == agent && init.is_none_or(|i| i == &load.loaded.agent_initialization_id)) {
                 pending.canceled.store(true, Ordering::Release);
                 false
             } else {

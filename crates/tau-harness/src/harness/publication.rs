@@ -1681,6 +1681,16 @@ impl Harness {
         event: Event,
         received_at: Instant,
     ) -> bool {
+        self.commit_message_fact_with_recorded_at(source, event, received_at, None)
+    }
+
+    fn commit_message_fact_with_recorded_at(
+        &mut self,
+        source: Option<&tau_proto::ConnectionId>,
+        event: Event,
+        received_at: Instant,
+        recorded_at: Option<tau_proto::UnixMicros>,
+    ) -> bool {
         debug_assert_eq!(event.name().category(), &tau_proto::EventCategory::Message);
         if let Some(delay) = event.delivery_delay()
             && delay != Duration::MAX
@@ -1689,7 +1699,7 @@ impl Harness {
             self.emit_harness_failure("source delivery delay exceeds the monotonic clock range");
             return false;
         }
-        let recorded_at = tau_proto::UnixMicros::now();
+        let recorded_at = recorded_at.unwrap_or_else(tau_proto::UnixMicros::now);
         let source_id = source.cloned();
         let persisted_agent = match self.persist_message_fact_record(source, &event, recorded_at) {
             Ok(outcome) => outcome,
@@ -2470,6 +2480,14 @@ impl Harness {
             mut prompt_acceptance,
             start: mut start_owner,
         } = owners;
+        if let Some(reload) = &peer_context.reload
+            && !matches!(&event, Event::SessionAgentLoaded(loaded) if self.reload_may_commit(reload, loaded))
+        {
+            if let Some(owner) = start_owner.take() {
+                self.reject_start_phase(owner, tau_proto::AgentStartFailure::Canceled);
+            }
+            return;
+        }
         if ui_interaction
             .as_ref()
             .is_some_and(|owner| !self.ui_interaction_is_current(owner, &event))
@@ -2512,10 +2530,11 @@ impl Harness {
         if event.message_agent_target().is_some() {
             // ast-grep-ignore: debug-assert-expression-must-not-mutate
             debug_assert!(persist, "canonical message facts must be durable");
-            self.commit_message_fact_at(
+            self.commit_message_fact_with_recorded_at(
                 source,
                 event,
                 peer_context.received_at.unwrap_or_else(Instant::now),
+                peer_context.recorded_at,
             );
             return;
         }
@@ -2667,7 +2686,9 @@ impl Harness {
         // Sampling the clock separately would let timing analyses
         // disagree with what live subscribers saw.
         let source_id = source.cloned();
-        let recorded_at = tau_proto::UnixMicros::now();
+        let recorded_at = peer_context
+            .recorded_at
+            .unwrap_or_else(tau_proto::UnixMicros::now);
         let persistence_source = match &event {
             // A configured peer's durable request must not retain its run-local
             // connection id. The stable configured publisher is the only
@@ -2815,6 +2836,7 @@ impl Harness {
                 );
                 if !rejected_failed_start_unload
                     && !rejected_operator_unload
+                    && peer_context.reload.is_none()
                     && semantic_event_router::session_membership_id_for_event(&event).is_some_and(
                         |session_id| session_id == self.session_runtime.current_session_id,
                     )
@@ -2920,6 +2942,9 @@ impl Harness {
         if let Event::SessionAgentLoaded(loaded) = &event
             && loaded.session_id == self.session_runtime.current_session_id
         {
+            if let Some(reload) = &peer_context.reload {
+                self.adopt_committed_reload(reload);
+            }
             self.agent_runtime
                 .agent_registry
                 .roster_loaded

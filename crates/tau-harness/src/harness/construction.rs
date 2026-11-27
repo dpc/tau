@@ -464,6 +464,7 @@ impl Harness {
                 publication: PublicationState::default(),
             },
             session_runtime: SessionRuntimeState {
+                retired_storage: Default::default(),
                 history: Default::default(),
                 persistence_owner,
                 state_dir: state_dir.clone(),
@@ -1165,6 +1166,7 @@ impl Harness {
                 publication: PublicationState::default(),
             },
             session_runtime: SessionRuntimeState {
+                retired_storage: Default::default(),
                 history: Default::default(),
                 persistence_owner: parts.persistence_owner,
                 state_dir: parts.state_dir,

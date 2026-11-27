@@ -597,6 +597,88 @@ fn existing_agent_recovery_handoff_keeps_exact_ownership_and_history() {
     );
 }
 
+/// A historical reopen must neither take a foreign writer's lock nor keep a
+/// replacement generation, even when its journal has a repairable tail.
+#[test]
+fn historical_agent_reopen_rejects_foreign_writer_and_replaced_creation() {
+    let temp = tempfile::tempdir().expect("temporary root");
+    let agent_id = AgentId::parse("historical-reopen").expect("agent id");
+    let first = tau_proto::ObservationId::from_bytes([1; 16]);
+    let replacement = tau_proto::ObservationId::from_bytes([2; 16]);
+    let timeout = Duration::from_secs(2);
+    let owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner"));
+    let mut store = AgentStore::open_managed(temp.path(), owner).expect("store");
+    let foreign_owner =
+        Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("foreign owner"));
+    let mut foreign = AgentStore::open_managed(temp.path(), foreign_owner.clone()).expect("store");
+    let start = |store: &mut AgentStore, observation_id| {
+        store.reserve_new_agent(agent_id.as_str()).expect("reserve");
+        store
+            .append_agent_event_at_with_observation_id(
+                agent_id.as_str(),
+                None,
+                AgentEventParent::InheritHead,
+                started_event(&agent_id),
+                UnixMicros::new(1),
+                observation_id,
+            )
+            .expect("creation");
+    };
+    let prepare = |store: &AgentStore, expected| {
+        store
+            .existing_agent_preparation(&agent_id)
+            .expect("capture")
+            .expect_creation(expected)
+    };
+    start(&mut store, first);
+    let historical = prepare(&store, first);
+    store
+        .release_managed_agents(timeout)
+        .expect("release old writer");
+    let directory = temp.path().join(agent_id.as_str());
+    fs::rename(&directory, temp.path().join("retired-generation")).expect("move old generation");
+
+    start(&mut foreign, replacement);
+    assert_eq!(
+        foreign_owner.wait_for_latest_durability_for_test(timeout),
+        crate::DurabilityBarrierOutcome::Durable
+    );
+    let journal = directory.join("events.cbor");
+    let intact = fs::read(&journal).expect("foreign journal");
+    assert!(matches!(
+        prepare(&store, replacement).recover(),
+        Err(AgentStoreError::Persistence(
+            PersistenceAdmissionError::Lifecycle(_)
+        ))
+    ));
+    assert!(agent_is_locked(temp.path(), agent_id.as_str()).expect("foreign writer still locked"));
+    assert_eq!(
+        fs::read(&journal).expect("unchanged foreign journal"),
+        intact
+    );
+    foreign
+        .release_managed_agents(timeout)
+        .expect("release foreign writer");
+
+    let mut torn = intact.clone();
+    torn.extend([0; 3]);
+    fs::write(&journal, &torn).expect("add torn tail");
+    assert!(matches!(
+        historical.recover(),
+        Err(AgentStoreError::Persistence(
+            PersistenceAdmissionError::Lifecycle(_)
+        ))
+    ));
+    assert!(!agent_is_locked(temp.path(), agent_id.as_str()).expect("rejected lock released"));
+    assert_eq!(fs::read(&journal).expect("untouched replacement"), torn);
+
+    let recovered = prepare(&store, replacement)
+        .recover()
+        .expect("independent prepare can reuse the registry slot and lock");
+    store.install_recovered_agent(recovered).expect("install");
+    assert_eq!(fs::read(&journal).expect("repaired replacement"), intact);
+}
+
 /// Exact facts survive disposal of replay records and retain the first tool
 /// declaration, including its item position, instead of recovery's last winner.
 #[test]
@@ -1614,6 +1696,14 @@ fn individually_released_agent_keeps_only_historical_reads() {
         .expect("begin release")
         .wait()
         .expect("release");
+    assert!(
+        store
+            .existing_agent_preparation(&agent_id)
+            .expect("request")
+            .recover()
+            .is_err(),
+        "the store handoff still owns this generation after physical unlock"
+    );
     store.finish_released_agent(&released).expect("retire");
 
     let journal = store.agent_dir(agent_id.as_str()).join("events.cbor");

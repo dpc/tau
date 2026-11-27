@@ -1491,6 +1491,7 @@ impl SemanticPersistenceOwner {
         &self,
         agent_id: tau_proto::AgentId,
         journal_path: PathBuf,
+        expected_creation: Option<tau_proto::ObservationId>,
     ) -> Result<PreparedAgentStream, PersistenceAdmissionError> {
         let lease = self.register(
             StreamIdentity::Agent(agent_id),
@@ -1503,8 +1504,11 @@ impl SemanticPersistenceOwner {
         let queued = {
             let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.available {
+                let exclusive_cut = expected_creation.map(|_| state.next_frame_token);
                 state.commands.push_back(WorkerCommand::PrepareAgent {
                     identity: Arc::clone(&lease.identity),
+                    expected_creation,
+                    exclusive_cut,
                     reply,
                 });
                 true
@@ -1869,11 +1873,9 @@ impl SemanticPersistenceOwner {
         if !state.available {
             return Err(PersistenceAdmissionError::Unavailable);
         }
-        if state
-            .streams
-            .get(&stream)
-            .is_some_and(|registered| registered.lifecycle == StreamLifecycle::Released)
-        {
+        if state.streams.get(&stream).is_some_and(|registered| {
+            registered.lifecycle == StreamLifecycle::Released && !registered.individual_retirement
+        }) {
             let released = state
                 .streams
                 .remove(&stream)

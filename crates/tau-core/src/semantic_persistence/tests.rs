@@ -690,6 +690,7 @@ fn worker_exit_unblocks_queued_preparations_and_releases_registrations() {
                     .prepare_existing_agent(
                         tau_proto::AgentId::parse("queued-agent").expect("agent id"),
                         agent_path,
+                        None,
                     )
                     .map(|_| ()),
             )
@@ -757,6 +758,7 @@ fn agent_preparation_rechecks_availability_after_registration() {
             .send(caller.prepare_existing_agent(
                 tau_proto::AgentId::parse("racing-agent").expect("agent id"),
                 path,
+                None,
             ))
             .expect("result receiver remains");
     });

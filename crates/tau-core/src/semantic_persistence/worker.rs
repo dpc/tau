@@ -348,7 +348,7 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
         if durability_barrier.is_none() {
             let command = {
                 let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                ready_release_command(&mut state, head.as_ref())
+                ready_lifecycle_command(&mut state, head.as_ref())
             };
             if let Some(command) = command {
                 process_command(
@@ -413,9 +413,9 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
         if !state.available && head.is_none() && state.frames.is_empty() {
             return;
         }
-        // A release and later frames can arrive together while the worker
-        // sleeps. Select at the same mutex cut as the next frame, too.
-        if let Some(command) = ready_release_command(&mut state, head.as_ref()) {
+        // A cut and later frames can arrive together while the worker sleeps.
+        // Select at the same mutex cut as the next frame, too.
+        if let Some(command) = ready_lifecycle_command(&mut state, head.as_ref()) {
             drop(state);
             process_command(
                 &shared,
@@ -533,10 +533,9 @@ pub(crate) fn worker_main(shared: Arc<Shared>) {
     }
 }
 
-/// A live retirement drains the FIFO prefix admitted at its cut, not every
-/// later frame other writers may continue accepting. Whole-session and
-/// maintenance releases retain the ordinary command ordering.
-fn ready_release_command(
+/// Live retirement and historical reopen drain the FIFO prefix queued at their
+/// cut, not frames other writers continue accepting after it.
+fn ready_lifecycle_command(
     state: &mut super::owner::AdmissionState,
     head: Option<&FrameJob>,
 ) -> Option<WorkerCommand> {
@@ -547,14 +546,59 @@ fn ready_release_command(
         return state
             .commands
             .iter()
-            .any(|c| matches!(c, WorkerCommand::Release { .. }))
+            .any(|c| {
+                matches!(
+                    c,
+                    WorkerCommand::Release { .. }
+                        | WorkerCommand::PrepareAgent {
+                            exclusive_cut: Some(_),
+                            ..
+                        }
+                )
+            })
             .then(|| state.commands.pop_front())
             .flatten();
     };
-    let index = state.commands.iter().position(|command| matches!(
-        command, WorkerCommand::Release { exclusive_cut: Some(cut), .. } if *cut <= first.admission_watermark
-    ))?;
+    let index = state
+        .commands
+        .iter()
+        .enumerate()
+        .find_map(|(index, command)| {
+            let ready = match command {
+                WorkerCommand::Release {
+                    exclusive_cut: Some(cut),
+                    ..
+                } => *cut <= first.admission_watermark,
+                WorkerCommand::PrepareAgent {
+                    identity,
+                    exclusive_cut: Some(cut),
+                    ..
+                } => {
+                    *cut <= first.admission_watermark
+                        && !state
+                            .commands
+                            .iter()
+                            .take(index)
+                            .any(|earlier| can_affect_agent_lock(earlier, &identity.stream))
+                }
+                _ => false,
+            };
+            ready.then_some(index)
+        })?;
     state.commands.remove(index)
+}
+
+/// Earlier session startup and release can acquire or drop preflight agent
+/// locks indirectly.
+fn can_affect_agent_lock(command: &WorkerCommand, agent: &StreamIdentity) -> bool {
+    match command {
+        WorkerCommand::PrepareAgent { identity, .. } => &identity.stream == agent,
+        WorkerCommand::PrepareSession { startup, .. } => startup.is_some(),
+        WorkerCommand::Release { identities, .. } => identities.iter().any(|identity| {
+            &identity.stream == agent || matches!(identity.stream, StreamIdentity::Session(_))
+        }),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -664,8 +708,13 @@ fn process_command(
                 .map_err(|error| PersistenceAdmissionError::Lifecycle(error.to_string()));
             let _ = reply.send(result);
         }
-        WorkerCommand::PrepareAgent { identity, reply } => {
-            let result = prepare_agent(shared, streams, &identity)
+        WorkerCommand::PrepareAgent {
+            identity,
+            expected_creation,
+            reply,
+            ..
+        } => {
+            let result = prepare_agent(shared, streams, &identity, expected_creation)
                 .map(PreparationResult::Agent)
                 .map_err(preparation_error);
             if result.is_ok() {
@@ -870,6 +919,7 @@ fn prepare_agent(
     shared: &Shared,
     streams: &mut HashMap<StreamIdentity, PreparedStream>,
     identity: &super::identity::LeaseIdentity,
+    expected_creation: Option<tau_proto::ObservationId>,
 ) -> io::Result<Vec<crate::PersistedAgentEvent>> {
     let StreamIdentity::Agent(agent_id) = &identity.stream else {
         return Err(io::Error::other("agent preparation used non-agent stream"));
@@ -878,10 +928,16 @@ fn prepare_agent(
     let directory = journal_path
         .parent()
         .ok_or_else(|| io::Error::other("agent journal has no parent"))?;
-    let lock = match streams
-        .values_mut()
-        .find_map(|stream| stream.startup_agent_locks.remove(agent_id))
-    {
+    // Only startup preparation can consume a preflight lock. Historical
+    // recovery makes one attempt to acquire its own writer lock.
+    let startup_lock = if expected_creation.is_none() {
+        streams
+            .values_mut()
+            .find_map(|stream| stream.startup_agent_locks.remove(agent_id))
+    } else {
+        None
+    };
+    let lock = match startup_lock {
         Some(lock) => lock,
         None => {
             let lock = shared
@@ -894,7 +950,27 @@ fn prepare_agent(
     JournalProvenance::read(shared.backend.as_ref(), directory)?.admit_reader()?;
     let journal = shared.backend.open_existing_file(&journal_path)?;
     let events =
-        recover_records::<crate::PersistedAgentEvent>(shared, &journal, TornTailPolicy::Repair)?;
+        recover_records_checked::<crate::PersistedAgentEvent>(
+            shared,
+            &journal,
+            TornTailPolicy::Repair,
+            |events| {
+                if let Some(expected) = expected_creation && !events.first().is_some_and(|record| {
+                    record.seq == crate::PersistedAgentEventSeq::new(0)
+                        && record.observation_id == expected
+                        && matches!(
+                            &record.event,
+                            tau_proto::Event::AgentStarted(started) if &started.agent_id == agent_id
+                        )
+                }) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "agent journal creation observation changed",
+                    ));
+                }
+                Ok(())
+            },
+        )?;
     crate::AgentTree::try_from_events(agent_id.clone(), &events)
         .map_err(|error| io::Error::other(error.to_string()))?;
     let offset = shared.backend.seek_end(&journal)?;
@@ -1308,25 +1384,28 @@ fn recover_records<T: DeserializeOwned>(
     file: &File,
     torn_tail_policy: TornTailPolicy,
 ) -> io::Result<Vec<T>> {
+    recover_records_checked(shared, file, torn_tail_policy, |_| Ok(()))
+}
+
+fn recover_records_checked<T: DeserializeOwned>(
+    shared: &Shared,
+    file: &File,
+    torn_tail_policy: TornTailPolicy,
+    check: impl FnOnce(&[T]) -> io::Result<()>,
+) -> io::Result<Vec<T>> {
     let bytes = shared.backend.read_open_file(file)?;
     let mut cursor = 0usize;
     let mut records = Vec::new();
-    while cursor < bytes.len() {
+    let torn_tail = loop {
+        if cursor == bytes.len() {
+            break None;
+        }
         let frame_start = cursor;
         if bytes.len() - cursor < 8 {
-            match torn_tail_policy {
-                TornTailPolicy::Repair => {
-                    shared.backend.truncate(file, frame_start as u64)?;
-                    shared.backend.sync_data(file)?;
-                    break;
-                }
-                TornTailPolicy::Reject => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "semantic journal ends with an incomplete frame header",
-                    ));
-                }
-            }
+            break Some((
+                frame_start,
+                "semantic journal ends with an incomplete frame header",
+            ));
         }
         let length = u64::from_le_bytes(
             bytes[cursor..cursor + 8]
@@ -1343,24 +1422,29 @@ fn recover_records<T: DeserializeOwned>(
         let length = usize::try_from(length)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "frame length overflow"))?;
         if bytes.len() - cursor < length {
-            match torn_tail_policy {
-                TornTailPolicy::Repair => {
-                    shared.backend.truncate(file, frame_start as u64)?;
-                    shared.backend.sync_data(file)?;
-                    break;
-                }
-                TornTailPolicy::Reject => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "semantic journal ends with an incomplete frame payload",
-                    ));
-                }
-            }
+            break Some((
+                frame_start,
+                "semantic journal ends with an incomplete frame payload",
+            ));
         }
         let record = ciborium::from_reader(&bytes[cursor..cursor + length])
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         records.push(record);
         cursor += length;
+    };
+    // A historical reopen may only repair a journal after it establishes
+    // that the creation belongs to the requested agent.
+    check(&records)?;
+    if let Some((offset, error)) = torn_tail {
+        match torn_tail_policy {
+            TornTailPolicy::Repair => {
+                shared.backend.truncate(file, offset as u64)?;
+                shared.backend.sync_data(file)?;
+            }
+            TornTailPolicy::Reject => {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+            }
+        }
     }
     Ok(records)
 }

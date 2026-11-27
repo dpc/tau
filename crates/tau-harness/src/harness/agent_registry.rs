@@ -517,11 +517,12 @@ impl Harness {
         &mut self,
         agent_id: &tau_proto::AgentId,
     ) -> Result<(), String> {
-        if self
-            .agent_runtime
-            .agent_registry
-            .session_loaded
-            .contains(agent_id)
+        if self.has_retired_agent(agent_id)
+            || self
+                .agent_runtime
+                .agent_registry
+                .session_loaded
+                .contains(agent_id)
             || self
                 .agent_runtime
                 .agent_registry
@@ -1052,10 +1053,12 @@ impl Harness {
         {
             conv.identity.head = Some(last_node_id);
         }
-        self.agent_runtime
-            .agent_registry
-            .agent_routes
-            .insert(agent_id_proto.clone(), cid.clone());
+        if !self.has_retired_agent(&agent_id_proto) {
+            self.agent_runtime
+                .agent_registry
+                .agent_routes
+                .insert(agent_id_proto.clone(), cid.clone());
+        }
         self.agent_runtime
             .agent_registry
             .agents
@@ -2385,7 +2388,9 @@ impl Harness {
                 return Some(agent_id);
             }
             self.ensure_loaded_agent_for_agent(cid, &agent_id);
-            if !self.agent_runtime.agent_registry.agents.contains_key(cid) {
+            if self.has_retired_agent(&agent_id)
+                || !self.agent_runtime.agent_registry.agents.contains_key(cid)
+            {
                 return None;
             }
             if !was_loaded
@@ -2538,6 +2543,22 @@ impl Harness {
         initial_metadata: Vec<tau_proto::AgentInitialMetadata>,
         start_operation_id: Option<tau_proto::StartOperationId>,
     ) {
+        if self.has_retired_agent(agent_id) {
+            self.defer_retired_load(cid, agent_id, initial_metadata, start_operation_id);
+            return;
+        }
+        self.ensure_storage_ready_agent(cid, agent_id, initial_metadata, start_operation_id);
+    }
+
+    /// Publish explicit membership using a writer already available to this
+    /// runtime.
+    pub(super) fn ensure_storage_ready_agent(
+        &mut self,
+        cid: &AgentId,
+        agent_id: &AgentId,
+        initial_metadata: Vec<tau_proto::AgentInitialMetadata>,
+        start_operation_id: Option<tau_proto::StartOperationId>,
+    ) {
         self.begin_history_preparation(agent_id);
         self.ensure_loaded_agent_with_history_pinned(
             cid,
@@ -2556,14 +2577,6 @@ impl Harness {
         initial_metadata: Vec<tau_proto::AgentInitialMetadata>,
         start_operation_id: Option<tau_proto::StartOperationId>,
     ) {
-        self.agent_runtime
-            .agent_registry
-            .stopped_ids
-            .remove(agent_id);
-        self.agent_runtime
-            .agent_registry
-            .restored_unavailable
-            .remove(agent_id);
         let has_creation = self
             .session_runtime
             .agent_store
@@ -2646,6 +2659,87 @@ impl Harness {
             // until another daemon resume.
             self.seed_agent_creator_topology(agent_id);
         }
+        let already_loaded = self
+            .agent_runtime
+            .agent_registry
+            .session_loaded
+            .contains(agent_id)
+            || match self
+                .session_runtime
+                .store
+                .load_session(self.session_runtime.current_session_id.as_str())
+            {
+                Ok(Some(membership)) => membership.contains_agent(agent_id),
+                Ok(None) => false,
+                Err(error) => {
+                    self.emit_harness_failure(&format!(
+                        "failed to load session while ensuring agent `{agent_id}`: {error}"
+                    ));
+                    false
+                }
+            };
+        self.install_ready_agent_runtime(cid, agent_id, initial_metadata, already_loaded);
+        if self
+            .prompt_coordination
+            .context_discovery
+            .pending_agents
+            .contains_key(agent_id)
+            || self
+                .prompt_coordination
+                .context_discovery
+                .frozen_agents
+                .contains_key(agent_id)
+        {
+            return;
+        }
+        let agent_initialization_id = self.mint_agent_initialization_id();
+        self.install_load_discovery(agent_id, &agent_initialization_id);
+        let loaded = tau_proto::SessionAgentLoaded {
+            main: self.is_main_agent_load(agent_id),
+            session_id: self.session_runtime.current_session_id.clone(),
+            agent_id: agent_id.clone(),
+            agent_initialization_id,
+            ephemeral: self.session_runtime.storage_mode.is_memory_only()
+                || persistence.is_ephemeral(),
+        };
+        self.begin_history_load(&loaded);
+        self.publish_or_prefetch_history_load(super::history_lifecycle::HistoryLoad {
+            loaded,
+            start_id: start_operation_id,
+            persist: !already_loaded,
+            reload: None,
+        });
+        if self.runtime_io.publication.pending_intercept.is_none()
+            && self
+                .prompt_coordination
+                .context_discovery
+                .pending_agents
+                .get(agent_id)
+                .is_some_and(|pending| pending.waiting_on.is_empty())
+            && let Err(error) = self.finalize_agent_discovery(agent_id)
+        {
+            self.fail_agent_initialization(agent_id, &error.to_string());
+        }
+    }
+
+    /// Install the route and membership projection for a prepared runtime.
+    /// Retired identities cross this boundary only on committed explicit
+    /// membership.
+    pub(super) fn install_ready_agent_runtime(
+        &mut self,
+        cid: &AgentId,
+        agent_id: &AgentId,
+        initial_metadata: Vec<tau_proto::AgentInitialMetadata>,
+        already_loaded: bool,
+    ) {
+        self.agent_runtime
+            .agent_registry
+            .stopped_ids
+            .remove(agent_id);
+        self.agent_runtime
+            .agent_registry
+            .restored_unavailable
+            .remove(agent_id);
         // New agents reached this point only after their creation record
         // committed; existing agents already have validated journal identity.
         self.agent_runtime
@@ -2692,25 +2786,6 @@ impl Harness {
                 agent.dispatch.prompt_index_initialized = true;
             }
         }
-        let already_loaded = self
-            .agent_runtime
-            .agent_registry
-            .session_loaded
-            .contains(agent_id)
-            || match self
-                .session_runtime
-                .store
-                .load_session(self.session_runtime.current_session_id.as_str())
-            {
-                Ok(Some(membership)) => membership.contains_agent(agent_id),
-                Ok(None) => false,
-                Err(error) => {
-                    self.emit_harness_failure(&format!(
-                        "failed to load session while ensuring agent `{agent_id}`: {error}"
-                    ));
-                    false
-                }
-            };
         if !already_loaded {
             let warn_about_changed_session =
                 self.existing_agent_is_new_to_current_session(agent_id);
@@ -2765,20 +2840,14 @@ impl Harness {
                 );
             }
         }
-        if self
-            .prompt_coordination
-            .context_discovery
-            .pending_agents
-            .contains_key(agent_id)
-            || self
-                .prompt_coordination
-                .context_discovery
-                .frozen_agents
-                .contains_key(agent_id)
-        {
-            return;
-        }
-        let agent_initialization_id = self.mint_agent_initialization_id();
+    }
+
+    /// Start discovery for this exact published initialization.
+    pub(super) fn install_load_discovery(
+        &mut self,
+        agent_id: &AgentId,
+        agent_initialization_id: &tau_proto::AgentInitializationId,
+    ) {
         let waiting_on =
             self.agent_context_provider_ids(agent_id.clone(), agent_initialization_id.clone());
         self.prompt_coordination
@@ -2808,31 +2877,6 @@ impl Harness {
                     waiting_on,
                 },
             );
-        let loaded = tau_proto::SessionAgentLoaded {
-            main: self.is_main_agent_load(agent_id),
-            session_id: self.session_runtime.current_session_id.clone(),
-            agent_id: agent_id.clone(),
-            agent_initialization_id,
-            ephemeral: self.session_runtime.storage_mode.is_memory_only()
-                || persistence.is_ephemeral(),
-        };
-        self.begin_history_load(&loaded);
-        self.publish_or_prefetch_history_load(super::history_lifecycle::HistoryLoad {
-            loaded,
-            start_id: start_operation_id,
-            persist: !already_loaded,
-        });
-        if self.runtime_io.publication.pending_intercept.is_none()
-            && self
-                .prompt_coordination
-                .context_discovery
-                .pending_agents
-                .get(agent_id)
-                .is_some_and(|pending| pending.waiting_on.is_empty())
-            && let Err(error) = self.finalize_agent_discovery(agent_id)
-        {
-            self.fail_agent_initialization(agent_id, &error.to_string());
-        }
     }
 
     /// Finds the first collision-free numeric prompt sequence from durable ids.

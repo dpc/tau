@@ -26,6 +26,19 @@ no-discard rule. Every future target-owned state that ordinary teardown would
 cancel, fail, suppress, clear, or discard must extend that classifier and its
 focused rejection coverage.
 
+After an operator unload commits, the harness lets prior exact-generation
+history reads finish and drains accepted writes and scoped I/O before releasing
+the worker's journal and lock. The unload reply confirms that the worker has
+left membership; lock release can follow. Idle and completed workers retain
+their routes and storage.
+
+A later canonical fact addressed to that retired journal retains its source,
+timestamp, and per-target order. The harness makes one attempt to acquire the
+existing lock off-loop and verifies the original creation occurrence before
+writing. The harness opens storage without loading membership or waking the
+agent. If the append fails, the harness does not redirect it. Explicit reload
+and final shutdown serialize with this writer handoff.
+
 Durable session state uses explicit lifecycle preparation. `Resume` requires a
 valid manifest, existing lock, and both strict existing journals. `New` creates
 missing state; valid same-id history is sequence-continued without rehydrating

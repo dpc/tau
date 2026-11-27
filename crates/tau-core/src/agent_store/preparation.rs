@@ -21,6 +21,8 @@ pub struct AgentPreparation {
     directory: PathBuf,
     /// Owner that must acquire and recover the existing stream.
     owner: Arc<SemanticPersistenceOwner>,
+    /// Exact creation required for a historical reopen.
+    expected_creation: Option<ObservationId>,
 }
 
 /// A recovered generation and replay projection ready for non-I/O installation.
@@ -41,12 +43,24 @@ pub struct RecoveredAgent {
 }
 
 impl AgentPreparation {
+    /// Requires this historical reopen to match the original creation
+    /// observation.
+    #[must_use]
+    pub fn expect_creation(mut self, id: ObservationId) -> Self {
+        self.expected_creation = Some(id);
+        self
+    }
+
     /// Prepares an existing generation and builds its replay projection
     /// off-loop.
     pub fn recover(self) -> Result<RecoveredAgent, AgentStoreError> {
         let prepared = self
             .owner
-            .prepare_existing_agent(self.agent_id.clone(), self.directory.join("events.cbor"))
+            .prepare_existing_agent(
+                self.agent_id.clone(),
+                self.directory.join("events.cbor"),
+                self.expected_creation,
+            )
             .map_err(AgentStoreError::Persistence)?;
         // Preparation already validated this exact tree fold on the persistence
         // worker before making the generation active.
@@ -103,6 +117,7 @@ impl AgentStore {
             agent_id: agent_id.clone(),
             directory: self.agent_dir(agent_id.as_str()),
             owner: Arc::clone(owner),
+            expected_creation: None,
         })
     }
 

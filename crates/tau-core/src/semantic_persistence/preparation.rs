@@ -100,6 +100,10 @@ pub(crate) enum WorkerCommand {
     PrepareAgent {
         /// Exact generation being prepared.
         identity: Arc<LeaseIdentity>,
+        /// Creation observation required for a historical reopen.
+        expected_creation: Option<tau_proto::ObservationId>,
+        /// First FIFO frame excluded from a historical reopen's drain.
+        exclusive_cut: Option<FrameAdmissionToken>,
         /// Bounded reply channel.
         reply: SyncSender<Result<PreparationResult, PersistenceAdmissionError>>,
     },

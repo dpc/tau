@@ -54,6 +54,13 @@ identity protections applied at the request boundary.
 Canonical metadata facts retain their existing interception behavior. This
 slice does not make them generally immutable or must-pass.
 
+A known agent remains a valid metadata target after operator unload retires its
+writer. If a valid uncorrelated canonical replacement redirects the fact from
+A to B and the harness cannot acquire B's journal lock, publication fails with a
+storage error and leaves both A and B unchanged. For a malformed replacement,
+the harness still falls back to the original fact. See
+[SPEC-tau-harness-session-state](../crates/tau-harness/specs/SPEC-tau-harness-session-state.md).
+
 ## Persistence, replay, and producers
 
 Requests default to `persist=false` and never enter semantic agent, session, or restore

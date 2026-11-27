@@ -76,6 +76,8 @@ pub(super) struct StartOperation {
     pub(super) phase: StartPhase,
     /// Canonical acceptance cached after commit for duplicate replay.
     pub(super) accepted: Option<tau_proto::StartAgentAccepted>,
+    /// An exact retired-storage demand owns cleanup until membership commits.
+    pub(super) retired_reload: bool,
     /// Whether session membership committed and needs unload on failure.
     pub(super) membership_committed: bool,
     /// Whether this start uses the shared semantic-persistence owner.
@@ -206,6 +208,7 @@ impl Harness {
             retained_bytes,
             phase,
             accepted: None,
+            retired_reload: false,
             membership_committed: matches!(
                 phase,
                 StartPhase::AwaitPromptCommit | StartPhase::AwaitDispatchCommit
@@ -292,6 +295,7 @@ impl Harness {
             retained_bytes,
             phase: StartPhase::AwaitAcceptedCommit,
             accepted: None,
+            retired_reload: false,
             membership_committed: false,
             uses_persistence_owner,
             persistence_owner_epoch,
@@ -646,6 +650,11 @@ impl Harness {
                         failed.agent_id, failed.reason
                     ),
                 );
+                if operation.retired_reload && !operation.membership_committed {
+                    // The exact-generation FIFO owns provisional runtime
+                    // cleanup.
+                    return None;
+                }
                 self.retire_agent_watch_endpoint(
                     &failed.agent_id,
                     Some(tau_proto::AgentWatchLifecycleReason::UnexpectedUnload),

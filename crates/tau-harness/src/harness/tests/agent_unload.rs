@@ -451,6 +451,7 @@ fn unload_outcome_precedence_covers_roster_and_route_states() {
         .insert(
             durable.clone(),
             PendingOperatorUnload {
+                storage: None,
                 requester: crate::test_connection_id("operator"),
                 request_id: "prior".to_owned(),
                 cid: cid.clone(),

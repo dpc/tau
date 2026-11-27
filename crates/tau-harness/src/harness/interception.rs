@@ -8,9 +8,10 @@
 //! Flow: a publish enters via [`Harness::enqueue_publish`]. If no intercept
 //! is in flight, [`Harness::dispatch_publish_step`] consults the registry —
 //! either dispatching an `InterceptRequest` and parking the publish in
-//! `pending_intercept`, or falling through to `commit_event`. While a
+//! `pending_intercept`, or handing the resolved publish to commit. While a
 //! publish is parked, further publishes queue onto `deferred_publishes` so
-//! the log order matches the original publish order.
+//! the log order matches the original publish order. A resolved publication
+//! awaiting a retired agent's writer is held in that agent's own queue.
 //!
 //! Replies and disconnects feed back through
 //! [`Harness::handle_intercept_reply`]
@@ -32,7 +33,7 @@ use tau_proto::{
 use super::gated_final::GatedFinalDisposition;
 use super::prompt_materialization_timing::PromptMaterializationTiming;
 use super::prompt_runtime_state::UncertainInferenceTerminal;
-use super::start_coordinator::StartPhaseOwner;
+use super::start_coordinator::{StartPhase, StartPhaseOwner};
 use crate::debug_log::DebugEventSensitivity;
 use crate::harness::compaction_runtime_state::ManualCompactionRequestKey;
 use crate::harness::prompt_acceptance_timing::PromptAcceptanceTiming;
@@ -332,13 +333,17 @@ pub(crate) enum ActivationDeclarationFamily {
     AgentContext,
 }
 
-/// Immutable authenticated metadata carried beside one generic peer publish.
+/// Source and timing metadata carried beside one generic peer publish.
 #[derive(Clone, Default)]
 pub(crate) struct PeerPublicationContext {
+    /// Exact explicit membership handoff; absence conveys no writer authority.
+    pub(super) reload: Option<Arc<super::retired_agent_storage::ReloadTicket>>,
     /// Exact expiry-origin publication; never inherited by derived events.
     pub(crate) tool_cancellation_expiry: bool,
     /// Original receipt cut; None after enqueue means cold recovered input.
     pub(crate) received_at: Option<Instant>,
+    /// Record timestamp selected before deferring a resolved publication.
+    pub(super) recorded_at: Option<tau_proto::UnixMicros>,
     /// Exact directed acceptance attempt retained through canonical
     /// publication.
     pub(crate) message_acceptance: Option<Box<super::message_acceptance::PendingMessageAcceptance>>,
@@ -377,6 +382,8 @@ impl PeerPublicationContext {
 /// Inputs that survive setup until the generic publish dispatcher takes
 /// ownership.
 struct EnqueuePublishOptions {
+    /// Explicit reload ticket retained through ordinary interception.
+    reload: Option<Arc<super::retired_agent_storage::ReloadTicket>>,
     /// One visible UI input awaiting this interaction's commit.
     ui_interaction: Option<Box<super::ui_interaction::PendingUiInteraction>>,
     /// Whether ordinary eligible semantic persistence was requested.
@@ -432,7 +439,7 @@ pub(crate) struct RetainedStartTerminal {
 pub(crate) struct DeferredPublish {
     /// Immutable source envelope captured at queue admission.
     source: PublicationSource,
-    /// Event waiting behind the currently intercepted publish.
+    /// Event carried through queueing, interception, and commit.
     event: Event,
     /// Whether ordinary eligible semantic persistence was requested.
     persist: bool,
@@ -440,6 +447,66 @@ pub(crate) struct DeferredPublish {
     must_pass: bool,
     /// Conversation cursor synchronized after an ordinary transcript fold.
     sync_head_for: Option<ConversationHeadSync>,
+}
+
+impl DeferredPublish {
+    fn finish_interception(mut self, harness: &mut Harness) {
+        if self.source.peer_context.message_acceptance.is_none()
+            && let Some(agent_id) = harness.retired_publication_target(&self.event)
+            && (self.event.message_agent_target().is_some()
+                || super::semantic_event_router::should_persist_event(&self.event, self.persist))
+        {
+            self.source.peer_context.recorded_at = Some(tau_proto::UnixMicros::now());
+            harness.defer_retired_publication(agent_id, RetiredPublication(self));
+        } else {
+            self.commit(harness);
+        }
+    }
+
+    fn commit(self, harness: &mut Harness) {
+        let Self {
+            source,
+            event,
+            persist,
+            sync_head_for,
+            ..
+        } = self;
+        harness.commit_event(
+            source.connection_id.as_ref(),
+            &source.peer_context,
+            event,
+            persist,
+            sync_head_for,
+            PublicationOutcomeOwners {
+                ui_interaction: source.ui_interaction,
+                prompt_acceptance: source.prompt_acceptance,
+                start: source.start_owner,
+            },
+        );
+    }
+}
+
+/// One fully intercepted publication awaiting write access to its final agent.
+pub(super) struct RetiredPublication(
+    /// The resolved publication, including the original source and owners.
+    DeferredPublish,
+);
+
+impl RetiredPublication {
+    /// Inspect the final event without changing its source or ownership.
+    pub(super) fn event(&self) -> &Event {
+        &self.0.event
+    }
+
+    /// Commit with the installed writer, without running interceptors again.
+    pub(super) fn commit(self, harness: &mut Harness) {
+        self.0.commit(harness);
+    }
+
+    /// Reject without publication and dispose of any owned continuation.
+    pub(super) fn reject(self, harness: &mut Harness, reason: &str) {
+        harness.discard_deferred_publish(self.0, reason);
+    }
 }
 
 impl DeferredPublish {
@@ -1626,6 +1693,7 @@ impl Harness {
     ) -> bool {
         let targets_agent = |event: &Event, sync: Option<&ConversationHeadSync>| {
             sync.is_some_and(|sync| &sync.cid == cid)
+                || matches!(event, Event::AgentMessageSent(sent) if &sent.sender_id == agent_id)
                 || matches!(
                     event,
                     Event::AgentMessageReceived(received)
@@ -3213,6 +3281,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                reload: None,
                 ui_interaction: None,
                 persist,
                 must_pass,
@@ -3221,6 +3290,33 @@ impl Harness {
                 prompt_acceptance: None,
                 debug_sensitivity: DebugEventSensitivity::Ordinary,
                 start_owner: None,
+            },
+        );
+    }
+
+    /// Publish membership for the owner of the exact transient writer.
+    pub(super) fn enqueue_retired_reload(
+        &mut self,
+        reload: Arc<super::retired_agent_storage::ReloadTicket>,
+        start: Option<tau_proto::StartOperationId>,
+    ) {
+        self.enqueue_publish_inner(
+            Some(super::harness_connection_id()),
+            Event::SessionAgentLoaded(reload.loaded.clone()),
+            EnqueuePublishOptions {
+                reload: Some(reload),
+                ui_interaction: None,
+                persist: true,
+                must_pass: false,
+                sync_head_for: None,
+                admission: None,
+                prompt_acceptance: None,
+                debug_sensitivity: DebugEventSensitivity::Ordinary,
+                start_owner: start.map(|start_id| StartPhaseOwner {
+                    start_id,
+                    expected_phase: StartPhase::AwaitLoadedCommit,
+                    expected_event: tau_proto::EventName::SESSION_AGENT_LOADED,
+                }),
             },
         );
     }
@@ -3238,6 +3334,7 @@ impl Harness {
             Some(crate::harness::harness_connection_id()),
             event,
             EnqueuePublishOptions {
+                reload: None,
                 ui_interaction: None,
                 persist,
                 must_pass,
@@ -3264,6 +3361,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                reload: None,
                 ui_interaction: None,
                 persist,
                 must_pass,
@@ -3290,6 +3388,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                reload: None,
                 ui_interaction: None,
                 persist,
                 must_pass,
@@ -3331,6 +3430,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                reload: None,
                 ui_interaction: None,
                 persist,
                 must_pass,
@@ -3357,6 +3457,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                reload: None,
                 ui_interaction: None,
                 persist,
                 must_pass,
@@ -3383,6 +3484,7 @@ impl Harness {
             None,
             event,
             EnqueuePublishOptions {
+                reload: None,
                 ui_interaction: Some(Box::new(owner)),
                 persist: true,
                 must_pass,
@@ -3418,6 +3520,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             event,
             EnqueuePublishOptions {
+                reload: None,
                 ui_interaction: None,
                 persist,
                 must_pass: false,
@@ -3453,6 +3556,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             Event::AgentMessageReceived(message),
             EnqueuePublishOptions {
+                reload: None,
                 ui_interaction: None,
                 persist: true,
                 must_pass: false,
@@ -3478,6 +3582,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             event,
             EnqueuePublishOptions {
+                reload: None,
                 ui_interaction: None,
                 persist: true,
                 must_pass: true,
@@ -3505,6 +3610,7 @@ impl Harness {
         tool_cancellation_expiry: bool,
     ) {
         let EnqueuePublishOptions {
+            reload,
             ui_interaction,
             persist,
             must_pass,
@@ -3573,8 +3679,10 @@ impl Harness {
             PublicationReceipt::Recovered => None,
         };
         let peer_context = PeerPublicationContext {
+            reload,
             tool_cancellation_expiry,
             received_at,
+            recorded_at: None,
             message_acceptance,
             publisher,
             suppress_debug: self.event_targets_ephemeral_agent(&event, sync_head_for.as_ref()),
@@ -3744,18 +3852,14 @@ impl Harness {
                 .interceptors
                 .next_for(&event, cursor.as_ref())
             else {
-                self.commit_event(
-                    source.connection_id.as_ref(),
-                    &source.peer_context,
+                DeferredPublish {
+                    source,
                     event,
                     persist,
+                    must_pass,
                     sync_head_for,
-                    PublicationOutcomeOwners {
-                        ui_interaction: source.ui_interaction.take(),
-                        prompt_acceptance: source.prompt_acceptance.take(),
-                        start: source.start_owner.take(),
-                    },
-                );
+                }
+                .finish_interception(self);
                 return;
             };
             let interceptor = interceptor_match.registration;

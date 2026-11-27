@@ -1764,6 +1764,7 @@ mod reactive_context_recovery_reducer;
 mod response_continuation;
 mod response_trailer;
 mod retained_tool_terminal;
+mod retired_agent_storage;
 mod runtime_io_state;
 mod runtime_loop;
 mod selected_branch_wake_view;
@@ -2980,8 +2981,15 @@ impl Harness {
         }
         let timer_stop = (!self.config.accepted_harness_settings.timers.is_empty())
             .then(tau_proto::UnixMicros::now);
+        let retirement_deadline = Instant::now() + Duration::from_secs(5);
+        self.quiesce_synchronized_publications_for_shutdown();
+        let mut storage_error = self.settle_retired_storage(retirement_deadline).err();
         let _published = self.publish_current_session_shutdown();
         self.quiesce_synchronized_publications_for_shutdown();
+        if storage_error.is_none() {
+            storage_error = self.settle_retired_storage(retirement_deadline).err();
+        }
+        let unsettled_recovery = storage_error.is_some();
         self.send_remote_shutdown_disconnects();
         let final_ui_closes = std::mem::take(&mut self.ui_runtime.client_writers)
             .into_values()
@@ -3033,7 +3041,7 @@ impl Harness {
             }
         }
 
-        let mut first_error = None;
+        let mut first_error = storage_error;
         for id in &order {
             if let Some(mut writer) = self.extensions.supervised_writers.remove(id)
                 && writer.join().is_err()
@@ -3104,6 +3112,7 @@ impl Harness {
                 .session_runtime
                 .agent_store
                 .managed_persistence_leases();
+            leases.extend_from_slice(self.uninstalled_retired_leases());
             leases.extend(
                 self.session_runtime
                     .store
@@ -3125,6 +3134,9 @@ impl Harness {
                 self.session_runtime
                     .store
                     .finish_managed_release(session_id.as_str());
+            }
+            if unsettled_recovery {
+                owner.fail_stop();
             }
         }
         first_error.map_or(Ok(()), Err)

@@ -1174,12 +1174,172 @@ fn cold_history_live_only_subscription_never_requires_prefetch() {
     assert!(h.runtime_io.publication.pending_error.is_none());
 }
 
+/// Unload commits while Subscribe owns the old prefix. A competing exact-ID
+/// load can publish membership only after that replay hands off and the old
+/// writer is replaced.
+#[test]
+fn cold_history_subscribe_holds_writer_until_unload_handoff() {
+    use super::agent_unload::{directed_outcome, request};
+
+    let td = TempDir::new().expect("root");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    h.publish_event(None, metadata(&agent, "old generation"));
+    assert_eq!(cold_user_agent(&mut h), agent);
+    let old = h
+        .session_runtime
+        .agent_store
+        .managed_persistence_lease(&agent)
+        .expect("old writer");
+    let operator = connect_test_client_with_origin(
+        &mut h,
+        "operator",
+        tau_proto::ClientKind::Ui,
+        ConnectionOrigin::Socket,
+    );
+    let listener = connect_test_client_with_origin(
+        &mut h,
+        "history-ui",
+        tau_proto::ClientKind::Ui,
+        ConnectionOrigin::Socket,
+    );
+    let cut = ReadCut::install(&mut h);
+    h.handle_client_message(
+        &crate::test_connection_id("history-ui"),
+        HarnessInputMessage::Subscribe(Subscribe {
+            historical_selectors: selectors(),
+            live_selectors: vec![
+                EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
+                EventSelector::Exact(tau_proto::EventName::AGENT_METADATA_SET),
+            ],
+        }),
+    )
+    .expect("defer historical Subscribe");
+    cut.wait();
+
+    let unload = |h: &mut Harness, request_id: &str| {
+        let mut unload = request(agent.clone());
+        unload.request_id = request_id.to_owned();
+        h.handle_client_message(
+            &crate::test_connection_id("operator"),
+            HarnessInputMessage::UnloadSessionAgent(unload.clone()),
+        )
+        .expect("request unload");
+        assert_eq!(
+            directed_outcome(&operator, &unload),
+            Some(tau_proto::UnloadSessionAgentOutcome::Unloaded)
+        );
+    };
+    unload(&mut h, "during-subscribe");
+    reload_runtime_with_incarnation(&mut h, &agent, 998);
+    let between_loads = metadata(&agent, "between incarnations");
+    h.publish_event(None, between_loads.clone());
+    reload_runtime_with_incarnation(&mut h, &agent, 999);
+    h.observe_retired_storage();
+    old.validate_agent_io_authority()
+        .expect("pending Subscribe still owns the exact writer");
+    assert!(
+        !h.agent_runtime
+            .agent_registry
+            .roster_loaded
+            .contains(&agent)
+    );
+    assert!(listener.lock().expect("listener").is_empty());
+
+    cut.finish(&mut h);
+    assert!(metadata_deliveries(&listener).is_empty());
+    let mut served = 0;
+    let mut drive = |h: &mut Harness, done: &dyn Fn(&Harness) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        h.observe_retired_storage();
+        while !done(h) {
+            let event = h.recv_event_until(deadline).expect("storage progress");
+            h.handle_runtime_event(event, &mut served)
+                .expect("runtime event");
+        }
+    };
+    drive(&mut h, &|h| !h.has_retired_agent(&agent));
+    let new = h
+        .session_runtime
+        .agent_store
+        .managed_persistence_lease(&agent)
+        .expect("replacement writer");
+    assert!(!new.is_same_generation_as(&old));
+    assert!(old.validate_agent_io_authority().is_err());
+    {
+        let frames = listener.lock().expect("listener");
+        let relevant = frames
+            .iter()
+            .filter_map(|frame| match peel_inner_event(&frame.frame) {
+                Some(Event::SessionReplayComplete(done)) => {
+                    assert!(done.error.is_none());
+                    Some("replay complete")
+                }
+                Some(event)
+                    if event == &between_loads
+                        && matches!(&frame.frame, HarnessOutputMessage::Deliver(delivery) if !delivery.replay) =>
+                {
+                    Some("between incarnations")
+                }
+                Some(Event::SessionAgentLoaded(loaded)) if loaded.agent_id == agent => {
+                    Some("loaded")
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        // The first load is stale. A load committed from its earlier place in
+        // the queue would overtake the intervening metadata.
+        assert_eq!(
+            relevant,
+            ["replay complete", "between incarnations", "loaded"]
+        );
+    }
+    assert_eq!(
+        h.agent_runtime.agent_registry.agents[&agent]
+            .identity
+            .runtime_incarnation,
+        999
+    );
+
+    unload(&mut h, "after-reload");
+    drive(&mut h, &|h| h.retired_agent_storage_is_cold(&agent));
+    assert!(new.validate_agent_io_authority().is_err());
+    let dir = h
+        .session_runtime
+        .agent_store
+        .agents_dir()
+        .join(agent.as_str());
+    let lock = path_std_fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join("lock"))
+        .expect("open independent lock");
+    fs2::FileExt::try_lock_exclusive(&lock).expect("writer relinquished lock");
+    drop(lock);
+    #[cfg(target_os = "linux")]
+    for entry in path_std_fs::read_dir("/proc/self/fd").expect("process descriptors") {
+        if let Ok(target) = path_std_fs::read_link(entry.expect("descriptor").path()) {
+            assert_ne!(target, dir.join("lock"));
+            assert_ne!(target, dir.join("events.cbor"));
+        }
+    }
+    h.shutdown().expect("shutdown");
+}
+
 /// Recreate only the runtime identity after a real unload; the store must keep
 /// its existing tree and writer lease rather than opening a second owner.
 fn reload_runtime(h: &mut Harness, agent: &tau_proto::AgentId) {
+    reload_runtime_with_incarnation(h, agent, 999);
+}
+
+pub(super) fn reload_runtime_with_incarnation(
+    h: &mut Harness,
+    agent: &tau_proto::AgentId,
+    incarnation: u64,
+) {
     let mut runtime = Agent::new(
         agent.clone(),
-        999,
+        incarnation,
         h.session_runtime.current_session_id.clone(),
         tau_proto::PromptOriginator::User,
         None,

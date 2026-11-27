@@ -3026,6 +3026,8 @@ mod action;
 mod agent_delivery_advice;
 mod agent_list;
 mod agent_unload;
+#[cfg(target_os = "linux")]
+mod agent_unload_storage;
 mod agent_watch_wait;
 mod blobs;
 mod bridge_receiver;

@@ -11,6 +11,9 @@ pub(super) struct PendingOperatorUnload {
     pub(super) request_id: String,
     /// Exact loaded runtime selected at admission.
     pub(super) cid: AgentId,
+    /// Exact durable writer selected before interceptors can park the
+    /// transition.
+    pub(super) storage: Option<tau_core::PersistenceLease>,
     /// Whether watch teardown was already expected before this request.
     pub(super) watch_was_expected: bool,
 }
@@ -104,6 +107,10 @@ impl Harness {
                         .insert(
                             request.agent_id.clone(),
                             PendingOperatorUnload {
+                                storage: self
+                                    .session_runtime
+                                    .agent_store
+                                    .managed_persistence_lease(&request.agent_id),
                                 requester: client_id.clone(),
                                 request_id: request.request_id.clone(),
                                 cid,
@@ -221,6 +228,12 @@ impl Harness {
             })
             || self.input_wait_pending_for(cid)
             || self.has_agent_owned_publication(cid, agent_id)
+            || self.has_queued_retired_work(agent_id)
+            || self
+                .peer_messaging
+                .pending_external_message_auth
+                .values()
+                .any(|auth| &auth.sender_id == agent_id)
             || self
                 .peer_messaging
                 .pending_external_receive_acks
@@ -338,6 +351,9 @@ impl Harness {
         else {
             return;
         };
+        if let Some(storage) = pending.storage {
+            self.retire_unloaded_storage(&unloaded.agent_id, storage);
+        }
         #[cfg(test)]
         {
             self.agent_runtime
