@@ -47,9 +47,9 @@ pub(crate) trait PersistenceBackend: Send + Sync + 'static {
     /// Acquires the exclusive advisory stream lock.
     fn try_lock(&self, file: &File) -> io::Result<()>;
     /// Captures and seeks to exact EOF.
-    fn seek_end(&self, file: &mut File) -> io::Result<u64>;
+    fn seek_end(&self, file: &File) -> io::Result<u64>;
     /// Writes all supplied bytes or an exact injected prefix.
-    fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()>;
+    fn write_all(&self, file: &File, bytes: &[u8]) -> io::Result<()>;
     /// Restores exact EOF after a failed frame.
     fn truncate(&self, file: &File, offset: u64) -> io::Result<()>;
     /// Synchronizes complete journal data.
@@ -151,11 +151,11 @@ impl PersistenceBackend for FilesystemBackend {
         file.try_lock_exclusive()
     }
 
-    fn seek_end(&self, file: &mut File) -> io::Result<u64> {
+    fn seek_end(&self, mut file: &File) -> io::Result<u64> {
         file.seek(SeekFrom::End(0))
     }
 
-    fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    fn write_all(&self, mut file: &File, bytes: &[u8]) -> io::Result<()> {
         file.write_all(bytes)
     }
 

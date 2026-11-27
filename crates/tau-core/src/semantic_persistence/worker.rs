@@ -218,10 +218,10 @@ impl StagedFrame {
 struct PreparedStream {
     /// Exact generation guarding this handle set.
     generation: PersistenceGeneration,
-    /// Open journal append handle.
-    journal: File,
-    /// Sole persistent owner of the optional positional-read descriptor. The
-    /// registry holds only Weak references so its cleanup cannot close files.
+    /// Open journal append handle, shared with off-loop prefix readers on Unix.
+    journal: Arc<File>,
+    /// Preserve the legacy duplicate read handle off Unix.
+    #[cfg(not(unix))]
     read_handle: Option<Arc<File>>,
     /// Exclusive lock shared only with scoped off-loop Agent I/O custody.
     _lock: Arc<File>,
@@ -853,15 +853,16 @@ fn prepare_agent(
         }
     };
     JournalProvenance::read(shared.backend.as_ref(), directory)?.admit_reader()?;
-    let mut journal = shared.backend.open_existing_file(&journal_path)?;
+    let journal = shared.backend.open_existing_file(&journal_path)?;
     let events =
         recover_records::<crate::PersistedAgentEvent>(shared, &journal, TornTailPolicy::Repair)?;
     crate::AgentTree::try_from_events(agent_id.clone(), &events)
         .map_err(|error| io::Error::other(error.to_string()))?;
-    let offset = shared.backend.seek_end(&mut journal)?;
+    let offset = shared.backend.seek_end(&journal)?;
     let mut stream = PreparedStream {
         generation: identity.generation,
-        journal,
+        journal: Arc::new(journal),
+        #[cfg(not(unix))]
         read_handle: None,
         _lock: Arc::new(lock),
         offset,
@@ -999,11 +1000,11 @@ fn prepare_session(
             Err(error) => return Err(error),
         },
     };
-    let mut ordinary = match creating {
+    let ordinary = match creating {
         true => shared.backend.create_new_file(&ordinary_path)?,
         false => open_existing_session_artifact(shared, &ordinary_path, mode)?,
     };
-    let mut restore = match creating {
+    let restore = match creating {
         true => shared.backend.create_new_file(&restore_path)?,
         false => open_existing_session_artifact(shared, &restore_path, mode)?,
     };
@@ -1052,13 +1053,14 @@ fn prepare_session(
             provenance,
         );
     }
-    let ordinary_offset = shared.backend.seek_end(&mut ordinary)?;
-    let restore_offset = shared.backend.seek_end(&mut restore)?;
+    let ordinary_offset = shared.backend.seek_end(&ordinary)?;
+    let restore_offset = shared.backend.seek_end(&restore)?;
     streams.insert(
         session_identity.stream.clone(),
         PreparedStream {
             generation: session_identity.generation,
-            journal: ordinary,
+            journal: Arc::new(ordinary),
+            #[cfg(not(unix))]
             read_handle: None,
             _lock: Arc::new(lock),
             offset: ordinary_offset,
@@ -1073,7 +1075,8 @@ fn prepare_session(
         restore_identity.stream.clone(),
         PreparedStream {
             generation: restore_identity.generation,
-            journal: restore,
+            journal: Arc::new(restore),
+            #[cfg(not(unix))]
             read_handle: None,
             _lock: Arc::new(restore_lock),
             offset: restore_offset,
@@ -1374,8 +1377,8 @@ fn write_manifest(
     let bytes = serde_json::to_vec_pretty(meta)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let temporary = path.with_extension("json.tmp");
-    let mut file = shared.backend.create_temporary_file(&temporary)?;
-    shared.backend.write_all(&mut file, &bytes)?;
+    let file = shared.backend.create_temporary_file(&temporary)?;
+    shared.backend.write_all(&file, &bytes)?;
     shared.backend.sync_all(&file)?;
     shared.backend.rename(&temporary, path)?;
     if let Some(parent) = path.parent() {
@@ -1471,7 +1474,7 @@ fn append_job(
     }
     let end = match append_frame(
         shared.backend.as_ref(),
-        &mut stream.journal,
+        &stream.journal,
         &job.payload,
         || {
             report_failure(
@@ -1566,22 +1569,28 @@ fn encode_checkpoint(checkpoint: &crate::AgentCheckpoint) -> io::Result<Vec<u8>>
 mod checkpoint_encoding_tests;
 
 /// Publishes one coalesced readable frontier only after a proven full frame.
-/// Failure to obtain the optional read handle merely keeps the cache resident.
+/// On Unix, prefix reads use `read_at`, so only the worker moves the shared
+/// file cursor.
 fn advance_agent_readable_frontier(
     shared: &Shared,
     identity: &super::identity::LeaseIdentity,
     stream: &mut PreparedStream,
     next_seq: crate::PersistedAgentEventSeq,
 ) {
-    // Keep even this optional syscall outside the admission mutex: runtime
-    // acceptance must never wait behind a filesystem operation.
-    if stream.read_handle.is_none() {
-        let Ok(file) = stream.journal.try_clone() else {
-            return;
-        };
-        stream.read_handle = Some(Arc::new(file));
-    }
-    let file = stream.read_handle.as_ref().expect("read handle installed");
+    #[cfg(unix)]
+    let file = &stream.journal;
+    #[cfg(not(unix))]
+    let file = {
+        // Failure to obtain the optional read handle keeps the cache resident.
+        // Keep the syscall outside the admission mutex.
+        if stream.read_handle.is_none() {
+            let Ok(file) = stream.journal.try_clone() else {
+                return;
+            };
+            stream.read_handle = Some(Arc::new(file));
+        }
+        stream.read_handle.as_ref().expect("read handle installed")
+    };
     let mut state = shared
         .state
         .lock()
@@ -1724,7 +1733,8 @@ fn advance_creation(
     let lock = creation.lock.take().expect("completed creation owns lock");
     Ok(Some(PreparedStream {
         generation: job.generation(),
-        journal,
+        journal: Arc::new(journal),
+        #[cfg(not(unix))]
         read_handle: None,
         _lock: Arc::new(lock),
         offset: 0,
@@ -1986,8 +1996,8 @@ fn publish_checkpoint(shared: &Shared, debt: &DurabilityDebt) -> io::Result<()> 
     let result = shared
         .backend
         .create_temporary_file(&temporary)
-        .and_then(|mut file| {
-            shared.backend.write_all(&mut file, checkpoint)?;
+        .and_then(|file| {
+            shared.backend.write_all(&file, checkpoint)?;
             shared.backend.sync_all(&file)
         })
         .and_then(|()| shared.backend.rename(&temporary, &checkpoint_path));
@@ -2095,7 +2105,7 @@ fn minimum_deadline(
 /// rollback performs its first filesystem operation.
 pub(super) fn append_frame(
     backend: &dyn PersistenceBackend,
-    file: &mut File,
+    file: &File,
     payload: &[u8],
     report_write_failure: impl FnOnce(),
 ) -> Result<u64, FrameAppendError> {
@@ -2120,7 +2130,7 @@ pub(super) fn append_frame(
     Ok(start.saturating_add(8).saturating_add(length))
 }
 
-fn restore_eof(backend: &dyn PersistenceBackend, file: &mut File, expected: u64) -> Result<(), ()> {
+fn restore_eof(backend: &dyn PersistenceBackend, file: &File, expected: u64) -> Result<(), ()> {
     let current = backend.seek_end(file).map_err(|_| ())?;
     if current != expected {
         backend.truncate(file, expected).map_err(|_| ())?;

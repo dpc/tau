@@ -168,7 +168,7 @@ pub(super) fn write_new(
             .sync_all(&backend.open_directory(directory).map_err(open)?)
             .map_err(sync);
     }
-    let (temporary, mut file) = loop {
+    let (temporary, file) = loop {
         let suffix = TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = directory.join(format!(
             "{FILE_NAME}.pending-{}-{suffix}",
@@ -182,10 +182,7 @@ pub(super) fn write_new(
     };
     let publication = (|| {
         backend
-            .write_all(
-                &mut file,
-                format!("{PREFIX}{PROTOCOL_VERSION}\n").as_bytes(),
-            )
+            .write_all(&file, format!("{PREFIX}{PROTOCOL_VERSION}\n").as_bytes())
             .map_err(write)?;
         backend.sync_all(&file).map_err(sync)?;
         backend

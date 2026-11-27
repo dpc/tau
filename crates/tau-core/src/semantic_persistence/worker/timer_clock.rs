@@ -52,9 +52,9 @@ pub(super) fn record(shared: &Shared, lease: &Arc<LeaseIdentity>, stop: UnixMicr
         let path = marker(shared, lease)?;
         let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), stop.get()));
         let backend = &shared.backend;
-        let mut file = backend.create_new_file(&tmp)?;
+        let file = backend.create_new_file(&tmp)?;
         if let Err(error) = backend
-            .write_all(&mut file, &stop.get().to_le_bytes())
+            .write_all(&file, &stop.get().to_le_bytes())
             .and_then(|()| backend.sync_all(&file))
             .and_then(|()| backend.rename(&tmp, &path))
         {

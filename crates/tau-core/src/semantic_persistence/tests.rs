@@ -298,7 +298,7 @@ impl PersistenceBackend for WriteFaultBackend {
         }
         FilesystemBackend.try_lock(file)
     }
-    fn seek_end(&self, file: &mut File) -> io::Result<u64> {
+    fn seek_end(&self, file: &File) -> io::Result<u64> {
         let call = self.seek_call.fetch_add(1, Ordering::SeqCst) + 1;
         let mut required = self
             .seek_requires_observation
@@ -314,7 +314,7 @@ impl PersistenceBackend for WriteFaultBackend {
         drop(required);
         FilesystemBackend.seek_end(file)
     }
-    fn write_all(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    fn write_all(&self, mut file: &File, bytes: &[u8]) -> io::Result<()> {
         let call = self.write_call.fetch_add(1, Ordering::SeqCst) + 1;
         let short_offset = {
             let mut fault = self.short_write.lock().expect("short-write fault");
@@ -1319,6 +1319,139 @@ fn agent_history_cache_keeps_unwritten_records_during_eviction() {
         owner.wait_for_latest_durability_for_test(Duration::from_secs(2)),
         DurabilityBarrierOutcome::Durable,
     );
+}
+
+/// A many-agent live owner keeps one lock and one journal descriptor per agent,
+/// even with a captured and exercised history prefix for every generation.
+#[cfg(target_os = "linux")]
+#[test]
+fn many_agent_history_prefixes_share_journal_descriptors() {
+    const AGENTS: usize = 329;
+    let root = tempfile::tempdir().expect("temporary root");
+    let owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner"));
+    let agents_path = root
+        .path()
+        .canonicalize()
+        .expect("absolute root")
+        .join("agents");
+    let mut store = AgentStore::open_managed(agents_path.clone(), owner.clone()).expect("store");
+    let mut leases = Vec::with_capacity(AGENTS);
+    for index in 0..AGENTS {
+        let id = tau_proto::AgentId::parse(format!("fd-agent-{index}")).expect("agent id");
+        leases.push(store.reserve_new_agent(id.as_str()).expect("reserve"));
+        store
+            .append_agent_event(id.as_str(), None, started_event(&id))
+            .expect("start");
+        store
+            .append_agent_event(id.as_str(), None, display_name_event(&id, "ready"))
+            .expect("update");
+    }
+    assert_eq!(
+        owner.wait_for_latest_durability_for_test(Duration::from_secs(15)),
+        DurabilityBarrierOutcome::Durable,
+    );
+    let prefixes = leases
+        .iter()
+        .map(|lease| {
+            let prefix = lease
+                .agent_history_prefix()
+                .expect("capture")
+                .expect("written prefix");
+            assert_eq!(prefix.read().expect("read prefix").len(), 2);
+            prefix
+        })
+        .collect::<Vec<_>>();
+
+    // Match only this fixture's paths so other tests and the proc directory
+    // descriptor cannot contribute to the counts.
+    let mut locks = 0;
+    let mut journals = 0;
+    for entry in std::fs::read_dir("/proc/self/fd").expect("descriptor directory") {
+        let Ok(path) = std::fs::read_link(entry.expect("descriptor entry").path()) else {
+            continue; // Unrelated descriptors may close while enumerating.
+        };
+        if path.starts_with(&agents_path) {
+            match path.file_name().and_then(|name| name.to_str()) {
+                Some("lock") => locks += 1,
+                Some("events.cbor") => journals += 1,
+                _ => {}
+            }
+        }
+    }
+    eprintln!("{AGENTS} agents: {locks} lock FDs, {journals} journal FDs");
+    assert_eq!(locks, AGENTS);
+    assert_eq!(journals, AGENTS);
+    drop(prefixes);
+}
+
+/// Reading a short prefix between the worker's EOF seek and its next write
+/// must not move the append cursor or change the result of partial-write retry.
+/// The same capability must still select the original inode after path
+/// replacement.
+#[cfg(unix)]
+#[test]
+fn agent_history_prefix_preserves_append_cursor_during_rollback() {
+    let root = tempfile::tempdir().expect("temporary root");
+    let agents_path = root.path().join("agents");
+    let backend = Arc::new(WriteFaultBackend::new());
+    let owner = Arc::new(
+        SemanticPersistenceOwner::with_test_backend(Default::default(), backend.clone())
+            .expect("owner"),
+    );
+    let id = tau_proto::AgentId::parse("shared-cursor-agent").expect("agent id");
+    let mut store = AgentStore::open_managed(agents_path.clone(), owner.clone()).expect("store");
+    let lease = store.reserve_new_agent(id.as_str()).expect("reserve");
+    let wait_durable = || {
+        assert_eq!(
+            owner.wait_for_latest_durability_for_test(Duration::from_secs(2)),
+            DurabilityBarrierOutcome::Durable,
+        );
+    };
+    let capture = || {
+        lease
+            .agent_history_prefix()
+            .expect("capture")
+            .expect("written prefix")
+    };
+    store
+        .append_agent_event(id.as_str(), None, started_event(&id))
+        .expect("start");
+    wait_durable();
+    let first = capture();
+    store
+        .append_agent_event(id.as_str(), None, display_name_event(&id, "second"))
+        .expect("second event");
+    wait_durable();
+
+    backend.hold_writes.store(true, Ordering::SeqCst);
+    store
+        .append_agent_event(id.as_str(), None, display_name_event(&id, "third"))
+        .expect("third event");
+    backend.wait_until_write_held();
+    let during_append = first.read();
+    backend.fail_writes.store(true, Ordering::SeqCst);
+    backend.release_writes();
+    assert!(owner.wait_for_failure_for_test(PersistenceFailureKind::Write, Duration::from_secs(2)));
+    // Persistent write failure keeps the complete-written frontier at two
+    // records, even if the retry has placed a partial header at EOF.
+    let during_failure = capture().read();
+    backend.fail_writes.store(false, Ordering::SeqCst);
+    wait_durable();
+
+    let expected = store
+        .agent_events(id.as_str())
+        .expect("all accepted events");
+    assert_eq!(during_append.expect("short prefix"), expected[..1]);
+    assert_eq!(
+        during_failure.expect("prefix during failure"),
+        expected[..2]
+    );
+    let complete = capture();
+    assert_eq!(complete.read().expect("all written events"), expected);
+    let path = agents_path.join(id.as_str()).join("events.cbor");
+    std::fs::rename(&path, path.with_extension("previous")).expect("rename original inode");
+    std::fs::write(&path, b"not the original journal").expect("replace path");
+    assert_eq!(complete.read().expect("original inode"), expected);
 }
 
 /// Complete-written history is readable during persistent synchronization
@@ -3890,7 +4023,7 @@ fn every_frame_write_offset_rolls_back_and_retries_exactly_once() {
             .expect("reset journal");
         backend.inject_short_write(write_call, offset);
         assert_eq!(
-            super::worker::append_frame(&backend, &mut journal, &payload, || {}),
+            super::worker::append_frame(&backend, &journal, &payload, || {}),
             Err(super::worker::FrameAppendError::RolledBack),
             "write {write_call} offset {offset} must roll back"
         );
@@ -3901,7 +4034,7 @@ fn every_frame_write_offset_rolls_back_and_retries_exactly_once() {
             .expect("read rolled-back journal");
         assert_eq!(bytes, existing);
 
-        let end = super::worker::append_frame(&backend, &mut journal, &payload, || {
+        let end = super::worker::append_frame(&backend, &journal, &payload, || {
             panic!("successful retry must not report a write failure")
         })
         .expect("same frame retries");
@@ -3941,11 +4074,11 @@ fn frame_write_failure_is_observed_before_rollback() {
     let observed = Arc::new(AtomicBool::new(false));
     backend.require_observation_before_seek(2, Arc::clone(&observed));
     backend.inject_short_write(1, 3);
-    let mut journal = tempfile::tempfile().expect("temporary journal");
+    let journal = tempfile::tempfile().expect("temporary journal");
     let callback_observed = Arc::clone(&observed);
 
     assert_eq!(
-        super::worker::append_frame(&backend, &mut journal, b"payload", move || {
+        super::worker::append_frame(&backend, &journal, b"payload", move || {
             callback_observed.store(true, Ordering::SeqCst);
         }),
         Err(super::worker::FrameAppendError::RolledBack)
