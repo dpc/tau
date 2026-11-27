@@ -278,6 +278,94 @@ fn wait_mode_outcome_matrix_matches_runtime_semantics() {
     ));
 }
 
+/// Performance JSONL resolves background completions from both receipt-only
+/// waits and older waits that wrapped the source output.
+#[test]
+fn next_background_wait_projects_completion_with_either_envelope() {
+    let agent_id = AgentId::parse("agent-wait").expect("agent id");
+    let source_call = call(1);
+    let wait_call = call(2);
+    for envelope in [
+        tau_proto::ToolOutputEnvelope::Identity,
+        tau_proto::ToolOutputEnvelope::OriginalToolCallIdHeader,
+    ] {
+        let facts = [
+            fact(
+                1,
+                0,
+                FactKind::Declaration(vec![(source_call, ToolCallId::from("source-call"))]),
+            ),
+            fact(
+                2,
+                1,
+                FactKind::Declaration(vec![(wait_call, ToolCallId::from("wait-call"))]),
+            ),
+            fact(
+                3,
+                2,
+                FactKind::WaitObserved(tau_proto::AgentToolWaitObserved {
+                    wait_call,
+                    mode: ToolWaitMode::NextBackground,
+                }),
+            ),
+            fact(
+                4,
+                3,
+                FactKind::WaitRegistered(tau_proto::AgentToolWaitRegistered {
+                    wait_observation: id(3),
+                    wait_call,
+                    mode: ToolWaitMode::NextBackground,
+                }),
+            ),
+            fact(
+                5,
+                4,
+                FactKind::CanonicalTerminal {
+                    call_id: ToolCallId::from("source-call"),
+                    phase: Some(ToolSourcePhase::Background),
+                },
+            ),
+            fact(
+                6,
+                5,
+                FactKind::CanonicalTerminal {
+                    call_id: ToolCallId::from("wait-call"),
+                    phase: Some(ToolSourcePhase::Foreground),
+                },
+            ),
+            fact(
+                7,
+                6,
+                FactKind::WaitSettled(tau_proto::AgentToolWaitSettled {
+                    wait_observation: id(3),
+                    wait_call,
+                    registration: Some(id(4)),
+                    wait_terminal: id(6),
+                    outcome: ToolWaitOutcome::CompletionDelivered {
+                        source_call,
+                        source_terminal: id(5),
+                        source_phase: ToolSourcePhase::Background,
+                        envelope,
+                    },
+                }),
+            ),
+        ];
+        let by_id = observation_index(&agent_id, &facts).expect("observation index");
+        let rows =
+            wait_rows(&agent_id, Some(UnixMicros::new(10)), &facts, &by_id).expect("wait rows");
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0].value;
+        assert_eq!(row["mode"], "next_background");
+        assert_eq!(row["registration"], "active");
+        assert_eq!(row["outcome"], "completion_delivered");
+        assert_eq!(row["source_call"], json!(source_call));
+        assert_eq!(row["source_terminal"], json!(id(5)));
+        assert_eq!(row["source_phase"], "background");
+        assert_eq!(row["envelope"], json!(envelope));
+        assert_eq!(row["source_resolution"], "resolved");
+    }
+}
+
 /// Performance JSONL preserves exact-all target and delivered-source request
 /// order rather than reducing plural correlation to an unordered set.
 #[test]

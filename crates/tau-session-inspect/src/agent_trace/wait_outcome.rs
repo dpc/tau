@@ -24,17 +24,18 @@ pub(super) fn wait_mode_allows_outcome(
                         && source.envelope == tau_proto::ToolOutputEnvelope::Identity
                 })
         }
+        // Receipt-only waits use Identity; older waits added a source-call
+        // header.
         (
             Mode::NextBackground,
             Outcome::CompletionDelivered {
-                source_phase,
-                envelope,
+                source_phase: tau_proto::ToolSourcePhase::Background,
+                envelope:
+                    tau_proto::ToolOutputEnvelope::Identity
+                    | tau_proto::ToolOutputEnvelope::OriginalToolCallIdHeader,
                 ..
             },
-        ) => {
-            *source_phase == tau_proto::ToolSourcePhase::Background
-                && *envelope == tau_proto::ToolOutputEnvelope::OriginalToolCallIdHeader
-        }
+        ) => true,
         (
             Mode::Exact { .. } | Mode::ExactAll { .. } | Mode::NextBackground,
             Outcome::InterruptedByActivation { .. },
