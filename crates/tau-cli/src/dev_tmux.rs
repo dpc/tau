@@ -13,14 +13,14 @@ mod provider_access;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Write};
+use std::os::unix::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use provider_access::prepare_provider_access;
 use tau_config::paths::{Directory, HARNESS_CONFIG_FILE_ENV};
 use tau_config::settings::TauDirs;
+use tau_harness::runtime_dir;
 
 use crate::CliError;
 use crate::cli::{
@@ -42,10 +42,11 @@ pub(crate) fn run(command: DevTmuxCommand) -> Result<(), CliError> {
 
 fn start(args: DevTmuxStartArgs) -> Result<(), CliError> {
     let generated_scratch_root = args.common.scratch_root.is_none();
-    let env = TmuxEnvironment::new(args.common, args.workdir)?;
+    let mut env = TmuxEnvironment::new(args.common, args.workdir)?;
+    validate_start_socket_paths(&env.target.scratch_root)?;
     print_generated_scratch_root(&env, generated_scratch_root);
     let provider_access = prepare_provider_access(&TauDirs::default(), &env.tau_state_dir())?;
-    prepare_start_environment(&env)?;
+    prepare_start_environment(&mut env)?;
     provider_access.copy_allowed_profiles()?;
     provider_access.print_summary();
 
@@ -57,14 +58,20 @@ fn start(args: DevTmuxStartArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-fn prepare_start_environment(env: &TmuxEnvironment) -> Result<(), CliError> {
-    prepare_scratch_root(&env.target.scratch_root)?;
+fn prepare_start_environment(env: &mut TmuxEnvironment) -> Result<(), CliError> {
+    if env.generated_root.is_none() {
+        prepare_scratch_root(&env.target.scratch_root)?;
+    }
     ensure_private_directory(&env.home)?;
     ensure_private_directory(&env.config)?;
     ensure_private_directory(&env.state)?;
     ensure_private_directory(&env.runtime)?;
     prepare_workdir(env)?;
-    write_scratch_marker(&env.target.scratch_root)
+    write_scratch_marker(&env.target.scratch_root)?;
+    if let Some(root) = env.generated_root.take() {
+        let _ = root.keep();
+    }
+    Ok(())
 }
 
 fn prepare_workdir(env: &TmuxEnvironment) -> Result<(), CliError> {
@@ -219,18 +226,9 @@ impl TmuxTarget {
         Self::from_scratch_root(scratch_root, common.session)
     }
 
-    /// Resolves a start command's tmux root, generating a fresh temporary root
-    /// when the user did not request a reusable location.
-    fn for_start(common: DevTmuxCommonArgs) -> Result<Self, CliError> {
-        let scratch_root = common
-            .scratch_root
-            .unwrap_or_else(unique_dev_tmux_scratch_root);
-        Self::from_scratch_root(scratch_root, common.session)
-    }
-
     fn from_scratch_root(scratch_root: PathBuf, session: String) -> Result<Self, CliError> {
         let scratch_root = absolute_path(scratch_root)?;
-        let socket = scratch_root.join("tmux.sock");
+        let socket = tmux_socket_path(&scratch_root);
         Ok(Self {
             scratch_root,
             session,
@@ -248,6 +246,9 @@ impl TmuxTarget {
 struct TmuxEnvironment {
     /// Existing or soon-to-be-created tmux target rooted under scratch state.
     target: TmuxTarget,
+    /// Fresh private root, removed on failure until its scratch marker is
+    /// written.
+    generated_root: Option<tempfile::TempDir>,
     /// Scratch HOME directory passed to the child Tau process.
     home: PathBuf,
     /// Scratch XDG config directory passed to the child Tau process.
@@ -264,7 +265,14 @@ struct TmuxEnvironment {
 
 impl TmuxEnvironment {
     fn new(common: DevTmuxCommonArgs, workdir: Option<PathBuf>) -> Result<Self, CliError> {
-        let target = TmuxTarget::for_start(common)?;
+        let (scratch_root, generated_root) = match common.scratch_root {
+            Some(path) => (path, None),
+            None => {
+                let root = unique_dev_tmux_scratch_root(&std::env::temp_dir())?;
+                (root.path().to_path_buf(), Some(root))
+            }
+        };
+        let target = TmuxTarget::from_scratch_root(scratch_root, common.session)?;
         let scratch_root = target.scratch_root.clone();
         let (workdir, workdir_is_scratch) = match workdir {
             Some(path) => (absolute_path(path)?, false),
@@ -274,8 +282,9 @@ impl TmuxEnvironment {
             home: scratch_root.join("home"),
             config: scratch_root.join("config"),
             state: scratch_root.join("state"),
-            runtime: scratch_root.join("run"),
+            runtime: scratch_runtime_dir(&scratch_root),
             target,
+            generated_root,
             workdir,
             workdir_is_scratch,
         })
@@ -338,18 +347,58 @@ impl TmuxEnvironment {
     }
 }
 
-fn unique_dev_tmux_scratch_root() -> PathBuf {
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
+fn scratch_runtime_dir(root: &Path) -> PathBuf {
+    root.join("run")
+}
 
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let counter = COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
-        "tau-tmux-{}-{nanos:x}-{counter:x}",
-        std::process::id()
-    ))
+fn tmux_socket_path(root: &Path) -> PathBuf {
+    root.join("tmux.sock")
+}
+
+fn validate_start_socket_paths(root: &Path) -> Result<(), CliError> {
+    const SHORTER_ROOT: &str = "choose a shorter --scratch-root, such as /tmp/te1";
+    let tmux_socket = tmux_socket_path(root);
+    SocketAddr::from_pathname(&tmux_socket).map_err(|error| {
+        CliError::Participant(format!(
+            "cannot start tmux: invalid socket path `{}`: {error}; {SHORTER_ROOT}",
+            tmux_socket.display()
+        ))
+    })?;
+
+    // Session keys are fixed-width hashes. Match the path passed by the shell
+    // command.
+    let session_id = tau_proto::SessionId::parse("dev-tmux-preflight").expect("valid session ID");
+    let runtime = PathBuf::from(scratch_runtime_dir(root).to_string_lossy().into_owned());
+    let socket = runtime_dir::session_socket_path_with_xdg(runtime.clone(), &session_id);
+    runtime_dir::validate_socket_path(&socket).map_err(|error| {
+        let guidance = if socket.starts_with(&runtime) {
+            SHORTER_ROOT
+        } else {
+            "Tau uses its default runtime directory on this platform"
+        };
+        CliError::Participant(format!("cannot start Tau in tmux: {error}; {guidance}"))
+    })
+}
+
+fn unique_dev_tmux_scratch_root(parent: &Path) -> Result<tempfile::TempDir, CliError> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let parent = absolute_path(parent.to_path_buf())?;
+    reject_path_with_parent_components(&parent)?;
+    // Fit the longest random name that leaves room for both socket paths.
+    let mut name = String::from("t00000");
+    while name.len() > 3 && validate_start_socket_paths(&parent.join(&name)).is_err() {
+        name.pop();
+    }
+    validate_start_socket_paths(&parent.join(&name))?;
+    let root = tempfile::Builder::new()
+        .prefix("t")
+        .rand_bytes(name.len() - 1)
+        .permissions(path_std_fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)?;
+    reject_unsafe_root_shape(root.path())?;
+    set_private_permissions(root.path())?;
+    Ok(root)
 }
 
 fn static_dev_tmux_target_scratch_root() -> PathBuf {

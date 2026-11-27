@@ -15,6 +15,7 @@ use std::os::unix::fs::{
     DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _,
     PermissionsExt as _,
 };
+use std::os::unix::net::SocketAddr;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::LazyLock;
@@ -477,11 +478,17 @@ fn runtime_root_selection() -> (PathBuf, bool) {
         return (dir, true);
     }
     (
-        dirs::runtime_dir()
-            .map(|dir| dir.join("tau"))
-            .unwrap_or_else(|| PathBuf::from(format!("/tmp/tau-{}", current_euid()))),
+        runtime_root_from_xdg(std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)),
         false,
     )
+}
+
+fn runtime_root_from_xdg(xdg_runtime_dir: Option<PathBuf>) -> PathBuf {
+    // Preserve dirs::runtime_dir's platform behavior for a child environment.
+    xdg_runtime_dir
+        .filter(|dir| !cfg!(any(target_os = "macos", target_os = "ios")) && dir.is_absolute())
+        .map(|dir| dir.join("tau"))
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/tau-{}", current_euid())))
 }
 
 fn runtime_dir_override() -> Option<PathBuf> {
@@ -529,7 +536,11 @@ fn claims_dir() -> PathBuf {
 }
 
 fn sockets_dir() -> PathBuf {
-    harnesses_dir().join(SOCKETS_DIR)
+    sockets_dir_in_runtime_root(&root_runtime_dir())
+}
+
+fn sockets_dir_in_runtime_root(root: &Path) -> PathBuf {
+    root.join(HARNESSES_DIR).join(SOCKETS_DIR)
 }
 
 /// Creates and validates the private runtime directory hierarchy.
@@ -567,6 +578,17 @@ pub fn harness_path_for_session(session_id: &tau_proto::SessionId) -> PathBuf {
 #[must_use]
 pub fn socket_path(harness_path: &Path) -> PathBuf {
     harness_path.with_extension(SOCKET_EXTENSION)
+}
+
+/// Returns the session socket pathname for a child with the given
+/// `XDG_RUNTIME_DIR`.
+#[must_use]
+pub fn session_socket_path_with_xdg(
+    xdg_runtime_dir: PathBuf,
+    session_id: &tau_proto::SessionId,
+) -> PathBuf {
+    let root = runtime_root_from_xdg(Some(xdg_runtime_dir));
+    socket_path(&sockets_dir_in_runtime_root(&root).join(session_key(session_id)))
 }
 
 /// Acquires lifetime runtime ownership for one exact session.
@@ -624,15 +646,17 @@ pub fn claim_session_in(
     })
 }
 
-fn validate_socket_path(path: &Path) -> io::Result<()> {
-    // Linux `sockaddr_un.sun_path` reserves one byte for the trailing NUL.
-    if path.as_os_str().as_bytes().len() >= 108 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("runtime socket path is too long: {}", path.display()),
-        ));
-    }
-    Ok(())
+/// Checks that a session socket pathname fits the platform's Unix socket
+/// address.
+pub fn validate_socket_path(path: &Path) -> io::Result<()> {
+    SocketAddr::from_pathname(path)
+        .map(|_| ())
+        .map_err(|source| {
+            io::Error::new(
+                source.kind(),
+                format!("invalid runtime socket path `{}`: {source}", path.display()),
+            )
+        })
 }
 
 fn verify_runtime_lock_support() -> io::Result<()> {

@@ -68,22 +68,69 @@ fn tau_state_dir_matches_child_tau_state_under_scratch_xdg_state() {
 /// still choosing an absolute temporary path that does not reuse the static
 /// target-command fallback.
 #[test]
-fn start_environment_generates_unique_scratch_root_when_omitted() {
-    let env = TmuxEnvironment::new(common_without_scratch_root(), None).expect("env builds");
-    let second_env =
-        TmuxEnvironment::new(common_without_scratch_root(), None).expect("second env builds");
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn generated_scratch_root_is_private_unique_and_fits_tau_socket() {
+    use path_std_os_unix::fs::PermissionsExt as _;
+    use path_std_os_unix::net::UnixListener;
 
-    assert!(env.target.scratch_root.is_absolute());
-    assert_ne!(env.target.scratch_root, second_env.target.scratch_root);
-    assert_ne!(
-        env.target.scratch_root,
-        static_dev_tmux_target_scratch_root()
+    let root = unique_dev_tmux_scratch_root(Path::new("/tmp")).expect("generated root");
+    let second_root =
+        unique_dev_tmux_scratch_root(Path::new("/tmp")).expect("second generated root");
+    assert!(root.path().is_absolute());
+    assert_ne!(root.path(), second_root.path());
+    assert_ne!(root.path(), static_dev_tmux_target_scratch_root());
+    assert_eq!(
+        root.path()
+            .metadata()
+            .expect("private root")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
     );
-    assert!(
-        env.target
-            .scratch_root
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("tau-tmux-"))
+    let runtime = scratch_runtime_dir(root.path());
+    let session = tau_proto::SessionId::parse("dev-tmux-test").expect("session ID");
+    let claim = tau_harness::runtime_dir::claim_session_in(&runtime, root.path(), &session)
+        .expect("claim inside scratch root");
+    assert_eq!(
+        runtime_dir::session_socket_path_with_xdg(runtime, &session),
+        claim.socket_path()
+    );
+    let _listener =
+        UnixListener::bind(claim.socket_path()).expect("Tau session socket fits in generated root");
+}
+
+#[test]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+fn start_rejects_overlong_tau_socket_before_creating_an_explicit_root() {
+    let parent = tempfile::tempdir_in("/tmp").expect("test directory");
+    let root = parent.path().join("x".repeat(32));
+    let error = start(DevTmuxStartArgs {
+        common: common(&root),
+        tau_bin: None,
+        workdir: None,
+        width: 120,
+        height: 40,
+    })
+    .expect_err("cannot launch Tau");
+    let message = error.to_string();
+    assert!(message.contains("runtime socket path"), "{message}");
+    assert!(message.contains("shorter --scratch-root"), "{message}");
+    assert!(!root.exists());
+}
+
+#[test]
+fn generated_root_rejects_a_long_temp_parent_without_creating_a_directory() {
+    let parent = tempfile::tempdir().expect("test directory");
+    let long_parent = parent.path().join("x".repeat(100));
+    path_std_fs::create_dir(&long_parent).expect("long temp parent");
+    let error = unique_dev_tmux_scratch_root(&long_parent).expect_err("cannot fit generated root");
+    assert!(error.to_string().contains("shorter --scratch-root"));
+    assert_eq!(
+        path_std_fs::read_dir(long_parent)
+            .expect("list temp parent")
+            .count(),
+        0
     );
 }
 

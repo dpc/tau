@@ -1991,3 +1991,17 @@ fn runtime_directory_failures_retain_path_and_source_context() {
     assert_eq!(source.kind(), io::ErrorKind::NotADirectory);
     assert_eq!(source.raw_os_error(), Some(libc::ENOTDIR));
 }
+#[test]
+fn child_socket_path_obeys_platform_xdg_runtime_dir_selection() {
+    let session = tau_proto::SessionId::parse("runtime-test").expect("session ID");
+    let xdg = PathBuf::from("/tmp/xdg");
+    let socket = session_socket_path_with_xdg(xdg.clone(), &session);
+    if cfg!(any(target_os = "macos", target_os = "ios")) {
+        let default = PathBuf::from(format!("/tmp/tau-{}", current_euid()));
+        assert!(socket.starts_with(default));
+    } else {
+        assert!(socket.starts_with(xdg.join("tau")));
+    }
+    let relative = session_socket_path_with_xdg(PathBuf::from("relative"), &session);
+    assert!(relative.starts_with(format!("/tmp/tau-{}", current_euid())));
+}
