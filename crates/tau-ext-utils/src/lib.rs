@@ -329,6 +329,24 @@ enum PapercutHistoryAction {
     Archive,
 }
 
+/// Model output and collapsed-row statistics for a successful history call.
+#[derive(Debug)]
+struct PapercutHistoryResult {
+    /// The unchanged model-visible result.
+    output: CborValue,
+    /// Report count and body size, when the tool returns text.
+    stats: ToolUseStats,
+}
+
+/// Measure the text body as displayed, excluding response headers.
+fn papercut_history_stats(count: usize, body: &str) -> ToolUseStats {
+    ToolUseStats {
+        matches: Some(count as u64),
+        lines: Some(body.lines().count() as u64),
+        bytes: Some(body.len() as u64),
+    }
+}
+
 /// Older or unknown harness revisions cannot decode history RPC variants.
 fn supports_papercut_history(version: Option<tau_proto::ProtocolVersion>) -> bool {
     version.is_some_and(|version| {
@@ -1151,7 +1169,7 @@ impl TimerRuntime {
         &self,
         action: PapercutHistoryAction,
         arguments: &CborValue,
-    ) -> Result<CborValue, String> {
+    ) -> Result<PapercutHistoryResult, String> {
         let (expected_generation, index) = papercut_history_arguments(action, arguments)?;
         if !self.session_active {
             return Err("no active session is available".to_owned());
@@ -1181,34 +1199,42 @@ impl TimerRuntime {
                     output.push_str(record.session_id().as_str());
                     output.push_str("]\n");
                 }
-                Ok(tau_proto::ToolOutput::new()
-                    .custom_header("generation", generation.to_string())
-                    .custom_header("count", records.len().to_string())
-                    .format("index: timestamp agent [session]")
-                    .body(output)
-                    .into_cbor()
-                    .expect("valid papercut listing"))
+                Ok(PapercutHistoryResult {
+                    stats: papercut_history_stats(records.len(), &output),
+                    output: tau_proto::ToolOutput::new()
+                        .custom_header("generation", generation.to_string())
+                        .custom_header("count", records.len().to_string())
+                        .format("index: timestamp agent [session]")
+                        .body(output)
+                        .into_cbor()
+                        .expect("valid papercut listing"),
+                })
             }
             PapercutHistoryAction::Read => {
                 let record = records
                     .get(index.expect("read requires an index") - 1)
                     .ok_or_else(|| "papercut index is out of range".to_owned())?;
-                papercut_history::format_markdown(std::slice::from_ref(record)).map(text_result)
+                let output = papercut_history::format_markdown(std::slice::from_ref(record))?;
+                Ok(PapercutHistoryResult {
+                    stats: papercut_history_stats(1, &output),
+                    output: text_result(output),
+                })
             }
             PapercutHistoryAction::Archive => {
-                let Some(_) = contents else {
-                    return Ok(result_fields(vec![
-                        ("archived", CborValue::Integer(0.into())),
-                        ("archive", text_result("none".to_owned())),
-                    ]));
+                let archive = if contents.is_some() {
+                    storage.archive(
+                        expected_generation.expect("archive arguments require a generation"),
+                    )?
+                } else {
+                    "none".to_owned()
                 };
-                let archive = storage.archive(
-                    expected_generation.expect("archive arguments require a generation"),
-                )?;
-                Ok(result_fields(vec![
-                    ("archived", CborValue::Integer(records.len().into())),
-                    ("archive", text_result(archive)),
-                ]))
+                Ok(PapercutHistoryResult {
+                    output: result_fields(vec![
+                        ("archived", CborValue::Integer(records.len().into())),
+                        ("archive", text_result(archive)),
+                    ]),
+                    stats: ToolUseStats::default(),
+                })
             }
         }
     }
@@ -2025,10 +2051,12 @@ fn papercut_history_arguments(
 /// Select a bounded terminal before sending anything through the writer.
 fn papercut_history_terminal(
     invoke: &ToolStarted,
-    result: Result<CborValue, String>,
+    result: Result<PapercutHistoryResult, String>,
 ) -> tau_client::ToolTerminalOutcome {
     match result {
-        Ok(output) => {
+        Ok(PapercutHistoryResult { output, stats }) => {
+            let mut display = ok_display(invoke.tool_name.as_str().to_owned());
+            display.stats = stats;
             let result = ToolResult {
                 captured_output: None,
                 presentation: Default::default(),
@@ -2038,7 +2066,7 @@ fn papercut_history_terminal(
                 result: output,
                 provider_content: Vec::new(),
                 kind: ToolResultKind::Final,
-                display: Some(ok_display(invoke.tool_name.as_str().to_owned())),
+                display: Some(display),
                 originator: invoke.originator.clone(),
             };
             if papercut_history_result_fits(&result) {

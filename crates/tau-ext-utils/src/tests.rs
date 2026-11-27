@@ -2903,6 +2903,26 @@ fn archive_read_arguments(read: &CborValue) -> CborValue {
     archive_generation_arguments(&generation)
 }
 
+/// Run a history operation through the production terminal builder.
+fn history_tool_result(
+    rt: &TimerRuntime,
+    action: PapercutHistoryAction,
+    arguments: CborValue,
+) -> ToolResult {
+    let mut invoke = started("call-history", "agent-one", arguments);
+    invoke.tool_name = tau_proto::ToolName::new(match action {
+        PapercutHistoryAction::List => PAPERCUT_LIST_TOOL_NAME,
+        PapercutHistoryAction::Read => PAPERCUT_READ_TOOL_NAME,
+        PapercutHistoryAction::Archive => PAPERCUT_ARCHIVE_TOOL_NAME,
+    });
+    let terminal =
+        papercut_history_terminal(&invoke, rt.run_papercut_history(action, &invoke.arguments));
+    match terminal {
+        tau_client::ToolTerminalOutcome::Result(result) => result,
+        other => panic!("expected successful history terminal, got {other:?}"),
+    }
+}
+
 /// A report appended after the listed snapshot must survive a stale archive;
 /// a new list then permits archival of exactly the updated snapshot.
 #[test]
@@ -2920,7 +2940,7 @@ fn papercut_history_archive_binds_returned_read() {
     let read = rt
         .run_papercut_history(PapercutHistoryAction::List, &cbor_map(vec![]))
         .expect("list active papercut history");
-    let args = archive_read_arguments(&read);
+    let args = archive_read_arguments(&read.output);
     active
         .borrow_mut()
         .as_mut()
@@ -2948,7 +2968,7 @@ fn papercut_history_archive_binds_returned_read() {
         .expect("list updated papercut history");
     rt.run_papercut_history(
         PapercutHistoryAction::Archive,
-        &archive_read_arguments(&read),
+        &archive_read_arguments(&read.output),
     )
     .expect("archive matching papercut history generation");
     assert!(active.borrow().is_none());
@@ -2997,7 +3017,7 @@ fn papercut_history_archive_preserves_cas_after_validation() {
     assert!(
         rt.run_papercut_history(
             PapercutHistoryAction::Archive,
-            &archive_read_arguments(&read)
+            &archive_read_arguments(&read.output)
         )
         .expect_err("archive CAS rejects concurrent append")
         .contains("changed since")
@@ -3070,24 +3090,27 @@ fn papercut_history_empty_read_and_archive() {
             active: Rc::new(RefCell::new(contents)),
             requests: Rc::clone(&requests),
         }));
-        let read = rt
-            .run_papercut_history(PapercutHistoryAction::List, &cbor_map(vec![]))
-            .expect("list empty papercut history");
+        let read = history_tool_result(&rt, PapercutHistoryAction::List, cbor_map(vec![]));
         assert_eq!(
-            rendered(&read),
+            rendered(&read.result),
             format!(
                 "generation: {}\ncount: 0\nformat: index: timestamp agent [session]",
                 blake3::hash(b"").to_hex()
             )
         );
+        let stats = read.display.expect("empty list display").stats;
+        assert_eq!(
+            (stats.matches, stats.lines, stats.bytes),
+            (Some(0), Some(0), Some(0))
+        );
         let result = rt
             .run_papercut_history(
                 PapercutHistoryAction::Archive,
-                &archive_read_arguments(&read),
+                &archive_read_arguments(&read.result),
             )
             .expect("archive empty papercut history");
         assert_eq!(
-            rendered(&result),
+            rendered(&result.output),
             if existed {
                 "archived: 0\narchive: papercuts.archive-0000000000000001.jsonl"
             } else {
@@ -3106,19 +3129,18 @@ fn papercut_history_tools_separate_metadata_full_read_and_archive() {
     rt.session_active = true;
     rt.papercut_history_supported = true;
     let active = Rc::new(RefCell::new(Some(
-        b"{\"schema\":1,\"agent_id\":\"agent-one\",\"session_id\":\"session-one\",\"timestamp_us\":1000000,\"report\":\"secret report\"}\n".to_vec(),
+        b"{\"schema\":1,\"agent_id\":\"agent-one\",\"session_id\":\"session-one\",\"timestamp_us\":1000000,\"report\":\"secret report\\ncaf\\u00e9\"}\n".to_vec(),
     )));
     rt.papercut_history_storage = Some(Box::new(FakePapercutHistory {
         active: Rc::clone(&active),
         requests: Rc::new(RefCell::new(0)),
     }));
-    let list = rt
-        .run_papercut_history(PapercutHistoryAction::List, &cbor_map(vec![]))
-        .expect("list");
+    let list = history_tool_result(&rt, PapercutHistoryAction::List, cbor_map(vec![]));
+    let list_body = "1: 1970-01-01T00:00:01Z agent-one [session-one]\n";
     assert_eq!(
-        rendered(&list),
+        rendered(&list.result),
         format!(
-            "generation: {}\ncount: 1\nformat: index: timestamp agent [session]\n\n1: 1970-01-01T00:00:01Z agent-one [session-one]\n",
+            "generation: {}\ncount: 1\nformat: index: timestamp agent [session]\n\n{list_body}",
             blake3::hash(
                 active
                     .borrow()
@@ -3128,38 +3150,34 @@ fn papercut_history_tools_separate_metadata_full_read_and_archive() {
             .to_hex()
         )
     );
-    let CborValue::Map(mut arguments) = archive_read_arguments(&list) else {
+    let stats = list.display.expect("list display").stats;
+    assert_eq!(
+        (stats.matches, stats.lines, stats.bytes),
+        (Some(1), Some(1), Some(list_body.len() as u64))
+    );
+    let CborValue::Map(mut arguments) = archive_read_arguments(&list.result) else {
         panic!("arguments");
     };
     arguments.push((
         CborValue::Text("index".into()),
         CborValue::Integer(1.into()),
     ));
-    let read = rt
-        .run_papercut_history(PapercutHistoryAction::Read, &CborValue::Map(arguments))
-        .expect("read");
+    let read = history_tool_result(&rt, PapercutHistoryAction::Read, CborValue::Map(arguments));
+    let expected = "# Papercuts\n\n## 1970-01-01T00:00:01Z\n\n- Agent: `agent-one`\n- Session: `session-one`\n\n```text\nsecret report\ncafé\n```\n\n";
+    assert_eq!(read.result, text_result(expected.to_owned()));
+    let stats = read.display.expect("read display").stats;
     assert_eq!(
-        read,
-        text_result(
-            papercut_history::format_markdown(
-                &papercut_history::parse_records(
-                    active
-                        .borrow()
-                        .as_ref()
-                        .expect("read fixture history remains active")
-                )
-                .expect("parse valid papercut records")
-            )
-            .expect("format papercut records as markdown")
-        )
+        (stats.matches, stats.lines, stats.bytes),
+        (Some(1), Some(12), Some(expected.len() as u64))
     );
     assert_eq!(
         rendered(
             &rt.run_papercut_history(
                 PapercutHistoryAction::Archive,
-                &archive_read_arguments(&list)
+                &archive_read_arguments(&list.result)
             )
             .expect("archive")
+            .output
         ),
         "archived: 1\narchive: papercuts.archive-0000000000000001.jsonl"
     );
@@ -3168,6 +3186,7 @@ fn papercut_history_tools_separate_metadata_full_read_and_archive() {
         rendered(
             &rt.run_papercut_history(PapercutHistoryAction::List, &cbor_map(vec![]))
                 .expect("empty list")
+                .output
         )
         .contains("\ncount: 0\n")
     );
@@ -3322,8 +3341,8 @@ fn papercut_read_selects_one_report_and_rejects_stale_or_invalid_indices() {
     let listed = rt
         .run_papercut_history(PapercutHistoryAction::List, &cbor_map(vec![]))
         .expect("valid papercut test fixture");
-    assert!(!rendered(&listed).contains("body"));
-    let CborValue::Map(mut args) = archive_read_arguments(&listed) else {
+    assert!(!rendered(&listed.output).contains("body"));
+    let CborValue::Map(mut args) = archive_read_arguments(&listed.output) else {
         panic!("arguments")
     };
     args.push((
@@ -3333,9 +3352,9 @@ fn papercut_read_selects_one_report_and_rejects_stale_or_invalid_indices() {
     let read = rt
         .run_papercut_history(PapercutHistoryAction::Read, &CborValue::Map(args.clone()))
         .expect("valid papercut test fixture");
-    assert!(rendered(&read).contains("second body"));
-    assert!(!rendered(&read).contains("first body"));
-    assert!(!rendered(&read).contains("third body"));
+    assert!(rendered(&read.output).contains("second body"));
+    assert!(!rendered(&read.output).contains("first body"));
+    assert!(!rendered(&read.output).contains("third body"));
     for index in [0, -1, 4] {
         args[1].1 = CborValue::Integer(index.into());
         assert!(
