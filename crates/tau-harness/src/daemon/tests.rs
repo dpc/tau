@@ -19,6 +19,8 @@ use super::*;
 use crate::harness::Harness;
 
 pub(super) mod finalization;
+#[cfg(target_os = "linux")]
+mod listener_fd_exhaustion;
 
 /// Actual signal receipt must log its identity and preserve component default
 /// termination as well as foreground first-graceful/second-default behavior.
@@ -673,6 +675,7 @@ fn spawn_waiting_test_forwarder(
         listener.try_clone_raw_listener().expect("clone listener"),
         tx,
         before_wait_tx,
+        ListenerForwarder::FD_RETRY_DELAY_MS,
     )
     .expect("spawn listener forwarder");
     before_wait_rx

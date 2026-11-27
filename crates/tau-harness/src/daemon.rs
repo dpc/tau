@@ -433,49 +433,78 @@ enum ListenerForwarderReady {
 enum ListenerForwarderAction {
     /// Continue polling or accepting.
     Continue,
-    /// Stop because shutdown or channel closure was observed.
+    /// Pause accepts while the process or system is out of descriptors.
+    RetryAfterFdExhaustion,
+    /// Stop after shutdown, channel closure, or a fatal error.
     Stop,
+}
+
+/// Forwarder wait observations used by listener tests.
+enum ListenerForwarderWait {
+    /// Waiting for a client or shutdown.
+    Readiness,
+    /// Waiting out descriptor exhaustion.
+    FdRetry,
 }
 
 impl ListenerForwarder {
     const MAX_ACCEPT_BATCH: usize = 16;
+    const FD_RETRY_DELAY_MS: i32 = 250;
 
     fn spawn(
         listener: UnixListener,
         tx: mpsc::Sender<HarnessEvent>,
     ) -> Result<ListenerForwarder, HarnessError> {
-        Self::spawn_inner(listener, tx, None)
+        Self::spawn_inner(listener, tx, None, Self::FD_RETRY_DELAY_MS)
     }
 
     #[cfg(test)]
     fn spawn_for_test(
         listener: UnixListener,
         tx: mpsc::Sender<HarnessEvent>,
-        before_wait_tx: mpsc::Sender<()>,
+        before_wait_tx: mpsc::Sender<(ListenerForwarderWait, Instant)>,
+        fd_retry_delay_ms: i32,
     ) -> Result<ListenerForwarder, HarnessError> {
-        Self::spawn_inner(listener, tx, Some(before_wait_tx))
+        Self::spawn_inner(listener, tx, Some(before_wait_tx), fd_retry_delay_ms)
     }
 
     fn spawn_inner(
         listener: UnixListener,
         tx: mpsc::Sender<HarnessEvent>,
-        before_wait_tx: Option<mpsc::Sender<()>>,
+        before_wait_tx: Option<mpsc::Sender<(ListenerForwarderWait, Instant)>>,
+        fd_retry_delay_ms: i32,
     ) -> Result<ListenerForwarder, HarnessError> {
         listener.set_nonblocking(true).map_err(HarnessError::Io)?;
         let (wake_rx, wake_tx) = UnixStream::pair().map_err(HarnessError::Io)?;
         let join = thread::spawn(move || {
+            let mut fd_exhausted = false;
             loop {
                 if let Some(before_wait_tx) = before_wait_tx.as_ref() {
-                    let _ = before_wait_tx.send(());
+                    let _ = before_wait_tx.send((ListenerForwarderWait::Readiness, Instant::now()));
                 }
                 match Self::poll_ready(&listener, &wake_rx) {
                     Ok(ListenerForwarderReady::Wake) => return,
                     Ok(ListenerForwarderReady::Accept) => {
-                        if matches!(
-                            Self::accept_ready_clients(&listener, &wake_rx, &tx),
-                            ListenerForwarderAction::Stop
+                        match Self::accept_ready_clients(
+                            &listener,
+                            &wake_rx,
+                            &tx,
+                            &mut fd_exhausted,
                         ) {
-                            return;
+                            ListenerForwarderAction::Continue => {}
+                            ListenerForwarderAction::Stop => return,
+                            ListenerForwarderAction::RetryAfterFdExhaustion => {
+                                if let Some(before_wait_tx) = before_wait_tx.as_ref() {
+                                    let _ = before_wait_tx
+                                        .send((ListenerForwarderWait::FdRetry, Instant::now()));
+                                }
+                                // The listener may remain readable with queued
+                                // clients. Wait only on the wake fd so
+                                // readiness can't skip the delay.
+                                if Self::poll_wake(&wake_rx, fd_retry_delay_ms) {
+                                    return;
+                                }
+                            }
                         }
                     }
                     Err(error) => {
@@ -530,16 +559,18 @@ impl ListenerForwarder {
         listener: &UnixListener,
         wake_rx: &UnixStream,
         tx: &mpsc::Sender<HarnessEvent>,
+        fd_exhausted: &mut bool,
     ) -> ListenerForwarderAction {
         let mut accepted = 0;
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    *fd_exhausted = false;
                     if tx.send(HarnessEvent::NewClient(stream)).is_err() {
                         return ListenerForwarderAction::Stop;
                     }
                     accepted += 1;
-                    if Self::wake_requested(wake_rx) {
+                    if Self::poll_wake(wake_rx, 0) {
                         return ListenerForwarderAction::Stop;
                     }
                     if accepted >= Self::MAX_ACCEPT_BATCH {
@@ -550,6 +581,21 @@ impl ListenerForwarder {
                     return ListenerForwarderAction::Continue;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error)
+                    if matches!(
+                        Errno::from_io_error(&error),
+                        Some(Errno::MFILE | Errno::NFILE)
+                    ) =>
+                {
+                    if !std::mem::replace(fd_exhausted, true) {
+                        tracing::warn!(
+                            target: "tau_harness::daemon",
+                            %error,
+                            "listener forwarder ran out of file descriptors; retrying client accepts",
+                        );
+                    }
+                    return ListenerForwarderAction::RetryAfterFdExhaustion;
+                }
                 Err(error) => {
                     tracing::warn!(
                         target: "tau_harness::daemon",
@@ -562,10 +608,10 @@ impl ListenerForwarder {
         }
     }
 
-    fn wake_requested(wake_rx: &UnixStream) -> bool {
+    fn poll_wake(wake_rx: &UnixStream, timeout_ms: i32) -> bool {
         loop {
             let mut fds = [PollFd::new(wake_rx, PollFlags::IN)];
-            match poll(&mut fds, 0) {
+            match poll(&mut fds, timeout_ms) {
                 Ok(_) if Self::wake_revents_requested(fds[0].revents()) => return true,
                 Ok(_) => return false,
                 Err(error) if error == Errno::INTR => continue,
