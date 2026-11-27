@@ -185,7 +185,7 @@ pub(crate) fn normalized_wait_timeout_minutes_with_bounds(
     normalized_wait_timeout_minutes_inner(arguments, input_wait_timeout_bounds)
 }
 #[cfg(test)]
-pub(crate) const MESSAGE_TOOL_NAME: &str = "message";
+pub(crate) use crate::message_tool_display::MESSAGE_TOOL_NAME;
 #[derive(Default)]
 pub(crate) struct SubagentToolState {
     /// Independent journals can use the same display ID before an agent is

@@ -1878,7 +1878,12 @@ impl Harness {
         message: String,
     ) {
         self.reject_agent_tool_call_before_dispatch_inner(
-            cid, call, tool_name, message, true, None,
+            cid,
+            call,
+            tool_name,
+            (message, None),
+            true,
+            None,
         );
     }
 
@@ -1887,11 +1892,11 @@ impl Harness {
         cid: &AgentId,
         call: &AgentToolCall,
         tool_name: ToolName,
-        message: String,
+        error: (String, Option<tau_proto::ToolUseState>),
         source: Option<&tau_proto::ConnectionId>,
     ) {
         self.reject_agent_tool_call_before_dispatch_inner(
-            cid, call, tool_name, message, true, source,
+            cid, call, tool_name, error, true, source,
         );
     }
 
@@ -1900,7 +1905,7 @@ impl Harness {
         cid: &AgentId,
         call: &AgentToolCall,
         tool_name: ToolName,
-        message: String,
+        (message, display): (String, Option<tau_proto::ToolUseState>),
         complete_turn: bool,
         source: Option<&tau_proto::ConnectionId>,
     ) {
@@ -1929,7 +1934,7 @@ impl Harness {
                 details: None,
                 originator: tau_proto::PromptOriginator::User,
 
-                display: None,
+                display,
             },
         );
     }
@@ -2311,11 +2316,18 @@ impl Harness {
                         message.push_str(&hint);
                     }
                 }
+                let display = crate::message_tool_display::message_validation_error_display(
+                    &internal_tool_name,
+                    provider.is_some_and(|provider| {
+                        provider.kind == tau_core::ToolProviderKind::Internal
+                    }),
+                    &call.arguments,
+                );
                 self.reject_agent_tool_call_before_dispatch_from(
                     cid,
                     &call,
                     visible_tool_name,
-                    message,
+                    (message, display),
                     source,
                 );
                 return Ok(());
@@ -2331,8 +2343,8 @@ impl Harness {
                 cid,
                 &call,
                 visible_tool_name,
-                "Concurrent tool-output capacity is full; wait for a running call before retrying."
-                    .to_owned(),
+                ("Concurrent tool-output capacity is full; wait for a running call before retrying."
+                    .to_owned(), None),
                 source,
             );
             return Ok(());

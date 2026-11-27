@@ -3980,7 +3980,7 @@ impl Harness {
                 cid,
                 &entry.call,
                 entry.call.name.clone(),
-                message,
+                (message, None),
                 false,
                 source,
             );
@@ -4252,7 +4252,7 @@ impl Harness {
                     cid,
                     &call,
                     call.name.clone(),
-                    message,
+                    (message, None),
                     source,
                 );
             } else {

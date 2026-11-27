@@ -4,6 +4,58 @@ use tau_config::settings::{AgentWatchRetryNotificationPolicy, HarnessSettings};
 
 use super::*;
 
+/// Invalid arguments are rejected before dispatch, but the canonical and UI
+/// errors still identify a supplied recipient.
+#[test]
+fn message_schema_rejection_preserves_recipient_display() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path().join("state")).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    let recipient = "&other-session/@recipient";
+    for (id, expected) in [
+        ("with-recipient", Some(recipient)),
+        ("without-recipient", None),
+    ] {
+        let mut call = message_tool_call(id, recipient, "not sent");
+        let CborValue::Map(fields) = &mut call.arguments else {
+            unreachable!("message arguments are a map");
+        };
+        fields.retain(|(key, _)| {
+            expected.is_some() && matches!(key, CborValue::Text(name) if name == "recipient_id")
+        });
+        h.execute_agent_tool_call(&cid, &call)
+            .expect("reject invalid tool call");
+
+        let mut terminals = Vec::new();
+        for event in event_log_events(&h) {
+            match event {
+                Event::ProviderToolError(error) if error.call_id == call.id => {
+                    terminals.push(error);
+                }
+                Event::ToolError(error) if error.call_id == call.id => terminals.push(error),
+                Event::ToolStarted(started) if started.call_id == call.id => {
+                    panic!("invalid call was dispatched");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(terminals.len(), 2);
+        for error in terminals {
+            assert!(error.message.contains("`message`"), "{error:?}");
+            assert_eq!(
+                error.display.as_ref().map(|display| display.args.as_str()),
+                expected
+            );
+            assert!(
+                error
+                    .display
+                    .is_none_or(|display| display.payload.is_none())
+            );
+        }
+    }
+    h.shutdown().expect("shutdown");
+}
+
 /// Bare-session calls retain original recipient spelling and UTF-8 body counts
 /// through receive interception, on both committed delivery and rejection.
 #[test]

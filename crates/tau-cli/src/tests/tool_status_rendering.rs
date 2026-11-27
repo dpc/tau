@@ -8149,6 +8149,46 @@ fn message_tool_completion_renders_recipient_and_body_stats() {
     }
 }
 
+/// A pre-dispatch error can include compact arguments without a start event.
+#[test]
+fn message_tool_validation_error_renders_recipient_and_diagnostic() {
+    let (_term, handle, vt) = setup(160, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    renderer.handle_recorded_at(
+        &Event::ToolError(ToolError {
+            captured_output: None,
+            presentation: Default::default(),
+            call_id: "invalid-message".into(),
+            tool_name: tau_proto::ToolName::new("message"),
+            tool_type: tau_proto::ToolType::Function,
+            message:
+                "invalid arguments for tool `message`: missing required argument(s): `message`"
+                    .to_owned(),
+            details: None,
+            originator: tau_proto::PromptOriginator::User,
+            display: Some(tau_proto::ToolUseState {
+                args: "&session/@agent-a".to_owned(),
+                status: tau_proto::ToolUseStatus::Error,
+                ..Default::default()
+            }),
+        }),
+        tau_proto::UnixMicros::new(1_000_000),
+    );
+    sync(&handle);
+
+    let rows = vt.screen_text(160);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("message &session/@agent-a err:")
+                && row.contains("argument(s): `message`")),
+        "{rows:?}"
+    );
+}
+
 /// Inter-session receiver rejection must retain its actionable fixed detail in
 /// the terminal's ordinary tool-error presentation.
 #[test]
