@@ -61,8 +61,9 @@ Compact semantic projection materializes the selected event payloads and its
 complete JSON-like item set in memory before encoding. Lite mode bounds each
 projected semantic text and terminal output to 4 KiB but does not bound
 declaration arguments or selected source events retained during correlation.
-Full mode additionally retains complete semantic text and rendered terminal
-output. Heap use can therefore grow with both selected journal payload bytes and
+Full mode retains all available semantic text and the terminal rendering
+captured in the journal.
+Heap use can therefore grow with both selected journal payload bytes and
 projected item bytes; a pathological frame-valid journal can exhaust memory or
 anonymous temporary storage. Projection still finishes before stdout delivery,
 and the final staged artifact remains delete-on-close.
@@ -253,7 +254,7 @@ Only explicitly linked, nondecreasing endpoint pairs emit qualified intervals: `
 
 Wait relationships report registration as `immediate`, `active`, or `unresolved`, and outcome as `completion_delivered`, `interrupted_by_activation`, `input_available`, `timed_out`, `rejected`, `cancelled`, `lifecycle_aborted`, or `incomplete`. A successful plural exact wait emits one `completion_delivered` relationship per source in request order; those records share the wait call and terminal and copy no source payload. Missing referenced observations remain explicit as `source_not_selected`, `unresolved`, or `incomplete`; the projector never reconstructs them from adjacency, timestamps, IDs, or prose.
 
-A canonical terminal owns normalized output exactly once. Lite mode emits its exact `output_bytes` and `output_lines` plus bounded output; full mode emits complete `output` (or TOON `output_base64` where required). A completion-delivering wait emits only `output_ref` and `envelope`, never copied payload or counts. JSONL and TOON preserve the same identities, lifecycle, wait outcomes, relationships, and ownership; only payload representation differs.
+A canonical terminal owns normalized output exactly once. Lite mode emits bounded output and exact `output_bytes` and `output_lines` for the retained rendering before clipping. Full mode emits the retained rendering as `output` (or TOON `output_base64` where required), without byte or line counts. A completion-delivering wait emits only `output_ref` and `envelope`, never copied payload or counts. JSONL and TOON preserve the same identities, lifecycle, wait outcomes, relationships, and ownership; only payload representation differs.
 
 Resolved calls declared as `shell`, `shell_command`, or `gpt_shell` include an
 optional `shell_outcome` only when their selected canonical terminal contains a
@@ -426,10 +427,12 @@ deduplicates by equal sender, recipient, text, or time. `message_id` is the sole
 explicit correlation between available sent and received directions.
 
 Lite mode emits at most the first 4 KiB of UTF-8 for each semantic text and tool
-output without splitting a code point. Exact `text_bytes`/`text_lines` and
-`output_bytes`/`output_lines` describe complete canonical content, while
-`*_complete` says whether the emitted spelling is complete. Full mode emits
-complete text and output.
+output without splitting a code point. Lite mode reports exact byte and line
+counts before applying that limit: `text_bytes`/`text_lines` describe the
+semantic text, and `output_bytes`/`output_lines` describe the terminal rendering
+retained in the journal. Full mode exports that rendering without further clipping. Both modes
+set `output_complete: false` if the journal capture omitted any output bytes.
+Lite mode also sets it to `false` if the export clips the retained rendering.
 
 Compact trace identity and timestamps describe the captured journal facts, not
 the session currently containing or exporting those journals. Loading or
@@ -443,9 +446,10 @@ are not commit, execution, delivery, wire, or synchronized distributed time.
 Use `--include-descendants` for the selected creator-owned workflow. Compact
 lite exposes complete tool arguments and up to 4 KiB each of unredacted
 assistant prose, displayable reasoning, explicit message text, and tool output.
-Full exposes complete text and output. Reasoning/messages can contain secrets,
-private communications, user data, or model-derived sensitive content; paired
-directions can duplicate the same body. Absolute timestamps, membership, and
+Full exposes all available semantic text and the terminal rendering retained in
+the journal. Reasoning/messages can contain secrets, private communications,
+user data, or model-derived sensitive content; paired directions can duplicate
+the same body. Absolute timestamps, membership, and
 agent/session/message/prompt IDs expose sensitive activity metadata. Treat
 either artifact as sensitive.
 

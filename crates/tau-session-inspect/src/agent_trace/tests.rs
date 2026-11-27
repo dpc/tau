@@ -203,9 +203,9 @@ fn native_and_otlp_occurrences_preserve_persisted_fold_semantics() {
 }
 
 /// Public store-backed JSONL and TOON exports must decode persisted
-/// observation identities, preserve qualified timing, and represent terminal
-/// output in lite mode, with whole-document JSONL/TOON semantic parity across
-/// resolved/incomplete calls, activation sources, and relationships.
+/// observation identities, preserve qualified timing, and keep incomplete
+/// terminal captures in both modes, with whole-document JSONL/TOON parity
+/// across resolved/incomplete calls, activation sources, and relationships.
 #[test]
 fn public_compact_exports_project_persisted_explicit_observations() {
     let (root, _native) = prepare_fixture();
@@ -219,6 +219,7 @@ fn public_compact_exports_project_persisted_explicit_observations() {
     let sent = ObservationId::from_bytes([7; 16]);
     let received = ObservationId::from_bytes([8; 16]);
     let semantic_text = format!("{}é-tail", "a".repeat(4_095));
+    let retained_output = format!("{}diagnostic tail", "x".repeat(4_096));
     let call = ToolCallRef {
         declaration,
         item_index: 0,
@@ -329,7 +330,11 @@ fn public_compact_exports_project_persisted_explicit_observations() {
         &mut store,
         terminal,
         Event::ProviderToolResult(tau_proto::ToolResult {
-            captured_output: None,
+            captured_output: Some(tau_proto::ToolFinalOutput {
+                outcome: None,
+                text: retained_output.clone(),
+                omitted_bytes: 42,
+            }),
             presentation: Default::default(),
             call_id: "call-shell".into(),
             tool_name: tau_proto::ToolName::new("shell_command"),
@@ -430,7 +435,8 @@ fn public_compact_exports_project_persisted_explicit_observations() {
     assert_eq!(call_record["declaration_to_dispatch_us"], 2);
     assert_eq!(call_record["dispatch_to_terminal_us"], 8);
     assert_eq!(call_record["terminal"], terminal.to_string());
-    assert_eq!(call_record["output"], "done");
+    assert_eq!(call_record["output"], "x".repeat(4_096));
+    assert_eq!(call_record["output_complete"], false);
     let items = &json_values[1..];
     assert!(
         items
@@ -485,12 +491,21 @@ fn public_compact_exports_project_persisted_explicit_observations() {
     .expect("full JSONL");
     let mut full_bytes = Vec::new();
     full.copy_to(&mut full_bytes).expect("copy full JSONL");
-    let full_items = std::str::from_utf8(&full_bytes)
+    let full_values = std::str::from_utf8(&full_bytes)
         .expect("UTF-8")
         .lines()
-        .skip(1)
         .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSON item"))
         .collect::<Vec<_>>();
+    let (full_header, full_items) = full_values.split_first().expect("full header");
+    let full_call = full_items
+        .iter()
+        .find(|item| item["call_id"] == "call-shell")
+        .expect("full call");
+    assert_eq!(full_call["terminal_resolution"], "resolved");
+    assert_eq!(full_call["output"], retained_output);
+    assert_eq!(full_call["output_complete"], false);
+    assert!(full_call.get("output_bytes").is_none());
+    assert!(full_call.get("output_lines").is_none());
     for record_type in [
         "assistant_message",
         "assistant_reasoning",
@@ -504,6 +519,24 @@ fn public_compact_exports_project_persisted_explicit_observations() {
         assert_eq!(item["text"], semantic_text);
         assert_eq!(item["text_complete"], true);
     }
+
+    let mut full_toon = prepare_agent_trace(
+        root.path(),
+        &agent_id,
+        DescendantSelection::RootOnly,
+        AgentTraceFormat::AgentToolsToon(AgentTraceMode::Full),
+    )
+    .expect("full TOON");
+    let mut full_toon_bytes = Vec::new();
+    full_toon
+        .copy_to(&mut full_toon_bytes)
+        .expect("copy full TOON");
+    let decoded: serde_json::Value =
+        serde_toon::from_str(std::str::from_utf8(&full_toon_bytes).expect("UTF-8"))
+            .expect("strict TOON");
+    let mut expected = full_header.clone();
+    expected["items"] = serde_json::json!(full_items);
+    assert_eq!(decoded, expected);
 }
 
 /// Sensitive staging uses a mode-0600 anonymous file whose procfs descriptor

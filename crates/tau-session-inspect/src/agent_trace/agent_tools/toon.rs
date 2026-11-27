@@ -316,11 +316,11 @@ impl From<CallLifecycleRecord> for ToonCallLifecycle {
 enum ToonCallOutput {
     /// No record-owned projected output.
     None {},
-    /// Bounded output with complete counts.
+    /// Bounded output with counts before export clipping.
     Lite {
-        /// Complete byte count.
+        /// Available byte count.
         output_bytes: usize,
-        /// Complete line count.
+        /// Available line count.
         output_lines: usize,
         /// Direct or Base64 bounded output.
         #[serde(flatten)]
@@ -328,13 +328,13 @@ enum ToonCallOutput {
         /// Whether bounded output is complete.
         output_complete: bool,
     },
-    /// Complete output.
+    /// All available terminal output.
     Full {
-        /// Direct or Base64 complete output.
+        /// Direct or Base64 output.
         #[serde(flatten)]
         output: ToonOutput,
-        /// Fixed `true` completeness marker.
-        output_complete: super::CompleteOutput,
+        /// Whether the terminal capture retained all output.
+        output_complete: bool,
     },
 }
 

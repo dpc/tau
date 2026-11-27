@@ -311,37 +311,24 @@ enum UnavailableResolution {
 enum CallOutputRecord {
     /// This record owns no projected output payload.
     None {},
-    /// Lite mode retains bounded text and complete counts.
+    /// Lite mode retains bounded text and counts before export clipping.
     Lite {
-        /// Complete rendered byte count.
+        /// Available rendered byte count.
         output_bytes: usize,
-        /// Complete rendered line count.
+        /// Available rendered line count.
         output_lines: usize,
         /// Bounded rendered output.
         output: String,
         /// Whether the bounded output is complete.
         output_complete: bool,
     },
-    /// Full mode retains complete rendered output.
+    /// Full mode retains all available rendered output.
     Full {
-        /// Complete rendered output.
+        /// Available rendered output.
         output: String,
-        /// Fixed completeness marker.
-        output_complete: CompleteOutput,
+        /// Whether the terminal capture retained all output.
+        output_complete: bool,
     },
-}
-
-/// Serializer for the fixed Boolean `true` output-completeness marker.
-#[derive(Clone, Copy)]
-struct CompleteOutput;
-
-impl Serialize for CompleteOutput {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_bool(true)
-    }
 }
 
 /// Mutable internal accumulator converted into a valid semantic DTO.
@@ -374,9 +361,9 @@ struct CallProjection {
     dispatch_to_terminal_us: Option<u64>,
     /// Qualified background-to-terminal interval.
     backgrounded_to_terminal_us: Option<u64>,
-    /// Complete output byte count in lite mode.
+    /// Available output byte count in lite mode.
     output_bytes: Option<usize>,
-    /// Complete output line count in lite mode.
+    /// Available output line count in lite mode.
     output_lines: Option<usize>,
     /// Rendered output, bounded only in lite mode.
     output: Option<String>,
@@ -419,9 +406,9 @@ impl CallProjection {
                         output,
                         output_complete,
                     },
-                    (None, None, Some(output), Some(true)) => CallOutputRecord::Full {
+                    (None, None, Some(output), Some(output_complete)) => CallOutputRecord::Full {
                         output,
-                        output_complete: CompleteOutput,
+                        output_complete,
                     },
                     _ => unreachable!("call output accumulator violated semantic invariants"),
                 };

@@ -51,7 +51,7 @@ pub enum AgentTraceMode {
     /// Emit complete metrics and at most 4 KiB of each text/output item.
     #[default]
     Lite,
-    /// Emit complete metrics and complete semantic text/normalized output.
+    /// Emit metrics, complete semantic text, and all available terminal output.
     Full,
 }
 

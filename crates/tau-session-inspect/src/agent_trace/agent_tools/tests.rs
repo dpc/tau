@@ -404,6 +404,7 @@ fn projected_payload_transformations_match_json_and_toon() {
         let decoded: serde_json::Value =
             serde_toon::from_str(std::str::from_utf8(&encoded).expect("UTF-8")).expect("TOON");
         let toon_call = &decoded["items"][0];
+        assert_eq!(toon_call["output_complete"], json["output_complete"]);
         let toon_output = if let Some(output) = toon_call["output_base64"].as_str() {
             path_base64_engine::general_purpose::STANDARD
                 .decode(output)
@@ -2691,7 +2692,7 @@ fn toon_frames_control_bearing_payload_fields() {
                 shell_outcome: None,
                 output: CallOutputRecord::Full {
                     output: "result\u{1b}[0m".into(),
-                    output_complete: CompleteOutput,
+                    output_complete: true,
                 },
             },
         }),
@@ -2739,7 +2740,7 @@ fn toon_frames_control_bearing_payload_fields() {
                 shell_outcome: None,
                 output: CallOutputRecord::Full {
                     output: "line1\nline2".into(),
-                    output_complete: CompleteOutput,
+                    output_complete: true,
                 },
             },
         }),

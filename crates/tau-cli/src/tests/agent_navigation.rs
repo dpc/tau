@@ -83,7 +83,7 @@ fn agent_trace_help_shows_compact_toon_lite_defaults() {
     assert!(help.contains("[default: agent-tools-toon]"));
     assert!(help.contains("[default: lite]"));
     assert!(help.contains("at most 4 KiB of each text/output item"));
-    assert!(help.contains("complete semantic text/normalized output"));
+    assert!(help.contains("all available terminal output"));
 }
 
 /// Role cycling is available only in the explicit composer, never overview.

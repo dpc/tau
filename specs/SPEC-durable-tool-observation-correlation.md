@@ -94,9 +94,13 @@ journal identity and sequence, plus provider item position when applicable.
 Presentation sorting uses the exact lexicographic tuple `(recorded_at, agent_id,
 journal_seq, item_index-or-0, family rank)`, where an absent provider item index
 sorts as zero. It creates no causal authority and does not replace
-journal-sequence order. Lite mode bounds each semantic text and source-owned
-terminal output to 4 KiB while retaining exact complete byte and line counts.
-Full mode retains complete content. The family rank order is `call`,
+journal-sequence order. Lite mode limits each semantic text and source-owned
+terminal output to 4 KiB. It reports exact byte and line counts for the semantic
+text and retained terminal rendering before applying that limit. Full mode
+emits all available semantic text and the retained terminal rendering without
+clipping or reporting byte or line counts. Both modes mark terminal output
+incomplete if the journal capture omitted any output bytes. Lite mode also
+marks it incomplete if the export clips the retained rendering. The family rank order is `call`,
 `assistant_message`, `assistant_reasoning`, `message_sent`, `message_received`,
 `activation`, then `relationship`.
 
