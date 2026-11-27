@@ -547,11 +547,11 @@ fn switching_agents_preserves_estimated_cache_efficiency() {
     renderer.handle(&Event::AgentPromptCreated(prompt));
     renderer.handle(&Event::ProviderResponseFinished(finished));
     sync(&handle);
-    assert!(vt.screen_contains(80, "Δ 0 ↑20.2k"));
+    assert!(vt.screen_contains(80, "Δ0 ↑20.2k"));
     renderer.switch_agent(agent_id("worker-1"));
     sync(&handle);
 
-    assert!(vt.screen_contains(80, "Δ 19k/20k"));
+    assert!(vt.screen_contains(80, "Δ19k/20k"));
 }
 
 /// Ensures a hidden agent's cached response retains the same bounded estimate
@@ -581,7 +581,7 @@ fn switching_to_hidden_agent_preserves_estimated_cache_efficiency() {
     renderer.switch_agent(agent_id("worker-2"));
     sync(&handle);
 
-    assert!(vt.screen_contains(80, "Δ 19k/20k"));
+    assert!(vt.screen_contains(80, "Δ19k/20k"));
 }
 
 #[test]

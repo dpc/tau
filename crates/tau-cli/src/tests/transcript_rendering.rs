@@ -2077,7 +2077,7 @@ fn turn_stats_retain_only_scalar_projection_with_exact_legacy_rendering() {
     assert!(!vt.screen_contains(100, "Δ"));
     renderer.apply_setting("show-turn-stats", "true");
     sync(&handle);
-    assert!(vt.screen_contains(100, "Δ 1k ↑"));
+    assert!(vt.screen_contains(100, "Δ1k ↑"));
 
     let (_cold_term, cold_handle, cold_vt) = setup(100, 30);
     let mut cold = EventRenderer::new(
@@ -2117,7 +2117,7 @@ fn turn_stats_retain_only_scalar_projection_with_exact_legacy_rendering() {
         retained[1].content.spans()[0],
         "cold replay preserves the original completion time"
     );
-    assert!(cold_vt.screen_contains(100, "Δ 1k ↑"));
+    assert!(cold_vt.screen_contains(100, "Δ1k ↑"));
 }
 
 /// Comparable turns distinguish normal cache slack from large losses, including
@@ -2141,7 +2141,7 @@ fn turn_stats_cache_signal_on_comparable_responses() {
             None,
             20_000,
             "Δ",
-            " 0",
+            "0",
             Color::DarkGrey,
         ),
         (
@@ -2151,7 +2151,7 @@ fn turn_stats_cache_signal_on_comparable_responses() {
             None,
             0,
             "Δ",
-            " 58.6k/58.7k",
+            "58.6k/58.7k",
             Color::Green,
         ),
         (
@@ -2161,7 +2161,7 @@ fn turn_stats_cache_signal_on_comparable_responses() {
             None,
             0,
             "Δ",
-            " 58.7k/58.8k",
+            "58.7k/58.8k",
             Color::Green,
         ),
         (
@@ -2171,7 +2171,7 @@ fn turn_stats_cache_signal_on_comparable_responses() {
             None,
             0,
             "Δ",
-            " 3.8k/134.5k",
+            "3.8k/134.5k",
             Color::DarkYellow,
         ),
         (
@@ -2181,7 +2181,7 @@ fn turn_stats_cache_signal_on_comparable_responses() {
             None,
             0,
             "Δ",
-            " 9k/10k",
+            "9k/10k",
             Color::DarkGrey,
         ),
         (
@@ -2191,7 +2191,7 @@ fn turn_stats_cache_signal_on_comparable_responses() {
             None,
             0,
             "Δ",
-            " 8.9k/10k",
+            "8.9k/10k",
             Color::DarkYellow,
         ),
         (
@@ -2201,7 +2201,7 @@ fn turn_stats_cache_signal_on_comparable_responses() {
             None,
             0,
             "Δ",
-            " 96k/100k",
+            "96k/100k",
             Color::DarkGrey,
         ),
         (
@@ -2212,7 +2212,7 @@ fn turn_stats_cache_signal_on_comparable_responses() {
             0,
             "Δ99%",
             " 19.4k/19.5k",
-            Color::DarkYellow,
+            Color::DarkGrey,
         ),
     ];
     for (id, sent, cached, ceiling, received, ..) in cases {
@@ -2319,10 +2319,10 @@ fn turn_stats_cache_signal_respects_request_scope() {
         let retained = renderer.retained_turn_stats_blocks_for_test();
         for block in &retained[1..3] {
             let spans = block.content.spans();
-            assert_eq!(spans[2].text, " 3.8k", "{change}");
+            assert_eq!(spans[2].text, "3.8k", "{change}");
             assert_eq!(spans[2].style.fg, Some(Color::DarkGrey), "{change}");
         }
-        assert_eq!(retained[3].content.spans()[2].text, " 3.8k/30k", "{change}");
+        assert_eq!(retained[3].content.spans()[2].text, "3.8k/30k", "{change}");
     }
 }
 
@@ -2375,7 +2375,7 @@ fn turn_stats_cache_signal_does_not_reach_past_context_gaps() {
 
         let retained = renderer.retained_turn_stats_blocks_for_test();
         let spans = retained[1].content.spans();
-        assert_eq!(spans[2].text, " 3.8k", "{gap}");
+        assert_eq!(spans[2].text, "3.8k", "{gap}");
         assert_eq!(spans[2].style.fg, Some(Color::DarkGrey), "{gap}");
     }
 }
@@ -3886,6 +3886,43 @@ fn render_action_error_block_uses_action_error_styles() {
 }
 
 #[test]
+fn builtin_themes_keep_perfect_turn_cache_hits_neutral() {
+    use crate::tool_render::render_turn_stats_projection_block;
+    use crate::turn_stats_projection::{
+        CacheReadOpportunity, TurnStatsPresentationProjection, TurnStatsUsageProjection,
+    };
+
+    for name in tau_themes::theme::BUILTIN_THEME_NAMES {
+        let theme = tau_themes::Theme::builtin_named(name).expect("registered theme");
+        for (opportunity, marker, detail) in [
+            (CacheReadOpportunity::Estimated(31_100), "Δ", "31.1k/31.1k"),
+            (CacheReadOpportunity::Exact(31_100), "Δ100%", " 31.1k/31.1k"),
+        ] {
+            let block = render_turn_stats_projection_block(
+                &theme,
+                &TurnStatsPresentationProjection {
+                    finished_local_time: None,
+                    usage: TurnStatsUsageProjection {
+                        cache_read_opportunity: opportunity,
+                        prompt_cached_tokens: 31_100,
+                        prompt_sent_tokens: 32_100,
+                        response_received_tokens: 100,
+                    },
+                    cumulative_usage: Default::default(),
+                    new_prompt_tokens: 1_000,
+                    turn_latency: None,
+                    total_latency: None,
+                },
+            );
+            let spans = block.content.spans();
+            assert_eq!(spans[0].text, marker, "{name}");
+            assert_eq!(spans[1].text, detail, "{name}");
+            assert_eq!(spans[1].style, spans[3].style, "{name}");
+        }
+    }
+}
+
+#[test]
 fn render_turn_stats_block_uses_dedicated_styles() {
     let usage = tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 1_000,
@@ -3907,7 +3944,7 @@ fn render_turn_stats_block_uses_dedicated_styles() {
     assert_eq!(spans[0].style.fg, Some(Color::DarkGrey));
     assert_eq!(spans[1].text, " 900/1k");
     assert!(!spans[1].style.bold);
-    assert_eq!(spans[1].style.fg, Some(Color::Red));
+    assert_eq!(spans[1].style.fg, Some(Color::DarkYellow));
     let sigma = spans
         .iter()
         .find(|span| span.text == " Σ")
@@ -3917,7 +3954,7 @@ fn render_turn_stats_block_uses_dedicated_styles() {
 }
 
 #[test]
-fn render_turn_stats_block_warns_for_exact_99_percent_efficiency() {
+fn render_turn_stats_block_keeps_exact_99_percent_efficiency_neutral() {
     let usage = tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 20_100,
         prompt_cached_tokens: 19_456,
@@ -3934,11 +3971,11 @@ fn render_turn_stats_block_warns_for_exact_99_percent_efficiency() {
 
     assert_eq!(spans[0].text, "Δ99%");
     assert_eq!(spans[1].text, " 19.4k/19.5k");
-    assert_eq!(spans[1].style.fg, Some(Color::DarkYellow));
+    assert_eq!(spans[1].style, spans[3].style);
 }
 
 #[test]
-fn render_turn_stats_block_warns_cache_hit_above_90_percent() {
+fn render_turn_stats_block_keeps_cache_hit_above_90_percent_neutral() {
     let usage = tau_proto::ProviderTokenUsage {
         prompt_sent_tokens: 10_100,
         prompt_cached_tokens: 9_100,
@@ -3955,7 +3992,7 @@ fn render_turn_stats_block_warns_cache_hit_above_90_percent() {
 
     assert_eq!(spans[0].text, "Δ91%");
     assert_eq!(spans[1].text, " 9.1k/10k");
-    assert_eq!(spans[1].style.fg, Some(Color::DarkYellow));
+    assert_eq!(spans[1].style, spans[3].style);
 }
 
 #[test]
@@ -3976,7 +4013,7 @@ fn render_turn_stats_block_highlights_cache_hit_at_or_below_90_percent() {
 
     assert_eq!(spans[0].text, "Δ90%");
     assert_eq!(spans[1].text, " 9k/10k");
-    assert_eq!(spans[1].style.fg, Some(Color::Red));
+    assert_eq!(spans[1].style.fg, Some(Color::DarkYellow));
 }
 
 #[test]

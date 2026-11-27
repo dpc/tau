@@ -98,7 +98,7 @@
     "token.stats.symbol.sigma":     { bold: true },
     "token.stats.symbol.up":        { },
     "token.stats.symbol.down":      { },
-    "token.stats.metric.cache_hit": { fg: "dark_green" },
+    "token.stats.metric.cache_hit": { },
     "token.stats.metric.cache_warn": { fg: "dark_yellow" },
     "token.stats.metric.cache_miss": { fg: "dark_red" },
     "token.stats.metric.input":     { },

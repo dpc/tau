@@ -183,7 +183,7 @@ fn turn_stats_parts(
         CacheEfficiency::Estimated { cached, expected } => (
             "Δ".to_owned(),
             format!(
-                " {}/{}",
+                "{}/{}",
                 format_token_count(cached),
                 format_token_count(expected)
             ),
@@ -194,7 +194,7 @@ fn turn_stats_parts(
         }
         CacheEfficiency::ReadOnly { cached } => (
             "Δ".to_owned(),
-            format!(" {}", format_token_count(cached)),
+            format_token_count(cached),
             names::TOKEN_STATS_INPUT,
         ),
         CacheEfficiency::Invalid { cached } => (
@@ -288,10 +288,10 @@ fn cache_hit_style_name(percent: u8) -> &'static str {
 
     if percent == 100 {
         names::TOKEN_STATS_CACHE_HIT
-    } else if CACHE_HIT_WARNING_PERCENT < percent {
+    } else if percent <= CACHE_HIT_WARNING_PERCENT {
         names::TOKEN_STATS_CACHE_WARN
     } else {
-        names::TOKEN_STATS_CACHE_MISS
+        names::TOKEN_STATS_INPUT
     }
 }
 

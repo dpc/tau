@@ -3958,7 +3958,7 @@ fn format_turn_stats_line_shows_zero_hit_when_no_prompt_sent() {
     let usage = tau_proto::ProviderTokenUsage::default();
     let line = format_turn_stats_line(&usage, &Default::default(), None, None, None);
 
-    assert_eq!(line, "Δ 0 ↑0 ↓0 Σ↑0/0 ↓0");
+    assert_eq!(line, "Δ0 ↑0 ↓0 Σ↑0/0 ↓0");
 }
 
 /// Context-size magnitudes retain useful precision at small scales, round
@@ -7856,7 +7856,7 @@ fn format_turn_stats_line_shows_raw_cache_read_on_unknown_route() {
         None,
     );
 
-    assert_eq!(line, "Δ 120.3k ↑0 ↓0 Σ↑0/0 ↓0");
+    assert_eq!(line, "Δ120.3k ↑0 ↓0 Σ↑0/0 ↓0");
 }
 
 /// Ensures a provider chain reset cannot show more cacheable tokens than the
@@ -7903,7 +7903,7 @@ fn format_turn_stats_line_shows_zero_read_without_a_baseline() {
         None,
     );
 
-    assert_eq!(line, "Δ 0 ↑1k ↓0 Σ↑0/1k ↓0");
+    assert_eq!(line, "Δ0 ↑1k ↓0 Σ↑0/1k ↓0");
 }
 
 /// Optional diagnostics must stay absent when disabled and, when enabled, hide
@@ -8223,7 +8223,7 @@ fn format_turn_stats_line_rejects_cache_counts_above_current_input() {
             None,
             None
         ),
-        "Δ 15k ↑9.9k ↓0 Σ↑0/0 ↓0"
+        "Δ15k ↑9.9k ↓0 Σ↑0/0 ↓0"
     );
 }
 
@@ -8244,7 +8244,7 @@ fn format_turn_stats_line_distinguishes_no_baseline_from_invalid_ceiling() {
     };
     assert!(
         format_turn_stats_line(&unknown, &Default::default(), None, None, None)
-            .starts_with("Δ 1.5k ↑")
+            .starts_with("Δ1.5k ↑")
     );
     assert!(
         format_turn_stats_line(&invalid, &Default::default(), None, None, None)
