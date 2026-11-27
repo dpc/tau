@@ -2041,14 +2041,29 @@ fn assemble_prompt_context_window(
                                 message,
                                 time,
                             ),
-                            None => vec![context_text_item(
-                                tau_proto::ContextRole::ToolData,
-                                message.render_in_at(
-                                    tau_proto::SemanticEnvelope::AgentMessage,
-                                    &[("sender", sender_id.to_string())],
-                                    time,
-                                ),
-                            )],
+                            None => {
+                                let headers = [("sender", sender_id.to_string())];
+                                let envelope = tau_proto::SemanticEnvelope::AgentMessage;
+                                let mut items = Vec::new();
+                                if matches!(
+                                    peer_review,
+                                    Some(tau_proto::PeerMessageReview::Outbound { .. })
+                                ) {
+                                    items.push(context_text_item(
+                                        tau_proto::ContextRole::System,
+                                        envelope.render_fields_at(
+                                            time,
+                                            &headers,
+                                            &review_annotation,
+                                        ),
+                                    ));
+                                }
+                                items.push(context_text_item(
+                                    tau_proto::ContextRole::ToolData,
+                                    message.render_in_at(envelope, &headers, time),
+                                ));
+                                items
+                            }
                         }
                     };
                     blocks.push(tau_proto::ContextBlock::UserInput(

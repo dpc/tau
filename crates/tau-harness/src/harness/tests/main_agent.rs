@@ -353,6 +353,40 @@ fn peer_review_outbound_hold_and_rejection_do_not_send_remote_message() {
         .expect("outbound source");
     assert_eq!(held.sender_id, worker);
     let source = retained_review(&h, &held.message_id);
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(source.main_agent_id.as_str())
+        .expect("main tree");
+    let context = crate::prompt::assemble_prompt_context_from(tree, tree.head())
+        .context
+        .flatten();
+    let sender = format!("sender=\"{worker}\"");
+    let frames = context
+        .iter()
+        .filter_map(|item| match item {
+            tau_proto::ContextItem::Message(message) => match message.content.as_slice() {
+                [tau_proto::ContentPart::Text { text }] if text.starts_with("<agent_message ") => {
+                    Some((&message.role, text.as_str()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(annotation_role, annotation), (body_role, body)] = frames.as_slice() else {
+        panic!("expected separate review and body frames, got {frames:?}");
+    };
+    let reference = serde_json::json!(source);
+    assert_eq!(*annotation_role, &tau_proto::ContextRole::System);
+    assert!(annotation.contains(&format!("Call message_release with reference {reference}")));
+    assert!(annotation.contains("&remote-session/@remote-agent"));
+    assert!(!annotation.contains("Original outbound body."));
+    assert_eq!(*body_role, &tau_proto::ContextRole::ToolData);
+    let (opening, body) = body.split_once('>').expect("body envelope");
+    assert!(opening.contains(&sender));
+    assert_eq!(body, "\nOriginal outbound body.\n</agent_message>");
+
     decide_review(
         &mut h,
         &source,
