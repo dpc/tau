@@ -7,6 +7,8 @@ use super::*;
 
 /// Runtime state for session and per-agent context discovery.
 pub(crate) struct ContextDiscoveryState {
+    /// Shared refresh state for the harness host.
+    pub(super) user: super::user_discovery::UserDiscovery,
     /// Live reads correlated to the actual producer connection.
     pub(super) skill_reads: super::skill_reads::SkillReads,
     /// New configured connections awaiting a fresh packaged-guide declaration.
@@ -69,6 +71,7 @@ impl ContextDiscoveryState {
             .map(|(name, skill)| (name.clone(), vec![skill.clone()]))
             .collect();
         Self {
+            user: Default::default(),
             skill_reads: Default::default(),
             skills,
             skill_candidates,

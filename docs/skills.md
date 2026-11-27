@@ -73,13 +73,14 @@ Check the lab queue before taking new work.
 ```
 
 `applies_to` takes one absolute path or a path starting with `~/`. Tau delivers
-the instructions to an agent whose role matches when a bound workdir is the
-target directory or one of its descendants. The instructions retain User
-authority. Tau includes the expanded target directory in the envelope so the
-agent can see its scope after changing workdirs, and omits the file's storage
-path. When the instructions change, Tau delivers the full replacement text.
-Tau reads these files at harness startup, so restart the harness to pick up
-edits.
+the instructions if the agent's role matches and a bound workdir is the target
+directory or one of its descendants. The instructions retain User authority.
+The envelope shows the expanded target directory so the agent can identify the
+scope after changing workdirs. It omits the file's storage path. Tau delivers the
+full replacement text when the instructions change.
+
+Tau reads these files at harness startup. After about ten minutes, normal agent
+activity triggers a refresh without waking idle agents.
 
 Root-level files without `applies_to` retain their existing behavior. Files in
 organizational subdirectories require the key. Tau follows symlinks to
@@ -128,13 +129,14 @@ system/developer templates. Delivery waits for the first real inference; loading
 or inspecting an agent does not start a model call. Tau does not include a skill
 body until the agent calls `skill`.
 
-A persistent workdir change refreshes only that source. New discovery follows the
-completed tool-results block as a separate user message in the same continuation,
-not inside the tool result or in an extra turn. The scope list identifies current
-instructions; previous scopes remain history. Tau references exact versions with
-surviving canonical delivery receipts in the current context rather than repeating
-their bodies, even after A→B→A or a file-content reversion. Compaction can remove
-original receipts, so Tau redelivers needed content on the next writable inference.
+A persistent workdir change refreshes only the affected source. Tau delivers new
+discovery after the completed tool-results block as a separate user message in
+the same continuation, not inside the tool result or in an extra turn. The scope
+list identifies current instructions; previous scopes remain history. Tau
+references exact versions with surviving canonical delivery receipts in the
+current context rather than repeating their bodies, even after A→B→A or a
+file-content reversion. Compaction can remove original receipts, so Tau
+redelivers needed content on the next writable inference.
 
 This keeps normal agent context small while still surfacing project-local instructions that are likely relevant immediately.
 

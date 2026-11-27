@@ -7,6 +7,10 @@ use crate::discovery::{DiscoveredAgentsFile, DiscoveredSkill};
 /// Mutable discovery state isolated to one correlated agent initialization.
 #[derive(Clone)]
 pub(crate) struct PendingAgentDiscovery {
+    /// Shared host inputs installed in this load.
+    pub(crate) user_generation: u64,
+    /// A user-only soft revision can settle an unchanged projection in memory.
+    pub(crate) user_refresh_revision: Option<u64>,
     /// Revision advanced by each canonical mutation or admitted initial input.
     pub(crate) revision: u64,
     /// Latest revision already submitted for durable installation.

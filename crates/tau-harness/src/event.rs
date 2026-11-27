@@ -22,6 +22,7 @@ use crate::event_log::EventLog;
 use crate::extension::ExtensionConnectCommand;
 use crate::extension_isolation_tempdir::ExtensionIsolationTempDir;
 use crate::harness::SessionGeneration;
+use crate::harness::user_discovery::UserScan;
 
 /// Grace period before a blocked supervised writer is forcefully unblocked.
 pub(crate) const SUPERVISED_CLEANUP_GRACE: Duration = Duration::from_secs(2);
@@ -34,6 +35,10 @@ pub(crate) enum HarnessCommand {
     HistoryReadCompleted(Box<crate::history_reader::HistoryReadCompleted>),
     /// Route one bounded, transient blob RPC completion.
     BlobCompleted(Box<crate::blob_worker::BlobCompleted>),
+    /// Adopt an already sampled user baseline after the dispatch stack unwinds.
+    AdoptUserDiscovery,
+    /// Return the single activity-driven host discovery scan.
+    UserDiscoveryScanned(Box<UserScan>),
     /// Private replay-derived archive completion, not a semantic event.
     RecallCompleted(Box<crate::compaction_recall::RecallCompleted>),
     /// Complete verified image preparation after all physical custody is gone.

@@ -2102,36 +2102,12 @@ impl Harness {
         let agent_id = &prompt.agent_id;
         let is_user_interaction =
             prompt.originator.is_user() && !prompt.message_class.is_internal();
-        let defer_skill = is_user_interaction
-            && !prompt.literal
-            && (self
-                .prompt_coordination
-                .context_discovery
-                .pending_agents
-                .contains_key(&prompt.agent_id)
-                || self
-                    .user_skill_address(&prompt.agent_id, &prompt.text)
-                    .is_some());
-        let (text, trusted_internal_spans) =
-            if is_user_interaction && !prompt.literal && !defer_skill {
-                match self.expand_user_skill_command(&prompt.agent_id, &prompt.text) {
-                    Ok(text) => text,
-                    Err(message) => {
-                        self.send_ui_error_response(client_id, message);
-                        return Ok(true);
-                    }
-                }
-            } else {
-                (prompt.text.clone(), Vec::new())
-            };
         let mut pending = Self::pending_authenticated_ui_prompt(
-            text,
+            prompt.text.clone(),
             prompt.message_class,
             is_user_interaction,
             prompt.ctx_id.clone(),
         );
-        pending.expand_user_skill_on_dispatch = defer_skill;
-        pending.trusted_internal_spans = trusted_internal_spans;
         let advice = match prompt.delivery_delay {
             Some(tau_proto::UiPromptDelivery::Delay(delay)) => Some(delay),
             _ if !is_user_interaction => Some(Duration::MAX),
@@ -2192,6 +2168,33 @@ impl Harness {
                 "routable prompt target is missing loaded membership or navigation mode"
             );
             return Ok(true);
+        }
+        if is_user_interaction
+            && !prompt.literal
+            && user_skill_invocation::parse_user_skill_command(&prompt.text).is_some()
+        {
+            let cid = will_accept
+                .then(|| self.agent_runtime.agent_registry.agent_routes[agent_id.as_str()].clone());
+            pending.expand_user_skill_on_dispatch = cid
+                .is_some_and(|cid| self.refresh_discovery_if_due(&cid))
+                || self
+                    .prompt_coordination
+                    .context_discovery
+                    .pending_agents
+                    .contains_key(agent_id)
+                || self.user_skill_address(agent_id, &prompt.text).is_some();
+            if !pending.expand_user_skill_on_dispatch {
+                match self.expand_user_skill_command(agent_id, &prompt.text) {
+                    Ok((text, spans)) => {
+                        pending.text = text;
+                        pending.trusted_internal_spans = spans;
+                    }
+                    Err(message) => {
+                        self.send_ui_error_response(client_id, message);
+                        return Ok(true);
+                    }
+                }
+            }
         }
         if will_accept && is_user_interaction {
             let cid = self.agent_runtime.agent_registry.agent_routes[agent_id.as_str()].clone();

@@ -1403,7 +1403,13 @@ fn replace_discovery_source(
     let insertion_index = agents_files
         .iter()
         .position(|slot| slot.source_id == *source_id)
-        .unwrap_or(agents_files.len());
+        .unwrap_or_else(|| {
+            if source_id == harness_connection_id() {
+                0
+            } else {
+                agents_files.len()
+            }
+        });
     agents_files.retain(|slot| slot.source_id != *source_id);
     agents_files.splice(insertion_index..insertion_index, new_agents_files);
 }
@@ -1822,6 +1828,7 @@ pub use subagents_tool::normalized_wait_timeout_minutes;
 mod catalog_install;
 mod gated_final;
 mod skill_reads;
+pub(crate) mod user_discovery;
 pub(crate) mod user_skill_invocation;
 
 use agent_runtime_state::AgentRuntimeState;

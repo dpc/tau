@@ -3,7 +3,7 @@
 use super::*;
 
 /// A missing or disconnected scanner must not permanently block model recovery.
-const DISCOVERY_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const DISCOVERY_REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const DISCOVERY_FRESHNESS: Duration = Duration::from_secs(600);
 
 impl Harness {
@@ -119,6 +119,11 @@ impl Harness {
             .filter(|s| s.next_scan <= now)
             .map(|s| s.metadata_key.clone())
             .collect::<HashSet<_>>();
+        let needs_user_update = frozen.inputs.user_generation != state.user.generation;
+        let scanning = self.join_user_scan_if_due();
+        if scanning || needs_user_update {
+            self.prepare_user_checkpoint(&id, scanning || keys.is_empty());
+        }
         for key in &keys {
             let value = self
                 .session_runtime
@@ -128,7 +133,15 @@ impl Harness {
                 .map(|entry| entry.value.clone());
             self.request_discovery_scan(&id, key, value, None, true);
         }
-        !keys.is_empty()
+        if keys.is_empty() && !scanning && needs_user_update {
+            // Installation may resume a parked dispatch. Finish on a fresh loop
+            // stack after this caller has registered its ordinary obligation.
+            let _ = self
+                .runtime_io
+                .tx
+                .send(HarnessEvent::Command(HarnessCommand::AdoptUserDiscovery));
+        }
+        scanning || needs_user_update || !keys.is_empty()
     }
 
     fn request_discovery_scan(
@@ -244,6 +257,7 @@ impl Harness {
                     .skill_reads
                     .next_deadline(),
             )
+            .chain(self.prompt_coordination.context_discovery.user.deadline)
             .min()
     }
 
@@ -292,6 +306,7 @@ impl Harness {
 
     /// Convert expired scans into ordinary durable degraded replacements.
     pub(super) fn process_discovery_refresh_deadlines(&mut self, now: Instant) {
+        self.expire_user_scan(now);
         self.expire_skill_reads(None, now);
         let expired = self
             .prompt_coordination

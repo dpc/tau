@@ -29,16 +29,27 @@ staging are bounded.
 
 At configured startup, the harness captures user skill metadata and AGENTS.md
 files from its own home, even with no configured extensions. It skips these
-files in startup modes that exclude ambient discovery. Agent initialization
-starts with the ordered capture. The harness ignores extension declarations of
-user instructions; extensions cannot supply, clear, or replace them.
+files in startup modes that exclude ambient discovery.
 
-The harness honors `applies_to` on instructions from its user roots. In nested
-organizational directories, it includes only files with a selector. An agent
-must match the role filter and have a current workdir bound to a successful
-discovery source. The workdir must equal the target directory or be a
-descendant by path components. A project declaration cannot supply a selector
-or gain User authority.
+Skill behavior should be consistent across harness-owned user roots and
+core-shell project roots. Document intentional differences and their reasons
+here and in the owning components.
+
+After about ten minutes, normal activity triggers a refresh in either scope
+without waking idle agents. The harness shares one user-root scan across agents
+because user roots do not depend on a shell's workdir. New loads and active
+agents adopt the results at discovery checkpoints. A committed cwd change
+refreshes only the affected shell's project roots.
+
+The harness ignores extension declarations of user instructions; extensions
+cannot supply, clear, or replace them.
+
+The harness honors `applies_to` on instructions from its user roots and requires
+a selector for files in nested organizational directories. To receive scoped
+instructions, an agent must match the role filter and have a current workdir
+bound to a successful discovery source. The workdir must equal the target
+directory or be a descendant by path components. A project declaration cannot
+supply a selector or gain User authority.
 
 Extensions supply project AGENTS.md paths and text from their workdirs. The
 harness uses those paths and text as declared, without resolving or opening
@@ -115,8 +126,8 @@ set, and renders included instructions without frontmatter. It publishes one dur
 `agent.initialization_context_set` replacement fact for that exact initialization,
 including an unchanged cold-restored initialization with a fresh ID. The reducer
 stores the latest durable fact as agent side state without creating a transcript
-node or advancing the branch head. Missing AGENTS.md files clear their entries on
-the next initialization or applicable project refresh.
+node or advancing the branch head. The next initialization or refresh of the
+owning source clears entries for missing AGENTS.md files.
 
 The committed fact freezes the agent's effective skills and model-facing discovery
 items for the load attempt. Lazy advertisement delivery, the model `skill` tool,
@@ -189,9 +200,9 @@ winner is hidden. Session inventory stays role-neutral; required-skill preflight
 evaluates each prospective role independently. All initialized consumers,
 including advertisement, exact/search/content model access, `:skill`, selected
 completion, and role previews, use that agent's eligible frozen set. File bodies
-remain live reads, but editing a header does not resample eligibility until a
-new initialization or applicable project refresh. Unchanged user and other-source
-eligibility is not resampled by a project refresh. This does not restrict direct
+remain live reads, but Tau resamples eligibility after a header edit only at a
+new initialization or a refresh of the owning source. Refreshing one
+source preserves the sampled policy of every other source. This does not restrict direct
 filesystem access.
 
 An unavailable per-agent required skill rejects a fresh initialization before the
@@ -213,7 +224,8 @@ Malformed headers and filters follow
 [REQ-context-file-frontmatter-fail-open](REQ-context-file-frontmatter-fail-open.md).
 Recognized invalid policy discards all four filters while preserving valid
 unrelated metadata. Unparseable headers preserve raw useful instructions.
-At startup, the harness reports malformed user instructions from its own capture. Extension
+The harness reports malformed user instructions it finds at startup or during
+a user refresh. Extension
 file diagnostics travel with the admitted source snapshot, including
 agent-only discovery; stale or dropped snapshots cannot alert. The harness
 reserves existing snapshot capacity for mandatory diagnostics before ordinary

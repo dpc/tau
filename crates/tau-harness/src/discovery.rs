@@ -21,7 +21,7 @@ pub struct SkillAddress {
 }
 
 /// Where a discovered skill's Markdown source lives.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) enum DiscoveredSkillSource {
     /// Candidate sampled on the owning filesystem. Only the local harness
     /// capture may omit the read address and open its path.
@@ -92,7 +92,7 @@ impl DiscoveredSkillSource {
 }
 
 /// A skill discovered by an extension or bundled into Tau.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct DiscoveredSkill {
     /// Original file-loader scope; built-in source identity takes precedence.
     pub(crate) scope: tau_proto::DiscoveryScope,
@@ -110,7 +110,7 @@ pub(crate) struct DiscoveredSkill {
 }
 
 /// One AGENTS.md file discovered by an extension.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct DiscoveredAgentsFile {
     /// Workdir selector resolved only during harness user-root capture.
     pub(crate) applies_to: Option<PathBuf>,

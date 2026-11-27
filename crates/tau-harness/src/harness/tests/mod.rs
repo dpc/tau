@@ -448,6 +448,8 @@ fn set_test_agent_context_wait(
         .insert(
             agent_id,
             PendingAgentDiscovery {
+                user_generation: 0,
+                user_refresh_revision: None,
                 revision: 0,
                 publishing_revision: None,
                 retained_install: None,

@@ -1,69 +1,11 @@
 //! Validate owner-sampled discovery without opening foreign pathnames.
 
 use tau_proto::skill_catalog::{CatalogTarget, SkillCatalog};
-use tau_skills::owned_catalog::OwnedCatalog;
 
 use super::*;
 use crate::discovery::SkillAddress;
 
 impl Harness {
-    /// Capture the harness user's ordinary skills and instructions once. Their
-    /// provenance comes from this call site, never from a peer's declaration.
-    pub(super) fn capture_user_instructions(&mut self, home: &Path) {
-        let target = CatalogTarget::Session {
-            session_id: self.session_runtime.current_session_id.clone(),
-        };
-        let mut warnings = Vec::new();
-        let files = tau_skills::instructions::user_agents_files(home, |path, message| {
-            warnings.push((path.to_owned(), message))
-        })
-        .map(|(file, directory)| {
-            (
-                tau_proto::DiscoveryAgentsFile {
-                    scope: tau_proto::DiscoveryScope::User,
-                    file_path: file.file_path,
-                    display_path: Some(file.display_path),
-                    content: file.content,
-                },
-                directory,
-            )
-        });
-        let files = self.validate_scoped_instruction_files(harness_connection_id(), files, 0, 0);
-        for (path, warning) in warnings {
-            self.emit_context_frontmatter_warning(&path, &warning);
-        }
-        let capture = OwnedCatalog::scan(target, &tau_skills::user_skill_dirs(home), []);
-        let skills = match capture {
-            Ok(owner) => {
-                for diagnostic in owner.diagnostics() {
-                    self.emit_info_important(&format!(
-                        "{}: {}",
-                        diagnostic.path.display(),
-                        diagnostic.message
-                    ));
-                }
-                self.catalog_inputs(harness_connection_id(), owner.declaration().clone(), true)
-                    .0
-            }
-            Err(error) => {
-                self.emit_info_important(&format!(
-                    "user skill discovery failed: {:?}",
-                    error.reason
-                ));
-                Vec::new()
-            }
-        };
-        let discovery = &mut self.prompt_coordination.context_discovery;
-        replace_discovery_source(
-            &mut discovery.skill_candidates,
-            &mut discovery.skills,
-            &mut discovery.agents_files,
-            harness_connection_id(),
-            skills,
-            files,
-        );
-    }
-
     /// The outer declaration owns lifecycle correlation. Do not consume an
     /// inner declaration with another installation target or ambiguous slots.
     pub(super) fn peer_catalog_inputs(
@@ -120,7 +62,7 @@ impl Harness {
         ))
     }
 
-    fn catalog_inputs(
+    pub(super) fn catalog_inputs(
         &mut self,
         owner: &tau_proto::ConnectionId,
         catalog: SkillCatalog,

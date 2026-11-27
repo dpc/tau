@@ -663,6 +663,12 @@ The harness owns the live acyclic topology, endpoint retirement, sanitized provi
 
 ## Skills
 
+Keep user skill behavior in step with core-shell project skill behavior.
+Document intentional differences in
+[SPEC-session-discovery-declarations-and-readiness](../../../specs/SPEC-session-discovery-declarations-and-readiness.md).
+The harness shares one activity-driven scan of its host's user roots across
+agent loads. Shell workdir changes do not invalidate that scan.
+
 The harness atomically replaces each extension connection's complete discovery
 source, validates bounded skill/AGENTS.md items, and resolves stable collision
 slots. Session winners drive role preflight and agentless UI completion. Every

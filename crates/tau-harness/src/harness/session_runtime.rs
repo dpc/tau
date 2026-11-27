@@ -2049,7 +2049,7 @@ impl Harness {
         }
         if !unavailable.is_empty() {
             let missing = format!(
-                "Required skills unavailable for role `{role}`: {}. The agent remains loaded; repair discovery with an absolute or same-path workdir setter.",
+                "Required skills unavailable for role `{role}`: {}. The agent remains loaded; restore the skill in its owning source. Normal activity refreshes user and project skills; a workdir setter refreshes its project immediately.",
                 unavailable.join("; "),
             );
             for source in pending.workdir_sources.values_mut() {
@@ -2122,7 +2122,8 @@ impl Harness {
         // Only a soft refresh can settle without a durable replacement.
         // Still install new hidden candidates and source-owned fallback inputs.
         let unchanged = pending.superseded_refreshes.is_empty()
-            && !context.discovery_refreshes.is_empty()
+            && (!context.discovery_refreshes.is_empty()
+                || pending.user_refresh_revision == Some(pending.revision))
             && pending
                 .workdir_sources
                 .values()

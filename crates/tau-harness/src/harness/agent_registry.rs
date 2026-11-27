@@ -2849,14 +2849,19 @@ impl Harness {
         agent_id: &AgentId,
         agent_initialization_id: &tau_proto::AgentInitializationId,
     ) {
-        let waiting_on =
+        let mut waiting_on =
             self.agent_context_provider_ids(agent_id.clone(), agent_initialization_id.clone());
+        if self.join_user_scan_if_due() {
+            waiting_on.insert(harness_connection_id().clone());
+        }
         self.prompt_coordination
             .context_discovery
             .pending_agents
             .insert(
                 agent_id.clone(),
                 PendingAgentDiscovery {
+                    user_generation: self.prompt_coordination.context_discovery.user.generation,
+                    user_refresh_revision: None,
                     revision: 0,
                     publishing_revision: None,
                     retained_install: None,

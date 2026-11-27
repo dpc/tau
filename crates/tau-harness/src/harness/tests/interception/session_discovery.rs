@@ -3,6 +3,7 @@
 mod installed_extensions;
 mod lazy_delivery;
 mod owner_transport;
+mod user_refresh;
 mod workdir_refresh;
 
 use std::collections::HashMap;
@@ -521,6 +522,8 @@ fn context_required_skill_is_validated_against_agent_specific_eligibility() {
         .insert(
             agent_id.clone(),
             PendingAgentDiscovery {
+                user_generation: 0,
+                user_refresh_revision: None,
                 revision: 0,
                 publishing_revision: None,
                 retained_install: None,
@@ -611,6 +614,8 @@ fn context_required_skill_callback_failure_is_agent_local() {
             .insert(
                 agent_id.clone(),
                 PendingAgentDiscovery {
+                    user_generation: 0,
+                    user_refresh_revision: None,
                     revision: 0,
                     publishing_revision: None,
                     retained_install: None,
@@ -1190,6 +1195,8 @@ fn agent_snapshot_commit_boundary_rejects_wrong_initialization() {
         .insert(
             agent_id.clone(),
             PendingAgentDiscovery {
+                user_generation: 0,
+                user_refresh_revision: None,
                 revision: 0,
                 publishing_revision: None,
                 retained_install: None,
@@ -1381,6 +1388,8 @@ fn agent_snapshot_delayed_replace_and_drop_obey_commit_boundary() {
         .insert(
             agent_id.clone(),
             PendingAgentDiscovery {
+                user_generation: 0,
+                user_refresh_revision: None,
                 revision: 0,
                 publishing_revision: None,
                 retained_install: None,

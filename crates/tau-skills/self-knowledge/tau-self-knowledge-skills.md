@@ -28,12 +28,16 @@ not bodies. An agent loads a skill with `skill({"query":"example-workflow"})`.
 semantics, so more generic words can add results rather than narrow them.
 Ambiguous results list candidates; call again with the exact name. Use
 `search_content:true` to search the bounded body prefix when necessary.
-The harness captures user metadata once at startup. Each shell captures
-project metadata on its own host, and each guide producer owns its package
-files. Tau reads from the selected owner when it loads a skill or searches
-its content. The next read sees edits to the body. If the owner is missing,
-the read fails without opening the same path on another host. A workdir
-change refreshes only that shell's project inventory.
+
+The harness captures user skill metadata at startup and checks it again on
+normal activity after about ten minutes. New and active agents share the
+refreshed inventory; idle agents pick it up when they resume. Each shell
+captures project metadata on its own host. A workdir change refreshes only
+that shell's project inventory. Each guide producer owns its package files.
+
+Tau reads from the selected owner when it loads a skill or searches its
+content. The next read sees edits to the body. If the owner is missing,
+the read fails without opening the same path on another host.
 
 From the terminal, `:skill example-workflow optional text` or
 `:skill:example-workflow optional text` explicitly injects a user-invocable

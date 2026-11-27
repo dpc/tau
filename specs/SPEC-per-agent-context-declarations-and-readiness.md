@@ -35,8 +35,10 @@ frozen live initialization afterward. Arbitrary or unloaded agents, wrong
 sessions, wrong initialization ids, and old load attempts cannot receive context.
 Disconnect removes that connection's keyed contributions.
 
-The per-agent wait set contains registered live non-socket Tool connections whose
-live selectors match the exact `session.agent_loaded`. Only matching
+A load waiting on a shared user scan stays pending until the harness releases
+its local contribution when the scan completes or times out. Extension waiters
+are registered live non-socket Tool connections whose live selectors match
+the exact `session.agent_loaded`. Only matching
 `extension.context_ready` removes its source. Per-agent readiness never releases a
 session-discovery wait. Duplicate, wrong-scope, stale, and unregistered readiness
 is inert. Disconnect removes its source from every pending wait and may finalize
@@ -60,7 +62,7 @@ in [`SECURITY.md`](../SECURITY.md).
 ## Source-local workdir replacement
 
 A source may bind its initial project discovery to its instance metadata key.
-The harness captures user skills and instructions once at configured startup,
+The harness captures and refreshes user skills and instructions on its own host,
 independent of any shell. The runtime keeps each source's candidates, including
 those that lost a collision. Refreshing one source leaves the others untouched.
 A workdir setter refreshes project eligibility only for the source that changed
@@ -83,13 +85,13 @@ Supervisor replacement preserves the load identity, but the new connection
 must scan before it can supply live skills. Workdir requests carry no user
 capture, and the harness ignores all peer-supplied user fallback data.
 Unsolicited replay snapshots cannot replace an accepted same-load binding.
-Ordinary active use reconciles project scope after about ten minutes. The
-source recaptures its own roots under its original environment policy. A
-current reply atomically replaces that project's contribution and eligibility.
-A failed soft scan keeps the last good contribution and
-retries after a bounded delay. A newer committed cwd supersedes the scan.
-An unchanged effective view needs no durable replacement; source-local inputs
-still advance. Freshness alone never activates an agent.
+After about ten minutes, normal activity triggers a project scan. The source
+scans its own roots under its original environment policy. A current reply
+atomically replaces that project's contribution and eligibility. If a soft scan
+fails, the last good contribution stays in place, and a retry follows after a
+bounded delay. A newer committed cwd supersedes the scan. If the effective view stays
+the same, source-local inputs still advance without a durable replacement.
+Freshness alone never activates an agent.
 
 Definite persistence-capacity rejection retains only the exact already-intercepted
 initialization replacement. Capacity recovery retries that fact without another

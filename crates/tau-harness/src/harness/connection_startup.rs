@@ -589,6 +589,8 @@ impl Harness {
         command: HarnessCommand,
     ) -> Result<(), HarnessError> {
         match command {
+            HarnessCommand::AdoptUserDiscovery => self.adopt_ready_user_checkpoints(),
+            HarnessCommand::UserDiscoveryScanned(scan) => self.complete_user_scan(*scan),
             HarnessCommand::RecallCompleted(completed) => {
                 self.complete_compaction_recall(*completed);
             }

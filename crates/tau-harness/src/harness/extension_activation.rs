@@ -435,89 +435,19 @@ impl Harness {
         accepted_items: usize,
         accepted_bytes: usize,
     ) -> Vec<DiscoveredAgentsFile> {
-        self.validate_scoped_instruction_files(
+        validated_instruction_files(
             source_id,
             files.map(|file| (file, None)),
             accepted_items,
             accepted_bytes,
+            |path, text| {
+                if let Some(path) = path {
+                    self.emit_context_frontmatter_warning(path, &text);
+                } else {
+                    self.emit_info_important(&text);
+                }
+            },
         )
-    }
-
-    /// Only the harness's user capture supplies a directory selector.
-    pub(super) fn validate_scoped_instruction_files(
-        &mut self,
-        source_id: &tau_proto::ConnectionId,
-        files: impl Iterator<Item = (tau_proto::DiscoveryAgentsFile, Option<PathBuf>)>,
-        mut accepted_items: usize,
-        mut accepted_bytes: usize,
-    ) -> Vec<DiscoveredAgentsFile> {
-        let mut seen_paths = HashSet::new();
-        let mut validated_files = Vec::new();
-        for (file, applies_to) in files {
-            if accepted_items == MAX_DISCOVERY_SNAPSHOT_ITEMS {
-                self.emit_info_important(&format!(
-                    "discovery snapshot from {source_id} truncated after \
-                     {MAX_DISCOVERY_SNAPSHOT_ITEMS} items"
-                ));
-                break;
-            }
-            accepted_items += 1;
-            let item_bytes = file
-                .file_path
-                .as_os_str()
-                .len()
-                .saturating_add(
-                    file.display_path
-                        .as_ref()
-                        .map_or(0, |path| path.as_os_str().len()),
-                )
-                .saturating_add(file.content.len());
-            if MAX_DISCOVERY_SNAPSHOT_BYTES < accepted_bytes.saturating_add(item_bytes) {
-                self.emit_info_important(&format!(
-                    "AGENTS.md skipped: {} exceeds discovery snapshot bounds",
-                    file.file_path.display()
-                ));
-                continue;
-            }
-            accepted_bytes = accepted_bytes.saturating_add(item_bytes);
-            if !file.file_path.is_absolute() {
-                self.emit_info_important(&format!(
-                    "AGENTS.md skipped: non-absolute path {}",
-                    file.file_path.display()
-                ));
-                continue;
-            }
-            if MAX_DISCOVERY_AGENTS_FILE_BYTES < file.content.len() {
-                self.emit_info_important(&format!(
-                    "AGENTS.md skipped: {} exceeds {} bytes",
-                    file.file_path.display(),
-                    MAX_DISCOVERY_AGENTS_FILE_BYTES
-                ));
-                continue;
-            }
-            // The producer resolved this identity on its own filesystem.
-            let path = file.file_path;
-            if !seen_paths.insert(path.clone()) {
-                self.emit_info_important(&format!(
-                    "AGENTS.md skipped: duplicate canonical path {}",
-                    path.display()
-                ));
-                continue;
-            }
-            let parsed = tau_skills::parse_context_frontmatter(&file.content);
-            if let Some(warning) = parsed.warning {
-                self.emit_context_frontmatter_warning(&path, &warning);
-            }
-            validated_files.push(DiscoveredAgentsFile {
-                applies_to,
-                scope: file.scope,
-                source_id: source_id.clone(),
-                file_path: path,
-                display_path: file.display_path.filter(|path| path.is_absolute()),
-                content: file.content,
-            });
-        }
-        validated_files
     }
 
     /// Retain malformed context metadata as an alert even for late UI
@@ -2005,4 +1935,97 @@ impl Harness {
         }
         Some((session_dir, provider_instance))
     }
+}
+
+/// Bound streamed instructions at the owner, including during off-loop scans.
+/// Only the harness's user capture supplies a resolved directory selector.
+pub(super) fn validated_instruction_files(
+    source_id: &tau_proto::ConnectionId,
+    files: impl Iterator<Item = (tau_proto::DiscoveryAgentsFile, Option<PathBuf>)>,
+    mut accepted_items: usize,
+    mut accepted_bytes: usize,
+    mut notice: impl FnMut(Option<&Path>, String),
+) -> Vec<DiscoveredAgentsFile> {
+    let mut seen_paths = HashSet::new();
+    let mut validated_files = Vec::new();
+    for (file, applies_to) in files {
+        if accepted_items == MAX_DISCOVERY_SNAPSHOT_ITEMS {
+            notice(
+                None,
+                format!(
+                    "discovery snapshot from {source_id} truncated after \
+                     {MAX_DISCOVERY_SNAPSHOT_ITEMS} items"
+                ),
+            );
+            break;
+        }
+        accepted_items += 1;
+        let item_bytes = file
+            .file_path
+            .as_os_str()
+            .len()
+            .saturating_add(
+                file.display_path
+                    .as_ref()
+                    .map_or(0, |path| path.as_os_str().len()),
+            )
+            .saturating_add(file.content.len());
+        if MAX_DISCOVERY_SNAPSHOT_BYTES < accepted_bytes.saturating_add(item_bytes) {
+            notice(
+                None,
+                format!(
+                    "AGENTS.md skipped: {} exceeds discovery snapshot bounds",
+                    file.file_path.display()
+                ),
+            );
+            continue;
+        }
+        accepted_bytes = accepted_bytes.saturating_add(item_bytes);
+        if !file.file_path.is_absolute() {
+            notice(
+                None,
+                format!(
+                    "AGENTS.md skipped: non-absolute path {}",
+                    file.file_path.display()
+                ),
+            );
+            continue;
+        }
+        if MAX_DISCOVERY_AGENTS_FILE_BYTES < file.content.len() {
+            notice(
+                None,
+                format!(
+                    "AGENTS.md skipped: {} exceeds {} bytes",
+                    file.file_path.display(),
+                    MAX_DISCOVERY_AGENTS_FILE_BYTES
+                ),
+            );
+            continue;
+        }
+        // The producer resolved this identity on its own filesystem.
+        let path = file.file_path;
+        if !seen_paths.insert(path.clone()) {
+            notice(
+                None,
+                format!(
+                    "AGENTS.md skipped: duplicate canonical path {}",
+                    path.display()
+                ),
+            );
+            continue;
+        }
+        let parsed = tau_skills::parse_context_frontmatter(&file.content);
+        if let Some(warning) = parsed.warning {
+            notice(Some(&path), warning);
+        }
+        validated_files.push(DiscoveredAgentsFile {
+            applies_to,
+            scope: file.scope,
+            source_id: source_id.clone(),
+            file_path: path,
+            display_path: file.display_path.filter(|path| path.is_absolute()),
+            content: file.content,
+        });
+    }
+    validated_files
 }
