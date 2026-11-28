@@ -26,8 +26,8 @@
 # startup; `cwd` and `working_directory` instead describe the mutable per-agent
 # shell workdir. `tau dev print-prompt` role previews use the stable fake
 # `dev-preview-agent` id, but reusable agent-id text should still be guarded
-# with `{{#if agent_id}}`. Priorities below
-# 100 render before generated context such as skills and AGENTS.md.
+# with `{{#if agent_id}}`. Configured fragments render in ascending
+# priority order, after Tau's built-in guidance.
 # agents:
 #   # Roles default enabled. Set false to disable all, then use narrower group or
 #   # role `enable: true` settings to retain selected roles.

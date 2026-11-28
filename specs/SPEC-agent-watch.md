@@ -135,10 +135,9 @@ wait-any. `Done` and `Blocked` select idle. These scheduling meanings affect onl
 trigger readiness and wait interruption; they do not turn a status report into a
 mechanical suspension. Replay never recreates watch topology or refans a watch
 notification.
-When the prompt permits status trailers, it asks agents to report meaningful
-user-level work when they start or resume, and again before finishing or in the
-final answer. Tau injects “Reminder: Stale `status` detected.” The task label should
-make sense on its own.
+When the prompt permits status trailers, it asks agents to update their status
+when starting a task and before pausing or finishing. Tau injects “Reminder:
+Stale `status` detected.” The task label should make sense on its own.
 Internal events and projections call the canonical metadata `title`.
 
 An agent with the status capability for a prompt can report status on the last

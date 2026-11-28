@@ -1358,13 +1358,7 @@ fn daemon_mode_renders_system_prompt_for_requested_role() {
     let prompt = get_daemon_rendered_system_prompt(&sock, &session_id("s1"), "engineer")
         .expect("render prompt");
     assert!(!prompt.contains("## Your mission"));
-    assert_eq!(
-        prompt
-            .lines()
-            .filter(|line| *line == "# Your identity")
-            .count(),
-        1
-    );
+    assert!(prompt.starts_with("# Tau harness\n"));
     assert_eq!(
         prompt
             .lines()

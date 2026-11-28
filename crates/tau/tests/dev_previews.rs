@@ -493,38 +493,85 @@ fn print_tools_allows_configure_time_user_data_without_durable_session() {
     assert_no_runtime_pairs(home.path());
 }
 
-/// Ensures `print-system-prompt` exposes the built-in delegate-role catalog
-/// after harness guidance and before the workdir epilogue.
+/// The stock prompt puts its built-in, capability-gated guidance before
+/// configured text.
 #[test]
-fn print_system_prompt_places_delegate_roles_late() {
+fn print_system_prompt_places_harness_guidance_before_configured_fragments() {
     let home = TempDir::new().expect("temporary home");
-    std::fs::create_dir_all(home.path().join("work")).expect("work directory");
+    let config_dir = home.path().join(".config/tau");
+    std::fs::create_dir_all(&config_dir).expect("config directory");
+    std::fs::write(
+        config_dir.join("harness.yaml"),
+        r#"
+agents:
+  prompt_fragments:
+    - name: preview.custom
+      priority: 0
+      text: |-
+        # Configured prompt
+    - name: preview.epilogue
+      priority: 999
+      text: Configured epilogue
+  role_groups:
+    engineer:
+      roles:
+        engineer-junior:
+          disable_tools: [status, agent_start, web_fetch]
+          disable_tool_tags: ["shell:workdir"]
+"#,
+    )
+    .expect("write prompt fixture");
 
-    let output = preview(
-        &home,
-        None,
-        &["--role", "engineer", "dev", "print-system-prompt"],
-    );
-    assert!(output.status.success(), "{:?}", output.stderr);
-    let prompt = String::from_utf8(output.stdout).expect("UTF-8 system prompt");
-    let catalog_offset = prompt
-        .find("## Available agent roles for `agent_start`")
-        .expect("delegate role catalog");
-    assert!(
-        prompt.find("# Tau harness").expect("harness heading") < catalog_offset,
-        "prompt diagnostic must retain late role-catalog placement"
-    );
-    assert!(
-        !prompt.contains("# Agent identity"),
-        "built-in prompt diagnostic must omit per-agent identity"
-    );
-    assert!(
-        catalog_offset
-            < prompt
-                .find("### Shell workdirs")
-                .expect("shell workdir epilogue"),
-        "prompt diagnostic must retain the catalog before the priority-900 workdir epilogue"
-    );
+    let render = |role| {
+        let output = preview(
+            &home,
+            Some("std-websearch"),
+            &["--role", role, "dev", "print-system-prompt"],
+        );
+        assert!(output.status.success(), "{:?}", output.stderr);
+        String::from_utf8(output.stdout).expect("UTF-8 system prompt")
+    };
+    let prompt = render("engineer");
+    assert!(prompt.starts_with("# Tau harness\n"));
+    let capability_sections = [
+        "### `status` instructions",
+        "## Web tools",
+        "## Available agent roles for `agent_start`",
+        "### Shell workdirs",
+    ];
+    let sections = [
+        "# Tau harness",
+        "\n\n## Context envelopes\n\n",
+        "\n\n## Built-in documentation\n\n",
+        "\n\n## Blob references\n\n",
+        "\n\n## Tool calling\n\n",
+        "\n\n### `status` instructions\n\n",
+        "\n\n### `papercut` instructions\n\n",
+        "\n\n### `timer` instructions\n\n",
+        "\n\n## Skills and skill system",
+        "\n\n## Web tools",
+        "\n\n## Available agent roles for `agent_start`",
+        "\n\n### Shell workdirs",
+        "\n\n# Configured prompt",
+        "\n\nConfigured epilogue",
+    ];
+    let mut remaining = prompt.as_str();
+    for section in sections {
+        (_, remaining) = remaining
+            .split_once(section)
+            .unwrap_or_else(|| panic!("missing or misplaced {section:?} in:\n{prompt}"));
+    }
+    assert!(!prompt.contains("# Agent identity"));
+    let restricted = render("engineer-junior");
+    for section in capability_sections {
+        assert_eq!(prompt.matches(section).count(), 1);
+        assert!(
+            !restricted.contains(section),
+            "{section:?} in:\n{restricted}"
+        );
+    }
+    assert!(restricted.contains("### `timer` instructions"));
+    assert!(restricted.contains("# Configured prompt"));
 }
 
 /// Prompt previews omit a conditionally empty shell fragment regardless of how

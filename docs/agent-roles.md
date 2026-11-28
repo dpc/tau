@@ -668,7 +668,8 @@ The `<role>` argument completes existing roles, but any new name can be used to 
 
 Runtime role changes are not persisted. Ordinary startup selection uses explicit `--role` and `agents.role_groups` order; normal UI demand uses optional main identity. Make durable role changes in `harness.yaml`.
 
-Prompt fragment priorities sort ascending. Use priorities below `100` for role/persona instructions that should appear before generated context sections such as skills and AGENTS.md. Use high priorities for epilogue context; Tau's built-in current-working-directory fragment uses `900` so it stays at the end of the prompt.
+Tau renders built-in guidance before ordinary configured fragments in the default system prompt. Lower numeric priorities come first among configured fragments; use a higher value to place a fragment later.
+
 ## Compaction tool policy
 
 Self-compaction is enabled by default. Disable it for a role by group or exact

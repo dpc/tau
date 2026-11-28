@@ -714,11 +714,18 @@ fn rendered_prompt_fragment_template_parts(
                 if content.trim().is_empty() {
                     return None;
                 }
+                // The stock layout reserves these named sections for harness
+                // guidance. Their producers still own the text and visibility.
+                let harness = matches!(
+                    fragment.name.as_str(),
+                    "agent.web-tools" | "agent.available-roles" | "shell.workdir"
+                );
                 Some(Ok(serde_json::json!({
                     "name": fragment.name,
                     "priority": fragment.priority.get(),
                     "content": content,
                     "early": fragment.priority.get() < 100,
+                    "harness": harness,
                 })))
             })
             .collect::<Result<Vec<_>, _>>()?,

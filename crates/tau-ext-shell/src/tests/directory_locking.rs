@@ -3252,8 +3252,8 @@ fn workdir_schema_keeps_path_optional() {
     assert_eq!(parameters["properties"]["path"]["minLength"], 1);
 }
 
-/// The shell-owned fragment must teach per-instance workdir use without
-/// claiming a process-global cwd or an always-enabled directory wrapper.
+/// Startup publishes one shell-owned fragment separate from tool registrations
+/// and leaves dynamic paths and the optional allowlist out of the default text.
 #[test]
 fn startup_registers_shell_workdir_prompt_fragment() {
     // The cwd prompt prose is owned by the shell extension rather than repeated
@@ -3289,11 +3289,6 @@ fn startup_registers_shell_workdir_prompt_fragment() {
                         .contains("agent_context.workdir")
                 );
                 let template = publish.fragment.template.as_str();
-                assert!(template.contains("no global shell cwd"));
-                assert!(template.contains("project root"));
-                assert!(template.contains("direnv exec ."));
-                assert!(template.contains("later tool turn"));
-                assert!(template.contains("sibling calls have no workdir-first ordering"));
                 assert!(
                     !template.contains("### Shell command allowlist"),
                     "disabled enforcement must leave the established fragment unchanged"

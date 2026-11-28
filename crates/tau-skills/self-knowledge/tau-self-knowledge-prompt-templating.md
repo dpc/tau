@@ -61,8 +61,9 @@ secrets in it.
 
 `agents.prompt_fragments` apply globally, including one-shot config overrides;
 group/role fragments apply at that scope. New groups should define `roles:`;
-group fragments without roles mainly override built-ins. Ascending `priority`
-orders fragments; values below `100` precede generated sections such as skills.
+group fragments without roles mainly override built-ins. In the default system
+prompt, Tau renders built-in guidance before ordinary configured fragments.
+Among configured fragments, lower numeric `priority` values come first.
 
 Tau includes its role catalog only when `agent_start` is available.
 Whitespace-only fragments are omitted from `prompt_fragments`.
@@ -98,7 +99,11 @@ Prompt fragments can use:
 
 Full templates also receive `agent_id` for a concrete agent, plus rendered
 `prompt_fragments` and `tool_prompt_fragments` with `name`, `priority`, `content`,
-and `early`. The built-in template omits `agent_id`; agents can use `self_info({})`.
+and `early` (true when `priority` is below 100). Only `prompt_fragments` entries
+have the additional `harness` boolean. The default template uses it to place the
+named web tools, delegate roles, and shell workdirs sections with built-in
+guidance. Custom templates can choose their own layout. The built-in template
+omits `agent_id`; agents can use `self_info({})`.
 Tool fragment content includes ``### `<tool>` instructions``.
 The built-in template includes one compact envelope rule in its reusable prefix.
 Custom templates can render the detailed guidance through

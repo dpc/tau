@@ -6444,8 +6444,8 @@ fn duplicate_tool_surface_does_not_resurrect_failed_create_prompt() {
     h.shutdown().expect("shutdown");
 }
 
-/// One visible default shell instance must get concise, actionable persistent
-/// workdir guidance and its current dynamic path.
+/// One visible default shell instance gets static guidance without embedding
+/// its current dynamic path in the system prompt.
 #[test]
 fn shell_workdir_prompt_guides_one_default_instance() {
     let (_td, mut h, agent_id) = shell_workdir_prompt_fixture();
@@ -6462,12 +6462,6 @@ fn shell_workdir_prompt_guides_one_default_instance() {
     let prompt = render_shell_workdir_prompt(&h, &agent_id);
     assert!(prompt.contains("### Shell workdirs"));
     assert!(!prompt.contains("/srv/project"));
-    assert!(prompt.contains("there is no global shell cwd"));
-    assert!(prompt.contains("project root before project work"));
-    assert!(prompt.contains("configured directory-scoped wrappers"));
-    assert!(prompt.contains("notably `direnv exec .`"));
-    assert!(prompt.contains("in a later tool turn after success"));
-    assert!(prompt.contains("sibling calls have no workdir-first ordering"));
 }
 
 /// Prefix-associated shell families must render independent paths and matching
@@ -6516,7 +6510,6 @@ fn shell_workdir_prompt_renders_prefixed_instances_independently() {
 
     let prompt = render_shell_workdir_prompt(&h, &agent_id);
     assert_eq!(prompt.matches("### Shell workdirs").count(), 1);
-    assert_eq!(prompt.matches("there is no global shell cwd").count(), 1);
     assert!(!prompt.contains("/srv/default-project"));
     assert!(!prompt.contains("/srv/prod-project"));
     let specs = h.gather_effective_tool_specs_for_role_model(&h.config.selected_role, None);

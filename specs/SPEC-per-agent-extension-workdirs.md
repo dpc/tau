@@ -60,9 +60,9 @@ does not count as a receipt. The static guidance does not contain the paths.
 The update identifies the visible workdir tool. It does not enumerate configured
 instance identities or repeat tool discovery. When the effective role/model hides
 the workdir capability, its shell-workdir guidance is also absent. The guidance
-explains that each visible shell family has independent state, that a setter
-affects later calls from only that instance, and that dependent calls require a
-later turn; it may call out cwd-sensitive configured wrappers without claiming
+explains that each visible shell family has independent state and that a setter
+affects later calls from only that instance. It may call out cwd-sensitive
+configured wrappers without claiming
 that any wrapper is enabled.
 
 Agent-load project discovery uses the explicit remembered, inherited, or restored

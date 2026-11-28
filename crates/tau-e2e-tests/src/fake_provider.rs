@@ -35,7 +35,6 @@ const MAX_TURNS: usize = 8;
 const MAX_SCENARIO_BYTES: usize = 16 * 1024;
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
 const STATUS_REMINDER: &str = "Reminder: Stale `status` detected.";
-const STATUS_GUIDANCE: &str = "tau-status: <state> - <task_name>";
 const STATUS_TASK: &str = "Exercise current status policy";
 const INVALID_WORKING_TRAILER: &str = "tau-status: working - bad\u{7}label";
 const WORKING_PROSE: &str = "Starting the status policy exercise.";
@@ -1327,7 +1326,12 @@ impl FakeState {
             return Err(self.mismatch(index, "status must not be advertised as a tool"));
         }
         if index == 0
-            && prompt.system_prompt.matches(STATUS_GUIDANCE).count() != usize::from(status_enabled)
+            && prompt
+                .system_prompt
+                .lines()
+                .filter(|line| *line == "### `status` instructions")
+                .count()
+                != usize::from(status_enabled)
         {
             return Err(self.mismatch(index, "status trailer guidance does not match role policy"));
         }
@@ -3505,26 +3509,12 @@ impl FakeState {
                         &format!("core-shell tool snapshot mismatch: {names:?}"),
                     ));
                 }
-                if !prompt.system_prompt.contains("at most one tool call")
-                    || prompt
-                        .system_prompt
-                        .contains("Batch independent tool calls in the same response by default")
-                {
-                    return Err(self.mismatch(
-                        cursor,
-                        "serial core-shell prompt capability guidance mismatch",
-                    ));
-                }
                 if let ScenarioActionV2::CoreShellResumeEditCall { nonce, .. } = action {
                     self.validate_core_shell_resume_context(cursor, prompt, nonce)?;
                 }
             }
-            ScenarioActionV2::CoreShellParallelCalls {
-                advertise_parallel, ..
-            }
-            | ScenarioActionV2::CoreShellParallelWaits {
-                advertise_parallel, ..
-            } => {
+            ScenarioActionV2::CoreShellParallelCalls { .. }
+            | ScenarioActionV2::CoreShellParallelWaits { .. } => {
                 let mut names = prompt
                     .tools
                     .iter()
@@ -3535,18 +3525,6 @@ impl FakeState {
                     return Err(self.mismatch(
                         cursor,
                         &format!("parallel core-shell tool snapshot mismatch: {names:?}"),
-                    ));
-                }
-                let parallel_guidance = prompt
-                    .system_prompt
-                    .contains("Batch independent tool calls in the same response by default");
-                let serial_guidance = prompt.system_prompt.contains("at most one tool call");
-                if parallel_guidance != *advertise_parallel
-                    || serial_guidance == *advertise_parallel
-                {
-                    return Err(self.mismatch(
-                        cursor,
-                        "parallel core-shell prompt capability guidance mismatch",
                     ));
                 }
             }

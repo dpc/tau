@@ -2788,23 +2788,11 @@ impl Harness {
                 && provider_enabled(provider)
                 && let Some(fragment) = &provider.prompt_fragment
             {
-                let visible_name = self.tool_model_visible_name(&provider.tool);
-                if provider.kind == tau_core::ToolProviderKind::Internal
-                    && provider.tool.name.as_str() == "status"
-                {
-                    fragments.push(SourcedPromptFragment {
-                        source: PromptFragmentSource::Tool {
-                            connection_id: provider.connection_id.clone(),
-                        },
-                        fragment: fragment.clone(),
-                    });
-                    continue;
-                }
                 tool_fragments.push(SourcedToolPromptFragment {
                     source: PromptFragmentSource::Tool {
                         connection_id: provider.connection_id.clone(),
                     },
-                    tool_name: visible_name.clone(),
+                    tool_name: self.tool_model_visible_name(&provider.tool).clone(),
                     fragment: fragment.clone(),
                 });
             }

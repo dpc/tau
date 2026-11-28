@@ -47,7 +47,7 @@ pub const PAPERCUT_READ_TOOL_NAME: &str = "papercut_read";
 pub const PAPERCUT_ARCHIVE_TOOL_NAME: &str = "papercut_archive";
 /// Model-visible blob image inspection tool name.
 pub const READ_IMAGE_TOOL_NAME: &str = "read_image";
-const PAPERCUT_MODEL_GUIDANCE: &str = "Use this tool to report an incidental Tau harness, tooling, environment, confusing, or suspicious problem. Record one concise, best-effort report, then continue the primary task. Do not call it merely to state that no problem occurred, and do not retry.";
+const PAPERCUT_MODEL_GUIDANCE: &str = "Use the `papercut` tool to report an incidental problem with Tau, its tools, or the environment, including behavior that seems confusing or suspicious. Make one concise, best-effort report while continuing the primary task.";
 
 /// Canonical JSONL filename owned by the standard papercut reporter.
 pub const PAPERCUT_FILE_NAME: &str = tau_proto::PAPERCUT_FILE_NAME;

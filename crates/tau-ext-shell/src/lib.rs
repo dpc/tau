@@ -2851,9 +2851,7 @@ fn shell_workdir_prompt_fragment(shell: &config::ShellConfig) -> PromptFragment 
          Normally set the matching workdir tool to the project \
          root before project work. It sets the cwd/base for later shell and filesystem calls \
          in that same instance. The cwd can select configured directory-scoped wrappers, \
-         notably `direnv exec .`, and affect other cwd-sensitive wrappers/tools. After \
-         changing it, make dependent calls only in a later tool turn after success; sibling \
-         calls have no workdir-first ordering.",
+          notably `direnv exec .`, and affect other cwd-sensitive wrappers/tools.",
     );
     if let Some(allowlist) = shell.allowlist_prompt_fragment() {
         template.push_str(&allowlist);

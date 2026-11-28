@@ -247,7 +247,7 @@ impl InternalToolHandler for BuiltinTools {
         (internal_tool_name.as_str() == STATUS_TOOL_NAME).then(|| tau_proto::PromptFragment::new(
             STATUS_TOOL_NAME,
             tau_proto::PromptPriority::new(0),
-            "When starting or resuming work, and when finishing, report status on the last nonblank line of an assistant message (including commentary alongside tool calls or your final answer):\n\n\
+            "When starting a task and before pausing or finishing, update your status using `tau-status` trailer response line:\n\n\
              `tau-status: <state> - <task_name>`\n\n\
              Use working, waiting (expect an event), blocked (need external help), or done. Give the task a short label that makes sense on its own.",
         ))

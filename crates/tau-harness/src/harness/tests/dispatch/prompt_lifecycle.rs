@@ -3676,7 +3676,7 @@ fn first_effective_prompt_with_agent_start_lists_delegate_roles() {
             .find("# Tau harness")
             .expect("harness heading")
             < catalog_offset,
-        "provider prompt must retain late role-catalog placement"
+        "provider prompt must put the delegate role catalog in the harness section"
     );
 
     h.shutdown().expect("shutdown");

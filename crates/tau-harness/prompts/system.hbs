@@ -1,17 +1,3 @@
+{{#each prompt_fragments}}{{#unless harness}}{{#unless early}}
 
-
-## Skills and skill system
-
-Skills provide specialized instructions for specific tasks.
-
-Advertised skills and AGENTS.md instructions arrive in discovery-context user messages, including after workdir changes. More skills may be available. Use the `skill` tool to search by keywords or load a skill by name. A single early search including the project's language, task, and relevant tools is usually useful.
-
-
-{{#if prompt_fragments}}
-{{#each prompt_fragments}}
-{{#unless early}}
-{{trim content}}{{#unless @last}}
-
-{{/unless}}{{#if @last}}
-{{/if}}{{/unless}}{{/each~}}
-{{/if}}
+{{trim content}}{{/unless}}{{/unless}}{{/each}}
