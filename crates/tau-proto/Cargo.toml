@@ -21,6 +21,7 @@ workspace = true
 blake3.workspace = true
 ciborium.workspace = true
 indexmap.workspace = true
+jiff.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_bytes.workspace = true

@@ -1126,6 +1126,7 @@ dependencies = [
  "ciborium",
  "dpc-tau-actions",
  "indexmap",
+ "jiff",
  "rand 0.8.6",
  "serde",
  "serde_bytes",

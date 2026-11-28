@@ -34,9 +34,10 @@ self-identifying and do not need an additional envelope.
 
 Envelope tags should have meaningful names. Optional attributes should carry information that is not already present in tool-output headers.
 
-Registered injected envelopes carry `time="HH:MM:SSZ"` when their admission
-clock is known. The shared serializer uses UTC whole seconds without a date.
-The time marks admission of the represented context occurrence, not the payload's
+Registered injected envelopes carry `time="YYYY-MM-DDTHH:MM:SSZ"` when their
+admission clock is known and representable. The shared serializer uses RFC 3339
+in UTC and truncates fractional seconds. This is Tau's event or receipt time:
+it marks admission of the represented context occurrence, not the payload's
 claimed origin, provider dispatch, deferred placement or replay. Separately
 rendered typed message, notice and quote frames share their owning delivery's
 clock. Already serialized nested payload content remains unchanged. Producers
@@ -47,7 +48,10 @@ discovery receipts, passive extension output and non-native tool-output envelope
 Passive operation identity uses the original content bytes. Recall uses its
 accepted replacement boundary's clock. Summary requests retain the original
 standalone transaction clock across continuations; each continuation uses its own
-transaction clock. Unknown historical clocks, including zero, omit the attribute.
+transaction clock. The local-summary continuation steer retains its legacy
+clock-only format on the extension wire; the provider renders RFC 3339 for the
+model after validating the wire steer. Unknown historical clocks, including
+zero, omit the attribute.
 Immutable provider-native replay bytes, stored legacy previews, payload-local
 markup and ordinary typed tool results are not retimestamped or given new wrappers.
 

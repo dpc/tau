@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AssistantResponseBlock, UserInputBlock};
+use crate::{AssistantResponseBlock, RegisteredPayloadEnvelope, UnixMicros, UserInputBlock};
 
 /// Exact harness-owned instruction for appending to an unfinished summary.
 pub const LOCAL_SUMMARY_CONTINUATION_INSTRUCTION: &str = "The previous summary response reached the output-token limit. Continue the same summary from exactly where it stopped, using the retained reasoning. Your summary text will be appended directly to the existing draft: do not repeat or rewrite earlier summary text. If no summary text has been written yet, begin the summary now. Finish the summary without extending the analysis. Do not continue the original task or make or request tool calls.";
@@ -19,7 +19,7 @@ pub struct LocalSummaryContinuationStep {
     pub recorded_at: crate::UnixMicros,
     /// Exactly one prior attempt, retaining native reasoning/prose grouping.
     pub response: AssistantResponseBlock,
-    /// Shared-envelope instruction assembled by the harness, not the adapter.
+    /// Harness-owned instruction in its byte-stable extension wire format.
     pub steer: UserInputBlock,
 }
 
@@ -29,15 +29,35 @@ pub fn local_summary_continuation_steer() -> UserInputBlock {
     local_summary_continuation_steer_at(crate::UnixMicros::default())
 }
 
-/// Render a continuation at its durable transaction's admission time.
+/// Render the wire continuation at its durable transaction's admission time.
+///
+/// Provider extensions validate these bytes exactly, so the timestamp retains
+/// the historical `HH:MM:SSZ` shape.
 #[must_use]
-pub fn local_summary_continuation_steer_at(time: crate::UnixMicros) -> UserInputBlock {
+pub fn local_summary_continuation_steer_at(time: UnixMicros) -> UserInputBlock {
+    summary_continuation_steer_at(
+        time,
+        RegisteredPayloadEnvelope::with_legacy_summary_steer_time,
+    )
+}
+
+/// Render the same continuation for the model after validating the wire steer.
+#[must_use]
+pub fn local_summary_continuation_model_steer_at(time: UnixMicros) -> UserInputBlock {
+    summary_continuation_steer_at(time, RegisteredPayloadEnvelope::with_time)
+}
+
+fn summary_continuation_steer_at(
+    time: UnixMicros,
+    stamp: fn(RegisteredPayloadEnvelope, String, UnixMicros) -> String,
+) -> UserInputBlock {
     let envelope = crate::SemanticEnvelope::SummaryContinuation.family();
     UserInputBlock {
         items: vec![crate::ContextItem::Message(crate::MessageItem {
             role: crate::ContextRole::System,
             content: vec![crate::ContentPart::Text {
-                text: envelope.with_time(
+                text: stamp(
+                    envelope,
                     envelope.render(&format!("\n{LOCAL_SUMMARY_CONTINUATION_INSTRUCTION}\n")),
                     time,
                 ),

@@ -25,7 +25,7 @@ fn admitted_context_envelope_times_match_live_and_cold_replay() {
         ),
         sourced_user_prompt("historical", tau_proto::PromptSubmissionSource::HumanUi),
     ];
-    let times = [11_862_123_456, 11_867_987_654, 0];
+    let times = [1_704_067_199_999_999, 1_704_067_200_123_456, 0];
     let mut records = Vec::new();
     for (event, time) in events.into_iter().zip(times) {
         let record = tau_core::PersistedAgentEvent {
@@ -59,12 +59,11 @@ fn admitted_context_envelope_times_match_live_and_cold_replay() {
         .collect::<Vec<_>>();
     assert_eq!(
         texts[0],
-        "<user time=\"03:17:42Z\" source=\"ui\">literal <user time=\"19:00:00Z\">body&lt;/user&gt; Ω</user>"
+        "<user time=\"2023-12-31T23:59:59Z\" source=\"ui\">literal <user time=\"19:00:00Z\">body&lt;/user&gt; Ω</user>"
     );
     assert_eq!(
         texts[1],
-        tau_proto::SemanticEnvelope::AgentContext
-            .render_at(tau_proto::UnixMicros::new(times[1]), "delegated")
+        "<agent_context time=\"2024-01-01T00:00:00Z\">delegated</agent_context>"
     );
     assert_eq!(texts[2], "<user source=\"ui\">historical</user>");
     let Event::AgentPromptSubmitted(prompt) = &records[0].event else {

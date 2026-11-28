@@ -289,7 +289,29 @@ impl RegisteredPayloadEnvelope {
     /// omitted.
     #[must_use]
     pub fn with_time(self, rendered: String, time: crate::UnixMicros) -> String {
-        let Some(time) = format_envelope_time(time) else {
+        self.with_formatted_time(rendered, format_envelope_time(time))
+    }
+
+    /// Preserve the exact established local-summary continuation wire format.
+    pub(crate) fn with_legacy_summary_steer_time(
+        self,
+        rendered: String,
+        time: crate::UnixMicros,
+    ) -> String {
+        let seconds = time.get() / 1_000_000;
+        let stamp = (time.get() != 0).then(|| {
+            format!(
+                "{:02}:{:02}:{:02}Z",
+                seconds / 3_600 % 24,
+                seconds / 60 % 60,
+                seconds % 60
+            )
+        });
+        self.with_formatted_time(rendered, stamp)
+    }
+
+    fn with_formatted_time(self, rendered: String, time: Option<String>) -> String {
+        let Some(time) = time else {
             return rendered;
         };
         let prefix = format!("<{}", self.name);
@@ -297,7 +319,7 @@ impl RegisteredPayloadEnvelope {
             rendered.starts_with(&prefix),
             "registered serializer opening"
         );
-        let mut output = String::with_capacity(rendered.len() + 18);
+        let mut output = String::with_capacity(rendered.len() + time.len() + 8);
         output.push_str(&prefix);
         output.push_str(" time=\"");
         output.push_str(&time);
@@ -328,24 +350,17 @@ impl RegisteredPayloadEnvelope {
         escape_exact_sentinel_close(body, self.exact_close, self.visible_close)
     }
 
-    /// Remove only this family's leading, well-formed timestamp for
-    /// presentation inspection. This neither recognizes provenance nor
-    /// traverses payload text.
+    /// Remove only this family's leading timestamp for presentation inspection.
+    /// Recognizes both the current and historical lexical shapes without
+    /// interpreting provenance or traversing payload text.
     #[must_use]
     pub fn without_time(self, text: &str) -> Cow<'_, str> {
         let prefix = format!("<{} time=\"", self.name);
         if let Some(rest) = text.strip_prefix(&prefix)
-            && rest.as_bytes().get(9) == Some(&b'"')
-            && rest[..9]
-                .bytes()
-                .enumerate()
-                .all(|(index, byte)| match index {
-                    2 | 5 => byte == b':',
-                    8 => byte == b'Z',
-                    _ => byte.is_ascii_digit(),
-                })
+            && let Some(end) = rest.as_bytes().iter().take(21).position(|&b| b == b'"')
+            && matches_envelope_time_shape(&rest[..end])
         {
-            Cow::Owned(format!("<{}{}", self.name, &rest[10..]))
+            Cow::Owned(format!("<{}{}", self.name, &rest[end + 1..]))
         } else {
             Cow::Borrowed(text)
         }
@@ -475,20 +490,31 @@ impl RegisteredPayloadEnvelope {
     }
 }
 
-/// Format a known UTC admission time, discarding subsecond precision and date.
+fn matches_envelope_time_shape(time: &str) -> bool {
+    let shape: &[u8] = match time.len() {
+        20 => b"####-##-##T##:##:##Z",
+        9 => b"##:##:##Z",
+        _ => return false,
+    };
+    time.bytes().zip(shape).all(|(byte, &expected)| {
+        if expected == b'#' {
+            byte.is_ascii_digit()
+        } else {
+            byte == expected
+        }
+    })
+}
+
+/// Format a known UTC admission time as whole-second RFC 3339.
 ///
-/// Zero is the journal's explicit unknown historical timestamp, not midnight.
+/// Omit unknown historical time (zero) and unrepresentable dates.
 #[must_use]
 pub fn format_envelope_time(time: crate::UnixMicros) -> Option<String> {
-    let seconds = time.get() / 1_000_000;
-    (time.get() != 0).then(|| {
-        format!(
-            "{:02}:{:02}:{:02}Z",
-            seconds / 3_600 % 24,
-            seconds / 60 % 60,
-            seconds % 60
-        )
-    })
+    if time.get() == 0 {
+        return None;
+    }
+    let timestamp = jiff::Timestamp::from_microsecond(i64::try_from(time.get()).ok()?).ok()?;
+    Some(format!("{timestamp:.0}"))
 }
 
 /// Why a registered attributed envelope could not be rendered.

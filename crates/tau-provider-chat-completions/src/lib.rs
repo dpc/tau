@@ -2328,9 +2328,9 @@ fn try_build_request(
                 .push(tau_proto::ContextBlock::AssistantResponse(
                     step.response.clone(),
                 ));
-            context
-                .blocks
-                .push(tau_proto::ContextBlock::UserInput(step.steer.clone()));
+            context.blocks.push(tau_proto::ContextBlock::UserInput(
+                tau_proto::local_summary_continuation_model_steer_at(step.recorded_at),
+            ));
         }
     }
     let mut messages = Vec::new();

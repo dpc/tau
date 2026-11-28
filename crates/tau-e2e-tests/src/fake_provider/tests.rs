@@ -670,7 +670,7 @@ fn human_ui_fixture_projection_preserves_bytes_and_exposes_close_collision() {
     let raw = "<user time=\"19:00:00Z\">literal</user> Ω";
     let framed =
         tau_proto::USER_PAYLOAD_ENVELOPE.with_time(project_fixture_human_ui_user_prompt(raw), time);
-    assert!(framed.starts_with("<user time=\"03:17:42Z\" "));
+    assert!(framed.starts_with("<user time=\"1970-01-01T03:17:42Z\" "));
     assert!(fixture_user_text_matches(&framed, raw));
     assert!(!fixture_user_text_matches(
         &framed,

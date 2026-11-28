@@ -22,26 +22,38 @@ fn registered_envelope_admission_times_preserve_bodies() {
         let prefix = format!("<{}", family.name);
         assert_eq!(
             rendered,
-            format!("{prefix} time=\"03:17:42Z\"{}", &original[prefix.len()..]),
+            format!(
+                "{prefix} time=\"1970-01-02T03:17:42Z\"{}",
+                &original[prefix.len()..]
+            ),
             "{}",
             family.name,
         );
         assert!(family.matches_whole(&rendered), "{}", family.name);
+        assert_eq!(family.without_time(&rendered), original);
         assert_eq!(
             family.with_time(original.clone(), crate::UnixMicros::default()),
             original
         );
     }
     assert_eq!(
-        super::format_envelope_time(crate::UnixMicros::new(86_400_000_000)),
-        Some("00:00:00Z".into())
+        super::format_envelope_time(crate::UnixMicros::new(1_704_067_200_000_000)),
+        Some("2024-01-01T00:00:00Z".into())
     );
     assert_eq!(
-        super::format_envelope_time(crate::UnixMicros::new(86_399_999_999)),
-        Some("23:59:59Z".into())
+        super::format_envelope_time(crate::UnixMicros::new(1_704_067_199_999_999)),
+        Some("2023-12-31T23:59:59Z".into())
     );
     assert_eq!(
         super::format_envelope_time(crate::UnixMicros::default()),
+        None
+    );
+    assert_eq!(
+        super::format_envelope_time(crate::UnixMicros::new(253_402_300_800_000_000)),
+        None
+    );
+    assert_eq!(
+        super::format_envelope_time(crate::UnixMicros::new(u64::MAX)),
         None
     );
     assert!(
@@ -49,6 +61,32 @@ fn registered_envelope_admission_times_preserve_bodies() {
             .insert("time", "forged")
             .is_err()
     );
+}
+
+/// Keep historical frame recognition without stripping timestamps from bodies.
+#[test]
+fn envelope_time_inspection_only_removes_a_recognized_outer_timestamp() {
+    let family = TAU_INTERNAL_PAYLOAD_ENVELOPE;
+    let body = "<user time=\"2024-01-01T00:00:00Z\">literal</user>";
+    let original = family.render(body);
+    let tag_end = original.find('>').expect("registered opening tag");
+    for (time, recognized) in [
+        ("23:59:59Z", true),
+        ("2023-12-31T23:59:59Z", true),
+        ("2023-12-31 23:59:59Z", false),
+        ("2023-12-31T23:59:59.0Z", false),
+    ] {
+        let frame = format!(
+            "{} time=\"{time}\"{}",
+            &original[..tag_end],
+            &original[tag_end..]
+        );
+        assert_eq!(family.matches_whole(&frame), recognized);
+        assert_eq!(
+            family.without_time(&frame),
+            if recognized { &original } else { &frame }.as_str()
+        );
+    }
 }
 
 /// Semantic kinds remain aligned with the shared registry, and hostile headers
