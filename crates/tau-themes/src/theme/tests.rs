@@ -426,6 +426,18 @@ fn builtin_watching_name_differs_from_tool_name() {
     }
 }
 
+/// Keeps presentation-only status rows distinct from ordinary invocations.
+#[test]
+fn builtin_pseudo_tool_name_has_a_distinct_foreground() {
+    for name in BUILTIN_THEME_NAMES {
+        let theme = Theme::builtin_named(name).expect("built-in theme");
+        let tool = theme.resolve_style(&StyleName::new(crate::names::TOOL_NAME));
+        let pseudo = theme.resolve_style(&StyleName::new(crate::names::PSEUDO_TOOL_NAME));
+        assert!(pseudo.fg.is_some(), "{name} should style pseudo tool names");
+        assert_ne!(tool.fg, pseudo.fg, "{name} should distinguish pseudo tools");
+    }
+}
+
 /// Ensures every built-in gives compaction its own brown identity instead of
 /// making the presentation-only row look like an ordinary tool invocation.
 #[test]

@@ -48,11 +48,12 @@ fn render_delivery(
             delivery.recorded_at,
             delivery.delivery_id,
         ),
-        RendererPresentation::ColdAttachReplay => {
-            renderer.handle_cold_attach_replay_socket_delivery(
+        RendererPresentation::ColdAttach => {
+            renderer.handle_cold_attach_socket_delivery(
                 &delivery.event,
                 delivery.recorded_at,
                 delivery.delivery_id,
+                delivery.replay,
             );
         }
         RendererPresentation::ReconstructedToolStart { .. } => {
@@ -482,7 +483,7 @@ fn live_prompt_before_empty_boundary_cannot_claim_initial_selection() {
         [delivery]
             if matches!(
                 delivery.presentation,
-                RendererPresentation::ColdAttachReplay
+                RendererPresentation::ColdAttach
             )
     ));
     for delivery in ready {
@@ -797,7 +798,7 @@ fn tool_history_keeps_later_attach_snapshots_silent_until_boundary() {
             [delivery]
                 if matches!(
                     delivery.presentation,
-                    RendererPresentation::ColdAttachReplay
+                    RendererPresentation::ColdAttach
                 )
         ));
     }

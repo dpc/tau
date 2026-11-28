@@ -50,9 +50,8 @@ pub(super) enum RendererPresentation {
     /// Process a replay event without letting it override explicit local input
     /// intent.
     Replay,
-    /// Process an explicit cold-attach replay event without selecting an agent;
-    /// the replay boundary owns automatic selection.
-    ColdAttachReplay,
+    /// Process an event during cold attach; the replay boundary owns selection.
+    ColdAttach,
     /// Render a historical shell terminal without consuming an active
     /// lifecycle.
     StandaloneShellTerminal,
@@ -304,7 +303,7 @@ impl ColdAttachStager {
                 RendererPresentation::Ordinary | RendererPresentation::Replay
             )
         {
-            delivery.presentation = RendererPresentation::ColdAttachReplay;
+            delivery.presentation = RendererPresentation::ColdAttach;
         }
         if delivery.replay
             && let Event::ProviderToolError(error) = delivery.event.as_ref()

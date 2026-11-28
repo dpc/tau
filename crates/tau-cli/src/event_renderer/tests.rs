@@ -340,6 +340,90 @@ fn visible_block_count(renderer: &mut super::EventRenderer) -> usize {
     count
 }
 
+/// Status changes render once in their owner's transcript. Catch-up and
+/// unrelated stats refreshes only update current state.
+#[test]
+fn work_status_changes_render_in_the_reporting_agents_transcript() {
+    use tau_proto::AgentWorkStatusPhase::{Blocked, Done, Unknown, Waiting, Working};
+
+    let (_term, handle, vt) = crate::tests::setup(48, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        tau_themes::Theme::new(),
+    );
+    let session: tau_proto::SessionId = "session-1".parse().expect("valid session id");
+    let main = agent_id("main");
+    let worker = agent_id("worker");
+    renderer.session.current_session_id = Some(session.clone());
+    renderer.selection.current_agent_id = Some(main.clone());
+    renderer.selection.displayed_agent_id = Some(main.clone());
+    let stats = |agent: &tau_proto::AgentId, phase, title: &str, runtime_state| {
+        tau_proto::Event::AgentStatsUpdated(tau_proto::AgentStatsUpdated {
+            session_id: session.clone(),
+            agent_id: agent.clone(),
+            work_status: tau_proto::WorkStatusSnapshot::new(phase, Some(title.to_owned()))
+                .expect("canonical status"),
+            navigation_mode: tau_proto::AgentNavigationMode::ActiveAuto,
+            runtime_state,
+            turn_activity: tau_proto::AgentTurnActivity::Idle,
+            tools: Default::default(),
+            context: Default::default(),
+            inner_turns_total: None,
+            queued_context_items: None,
+            estimated_api_cost: Default::default(),
+            creator_subtree_estimated_api_cost: Default::default(),
+        })
+    };
+    let idle = tau_proto::AgentRuntimeState::Idle;
+    let running = tau_proto::AgentRuntimeState::Running;
+    let baseline = stats(&main, Working, "previous work", running);
+    renderer.handle_replay_socket_delivery(
+        &baseline,
+        tau_proto::UnixMicros::new(1),
+        RendererDeliveryId::new(1),
+    );
+    renderer.handle(&baseline);
+    renderer.handle_cold_attach_socket_delivery(
+        &stats(&worker, Working, "previous worker task", running),
+        tau_proto::UnixMicros::new(2),
+        RendererDeliveryId::new(2),
+        true,
+    );
+    renderer.handle_cold_attach_socket_delivery(
+        &stats(&worker, Blocked, "Need access", idle),
+        tau_proto::UnixMicros::new(3),
+        RendererDeliveryId::new(3),
+        false,
+    );
+    renderer.set_cold_attach_redraw(None);
+    let title = "Build the new output and exercise narrow transcript wrapping to the very end";
+    renderer.handle(&stats(&main, Working, title, running));
+    renderer.handle(&stats(&main, Working, title, idle));
+    renderer.handle(&stats(&main, Unknown, title, idle));
+    renderer.handle(&stats(&main, Waiting, "Wait for \u{202e}build", idle));
+    renderer.handle(&stats(&main, Done, "Build complete", idle));
+    handle.redraw_sync();
+    let output = vt.screen_text(48).join("\n");
+    assert_eq!(output.matches("status working -").count(), 1, "{output}");
+    assert!(output.contains("to the very end"), "{output}");
+    assert!(
+        output.contains("status waiting - Wait for \\u{202E}build"),
+        "{output}"
+    );
+    assert!(output.contains("status done - Build complete"), "{output}");
+    for unexpected in ["previous work", "status unknown", "Need access", "\u{202e}"] {
+        assert!(!output.contains(unexpected), "{output}");
+    }
+
+    renderer.show_agent_transcript(worker);
+    handle.redraw_sync();
+    let output = vt.screen_text(48).join("\n");
+    assert!(output.contains("status blocked - Need access"), "{output}");
+    assert!(!output.contains("previous worker task"), "{output}");
+    assert!(!output.contains("Build complete"), "{output}");
+}
+
 /// Unhandled durable observations and metadata mutations must remain harmless
 /// even if delivered during cold attach or later-agent replay. The UI does not
 /// need a harness-side event filter to protect its current pending state.

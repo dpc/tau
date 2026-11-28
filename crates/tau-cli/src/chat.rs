@@ -1961,11 +1961,12 @@ fn spawn_renderer_thread(
                                         delivery_id,
                                     );
                                 }
-                                cold_attach_stager::RendererPresentation::ColdAttachReplay => {
-                                    renderer.handle_cold_attach_replay_socket_delivery(
+                                cold_attach_stager::RendererPresentation::ColdAttach => {
+                                    renderer.handle_cold_attach_socket_delivery(
                                         &event,
                                         recorded_at,
                                         delivery_id,
+                                        replay,
                                     );
                                 }
                                 cold_attach_stager::RendererPresentation::StandaloneShellTerminal => {

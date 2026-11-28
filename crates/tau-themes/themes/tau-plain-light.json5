@@ -32,6 +32,7 @@
     // -- Tool execution --
     "tool.output":          { },
     "tool.name":            { fg: "dark_yellow" },
+    "pseudo_tool.name":     { fg: "ansi256:94" },
     "compaction.name":      { fg: "ansi256:94" },
     "watching.name":        { fg: "ansi256:130" },
     "tool.mode":            { fg: "dark_yellow" },

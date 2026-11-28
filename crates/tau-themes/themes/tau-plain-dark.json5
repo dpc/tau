@@ -32,6 +32,7 @@
 
     // -- Tool execution --
     "tool.name":            { fg: "yellow" },
+    "pseudo_tool.name":     { fg: "dark_yellow" },
     "compaction.name":      { fg: "dark_yellow" },
     "watching.name":        { fg: "dark_yellow" },
     "tool.mode":            { fg: "yellow" },

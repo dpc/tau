@@ -1099,6 +1099,23 @@ fn tool_line_text(
     StyledText::from(Span::new(normalize_inline_text(&text.into()), style))
 }
 
+/// Renders a presentation-only operation in the tool transcript style, wrapping
+/// its details instead of truncating them.
+pub(crate) fn render_pseudo_tool_block(
+    theme: &tau_themes::Theme,
+    name: &str,
+    details: &str,
+) -> tau_cli_term::StyledBlock {
+    use tau_themes::names;
+
+    let mut text = tool_line_text(theme, names::PSEUDO_TOOL_NAME, name);
+    let details = tool_line_text(theme, names::TOOL_ARGS, format!(" {details}"));
+    for span in details.spans() {
+        text.push(span.clone());
+    }
+    tau_cli_term::StyledBlock::new(text)
+}
+
 /// Renders recursive-watch attribution with a semantic watched-agent identity.
 ///
 /// The relationship marker retains ordinary agent-context styling while the

@@ -87,6 +87,17 @@ const TIMER_WAKEUP_CTX_PREFIX: &str = "timer:";
 static LAST_HANDLER_STALL_WARNING: std::sync::OnceLock<Mutex<Option<Instant>>> =
     path_std_sync::OnceLock::new();
 
+/// Transcript and selection policy for one renderer delivery.
+#[derive(Clone, Copy)]
+enum DeliveryPresentation {
+    Live,
+    Replay,
+    ColdAttach {
+        /// Whether the harness marked the delivery as replay.
+        replay: bool,
+    },
+}
+
 #[cfg(test)]
 type SubmittedPromptParserInputObserver = Box<dyn FnMut(&str)>;
 
@@ -2083,55 +2094,6 @@ impl EventRenderer {
             .watched_agents
             .insert(watcher_id, updated.watched_agent_ids.to_vec());
         self.render_model_status_if_present();
-        self.refresh_watched_agent_blocks();
-    }
-
-    fn handle_agent_stats_updated(&mut self, updated: &tau_proto::AgentStatsUpdated) {
-        if self
-            .session
-            .current_session_id
-            .as_ref()
-            .is_some_and(|session_id| session_id != &updated.session_id)
-        {
-            return;
-        }
-        if let Ok(mut navigation) = self.discovery.agent_navigation.lock() {
-            navigation.apply_stats(
-                &updated.agent_id,
-                updated.navigation_mode,
-                updated.runtime_state,
-            );
-        }
-        if let Ok(mut statuses) = self.discovery.agent_completion_statuses.lock() {
-            statuses.insert(
-                updated.agent_id.clone(),
-                crate::list_agents::agent_completion_status(updated),
-            );
-        }
-        let queue_changed = self
-            .watches
-            .agent_stats
-            .get(&updated.agent_id)
-            .and_then(|stats| stats.queued_context_items.as_ref())
-            != updated.queued_context_items.as_ref();
-        self.watches
-            .agent_stats
-            .insert(updated.agent_id.clone(), updated.clone());
-        if queue_changed {
-            self.refresh_queued_message_blocks();
-        }
-        self.watches.agent_estimated_api_costs.record(
-            updated.agent_id.clone(),
-            AgentCostSnapshot::new(
-                updated.estimated_api_cost,
-                updated.creator_subtree_estimated_api_cost,
-            ),
-        );
-        self.render_model_status_if_present();
-        if self.selection.current_agent_id.as_ref() == Some(&updated.agent_id) {
-            self.refresh_prompt_placeholder();
-            self.resources.handle.redraw();
-        }
         self.refresh_watched_agent_blocks();
     }
 
@@ -4524,7 +4486,7 @@ impl EventRenderer {
 
     #[cfg(test)]
     pub(crate) fn handle_recorded_at(&mut self, event: &Event, recorded_at: UnixMicros) {
-        self.handle_recorded_delivery(event, recorded_at, None, false, false);
+        self.handle_recorded_delivery(event, recorded_at, None, DeliveryPresentation::Live);
     }
 
     /// Handles one socket delivery with its content-free frontend correlation.
@@ -4534,7 +4496,12 @@ impl EventRenderer {
         recorded_at: UnixMicros,
         delivery_id: RendererDeliveryId,
     ) {
-        self.handle_recorded_delivery(event, recorded_at, Some(delivery_id), false, false);
+        self.handle_recorded_delivery(
+            event,
+            recorded_at,
+            Some(delivery_id),
+            DeliveryPresentation::Live,
+        );
     }
 
     /// Handles one replay delivery without letting replay-derived selection
@@ -4546,21 +4513,42 @@ impl EventRenderer {
         delivery_id: RendererDeliveryId,
     ) {
         self.replaying_prompt_start = matches!(event, Event::AgentPromptStarted(_));
-        self.handle_recorded_delivery(event, recorded_at, Some(delivery_id), true, false);
+        self.handle_recorded_delivery(
+            event,
+            recorded_at,
+            Some(delivery_id),
+            DeliveryPresentation::Replay,
+        );
         self.replaying_prompt_start = false;
     }
 
-    /// Handles replay retained by an explicit cold attach. These rows can
-    /// populate agent snapshots, but only the replay boundary may select one.
+    /// Handles a reconstructed replay event using cold-attach presentation.
     pub(crate) fn handle_cold_attach_replay_socket_delivery(
         &mut self,
         event: &Event,
         recorded_at: UnixMicros,
         delivery_id: RendererDeliveryId,
     ) {
+        self.handle_cold_attach_socket_delivery(event, recorded_at, delivery_id, true);
+    }
+
+    /// Handles a cold-attach event while preserving its live or replay source.
+    /// Only the replay boundary may automatically select an agent.
+    pub(crate) fn handle_cold_attach_socket_delivery(
+        &mut self,
+        event: &Event,
+        recorded_at: UnixMicros,
+        delivery_id: RendererDeliveryId,
+        replay: bool,
+    ) {
         self.begin_cold_attach_redraw();
         self.replaying_prompt_start = matches!(event, Event::AgentPromptStarted(_));
-        self.handle_recorded_delivery(event, recorded_at, Some(delivery_id), false, true);
+        self.handle_recorded_delivery(
+            event,
+            recorded_at,
+            Some(delivery_id),
+            DeliveryPresentation::ColdAttach { replay },
+        );
         self.replaying_prompt_start = false;
     }
 
@@ -4787,8 +4775,7 @@ impl EventRenderer {
         event: &Event,
         recorded_at: UnixMicros,
         delivery_id: Option<RendererDeliveryId>,
-        replay_selection_guard: bool,
-        suppress_auto_selection: bool,
+        presentation: DeliveryPresentation,
     ) {
         if self.session.session_binding_failed {
             return;
@@ -4887,8 +4874,7 @@ impl EventRenderer {
                         prepared,
                         recorded_at,
                         observation,
-                        replay_selection_guard,
-                        suppress_auto_selection,
+                        presentation,
                     );
                 });
                 self.final_publication_in_progress = false;
@@ -4900,13 +4886,7 @@ impl EventRenderer {
             }
             self.final_publication_in_progress = true;
             self.hidden_finalization_in_progress = true;
-            self.handle_recorded_delivery_inner(
-                prepared,
-                recorded_at,
-                observation,
-                replay_selection_guard,
-                suppress_auto_selection,
-            );
+            self.handle_recorded_delivery_inner(prepared, recorded_at, observation, presentation);
             self.hidden_finalization_in_progress = false;
             self.final_publication_in_progress = false;
             return;
@@ -4919,18 +4899,11 @@ impl EventRenderer {
                     prepared,
                     recorded_at,
                     observation,
-                    replay_selection_guard,
-                    suppress_auto_selection,
+                    presentation,
                 );
             });
         } else {
-            self.handle_recorded_delivery_inner(
-                prepared,
-                recorded_at,
-                observation,
-                replay_selection_guard,
-                suppress_auto_selection,
-            );
+            self.handle_recorded_delivery_inner(prepared, recorded_at, observation, presentation);
         }
     }
 
@@ -4941,8 +4914,7 @@ impl EventRenderer {
         prepared: PreparedRendererEvent<'_>,
         recorded_at: UnixMicros,
         observation: Option<(RendererDeliveryId, PresentationFactClass)>,
-        replay_selection_guard: bool,
-        suppress_auto_selection: bool,
+        presentation: DeliveryPresentation,
     ) {
         self.resources
             .handle
@@ -4951,8 +4923,7 @@ impl EventRenderer {
             prepared,
             recorded_at,
             observation.map(|(delivery_id, _)| delivery_id),
-            replay_selection_guard,
-            suppress_auto_selection,
+            presentation,
         );
         self.sync_provider_wait_timer();
         let Some((delivery_id, class)) = observation else {
@@ -4971,10 +4942,12 @@ impl EventRenderer {
         prepared: PreparedRendererEvent<'_>,
         recorded_at: UnixMicros,
         delivery_id: Option<RendererDeliveryId>,
-        replay_selection_guard: bool,
-        suppress_auto_selection: bool,
+        presentation: DeliveryPresentation,
     ) {
         let event = prepared.event();
+        let replay_selection_guard = matches!(presentation, DeliveryPresentation::Replay);
+        let suppress_auto_selection =
+            matches!(presentation, DeliveryPresentation::ColdAttach { .. });
         let event_name = event.name();
         tracing::trace!(
             target: "tau_cli::frontend_progress",
@@ -4998,6 +4971,15 @@ impl EventRenderer {
             return;
         }
         self.record_session_token_usage(event);
+        if let Event::AgentStatsUpdated(updated) = event {
+            let replay = matches!(
+                presentation,
+                DeliveryPresentation::Replay | DeliveryPresentation::ColdAttach { replay: true }
+            );
+            self.handle_agent_stats_updated(updated, replay);
+            self.update_agent_in_progress();
+            return;
+        }
         self.apply_initial_create_prompt_lifecycle(event);
         let deferred_metadata_target = (!matches!(event, Event::HarnessAgentContextInitialized(_)))
             .then(|| self.agent_id_for_event(event))
@@ -5635,11 +5617,6 @@ impl EventRenderer {
             Event::StartAgentResult(_) => true,
             Event::AgentWatchesUpdated(updated) => {
                 self.handle_agent_watches_updated(updated);
-                true
-            }
-            Event::AgentStatsUpdated(updated) => {
-                self.remember_agent(updated.agent_id.clone());
-                self.handle_agent_stats_updated(updated);
                 true
             }
             Event::SessionAgentUnloaded(unloaded) => {
