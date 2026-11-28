@@ -220,6 +220,6 @@ When you want to be specific, you can call this one "dpc's Tau coding agent".
 
 ## AI usage disclosure
 
-[I use LLMs when working on my projects.](https://dpc.pw/posts/personal-ai-usage-disclosure/)
+[I use LLMs when working on my projects.](https://dpc.pw/posts/he-went-to-the-slop-side/)
 
 Because of its nature, this project is more AI-assisted than most of my other work.
