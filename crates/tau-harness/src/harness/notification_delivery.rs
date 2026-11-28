@@ -137,11 +137,14 @@ impl Harness {
         let policies = self.config.accepted_harness_settings.notification_delivery;
         let policy = match source {
             PendingMessageWakeSource::ToolOutput {
-                terminal: false, ..
+                call_id,
+                call,
+                terminal: false,
+                ..
             } => {
                 return DeliverySchedule::advised(
                     now,
-                    Some(Duration::from_secs(10)),
+                    Some(self.tool_output_delay(call_id, *call)),
                     policies.agent_message,
                 );
             }

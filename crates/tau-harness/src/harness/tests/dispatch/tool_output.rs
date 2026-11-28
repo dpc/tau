@@ -132,6 +132,114 @@ fn partial_delivery_batches_without_debouncing_or_duplicate_activation() {
     h.shutdown().expect("shutdown");
 }
 
+/// Count included batches, including those pulled forward by another call's
+/// wake. Neither the producer's frame count nor another invocation sets
+/// cadence.
+#[test]
+fn shell_output_deadlines_back_off_per_delivered_batch() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
+    let connection = crate::test_connection_id("stream-worker");
+    connect_ready_configured_extension(
+        &mut h,
+        "stream-worker",
+        "stream-worker",
+        tau_proto::ClientKind::Tool,
+    );
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let specs = ["exec", "stream"]
+        .into_iter()
+        .map(|tool| {
+            let mut spec = instant_background_test_tool_spec(tool);
+            spec.tags
+                .push(tau_proto::ToolTag::new(tau_proto::TOOL_OUTPUT_STREAM_TAG));
+            if tool == "exec" {
+                spec.tags.push(tau_proto::ToolTag::new("shell:exec"));
+            }
+            spec
+        })
+        .collect();
+    declare_stream_round(
+        &mut h,
+        &cid,
+        specs,
+        vec![("long", "exec"), ("new", "exec"), ("other", "stream")],
+    );
+    let placeholder = active_prompt_for(&h, &cid);
+    h.handle_provider_response_finished(provider_text_response(
+        &placeholder,
+        agent.clone(),
+        "placeholders acknowledged",
+    ))
+    .expect("finish placeholder turn");
+    let report = |h: &mut Harness, id: &str, sequence| {
+        h.handle_extension_event_inner(
+            &connection,
+            Event::ToolOutputReported(tau_proto::ToolOutputReport {
+                call_id: id.into(),
+                tool_name: ToolName::new(if id == "other" { "stream" } else { "exec" }),
+                sequence,
+                text: format!("{id} frame {sequence}"),
+                omitted_bytes: 0,
+            }),
+        )
+        .expect("report");
+    };
+    let deadline_after = |h: &Harness, before, seconds| {
+        let deadline = h
+            .next_notification_delivery_deadline()
+            .expect("scheduled wake");
+        let delay = Duration::from_secs(seconds);
+        assert!(
+            deadline >= before + delay && deadline <= Instant::now() + delay,
+            "expected {seconds}s"
+        );
+        deadline
+    };
+    let deliver = |h: &mut Harness, deadline| {
+        h.process_notification_delivery_deadlines_at(deadline);
+        let active = active_prompt_for(h, &cid);
+        h.handle_provider_response_finished(provider_text_response(
+            &active,
+            agent.clone(),
+            "updates acknowledged",
+        ))
+        .expect("finish update turn");
+    };
+    for (sequence, secs) in [10, 20, 40, 80, 160, 300, 300].into_iter().enumerate() {
+        let before = Instant::now();
+        report(&mut h, "long", 2 * sequence as u64);
+        let deadline = deadline_after(&h, before, secs);
+        report(&mut h, "long", 2 * sequence as u64 + 1);
+        assert_eq!(h.next_notification_delivery_deadline(), Some(deadline));
+        if sequence == 1 {
+            let before = Instant::now();
+            report(&mut h, "new", 0);
+            let earlier = deadline_after(&h, before, 10);
+            deliver(&mut h, earlier);
+        } else {
+            deliver(&mut h, deadline);
+        }
+    }
+    for sequence in 0..2 {
+        let before = Instant::now();
+        report(&mut h, "other", sequence);
+        let deadline = deadline_after(&h, before, 10);
+        deliver(&mut h, deadline);
+    }
+    report(&mut h, "long", 14);
+    let before = Instant::now();
+    h.handle_extension_event_inner(
+        &connection,
+        Event::ToolResultReported(final_tool_result("long", "exec", "done")),
+    )
+    .expect("terminal");
+    let deadline = deadline_after(&h, before, 5);
+    deliver(&mut h, deadline);
+    h.shutdown().expect("shutdown");
+}
+
 /// The placeholder closes the real call. Later observations of that same call
 /// keep its ID in the envelope, not in a second linked result.
 fn assert_background_codex_outputs(context: &tau_proto::PromptContext) {
@@ -867,7 +975,6 @@ fn streamed_cancellation_preserves_bounded_available_final_source() {
 }
 
 fn start_stream_round(h: &mut Harness, cid: &AgentId, calls: Vec<(&str, &str)>) {
-    let connection = crate::test_connection_id("stream-worker");
     connect_ready_configured_extension(
         h,
         "stream-worker",
@@ -880,7 +987,17 @@ fn start_stream_round(h: &mut Harness, cid: &AgentId, calls: Vec<(&str, &str)>) 
         .tags
         .push(tau_proto::ToolTag::new(tau_proto::TOOL_OUTPUT_STREAM_TAG));
     let sibling = scheduled_test_tool_spec("blocking", tau_proto::BackgroundSupport::Never);
-    for spec in [&stream, &sibling] {
+    declare_stream_round(h, cid, vec![stream, sibling], calls);
+}
+
+fn declare_stream_round(
+    h: &mut Harness,
+    cid: &AgentId,
+    specs: Vec<ToolSpec>,
+    calls: Vec<(&str, &str)>,
+) {
+    let connection = crate::test_connection_id("stream-worker");
+    for spec in &specs {
         h.tool_routing.registry.register(&connection, spec.clone());
     }
     let prompt = test_agent_prompt_id("stream-with-sibling");
@@ -892,7 +1009,7 @@ fn start_stream_round(h: &mut Harness, cid: &AgentId, calls: Vec<(&str, &str)>) 
     h.prompt_coordination
         .prompt_runtime
         .tool_specs
-        .insert(prompt.clone(), vec![stream, sibling]);
+        .insert(prompt.clone(), specs);
     let mut response =
         provider_text_response(&prompt, durable_agent_id_for_conversation(h, cid), "");
     response.output_items = calls

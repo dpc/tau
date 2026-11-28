@@ -10,9 +10,17 @@ use crate::agent::PendingMessageWakeSource;
 const MAX_OUTPUT_STREAMS_PER_AGENT: usize = 32;
 const MAX_OUTPUT_STREAMS_TOTAL: usize = 64;
 
+/// Fixed wake delay for streams without shell backoff, and the initial shell
+/// delay.
+const INITIAL_OUTPUT_DELAY: Duration = Duration::from_secs(10);
+const MAX_SHELL_OUTPUT_DELAY: Duration = Duration::from_secs(300);
+
 /// One opted-in invocation's immutable output publication lane.
 #[derive(Default)]
 pub(super) struct ToolOutputLane {
+    /// Only shell execution lanes increase their delay after a checkpoint
+    /// includes output.
+    shell_delay: Option<(tau_proto::ToolCallRef, Duration)>,
     /// Reports accepted from this configured invocation, for exact retry
     /// checks.
     reports: Vec<tau_proto::ToolOutputReport>,
@@ -46,6 +54,42 @@ struct HeldToolOutputTerminal {
 }
 
 impl Harness {
+    /// Freeze each update's wake delay at publication using the live
+    /// invocation's cadence.
+    pub(super) fn tool_output_delay(
+        &self,
+        id: &ToolCallId,
+        call: tau_proto::ToolCallRef,
+    ) -> Duration {
+        self.tool_routing
+            .tool_runtime
+            .output_lanes
+            .get(id)
+            .and_then(|lane| lane.shell_delay)
+            .filter(|(owner, _)| *owner == call)
+            .map_or(INITIAL_OUTPUT_DELAY, |(_, delay)| delay)
+    }
+
+    /// Advance each shell invocation once per checkpoint that delivered its
+    /// partial output.
+    pub(super) fn back_off_delivered_shell_output(
+        &mut self,
+        batches: HashSet<(ToolCallId, tau_proto::ToolCallRef)>,
+    ) {
+        for (id, call) in batches {
+            if let Some((owner, delay)) = self
+                .tool_routing
+                .tool_runtime
+                .output_lanes
+                .get_mut(&id)
+                .and_then(|lane| lane.shell_delay.as_mut())
+                && *owner == call
+            {
+                *delay = (*delay * 2).min(MAX_SHELL_OUTPUT_DELAY);
+            }
+        }
+    }
+
     /// Native continuation fulfills only its own accepted update wake sources.
     /// Source residency remains until the result aggregate actually
     /// materializes.
@@ -117,7 +161,12 @@ impl Harness {
 
     /// Reserve a whole invocation's capture/context allowance before tool
     /// effects.
-    pub(super) fn admit_tool_output_stream(&mut self, cid: &AgentId, call: &ToolCallId) -> bool {
+    pub(super) fn admit_tool_output_stream(
+        &mut self,
+        cid: &AgentId,
+        call: &ToolCallId,
+        spec: &tau_proto::ToolSpec,
+    ) -> bool {
         self.release_materialized_tool_output(cid);
         if self
             .agent_runtime
@@ -145,9 +194,17 @@ impl Harness {
             return false;
         }
         runtime.output_residencies.insert(reference, cid.clone());
-        runtime
-            .output_lanes
-            .insert(call.clone(), ToolOutputLane::default());
+        runtime.output_lanes.insert(
+            call.clone(),
+            ToolOutputLane {
+                shell_delay: spec
+                    .tags
+                    .iter()
+                    .any(|tag| tag.as_str() == "shell:exec")
+                    .then_some((reference, INITIAL_OUTPUT_DELAY)),
+                ..Default::default()
+            },
+        );
         true
     }
 
@@ -203,7 +260,7 @@ impl Harness {
     }
 
     /// Queue a payload-free activation after canonical append; source capture
-    /// stays immediate while partial-output wakeups allow ten seconds to batch.
+    /// stays immediate while partial-output wakeups allow reports to batch.
     pub(super) fn activate_tool_output(
         &mut self,
         update: &tau_proto::ToolOutputUpdate,
@@ -228,13 +285,14 @@ impl Harness {
             .copied()
             .unwrap_or_else(Instant::now);
         let source = PendingMessageWakeSource::ToolOutput {
+            call: update.call,
             call_id: update.output.call_id.clone(),
             durable_event_seq: outcome.seq,
             terminal: false,
         };
         let delivery_schedule = self
             .message_wake_delivery_schedule(&source, received_at)
-            .expect("fixed tool-output delay fits the monotonic clock");
+            .expect("bounded tool-output delay fits the monotonic clock");
         let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) else {
             return;
         };

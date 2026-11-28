@@ -287,6 +287,8 @@ impl PendingMessageIdentity {
 pub(crate) enum PendingMessageWakeSource {
     /// Accepted output already owns context; this is only a wake cause.
     ToolOutput {
+        /// Exact declaration, even if a later invocation reuses the display ID.
+        call: tau_proto::ToolCallRef,
         /// Display identity from the accepted canonical output occurrence.
         call_id: tau_proto::ToolCallId,
         /// Exact canonical occurrence in the owning agent journal.

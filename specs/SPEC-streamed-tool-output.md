@@ -92,11 +92,14 @@ outcome rather than infer it from an error message.
 
 Incremental source is ordinary activating tool-origin input. It can wake an idle
 agent or interrupt an eligible wait without consuming the source completion.
-Capture is immediate. The wake deadline is ten seconds after receipt of the
-original accepted report; for unsolicited background-completion notices, it is
-five seconds after the original terminal receipt. Retries and later updates do
-not postpone an earlier deadline. Independently authorized turns can include the
-source sooner.
+The harness captures the source on receipt. It measures a partial update's wake
+delay from receipt of the original accepted report. The delay starts at ten
+seconds. Whenever an inference checkpoint includes new partial output from a
+live `shell:exec` call, the harness doubles that call's delay for subsequent
+updates, up to five minutes. Several updates delivered together count once.
+Unsolicited background-completion notices keep their five-second delay from
+receipt of the original terminal result. Retries and later updates leave earlier
+deadlines in place. Independently authorized turns can include the source sooner.
 
 A short delay can batch partial output with a tool's final result, giving the
 agent more context in one turn. When every call in a native tool round returns a

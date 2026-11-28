@@ -4274,7 +4274,8 @@ impl Harness {
                     }
                 }
                 self.acknowledge_deferred_activations_through(&cid, started.through);
-                self.acknowledge_message_wakes_through(&cid, started.through);
+                let delivered = self.acknowledge_message_wakes_through(&cid, started.through);
+                self.back_off_delivered_shell_output(delivered);
                 if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                     let owner = match &agent.dispatch.activation_dispatch {
                         path_crate_agent::ActivationDispatchState::AwaitingCheckpoint {

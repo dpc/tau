@@ -496,7 +496,7 @@ impl Harness {
         &mut self,
         cid: &AgentId,
         through: tau_proto::AgentHead,
-    ) {
+    ) -> HashSet<(ToolCallId, tau_proto::ToolCallRef)> {
         self.resolve_materialized_message_wakes(cid);
         let branch: HashSet<_> = self
             .agent_runtime
@@ -511,6 +511,7 @@ impl Harness {
                     .collect()
             })
             .unwrap_or_default();
+        let mut batches = HashSet::new();
         let mut ui_queue_changed = false;
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.dispatch.pending_replay_activation = false;
@@ -518,6 +519,16 @@ impl Harness {
                 let retained = wake
                     .node_id
                     .is_none_or(|node_id| !branch.contains(&node_id));
+                if !retained
+                    && let PendingMessageWakeSource::ToolOutput {
+                        call_id,
+                        call,
+                        terminal: false,
+                        ..
+                    } = &wake.source
+                {
+                    batches.insert((call_id.clone(), *call));
+                }
                 ui_queue_changed |= !retained && wake.ui_context_item.is_some();
                 retained
             });
@@ -525,6 +536,7 @@ impl Harness {
         if ui_queue_changed {
             self.emit_agent_stats_updated(cid);
         }
+        batches
     }
 
     /// Returns whether at least one materialized wake belongs to the selected

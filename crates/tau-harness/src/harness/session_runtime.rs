@@ -2300,6 +2300,7 @@ impl Harness {
                         if !tree.tool_output_is_native(update.call) =>
                     {
                         Some(PendingMessageWakeSource::ToolOutput {
+                            call: update.call,
                             call_id: update.output.call_id.clone(),
                             durable_event_seq: record.seq,
                             terminal: false,

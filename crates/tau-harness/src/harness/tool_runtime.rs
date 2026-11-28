@@ -2383,7 +2383,9 @@ impl Harness {
         let owner_agent_id = self.tool_owner_agent_id(cid);
         let owner_originator = self.tool_owner_originator(cid);
 
-        if streams_output && !allows_provider_image && !self.admit_tool_output_stream(cid, &call_id)
+        if streams_output
+            && !allows_provider_image
+            && !self.admit_tool_output_stream(cid, &call_id, tool_spec)
         {
             self.reject_agent_tool_call_before_dispatch_from(
                 cid,
