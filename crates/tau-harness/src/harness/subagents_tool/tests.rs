@@ -322,7 +322,7 @@ fn terminal_incomplete_watch_state_is_sticky() {
 /// releases every process-wide slot when the admitted jobs finish.
 #[test]
 fn peer_io_admission_is_non_queued_and_bounded() {
-    let outbound = (0..MAX_OUTBOUND_PEER_IO_JOBS)
+    let outbound = (0..32)
         .map(|_| PeerIoPermit::outbound().expect("outbound slot"))
         .collect::<Vec<_>>();
     assert!(PeerIoPermit::outbound().is_none());
@@ -338,11 +338,11 @@ fn peer_io_admission_is_non_queued_and_bounded() {
     drop(inbound);
 }
 
-/// Isolated runtime lookup leases reject the seventeenth stalled operation and
+/// Isolated runtime lookup leases reject the 33rd stalled operation and
 /// restore capacity after every retained worker exits.
 #[test]
 fn runtime_lookup_admission_is_non_queued_and_recovers() {
-    let permits = (0..MAX_OUTBOUND_PEER_IO_JOBS)
+    let permits = (0..32)
         .map(|_| RuntimeLookupPermit::try_acquire().expect("runtime lookup slot"))
         .collect::<Vec<_>>();
     assert!(RuntimeLookupPermit::try_acquire().is_none());

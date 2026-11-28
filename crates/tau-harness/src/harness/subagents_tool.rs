@@ -221,7 +221,7 @@ impl SubagentToolState {
 static NEXT_AGENT_MESSAGE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 pub(crate) const EXTERNAL_AGENT_MESSAGE_AUTH_TIMEOUT: Duration = Duration::from_secs(25);
 pub(crate) const EXTERNAL_AGENT_MESSAGE_RESULT_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_OUTBOUND_PEER_IO_JOBS: usize = 16;
+const MAX_OUTBOUND_PEER_IO_JOBS: usize = 32;
 pub(super) const MAX_INBOUND_PEER_AUTH_JOBS: usize = 16;
 const MAX_INBOUND_PEER_AUTH_JOBS_PER_CONNECTION: usize = 2;
 const MAX_EXTERNAL_AGENT_MESSAGE_BYTES: usize = 64 * 1024;
