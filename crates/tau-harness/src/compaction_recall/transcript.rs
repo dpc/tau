@@ -237,6 +237,9 @@ impl Transcript<'_> {
             let kind = match envelope.source {
                 tau_proto::DiscoveryEnvelopeSource::ShellWorkdir => "shell workdir".to_owned(),
                 tau_proto::DiscoveryEnvelopeSource::Skills => "skills".to_owned(),
+                tau_proto::DiscoveryEnvelopeSource::ScopedAgentsMd { directory } => {
+                    format!("agents_md applies_to={}", metadata_value(&directory)?)
+                }
                 tau_proto::DiscoveryEnvelopeSource::AgentsMd { path } => {
                     format!("agents_md path={}", metadata_value(&path)?)
                 }

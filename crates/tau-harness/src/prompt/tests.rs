@@ -1191,6 +1191,7 @@ fn system_prompt_excludes_disable_model_invocation_skills() {
 #[test]
 fn render_effective_prompt_wraps_system_and_agents_context() {
     let agents = [DiscoveredAgentsFile {
+        applies_to: None,
         scope: tau_proto::DiscoveryScope::Other,
         display_path: None,
         source_id: crate::test_connection_id("core-shell"),
@@ -1634,6 +1635,7 @@ fn discovery_authority_comes_from_loader_scope_and_builtin_identity() {
         (DiscoveryScope::Other, ContextAuthority::ToolData),
     ] {
         let file = DiscoveredAgentsFile {
+            applies_to: None,
             scope,
             source_id: crate::test_connection_id("shell"),
             file_path: "/same/AGENTS.md".into(),

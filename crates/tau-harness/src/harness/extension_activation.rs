@@ -432,12 +432,28 @@ impl Harness {
         &mut self,
         source_id: &tau_proto::ConnectionId,
         files: impl Iterator<Item = tau_proto::DiscoveryAgentsFile>,
+        accepted_items: usize,
+        accepted_bytes: usize,
+    ) -> Vec<DiscoveredAgentsFile> {
+        self.validate_scoped_instruction_files(
+            source_id,
+            files.map(|file| (file, None)),
+            accepted_items,
+            accepted_bytes,
+        )
+    }
+
+    /// Only the harness's user capture supplies a directory selector.
+    pub(super) fn validate_scoped_instruction_files(
+        &mut self,
+        source_id: &tau_proto::ConnectionId,
+        files: impl Iterator<Item = (tau_proto::DiscoveryAgentsFile, Option<PathBuf>)>,
         mut accepted_items: usize,
         mut accepted_bytes: usize,
     ) -> Vec<DiscoveredAgentsFile> {
         let mut seen_paths = HashSet::new();
         let mut validated_files = Vec::new();
-        for file in files {
+        for (file, applies_to) in files {
             if accepted_items == MAX_DISCOVERY_SNAPSHOT_ITEMS {
                 self.emit_info_important(&format!(
                     "discovery snapshot from {source_id} truncated after \
@@ -493,6 +509,7 @@ impl Harness {
                 self.emit_context_frontmatter_warning(&path, &warning);
             }
             validated_files.push(DiscoveredAgentsFile {
+                applies_to,
                 scope: file.scope,
                 source_id: source_id.clone(),
                 file_path: path,

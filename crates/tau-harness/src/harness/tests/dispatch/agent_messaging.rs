@@ -3720,6 +3720,7 @@ fn rendered_prompt_with_seeded_agents_md_includes_discovery_preview_without_infe
         .context_discovery
         .agents_files
         .push(DiscoveredAgentsFile {
+            applies_to: None,
             scope: tau_proto::DiscoveryScope::Other,
             display_path: None,
             source_id: crate::test_connection_id("shell"),

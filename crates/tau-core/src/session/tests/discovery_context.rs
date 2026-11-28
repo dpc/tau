@@ -7,6 +7,7 @@ use super::*;
 /// scanning.
 fn discovery_delivery(identity: &str, content: &str) -> tau_proto::DiscoveryContextDelivery {
     let item = tau_proto::DiscoveryContextItem {
+        applies_to: None,
         authority: tau_proto::ContextAuthority::ToolData,
         identity: identity.to_owned(),
         version: blake3::hash(content.as_bytes()).to_hex().to_string(),

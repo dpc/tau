@@ -1879,3 +1879,149 @@ fn workdir_refresh_cold_resume_preserves_required_role_and_allows_repair() {
     );
     resumed.shutdown().expect("shutdown");
 }
+
+/// A user root owns instruction authority; its storage layout does not select a
+/// workdir, and a project producer cannot opt into the user envelope.
+#[test]
+fn scoped_user_instructions_follow_committed_workdir_and_keep_provenance()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let root = home.join(".config/agents");
+    let nested = root.join("organization/lab");
+    std::fs::create_dir_all(&nested)?;
+    std::fs::write(
+        nested.join("AGENTS.team.md"),
+        "---\napplies_to: ~/lab/\n---\nScoped team guidance.",
+    )?;
+    std::fs::write(nested.join("AGENTS.ignored.md"), "unscoped nested")?;
+    std::fs::write(
+        nested.join("AGENTS.hidden.md"),
+        "---\napplies_to: ~/lab\nonly-roles: []\n---\nhidden role",
+    )?;
+    std::fs::write(
+        root.join("AGENTS.invalid.md"),
+        "---\napplies_to: [relative]\n---\ninvalid selector",
+    )?;
+    let mut h = quiet_provider_harness(home)?;
+    h.capture_user_instructions(home);
+    assert!(h.runtime_io.replayable_harness_notices.iter().any(|n| {
+        n.message.contains("AGENTS.invalid.md") && n.message.contains("invalid applies_to")
+    }));
+    connect_ready_configured_extension(&mut h, "one", "one", tau_proto::ClientKind::Tool);
+    register_discovery_test_provider(&mut h, "one");
+    let role = h.config.selected_role.clone();
+    let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let user = skill(&home.join("user.md"), "user", None);
+    initialize_source(
+        &mut h,
+        &agent,
+        "one",
+        user.clone(),
+        skill(&home.join("project.md"), "project", None),
+    );
+    let project = tau_proto::DiscoveryAgentsFile {
+        scope: tau_proto::DiscoveryScope::Other,
+        display_path: None,
+        file_path: "/repo/AGENTS.md".into(),
+        content: "---\napplies_to: /elsewhere\n---\nProject guidance.".into(),
+    };
+    // A project symlink and a remote owner's same-spelling path both arrive
+    // as the same canonical spelling; neither may reveal the private source.
+    let collision = tau_proto::DiscoveryAgentsFile {
+        file_path: nested.join("AGENTS.team.md").canonicalize()?,
+        content: "duplicate project observation".into(),
+        ..project.clone()
+    };
+    for (cwd, matches) in [("laboratory", false), ("lab", true), ("lab/sub", true)] {
+        h.publish_event(
+            Some(crate::harness::harness_connection_id()),
+            Event::AgentMetadataSet(tau_proto::AgentMetadataSet {
+                agent_id: agent.clone(),
+                key: tau_proto::AgentMetadataKey::new("ext_one_cwd"),
+                value: tau_proto::CborValue::Text(home.join(cwd).display().to_string()),
+                mutation_id: None,
+                inheritable: true,
+            }),
+        );
+        let rev = h.prompt_coordination.context_discovery.pending_agents[&agent].revision;
+        refresh_reply_with_agents(
+            &mut h,
+            &agent,
+            "one",
+            rev,
+            vec![user.clone()],
+            vec![project.clone(), collision.clone()],
+        );
+        let delta = h.discovery_context_delta(&cid).expect("current discovery");
+        let envelopes = delta.classified_envelopes();
+        assert_eq!(
+            envelopes
+                .iter()
+                .any(|(a, s)| *a == tau_proto::ContextAuthority::User
+                    && s == &format!(
+                        "<agents_md applies_to=\"{}\">\nScoped team guidance.\n</agents_md>",
+                        home.join("lab").display()
+                    )),
+            matches
+        );
+        assert!(
+            envelopes
+                .iter()
+                .any(|(a, s)| *a == tau_proto::ContextAuthority::ToolData
+                    && s.contains("<agents_md path=\"/repo/AGENTS.md\">"))
+        );
+        let text = delta.render();
+        for absent in [
+            ".config/agents",
+            "unscoped nested",
+            "hidden role",
+            "invalid selector",
+            "duplicate project observation",
+        ] {
+            assert!(!text.contains(absent));
+        }
+        assert_eq!(text.contains("Scoped team guidance."), matches);
+    }
+    assert!(h.deliver_discovery_for_activation(&cid));
+    h.shutdown()?;
+    drop(h);
+    std::fs::write(
+        nested.join("AGENTS.team.md"),
+        "---\napplies_to: ~/lab/\n---\nRevised team guidance.",
+    )?;
+    let user_home = home.to_owned();
+    let mut resumed = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+        "s1",
+        home,
+        tau_proto::SessionStartReason::Resume,
+        crate::HarnessStorageMode::Durable,
+        Some(Box::new(move |h| {
+            h.capture_user_instructions(&user_home);
+            connect_ready_configured_extension(h, "one", "one", tau_proto::ClientKind::Tool);
+            register_discovery_test_provider(h, "one");
+        })),
+    )?;
+    initialize_source(
+        &mut resumed,
+        &agent,
+        "one",
+        user,
+        skill(&home.join("project.md"), "project", None),
+    );
+    let cid = resumed
+        .runtime_agent_id_for_target_agent(Some(agent.as_str()))
+        .expect("restored route");
+    let updated = resumed
+        .discovery_context_delta(&cid)
+        .expect("changed startup capture")
+        .render();
+    assert!(updated.contains(&format!(
+        "<agents_md applies_to=\"{}\" updated=\"true\">\nRevised team guidance.\n</agents_md>",
+        home.join("lab").display()
+    )));
+    assert!(!updated.contains(".config/agents"));
+    resumed.shutdown()?;
+    Ok(())
+}

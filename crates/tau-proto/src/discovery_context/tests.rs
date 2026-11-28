@@ -15,6 +15,7 @@ fn discovery_envelopes_are_compact_separate_and_escaped() {
         ("agents:/repo/sub/AGENTS.md", "Updated instructions.\n"),
     ]
     .map(|(identity, content)| DiscoveryContextItem {
+        applies_to: None,
         authority: crate::ContextAuthority::ToolData,
         identity: identity.to_owned(),
         version: "invisible-version".to_owned(),

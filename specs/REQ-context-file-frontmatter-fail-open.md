@@ -20,6 +20,10 @@ as bootstrap instructions. An unidentifiable skill still requires a file-specifi
 corrective UI warning; auxiliary metadata faults alone must not hide recoverable
 skills or AGENTS instructions.
 
+If the harness recognizes `applies_to` on a user instruction but the selector
+is invalid, it must skip the file and warn. Treating the instruction as global
+would broaden its intended scope.
+
 ## Justification
 
 These context files are not generally sensitive. Showing unintended instructions

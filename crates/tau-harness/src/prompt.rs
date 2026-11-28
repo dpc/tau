@@ -1243,6 +1243,7 @@ pub(crate) fn discovery_context_items(
         .map(|skill| {
             (
                 format!("skill:{}", skill.name),
+                None,
                 tau_skills::truncate_description(&skill.description).to_string(),
                 match skill.source {
                     tau_proto::DiscoveryEffectiveSkillSource::BuiltIn => {
@@ -1259,6 +1260,7 @@ pub(crate) fn discovery_context_items(
     items.extend(files.iter().map(|file| {
         (
             format!("agents:{}", file.file_path.display()),
+            file.applies_to.as_ref().map(|p| p.display().to_string()),
             tau_skills::parse_context_frontmatter(&file.content)
                 .body
                 .to_owned(),
@@ -1268,14 +1270,19 @@ pub(crate) fn discovery_context_items(
     items
         .into_iter()
         .map(
-            |(identity, content, authority)| tau_proto::DiscoveryContextItem {
+            |(identity, applies_to, content, authority)| tau_proto::DiscoveryContextItem {
                 identity,
                 version: blake3::hash(
-                    &serde_json::to_vec(&(authority, &content))
-                        .expect("discovery content serializes"),
+                    &if let Some(dir) = &applies_to {
+                        serde_json::to_vec(&(authority, &content, dir))
+                    } else {
+                        serde_json::to_vec(&(authority, &content))
+                    }
+                    .expect("discovery content serializes"),
                 )
                 .to_hex()
                 .to_string(),
+                applies_to,
                 content,
                 authority,
             },

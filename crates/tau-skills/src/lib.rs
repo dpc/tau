@@ -547,6 +547,8 @@ fn find_closing_fence(s: &str) -> Option<(usize, usize)> {
 
 /// Parsed context header, preserving instructions when metadata is malformed.
 pub struct ParsedFrontmatter<'a> {
+    /// Directory selector as declared, including a malformed non-string value.
+    applies_to: Option<Result<String, ()>>,
     /// Legacy scalar metadata; unrelated sequence and mapping keys are ignored.
     pub fields: BTreeMap<String, String>,
     /// Header-stripped instructions, or raw content if the header is
@@ -616,6 +618,7 @@ fn parse_frontmatter_inner(raw: &str) -> ParsedFrontmatter<'_> {
 
     let Some(rest) = content.strip_prefix("---") else {
         return ParsedFrontmatter {
+            applies_to: None,
             fields: BTreeMap::new(),
             body: content,
             visibility: ContextVisibility::default(),
@@ -628,6 +631,7 @@ fn parse_frontmatter_inner(raw: &str) -> ParsedFrontmatter<'_> {
         .or_else(|| rest.strip_prefix("\r\n"))
     else {
         return ParsedFrontmatter {
+            applies_to: None,
             fields: BTreeMap::new(),
             body: content,
             visibility: ContextVisibility::default(),
@@ -638,6 +642,7 @@ fn parse_frontmatter_inner(raw: &str) -> ParsedFrontmatter<'_> {
 
     let Some((yaml_end, body_start)) = find_closing_fence(rest) else {
         return ParsedFrontmatter {
+            applies_to: None,
             fields: BTreeMap::new(),
             body: raw,
             visibility: ContextVisibility::default(),
@@ -670,6 +675,9 @@ fn parse_frontmatter_inner(raw: &str) -> ParsedFrontmatter<'_> {
             .map(str::to_owned)
             .collect();
             ParsedFrontmatter {
+                applies_to: m
+                    .get("applies_to")
+                    .map(|v| v.as_str().map(str::to_owned).ok_or(())),
                 fields: m
                     .into_iter()
                     .filter_map(|(k, v)| {
@@ -686,6 +694,7 @@ fn parse_frontmatter_inner(raw: &str) -> ParsedFrontmatter<'_> {
             }
         }
         Ok(_) => ParsedFrontmatter {
+            applies_to: None,
             fields: BTreeMap::new(),
             body: raw,
             visibility: ContextVisibility::default(),
@@ -695,6 +704,7 @@ fn parse_frontmatter_inner(raw: &str) -> ParsedFrontmatter<'_> {
             invalid_skill_scalars: Vec::new(),
         },
         Err(err) => ParsedFrontmatter {
+            applies_to: None,
             fields: BTreeMap::new(),
             body: raw,
             visibility: ContextVisibility::default(),

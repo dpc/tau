@@ -13,16 +13,25 @@ impl Harness {
         let target = CatalogTarget::Session {
             session_id: self.session_runtime.current_session_id.clone(),
         };
-        let roots = tau_skills::instructions::user_agents_roots(home);
-        let files = tau_skills::instructions::agents_files_from_roots(roots).map(|file| {
-            tau_proto::DiscoveryAgentsFile {
-                scope: tau_proto::DiscoveryScope::User,
-                file_path: file.file_path,
-                display_path: Some(file.display_path),
-                content: file.content,
-            }
+        let mut warnings = Vec::new();
+        let files = tau_skills::instructions::user_agents_files(home, |path, message| {
+            warnings.push((path.to_owned(), message))
+        })
+        .map(|(file, directory)| {
+            (
+                tau_proto::DiscoveryAgentsFile {
+                    scope: tau_proto::DiscoveryScope::User,
+                    file_path: file.file_path,
+                    display_path: Some(file.display_path),
+                    content: file.content,
+                },
+                directory,
+            )
         });
-        let files = self.validate_instruction_files(harness_connection_id(), files, 0, 0);
+        let files = self.validate_scoped_instruction_files(harness_connection_id(), files, 0, 0);
+        for (path, warning) in warnings {
+            self.emit_context_frontmatter_warning(&path, &warning);
+        }
         let capture = OwnedCatalog::scan(target, &tau_skills::user_skill_dirs(home), []);
         let skills = match capture {
             Ok(owner) => {

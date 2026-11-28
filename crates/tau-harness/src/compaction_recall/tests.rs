@@ -770,6 +770,7 @@ fn discovery_archives_keep_typed_sources_and_exact_payloads_after_replay() {
     ]
     .map(
         |(authority, identity, content)| tau_proto::DiscoveryContextItem {
+            applies_to: None,
             authority,
             identity,
             version: "version-one".to_owned(),

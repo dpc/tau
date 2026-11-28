@@ -60,6 +60,36 @@ The frontmatter fields Tau reads are:
 Tau ignores `allowed-tools` and other provider-specific permission fields; skill frontmatter does not grant or restrict Tau tool permissions.
 Project-scoped skills default to advertised. User-scoped skills default to hidden until searched. `advertise:` overrides the scope default.
 
+## Directory-scoped user instructions
+
+Place `AGENTS.md` or `AGENTS.*.md` in a harness user root (`~/.config/agents`, `~/.config/agents.local`, `~/.agents`, or `~/.agents.local`) or an organizational subdirectory. For example, `~/.config/agents/lab/AGENTS.coordinator.md` can contain:
+
+```markdown
+---
+applies_to: ~/lab/
+only-roles: [coordinator]
+---
+Check the lab queue before taking new work.
+```
+
+`applies_to` takes one absolute path or a path starting with `~/`. Tau delivers
+the instructions to an agent whose role matches when a bound workdir is the
+target directory or one of its descendants. The instructions retain User
+authority. Tau includes the expanded target directory in the envelope so the
+agent can see its scope after changing workdirs, and omits the file's storage
+path. When the instructions change, Tau delivers the full replacement text.
+Tau reads these files at harness startup, so restart the harness to pick up
+edits.
+
+Root-level files without `applies_to` retain their existing behavior. Files in
+organizational subdirectories require the key. Tau follows symlinks to
+instruction files and skips symlinked organizational directories. The harness
+honors the key only for files it discovers in its user roots. Project
+instructions keep their ordinary scope and provenance.
+
+When scanning subdirectories for instructions, Tau skips installed `skills`
+packages and `.git` and `.jj` metadata.
+
 ## Inspecting effective skills
 
 `tau dev print-skills` initializes a fresh ephemeral agent through the ordinary

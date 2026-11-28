@@ -112,6 +112,8 @@ pub(crate) struct DiscoveredSkill {
 /// One AGENTS.md file discovered by an extension.
 #[derive(Clone)]
 pub(crate) struct DiscoveredAgentsFile {
+    /// Workdir selector resolved only during harness user-root capture.
+    pub(crate) applies_to: Option<PathBuf>,
     /// Original instruction-loader scope.
     pub(crate) scope: tau_proto::DiscoveryScope,
     /// Extension owning the sampled instructions.

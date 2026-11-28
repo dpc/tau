@@ -44,13 +44,15 @@ impl Harness {
             }
             if previous.is_some() {
                 updated.push(item.identity.clone());
-                items.push(tau_proto::DiscoveryContextItem {
-                    content: String::new(),
-                    ..item.clone()
-                });
-            } else {
-                items.push(item.clone());
+                if item.applies_to.is_none() {
+                    items.push(tau_proto::DiscoveryContextItem {
+                        content: String::new(),
+                        ..item.clone()
+                    });
+                    continue;
+                }
             }
+            items.push(item.clone());
         }
         if items.is_empty() && workdirs.is_empty() {
             return None;

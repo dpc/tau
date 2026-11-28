@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::{collections as path_std_collections, io as path_std_io};
 
 const MAX_AGENTS_FILE_BYTES: u64 = 1024 * 1024;
@@ -120,6 +120,37 @@ pub fn user_agents_roots(home: &Path) -> Vec<PathBuf> {
     ]
 }
 
+/// Enumerate explicit user roots first, then their organizational directories.
+/// Directory links beneath a root do not make other trees discovery roots.
+fn user_agents_search_dirs(home: &Path) -> impl Iterator<Item = PathBuf> {
+    let roots = user_agents_roots(home);
+    let mut pending = roots.iter().rev().cloned().collect::<Vec<_>>();
+    let nested = std::iter::from_fn(move || {
+        while let Some(dir) = pending.pop() {
+            let root = roots.contains(&dir);
+            let mut children: Vec<_> = fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                // Installed skill packages and VCS internals are not instruction directories.
+                .filter(|entry| {
+                    !matches!(entry.file_name().to_str(), Some(".git" | ".jj"))
+                        && !(root && entry.file_name() == "skills")
+                })
+                .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_dir()))
+                .map(|entry| entry.path())
+                .collect();
+            children.sort_unstable_by(|a, b| b.cmp(a));
+            pending.extend(children);
+            if !root {
+                return Some(dir);
+            }
+        }
+        None
+    });
+    user_agents_roots(home).into_iter().chain(nested)
+}
+
 /// Return project ancestor roots, excluding the owner's explicit user roots.
 /// Compare roots rather than files: a link inside a project remains a project
 /// observation even when a user root also links to that file.
@@ -151,4 +182,46 @@ pub fn ancestor_dirs(cwd: &Path) -> Vec<PathBuf> {
     }
     dirs.reverse();
     dirs
+}
+
+/// Capture direct user instructions and explicitly scoped files in
+/// organizational subdirectories. Project discovery never interprets the
+/// selector.
+pub fn user_agents_files(
+    home: &Path,
+    mut warn: impl FnMut(&Path, String),
+) -> impl Iterator<Item = (DiscoveredAgentsFile, Option<PathBuf>)> {
+    let roots = user_agents_roots(home);
+    agents_files_from_roots(user_agents_search_dirs(home)).filter_map(move |file| {
+        let header = crate::parse_context_frontmatter(&file.content);
+        let directory = if let Some(selector) = header.applies_to {
+            let Some(dir) = selector.ok().and_then(|s| resolve_instruction_directory(home, &s)) else {
+                warn(&file.display_path, "invalid applies_to: expected an absolute or ~/ directory without parent components; skipping file".to_owned());
+                return None;
+            };
+            Some(dir)
+        } else {
+            let direct = file.display_path.parent().is_some_and(|parent| roots.iter().any(|r| r == parent));
+            if !direct {
+                if let Some(warning) = header.warning { warn(&file.display_path, warning); }
+                return None;
+            }
+            None
+        };
+        Some((file, directory))
+    })
+}
+
+/// Resolve on the harness user's path namespace, independent of file existence.
+fn resolve_instruction_directory(home: &Path, value: &str) -> Option<PathBuf> {
+    let path = Path::new(value);
+    let directory = if let Ok(tail) = path.strip_prefix("~") {
+        home.join(tail)
+    } else {
+        path.to_owned()
+    };
+    (directory.is_absolute()
+        && !value.contains('\0')
+        && !directory.components().any(|c| c == Component::ParentDir))
+    .then(|| directory.components().collect())
 }

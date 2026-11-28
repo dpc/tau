@@ -4,6 +4,8 @@
 //! Session-generation and replay cuts remain unchanged; compaction pipelines
 //! remain outside this owner.
 
+use std::path::Component;
+
 use super::prompt_runtime_state::{
     PendingUncertainSupersession, UncertainInferenceTerminal, UncertainSupersessionPhase,
 };
@@ -1967,6 +1969,34 @@ impl Harness {
         // times. Expose the first eligible source slot, never competing
         // versions.
         let mut visible_paths = HashSet::new();
+        let metadata = self
+            .session_runtime
+            .agent_store
+            .agent(agent_id)
+            .map(|tree| tree.metadata());
+        let workdirs = pending
+            .workdir_sources
+            .values()
+            .filter(|s| s.error.is_none())
+            .filter_map(|s| match &metadata?.get(&s.metadata_key)?.value {
+                tau_proto::CborValue::Text(path)
+                    if !Path::new(path)
+                        .components()
+                        .any(|c| c == Component::ParentDir) =>
+                {
+                    Some(Path::new(path))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        // Reserve scoped user identities even when ineligible: a distinct
+        // project observation of the same path must not reveal its location.
+        let scoped_paths = pending
+            .agents_files
+            .iter()
+            .filter(|file| file.applies_to.is_some())
+            .map(|file| file.file_path.as_path())
+            .collect::<HashSet<_>>();
         let filtered_agents_files = pending
             .agents_files
             .iter()
@@ -1974,6 +2004,14 @@ impl Harness {
                 tau_skills::parse_context_frontmatter(&file.content)
                     .visibility
                     .allows(&role, &group)
+            })
+            .filter(|file| {
+                file.applies_to
+                    .as_ref()
+                    .is_none_or(|dir| workdirs.iter().any(|cwd| cwd.starts_with(dir)))
+            })
+            .filter(|file| {
+                file.applies_to.is_some() || !scoped_paths.contains(file.file_path.as_path())
             })
             .filter(|file| visible_paths.insert(file.file_path.as_path()))
             .cloned()

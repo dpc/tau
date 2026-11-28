@@ -32,10 +32,25 @@ files from its own home, even with no configured extensions. It skips these
 files in startup modes that exclude ambient discovery. Agent initialization
 starts with the ordered capture. The harness ignores extension declarations of
 user instructions; extensions cannot supply, clear, or replace them.
+
+The harness honors `applies_to` on instructions from its user roots. In nested
+organizational directories, it includes only files with a selector. An agent
+must match the role filter and have a current workdir bound to a successful
+discovery source. The workdir must equal the target directory or be a
+descendant by path components. A project declaration cannot supply a selector
+or gain User authority.
+
 Extensions supply project AGENTS.md paths and text from their workdirs. The
 harness uses those paths and text as declared, without resolving or opening
 the paths on its host. If multiple producers declare the same path spelling,
-the exact path selector exposes the first eligible slot.
+the exact path selector exposes the first eligible slot unless the harness has
+reserved that spelling for a directory-scoped user instruction.
+
+The harness reserves the canonical path it captured for a directory-scoped
+user instruction, even when that instruction is ineligible. This prevents a
+project observation from exposing the instruction's storage path. The harness
+also suppresses independent remote observations with the same path spelling:
+discovery does not establish shared filesystem identity across owners.
 
 Protocol 29.1 skill declarations carry metadata and availability sampled by the
 owner. They carry neither the skill body nor a filename the harness can open.

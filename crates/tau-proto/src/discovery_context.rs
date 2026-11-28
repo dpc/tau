@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 /// A separately deduplicated piece of discovered guidance.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DiscoveryContextItem {
+    /// Target directory shown instead of a scoped user instruction’s source
+    /// path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applies_to: Option<String>,
     /// Authority resolved from actual loader scope and built-in identity.
     pub authority: crate::ContextAuthority,
     /// Skill name or canonical AGENTS.md path, qualified by kind.
@@ -172,7 +176,11 @@ impl DiscoveryContextDelivery {
         }
         for item in &self.items {
             if let Some(path) = item.identity.strip_prefix("agents:") {
-                let mut attributes = vec![("path", crate::visible_escape_metadata(path))];
+                let (label, value) = item
+                    .applies_to
+                    .as_ref()
+                    .map_or(("path", path), |dir| ("applies_to", dir.as_str()));
+                let mut attributes = vec![(label, crate::visible_escape_metadata(value))];
                 if self.updated.contains(&item.identity) {
                     attributes.push(("updated", "true".to_owned()));
                 }
@@ -180,13 +188,22 @@ impl DiscoveryContextDelivery {
                 if !body.ends_with('\n') {
                     body.push('\n');
                 }
-                if self.notice_only && self.updated.contains(&item.identity) {
+                if item.applies_to.is_none()
+                    && self.notice_only
+                    && self.updated.contains(&item.identity)
+                {
                     body.clear();
                 }
                 envelopes.push(RenderedDiscoveryEnvelope {
                     authority: item.authority,
-                    source: DiscoveryEnvelopeSource::AgentsMd {
-                        path: path.to_owned(),
+                    source: if let Some(dir) = &item.applies_to {
+                        DiscoveryEnvelopeSource::ScopedAgentsMd {
+                            directory: dir.clone(),
+                        }
+                    } else {
+                        DiscoveryEnvelopeSource::AgentsMd {
+                            path: path.to_owned(),
+                        }
                     },
                     text: crate::AGENTS_MD_PAYLOAD_ENVELOPE.with_time(
                         crate::AGENTS_MD_PAYLOAD_ENVELOPE

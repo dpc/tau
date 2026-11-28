@@ -18,6 +18,11 @@ pub enum DiscoveryEnvelopeSource {
     ShellWorkdir,
     /// Skill advertisements grouped by authority.
     Skills,
+    /// Scoped user instructions identified by their target in model context.
+    ScopedAgentsMd {
+        /// Directory where the instructions apply.
+        directory: String,
+    },
     /// Instructions from one canonical AGENTS.md source.
     AgentsMd {
         /// Canonical source path from the typed discovery identity.

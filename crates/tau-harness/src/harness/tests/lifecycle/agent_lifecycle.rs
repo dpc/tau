@@ -30,6 +30,7 @@ fn agents_context_is_injected_when_agent_is_created() {
         .context_discovery
         .agents_files
         .push(DiscoveredAgentsFile {
+            applies_to: None,
             scope: tau_proto::DiscoveryScope::Other,
             display_path: None,
             source_id: crate::test_connection_id(tools_connection_id.clone()),
@@ -40,6 +41,7 @@ fn agents_context_is_injected_when_agent_is_created() {
         .context_discovery
         .agents_files
         .push(DiscoveredAgentsFile {
+            applies_to: None,
             scope: tau_proto::DiscoveryScope::Other,
             display_path: None,
             source_id: crate::test_connection_id(tools_connection_id.clone()),
