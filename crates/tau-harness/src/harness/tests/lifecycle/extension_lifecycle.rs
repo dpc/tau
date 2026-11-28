@@ -9228,10 +9228,7 @@ fn restart_disabled_notice_is_bounded_and_utf8_safe() {
     ] {
         let notice = extension_restart_disabled_notice(&name);
         assert!(notice.len() <= MAX_EXTENSION_RESTART_NOTICE_BYTES);
-        assert!(
-            notice
-                .ends_with("automatic restart attempts; it remains disconnected for this session")
-        );
+        assert!(notice.contains("automatic restart attempts; retry with `:extension restart "));
         assert!(notice.contains(&MAX_EXTENSION_RESTART_ATTEMPTS.to_string()));
         if name.len() == tau_proto::EXTENSION_NAME_MAX_BYTES {
             assert!(notice.contains(&name));

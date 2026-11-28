@@ -42,7 +42,7 @@ fn protocol_io_input_message_keys_use_flat_variant_names() {
         ),
         (
             HarnessInputMessage::UiDebugEventStatsRequest(tau_proto::UiDebugEventStatsRequest {
-                extension_name: test_extension_name("std-shell"),
+                extension_name: Some(test_extension_name("std-shell")),
             }),
             "message.ui_debug_event_stats_request",
         ),

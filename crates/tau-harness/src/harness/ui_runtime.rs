@@ -147,29 +147,42 @@ impl Harness {
             );
             return;
         }
+        let (kind, message) = match request.extension_name {
+            Some(name) => self.extension_event_stats(&name),
+            None => (
+                tau_proto::notice_kind::HARNESS_NOTICE,
+                self.extension_stats_overview(),
+            ),
+        };
+        self.send_direct_harness_notice(
+            client_id,
+            kind,
+            tau_proto::NoticeLevel::Info,
+            tau_proto::NoticePurpose::Response,
+            message,
+        );
+    }
+
+    fn extension_event_stats(&self, name: &tau_proto::ExtensionName) -> (&'static str, String) {
         let live_matches = self
             .extensions
             .entries
             .values()
             .filter(|entry| {
-                entry.name == request.extension_name.as_str()
-                    && entry.state != ExtensionState::Disconnected
+                entry.name == name.as_str() && entry.state != ExtensionState::Disconnected
             })
             .collect::<Vec<_>>();
-        let (kind, message) = match live_matches.as_slice() {
+        match live_matches.as_slice() {
             [] => (
                 tau_proto::notice_kind::UI_COMMAND_ERROR,
-                format!("no live extension named `{}`", request.extension_name),
+                format!("no live extension named `{name}`"),
             ),
             [entry] => {
                 let stats = entry.protocol_io.cumulative_stats();
                 (
                     tau_proto::notice_kind::HARNESS_NOTICE,
                     tau_client::format_protocol_io_cumulative_stats(
-                        &format!(
-                            "Extension `{}` protocol I/O cumulative stats",
-                            request.extension_name
-                        ),
+                        &format!("Extension `{name}` protocol I/O cumulative stats"),
                         "extension -> harness",
                         "harness -> extension",
                         "no extension frames recorded yet",
@@ -181,18 +194,48 @@ impl Harness {
                 tau_proto::notice_kind::UI_COMMAND_ERROR,
                 format!(
                     "extension name `{}` matched {} live connections",
-                    request.extension_name,
+                    name,
                     live_matches.len()
                 ),
             ),
-        };
-        self.send_direct_harness_notice(
-            client_id,
-            kind,
-            tau_proto::NoticeLevel::Info,
-            tau_proto::NoticePurpose::Response,
-            message,
+        }
+    }
+
+    fn extension_stats_overview(&self) -> String {
+        use std::fmt::Write as _;
+        const MAX_ROWS: usize = 64;
+        let mut entries: Vec<_> = self.extensions.entries.iter().collect();
+        entries.sort_unstable_by_key(|(id, entry)| (&entry.name, *id));
+        let mut report = format!(
+            "Extension protocol I/O ({} connections; bytes/frames per connection)",
+            entries.len()
         );
+        for (id, entry) in entries.iter().take(MAX_ROWS).copied() {
+            let state = if self.extensions.restart_budget_disabled.contains(id) {
+                "retry exhausted"
+            } else if self.extensions.restart_deadlines.contains_key(id) {
+                "retry pending"
+            } else {
+                match entry.state {
+                    ExtensionState::Spawning => "spawning",
+                    ExtensionState::Handshaking => "handshaking",
+                    ExtensionState::Ready => "ready",
+                    ExtensionState::Disconnected => "disconnected",
+                }
+            };
+            let (up, down) = entry.protocol_io.cumulative_totals();
+            write!(
+                report,
+                "\n{} [{state}] to harness {}/{}, from harness {}/{}",
+                entry.name, up.bytes, up.count, down.bytes, down.count
+            )
+            .expect("write to string");
+        }
+        if entries.len() > MAX_ROWS {
+            write!(report, "\n… {} more connections", entries.len() - MAX_ROWS)
+                .expect("write to string");
+        }
+        report
     }
 
     pub(super) fn send_direct_harness_notice(

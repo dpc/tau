@@ -4727,7 +4727,7 @@ fn extension_notice_request_uses_dedicated_input_message() {
 #[test]
 fn ui_debug_event_stats_request_uses_dedicated_input_message() {
     let input = HarnessInputMessage::UiDebugEventStatsRequest(UiDebugEventStatsRequest {
-        extension_name: test_extension_name("std-shell"),
+        extension_name: Some(test_extension_name("std-shell")),
     });
     let json = serde_json::to_value(&input).expect("serialize input");
     assert_eq!(json["message"], "ui_debug_event_stats_request");

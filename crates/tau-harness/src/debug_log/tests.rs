@@ -1549,7 +1549,7 @@ fn ui_debug_event_stats_requests_are_not_logged() {
         tau_proto::ConnectionId::parse("ui")
             .expect("test connection id must satisfy the identifier grammar"),
         HarnessInputMessage::UiDebugEventStatsRequest(tau_proto::UiDebugEventStatsRequest {
-            extension_name: crate::test_extension_name("secret-extension"),
+            extension_name: Some(crate::test_extension_name("secret-extension")),
         }),
     ))
     .expect("skip UI debug stats request");

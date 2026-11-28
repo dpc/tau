@@ -454,10 +454,10 @@ fn bounded_extension_config_error(mut message: String) -> String {
 }
 
 fn extension_restart_disabled_notice(name: &str) -> String {
-    let prefix = "extension `";
-    let suffix = format!(
-        "` disabled after {MAX_EXTENSION_RESTART_ATTEMPTS} automatic restart attempts; it remains disconnected for this session"
+    let prefix = format!(
+        "Extension disabled after {MAX_EXTENSION_RESTART_ATTEMPTS} automatic restart attempts; retry with `:extension restart "
     );
+    let suffix = "`";
     let ellipsis = "…";
     let name_budget = MAX_EXTENSION_RESTART_NOTICE_BYTES
         .saturating_sub(prefix.len() + suffix.len() + ellipsis.len());

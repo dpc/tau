@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+With protocol 29.4 and source SDK 0.49.0, an attached UI can omit the extension
+name from its event-stats request to get a bounded connection overview. Before
+omitting the name, clients check the version the harness advertises. Requests
+that include a name keep the same wire shape.
+
 Protocol 29.3 adds optional passive-context `kind` and extension prompt-source
 `timer_fired` metadata. A 29.2 extension can still decode the existing events;
 the new fields are ignorable and no closed semantic-span variant was added.

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use tau_proto::{Event, HarnessInputMessage, HarnessOutputMessage};
 
 use crate::CliError;
+use crate::chat::extension_command;
 use crate::ui_prompt::{
     CreateUserAgentPromptOptions, DEFAULT_AGENT_ROLE, PromptCommandHandling,
     create_user_agent_prompt,
@@ -67,16 +68,10 @@ fn classify_send_line(
             crate::ui_events::tree_request_message(session_id, None),
         )));
     }
-    if let Some(extension_name) = crate::chat::parse_retry_extension_command(text) {
-        return extension_name
-            .map(|extension_name| {
-                SendLineDisposition::Message(Box::new(
-                    HarnessInputMessage::UiRetryExtensionRequest(
-                        tau_proto::UiRetryExtensionRequest { extension_name },
-                    ),
-                ))
-            })
-            .map_err(|message| CliError::Participant(message.to_owned()));
+    if let Some(message) =
+        extension_command::parse(text).map_err(|usage| CliError::Participant(usage.to_owned()))?
+    {
+        return Ok(SendLineDisposition::Message(Box::new(message)));
     }
     if let Some(event) = event_for_line(session_id, text) {
         return Ok(SendLineDisposition::Message(Box::new(
@@ -236,7 +231,9 @@ fn send_message(
     if effort_command
         || matches!(
             message,
-            HarnessInputMessage::UiTreeRequest(_) | HarnessInputMessage::UiRetryExtensionRequest(_)
+            HarnessInputMessage::UiTreeRequest(_)
+                | HarnessInputMessage::UiRetryExtensionRequest(_)
+                | HarnessInputMessage::UiDebugEventStatsRequest(_)
         )
     {
         let deadline = Instant::now() + COMMAND_RESPONSE_TIMEOUT;
@@ -247,12 +244,8 @@ fn send_message(
                 session_id,
                 deadline,
             )?;
-        if matches!(message, HarnessInputMessage::UiRetryExtensionRequest(_))
-            && !crate::chat::supports_retry_extension(harness_protocol_version)
-        {
-            return Err(CliError::Participant(
-                ":retry-extension requires a harness with protocol 4.1 or newer".to_owned(),
-            ));
+        if let Some(error) = extension_command::support_error(&message, harness_protocol_version) {
+            return Err(CliError::Participant(error.to_owned()));
         }
         if effort_command
             && let Some(error) = crate::chat::agent_effort_support_error(harness_protocol_version)
@@ -380,7 +373,6 @@ fn valid_headless_noop(text: &str) -> bool {
             | [":provider-auth"]
             | [":provider-auth", _]
             | [":debug-show-ui-event-stats"]
-            | [":debug-show-event-stats", _]
             | [":agent"]
             | [":agent", "new"]
             | [":agent", "switch" | "suspend" | "resume" | "auto"]
@@ -399,10 +391,15 @@ fn read_command_response(reader: &mut crate::ui_client::UiInputReader) -> Result
         match message {
             HarnessOutputMessage::Deliver(delivery) => {
                 if let Event::HarnessNotice(notice) = delivery.into_event()
-                    && notice.kind == tau_proto::notice_kind::HARNESS_NOTICE
                     && notice.purpose == tau_proto::NoticePurpose::Response
                 {
-                    return Ok(notice.message);
+                    match notice.kind.as_str() {
+                        tau_proto::notice_kind::HARNESS_NOTICE => return Ok(notice.message),
+                        tau_proto::notice_kind::UI_COMMAND_ERROR => {
+                            return Err(CliError::Participant(notice.message));
+                        }
+                        _ => {}
+                    }
                 }
             }
             HarnessOutputMessage::Disconnect(disconnect) => {

@@ -1497,26 +1497,27 @@ fn debug_show_ui_event_stats_command_rejects_arguments() {
 /// usage errors local to the UI.
 #[test]
 fn debug_show_event_stats_command_builds_request() {
-    let message = parse_debug_show_event_stats_command(":debug-show-event-stats std-shell")
+    let message = extension_command::parse(":debug-show-event-stats std-shell")
         .expect("parse command")
         .expect("request message");
 
     assert_eq!(
         message,
         HarnessInputMessage::UiDebugEventStatsRequest(tau_proto::UiDebugEventStatsRequest {
-            extension_name: tau_proto::ExtensionName::parse("std-shell")
-                .expect("test identifier must satisfy its grammar")
+            extension_name: Some(
+                tau_proto::ExtensionName::parse("std-shell")
+                    .expect("test identifier must satisfy its grammar")
+            )
         })
     );
     assert_eq!(
-        parse_debug_show_event_stats_command(":debug-show-event-stats")
-            .expect_err("missing extension"),
-        DEBUG_SHOW_EVENT_STATS_USAGE
+        extension_command::parse(":debug-show-event-stats").expect_err("missing extension"),
+        ":debug-show-event-stats <extension>"
     );
     assert_eq!(
-        parse_debug_show_event_stats_command(":debug-show-event-stats std-shell extra")
+        extension_command::parse(":debug-show-event-stats std-shell extra")
             .expect_err("extra argument"),
-        DEBUG_SHOW_EVENT_STATS_USAGE
+        ":debug-show-event-stats <extension>"
     );
 }
 
@@ -1531,9 +1532,10 @@ fn debug_show_event_stats_command_sends_dedicated_request_frame() {
     let writer = Arc::new(Mutex::new(UiWriter::new(ui_stream, UiIoMeter::default())));
     let mut usage = Vec::new();
 
-    assert!(handle_debug_show_event_stats_command_text(
-        ":debug-show-event-stats std-shell",
+    assert!(handle_extension_command_text(
+        ":extension stats std-shell",
         &writer,
+        None,
         |message| usage.push(message.to_owned()),
     ));
 
@@ -1542,8 +1544,10 @@ fn debug_show_event_stats_command_sends_dedicated_request_frame() {
         reader.read_message().expect("read request"),
         Some(HarnessInputMessage::UiDebugEventStatsRequest(
             tau_proto::UiDebugEventStatsRequest {
-                extension_name: tau_proto::ExtensionName::parse("std-shell")
-                    .expect("test identifier must satisfy its grammar"),
+                extension_name: Some(
+                    tau_proto::ExtensionName::parse("std-shell")
+                        .expect("test identifier must satisfy its grammar")
+                ),
             },
         ))
     );

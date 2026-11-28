@@ -411,49 +411,39 @@ fn retry_is_static_exact_and_never_falls_through_to_prompt_submission() {
     );
 }
 
-/// Exhausted-extension recovery must accept the approved optional configured
-/// name, reject extra or malformed arguments, and remain statically
-/// discoverable.
+/// The structured restart command is discoverable; the retired spelling leaves
+/// both the built-in router and completion menu.
 #[test]
-fn retry_extension_command_parses_approved_forms() {
-    assert_eq!(
-        parse_retry_extension_command(":retry-extension"),
-        Some(Ok(None))
+fn extension_restart_replaces_legacy_command() {
+    assert!(is_known_static_command(":extension restart tool-a"));
+    assert!(is_known_static_command(":extension stats"));
+    assert!(!is_known_static_command(":retry-extension vm"));
+    assert!(
+        !BUILTIN_COMMANDS
+            .iter()
+            .any(|(name, _)| *name == ":retry-extension")
     );
-    assert_eq!(
-        parse_retry_extension_command(":retry-extension tool-a"),
-        Some(Ok(Some(
-            tau_proto::ExtensionName::parse("tool-a").expect("valid extension name")
-        )))
+    assert!(
+        BUILTIN_COMMANDS
+            .iter()
+            .any(|(name, _)| *name == ":extension restart")
     );
-    assert_eq!(
-        parse_retry_extension_command(":retry-extension tool-a extra"),
-        Some(Err(RETRY_EXTENSION_USAGE))
-    );
-    assert_eq!(
-        parse_retry_extension_command(":retry-extension bad/name"),
-        Some(Err(RETRY_EXTENSION_USAGE))
-    );
-    assert!(is_known_static_command(":retry-extension"));
-    assert!(BUILTIN_COMMANDS.iter().any(|(name, description)| {
-        *name == ":retry-extension" && description.contains("configured name")
-    }));
 }
 
 /// A new UI must serialize the additive control only after a 4.1-or-newer
 /// harness acknowledgement; absent 4.0 disclosure remains unsupported.
 #[test]
 fn retry_extension_support_requires_advertised_protocol_4_1() {
-    assert!(!supports_retry_extension(None));
-    assert!(!supports_retry_extension(Some(
-        tau_proto::ProtocolVersion::new(4, 0)
-    )));
-    assert!(supports_retry_extension(Some(
-        tau_proto::ProtocolVersion::new(4, 1)
-    )));
-    assert!(supports_retry_extension(Some(
-        tau_proto::ProtocolVersion::new(4, 2)
-    )));
+    let request = extension_command::parse(":extension restart vm")
+        .expect("valid command")
+        .expect("restart request");
+    for version in [None, Some(tau_proto::ProtocolVersion::new(4, 0))] {
+        assert!(extension_command::support_error(&request, version).is_some());
+    }
+    assert!(
+        extension_command::support_error(&request, Some(tau_proto::ProtocolVersion::new(4, 1)))
+            .is_none()
+    );
 }
 
 /// Agent effort controls must be withheld when admission omits the harness

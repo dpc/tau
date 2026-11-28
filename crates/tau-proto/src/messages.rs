@@ -1531,16 +1531,17 @@ pub struct ExtensionDataEntry {
 // Directional protocol envelopes
 // ---------------------------------------------------------------------------
 
-/// Dedicated UI input requesting current protocol frame I/O stats for one
-/// configured extension.
+/// Dedicated UI input requesting extension protocol frame I/O statistics.
 ///
 /// The harness consumes this debug request directly and replies only to the
 /// requesting UI connection. It is not a durable session fact and must not be
 /// broadcast to extensions.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct UiDebugEventStatsRequest {
-    /// Configured extension name to inspect.
-    pub extension_name: ExtensionName,
+    /// Inspect one live extension, or summarize extension connections when
+    /// omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_name: Option<ExtensionName>,
 }
 
 /// Dedicated UI input requesting unconditional harness session shutdown.

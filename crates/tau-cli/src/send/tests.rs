@@ -11,6 +11,7 @@ use super::{
     command_response_stdout_text, event_for_test_line, message_for_line, read_command_response,
     run_send as run_send_typed,
 };
+use crate::chat::extension_command;
 use crate::test_support::TREE_PREVIEW_PARITY_NOTICE;
 use crate::ui_prompt::DEFAULT_AGENT_ROLE;
 
@@ -275,11 +276,11 @@ fn retry_requests_exact_delayed_prompt_release() {
 /// Headless send shares the approved named/default-all exhausted-extension
 /// command grammar instead of converting it into prompt text.
 #[test]
-fn retry_extension_builds_dedicated_requests() {
+fn extension_restart_builds_dedicated_requests() {
     for (line, expected) in [
-        (":retry-extension", None),
+        (":extension restart", None),
         (
-            ":retry-extension tool-a",
+            ":extension restart tool-a",
             Some(tau_proto::ExtensionName::parse("tool-a").expect("valid extension name")),
         ),
     ] {
@@ -290,10 +291,43 @@ fn retry_extension_builds_dedicated_requests() {
         };
         assert_eq!(request.extension_name, expected);
     }
-    for malformed in [":retry-extension bad/name", ":retry-extension tool-a extra"] {
-        let error = run_send("definitely-not-running", malformed)
-            .expect_err("malformed request must fail before daemon lookup");
-        assert!(error.to_string().contains("usage: :retry-extension"));
+    for retired in [":retry-extension", ":retry-extension vm"] {
+        let error = run_send("definitely-not-running", retired).expect_err("retired command");
+        assert!(error.to_string().contains("unknown or unsupported command"));
+    }
+}
+
+/// Extension controls share a local parser and preserve the named stats alias.
+#[test]
+fn extension_namespace_routes_local_controls() {
+    assert_eq!(
+        message(":extension stats vm"),
+        message(":debug-show-event-stats vm")
+    );
+    let overview = message(":extension stats").expect("overview message");
+    assert!(
+        matches!(&overview, HarnessInputMessage::UiDebugEventStatsRequest(req) if req.extension_name.is_none())
+    );
+    assert!(
+        extension_command::support_error(&overview, Some(tau_proto::ProtocolVersion::new(29, 3)))
+            .is_some()
+    );
+    assert!(
+        extension_command::support_error(&overview, Some(tau_proto::PROTOCOL_VERSION)).is_none()
+    );
+    for invalid in [
+        ":extension",
+        ":extension restart bad/name",
+        ":extension restart a b",
+        ":extension stats a b",
+        ":extension unknown",
+    ] {
+        let error =
+            run_send("definitely-not-running", invalid).expect_err("invalid extension command");
+        assert!(
+            error.to_string().contains("usage: :extension"),
+            "{invalid}: {error}"
+        );
     }
 }
 
@@ -553,7 +587,6 @@ fn malformed_headless_noop_commands_fail_locally() {
         ":theme one two",
         ":set only-name",
         ":session nope",
-        ":debug-show-event-stats",
         ":agent bogus",
     ] {
         let error = run_send("definitely-not-running", line)

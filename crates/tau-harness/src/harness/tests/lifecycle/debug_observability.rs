@@ -39,6 +39,48 @@ fn debug_event_stats_request_reports_recorded_extension_input() {
     assert!(notice.message.contains("extension -> harness:"));
 }
 
+/// The bounded overview orders connections by name, reports measured traffic,
+/// and includes exhausted extensions with their actionable state.
+#[test]
+fn debug_event_stats_overview_is_bounded_and_content_free() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path().join("state")).expect("harness");
+    let (ui_id, mut ui) = connect_socket_ui(&mut h);
+    let mut sinks = Vec::new();
+    for n in (0..65).rev() {
+        sinks.push(connect_handshaking_tool(&mut h, &format!("ext-{n:02}")));
+    }
+    let id = tau_proto::ConnectionId::parse("ext-00").expect("id");
+    let entry = h.extensions.entries.get_mut(&id).expect("extension");
+    entry.state = ExtensionState::Disconnected;
+    entry.protocol_io.record_bytes(
+        tau_client::ProtocolIoDirection::Uplink,
+        "private-key".to_owned(),
+        Some(42),
+    );
+    h.extensions.restart_budget_disabled.insert(id);
+    h.handle_client_message(
+        &ui_id,
+        HarnessInputMessage::UiDebugEventStatsRequest(tau_proto::UiDebugEventStatsRequest {
+            extension_name: None,
+        }),
+    )
+    .expect("overview");
+    let notice = read_notice(&mut ui);
+    assert_eq!(notice.purpose, tau_proto::NoticePurpose::Response);
+    assert!(
+        notice
+            .message
+            .contains("ext-00 [retry exhausted] to harness 42/1, from harness 0/0"),
+        "{}",
+        notice.message
+    );
+    assert_eq!(notice.message.lines().count(), 66);
+    assert!(!notice.message.contains("private-key"));
+    assert!(!notice.message.contains("ext-64"));
+    assert!(notice.message.contains("more connections"));
+}
+
 /// Configured extensions cannot round-trip the client-only debug request to
 /// obtain another extension's counters.
 #[test]

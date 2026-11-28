@@ -710,7 +710,7 @@ pub(super) fn assert_no_message<R: std::io::Read>(reader: &mut HarnessOutputRead
 
 fn debug_event_stats_request(extension_name: &str) -> HarnessInputMessage {
     HarnessInputMessage::UiDebugEventStatsRequest(tau_proto::UiDebugEventStatsRequest {
-        extension_name: crate::test_extension_name(extension_name),
+        extension_name: Some(crate::test_extension_name(extension_name)),
     })
 }
 

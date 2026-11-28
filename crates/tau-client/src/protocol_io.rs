@@ -198,6 +198,15 @@ impl ProtocolIoMeter {
         ProtocolIoSample::from_buckets(buckets)
     }
 
+    /// Sum lifetime uplink and downlink counters without copying per-key data.
+    pub fn cumulative_totals(&self) -> (ProtocolIoFrameStats, ProtocolIoFrameStats) {
+        let state = self.state.lock().expect("protocol io meter mutex");
+        (
+            total_protocol_io_frame_stats(&state.cumulative.uplink),
+            total_protocol_io_frame_stats(&state.cumulative.downlink),
+        )
+    }
+
     /// Return lifetime counters for this meter.
     pub fn cumulative_stats(&self) -> ProtocolIoCumulativeStats {
         self.state

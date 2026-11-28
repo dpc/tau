@@ -70,13 +70,19 @@ dispatch has completed. The claim bypasses the delay once without resetting the
 episode's attempt count. See
 [SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
 
-`:retry-extension [extension-name]` is a static CLI-owned operator command whose
-work is harness-routed through a dedicated directed control. A configured name
-selects one exhausted extension; omission requests all exhausted extensions.
-The CLI sends the request only when UI admission advertises protocol 4.1 or
-newer; a protocol 4.0 acknowledgement omits that support signal and produces a
-local upgrade diagnostic. Interactive and headless send clients use the same
-grammar and render the harness's transient requester-directed result.
+Use `:extension stats` for a bounded overview of extension connection states
+and cumulative protocol bytes and frames in each direction. For a live
+extension's per-event breakdown, use `:extension stats <name>` or its
+compatibility alias, `:debug-show-event-stats <name>`. Stats replies go to the
+requesting local UI.
+
+Use `:extension restart <name>` to retry one configured extension after it
+exhausts its automatic restart budget. Omit the name to retry all exhausted
+extensions. Both forms use the same directed harness control. The CLI sends the
+request only if UI admission advertises protocol 4.1 or newer. A protocol 4.0
+acknowledgement omits that signal, so the CLI shows a local upgrade diagnostic.
+Interactive and headless send clients use the same grammar and display the
+harness's transient result to the requester.
 
 The CLI has one narrow action-specific redaction exception: after submission,
 `:email auth google finish ...` is represented as exactly `:email auth google

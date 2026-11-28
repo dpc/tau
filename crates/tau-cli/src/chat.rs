@@ -20,6 +20,7 @@ mod delivery_memory;
 mod edit_prompt_completion;
 #[cfg(test)]
 mod event_message_tests;
+pub(crate) mod extension_command;
 mod interactive_exit;
 mod paste_upload;
 #[cfg(test)]
@@ -477,40 +478,19 @@ fn handle_debug_show_ui_event_stats_command_text(
     false
 }
 
-const DEBUG_SHOW_EVENT_STATS_USAGE: &str = ":debug-show-event-stats <extension>";
-
-fn parse_debug_show_event_stats_command(
-    text: &str,
-) -> Result<Option<HarnessInputMessage>, &'static str> {
-    let mut parts = text.split_whitespace();
-    let Some(command) = parts.next() else {
-        return Ok(None);
-    };
-    if command != ":debug-show-event-stats" {
-        return Ok(None);
-    }
-    let Some(extension_name) = parts.next() else {
-        return Err(DEBUG_SHOW_EVENT_STATS_USAGE);
-    };
-    if parts.next().is_some() {
-        return Err(DEBUG_SHOW_EVENT_STATS_USAGE);
-    }
-    Ok(Some(HarnessInputMessage::UiDebugEventStatsRequest(
-        tau_proto::UiDebugEventStatsRequest {
-            extension_name: tau_proto::ExtensionName::parse(extension_name)
-                .map_err(|_| DEBUG_SHOW_EVENT_STATS_USAGE)?,
-        },
-    )))
-}
-
-fn handle_debug_show_event_stats_command_text(
+fn handle_extension_command_text(
     text: &str,
     writer: &WriterHandle,
+    version: Option<tau_proto::ProtocolVersion>,
     mut show_usage: impl FnMut(&str),
 ) -> bool {
-    match parse_debug_show_event_stats_command(text) {
+    match extension_command::parse(text) {
         Ok(Some(message)) => {
-            let _ = send_frame(writer, &message);
+            if let Some(error) = extension_command::support_error(&message, version) {
+                show_usage(error);
+            } else {
+                let _ = send_frame(writer, &message);
+            }
             true
         }
         Ok(None) => false,
@@ -683,14 +663,6 @@ fn parse_agent_picker_command(
     })
 }
 
-pub(crate) const RETRY_EXTENSION_USAGE: &str = "usage: :retry-extension [extension-name]";
-
-pub(crate) fn supports_retry_extension(
-    harness_protocol_version: Option<tau_proto::ProtocolVersion>,
-) -> bool {
-    harness_protocol_version >= Some(tau_proto::ProtocolVersion::new(4, 1))
-}
-
 pub(crate) fn supports_agent_effort(
     harness_protocol_version: Option<tau_proto::ProtocolVersion>,
 ) -> bool {
@@ -702,27 +674,6 @@ pub(crate) fn agent_effort_support_error(
 ) -> Option<&'static str> {
     (!supports_agent_effort(harness_protocol_version))
         .then_some(":effort requires a harness with protocol 7.2 or newer")
-}
-
-pub(crate) fn parse_retry_extension_command(
-    text: &str,
-) -> Option<Result<Option<tau_proto::ExtensionName>, &'static str>> {
-    let mut parts = text.split_whitespace();
-    if parts.next()? != ":retry-extension" {
-        return None;
-    }
-    let extension_name = match parts.next() {
-        Some(name) => match tau_proto::ExtensionName::parse(name.to_owned()) {
-            Ok(name) => Some(name),
-            Err(_) => return Some(Err(RETRY_EXTENSION_USAGE)),
-        },
-        None => None,
-    };
-    Some(if parts.next().is_none() {
-        Ok(extension_name)
-    } else {
-        Err(RETRY_EXTENSION_USAGE)
-    })
 }
 
 pub(crate) const PROMPT_IMPORT_TEMPLATE: &str = ":prompt import template";
@@ -756,8 +707,12 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
         "Run the selected agent's delayed provider retry now",
     ),
     (
-        ":retry-extension",
-        "Retry failed extensions, optionally selecting one configured name",
+        ":extension restart",
+        "Retry all exhausted extensions or select one by configured name",
+    ),
+    (
+        ":extension stats",
+        "Show extension I/O totals or inspect one configured name",
     ),
     (":detach", "Disconnect this UI and keep the session running"),
     (
@@ -845,7 +800,7 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     ),
     (
         ":debug-show-event-stats",
-        "Request cumulative protocol byte/count counters for an extension",
+        "Alias for :extension stats <name>",
     ),
 ];
 
@@ -853,6 +808,16 @@ pub(crate) const EFFORT_COMMAND: (&str, &str) = (
     ":effort",
     "Set selected or next new agent effort (`:effort <value|reset>`)",
 );
+
+/// Reserve local command names, including namespaces with only subcommand menu
+/// entries.
+pub(crate) fn builtin_action_state() -> ActionCommandState {
+    ActionCommandState::new(BUILTIN_COMMANDS.iter().map(|(name, _)| *name).chain([
+        ":extension",
+        EFFORT_COMMAND.0,
+        PROVIDER_COMMAND,
+    ]))
+}
 
 /// Single-slot mailbox the input loop pushes the latest prompt
 /// snapshot into; the debounce thread drains it. `pending = None` +
@@ -1480,12 +1445,7 @@ fn run_chat_session(
         .iter()
         .map(|(name, description)| CommandCompletion::new(*name, *description))
         .collect();
-    let action_state = ActionCommandState::new(
-        BUILTIN_COMMANDS
-            .iter()
-            .map(|(name, _)| *name)
-            .chain([EFFORT_COMMAND.0, PROVIDER_COMMAND]),
-    );
+    let action_state = builtin_action_state();
     let prompt = crate::theme::active_prompt_marker(&theme, &settings.prompt_symbol, None);
     let cwd = std::env::current_dir()?;
     let home_dir = dirs::home_dir();
@@ -4111,23 +4071,12 @@ impl<'a> TerminalInputSession<'a> {
             );
             return Ok(CommandOutcome::Continue);
         }
-        if let Some(extension_name) = parse_retry_extension_command(text) {
-            match extension_name {
-                Ok(extension_name)
-                    if supports_retry_extension(self.ctx.harness_protocol_version) =>
-                {
-                    let _ = send_frame(
-                        self.writer,
-                        &HarnessInputMessage::UiRetryExtensionRequest(
-                            tau_proto::UiRetryExtensionRequest { extension_name },
-                        ),
-                    );
-                }
-                Ok(_) => self.output.command_feedback(
-                    ":retry-extension requires a harness with protocol 4.1 or newer",
-                ),
-                Err(message) => self.output.command_feedback(message),
-            }
+        if handle_extension_command_text(
+            text,
+            self.writer,
+            self.ctx.harness_protocol_version,
+            |message| self.output.command_feedback(message),
+        ) {
             return Ok(CommandOutcome::Continue);
         }
         if text
@@ -4246,7 +4195,7 @@ impl<'a> TerminalInputSession<'a> {
         if self.handle_session_stats_command(text) {
             return true;
         }
-        if self.handle_debug_utility_command(text) {
+        if self.handle_debug_show_ui_event_stats_command(text) {
             return true;
         }
         if self.handle_version_command(text) {
@@ -4387,20 +4336,9 @@ impl<'a> TerminalInputSession<'a> {
         false
     }
 
-    fn handle_debug_utility_command(&self, text: &str) -> bool {
-        self.handle_debug_show_ui_event_stats_command(text)
-            || self.handle_debug_show_event_stats_command(text)
-    }
-
     fn handle_debug_show_ui_event_stats_command(&self, text: &str) -> bool {
         handle_debug_show_ui_event_stats_command_text(text, &self.ctx.ui_io_meter, |message| {
             self.output.command_feedback(message);
-        })
-    }
-
-    fn handle_debug_show_event_stats_command(&self, text: &str) -> bool {
-        handle_debug_show_event_stats_command_text(text, self.writer, |usage| {
-            self.output.command_feedback(usage);
         })
     }
 
@@ -6092,7 +6030,7 @@ pub(crate) fn is_known_static_command(text: &str) -> bool {
             | ":quit-session"
             | ":cancel"
             | ":retry"
-            | ":retry-extension"
+            | ":extension"
             | ":detach"
             | ":pick-agent"
             | ":pick-agent-all"
