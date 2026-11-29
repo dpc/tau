@@ -226,6 +226,7 @@ fn passive_output_is_retained_until_real_terminal_and_always_in_history() {
             publisher: target.instance.clone(),
             operation_id: format!("{}:{}", target.nonce, request.context.request_id),
             text: "attributed output".to_owned(),
+            body_identity: None,
         });
         if terminal {
             let reply = Reply {

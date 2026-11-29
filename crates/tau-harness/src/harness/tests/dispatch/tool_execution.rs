@@ -1210,7 +1210,8 @@ fn queued_prompt_is_steered_into_next_round_after_tool_result() {
                 assert!(
                     user_texts
                         .iter()
-                        .any(|t| without_context_time(t) == "<user source=\"ui\">redirect</user>"),
+                        .any(|t| without_context_time(t)
+                            == "<user source=\"ui\">\nredirect\n</user>"),
                     "next-round prompt should fold the steered message into messages; \
                      user texts were {user_texts:?}",
                 );
@@ -1230,7 +1231,7 @@ fn queued_prompt_is_steered_into_next_round_after_tool_result() {
                         ContextItem::Message(MessageItem {
                             role: ContextRole::User,
                             ..
-                        }) if text_part(item).map(without_context_time).as_deref() == Some("<user source=\"ui\">redirect</user>")
+                        }) if text_part(item).map(without_context_time).as_deref() == Some("<user source=\"ui\">\nredirect\n</user>")
                     )
                 });
                 assert!(
@@ -1962,7 +1963,7 @@ fn message_tool_to_agent_uses_canonical_projection_and_payload_free_wake() {
         text_part(item).is_some_and(|text| {
             without_context_time(text)
                 .contains(&format!("<agent_message sender=\"{recipient_id}\">"))
-                && text.contains(">secret <message>&</message> payload ></agent_message>")
+                && text.contains(">\nsecret <message>&</message> payload >\n</agent_message>")
         })
     }));
     assert!(!event_log_contains_any_source(&h, |event| matches!(

@@ -1795,7 +1795,7 @@ fn assert_restart_context(context: &tau_proto::PromptContext, h: &str, r: &str, 
     assert_exact_text_message(
         h_item,
         tau_proto::ContextRole::User,
-        &format!("<user source=\"ui\">{h}</user>"),
+        &format!("<user source=\"ui\">\n{h}\n</user>"),
     );
     assert_exact_text_message(r_item, tau_proto::ContextRole::Assistant, r);
     assert_eq!(discovery_item.role, tau_proto::ContextRole::System);
@@ -1809,12 +1809,12 @@ fn assert_restart_context(context: &tau_proto::PromptContext, h: &str, r: &str, 
     assert_exact_text_message(
         restore_item,
         tau_proto::ContextRole::System,
-        &format!("<session_notice>{RESTORE_NOTICE}</session_notice>"),
+        &format!("<session_notice>\n{RESTORE_NOTICE}\n</session_notice>"),
     );
     assert_exact_text_message(
         q_item,
         tau_proto::ContextRole::User,
-        &format!("<user source=\"ui\">{q}</user>"),
+        &format!("<user source=\"ui\">\n{q}\n</user>"),
     );
 }
 

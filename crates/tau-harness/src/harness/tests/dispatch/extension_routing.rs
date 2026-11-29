@@ -30,7 +30,8 @@ fn passive_context_append_is_attributed_idempotent_and_nonactivating() {
         )
         .expect("append request");
     }
-    request.body = "conflicting body".to_owned();
+    // Different producer bytes have the same printed body.
+    request.body.push('\n');
     h.handle_extension_event(
         "output-ext",
         TestProtocolItem::Event(Event::ExtPassiveContextAppendRequest(request)),
@@ -68,6 +69,18 @@ fn passive_context_append_is_attributed_idempotent_and_nonactivating() {
         .agent(agent_id.as_str())
         .expect("live");
     let cold = tau_core::AgentTree::from_events(agent_id.clone(), &journal);
+    for tree in [live, &cold] {
+        let original = facts[0];
+        assert_eq!(tree.passive_context_matches(original), Some(true));
+        for different in [
+            "external </extension_output> output\n",
+            "external &lt;/extension_output&gt; output",
+        ] {
+            let mut retry = original.clone();
+            retry.body_identity = Some(tau_proto::PassiveBodyIdentity::new(different));
+            assert_eq!(tree.passive_context_matches(&retry), Some(false));
+        }
+    }
     let context = crate::prompt::assemble_prompt_context_from(live, live.head()).context;
     assert_eq!(
         context,

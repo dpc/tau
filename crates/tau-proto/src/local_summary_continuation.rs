@@ -58,7 +58,7 @@ fn summary_continuation_steer_at(
             content: vec![crate::ContentPart::Text {
                 text: stamp(
                     envelope,
-                    envelope.render(&format!("\n{LOCAL_SUMMARY_CONTINUATION_INSTRUCTION}\n")),
+                    envelope.render(LOCAL_SUMMARY_CONTINUATION_INSTRUCTION),
                     time,
                 ),
             }],

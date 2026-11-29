@@ -1047,7 +1047,7 @@ fn render_message_fact(
 ) -> String {
     // Keep this common transport-neutral projection aligned with
     // SPEC-external-message-reports-and-facts.
-    let mut output = MESSAGE_PAYLOAD_ENVELOPE.with_time(String::from("<message"), time);
+    let mut output = time_attribute(time);
     if let Some(event_name) = view.event_name() {
         push_attribute(&mut output, "event", event_name);
     }
@@ -1138,8 +1138,10 @@ fn render_message_fact(
     if let MessageFactView::Edited(fact) = view {
         // Keep the established metadata when it fits. Large optional provenance
         // must not turn a short edit into an unbounded notification.
-        if output.len() > EDIT_NOTIFICATION_MAX_BYTES - 2_048 {
-            output = MESSAGE_PAYLOAD_ENVELOPE.with_time(String::from("<message"), time);
+        if 1 + MESSAGE_PAYLOAD_ENVELOPE.name.len() + output.len()
+            > EDIT_NOTIFICATION_MAX_BYTES - 2_048
+        {
+            output = time_attribute(time);
             push_attribute(&mut output, "event", "edited");
             push_attribute(&mut output, "publisher", view.publisher().as_str());
             push_attribute(
@@ -1162,25 +1164,31 @@ fn render_message_fact(
             }
         }
         push_attribute(&mut output, "content_trust", "external");
-        output.push('>');
-        MESSAGE_PAYLOAD_ENVELOPE.append_escaped_body(&mut output, &edit_projection::render(fact));
-        return output;
+        return crate::prompt_envelope::ContextEnvelope {
+            tag: MESSAGE_PAYLOAD_ENVELOPE,
+            args: &output,
+            payload: Some(&edit_projection::render(fact)),
+        }
+        .to_string();
     }
-    match view.text() {
+    let body = match view.text() {
         Some(text) => {
             if !matches!(view, MessageFactView::Sent(_)) {
                 push_attribute(&mut output, "content_trust", "external");
             }
-            output.push('>');
-            let visible_body = visible_escape_message_body(text);
-            MESSAGE_PAYLOAD_ENVELOPE.append_escaped_body(
-                &mut output,
-                &MESSAGE_PAYLOAD_ENVELOPE.escape_body(&visible_body),
-            );
+            Some(visible_escape_message_body(text))
         }
-        None => output.push_str("/>"),
+        None => None,
+    };
+    crate::prompt_envelope::ContextEnvelope {
+        tag: MESSAGE_PAYLOAD_ENVELOPE,
+        args: &output,
+        payload: body
+            .as_deref()
+            .map(|text| MESSAGE_PAYLOAD_ENVELOPE.escape_body(text))
+            .as_deref(),
     }
-    output
+    .to_string()
 }
 
 /// Escape only a bounded UTF-8 prefix, then cap its final escaped
@@ -1237,7 +1245,7 @@ pub(crate) fn render_quoted_message_at(
     if body.len() > 2_048 {
         return None;
     }
-    let mut output = envelope.with_time(String::from("<quoted_message"), time);
+    let mut output = time_attribute(time);
     push_reply_reference(
         &mut output,
         reply.reference.as_ref(),
@@ -1251,9 +1259,12 @@ pub(crate) fn render_quoted_message_at(
         push_attribute(&mut output, "excerpt", "true");
     }
     push_attribute(&mut output, "content_trust", "external");
-    output.push('>');
-    output.push_str(&body);
-    output.push_str(envelope.exact_close);
+    let output = crate::prompt_envelope::ContextEnvelope {
+        tag: envelope,
+        args: &output,
+        payload: Some(&body),
+    }
+    .to_string();
     (output.len() <= 4_096).then_some(output)
 }
 
@@ -1321,6 +1332,11 @@ fn push_attribute(output: &mut String, name: &str, value: &str) {
     output.push_str("=\"");
     output.push_str(&xml_escape(value));
     output.push('"');
+}
+
+/// Begin a fact's arguments with its registered admission time when known.
+fn time_attribute(time: crate::UnixMicros) -> String {
+    crate::format_envelope_time(time).map_or_else(String::new, |stamp| format!(" time=\"{stamp}\""))
 }
 
 /// Escape XML delimiters after making spoofing-prone Unicode visible.

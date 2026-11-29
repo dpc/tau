@@ -768,7 +768,7 @@ fn assert_literal_provider_projection(h: &Harness, agent_id: &AgentId, text: &st
         vec![ContextItem::Message(MessageItem {
             role: ContextRole::User,
             content: vec![ContentPart::Text {
-                text: format!("<user source=\"ui\">{text}</user>"),
+                text: format!("<user source=\"ui\">\n{text}\n</user>"),
             }],
             phase: None,
             responses_raw_json: None,

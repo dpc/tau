@@ -115,7 +115,7 @@ fn incoming_notices_share_context_scoping_and_rearm_after_compaction() {
     let text = rendered(&live, &records);
     assert_eq!(
         text.matches(
-            r#"<notice publisher=\"gccp\" authority=\"advisory\" role=\"advisory\">endpoint-first</notice>"#
+            r#"<notice publisher=\"gccp\" authority=\"advisory\" role=\"advisory\">\nendpoint-first\n</notice>"#
         )
         .count(),
         2

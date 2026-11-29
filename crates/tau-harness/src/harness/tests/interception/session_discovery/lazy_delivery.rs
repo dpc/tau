@@ -250,7 +250,7 @@ fn discovery_workdir_terminal_preserves_turn_and_reuses_surviving_versions() {
     let initial = prompt.context.flatten_iter().collect::<Vec<_>>();
     let first_state = initial.iter().position(|item| matches!(item,
         tau_proto::ContextItem::Message(m) if m.role == tau_proto::ContextRole::ToolData &&
-        matches!(&m.content[..], [tau_proto::ContentPart::Text {text}] if text.ends_with(">/project-a</workdir>"))));
+        matches!(&m.content[..], [tau_proto::ContentPart::Text {text}] if text.ends_with(">\n/project-a\n</workdir>"))));
     assert!(
         first_state.is_some_and(|index| index <= 1),
         "initial workdir precedes catalog: {initial:?}"

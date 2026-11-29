@@ -6,13 +6,12 @@ Interactive prompt projection spans protocol provenance, transcript folding,
 harness prompt assembly, provider-visible data, CLI history, compaction, and
 replay, so no one local artifact can own the complete contract.
 
-Every accepted prompt whose harness-stamped source is `HumanUi` projects into
-provider context as exactly one user-role text item with the base form
-`<user source="ui">{body}</user>`. The fixed `ui` value identifies the direct
-Tau user-channel submission class; it does not attest a human author or a
-particular CLI executable. The envelope has no added whitespace and uses
-[SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md#registered-injected-context-envelopes)
-for attribute order and body framing.
+For each accepted prompt with the harness-stamped source `HumanUi`, the harness
+renders exactly one user-role text item in provider context, wrapped in a `user`
+envelope with `source="ui"`. The fixed `ui` value identifies a direct Tau
+user-channel submission. It does not attest to human authorship or to the use of
+a particular CLI executable. For attribute order and body framing, the envelope
+follows [SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md#registered-injected-context-envelopes).
 
 The accepted raw text and typed source remain canonical in submitted or steered
 prompt facts. UI requests, transcript presentation, history, navigation, watch

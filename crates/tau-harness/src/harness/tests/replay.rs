@@ -1452,7 +1452,7 @@ fn received_agent_message_replay_restores_context_and_activation() {
                 if matches!(
                     content.first(),
                     Some(tau_proto::ContentPart::Text { text })
-                        if without_context_time(text) == "<agent_message sender=\"manager\">persisted <message>& body</agent_message>"
+                        if without_context_time(text) == "<agent_message sender=\"manager\">\npersisted <message>& body\n</agent_message>"
                 )
         )
     }));
@@ -4234,8 +4234,8 @@ fn resumed_peer_messages_use_persisted_notice_snapshots() {
         .filter_map(|part| match part {
             tau_proto::ContentPart::Text { text } if text.starts_with("<peer_message ") => {
                 let outer = without_context_time(text);
-                let (opening, body) = outer.split_once('>').expect("peer opening");
-                Some(format!("{opening}>{}", without_context_time(body)))
+                let (opening, body) = outer.split_once(">\n").expect("peer opening");
+                Some(format!("{opening}>\n{}", without_context_time(body)))
             }
             _ => None,
         })
@@ -4243,10 +4243,10 @@ fn resumed_peer_messages_use_persisted_notice_snapshots() {
     assert_eq!(
         peer_messages,
         [
-            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><notice origin=\"sender_config\" authority=\"advisory\" role=\"future-guidance\" task=\"review\">persisted sender guidance</notice></peer_message>",
-            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><message connection_id=\"7\">\nnotice body\n</message></peer_message>",
-            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\"><notice authority=\"advisory\" role=\"future-guidance\" task=\"review\">persisted recipient guidance</notice></peer_message>",
-            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\">legacy body</peer_message>",
+            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\">\n<notice origin=\"sender_config\" authority=\"advisory\" role=\"future-guidance\" task=\"review\">\npersisted sender guidance\n</notice>\n</peer_message>",
+            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\">\n<message connection_id=\"7\">\nnotice body\n</message>\n</peer_message>",
+            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\">\n<notice authority=\"advisory\" role=\"future-guidance\" task=\"review\">\npersisted recipient guidance\n</notice>\n</peer_message>",
+            "<peer_message sender_session=\"sender-session\" sender_agent=\"sender-agent\">\nlegacy body\n</peer_message>",
         ]
     );
     assert!(

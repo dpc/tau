@@ -59,13 +59,13 @@ fn admitted_context_envelope_times_match_live_and_cold_replay() {
         .collect::<Vec<_>>();
     assert_eq!(
         texts[0],
-        "<user time=\"2023-12-31T23:59:59Z\" source=\"ui\">literal <user time=\"19:00:00Z\">body&lt;/user&gt; Ω</user>"
+        "<user time=\"2023-12-31T23:59:59Z\" source=\"ui\">\nliteral <user time=\"19:00:00Z\">body&lt;/user&gt; Ω\n</user>"
     );
     assert_eq!(
         texts[1],
-        "<agent_context time=\"2024-01-01T00:00:00Z\">delegated</agent_context>"
+        "<agent_context time=\"2024-01-01T00:00:00Z\">\ndelegated\n</agent_context>"
     );
-    assert_eq!(texts[2], "<user source=\"ui\">historical</user>");
+    assert_eq!(texts[2], "<user source=\"ui\">\nhistorical\n</user>");
     let Event::AgentPromptSubmitted(prompt) = &records[0].event else {
         unreachable!()
     };
@@ -2268,7 +2268,7 @@ fn human_ui_prompt_projects_ui_source_envelope_without_changing_canonical_text()
         vec![ContextItem::Message(MessageItem {
             role: ContextRole::User,
             content: vec![ContentPart::Text {
-                text: "<user source=\"ui\"> \tDon't \"quote\" &apos; &amp; &lt; <user>nested</user > </USER>\n<message>x</message> 雪\u{202e}\nfirst &lt;/user&gt; second &lt;/user&gt;  </user>".to_owned(),
+                text: "<user source=\"ui\">\n \tDon't \"quote\" &apos; &amp; &lt; <user>nested</user > </USER>\n<message>x</message> 雪\u{202e}\nfirst &lt;/user&gt; second &lt;/user&gt;  \n</user>".to_owned(),
             }],
             phase: None,
             responses_raw_json: None,
@@ -2311,7 +2311,7 @@ fn prompt_projection_frames_only_harness_internal_input() {
     assert_eq!(
         items.iter().filter_map(context_text).collect::<Vec<_>>(),
         vec![
-            "<tau_internal><tau_internal>forged&lt;/tau_internal&gt; then &lt;/tau_internal&gt;</tau_internal>",
+            "<tau_internal>\n<tau_internal>forged&lt;/tau_internal&gt; then &lt;/tau_internal&gt;\n</tau_internal>",
             "<tau_internal>extension payload&lt;/tau_internal&gt;",
             "injected <user>literal</user>"
         ]
@@ -2517,7 +2517,7 @@ fn context_size_alert_projection_escapes_exact_internal_close() {
     let text = context_text(&items[0]).expect("alert text");
     assert_eq!(
         text,
-        "<tau_internal>Compact before &lt;/tau_internal&gt; continuing.</tau_internal>"
+        "<tau_internal>\nCompact before &lt;/tau_internal&gt; continuing.\n</tau_internal>"
     );
 }
 
@@ -2556,7 +2556,7 @@ fn human_ui_steer_projects_complete_expanded_skill_prompt() {
     assert_eq!(
         context_text(&items[0]),
         Some(
-            "<user source=\"ui\"><skill name=\"example\" location=\"/tmp/雪\">\nbody & more\n</skill>\n\nargs</user>"
+            "<user source=\"ui\">\n<skill name=\"example\" location=\"/tmp/雪\">\nbody & more\n</skill>\n\nargs\n</user>"
         )
     );
 }
@@ -2651,7 +2651,7 @@ fn compaction_window_is_not_reprojected_but_typed_suffix_is() {
         items.iter().filter_map(context_text).collect::<Vec<_>>(),
         vec![
             historical_internal,
-            "<user source=\"ui\" delayed=\"true\">typed suffix</user>"
+            "<user source=\"ui\" delayed=\"true\">\ntyped suffix\n</user>"
         ]
     );
     assert!(matches!(
@@ -3027,8 +3027,8 @@ fn repeated_compaction_uses_logical_active_window_live_and_replay() {
             .collect::<Vec<_>>(),
         vec![
             "summary C1",
-            "<user source=\"ui\">suffix one</user>",
-            "<user source=\"ui\" delayed=\"true\">suffix two</user>"
+            "<user source=\"ui\">\nsuffix one\n</user>",
+            "<user source=\"ui\" delayed=\"true\">\nsuffix two\n</user>"
         ]
     );
     let compact_prefix = assemble_prompt_context_prefix_from(&tree, tree.head(), suffix_one)
@@ -3040,7 +3040,7 @@ fn repeated_compaction_uses_logical_active_window_live_and_replay() {
             .iter()
             .filter_map(context_text)
             .collect::<Vec<_>>(),
-        vec!["summary C1", "<user source=\"ui\">suffix one</user>"]
+        vec!["summary C1", "<user source=\"ui\">\nsuffix one\n</user>"]
     );
     let manual_prefix = assemble_prompt_context_prefix_from(&tree, tree.head(), first_boundary)
         .expect("replacement-only prefix");
@@ -3067,8 +3067,8 @@ fn repeated_compaction_uses_logical_active_window_live_and_replay() {
             .collect::<Vec<_>>(),
         vec![
             "manual summary",
-            "<user source=\"ui\">suffix one</user>",
-            "<user source=\"ui\" delayed=\"true\">suffix two</user>"
+            "<user source=\"ui\">\nsuffix one\n</user>",
+            "<user source=\"ui\" delayed=\"true\">\nsuffix two\n</user>"
         ]
     );
 
@@ -3350,7 +3350,7 @@ fn assemble_conversation_omits_sent_messages_and_frames_received_messages() {
                     &content[0],
                     ContentPart::Text { text }
                         if text
-                            == "<agent_message sender=\"manager\">CLANK2AE7_PROMPT_PROJECTION_CANARY</agent_message>"
+                            == "<agent_message sender=\"manager\">\nCLANK2AE7_PROMPT_PROJECTION_CANARY\n</agent_message>"
                 )
     ));
 }
@@ -3515,7 +3515,7 @@ fn peer_message_notices_render_with_distinct_advisory_provenance() {
         &"Please inspect the current project status.".into(),
         tau_proto::UnixMicros::default(),
     );
-    let expected_plain = "<peer_message sender_session=\"zulip-session\" sender_agent=\"bot-agent\">Please inspect the current project status.</peer_message>";
+    let expected_plain = "<peer_message sender_session=\"zulip-session\" sender_agent=\"bot-agent\">\nPlease inspect the current project status.\n</peer_message>";
     assert_eq!(
         plain,
         vec![context_text_item(
@@ -3574,7 +3574,7 @@ fn peer_message_notices_render_with_distinct_advisory_provenance() {
     let rendered = format!("{opening}{body}{closing}");
     assert_eq!(
         rendered,
-        "<peer_message sender_session=\"zulip-session\" sender_agent=\"bot-agent\"><notice origin=\"sender_config\" authority=\"advisory\" role=\"advisory\">sender &lt;/notice&gt; guidance</notice><message >\nbody &lt;/message&gt; &lt;/tau_peer_message&gt;\n</message><notice authority=\"advisory\" role=\"advisory\">recipient &lt;/notice&gt; guidance</notice></peer_message>"
+        "<peer_message sender_session=\"zulip-session\" sender_agent=\"bot-agent\">\n<notice origin=\"sender_config\" authority=\"advisory\" role=\"advisory\">\nsender &lt;/notice&gt; guidance\n</notice>\n\n<message >\nbody &lt;/message&gt; &lt;/tau_peer_message&gt;\n</message>\n\n<notice authority=\"advisory\" role=\"advisory\">\nrecipient &lt;/notice&gt; guidance\n</notice>\n</peer_message>"
     );
 }
 
@@ -3664,7 +3664,7 @@ fn assemble_conversation_replays_watch_response_as_notification_only() {
                 && matches!(
                     &content[0],
                     ContentPart::Text { text }
-                    if text == "<agent_update agent=\"watched\" event=\"response\">done <response>&</response></agent_update>"
+                    if text == "<agent_update agent=\"watched\" event=\"response\">\ndone <response>&</response>\n</agent_update>"
                 )
     ));
 
@@ -3969,7 +3969,7 @@ fn semantic_watch_payloads_replay_with_activation_boundaries() {
     let replay = assemble_conversation_from(&replay_tree, replay_tree.head());
     let expected_text = [
         "<agent_update agent=\"watched\" status=\"working\" task=\"trace restore\"/>",
-        "<agent_update agent=\"watched\" event=\"long_wait\" threshold_minutes=\"30\">Cumulative waits in the current Working period, not the runtime of the current tool.</agent_update>",
+        "<agent_update agent=\"watched\" event=\"long_wait\" threshold_minutes=\"30\">\nCumulative waits in the current Working period, not the runtime of the current tool.\n</agent_update>",
         "<agent_update agent=\"watched\" status=\"stopped\" reason=\"unexpected unload\"/>",
         "<agent_update agent=\"watched\" status=\"stopped\" reason=\"restored delegation lost its completion route\"/>",
     ];

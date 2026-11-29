@@ -28,7 +28,7 @@ fn incoming_notice_bounds_roundtrip_and_advisory_escaping() {
     let rendered = notice.render(&"bridge".parse().expect("publisher"));
     assert_eq!(
         rendered,
-        "<notice publisher=\"bridge\" authority=\"advisory\" role=\"advisory\">local &lt;/notice&gt; </message> advice</notice>"
+        "<notice publisher=\"bridge\" authority=\"advisory\" role=\"advisory\">\nlocal &lt;/notice&gt; </message> advice\n</notice>"
     );
     assert!(!rendered.contains("endpoint"));
     assert!(!rendered.contains("<message"));

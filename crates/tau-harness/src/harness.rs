@@ -2113,7 +2113,8 @@ fn decode_echo_user_prompt(text: &str) -> String {
             .strip_prefix(open)
             .and_then(|text| text.strip_suffix(delegate.exact_close))
     {
-        return body.replace(delegate.visible_close, delegate.exact_close);
+        return crate::internal_envelope::display_body(body)
+            .replace(delegate.visible_close, delegate.exact_close);
     }
     let Some(body) = text
         .strip_prefix("<user source=\"ui\">")
@@ -2122,7 +2123,8 @@ fn decode_echo_user_prompt(text: &str) -> String {
     else {
         return text.to_owned();
     };
-    body.replace("&lt;", "<")
+    crate::internal_envelope::display_body(body)
+        .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")

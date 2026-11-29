@@ -3154,7 +3154,7 @@ fn agent_watch_response_uses_distinct_canonical_projection() {
     assert!(without_context_time(text).contains(&format!(
         "<agent_update agent=\"{recipient_id}\" event=\"response\""
     )));
-    assert!(text.contains(">done <response>&</response> payload ></agent_update>"));
+    assert!(text.contains(">\ndone <response>&</response> payload >\n</agent_update>"));
     assert!(!text.contains("You have received a message"));
     assert!(!text.contains("<message>"));
 
@@ -3363,7 +3363,7 @@ fn user_prompt_to_watched_agent_notifies_watchers_with_prompt_markup() {
     assert!(without_context_time(text).contains(&format!(
         "<agent_update agent=\"{watched_id}\" event=\"prompt\""
     )));
-    assert!(text.contains(">please continue <now>&</now> ></agent_update>"));
+    assert!(text.contains(">\nplease continue <now>&</now> >\n</agent_update>"));
     assert!(!text.contains("finished its turn"));
     assert!(!text.contains("<response>"));
 

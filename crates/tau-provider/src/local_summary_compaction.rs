@@ -176,14 +176,7 @@ Avoid duplicate task copies, exhaustive logs, and unrelated completed history. P
 /// Registered internal envelope containing the cache-aligned summary request.
 pub static REQUEST: LazyLock<String> = LazyLock::new(|| {
     let envelope = tau_proto::SemanticEnvelope::SummaryRequest.family();
-    let tau_proto::PayloadEnvelopeOpening::Fixed(open) = envelope.opening else {
-        unreachable!("internal payload has a fixed opening");
-    };
-    format!(
-        "{open}\n{}\n{}",
-        envelope.escape_body(REQUEST_BODY),
-        envelope.exact_close,
-    )
+    envelope.render(REQUEST_BODY)
 });
 
 /// Replaces the harness standalone trigger with the cache-aligned user request.

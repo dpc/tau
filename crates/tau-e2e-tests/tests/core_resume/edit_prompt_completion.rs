@@ -35,7 +35,7 @@ fn edit_prompt_completion_previews_and_selects_durable_responses()
             ]
             .into_iter()
             .map(|(prompt, response)| ScenarioActionV2::Text {
-                user_text: format!("<user source=\"ui\">{prompt}</user>"),
+                user_text: format!("<user source=\"ui\">\n{prompt}\n</user>"),
                 response: response.to_owned(),
             })
             .collect(),

@@ -1,6 +1,6 @@
 use super::*;
 
-/// Framing must add exactly two bytes without trimming body whitespace or
+/// Framing must put tags on their own lines without trimming body whitespace or
 /// turning absent content into a fabricated body.
 #[test]
 fn message_framing_preserves_body_boundaries() {
@@ -9,7 +9,8 @@ fn message_framing_preserves_body_boundaries() {
         let expected = if body.is_empty() {
             "<message />".to_owned()
         } else {
-            format!("<message >\n{body}\n</message>")
+            let lf = if body.ends_with('\n') { "" } else { "\n" };
+            format!("<message >\n{body}{lf}</message>")
         };
         assert_eq!(message.render(), expected);
         assert_eq!(message.body(), body);

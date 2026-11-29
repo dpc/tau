@@ -329,6 +329,11 @@ pub(super) fn timer_wakeup_summary(timer_id: &str, text: Option<&str>) -> String
     let trimmed = trimmed
         .strip_prefix("<notice role=\"information\">")
         .and_then(|body| body.strip_suffix("</notice>"))
+        .map(|body| {
+            body.strip_prefix('\n')
+                .and_then(|b| b.strip_suffix('\n'))
+                .unwrap_or(body)
+        })
         .filter(|body| body.starts_with(&timer_prefix))
         .unwrap_or(trimmed);
     timer_summary_from_body(timer_id, trimmed)

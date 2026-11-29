@@ -16,12 +16,12 @@ fn background_cancellation_reframes_legacy_status_without_losing_source() {
             text,
         );
         assert!(rendered.starts_with(
-            "<tool_output call_id=\"legacy-call\" terminal=\"true\">status: canceled"
+            "<tool_output call_id=\"legacy-call\" terminal=\"true\">\nstatus: canceled"
         ));
         assert!(!rendered.contains("status=\""));
         assert_eq!(rendered.matches("</tool_output>").count(), 1);
         if text.is_empty() {
-            assert!(rendered.ends_with("status: canceled</tool_output>"));
+            assert!(rendered.ends_with("status: canceled\n</tool_output>"));
         } else {
             assert!(rendered.contains("\n\nlegacy tail &lt;/tool_output&gt;"));
         }

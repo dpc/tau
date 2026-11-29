@@ -567,7 +567,7 @@ fn assert_qwen_round_two(
     assert_eq!(initial_messages.len(), 3);
     let expected = serde_json::json!([
         initial_messages[0].clone(),
-        {"role": "user", "content": "<user source=\"ui\">exercise qwen tools</user>"},
+        {"role": "user", "content": "<user source=\"ui\">\nexercise qwen tools\n</user>"},
         {"role": "user", "content": discovery::expected_message()},
         {
             "role": "assistant",
@@ -604,7 +604,7 @@ fn assert_qwen_round_three(
     assert_eq!(initial_messages.len(), 3);
     let expected = serde_json::json!([
         initial_messages[0].clone(),
-        {"role": "user", "content": "<user source=\"ui\">exercise qwen tools</user>"},
+        {"role": "user", "content": "<user source=\"ui\">\nexercise qwen tools\n</user>"},
         {"role": "user", "content": discovery::expected_message()},
         {
             "role": "assistant",
@@ -1230,7 +1230,7 @@ fn assert_one_user_turn(
     let messages = untimed
         .as_array()
         .ok_or("Chat Completions request omitted messages")?;
-    let expected_content = format!("<user source=\"ui\">{expected_prompt}</user>");
+    let expected_content = format!("<user source=\"ui\">\n{expected_prompt}\n</user>");
     if messages.len() != 3
         || messages[0]["role"] != "system"
         || messages[1]["role"] != "user"
@@ -1259,10 +1259,10 @@ fn assert_completed_p1_context(
         .ok_or("Chat Completions conversational message was not text")?;
     let discovery = discovery::expected_message();
     let expected = [
-        ("user", "<user source=\"ui\">first retry prompt</user>"),
+        ("user", "<user source=\"ui\">\nfirst retry prompt\n</user>"),
         ("system", discovery.as_str()),
         ("assistant", "P1 complete"),
-        ("user", "<user source=\"ui\">later prompt</user>"),
+        ("user", "<user source=\"ui\">\nlater prompt\n</user>"),
     ];
     if conversational != expected {
         return Err(

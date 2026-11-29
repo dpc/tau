@@ -3088,7 +3088,7 @@ impl FakeState {
                     ScenarioActionV2::MessageInboundAfterHeld { held_user_text, .. } => {
                         texts
                             == vec![
-                                format!("<user source=\"ui\">{held_user_text}</user>"),
+                                project_fixture_human_ui_user_prompt(held_user_text),
                                 expected.clone(),
                             ]
                     }
@@ -3110,7 +3110,7 @@ impl FakeState {
                         );
                         texts
                             == vec![
-                                format!("<user source=\"ui\">{held_user_text}</user>"),
+                                project_fixture_human_ui_user_prompt(held_user_text),
                                 expected.clone(),
                                 raw,
                             ]
@@ -3643,7 +3643,7 @@ impl FakeState {
                 if message.role == ContextRole::ToolData && message.content.iter().any(|part|
                     matches!(part, ContentPart::Text { text }
                         if tau_proto::WORKDIR_PAYLOAD_ENVELOPE.matches_whole(text)
-                            && text.contains("tool=\"workdir\" status=\"available\"") && text.ends_with("/shell-base/project</workdir>")))
+                            && text.contains("tool=\"workdir\" status=\"available\"") && text.ends_with("/shell-base/project\n</workdir>")))
         )).count();
         if restored_workdirs != 1 || prompt.system_prompt.contains("/shell-base/project") {
             return Err(self.mismatch(
@@ -4997,10 +4997,15 @@ fn context_has_text(
     })
 }
 
-/// Project fixture-authored typed HumanUi text without attempting inversion.
+/// Independently project fixture-authored HumanUi text so V1 detects drift in
+/// the production renderer rather than reproducing it on both sides.
 fn project_fixture_human_ui_user_prompt(text: &str) -> String {
+    if text.is_empty() {
+        return "<user source=\"ui\"/>".into();
+    }
     let body = tau_proto::escape_exact_sentinel_close(text, "</user>", "&lt;/user&gt;");
-    format!("<user source=\"ui\">{body}</user>")
+    let lf = if body.ends_with('\n') { "" } else { "\n" };
+    format!("<user source=\"ui\">\n{body}{lf}</user>")
 }
 
 /// Match either raw non-HumanUi text or fixture-authored HumanUi projection.

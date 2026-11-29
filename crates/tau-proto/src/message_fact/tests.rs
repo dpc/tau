@@ -97,7 +97,8 @@ fn delivered_body_newlines_survive_cold_projection() {
         assert_eq!(
             text,
             &format!(
-                "<message publisher=\"bridge\" message_ref=\"m\" sender_ref=\"sender\" content_trust=\"external\">\n{body}\n</message>"
+                "<message publisher=\"bridge\" message_ref=\"m\" sender_ref=\"sender\" content_trust=\"external\">\n{body}{}</message>",
+                if body.ends_with('\n') { "" } else { "\n" }
             )
         );
         assert_eq!(fact.text, body);
@@ -709,6 +710,30 @@ fn discord_reply_context_renders_adjacent_envelopes() {
             }
         )
     );
+}
+
+/// The final quote budget includes timestamp, delimiters and line separators.
+#[test]
+fn quoted_frame_limits_include_line_framing() {
+    let time = crate::UnixMicros::new(1_000_000);
+    let mut quote = crate::MessageReplyContext {
+        relation: crate::MessageReplyRelation::Reply,
+        reference: None,
+        author: Some(String::new()),
+        text: Some("x".repeat(2_048)),
+        excerpt: false,
+    };
+    let frame = render_quoted_message_at(&quote, time).expect("body fits");
+    quote.author = Some("a".repeat(4_096 - frame.len()));
+    assert_eq!(
+        render_quoted_message_at(&quote, time).expect("fits").len(),
+        4_096
+    );
+    quote.author.as_mut().expect("author").push('a');
+    assert!(render_quoted_message_at(&quote, time).is_none());
+    quote.author = None;
+    quote.text.as_mut().expect("body").push('\n');
+    assert!(render_quoted_message_at(&quote, time).is_none());
 }
 
 /// Optional reply snapshots survive report stamping and JSON/CBOR replay, while
@@ -1600,7 +1625,7 @@ fn message_fact_body_uses_exact_close_framing() {
     assert_eq!(text.matches("</message>").count(), 1);
     assert_eq!(
         text,
-        "<message publisher=\"bridge-main\" message_ref=\"m1\" sender_ref=\"sender&quot;&amp;\\u{000A}\" content_trust=\"external\">\n\nDon't &apos; <user>x</user> </MESSAGE> </message > 雪\n\n&lt;/message&gt;&lt;/message&gt;\\u{0009}\\u{000D}\\u{202E}\\u{200B}\n\n</message>"
+        "<message publisher=\"bridge-main\" message_ref=\"m1\" sender_ref=\"sender&quot;&amp;\\u{000A}\" content_trust=\"external\">\n\nDon't &apos; <user>x</user> </MESSAGE> </message > 雪\n\n&lt;/message&gt;&lt;/message&gt;\\u{0009}\\u{000D}\\u{202E}\\u{200B}\n</message>"
     );
 }
 

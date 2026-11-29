@@ -65,15 +65,14 @@ ordering and exact closing-delimiter escaping. Authenticated source frames stay
 outside producer content; descriptive participant metadata and notice roles do
 not grant routing, reply, review or instruction authority.
 
-The shared serializer adds one newline byte after the opening tag and one before
-the closing tag for `<message>` and `<extension_output>`, including for
-body-bearing canonical message facts. It preserves body whitespace without
-trimming or indenting it. Messages and facts without a body remain self-closing.
-Other registered envelope families retain their framing. Output byte budgets
-include the framing bytes; serialization preserves source body whitespace and
-already committed bytes. The newlines improve readability.
-Exact-close escaping and authenticated provenance
-remain necessary for security.
+Registered envelope serializers put the opening and closing tags on their own
+lines. They write one LF after the opening tag and preserve the escaped payload
+without trimming or indenting it. They add an LF before the closing tag only if
+the payload does not end in LF. Metadata-only frames remain self-closing.
+Output byte budgets include the framing bytes. The rendered form is neither a
+reversible encoding of the payload nor a basis for payload identity. Historical
+stored frames and provider-native replay bytes retain their original layout.
+Exact-close escaping and authenticated provenance remain necessary for security.
 
 Nonstandard fields use explicit `custom_attribute` construction and render with
 ordinary unprefixed names. They cannot replace standard or provenance fields, even

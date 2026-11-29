@@ -34,12 +34,14 @@ the append. Original target privacy classification survives interception.
 ## Operation and outcome semantics
 
 The operation key is `(agent, configured publisher, operation ID)`, independent
-of connection lifetime and selected transcript branch. Identical rendered text
-returns `Committed` without adding another fact. Different text for an accepted
-key returns `Failed`. For retries of committed `extension_output` frames that
-included an operation ID, the harness compares using the current presentation
-without rewriting history. The replay-derived index survives history-cache
-eviction.
+of connection lifetime and selected transcript branch. New facts track the
+identity of the original body bytes separately from the rendered text. A retry
+with the same body bytes returns `Committed` without adding another fact. A retry
+with different bytes returns `Failed`, even if framing or escaping makes the
+two bodies look identical. Historical `extension_output` facts retain only the
+escaped body in their original frame, with or without an operation ID. Retry
+checks compare against the evidence those records retain and leave them
+unchanged. The replay-derived index survives history-cache eviction.
 Concurrent duplicates serialize through the normal publication queue; no
 pre-persistence reservation or execution ledger is introduced.
 

@@ -240,15 +240,8 @@ fn passive_context_operations_survive_cold_replay_without_activation() {
         agent_id: agent_id(),
         publisher: "shell".parse().expect("publisher"),
         operation_id: "operation-1".to_owned(),
-        text: tau_proto::TAU_EXTENSION_OUTPUT_PAYLOAD_ENVELOPE
-            .render_attributed(
-                &[
-                    ("publisher", "shell".to_owned()),
-                    ("operation_id", "operation-1".to_owned()),
-                ],
-                "output </tau_extension_output> tail",
-            )
-            .expect("registered output"),
+        body_identity: None,
+        text: "<tau_extension_output publisher=\"shell\" operation_id=\"operation-1\">output &lt;/tau_extension_output&gt; tail</tau_extension_output>".into(),
     };
     let record = PersistedAgentEvent {
         observation_id: tau_proto::ObservationId::from_bytes([1; 16]),
@@ -286,6 +279,7 @@ fn passive_context_retry_matches_previous_presentation() {
         agent_id: agent_id(),
         publisher: "shell".parse().expect("publisher"),
         operation_id: "old&id".into(),
+        body_identity: None,
         text: "<extension_output publisher=\"shell\" operation_id=\"old&amp;id\">x &lt;/extension_output&gt;\n</extension_output>".into(),
     };
     let journal = PersistedAgentEvent {
@@ -297,14 +291,24 @@ fn passive_context_retry_matches_previous_presentation() {
         fold_semantics: AgentJournalFoldSemantics::CommitOrder,
         recorded_at: UnixMicros::new(1),
     };
-    let replay = AgentTree::from_events(agent_id(), &[journal]);
     let mut retry = historical;
+    retry.body_identity = Some(tau_proto::PassiveBodyIdentity::new(
+        "x </extension_output>\n",
+    ));
     retry.text = tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE
         .render_attributed(&[("publisher", "shell".into())], "x </extension_output>\n")
         .expect("registered publisher");
-    assert_eq!(replay.passive_context_matches(&retry), Some(true));
-    retry.text = retry.text.replace("\n\n", "\n");
-    assert_eq!(replay.passive_context_matches(&retry), Some(false));
+    for with_id in [true, false] {
+        let mut journal = journal.clone();
+        if !with_id && let Event::AgentPassiveContextAppended(old) = &mut journal.event {
+            old.text = "<extension_output publisher=\"shell\">\nx &lt;/extension_output&gt;\n\n</extension_output>".to_owned();
+        }
+        let replay = AgentTree::from_events(agent_id(), &[journal]);
+        assert_eq!(replay.passive_context_matches(&retry), Some(true));
+        let mut changed = retry.clone();
+        changed.body_identity = Some(tau_proto::PassiveBodyIdentity::new("x </extension_output>"));
+        assert_eq!(replay.passive_context_matches(&changed), Some(false));
+    }
 }
 
 /// Typed citation semantics and opaque hosted-call replay remain identical

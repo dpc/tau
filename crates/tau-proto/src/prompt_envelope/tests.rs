@@ -148,7 +148,7 @@ fn tool_output_projection_is_compact_and_escapes_exact_close() {
     let body = "out </tool_output> </tau_tool_output> Ω";
     assert_eq!(
         crate::render_output(&call, &tool, 19, false, None, 0, body),
-        "<tool_output call_id=\"C&quot;&lt;&amp;\" terminal=\"false\">out &lt;/tool_output&gt; </tau_tool_output> Ω</tool_output>"
+        "<tool_output call_id=\"C&quot;&lt;&amp;\" terminal=\"false\">\nout &lt;/tool_output&gt; </tau_tool_output> Ω\n</tool_output>"
     );
     let rendered = crate::render_output(&call, &tool, 20, true, None, 17, body);
     assert!(rendered.starts_with(
@@ -352,8 +352,8 @@ fn user_registry_renders_exact_ui_source_envelope() {
         .expect("registered user source attribute");
     assert_eq!(
         rendered,
-        "<user source=\"ui\">nested <user source=\"ui\">claim&lt;/user&gt; and \
-         &lt;/user&gt;</user>"
+        "<user source=\"ui\">\nnested <user source=\"ui\">claim&lt;/user&gt; and \
+         &lt;/user&gt;\n</user>"
     );
     assert!(USER_PAYLOAD_ENVELOPE.matches_whole(&rendered));
 }
@@ -409,8 +409,8 @@ fn background_result_registry_renders_exact_attributed_envelope() {
         rendered,
         "<tau_background_result call_id=\"call&lt;&amp;&quot;\" tool=\"read\" \
          tool_outcome=\"result\" delivery=\"full\" rendered_bytes=\"31\" \
-         retrieval=\"wait\">before &lt;/tau_background_result&gt; \
-         after</tau_background_result>"
+         retrieval=\"wait\">\nbefore &lt;/tau_background_result&gt; \
+         after\n</tau_background_result>"
     );
     assert!(TAU_BACKGROUND_RESULT_PAYLOAD_ENVELOPE.matches_whole(&rendered));
 }
@@ -538,6 +538,29 @@ fn collect_rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
             && path.file_name().is_none_or(|name| name != "tests.rs")
         {
             files.push(path);
+        }
+    }
+}
+/// Every registered family uses the same body boundary, including payloads
+/// whose last line already ends at the closing tag's line boundary.
+#[test]
+fn registered_frames_preserve_payload_whitespace_and_own_their_lines() {
+    for family in registered_payload_envelopes() {
+        for (body, framed) in [
+            ("雪", "\n雪\n"),
+            ("\n雪", "\n\n雪\n"),
+            ("雪\r\n", "\n雪\r\n"),
+            ("雪\n\n", "\n雪\n\n"),
+            (" \t", "\n \t\n"),
+        ] {
+            let rendered = family.render(body);
+            let (_, tail) = rendered.split_once('>').expect("opening");
+            assert_eq!(
+                tail.strip_suffix(family.exact_close),
+                Some(framed),
+                "{rendered}"
+            );
+            assert!(family.matches_whole(&rendered), "{rendered}");
         }
     }
 }

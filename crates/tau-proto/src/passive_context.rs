@@ -1,5 +1,7 @@
 //! Generic extension-owned, non-activating transcript appends.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{AgentId, ExtensionName, SessionId};
@@ -41,53 +43,99 @@ pub struct AgentPassiveContextAppended {
     pub operation_id: String,
     /// Complete registered output envelope.
     pub text: String,
+    /// Identity of producer bytes, absent on historical rendered-text facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_identity: Option<PassiveBodyIdentity>,
+}
+
+/// Fingerprint of the original body, including its exact trailing whitespace.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PassiveBodyIdentity {
+    /// BLAKE3 of the producer's UTF-8 bytes.
+    raw: [u8; 32],
+    /// Older journals retain only escaped bytes. Usually their digest is `raw`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    escaped: Option<[u8; 32]>,
+}
+
+impl PassiveBodyIdentity {
+    /// Capture identity before formatting makes distinct bodies look alike.
+    pub fn new(body: &str) -> Self {
+        let raw = *blake3::hash(body.as_bytes()).as_bytes();
+        let escaped = match crate::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE.escape_body(body) {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(text) => Some(*blake3::hash(text.as_bytes()).as_bytes()),
+        };
+        Self { raw, escaped }
+    }
+}
+
+/// Replay-derived comparison scheme of the original committed operation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PassiveOperationIdentity {
+    /// New records compare the producer bytes, before escaping or framing.
+    Raw([u8; 32]),
+    /// Historical frames identify the escaped, but unpadded, body.
+    Escaped([u8; 32]),
+    /// Other historical shapes retain their exact text identity.
+    Frame([u8; 32]),
 }
 
 impl AgentPassiveContextAppended {
-    /// Compare retries across the presentation change that removed the
-    /// operation ID from the frame. Only normalize the old canonical opening
-    /// for this exact publisher and ID. The journal and its transcript remain
-    /// untouched.
-    pub fn comparison_text(&self) -> std::borrow::Cow<'_, str> {
-        use std::borrow::Cow;
-
-        use crate::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE as CURRENT;
-
-        let Some((opening, rest)) = self.text.split_once('>') else {
-            return Cow::Borrowed(&self.text);
-        };
-        if !opening.contains(" operation_id=\"") {
-            return Cow::Borrowed(&self.text);
+    /// Index only the evidence available on the immutable original fact.
+    pub fn operation_identity(&self) -> PassiveOperationIdentity {
+        if let Some(identity) = &self.body_identity {
+            PassiveOperationIdentity::Raw(identity.raw)
+        } else if let Some(body) = self.historical_escaped_body() {
+            PassiveOperationIdentity::Escaped(*blake3::hash(body.as_bytes()).as_bytes())
+        } else {
+            PassiveOperationIdentity::Frame(*blake3::hash(self.text.as_bytes()).as_bytes())
         }
-        const OLD: crate::RegisteredPayloadEnvelope = crate::RegisteredPayloadEnvelope {
+    }
+
+    /// Compare a retry using the scheme of the committed fact.
+    pub fn matches_identity(&self, committed: &PassiveOperationIdentity) -> bool {
+        if let (Some(identity), PassiveOperationIdentity::Escaped(hash)) =
+            (&self.body_identity, committed)
+        {
+            return identity.escaped.as_ref().unwrap_or(&identity.raw) == hash;
+        }
+        &self.operation_identity() == committed
+    }
+
+    /// The two historical `extension_output` serializers were reversible up to
+    /// exact-close escaping. Match the exact opening for this publisher and ID;
+    /// never interpret attribute lookalikes or trim producer bytes.
+    fn historical_escaped_body(&self) -> Option<&str> {
+        use crate::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE as FAMILY;
+        const WITH_ID: crate::RegisteredPayloadEnvelope = crate::RegisteredPayloadEnvelope {
             ordered_attributes: &["publisher", "operation_id"],
-            ..CURRENT
+            ..FAMILY
         };
         let publisher = ("publisher", self.publisher.to_string());
-        let empty = OLD
-            .render_attributed(
-                &[
-                    publisher.clone(),
-                    ("operation_id", self.operation_id.clone()),
-                ],
+        let (opening, rest) = self.text.split_once('>')?;
+        let with_id = opening.contains(" operation_id=\"");
+        let empty = if with_id {
+            WITH_ID.render_attributed(
+                &[publisher, ("operation_id", self.operation_id.clone())],
                 "",
             )
-            .expect("historical passive attributes are registered");
-        let body = if self.text == empty {
-            ""
-        } else if Some(opening) == empty.strip_suffix("/>")
-            && let Some(body) = rest.strip_suffix(OLD.exact_close)
-            && !body.contains(OLD.exact_close)
-        {
-            body
         } else {
-            return Cow::Borrowed(&self.text);
-        };
-        Cow::Owned(
-            CURRENT
-                .render_attributed(&[publisher], body)
-                .expect("registered passive publisher"),
-        )
+            FAMILY.render_attributed(&[publisher], "")
+        }
+        .expect("registered historical passive attributes");
+        if self.text == empty {
+            return Some("");
+        }
+        let body = rest.strip_suffix(FAMILY.exact_close)?;
+        if Some(opening) != empty.strip_suffix("/>") || body.contains(FAMILY.exact_close) {
+            return None;
+        }
+        if with_id {
+            Some(body)
+        } else {
+            body.strip_prefix('\n')?.strip_suffix('\n')
+        }
     }
 }
 

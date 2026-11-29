@@ -371,7 +371,8 @@ struct AgentTreeIndexes {
     peer_review_permissions: HashSet<(AgentId, tau_proto::SessionId, AgentId, bool)>,
     /// Publisher-scoped passive operations, retained independently of history
     /// cache residency and rebuilt from every accepted journal occurrence.
-    passive_context_operations: HashMap<(tau_proto::ExtensionName, String), blake3::Hash>,
+    passive_context_operations:
+        HashMap<(tau_proto::ExtensionName, String), tau_proto::PassiveOperationIdentity>,
     /// Opt-in incoming message identity retained independently of node caches.
     accepted_messages:
         HashMap<message_acceptance::AcceptedMessageKey, message_acceptance::AcceptedMessage>,
@@ -1201,7 +1202,7 @@ impl AgentTree {
         self.indexes
             .passive_context_operations
             .get(&(appended.publisher.clone(), appended.operation_id.clone()))
-            .map(|hash| *hash == blake3::hash(appended.comparison_text().as_bytes()))
+            .map(|identity| appended.matches_identity(identity))
     }
 
     /// Reconstruct only the provisional response chain for this compact prompt.
@@ -4422,7 +4423,7 @@ impl AgentTree {
             Event::AgentPassiveContextAppended(appended) => {
                 self.indexes.passive_context_operations.insert(
                     (appended.publisher.clone(), appended.operation_id.clone()),
-                    blake3::hash(appended.comparison_text().as_bytes()),
+                    appended.operation_identity(),
                 );
                 // The journal retains the original idempotency bytes. Only the
                 // admitted projection gains time, so retries compare unchanged

@@ -36,6 +36,7 @@ impl Harness {
             publisher: extension.publisher.clone(),
             operation_id: request.operation_id.clone(),
             text: String::new(),
+            body_identity: None,
         };
         if !current
             || request.session_id != self.session_runtime.current_session_id
@@ -51,6 +52,7 @@ impl Harness {
             );
             return;
         }
+        appended.body_identity = Some(tau_proto::PassiveBodyIdentity::new(&request.body));
         appended.text = tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE
             .render_attributed(
                 &[("publisher", appended.publisher.to_string())],

@@ -96,6 +96,7 @@ fn passive_context_canonical_output_is_immutable_and_harness_owned() {
         publisher: "pretend".parse().expect("publisher"),
         operation_id: "forged".to_owned(),
         text: "forged output".to_owned(),
+        body_identity: None,
     });
     h.handle_extension_event_inner(&crate::test_connection_id("writer"), forged.clone())
         .expect("forbidden peer fact");

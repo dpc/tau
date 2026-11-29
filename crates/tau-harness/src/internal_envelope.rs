@@ -2,18 +2,12 @@
 
 use std::borrow::Cow;
 
-/// Exact opening sentinel for harness-stamped internal prompt payloads.
-pub(crate) const TAU_INTERNAL_OPEN: &str = tau_proto::TAU_INTERNAL_OPEN;
-/// Exact closing sentinel for harness-stamped internal prompt payloads.
-pub(crate) const TAU_INTERNAL_CLOSE: &str = tau_proto::TAU_INTERNAL_CLOSE;
-
 /// Frame one harness-authored internal payload for model-visible context.
 ///
 /// The typed event or pending prompt that calls this function, rather than text
 /// matching, establishes the envelope's provenance.
 pub(crate) fn frame(body: &str) -> String {
-    let body = tau_proto::TAU_INTERNAL_PAYLOAD_ENVELOPE.escape_body(body);
-    format!("{TAU_INTERNAL_OPEN}{body}{TAU_INTERNAL_CLOSE}")
+    tau_proto::TAU_INTERNAL_PAYLOAD_ENVELOPE.render(body)
 }
 
 /// Neutralize the sole exact close token that could terminate a trusted
@@ -38,20 +32,21 @@ pub(crate) fn body(text: &str) -> Option<&str> {
         .chain(tau_proto::SEMANTIC_PAYLOAD_ENVELOPES)
     {
         if family.matches_whole(text) {
-            return text.split_once('>')?.1.strip_suffix(family.exact_close);
+            return text
+                .split_once('>')?
+                .1
+                .strip_suffix(family.exact_close)
+                .map(display_body);
         }
     }
-    text.strip_prefix(TAU_INTERNAL_OPEN)
-        .and_then(|body| body.strip_suffix(TAU_INTERNAL_CLOSE))
-        .or_else(|| {
-            tau_proto::SEMANTIC_PAYLOAD_ENVELOPES
-                .iter()
-                .find_map(|family| {
-                    let tau_proto::PayloadEnvelopeOpening::Fixed(open) = family.opening else {
-                        return None;
-                    };
-                    text.strip_prefix(open)
-                        .and_then(|body| body.strip_suffix(family.exact_close))
-                })
-        })
+    None
+}
+
+/// Read one displayed body for the echo fixture, accepting older compact
+/// frames too. Display text cannot distinguish a producer's final LF.
+#[cfg(any(test, feature = "echo-agent"))]
+pub(crate) fn display_body(body: &str) -> &str {
+    body.strip_prefix('\n')
+        .and_then(|text| text.strip_suffix('\n'))
+        .unwrap_or(body)
 }

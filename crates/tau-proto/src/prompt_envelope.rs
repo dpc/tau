@@ -280,6 +280,31 @@ pub struct RegisteredPayloadEnvelope {
     pub carrier: PayloadEnvelopeCarrier,
 }
 
+/// A registered tag, its serialized arguments, and its optional escaped body.
+pub(crate) struct ContextEnvelope<'a> {
+    /// Owns both tag names and the payload's exact-close escaping convention.
+    pub(crate) tag: RegisteredPayloadEnvelope,
+    /// Validated, ordered attributes, including their leading spaces.
+    pub(crate) args: &'a str,
+    /// `None` is metadata only; `Some("")` is a present empty body.
+    pub(crate) payload: Option<&'a str>,
+}
+
+impl fmt::Display for ContextEnvelope<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<{}{}", self.tag.name, self.args)?;
+        let Some(body) = self.payload else {
+            return f.write_str("/>");
+        };
+        f.write_str(">\n")?;
+        f.write_str(body)?;
+        if !body.ends_with('\n') {
+            f.write_str("\n")?;
+        }
+        f.write_str(self.tag.exact_close)
+    }
+}
+
 impl RegisteredPayloadEnvelope {
     /// Add a known admission time to bytes produced by this registered
     /// serializer.
@@ -333,11 +358,12 @@ impl RegisteredPayloadEnvelope {
     #[must_use]
     pub fn render(self, body: &str) -> String {
         match self.opening {
-            PayloadEnvelopeOpening::Fixed(open) => format!(
-                "{open}{}{close}",
-                self.escape_body(body),
-                close = self.exact_close,
-            ),
+            PayloadEnvelopeOpening::Fixed(_) => ContextEnvelope {
+                tag: self,
+                args: "",
+                payload: Some(&self.escape_body(body)),
+            }
+            .to_string(),
             PayloadEnvelopeOpening::Attributed(_) => self
                 .render_attributed(&[], body)
                 .expect("empty attributes follow the shared registry"),
@@ -415,7 +441,18 @@ impl RegisteredPayloadEnvelope {
         custom: &crate::ContextAttributes,
         body: &str,
     ) -> Result<String, PayloadEnvelopeRenderError> {
-        let PayloadEnvelopeOpening::Attributed(opening) = self.opening else {
+        self.render_optional_payload(attributes, custom, (!body.is_empty()).then_some(body))
+    }
+
+    /// Render a producer that distinguishes an absent body from a present
+    /// empty body, such as an empty discovery document.
+    pub(crate) fn render_optional_payload(
+        self,
+        attributes: &[(&str, String)],
+        custom: &crate::ContextAttributes,
+        body: Option<&str>,
+    ) -> Result<String, PayloadEnvelopeRenderError> {
+        let PayloadEnvelopeOpening::Attributed(_) = self.opening else {
             return Err(PayloadEnvelopeRenderError::FixedOpening);
         };
         let mut next_index = 0;
@@ -438,23 +475,21 @@ impl RegisteredPayloadEnvelope {
             }
         }
 
-        let escaped_body = self.escape_body(body);
+        let escaped_body = body.map(|text| self.escape_body(text));
         let mut output = String::new();
+        // Historical attributed openers keep the space even with no fields;
+        // the discovery list is spelled `<skills>` without attributes.
         if attributes.is_empty()
             && custom.iter().next().is_none()
-            && self == SKILLS_PAYLOAD_ENVELOPE
+            && self != SKILLS_PAYLOAD_ENVELOPE
         {
-            output.push_str(opening.trim_end());
-        } else {
-            output.push_str(opening);
+            output.push(' ');
         }
         let attributes = attributes
             .iter()
             .map(|(name, value)| (*name, value.as_str()));
-        for (index, (name, value)) in attributes.chain(custom.iter()).enumerate() {
-            if index != 0 {
-                output.push(' ');
-            }
+        for (name, value) in attributes.chain(custom.iter()) {
+            output.push(' ');
             output.push_str(name);
             output.push_str("=\"");
             output.push_str(&escape_payload_envelope_attribute(
@@ -462,31 +497,12 @@ impl RegisteredPayloadEnvelope {
             ));
             output.push('"');
         }
-        if body.is_empty() {
-            output.push_str("/>");
-            return Ok(output);
+        Ok(ContextEnvelope {
+            tag: self,
+            args: &output,
+            payload: escaped_body.as_deref(),
         }
-        output.push('>');
-        self.append_escaped_body(&mut output, &escaped_body);
-        Ok(output)
-    }
-
-    /// Append an already escaped body and the trusted close after an opening
-    /// tag.
-    ///
-    /// Line-framed families own both separator bytes independently of body
-    /// whitespace.
-    pub(crate) fn append_escaped_body(self, output: &mut String, body: &str) {
-        let separate_lines =
-            self == MESSAGE_PAYLOAD_ENVELOPE || self == EXTENSION_OUTPUT_PAYLOAD_ENVELOPE;
-        if separate_lines {
-            output.push('\n');
-        }
-        output.push_str(body);
-        if separate_lines {
-            output.push('\n');
-        }
-        output.push_str(self.exact_close);
+        .to_string())
     }
 }
 

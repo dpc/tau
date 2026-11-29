@@ -92,6 +92,7 @@ impl ContextMessage {
         if let Some(quote) =
             reply.and_then(|reply| crate::message_fact::render_quoted_message_at(reply, time))
         {
+            output.push('\n');
             output.push_str(&quote);
         }
         output

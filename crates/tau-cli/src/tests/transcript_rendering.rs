@@ -4581,6 +4581,13 @@ fn timer_wakeup_frame_recognition_preserves_payload_and_requires_metadata() {
             true,
         ),
         (
+            "<notice role=\"information\">Timer `wake` fired: compact</notice>",
+            true,
+            Some("timer:wake:1"),
+            "compact",
+            true,
+        ),
+        (
             "<notice role=\"other\">Timer `wake` fired: literal</notice>",
             true,
             Some("timer:wake:1"),
@@ -4635,7 +4642,9 @@ fn timer_wakeup_frame_recognition_preserves_payload_and_requires_metadata() {
             ctx_id: ctx_id.map(str::to_owned),
         }));
         sync(&handle);
-        assert!(vt.screen_contains(160, expected), "{text}");
+        for line in expected.lines() {
+            assert!(vt.screen_contains(160, line), "{text}");
+        }
         assert_eq!(
             vt.screen_contains(160, "Timer `wake` woke this agent:"),
             internal && timer_source,

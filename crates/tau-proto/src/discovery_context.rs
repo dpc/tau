@@ -141,8 +141,8 @@ impl DiscoveryContextDelivery {
             crate::ContextAuthority::User,
             crate::ContextAuthority::ToolData,
         ] {
-            let mut skills = String::from("\n");
-            let mut notices = String::from("\n");
+            let mut skills = String::new();
+            let mut notices = String::new();
             for item in self.items.iter().filter(|item| item.authority == authority) {
                 let updated = self.updated.contains(&item.identity);
                 if let Some(name) = item.identity.strip_prefix("skill:") {
@@ -154,7 +154,7 @@ impl DiscoveryContextDelivery {
                     let _ = writeln!(skills, "* `{name}`{marker} - {}", item.content);
                 }
             }
-            if skills.len() > 1 {
+            if !skills.is_empty() {
                 envelopes.push(RenderedDiscoveryEnvelope {
                     authority,
                     source: DiscoveryEnvelopeSource::Skills,
@@ -162,7 +162,7 @@ impl DiscoveryContextDelivery {
                         .with_time(crate::SKILLS_PAYLOAD_ENVELOPE.render(&skills), time),
                 });
             }
-            if notices.len() > 1 {
+            if !notices.is_empty() {
                 let family = crate::SKILLS_PAYLOAD_ENVELOPE;
                 let text = family
                     .render_attributed(&[("updated", "true".into())], &notices)
@@ -184,16 +184,14 @@ impl DiscoveryContextDelivery {
                 if self.updated.contains(&item.identity) {
                     attributes.push(("updated", "true".to_owned()));
                 }
-                let mut body = format!("\n{}", item.content);
-                if !body.ends_with('\n') {
-                    body.push('\n');
-                }
-                if item.applies_to.is_none()
+                let body = if item.applies_to.is_none()
                     && self.notice_only
                     && self.updated.contains(&item.identity)
                 {
-                    body.clear();
-                }
+                    None
+                } else {
+                    Some(item.content.as_str())
+                };
                 envelopes.push(RenderedDiscoveryEnvelope {
                     authority: item.authority,
                     source: if let Some(dir) = &item.applies_to {
@@ -207,7 +205,7 @@ impl DiscoveryContextDelivery {
                     },
                     text: crate::AGENTS_MD_PAYLOAD_ENVELOPE.with_time(
                         crate::AGENTS_MD_PAYLOAD_ENVELOPE
-                            .render_attributed(&attributes, &body)
+                            .render_optional_payload(&attributes, &Default::default(), body)
                             .expect("discovery attributes follow the shared registry"),
                         time,
                     ),
