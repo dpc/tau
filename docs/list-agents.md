@@ -52,13 +52,12 @@ pipe is treated as normal command completion.
 
 ## Attached picker
 
-In the terminal UI, C-b and `:pick-agent` open `fzf` over currently active
-rows: unconditional `active` agents plus `active_auto` agents whose runtime is
-running. `:pick-agent-all` opens it over all current live rows, including idle
-`active_auto` and explicitly suspended agents. The underlying `agent-pick` and
-`agent-pick-all` actions remain configurable; the all-agent action has no
-default key binding. This eligibility filter remains separate from the runtime
-state shown in both pickers.
+In the terminal UI, press C-b or run `:action agent-pick` to choose from `active`
+agents and running `active_auto` agents in `fzf`. Use `:action agent-pick-all`
+to choose from all current live agents, including idle `active_auto` and
+explicitly suspended agents. You can configure bindings for both actions;
+`agent-pick-all` has no default binding. Both pickers show runtime state
+separately from picker eligibility.
 
 `fzf` is optional and is started only when a picker command or configured
 binding action is used. Tau passes rows through stdin and invokes `fzf` directly

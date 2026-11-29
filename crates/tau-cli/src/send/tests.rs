@@ -200,15 +200,26 @@ fn quit_session_and_detach_are_no_ops() {
     assert_eq!(event(":detach"), None);
 }
 
-/// Headless send must accept exact interactive picker commands as explicit
-/// no-ops while rejecting argument-bearing variants locally.
+/// Headless send accepts only exact, supported UI actions as no-ops.
 #[test]
-fn agent_picker_commands_are_exact_headless_no_ops() {
-    for command in [":pick-agent", ":pick-agent-all"] {
-        run_send("definitely-not-running", command).expect("exact picker command must be a no-op");
-        let malformed = format!("{command} unexpected");
-        let error = run_send("definitely-not-running", &malformed)
-            .expect_err("picker arguments must fail before daemon lookup");
+fn binding_commands_are_exact_headless_no_ops() {
+    for command in [
+        ":action agent-pick",
+        ":action agent-pick-all",
+        ":action verbose-mode-toggle",
+    ] {
+        run_send("definitely-not-running", command).expect("exact binding action must be a no-op");
+    }
+    for command in [
+        ":action",
+        ":action agent-pick unexpected",
+        ":action unknown",
+        ":pick-agent",
+        ":pick-agent-all",
+        ":verbose-mode-toggle",
+    ] {
+        let error = run_send("definitely-not-running", command)
+            .expect_err("invalid action must fail before daemon lookup");
         assert!(error.to_string().contains("unknown or unsupported command"));
     }
 }

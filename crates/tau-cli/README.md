@@ -77,12 +77,12 @@ the harness publishes the resulting complete stats before queue or dispatch.
 
 The public `tau agent list <session-id>` command reads a directed harness roster
 and emits stable headerless TSV; it does not infer membership or navigation from
-renderer state. The C-b picker, `:pick-agent`, and C-h/C-l navigation ring use
-the effective-active rule: `active` agents remain eligible while idle, and
-`active-auto` agents are eligible only while running. `:pick-agent-all` instead
-lists every current live agent, including idle `active-auto` and explicitly
-suspended agents. Both pickers render work status and current-turn state as
-compact emoji; lifecycle and role remain
+renderer state. The active picker (C-b or `:action agent-pick`) and the C-h/C-l
+navigation ring use the effective-active rule: `active` agents remain eligible
+while idle, and `active-auto` agents are eligible only while running.
+`:action agent-pick-all` lists every current live agent, including idle
+`active-auto` and explicitly suspended agents. Both pickers render work status
+and current-turn state as compact emoji; lifecycle and role remain
 available from `tau agent list` but are omitted from picker presentation. The
 overview is non-interactive: use `:new` or `:agent new` to enter the explicit
 new-agent composer. A genuinely empty fresh session starts in that composer

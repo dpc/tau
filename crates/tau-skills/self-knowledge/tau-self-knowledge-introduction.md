@@ -32,8 +32,9 @@ Offer these topics:
 - extensions, secret handling, and narrow per-role tool authority;
 - the Isolate sister project, which uses Linux/bubblewrap to reduce accidental
   access and leakage; describe it as a guardrail, not a hostile-code sandbox;
-- CLI transcript modes: Tau starts verbose; `Ctrl-V` or
-  `:verbose-mode-toggle` switches the process-local, non-persisted mode;
+- CLI transcript modes: Tau starts verbose. Press `Ctrl-V` or run
+  `:action verbose-mode-toggle` to switch modes for that process without
+  saving the choice;
 - Tau's official community at <https://tauofunix.zulipchat.com/>.
 
 Recommend inspecting effective composition when useful:

@@ -344,6 +344,9 @@ fn event_for_line(session_id: &tau_proto::SessionId, text: &str) -> Option<Event
 }
 
 fn valid_headless_noop(text: &str) -> bool {
+    if let Some(action) = crate::binding_commands::parse(text) {
+        return action.is_ok();
+    }
     let args = text.split_whitespace().collect::<Vec<_>>();
     matches!(
         args.as_slice(),
@@ -355,9 +358,7 @@ fn valid_headless_noop(text: &str) -> bool {
             | ":suspend"
             | ":resume"
             | ":version"
-            | ":role"
-            | ":pick-agent"
-            | ":pick-agent-all"]
+            | ":role"]
             | [":session-stats"]
             | [":new"]
             | [":new", _]

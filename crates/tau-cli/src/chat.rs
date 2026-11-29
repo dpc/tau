@@ -647,22 +647,6 @@ const EOF_DURING_AGENT_NOTICE: &str =
     "An agent is still running; use :quit-session to terminate the session in progress.";
 const TREE_NAVIGATION_USAGE: &str = ":tree: use a prompt anchor, `root`, or explicit `node <id>`";
 
-fn parse_agent_picker_command(
-    text: &str,
-) -> Option<Result<crate::list_agents::AgentPickerFilter, &'static str>> {
-    let mut args = text.split_whitespace();
-    let filter = match args.next()? {
-        ":pick-agent" => path_crate_list_agents::AgentPickerFilter::Active,
-        ":pick-agent-all" => path_crate_list_agents::AgentPickerFilter::All,
-        _ => return None,
-    };
-    Some(if args.next().is_none() {
-        Ok(filter)
-    } else {
-        Err("agent picker commands take no arguments")
-    })
-}
-
 pub(crate) fn supports_agent_effort(
     harness_protocol_version: Option<tau_proto::ProtocolVersion>,
 ) -> bool {
@@ -716,12 +700,8 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     ),
     (":detach", "Disconnect this UI and keep the session running"),
     (
-        ":pick-agent",
-        "Pick a currently active agent with optional fzf",
-    ),
-    (
-        ":pick-agent-all",
-        "Pick any current live agent with optional fzf",
+        crate::binding_commands::ROOT,
+        "Run a terminal binding action; type a space to list actions",
     ),
     (
         ":model",
@@ -773,10 +753,6 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
         "Force a provider-side compaction pass on the current session",
     ),
     (":fast", "Toggle Fast mode"),
-    (
-        ":verbose-mode-toggle",
-        "Toggle compact conversation and verbose diagnostic display",
-    ),
     (
         ":set",
         "Set a UI setting (e.g. :set show-diff true); Tab cycles names + values",
@@ -1380,6 +1356,7 @@ fn run_chat_session(
         Arc::new(Mutex::new(None));
     let socket_input_shutdown = input_shutdown_handle.clone();
     let completion_data = tau_cli_term::CompletionData::new();
+    crate::binding_commands::register_completion(&completion_data);
     let shell_client = Arc::new(Mutex::new(tau_shell_interaction::Client::new(
         session_id.clone(),
     )));
@@ -3806,9 +3783,9 @@ impl<'a> TerminalInputSession<'a> {
         if !matches!(outcome, CommandOutcome::NotHandled) {
             return Ok(outcome);
         }
-        if let Some(command) = parse_agent_picker_command(text) {
+        if let Some(command) = crate::binding_commands::parse(text) {
             match command {
-                Ok(filter) => self.pick_agent(filter)?,
+                Ok(action) => self.handle_binding_action(action)?,
                 Err(message) => self.output.command_feedback(message),
             }
             return Ok(CommandOutcome::Continue);
@@ -4189,9 +4166,6 @@ impl<'a> TerminalInputSession<'a> {
     }
 
     fn handle_utility_command(&mut self, text: &str) -> bool {
-        if self.handle_verbose_mode_command(text) {
-            return true;
-        }
         if self.handle_session_stats_command(text) {
             return true;
         }
@@ -4205,20 +4179,6 @@ impl<'a> TerminalInputSession<'a> {
             return true;
         }
         self.handle_utility_alias_command(text)
-    }
-
-    /// Handles the no-argument process-local verbose-mode toggle command.
-    fn handle_verbose_mode_command(&self, text: &str) -> bool {
-        if text == ":verbose-mode-toggle" {
-            let _ = self.ctx.renderer_tx.send(RendererCmd::ToggleVerboseMode);
-            return true;
-        }
-        if text.starts_with(":verbose-mode-toggle ") {
-            self.output
-                .command_feedback(":verbose-mode-toggle takes no arguments");
-            return true;
-        }
-        false
     }
 
     /// Handles the local session-wide token totals command.
@@ -6032,13 +5992,11 @@ pub(crate) fn is_known_static_command(text: &str) -> bool {
             | ":retry"
             | ":extension"
             | ":detach"
-            | ":pick-agent"
-            | ":pick-agent-all"
+            | crate::binding_commands::ROOT
             | ":session-stats"
             | ":tree"
             | ":compact"
             | ":fast"
-            | ":verbose-mode-toggle"
             | PROVIDER_COMMAND
             | ":provider-auth"
             | ":agent"

@@ -730,20 +730,31 @@ fn completion_menu_rendering_reuses_fixed_suggestion_block_id() {
     assert_eq!(snapshot.suggestion_ids(), &[COMPLETION_MENU_BLOCK_ID]);
 }
 
-/// Merges extension-provided command roots into the intrinsic root menu.
+/// Sorts built-in and extension command names together, even after filtering.
 #[test]
-fn dynamic_commands_are_in_root_completion_menu() {
+fn command_names_are_sorted_across_owners() {
     let data = CompletionData::new();
-    data.set_dynamic_commands(vec![CommandCompletion::new(":email", "Email approvals")]);
+    data.set_dynamic_commands(vec![
+        CommandCompletion::new(":query", "Run a query"),
+        CommandCompletion::new(":email", "Email approvals"),
+    ]);
+    let commands = [
+        CommandCompletion::new(":quit", "Exit"),
+        CommandCompletion::new(":q", "Alias for :quit"),
+        CommandCompletion::new(":agent", "Manage agents"),
+    ];
 
-    let candidates =
-        completion::build_candidates(&[CommandCompletion::new(":quit", "Exit")], &data, ":", 1);
-
-    let labels: Vec<_> = candidates
-        .iter()
-        .map(|candidate| candidate.label.as_str())
-        .collect();
-    assert_eq!(labels, vec![":quit", ":email"]);
+    for (buffer, expected) in [
+        (":", &[":agent", ":email", ":q", ":query", ":quit"][..]),
+        (":q", &[":q", ":query", ":quit"][..]),
+    ] {
+        let candidates = completion::build_candidates(&commands, &data, buffer, buffer.len());
+        let labels: Vec<_> = candidates
+            .iter()
+            .map(|candidate| candidate.label.as_str())
+            .collect();
+        assert_eq!(labels, expected, "{buffer:?}");
+    }
 }
 
 /// Intrinsic commands can refresh their help without changing the command token
@@ -767,13 +778,13 @@ fn static_command_descriptions_refresh_root_menu_help() {
     );
 
     assert_eq!(candidates.len(), 2);
-    assert_eq!(candidates[0].label, ":quit");
+    assert_eq!(candidates[0].label, ":q");
+    assert_eq!(candidates[0].description, "Alias for :quit");
+    assert_eq!(candidates[1].label, ":quit");
     assert_eq!(
-        candidates[0].description,
+        candidates[1].description,
         "Quit UI and shut down the session"
     );
-    assert_eq!(candidates[1].label, ":q");
-    assert_eq!(candidates[1].description, "Alias for :quit");
 }
 
 /// Completes every command-path position and keeps subsequent arguments intact.

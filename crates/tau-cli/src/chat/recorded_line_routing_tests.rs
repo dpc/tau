@@ -2,7 +2,6 @@ use std::collections as path_std_collections;
 
 use super::*;
 use crate::event_renderer::selection_intent::SelectionIntent;
-use crate::list_agents as path_crate_list_agents;
 
 fn action_schema(root: &str, action_id: &str) -> tau_actions::ActionSchema {
     tau_actions::ActionSchema {
@@ -623,39 +622,52 @@ fn provider_usage_completes_under_provider() {
     assert!(!is_known_static_command(":providers"));
 }
 
-/// Both attached picker variants must remain discoverable static commands so
-/// users can invoke them without reserving another terminal key chord.
+/// Direct binding actions keep one root entry and complete to executable IDs.
 #[test]
-fn agent_pickers_are_static_commands_with_matching_filters() {
-    for (name, description_fragment, expected_filter) in [
-        (
-            ":pick-agent",
-            "currently active",
-            path_crate_list_agents::AgentPickerFilter::Active,
-        ),
-        (
-            ":pick-agent-all",
-            "current live",
-            path_crate_list_agents::AgentPickerFilter::All,
-        ),
-    ] {
-        assert!(BUILTIN_COMMANDS.iter().any(|(candidate, description)| {
-            *candidate == name && description.contains(description_fragment)
-        }));
-        assert!(is_known_static_command(name));
+fn binding_command_completion_and_parsing_agree() {
+    let data = tau_cli_term::CompletionData::new();
+    crate::binding_commands::register_completion(&data);
+    let commands: Vec<_> = BUILTIN_COMMANDS
+        .iter()
+        .map(|&(name, help)| tau_cli_term::CommandCompletion::new(name, help))
+        .collect();
+    let complete = |input: &str| {
+        tau_cli_term::completion::build_candidates(&commands, &data, input, input.len())
+    };
+
+    let root = complete(":");
+    assert!(root.iter().any(|candidate| candidate.label == ":action"));
+    for old in [":pick-agent", ":pick-agent-all", ":verbose-mode-toggle"] {
+        assert!(!root.iter().any(|candidate| candidate.label == old));
+        assert!(!is_known_static_command(old));
+    }
+
+    let nested = complete(":action ");
+    assert_eq!(nested.len(), 3);
+    for (candidate, (id, help)) in nested.iter().zip([
+        ("agent-pick", "currently active"),
+        ("agent-pick-all", "current live"),
+        ("verbose-mode-toggle", "verbose diagnostic display"),
+    ]) {
+        assert_eq!(candidate.label, id);
+        assert!(candidate.description.contains(help));
+        assert_eq!(candidate.replacement, format!(":action {id}"));
+        assert!(is_known_static_command(&candidate.replacement));
         assert_eq!(
-            parse_agent_picker_command(name),
-            Some(Ok(expected_filter)),
-            "{name} must retain its matching picker category"
+            crate::binding_commands::parse(&candidate.replacement),
+            Some(Ok(id))
         );
-        assert!(
-            is_known_static_command(&format!("{name} unexpected")),
-            "argument errors stay local instead of becoming prompts"
-        );
-        assert_eq!(
-            parse_agent_picker_command(&format!("{name} unexpected")),
-            Some(Err("agent picker commands take no arguments"))
-        );
+    }
+    let filtered = complete(":action agent-pick-a");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].replacement, ":action agent-pick-all");
+
+    for invalid in [":action", ":action foo", ":action agent-pick unexpected"] {
+        assert!(is_known_static_command(invalid));
+        assert!(matches!(
+            crate::binding_commands::parse(invalid),
+            Some(Err(_))
+        ));
     }
 }
 

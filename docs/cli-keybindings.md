@@ -111,6 +111,9 @@ terminal `ESC a` encoding.
 Tau does not reserve a Meta chord by default. Explicit user bindings may use
 Meta chords or `C-B` on terminal paths that preserve Shift.
 
+Type `:action` followed by a space to see the binding actions
+available from command mode.
+
 Ctrl-V previously had no raw editing action in Tau: it was neither literal-next
 nor the bracketed-paste path. The built-in `C-v` binding now toggles verbose
 mode. Terminal bracketed paste remains a distinct paste event and is unchanged;
@@ -141,7 +144,7 @@ users may override `C-v` like any other built-in binding.
 - `verbose-mode-toggle` — toggle the process-local transcript projection. Verbose
   mode honors the configured `show-*` settings. Compact mode additionally hides
   thinking, completed tools, and turn stats, while retaining one payload-free
-  line for each running tool.
+  line for each running tool. Also available as `:action verbose-mode-toggle`.
 - `cycle-role` — cycle roles within the current role group.
 - `cycle-role-group` — cycle to the first role in the next role group.
 - `agent-previous` — cycle to the previous active agent or all-agent overview.
@@ -157,9 +160,8 @@ users may override `C-v` like any other built-in binding.
   prompt draft. Selection alone preserves navigation mode; a later accepted
   visible prompt to that selected existing agent makes it `active`. See
    [Listing and picking agents](list-agents.md).
-  `agent-pick` is bound to `C-b` by default; `agent-pick-all` is unbound by
-  default. The same actions are available without a binding as
-  `:pick-agent` and `:pick-agent-all`.
+  By default, `C-b` runs `agent-pick`, and `agent-pick-all` has no binding.
+  In command mode, use `:action agent-pick` or `:action agent-pick-all`.
 - `prompt-history-search` — feed indexed prompt-history rows
   (`<index>\t<single-line summary>`) to `command`; bounded original-prompt
   previews are also written under `$TAU_PROMPT_HISTORY_DIR/<index>`. Replace the

@@ -119,8 +119,9 @@ Use `:prompt export clipboard [response_rel_idx|agent_id/seq]` to copy exactly w
 
 ## Compact and verbose transcript modes
 
-The CLI starts verbose, honoring `:set` choices. Ctrl-V, the configurable
-`verbose-mode-toggle` action, or `:verbose-mode-toggle` switches to compact view.
+The CLI starts in verbose mode and honors `:set` choices. Press Ctrl-V or run
+`:action verbose-mode-toggle` to switch to compact view. To change the key,
+configure the `verbose-mode-toggle` binding.
 
 Compact view hides thinking, turn stats, completed tools/results, and running
 tool payloads. Running tool status lines disappear at completion. User/agent
@@ -197,9 +198,9 @@ to an existing selected agent makes it `active`.
 Use `tau agent list <session-id>` for a stable headerless TSV roster from a
 running session; `--include-suspended`, `--include-unavailable`,
 `--include-unloaded`, and `--all` widen its default live non-suspended view.
-Inside the terminal UI, C-b and `:pick-agent` open optional `fzf` over
-effectively active agents (`active`, or running `active-auto`), while
-`:pick-agent-all` includes every current live agent, including suspended
-agents. Both show runtime independently and revalidate the selection before
-switching. The underlying `agent-pick` and `agent-pick-all` actions remain
-configurable; the all-agent action has no default key binding.
+In the terminal UI, press C-b or run `:action agent-pick` to choose from
+effectively active agents (`active`, or running `active-auto`) with optional
+`fzf`. Use `:action agent-pick-all` to choose from all current live agents,
+including suspended agents. Both pickers show runtime separately and revalidate
+the selection before switching. You can configure bindings for `agent-pick`
+and `agent-pick-all`; `agent-pick-all` has no default binding.

@@ -735,6 +735,9 @@ fn build_command_mode_candidates(
             ))
         })
         .collect::<Vec<_>>();
+    // Command names are prefix-filtered. Sort across owners while leaving
+    // the argument completers' ranking intact.
+    candidates.sort_unstable_by(|a, b| a.label.cmp(&b.label));
     // Built-ins own a complete path even if they take no arguments. Before a
     // path is matched, an extension can still own sibling paths at that root.
     let builtin = match_builtin_path(commands, view);

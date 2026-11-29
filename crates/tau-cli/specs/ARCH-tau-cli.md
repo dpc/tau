@@ -677,9 +677,9 @@ inspection-only and never creates or removes runtime or persisted state.
 
 `tau agent list` obtains membership, runtime, and navigation authority through
 the harness's directed current-session roster RPC, then owns filtering, stable
-parent-before-child TSV ordering, and escaping. The C-b binding and
-`:pick-agent` command invoke the active picker; `:pick-agent-all` invokes the
-all-agent picker. Both invoke `fzf` directly through `tau-cli-term`, which
+parent-before-child TSV ordering, and escaping. C-b and `:action agent-pick`
+open the active picker; `:action agent-pick-all` opens the all-agent picker.
+Both invoke `fzf` directly through `tau-cli-term`, which
 projects width-aware aligned display columns, including each agent's canonical
 self/inclusive creator-subtree estimated cost pair when available and a compact
 emoji projection of its canonical work-status phase and current-turn state,

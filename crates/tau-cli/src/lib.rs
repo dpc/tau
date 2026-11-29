@@ -12,6 +12,7 @@ pub mod cli;
 mod action_commands;
 mod agent_activity;
 mod agent_navigation;
+mod binding_commands;
 mod chat;
 mod daemon;
 mod dev_tmux;
