@@ -1328,8 +1328,17 @@ fn agent_history_cache_keeps_unwritten_records_during_eviction() {
 #[cfg(target_os = "linux")]
 #[test]
 fn many_agent_history_prefixes_share_journal_descriptors() {
+    use std::os::unix::fs::PermissionsExt as _;
+
     const AGENTS: usize = 329;
-    let root = tempfile::tempdir().expect("temporary root");
+    // Keep the real journal and lock operations, but avoid hundreds of
+    // disk flushes in a test about live descriptor ownership.
+    let mut scratch = tempfile::Builder::new();
+    scratch.permissions(Permissions::from_mode(0o700));
+    let root = scratch
+        .tempdir_in("/dev/shm")
+        .or_else(|_| scratch.tempdir())
+        .expect("temporary root");
     let owner = Arc::new(SemanticPersistenceOwner::new(Default::default()).expect("owner"));
     let agents_path = root
         .path()
