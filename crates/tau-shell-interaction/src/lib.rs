@@ -6,7 +6,7 @@
 mod client;
 #[cfg(test)]
 mod tests;
-pub use client::{Client, ClientUpdate, Endpoint};
+pub use client::{Client, ClientUpdate, Endpoint, PreparedExecution};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tau_proto::{

@@ -80,7 +80,10 @@ repair with an absolute setter. Cwd can select directory-scoped wrappers such as
 
 User commands require `!instance command` or `!!instance command`; there is no
 default instance. Use `!` for UI feedback alone or `!!` to also append attributed
-output and wake the selected agent. The agent view uses `shell_command` capture
+output and wake the selected agent. In new-agent mode (`:new <role>` or a
+proven-empty session), use `!!instance command` to create the agent with the
+staged options and give it the command output as its first input. The agent
+view uses `shell_command` capture
 and spill limits; inspect the reported spill file through the same shell
 instance. Headless `tau send` supports only `!`. An acceptance timeout leaves
 the outcome unconfirmed: do not blindly retry. Running user commands keep idle sessions alive after UI detach,

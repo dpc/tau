@@ -966,3 +966,30 @@ fn byte_overflow_flushes_and_stops_staging() {
         matches!(subsequent.as_slice(), [value] if value.delivery_id == RendererDeliveryId::new(3))
     );
 }
+
+/// Replaying or rebroadcasting a creation receipt never settles a local first
+/// input, even if the peer knows its correlation.
+#[test]
+fn only_direct_create_receipts_reach_renderer() {
+    let event = Event::UiCreateAgentResult(tau_proto::UiCreateAgentResult {
+        request_id: "owned".into(),
+        session_id: "session".parse().expect("session"),
+        outcome: tau_proto::UiCreateAgentOutcome::Created {
+            agent_id: "created".parse().expect("agent"),
+            initial_prompt: tau_proto::UiCreateAgentInitialPrompt::Absent,
+        },
+    });
+    let direct = tau_proto::EventDelivery::direct(event.clone());
+    let mut forged = direct.clone();
+    forged.publisher = Some(tau_proto::EventPublisher::Ui {
+        connection_id: "foreign".parse().expect("connection"),
+    });
+    for invalid in [
+        forged,
+        tau_proto::EventDelivery::replay(UnixMicros::new(1), event.clone()),
+        tau_proto::EventDelivery::live(UnixMicros::new(1), event),
+    ] {
+        assert!(renderer_event_from_delivery(invalid, 1, RendererDeliveryId::new(1)).is_none());
+    }
+    assert!(renderer_event_from_delivery(direct, 1, RendererDeliveryId::new(1)).is_some());
+}

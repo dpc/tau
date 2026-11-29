@@ -67,10 +67,9 @@ use crate::peer_exit::PeerExit;
 use crate::prompt_history::{PromptHistoryAdmission, PromptHistoryStore};
 use crate::tool_render::ui_dir_block;
 use crate::ui_client::subscription_handoff::SubscriptionHandoff;
-use crate::ui_prompt::{
-    CreateUserAgentPromptOptions, DEFAULT_AGENT_ROLE, PromptCommandHandling,
-    create_user_agent_prompt,
-};
+#[cfg(test)]
+use crate::ui_prompt::create_user_agent_prompt;
+use crate::ui_prompt::{CreateUserAgentPromptOptions, DEFAULT_AGENT_ROLE, PromptCommandHandling};
 use crate::{CliError, MUTEX_POISONED, build_banner, locked, ui_logging};
 
 #[cfg(test)]
@@ -1945,6 +1944,17 @@ fn spawn_renderer_thread(
                                     delivery_id,
                                 );
                             }
+                            if let Event::UiCreateAgentResult(result) = &*event
+                                && let Some((id, command)) = renderer.take_created_shell(result)
+                            {
+                                send_prepared_shell(
+                                    &shell_client,
+                                    &writer,
+                                    &shell_output,
+                                    command,
+                                    Some(id),
+                                );
+                            }
                             if !update.suppress_event {
                                 match presentation {
                                 cold_attach_stager::RendererPresentation::Ordinary => {
@@ -2873,12 +2883,13 @@ impl InputRoutingState {
         &self,
         request: tau_proto::UiCreateAgent,
         editor_revision: u64,
+        shell: Option<tau_shell_interaction::PreparedExecution>,
     ) -> Result<(), &'static str> {
         let mut intent = self
             .current_agent_state
             .lock()
             .map_err(|_| "input routing unavailable")?;
-        intent.stage_create(request, editor_revision)
+        intent.stage_create(request, editor_revision, shell)
     }
 
     fn has_pending_create(&self) -> bool {
@@ -4655,30 +4666,85 @@ impl<'a> TerminalInputSession<'a> {
         }
     }
 
-    fn handle_shell_shortcut(&self, text: &str) -> bool {
+    fn handle_shell_shortcut(&mut self, text: &str) -> bool {
         if !text.starts_with('!') {
             return false;
         }
-        let request = self
+        let target = self.ctx.routing.target();
+        let prepared = self
             .ctx
             .shell_client
             .lock()
             .expect(MUTEX_POISONED)
-            .execute(text, self.ctx.routing.selected_side_agent_id());
-        match request {
-            Ok(request) => {
-                if let Err(error) = send_frame(
-                    self.writer,
-                    &tau_shell_interaction::request_message(&request),
+            .prepare_execution(text);
+        match prepared {
+            Err(error) => self.output.command_feedback(&error),
+            Ok(command) if text.starts_with("!!") && target == UiTarget::Creating => {
+                match self.stage_first_submission(
+                    text,
+                    Some(command),
+                    PromptCommandHandling::Interpret,
                 ) {
-                    self.output.command_feedback(&format!(
-                        "shell command outcome unconfirmed: {error}; execution was not retried"
-                    ));
+                    Ok(Some(request)) => {
+                        self.invalidate_pending_draft();
+                        let request_id = request.request_id.clone();
+                        if let Err(error) = send_event(self.writer, &Event::UiCreateAgent(request))
+                        {
+                            self.ctx.routing.clear_staged_create(&request_id);
+                            self.output.command_feedback(&format!("Agent creation outcome unconfirmed: {error}; shell command was not sent."));
+                        }
+                    }
+                    Ok(None) => (),
+                    Err(error) => self.output.command_feedback(error),
                 }
             }
-            Err(error) => self.output.command_feedback(&error),
+            Ok(command) => {
+                let agent_id = match target {
+                    UiTarget::Viewing(id) => Some(id),
+                    _ => None,
+                };
+                send_prepared_shell(
+                    &self.ctx.shell_client,
+                    self.writer,
+                    &self.output,
+                    command,
+                    agent_id,
+                );
+            }
         }
         true
+    }
+
+    /// Consume one-shot creation options only after a valid first input is
+    /// ready.
+    fn stage_first_submission(
+        &mut self,
+        text: &str,
+        shell: Option<tau_shell_interaction::PreparedExecution>,
+        command_handling: PromptCommandHandling,
+    ) -> Result<Option<tau_proto::UiCreateAgent>, &'static str> {
+        let is_prompt = shell.is_none();
+        route_create_submission(&self.ctx.routing, self.term.handle(), text, shell, || {
+            let current_role = self
+                .ctx
+                .current_role_state
+                .lock()
+                .ok()
+                .and_then(|role| role.clone())
+                .unwrap_or_else(|| DEFAULT_AGENT_ROLE.to_owned());
+            let role = take_new_agent_role(&mut self.pending_new_agent_options, current_role);
+            crate::ui_prompt::create_user_agent(
+                self.session_id,
+                role,
+                is_prompt.then(|| text.to_owned()),
+                CreateUserAgentPromptOptions {
+                    model_override: self.pending_new_agent_options.take_model(),
+                    effort_override: self.pending_new_agent_options.take_effort(),
+                    ephemeral: self.pending_new_agent_options.take_ephemeral(),
+                    command_handling,
+                },
+            )
+        })
     }
 
     fn submit_prompt(
@@ -4740,32 +4806,7 @@ impl<'a> TerminalInputSession<'a> {
                 ctx_id: None,
             })
         } else {
-            let event =
-                route_create_submission(&self.ctx.routing, self.term.handle(), text, || {
-                    let current_role = self
-                        .ctx
-                        .current_role_state
-                        .lock()
-                        .ok()
-                        .and_then(|role| role.clone())
-                        .unwrap_or_else(|| DEFAULT_AGENT_ROLE.to_owned());
-                    let role =
-                        take_new_agent_role(&mut self.pending_new_agent_options, current_role);
-                    let model_override = self.pending_new_agent_options.take_model();
-                    let effort_override = self.pending_new_agent_options.take_effort();
-                    let ephemeral = self.pending_new_agent_options.take_ephemeral();
-                    create_user_agent_prompt(
-                        self.session_id,
-                        role,
-                        text,
-                        CreateUserAgentPromptOptions {
-                            model_override,
-                            effort_override,
-                            ephemeral,
-                            command_handling,
-                        },
-                    )
-                });
+            let event = self.stage_first_submission(text, None, command_handling);
             match event {
                 Ok(Some(request)) => Event::UiCreateAgent(request),
                 Ok(None) => return None,
@@ -5413,6 +5454,33 @@ fn terminal_input_loop(
     .run()
 }
 
+/// Submit an execution against its frozen endpoint and recipient. Both selected
+/// and freshly created agents share this registration and send boundary.
+fn send_prepared_shell(
+    client: &Mutex<tau_shell_interaction::Client>,
+    writer: &WriterHandle,
+    output: &LocalTerminalOutput,
+    command: tau_shell_interaction::PreparedExecution,
+    agent: Option<tau_proto::AgentId>,
+) {
+    let request = client
+        .lock()
+        .expect(MUTEX_POISONED)
+        .start_execution(command, agent);
+    match request {
+        Ok(request) => {
+            if let Err(error) =
+                send_frame(writer, &tau_shell_interaction::request_message(&request))
+            {
+                output.command_feedback(&format!(
+                    "shell command outcome unconfirmed: {error}; execution was not retried"
+                ));
+            }
+        }
+        Err(error) => output.command_feedback(&error),
+    }
+}
+
 /// Returns the exact post-clear revision paired with the submitted line,
 /// falling back only for non-raw test callers that have no line capture.
 fn submitted_editor_revision(handle: &tau_cli_term::TermHandle) -> u64 {
@@ -5429,6 +5497,7 @@ fn route_create_submission(
     routing: &InputRoutingState,
     handle: &tau_cli_term::TermHandle,
     text: &str,
+    shell: Option<tau_shell_interaction::PreparedExecution>,
     make_request: impl FnOnce() -> tau_proto::UiCreateAgent,
 ) -> Result<Option<tau_proto::UiCreateAgent>, &'static str> {
     if text.is_empty() {
@@ -5440,7 +5509,7 @@ fn route_create_submission(
     }
     let request = make_request();
     let editor_revision = submitted_editor_revision(handle);
-    if let Err(message) = routing.stage_create(request.clone(), editor_revision) {
+    if let Err(message) = routing.stage_create(request.clone(), editor_revision, shell) {
         handle.set_buffer(text.to_owned(), text.len());
         return Err(message);
     }

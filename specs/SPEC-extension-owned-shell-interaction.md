@@ -15,6 +15,13 @@ deduplication, and bounded running-state snapshots. Filesystem completion uses
 that extension's host namespace and workdir, not the terminal host and not a
 namespace implied by an arbitrary shell wrapper.
 
+Use `!!` to address the selected agent. In new-agent creation mode, the UI
+creates the agent with the staged options and no synthetic prompt. It holds the
+command locally until it receives a matching live result, then rechecks the
+original executor before sending the command for the returned agent ID.
+Navigation or newer edits supersede the pending command. The overview never
+creates an agent.
+
 UI and extension endpoints exchange transient opaque custom events under
 [SPEC-custom-extension-events](SPEC-custom-extension-events.md).
 The harness neither decodes the endpoint payload nor correlates shell requests.

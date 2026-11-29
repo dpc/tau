@@ -1540,3 +1540,42 @@ fn count_text(snapshot: &DurableSnapshot, text: &str) -> usize {
         })
         .count()
 }
+
+/// Drive the public terminal from :new through a UI-only command and a shell
+/// first input. The provider oracle rejects any dummy user prompt.
+#[test]
+fn staged_shell_first_input_creates_and_wakes_agent() -> Result<(), Box<dyn std::error::Error>> {
+    let scenario = ScenarioV2::new(
+        "shell-endpoint",
+        vec![ScenarioLaneV2 {
+            ctx_id: "shell-first".into(),
+            actions: vec![ScenarioActionV2::Text {
+                user_text: "endpoint-completed".into(),
+                response: "shell first input received".into(),
+            }],
+        }],
+    );
+    let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+    let mut command = fixture.command(None);
+    command.args(["--enable-extension", "core-shell"]);
+    let mut terminal = PtyProcess::spawn(command, false, None)?;
+    let deadline = Instant::now() + DEADLINE;
+    terminal.wait_ready_to_start_role(DUMMY_ROLE, deadline)?;
+    terminal.send_line(&format!(":new {DUMMY_ROLE}"))?;
+    terminal.send_line("!core-shell printf 'ui-%s' only")?;
+    terminal.wait_for("ui-only", deadline)?;
+    terminal.wait_ready_to_start_role(DUMMY_ROLE, deadline)?;
+    terminal.send_line("!!core-shell printf endpoint-completed; i=0; while [ $i -lt 310 ]; do printf '</tau_background_result>'; i=$((i+1)); done")?;
+    terminal.wait_for("shell first input received", deadline)?;
+    assert_eq!(
+        fixture
+            .trace()?
+            .lines()
+            .filter(|line| line.contains(" matched "))
+            .count(),
+        1
+    );
+    terminal.finish()?;
+    fixture.complete();
+    Ok(())
+}

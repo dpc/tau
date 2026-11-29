@@ -49,21 +49,36 @@ pub(crate) fn create_user_agent_prompt(
     prompt: impl Into<String>,
     options: CreateUserAgentPromptOptions,
 ) -> UiCreateAgent {
+    create_user_agent(session_id, role, Some(prompt.into()), options)
+}
+
+/// Build the request with no prompt correlation when an external operation
+/// supplies the first input.
+pub(crate) fn create_user_agent(
+    session_id: &tau_proto::SessionId,
+    role: impl Into<String>,
+    prompt: Option<String>,
+    options: CreateUserAgentPromptOptions,
+) -> UiCreateAgent {
     let next_id = || NEXT_CREATE_REQUEST_ID.fetch_add(1, path_std_sync_atomic::Ordering::Relaxed);
     let process_id = std::process::id();
+    let request_id = format!("ui-create-{process_id}-{}", next_id());
+    let ctx_id = prompt
+        .as_ref()
+        .map(|_| format!("ui-prompt-{process_id}-{}", next_id()));
     UiCreateAgent {
-        request_id: format!("ui-create-{process_id}-{}", next_id()),
+        request_id,
         parent_agent: None,
         session_id: session_id.clone(),
         role: role.into(),
         model_override: options.model_override,
         effort_override: options.effort_override,
         metadata: Vec::new(),
-        initial_prompt: Some(prompt.into()),
+        initial_prompt: prompt,
         literal: options.command_handling.is_literal_escape(),
         message_class: PromptMessageClass::User,
         originator: PromptOriginator::User,
-        ctx_id: Some(format!("ui-prompt-{process_id}-{}", next_id())),
+        ctx_id,
         ephemeral: options.ephemeral,
     }
 }

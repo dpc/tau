@@ -20,6 +20,31 @@ pub struct Endpoint {
     pub complete: bool,
 }
 
+/// A validated local execution intent. Resolving a future agent must not
+/// silently retarget the command if the selected shell process restarts.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PreparedExecution {
+    /// Attachment session in which this process advertised.
+    session_id: SessionId,
+    /// Exact selected endpoint process and authenticated connection.
+    target: Target,
+    /// Publisher generation paired with the advertised nonce.
+    publisher: EventPublisher,
+    /// Original bounded invocation for rendering and draft recovery.
+    line: String,
+    /// Byte offset of its literal command, after the instance selector.
+    command_start: usize,
+    /// Whether this invocation addresses the agent as well as the UI.
+    include_in_context: bool,
+}
+
+impl PreparedExecution {
+    /// Return the submitted command line for attachment-local recovery.
+    pub fn line(&self) -> &str {
+        &self.line
+    }
+}
+
 /// Validated observations for the UI's renderer and asynchronous completion
 /// cache.
 #[derive(Default)]
@@ -122,26 +147,84 @@ impl Client {
     /// Resolve mandatory syntax once and register pending ownership before
     /// send.
     pub fn execute(&mut self, line: &str, agent_id: Option<AgentId>) -> Result<Request, String> {
+        self.start_execution(self.prepare_execution(line)?, agent_id)
+    }
+
+    /// Resolve syntax and executor identity without starting or registering a
+    /// command.
+    pub fn prepare_execution(&self, line: &str) -> Result<PreparedExecution, String> {
         let (instance, command, include_in_context) = parse_command(line).map_err(str::to_owned)?;
         let endpoint = self
             .endpoints
             .get(&instance)
             .filter(|endpoint| endpoint.execute)
-            .cloned()
             .ok_or_else(|| {
                 format!(
                     "shell instance `{instance}` is unavailable; no default executor is selected"
                 )
             })?;
+        self.check_execution_capacity()?;
+        // Keep even an unusually padded selector bounded, like ordinary
+        // invocation display.
+        let prefix = &line[..line.len() - command.len()];
+        let prefix = if prefix.len() <= COMMAND_LIMIT {
+            prefix.to_owned()
+        } else {
+            invocation_prefix(endpoint, include_in_context)
+        };
+        Ok(PreparedExecution {
+            session_id: self.session_id.clone(),
+            target: endpoint.target.clone(),
+            publisher: endpoint.publisher.clone(),
+            command_start: prefix.len(),
+            line: prefix + command,
+            include_in_context,
+        })
+    }
+
+    fn check_execution_capacity(&self) -> Result<(), String> {
+        if self.commands.len() >= OPERATION_LIMIT {
+            return Err("this UI's shell-operation capacity is exhausted; reattach to start a fresh observation window".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Bind a prepared invocation to its resolved recipient and register it
+    /// once before send.
+    pub fn start_execution(
+        &mut self,
+        prepared: PreparedExecution,
+        agent_id: Option<AgentId>,
+    ) -> Result<Request, String> {
+        let PreparedExecution {
+            session_id,
+            target,
+            publisher,
+            line,
+            command_start,
+            include_in_context,
+        } = prepared;
+        let endpoint = self
+            .endpoints
+            .get(&target.instance)
+            .filter(|ep| {
+                session_id == self.session_id
+                    && ep.execute
+                    && ep.target == target
+                    && ep.publisher == publisher
+            })
+            .cloned()
+            .ok_or_else(|| {
+                "the selected shell instance changed; command was not sent".to_owned()
+            })?;
+        let (prefix, command) = line.split_at(command_start);
         if include_in_context && agent_id.is_none() {
             return Err(
                 "!! requires a selected loaded agent; use !instance command for UI-only output"
                     .to_owned(),
             );
         }
-        if self.commands.len() >= OPERATION_LIMIT {
-            return Err("this UI's shell-operation capacity is exhausted; reattach to start a fresh observation window".to_owned());
-        }
+        self.check_execution_capacity()?;
         let context = self.context(agent_id);
         let request = Request {
             context: context.clone(),
@@ -154,13 +237,7 @@ impl Client {
         self.commands.insert(
             context.request_id.clone(),
             TrackedCommand {
-                invocation_prefix: line
-                    .strip_suffix(command)
-                    .filter(|prefix| prefix.len() <= COMMAND_LIMIT)
-                    .map_or_else(
-                        || invocation_prefix(&endpoint, include_in_context),
-                        str::to_owned,
-                    ),
+                invocation_prefix: prefix.to_owned(),
                 endpoint,
                 command: UiShellCommand {
                     session_id: context.session_id,

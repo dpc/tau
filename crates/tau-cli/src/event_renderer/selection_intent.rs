@@ -51,6 +51,8 @@ struct PendingUiCreate {
     /// Exact request sent to the harness, retained for correlation and
     /// recovery.
     request: tau_proto::UiCreateAgent,
+    /// Local command awaiting this exact promptless create result.
+    shell: Option<tau_shell_interaction::PreparedExecution>,
     /// Intent epoch that owned the create submission.
     submitted_epoch: u64,
     /// Terminal editor revision immediately after the submitted prompt cleared.
@@ -230,6 +232,7 @@ impl SelectionIntent {
         &mut self,
         request: tau_proto::UiCreateAgent,
         editor_revision: u64,
+        shell: Option<tau_shell_interaction::PreparedExecution>,
     ) -> Result<(), &'static str> {
         if !self.is_creating() {
             return Err("Use :agent new before creating an agent.");
@@ -240,6 +243,7 @@ impl SelectionIntent {
         self.editable_draft.clear();
         self.pending_create = Some(PendingUiCreate {
             submitted_epoch: self.epoch,
+            shell,
             request,
             editor_revision,
         });
@@ -268,6 +272,38 @@ impl SelectionIntent {
         text.clone_into(&mut self.editable_draft);
     }
 
+    /// Take the local command exactly once at the live creation result, before
+    /// ordinary selection and draft-recovery rendering consume the same
+    /// request.
+    pub(crate) fn take_created_shell(
+        &mut self,
+        result: &tau_proto::UiCreateAgentResult,
+        revision: u64,
+    ) -> Option<(tau_proto::AgentId, tau_shell_interaction::PreparedExecution)> {
+        let pending = self.pending_create.as_mut()?;
+        if pending.shell.is_none()
+            || pending.request.request_id != result.request_id
+            || pending.request.session_id != result.session_id
+        {
+            return None;
+        }
+        if pending.submitted_epoch != self.epoch
+            || self.target != UiTarget::Creating
+            || revision != pending.editor_revision
+        {
+            self.pending_create = None;
+            return None;
+        }
+        let tau_proto::UiCreateAgentOutcome::Created {
+            agent_id,
+            initial_prompt: tau_proto::UiCreateAgentInitialPrompt::Absent,
+        } = &result.outcome
+        else {
+            return None;
+        };
+        pending.shell.take().map(|shell| (agent_id.clone(), shell))
+    }
+
     /// Claims one matching requester-directed create result.
     pub(super) fn claim_create_result(
         &mut self,
@@ -285,7 +321,11 @@ impl SelectionIntent {
         if self.epoch != pending.submitted_epoch || !matches!(self.target, UiTarget::Creating) {
             return UiCreateResultEffect::None;
         }
-        let submitted_text = pending.request.initial_prompt.unwrap_or_default();
+        let submitted_text = pending
+            .request
+            .initial_prompt
+            .or_else(|| pending.shell.map(|command| command.line().to_owned()))
+            .unwrap_or_default();
         match &result.outcome {
             tau_proto::UiCreateAgentOutcome::Created { agent_id, .. } => {
                 let epoch = self.set_target(UiTarget::Viewing(agent_id.clone()));
@@ -397,6 +437,7 @@ impl SelectionIntent {
             epoch,
             target: UiTarget::Creating,
             pending_create: Some(PendingUiCreate {
+                shell: None,
                 request,
                 submitted_epoch,
                 editor_revision,
@@ -420,6 +461,7 @@ impl SelectionIntent {
             epoch,
             target: UiTarget::Viewing(agent_id),
             pending_create: Some(PendingUiCreate {
+                shell: None,
                 request,
                 submitted_epoch,
                 editor_revision,

@@ -291,3 +291,30 @@ fn passive_output_is_retained_until_real_terminal_and_always_in_history() {
         );
     }
 }
+
+/// A same-name replacement cannot inherit a command while its recipient is
+/// being created, even if it repeats the previous process nonce.
+#[test]
+fn prepared_execution_rejects_replacement_connection() {
+    let (mut client, target) = discovered_client();
+    let command = client.prepare_execution("!!remote pwd").expect("prepare");
+    let mut replacement = delivery(&Reply {
+        context: client.discover().context,
+        target,
+        response: Response::Available {
+            execute: true,
+            complete: true,
+        },
+    });
+    let Some(EventPublisher::Extension { connection_id, .. }) = replacement.publisher.as_mut()
+    else {
+        unreachable!()
+    };
+    *connection_id = "replacement".parse().expect("connection");
+    client.observe(&replacement);
+    assert!(
+        client
+            .start_execution(command, Some("new-agent".parse().expect("agent")))
+            .is_err()
+    );
+}

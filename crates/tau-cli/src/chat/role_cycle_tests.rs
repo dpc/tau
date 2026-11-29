@@ -401,15 +401,15 @@ fn explicit_creation_stages_exactly_one_pending_request() {
     );
 
     assert_eq!(
-        routing.stage_create(request.clone(), 0),
+        routing.stage_create(request.clone(), 0, None),
         Err("Use :agent new before creating an agent.")
     );
     routing.set_target(UiTarget::Creating);
     routing
-        .stage_create(request.clone(), 0)
+        .stage_create(request.clone(), 0, None)
         .expect("explicit creation owns first request");
     assert_eq!(
-        routing.stage_create(request, 0),
+        routing.stage_create(request, 0, None),
         Err("Agent creation is already pending.")
     );
 }
@@ -440,7 +440,7 @@ fn empty_submit_in_create_composer_does_not_stage_request() {
     let tau_cli_term_raw::Event::Line(text, _) = term.get_next_event().expect("line") else {
         panic!("expected submitted line");
     };
-    let request = route_create_submission(&routing, &handle, &text, || {
+    let request = route_create_submission(&routing, &handle, &text, None, || {
         panic!("empty input must not construct a create request");
     })
     .expect("no-op");
@@ -449,7 +449,7 @@ fn empty_submit_in_create_composer_does_not_stage_request() {
     assert_eq!(routing.target(), UiTarget::Creating);
     let session_id = "session-1".parse().expect("session");
     assert!(
-        route_create_submission(&routing, &handle, "real input", || {
+        route_create_submission(&routing, &handle, "real input", None, || {
             create_user_agent_prompt(
                 &session_id,
                 "engineer",
@@ -495,7 +495,7 @@ fn staged_create_revision_reaches_both_recovery_paths() {
         assert_ne!(submitted_revision, handle.get_buffer_revision());
 
         let session_id = "session-1".parse().expect("valid session id");
-        let request = route_create_submission(routing, &handle, first, || {
+        let request = route_create_submission(routing, &handle, first, None, || {
             create_user_agent_prompt(
                 &session_id,
                 "engineer",
@@ -507,7 +507,7 @@ fn staged_create_revision_reaches_both_recovery_paths() {
         .expect("nonempty create request");
 
         submit_raw_line("later edit");
-        let repeated = route_create_submission(routing, &handle, "later edit", || {
+        let repeated = route_create_submission(routing, &handle, "later edit", None, || {
             create_user_agent_prompt(
                 &session_id,
                 "engineer",
@@ -710,5 +710,83 @@ fn group_cycle_ignores_stale_runtime_group_memory() {
     assert_eq!(
         next_role_in_groups(Some("manager"), &groups, false, &memory).as_deref(),
         Some("engineer-junior")
+    );
+}
+
+/// A promptless create holds the local command until its exact live result.
+/// Exercise real endpoint discovery and construct the wire execution request.
+#[test]
+fn staged_shell_creation_binds_one_execution_to_the_created_agent() {
+    use tau_shell_interaction as shell;
+    let session: tau_proto::SessionId = "session".parse().expect("session");
+    let mut client = shell::Client::new(session.clone());
+    let target = shell::Target {
+        instance: "remote".parse().expect("instance"),
+        nonce: shell::nonce(),
+    };
+    let reply = shell::Reply {
+        context: client.discover().context,
+        target: target.clone(),
+        response: shell::Response::Available {
+            execute: true,
+            complete: false,
+        },
+    };
+    let HarnessInputMessage::Emit(emit) = shell::reply_message(&reply) else {
+        panic!("advertisement")
+    };
+    let publisher = tau_proto::EventPublisher::Extension {
+        name: target.instance.clone(),
+        instance_id: 1.into(),
+        connection_id: "shell-connection".parse().expect("connection"),
+    };
+    client.observe_parts(&emit.event, Some(&publisher), false);
+    let command = client
+        .prepare_execution("!!remote printf hello")
+        .expect("advertised executor");
+    let mut intent = SelectionIntent::default();
+    intent.set_target(UiTarget::Creating);
+    let request = crate::ui_prompt::create_user_agent(
+        &session,
+        "engineer-junior",
+        None,
+        CreateUserAgentPromptOptions {
+            ephemeral: true,
+            ..Default::default()
+        },
+    );
+    assert!(request.initial_prompt.is_none() && request.ctx_id.is_none() && request.ephemeral);
+    assert_eq!(request.role, "engineer-junior");
+    intent
+        .stage_create(request.clone(), 7, Some(command))
+        .expect("first submit");
+    let result = tau_proto::UiCreateAgentResult {
+        session_id: session,
+        request_id: request.request_id,
+        outcome: tau_proto::UiCreateAgentOutcome::Created {
+            agent_id: agent_id("created"),
+            initial_prompt: tau_proto::UiCreateAgentInitialPrompt::Absent,
+        },
+    };
+    let mut stale = intent.clone();
+    stale.set_target(UiTarget::Overview);
+    assert!(stale.take_created_shell(&result, 7).is_none());
+    assert!(intent.clone().take_created_shell(&result, 8).is_none());
+    let mut foreign = result.clone();
+    foreign.request_id.push('x');
+    assert!(intent.take_created_shell(&foreign, 7).is_none());
+    let (agent, prepared) = intent.take_created_shell(&result, 7).expect("owned result");
+    assert!(intent.take_created_shell(&result, 7).is_none());
+    let execution = client
+        .start_execution(prepared, Some(agent))
+        .expect("execute");
+    assert_eq!(execution.context.agent_id, Some(agent_id("created")));
+    assert_eq!(execution.target, Some(target));
+    assert_eq!(
+        execution.operation,
+        shell::Operation::Execute {
+            command: "printf hello".into(),
+            include_in_context: true
+        }
     );
 }

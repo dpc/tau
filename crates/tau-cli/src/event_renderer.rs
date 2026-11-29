@@ -4646,6 +4646,23 @@ impl EventRenderer {
             .is_ok_and(|mut intent| intent.claim_initial_creation())
     }
 
+    /// Resolve an attachment-owned command against the exact live create
+    /// result.
+    pub(crate) fn take_created_shell(
+        &self,
+        result: &tau_proto::UiCreateAgentResult,
+    ) -> Option<(tau_proto::AgentId, tau_shell_interaction::PreparedExecution)> {
+        // Snapshot the raw editor after acquiring intent: an edit may already
+        // be visible in the terminal while its BufferChanged event is queued.
+        let mut intent = self.selection.current_agent_state.lock().ok()?;
+        let revision = self
+            .resources
+            .handle
+            .terminal_handle()
+            .get_buffer_revision();
+        intent.take_created_shell(result, revision)
+    }
+
     /// Applies a matching create result only when the request still owns this
     /// attachment's explicit creation intent.
     fn apply_ui_create_result(

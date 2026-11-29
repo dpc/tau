@@ -1131,6 +1131,13 @@ pub(super) fn renderer_event_from_delivery(
         recorded_at,
         publisher,
     } = delivery;
+    // Only a requester-directed harness reply may claim local creation intent.
+    // Check before substituting a presentation timestamp for direct traffic.
+    if matches!(event.as_ref(), Event::UiCreateAgentResult(_))
+        && (replay || recorded_at.is_some() || publisher.is_some())
+    {
+        return None;
+    }
     if replay
         && matches!(
             event.as_ref(),
