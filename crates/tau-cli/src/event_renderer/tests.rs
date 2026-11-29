@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::process::Command;
 use std::rc::Rc;
 use std::sync as path_std_sync;
 use std::sync::atomic as path_std_sync_atomic;
@@ -19,6 +20,71 @@ use super::{
 use crate::chat::{DraftSlot, queue_prompt_draft_snapshot};
 use crate::tool_render::render_tool_use_state;
 use crate::ui_prompt::CreateUserAgentPromptOptions;
+
+/// Live OSC events must reach the terminal in the right form even when an
+/// isolated pane removes the tmux control socket from the environment.
+#[test]
+fn osc_notification_follows_tmux_environment() {
+    const CHILD: &str = "TAU_TEST_OSC_NOTIFICATION_CHILD";
+    const TEST: &str = "event_renderer::tests::osc_notification_follows_tmux_environment";
+    const PLAIN: &str = "\x1b]1337;SetUserVar=tau-osc-test=aGVsbG8=\x07";
+    const WRAPPED: &str = "\x1bPtmux;\x1b\x1b]1337;SetUserVar=tau-osc-test=aGVsbG8=\x07\x1b\\";
+
+    if std::env::var_os(CHILD).is_some() {
+        let (_term, handle, _input) = Term::new_virtual(
+            80,
+            24,
+            "> ",
+            Box::new(std::io::stdout()),
+            tau_cli_term::CursorShape::Bar,
+        );
+        let mut renderer = EventRenderer::new(
+            handle.clone(),
+            tau_cli_term::CompletionData::new(),
+            tau_themes::Theme::new(),
+        );
+        renderer.handle(&tau_proto::Event::Osc1337SetUserVar(
+            tau_proto::Osc1337SetUserVar {
+                name: "tau-osc-test".into(),
+                value: "hello".into(),
+            },
+        ));
+        handle.redraw_sync();
+        return;
+    }
+
+    let exe = std::env::current_exe().expect("current test executable");
+    for (tmux, program, term, expected) in [
+        (None, Some("tmux"), "xterm-256color", WRAPPED),
+        (Some("/unused/tmux,1,0"), None, "screen-256color", WRAPPED),
+        (None, Some("WezTerm"), "xterm-256color", PLAIN),
+        (None, Some("tmux-other"), "tmux-256color", PLAIN),
+        (None, None, "screen-256color", PLAIN),
+    ] {
+        let mut child = Command::new(&exe);
+        child
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, "1")
+            .env_remove("TMUX")
+            .env_remove("TERM_PROGRAM")
+            .env("TERM", term);
+        if let Some(tmux) = tmux {
+            child.env("TMUX", tmux);
+        }
+        if let Some(program) = program {
+            child.env("TERM_PROGRAM", program);
+        }
+        let output = child.output().expect("run isolated OSC notification test");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}\n{:?}", output.stderr);
+        assert!(
+            stdout.contains(expected)
+                && stdout.matches("SetUserVar=tau-osc-test=").count() == 1
+                && (expected == WRAPPED || !stdout.contains("\x1bPtmux;")),
+            "TMUX={tmux:?} TERM_PROGRAM={program:?} TERM={term}: {stdout:?}"
+        );
+    }
+}
 
 #[test]
 fn response_trailer_waits_for_authoritative_terminal() {

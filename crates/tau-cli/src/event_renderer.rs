@@ -9925,7 +9925,10 @@ impl EventRenderer {
     fn handle_terminal_events(&mut self, event: &Event) -> bool {
         match event {
             Event::Osc1337SetUserVar(req) => {
-                let in_tmux = std::env::var_os("TMUX").is_some();
+                // Isolated panes can keep TERM_PROGRAM while hiding the tmux
+                // socket.
+                let in_tmux = std::env::var_os("TMUX").is_some()
+                    || std::env::var_os("TERM_PROGRAM").is_some_and(|program| program == "tmux");
                 self.resources
                     .handle
                     .print_osc1337_set_user_var(&req.name, &req.value, in_tmux);
