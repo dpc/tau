@@ -336,7 +336,7 @@ fn google_auth_account_completions_follow_latest_schema_generation() {
 #[test]
 fn ignores_roots_that_collide_with_builtin_commands() {
     let state = crate::chat::builtin_action_state();
-    for root in [":quit", ":extension"] {
+    for root in [":quit", ":extension", ":debug"] {
         state.apply_schema_published(&published(root, "test.dynamic", 1));
         assert!(!state.is_known_action_line(&format!("{root} list")));
         assert!(state.dynamic_completions().0.is_empty());

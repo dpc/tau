@@ -15,6 +15,7 @@ mod agent_navigation;
 mod binding_commands;
 mod chat;
 mod daemon;
+mod debug_commands;
 mod dev_tmux;
 mod estimated_cost;
 mod event_renderer;

@@ -74,11 +74,17 @@ dispatch has completed. The claim bypasses the delay once without resetting the
 episode's attempt count. See
 [SPEC-provider-attempt-retries](../../../specs/SPEC-provider-attempt-retries.md).
 
-Use `:extension stats` for a bounded overview of extension connection states
-and cumulative protocol bytes and frames in each direction. For a live
-extension's per-event breakdown, use `:extension stats <name>` or its
-compatibility alias, `:debug-show-event-stats <name>`. Stats replies go to the
-requesting local UI.
+Type `:debug ` to list the available reports in sorted order.
+`:debug ui-event-stats` prints this UI's cumulative protocol byte and frame
+counts without sending a request. It is a no-op in headless send.
+
+In chat or headless send, use `:debug extension-event-stats <name>` or
+`:extension stats <name>` to request the same per-event breakdown for a live
+extension. The harness replies only to the requester. Use `:extension stats`
+without a name for a bounded overview of extension connection states and
+cumulative protocol byte and frame counts in each direction. The overview
+requires protocol 29.4 or newer. You can request the named report on older
+harnesses.
 
 Use `:extension restart <name>` to retry one configured extension after it
 exhausts its automatic restart budget. Omit the name to retry all exhausted

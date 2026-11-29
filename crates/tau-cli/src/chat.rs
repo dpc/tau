@@ -462,20 +462,23 @@ fn format_ui_io_stats(meter: &UiIoMeter) -> String {
     }
 }
 
-fn handle_debug_show_ui_event_stats_command_text(
+fn handle_debug_command_text(
     text: &str,
     meter: &UiIoMeter,
+    writer: &WriterHandle,
     mut command_feedback: impl FnMut(&str),
 ) -> bool {
-    if text == ":debug-show-ui-event-stats" {
-        command_feedback(&format_ui_io_stats(meter));
-        return true;
+    use crate::debug_commands::DebugCommand;
+
+    match crate::debug_commands::parse(text) {
+        Ok(Some(DebugCommand::UiEventStats)) => command_feedback(&format_ui_io_stats(meter)),
+        Ok(Some(DebugCommand::ExtensionEventStats(name))) => {
+            let _ = send_frame(writer, &extension_command::stats_request(Some(name)));
+        }
+        Ok(None) => return false,
+        Err(usage) => command_feedback(usage),
     }
-    if text.starts_with(":debug-show-ui-event-stats ") {
-        command_feedback(":debug-show-ui-event-stats takes no arguments");
-        return true;
-    }
-    false
+    true
 }
 
 fn handle_extension_command_text(
@@ -771,12 +774,8 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
         "Add or replace a provider profile (runs `tau provider add [kind]`)",
     ),
     (
-        ":debug-show-ui-event-stats",
-        "Print cumulative UI event byte/count counters for this client",
-    ),
-    (
-        ":debug-show-event-stats",
-        "Alias for :extension stats <name>",
+        crate::debug_commands::ROOT,
+        "Inspect protocol I/O counters; type a space to list reports",
     ),
 ];
 
@@ -1357,6 +1356,7 @@ fn run_chat_session(
     let socket_input_shutdown = input_shutdown_handle.clone();
     let completion_data = tau_cli_term::CompletionData::new();
     crate::binding_commands::register_completion(&completion_data);
+    crate::debug_commands::register_completion(&completion_data);
     let shell_client = Arc::new(Mutex::new(tau_shell_interaction::Client::new(
         session_id.clone(),
     )));
@@ -4169,7 +4169,9 @@ impl<'a> TerminalInputSession<'a> {
         if self.handle_session_stats_command(text) {
             return true;
         }
-        if self.handle_debug_show_ui_event_stats_command(text) {
+        if handle_debug_command_text(text, &self.ctx.ui_io_meter, self.writer, |message| {
+            self.output.command_feedback(message);
+        }) {
             return true;
         }
         if self.handle_version_command(text) {
@@ -4294,12 +4296,6 @@ impl<'a> TerminalInputSession<'a> {
         }
 
         false
-    }
-
-    fn handle_debug_show_ui_event_stats_command(&self, text: &str) -> bool {
-        handle_debug_show_ui_event_stats_command_text(text, &self.ctx.ui_io_meter, |message| {
-            self.output.command_feedback(message);
-        })
     }
 
     fn handle_theme_command(&mut self, text: &str) {
@@ -6011,8 +6007,7 @@ pub(crate) fn is_known_static_command(text: &str) -> bool {
             | ":model"
             | ":effort"
             | ":version"
-            | ":debug-show-ui-event-stats"
-            | ":debug-show-event-stats"
+            | crate::debug_commands::ROOT
     )
 }
 

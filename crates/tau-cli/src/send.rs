@@ -8,6 +8,7 @@ use tau_proto::{Event, HarnessInputMessage, HarnessOutputMessage};
 
 use crate::CliError;
 use crate::chat::extension_command;
+use crate::debug_commands::{self, DebugCommand};
 use crate::ui_prompt::{
     CreateUserAgentPromptOptions, DEFAULT_AGENT_ROLE, PromptCommandHandling,
     create_user_agent_prompt,
@@ -72,6 +73,15 @@ fn classify_send_line(
         extension_command::parse(text).map_err(|usage| CliError::Participant(usage.to_owned()))?
     {
         return Ok(SendLineDisposition::Message(Box::new(message)));
+    }
+    match debug_commands::parse(text).map_err(|usage| CliError::Participant(usage.to_owned()))? {
+        Some(DebugCommand::UiEventStats) => return Ok(SendLineDisposition::Noop),
+        Some(DebugCommand::ExtensionEventStats(name)) => {
+            return Ok(SendLineDisposition::Message(Box::new(
+                extension_command::stats_request(Some(name)),
+            )));
+        }
+        None => {}
     }
     if let Some(event) = event_for_line(session_id, text) {
         return Ok(SendLineDisposition::Message(Box::new(
@@ -373,7 +383,6 @@ fn valid_headless_noop(text: &str) -> bool {
             | [":provider", "usage"]
             | [":provider-auth"]
             | [":provider-auth", _]
-            | [":debug-show-ui-event-stats"]
             | [":agent"]
             | [":agent", "new"]
             | [":agent", "switch" | "suspend" | "resume" | "auto"]

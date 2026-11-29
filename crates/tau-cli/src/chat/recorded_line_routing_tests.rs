@@ -671,6 +671,41 @@ fn binding_command_completion_and_parsing_agree() {
     }
 }
 
+/// The debug root appears once and offers sorted reports with descriptive help.
+#[test]
+fn debug_command_completion_lists_sorted_reports() {
+    let data = tau_cli_term::CompletionData::new();
+    crate::debug_commands::register_completion(&data);
+    let commands: Vec<_> = BUILTIN_COMMANDS
+        .iter()
+        .map(|&(name, help)| tau_cli_term::CommandCompletion::new(name, help))
+        .collect();
+    let complete = |input: &str| {
+        tau_cli_term::completion::build_candidates(&commands, &data, input, input.len())
+    };
+
+    let root = complete(":debug");
+    assert_eq!(root.len(), 1);
+    assert_eq!(root[0].replacement, ":debug");
+    let reports = complete(":debug ");
+    assert_eq!(reports.len(), 2);
+    for (candidate, (name, help)) in reports.iter().zip([
+        ("extension-event-stats", "for an extension"),
+        ("ui-event-stats", "for this client"),
+    ]) {
+        assert_eq!(candidate.label, name);
+        assert_eq!(candidate.replacement, format!(":debug {name}"));
+        assert!(candidate.description.contains(help));
+    }
+    let filtered = complete(":debug ui");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].replacement, ":debug ui-event-stats");
+    for retired in [":debug-show-ui-event-stats", ":debug-show-event-stats"] {
+        assert!(!is_known_static_command(retired));
+        assert!(complete(retired).is_empty());
+    }
+}
+
 /// A correlated retry result is rendered as requester-visible output rather
 /// than being silently consumed as provider-control plumbing.
 #[test]

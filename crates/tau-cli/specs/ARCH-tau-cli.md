@@ -612,8 +612,8 @@ returned only as a directed non-persisted notice, and must remain bounded by
 key-cardinality caps with overflow buckets so a noisy peer cannot grow daemon
 memory by emitting many unique custom event names.
 
-The local `:debug-show-ui-event-stats` report preserves its lifetime cumulative
-totals and additionally reports an attach-phase by delivery-kind matrix. Initial
+The local `:debug ui-event-stats` report includes lifetime cumulative totals and
+a matrix by attach phase and delivery kind. Initial
 traffic, including the non-replay `session.replay_complete` boundary, is cold
 attach; traffic after that boundary is steady. Replay/non-replay remains an
 independent axis, so later agent replay is visible as steady replay. The report

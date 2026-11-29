@@ -6,44 +6,42 @@ use tau_proto::{
 };
 
 const USAGE: &str = "usage: :extension stats [name] | :extension restart [name]";
-const DEBUG_USAGE: &str = ":debug-show-event-stats <extension>";
 
 enum Operation {
     Stats,
     Restart,
 }
 
-/// Recognize both command spellings, keeping invalid local commands out of
-/// prompts.
+/// Recognize extension controls, keeping invalid local commands out of prompts.
 pub(crate) fn parse(text: &str) -> Result<Option<HarnessInputMessage>, &'static str> {
     let mut parts = text.split_whitespace();
-    let (operation, required, usage) = match parts.next() {
-        Some(":extension") => match parts.next() {
-            Some("restart") => (Operation::Restart, false, USAGE),
-            Some("stats") => (Operation::Stats, false, USAGE),
-            _ => return Err(USAGE),
-        },
-        Some(":debug-show-event-stats") => (Operation::Stats, true, DEBUG_USAGE),
-        _ => return Ok(None),
+    if parts.next() != Some(":extension") {
+        return Ok(None);
+    }
+    let operation = match parts.next() {
+        Some("restart") => Operation::Restart,
+        Some("stats") => Operation::Stats,
+        _ => return Err(USAGE),
     };
     let extension_name = parts
         .next()
         .map(ExtensionName::parse)
         .transpose()
-        .map_err(|_| usage)?;
-    if (required && extension_name.is_none()) || parts.next().is_some() {
-        return Err(usage);
+        .map_err(|_| USAGE)?;
+    if parts.next().is_some() {
+        return Err(USAGE);
     }
     Ok(Some(match operation {
-        Operation::Stats => {
-            HarnessInputMessage::UiDebugEventStatsRequest(UiDebugEventStatsRequest {
-                extension_name,
-            })
-        }
+        Operation::Stats => stats_request(extension_name),
         Operation::Restart => {
             HarnessInputMessage::UiRetryExtensionRequest(UiRetryExtensionRequest { extension_name })
         }
     }))
+}
+
+/// Request a named extension's counters or the bounded overview.
+pub(crate) fn stats_request(extension_name: Option<ExtensionName>) -> HarnessInputMessage {
+    HarnessInputMessage::UiDebugEventStatsRequest(UiDebugEventStatsRequest { extension_name })
 }
 
 /// Check the admitted harness revision before sending a newer request shape.

@@ -1446,20 +1446,20 @@ fn ui_io_stats_report_separates_catch_up_and_steady_live() {
 /// get interactively and consume the command locally instead of letting it
 /// fall through to prompt submission.
 #[test]
-fn debug_show_ui_event_stats_command_prints_current_counters() {
+fn debug_ui_event_stats_prints_current_counters_without_sending_a_frame() {
     let meter = UiIoMeter::default();
     meter.record_bytes(
         tau_client::ProtocolIoDirection::Uplink,
         "ui.prompt_draft".to_owned(),
         Some(42),
     );
+    let (ui_stream, harness_stream) = UnixStream::pair().expect("stream pair");
+    let writer = Arc::new(Mutex::new(UiWriter::new(ui_stream, meter.clone())));
     let mut output = Vec::new();
 
-    let handled = handle_debug_show_ui_event_stats_command_text(
-        ":debug-show-ui-event-stats",
-        &meter,
-        |message| output.push(message.to_owned()),
-    );
+    let handled = handle_debug_command_text(":debug ui-event-stats", &meter, &writer, |message| {
+        output.push(message.to_owned())
+    });
 
     assert!(handled);
     assert_eq!(
@@ -1469,62 +1469,48 @@ fn debug_show_ui_event_stats_command_prints_current_counters() {
                 .to_owned()
         ]
     );
+    drop(writer);
+    let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(harness_stream));
+    assert_eq!(reader.read_message().expect("read through EOF"), None);
 }
 
 /// A mistyped debug stats invocation with arguments should be consumed with
 /// a local usage notice rather than becoming an unknown extension action or
 /// prompt text.
 #[test]
-fn debug_show_ui_event_stats_command_rejects_arguments() {
+fn debug_event_stats_rejects_invalid_commands_without_sending_a_frame() {
     let meter = UiIoMeter::default();
-    let mut output = Vec::new();
-
-    let handled = handle_debug_show_ui_event_stats_command_text(
-        ":debug-show-ui-event-stats now",
-        &meter,
-        |message| output.push(message.to_owned()),
-    );
-
-    assert!(handled);
-    assert_eq!(
-        output,
-        vec![":debug-show-ui-event-stats takes no arguments".to_owned()]
-    );
-}
-
-/// The extension stats command should build a targeted harness debug
-/// request instead of falling through to prompt submission, while keeping
-/// usage errors local to the UI.
-#[test]
-fn debug_show_event_stats_command_builds_request() {
-    let message = extension_command::parse(":debug-show-event-stats std-shell")
-        .expect("parse command")
-        .expect("request message");
-
-    assert_eq!(
-        message,
-        HarnessInputMessage::UiDebugEventStatsRequest(tau_proto::UiDebugEventStatsRequest {
-            extension_name: Some(
-                tau_proto::ExtensionName::parse("std-shell")
-                    .expect("test identifier must satisfy its grammar")
-            )
-        })
-    );
-    assert_eq!(
-        extension_command::parse(":debug-show-event-stats").expect_err("missing extension"),
-        ":debug-show-event-stats <extension>"
-    );
-    assert_eq!(
-        extension_command::parse(":debug-show-event-stats std-shell extra")
-            .expect_err("extra argument"),
-        ":debug-show-event-stats <extension>"
-    );
+    let (ui_stream, harness_stream) = UnixStream::pair().expect("stream pair");
+    let writer = Arc::new(Mutex::new(UiWriter::new(ui_stream, meter.clone())));
+    for invalid in [
+        ":debug",
+        ":debug unknown",
+        ":debug ui-event-stats now",
+        ":debug extension-event-stats",
+        ":debug extension-event-stats bad/name",
+        ":debug extension-event-stats std-shell extra",
+    ] {
+        let mut output = Vec::new();
+        assert!(handle_debug_command_text(
+            invalid,
+            &meter,
+            &writer,
+            |message| {
+                output.push(message.to_owned());
+            }
+        ));
+        assert_eq!(output.len(), 1, "{invalid}");
+        assert!(output[0].starts_with("usage: :debug "), "{invalid}");
+    }
+    drop(writer);
+    let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(harness_stream));
+    assert_eq!(reader.read_message().expect("read through EOF"), None);
 }
 
 /// The command's production send path must write exactly one dedicated flat
 /// request frame and report it handled so prompt submission cannot see it.
 #[test]
-fn debug_show_event_stats_command_sends_dedicated_request_frame() {
+fn debug_extension_event_stats_sends_one_named_request() {
     let (ui_stream, harness_stream) = UnixStream::pair().expect("stream pair");
     harness_stream
         .set_read_timeout(Some(Duration::from_secs(2)))
@@ -1532,13 +1518,14 @@ fn debug_show_event_stats_command_sends_dedicated_request_frame() {
     let writer = Arc::new(Mutex::new(UiWriter::new(ui_stream, UiIoMeter::default())));
     let mut usage = Vec::new();
 
-    assert!(handle_extension_command_text(
-        ":extension stats std-shell",
+    assert!(handle_debug_command_text(
+        ":debug extension-event-stats std-shell",
+        &UiIoMeter::default(),
         &writer,
-        None,
         |message| usage.push(message.to_owned()),
     ));
 
+    drop(writer);
     let mut reader = tau_proto::HarnessInputReader::new(BufReader::new(harness_stream));
     assert_eq!(
         reader.read_message().expect("read request"),
@@ -1551,6 +1538,7 @@ fn debug_show_event_stats_command_sends_dedicated_request_frame() {
             },
         ))
     );
+    assert_eq!(reader.read_message().expect("read through EOF"), None);
     assert!(usage.is_empty());
 }
 

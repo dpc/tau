@@ -4364,8 +4364,10 @@ fn known_static_commands_are_identified_for_history_rendering() {
     assert!(is_known_static_command(":set show-tools compact"));
     assert!(is_known_static_command(":theme dpc"));
     assert!(is_known_static_command(":session-stats"));
-    assert!(is_known_static_command(":debug-show-ui-event-stats"));
-    assert!(is_known_static_command(":debug-show-event-stats std-shell"));
+    assert!(is_known_static_command(":debug ui-event-stats"));
+    assert!(is_known_static_command(
+        ":debug extension-event-stats std-shell"
+    ));
     assert!(is_known_static_command(":quit"));
     assert!(is_known_static_command(":quit-session"));
     assert!(is_known_static_command(":agent"));

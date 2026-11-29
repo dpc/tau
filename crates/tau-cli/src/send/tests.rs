@@ -308,13 +308,13 @@ fn extension_restart_builds_dedicated_requests() {
     }
 }
 
-/// Extension controls share a local parser and preserve the named stats alias.
+/// The overview is version-gated; named stats use the same request from either
+/// namespace and keep working against older harnesses.
 #[test]
 fn extension_namespace_routes_local_controls() {
-    assert_eq!(
-        message(":extension stats vm"),
-        message(":debug-show-event-stats vm")
-    );
+    let named = message(":debug extension-event-stats vm").expect("named stats message");
+    assert_eq!(message(":extension stats vm"), Some(named.clone()));
+    assert!(extension_command::support_error(&named, None).is_none());
     let overview = message(":extension stats").expect("overview message");
     assert!(
         matches!(&overview, HarnessInputMessage::UiDebugEventStatsRequest(req) if req.extension_name.is_none())
@@ -338,6 +338,37 @@ fn extension_namespace_routes_local_controls() {
         assert!(
             error.to_string().contains("usage: :extension"),
             "{invalid}: {error}"
+        );
+    }
+}
+
+/// A one-shot UI has no useful counters of its own; invalid debug invocations
+/// and retired spellings fail locally before looking up a daemon.
+#[test]
+fn debug_commands_validate_headless_usage() {
+    run_send("definitely-not-running", ":debug ui-event-stats")
+        .expect("the UI-local command must be a no-op");
+    for invalid in [
+        ":debug",
+        ":debug unknown",
+        ":debug ui-event-stats extra",
+        ":debug extension-event-stats",
+        ":debug extension-event-stats std-shell extra",
+    ] {
+        let error = run_send("definitely-not-running", invalid).expect_err("invalid debug command");
+        assert!(
+            error.to_string().contains("usage: :debug"),
+            "{invalid}: {error}"
+        );
+    }
+    for retired in [
+        ":debug-show-ui-event-stats",
+        ":debug-show-event-stats std-shell",
+    ] {
+        let error = run_send("definitely-not-running", retired).expect_err("retired command");
+        assert!(
+            error.to_string().contains("unknown or unsupported command"),
+            "{retired}: {error}"
         );
     }
 }
