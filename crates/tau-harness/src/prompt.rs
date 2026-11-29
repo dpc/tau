@@ -2363,9 +2363,7 @@ fn project_user_prompt_items(
                         if background_completion_prompt {
                             continue;
                         }
-                        let body =
-                            tau_proto::TAU_BACKGROUND_RESULT_PAYLOAD_ENVELOPE.escape_body(text);
-                        let body = crate::internal_envelope::escape_untrusted_close(&body);
+                        let body = tau_proto::project_untrusted_context_text(text);
                         if human_ui {
                             let mut attributes = vec![("source", "ui".to_owned())];
                             if delayed {

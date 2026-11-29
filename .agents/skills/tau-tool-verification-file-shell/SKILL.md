@@ -116,13 +116,15 @@ ordinary tool-specific values in that order.
 
 With an agent selected, compare `!instance command` with `!!instance command`.
 Both show the invocation above plain output in observed read order, with status
-on its own line below the output. Check that only `!!` shows `[agent_visible]`
-and adds one bounded, attributed passive result with process headers and
-`out`/`err` source labels. Neither shortcut starts inference.
+on its own line below the output. Check that `!` leaves the agent idle and that
+`!!` shows `[agent_visible]` and wakes the selected agent with one attributed
+result containing process headers and `out`/`err` source labels. Verify the
+15 KiB native body limit and the 8 KiB limit on the final attributed frame.
+Read the full source-labeled spill through the same shell instance.
 
 With idle shutdown enabled, a quiet accepted user command must keep the session
 alive after the UI detaches. Acquisition acknowledgement must precede effects;
-release follows the `!` terminal or `!!` passive-context settlement. Explicit
+release follows the `!` terminal or `!!` context settlement. Explicit
 shutdown still stops the session. Never retry execution to resolve an unknown
 acquisition or context result.
 

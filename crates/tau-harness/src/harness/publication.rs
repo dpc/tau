@@ -1922,62 +1922,68 @@ impl Harness {
             agent.identity.head = Some(node_id);
             agent.execution.result_dedup.note_head_advanced_to(node_id);
         }
-        if !projection.activates_model
-            || self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .get(&cid)
-                .is_none_or(|agent| agent.dispatch.terminating)
+        if projection.activates_model {
+            self.activate_committed_fact(
+                &cid,
+                &outcome,
+                event,
+                received_at,
+                path_crate_agent::PendingMessageWakeSource::MessageFact {
+                    durable_event_seq: outcome.seq,
+                    identity: PendingMessageIdentity::from_event(event),
+                },
+                tau_proto::ActivationKind::ExternalMessage,
+            );
+        }
+    }
+
+    /// Drive one journal-backed input through the ordinary selected-branch wake
+    /// queue.
+    pub(super) fn activate_committed_fact(
+        &mut self,
+        cid: &AgentId,
+        outcome: &tau_core::AgentAppendOutcome,
+        event: &Event,
+        received_at: Instant,
+        source: path_crate_agent::PendingMessageWakeSource,
+        kind: tau_proto::ActivationKind,
+    ) {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
+            return;
+        };
+        if agent.dispatch.terminating
+            || agent
+                .dispatch
+                .pending_message_wakes
+                .iter()
+                .any(|wake| wake.source.durable_event_seq() == outcome.seq)
         {
             return;
         }
         let activation = tau_proto::ObservationId::random();
-        let wake_source = path_crate_agent::PendingMessageWakeSource::MessageFact {
-            durable_event_seq: outcome.seq,
-            identity: PendingMessageIdentity::from_event(event),
-        };
-        if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
-            && !agent.dispatch.pending_message_wakes.iter().any(|wake| {
-                matches!(
-                    wake.source,
-                    crate::agent::PendingMessageWakeSource::MessageFact {
-                        durable_event_seq: existing,
-                        ..
-                    } if existing == outcome.seq
-                )
-            })
-        {
-            agent
-                .dispatch
-                .pending_message_wakes
-                .push_back(crate::agent::PendingMessageWake {
-                    ui_context_item: tau_proto::QueuedContextItem::from_event(event),
-                    source: wake_source,
-                    node_id: outcome.folded_node_id,
-                    activation_observation: Some(activation),
-                    source_observation: Some(outcome.observation_id),
-                    delivery_schedule: None,
-                });
-        }
-        self.append_activation_queued(
-            &cid,
-            activation,
-            tau_proto::ActivationKind::ExternalMessage,
-            Some(outcome.observation_id),
-            None,
-        );
+        agent
+            .dispatch
+            .pending_message_wakes
+            .push_back(crate::agent::PendingMessageWake {
+                ui_context_item: tau_proto::QueuedContextItem::from_event(event),
+                source,
+                node_id: outcome.folded_node_id,
+                activation_observation: Some(activation),
+                source_observation: Some(outcome.observation_id),
+                delivery_schedule: None,
+            });
+        self.append_activation_queued(cid, activation, kind, Some(outcome.observation_id), None);
         let (admitted_at, delayed) = self.arm_latest_message_wake_delivery_with_advice(
-            &cid,
+            cid,
             received_at,
             event.delivery_delay(),
         );
-        self.emit_agent_stats_updated(&cid);
+        self.emit_agent_stats_updated(cid);
         if delayed {
             self.process_new_notification_delivery(admitted_at);
         } else {
-            self.activate_waits_for(&cid, activation);
-            if !self.terminalize_uncertain_marked_owner_for_live_activation(&cid) {
+            self.activate_waits_for(cid, activation);
+            if !self.terminalize_uncertain_marked_owner_for_live_activation(cid) {
                 self.try_advance_queue();
             }
         }

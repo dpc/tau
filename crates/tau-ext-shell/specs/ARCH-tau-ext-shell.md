@@ -140,7 +140,7 @@ targets, retain pipe capture and closed stdin.
 See
 [SPEC-tau-ext-shell-process-lifecycle](SPEC-tau-ext-shell-process-lifecycle.md).
 
-The `read`, `grep`, `find`, `ls`, edit-recovery, and user `!` / `!!` surfaces
+The `read`, `grep`, `find`, `ls`, edit-recovery, and user `!` / `!!` UI surfaces
 use a 10 KiB visible bound. Model `shell` / `shell_command` uses a 15 KiB
 native `output` body bound. Small result metadata is deliberately outside that
 budget, which does not cap fully rendered provider text. Each preserves its
@@ -208,15 +208,17 @@ the harness never selects an executor or interprets a terminal.
 
 Admission reserves the ID but waits for a live harness acknowledgement of a
 generic activity lease before acceptance or worker scheduling. Cancellation
-remains sticky while waiting. `!` releases after terminal publication; `!!`
-retains the hold until the passive append reports success or failure. Unknown
+remains sticky while waiting. For `!`, the extension releases the hold after
+terminal publication. For `!!`, it waits for the append to report success or failure. Unknown
 outcomes do not release or retry automatically; disconnect retires all holds.
 See [SPEC-extension-activity-leases](../../../specs/SPEC-extension-activity-leases.md).
 
-The extension sends each checked terminal before requesting generic passive
-context insertion for `!!`. For `!`, it sends the terminal without requesting
-context insertion. The append outcome is independent of execution and never
-causes a rerun. Path completion uses bounded extension-host filesystem traversal
+The extension sends the checked terminal before requesting an activating context
+append for `!!`. The agent view uses model-shell line capture and final rendering
+limits, with a source-labeled recovery file separate from the plain UI spill.
+For `!`, the extension sends the terminal without requesting a context append.
+The append outcome is independent of execution and never causes a rerun.
+Path completion uses bounded extension-host filesystem traversal
 and the selected agent's committed workdir on a cheap lane, without launching
 a shell or evaluating its wrapper.
 See [SPEC-extension-owned-shell-interaction](../../../specs/SPEC-extension-owned-shell-interaction.md).

@@ -196,6 +196,7 @@ impl LockReceipts {
             if emit(
                 tx,
                 Event::ExtPassiveContextAppendRequest(tau_proto::ExtPassiveContextAppendRequest {
+                    inference_activation: false,
                     session_id: ready.session_id.clone(),
                     agent_id: agent.clone(),
                     operation_id: operation_id.clone(),

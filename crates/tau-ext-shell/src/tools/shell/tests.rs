@@ -422,11 +422,14 @@ fn operator_capture_renders_both_audiences_from_observed_reads() {
         (Stdout, "ond\n"),
         (Stderr, "third"),
     ] {
-        assert_eq!(capture.observe(stream, text).as_deref(), Some(text));
+        assert_eq!(
+            capture.observe_bytes(stream, text.as_bytes()).as_deref(),
+            Some(text)
+        );
     }
     assert!(capture.observe_bytes(Stderr, &[0xc3]).is_none());
     assert_eq!(capture.observe_bytes(Stderr, &[0xa9]).as_deref(), Some("é"));
-    let (ui, agent) = capture.render(None);
+    let (ui, agent) = capture.render(None, "test", ShellProcessFacts::exited(0), "core-shell");
     assert_eq!(ui, "first\nsecond\nthirdé");
     assert_eq!(
         agent.expect("agent presentation").body_text(),
@@ -443,10 +446,10 @@ fn operator_capture_saves_bounded_ordered_output() {
         let partial = size == MAX_SAVED_OUTPUT_BYTES;
         let mut capture = UserCapture::new(!partial);
         let text = "é".repeat(size / 2);
-        capture.observe(Stderr, "e");
-        capture.observe(Stdout, &text);
-        capture.observe(Stderr, "z");
-        let (ui, agent) = capture.render(None);
+        capture.observe_bytes(Stderr, b"e");
+        capture.observe_bytes(Stdout, text.as_bytes());
+        capture.observe_bytes(Stderr, b"z");
+        let (ui, agent) = capture.render(None, "test", ShellProcessFacts::exited(0), "core-shell");
         assert!(ui.starts_with("eééé"), "preserve the streamed prefix");
         assert!(ui.contains(USER_OUTPUT_TRUNCATED_MARKER));
         assert!(ui.len() <= MAX_OUTPUT_BYTES);
@@ -471,11 +474,96 @@ fn operator_capture_saves_bounded_ordered_output() {
                 .into_response()
                 .expect("valid headers")
                 .render();
-            assert!(response.contains("rendered_bytes_omitted: "));
-            assert!(response.contains(&format!("full_output_path: {path}")));
+            let agent_path = response
+                .lines()
+                .find_map(|line| line.strip_prefix("full_output_path: "))
+                .expect("native spill");
+            assert_eq!(
+                std::fs::read_to_string(agent_path).expect("read agent spill"),
+                format!("err(no_nl) e\nout(no_nl) {text}\nerr(no_nl) z")
+            );
             assert_eq!(saved, format!("e{text}z"));
         }
     }
+}
+
+/// Even a native body below the final limit can overflow once its close tags
+/// are escaped in the attributed, timestamped frame. Keep a readable full
+/// spill.
+#[test]
+fn operator_capture_spills_on_frame_only_omission() {
+    let source = "</extension_output>".repeat(390);
+    let mut capture = UserCapture::new(true);
+    capture.observe_bytes(tau_proto::ShellStream::Stdout, source.as_bytes());
+    let command = "\n".repeat(1024);
+    let (_, agent) = capture.render(None, &command, ShellProcessFacts::exited(19), "core-shell");
+    let (body, omitted) = crate::user_shell_output::bounded_operator_body(
+        agent.expect("agent"),
+        &command,
+        "core-shell",
+    );
+    assert!(omitted > 0);
+    assert!(body.contains("exit_code: 19"));
+    let path = body
+        .lines()
+        .find_map(|l| l.strip_prefix("full_output_path: "))
+        .expect("readable spill");
+    assert_eq!(
+        std::fs::read_to_string(path).expect("open spill"),
+        format!("out(no_nl) {source}")
+    );
+    let envelope = tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE;
+    let framed = envelope
+        .render_attributed(&[("publisher", "core-shell".to_owned())], &body)
+        .expect("frame");
+    assert!(
+        envelope
+            .with_time(framed, tau_proto::UnixMicros::now())
+            .len()
+            <= tau_proto::MAX_TOOL_OUTPUT_FINAL_BYTES
+    );
+}
+
+/// A legal long TMPDIR path must survive clipping as one readable header.
+#[cfg(target_os = "linux")]
+#[test]
+fn operator_capture_preserves_long_spill_path() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut dir = tmp.path().to_owned();
+    while dir.as_os_str().len() < 3500 {
+        dir.push("x".repeat(180));
+    }
+    std::fs::create_dir_all(&dir).expect("long temporary directory");
+    let path = dir.join("output");
+    let source = "out line\n".repeat(2000);
+    std::fs::write(&path, &source).expect("spill");
+    let output = tau_proto::ToolOutput::new()
+        .body(&source)
+        .shell_process_facts(ShellProcessFacts::exited(0))
+        .output_retention(tau_proto::OutputRetention {
+            omission: None,
+            saved: Some(tau_proto::SavedArtifact::Available(
+                tau_proto::SavedOutput {
+                    path,
+                    retained_rendered_bytes: tau_proto::ByteCount::new(source.len() as u64),
+                    complete_rendering: true,
+                },
+            )),
+        });
+    let (body, omitted) = crate::user_shell_output::bounded_operator_body(
+        output,
+        &"\u{1b}".repeat(256),
+        "core-shell",
+    );
+    assert!(omitted > 0);
+    let path = body
+        .lines()
+        .find_map(|l| l.strip_prefix("full_output_path: "))
+        .expect("full path");
+    assert_eq!(
+        std::fs::read_to_string(path).expect("open rendered path"),
+        source
+    );
 }
 
 /// A spool path that expands past the UI budget must not crowd out the result.

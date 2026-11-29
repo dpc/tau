@@ -2329,6 +2329,11 @@ impl Harness {
                             peer_admission_bytes: None,
                         })
                     }
+                    Event::AgentPassiveContextAppended(output) if output.inference_activation => {
+                        Some(PendingMessageWakeSource::ExtensionOutput {
+                            durable_event_seq: record.seq,
+                        })
+                    }
                     event if event.message_agent_target().is_some() => {
                         tau_proto::project_message_fact(event)
                             .and_then(Result::ok)

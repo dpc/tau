@@ -1083,6 +1083,7 @@ impl Harness {
                                 path_crate_agent::AgentMessageActivationClass::IsolatedWatchNotification,
                             ..
                         } => tau_proto::ActivationKind::WatchNotification,
+                        path_crate_agent::PendingMessageWakeSource::ExtensionOutput { .. } => tau_proto::ActivationKind::Other,
                         path_crate_agent::PendingMessageWakeSource::MessageFact { .. } => {
                             tau_proto::ActivationKind::ExternalMessage
                         }

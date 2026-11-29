@@ -236,6 +236,7 @@ fn peer_review_occurrences_and_receipts_survive_hidden_branch_replay() {
 #[test]
 fn passive_context_operations_survive_cold_replay_without_activation() {
     let appended = tau_proto::AgentPassiveContextAppended {
+        inference_activation: false,
         session_id: "s1".parse().expect("session"),
         agent_id: agent_id(),
         publisher: "shell".parse().expect("publisher"),
@@ -275,6 +276,7 @@ fn passive_context_operations_survive_cold_replay_without_activation() {
 #[test]
 fn passive_context_retry_matches_previous_presentation() {
     let historical = tau_proto::AgentPassiveContextAppended {
+        inference_activation: false,
         session_id: "s1".parse().expect("session"),
         agent_id: agent_id(),
         publisher: "shell".parse().expect("publisher"),

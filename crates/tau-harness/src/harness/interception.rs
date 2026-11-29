@@ -1448,6 +1448,16 @@ fn preserve_internal_prompt_content(original: &Event, replacement: &mut Event) {
 
 fn protected_prompt_fields_were_modified(original: &Event, replacement: &Event) -> bool {
     match (original, replacement) {
+        (
+            Event::ExtPassiveContextAppendRequest(original),
+            Event::ExtPassiveContextAppendRequest(replacement),
+        ) => {
+            original.inference_activation != replacement.inference_activation
+                || (original.inference_activation
+                    && (original.agent_id != replacement.agent_id
+                        || original.session_id != replacement.session_id
+                        || original.operation_id != replacement.operation_id))
+        }
         (Event::AgentPromptSubmitted(original), Event::AgentPromptSubmitted(replacement)) => {
             original.agent_id != replacement.agent_id
                 || original.inference_activation != replacement.inference_activation

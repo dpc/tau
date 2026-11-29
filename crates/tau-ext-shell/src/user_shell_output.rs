@@ -52,7 +52,7 @@ impl UserShellOutput {
         })
     }
 
-    /// Send UI completion first, then independently request passive context.
+    /// Send UI completion first, then independently request attributed context.
     /// Output failure never reschedules the command.
     pub(crate) fn finish(
         &self,
@@ -83,9 +83,10 @@ impl UserShellOutput {
                 .expect("user command registry")
                 .pending_context
                 .insert(self.operation_id(), self.context.clone());
-            let body = passive_shell_body(finished, agent_output);
+            let body = operator_shell_body(finished, agent_output, self.target.instance.as_str());
             output.send_wire_checked(HarnessInputMessage::emit_with_persist(
                 Event::ExtPassiveContextAppendRequest(tau_proto::ExtPassiveContextAppendRequest {
+                    inference_activation: true,
                     session_id: self.context.session_id.clone(),
                     agent_id,
                     operation_id: self.operation_id(),
@@ -119,9 +120,10 @@ impl UserShellOutput {
 
 /// Keep process facts and escaped command metadata inside the registered
 /// passive envelope.
-fn passive_shell_body(
+fn operator_shell_body(
     finished: tau_proto::ShellCommandFinished,
     agent_output: Option<tau_proto::ToolOutput>,
+    publisher: &str,
 ) -> String {
     let output = agent_output.unwrap_or_else(|| {
         let facts = if finished.cancelled {
@@ -133,30 +135,69 @@ fn passive_shell_body(
             .body(finished.output)
             .shell_process_facts(facts)
     });
-    let mut response = output
-        .custom_header("command", finished.command)
-        .into_response()
-        .expect("valid operator shell result");
-    let body = response.render();
-    if body.len() <= tau_proto::PASSIVE_CONTEXT_BODY_LIMIT {
-        return body;
+    bounded_operator_body(output, &finished.command, publisher).0
+}
+
+/// Use the native final capture, allowing for the actual attributed envelope,
+/// timestamp, and closing-delimiter escaping that surround this result.
+pub(crate) fn bounded_operator_body(
+    output: tau_proto::ToolOutput,
+    command: &str,
+    publisher: &str,
+) -> (String, u64) {
+    let mut output = output.custom_header("command", header_preview(command));
+    let mut headers = tau_proto::ToolResponse {
+        raw: tau_proto::CborValue::Null,
+        headers: output.headers(),
+        body: String::new(),
+    };
+    let mut header_size = projected_size(&headers.render(), publisher);
+    // The path is indivisible. Prefer the whole path to a larger visible body;
+    // if even the metadata cannot fit, never advertise a partial filename.
+    if header_size + 256 > tau_proto::MAX_TOOL_OUTPUT_FINAL_BYTES
+        && let Some(mut retention) = output.retention().cloned()
+    {
+        retention.saved = Some(tau_proto::SavedArtifact::Unavailable);
+        output = output.output_retention(retention);
+        headers.headers = output.headers();
+        header_size = projected_size(&headers.render(), publisher);
     }
-    // Escaping can expand a 32 KiB command past the passive append budget.
-    let command = &mut response
-        .headers
-        .iter_mut()
-        .find(|h| h.key == "command")
-        .expect("command header")
-        .value;
-    command.truncate(command.floor_char_boundary(1024));
-    command.push_str(" [command truncated]");
-    let mut body = response.render();
-    if body.len() > tau_proto::PASSIVE_CONTEXT_BODY_LIMIT {
-        const MARKER: &str = "\n[output truncated]";
-        body.truncate(
-            body.floor_char_boundary(tau_proto::PASSIVE_CONTEXT_BODY_LIMIT - MARKER.len()),
-        );
-        body.push_str(MARKER);
+    let mut budget = tau_proto::MAX_TOOL_OUTPUT_FINAL_BYTES.saturating_sub(header_size + 2);
+    loop {
+        let mut sink = tau_proto::BoundedToolOutput::with_limit(budget);
+        tau_proto::write_provider_tool_body_text(output.body_text(), &mut sink)
+            .expect("bounded body sink");
+        let (body, omitted) = sink.finish();
+        headers.body = body;
+        let rendered = headers.render();
+        let size = projected_size(&rendered, publisher);
+        if size <= tau_proto::MAX_TOOL_OUTPUT_FINAL_BYTES {
+            return (rendered, omitted);
+        }
+        budget = budget.saturating_sub(size - tau_proto::MAX_TOOL_OUTPUT_FINAL_BYTES);
     }
-    body
+}
+
+/// Count the same timestamp, source framing, and untrusted-close escaping as
+/// the recipient.
+fn projected_size(rendered: &str, publisher: &str) -> usize {
+    let family = tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE;
+    let frame = family
+        .render_attributed(&[("publisher", publisher.to_owned())], rendered)
+        .expect("registered publisher");
+    tau_proto::project_untrusted_context_text(
+        &family.with_time(frame, tau_proto::UnixMicros::new(1)),
+    )
+    .len()
+}
+
+/// Bound producer-supplied header previews before escaping and reserving all
+/// metadata.
+pub(crate) fn header_preview(text: &str) -> String {
+    const LIMIT: usize = 256;
+    if text.len() <= LIMIT {
+        text.to_owned()
+    } else {
+        format!("{} [truncated]", &text[..text.floor_char_boundary(LIMIT)])
+    }
 }

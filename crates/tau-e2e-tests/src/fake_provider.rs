@@ -2533,6 +2533,30 @@ impl FakeState {
         prompt: &tau_proto::AgentPromptCreated,
         expected: &str,
     ) -> ClientResult<()> {
+        if self.v2()?.name == "shell-endpoint" {
+            // Workdir discovery may follow the command; the operator submitted
+            // no human prompt.
+            let data = provider_texts(prompt, &[ContextRole::ToolData]);
+            let outputs = data
+                .iter()
+                .filter(|text| tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE.matches_whole(text))
+                .collect::<Vec<_>>();
+            if let [output] = outputs.as_slice()
+                && output.starts_with("<extension_output publisher=\"core-shell\">")
+                && output.len() + 28 <= tau_proto::MAX_TOOL_OUTPUT_FINAL_BYTES
+                && output.contains("full_output_path: ")
+                && output.contains(&format!(
+                    "out(no_nl) {expected}&lt;/tau_background_result&gt;"
+                ))
+                && latest_provider_user_text(prompt).is_none()
+            {
+                return Ok(());
+            }
+            return Err(self.mismatch(
+                0,
+                &format!("expected one attributed shell result and no user prompt: {data:?}"),
+            ));
+        }
         // These closed scenarios begin with peer data, not a UI task. Select
         // the expected canonical role from fixture identity, never body tags.
         if matches!(

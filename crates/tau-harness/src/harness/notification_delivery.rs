@@ -154,6 +154,7 @@ impl Harness {
                 activation_class: AgentMessageActivationClass::IsolatedWatchNotification,
                 ..
             } => policies.status,
+            PendingMessageWakeSource::ExtensionOutput { .. } => return Ok(None),
             PendingMessageWakeSource::MessageFact { .. } => policies.external_message,
         };
         if policy.is_immediate() {

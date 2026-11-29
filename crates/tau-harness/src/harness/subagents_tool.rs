@@ -1064,6 +1064,7 @@ impl Harness {
                         WaitActivationSource::WatchNotification
                     }
                 },
+                PendingMessageWakeSource::ExtensionOutput { .. } => WaitActivationSource::Other,
                 PendingMessageWakeSource::MessageFact { .. } => {
                     WaitActivationSource::ExternalMessage
                 }

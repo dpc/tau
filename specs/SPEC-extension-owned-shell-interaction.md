@@ -42,8 +42,9 @@ automatically resends execution. A later valid terminal may resolve an
 unconfirmed operation. Running-state queries recover only still-active work,
 not a durable execution ledger.
 Before publishing acceptance or scheduling effects, the extension acquires a
-generic [activity lease](SPEC-extension-activity-leases.md). It releases after
-the `!` terminal or after `!!` passive-context settlement, including failure.
+generic [activity lease](SPEC-extension-activity-leases.md). For `!`, it releases
+the lease after publishing the terminal. For `!!`, it waits for the append
+outcome, whether the append commits or fails.
 Quiet work therefore prevents idle shutdown without restoring shell awareness
 to the harness. Acquisition failure never runs the command.
 Running recovery emits separately scoped command rows followed by a content-free
@@ -57,12 +58,17 @@ For both forms, the UI shows the invocation above plain shell output in observed
 read order. It shows the running or exit status on its own line below the output.
 Only `!!` carries the `[agent_visible]` marker.
 
-After finishing `!!`, the extension publishes its terminal observation, then
+After `!!` finishes, the extension publishes its terminal observation, then
 requests one bounded, attributed append to the captured agent under
-[SPEC-passive-extension-context](SPEC-passive-extension-context.md). The append
-uses process headers and source-labeled `out`/`err` lines. The extension owns
-the request even if the initiating UI disconnects; observing UIs do not append.
-`!` displays feedback without adding agent context. Neither form starts inference.
+[SPEC-passive-extension-context](SPEC-passive-extension-context.md). The extension
+opts the append into activation and owns the request even if the initiating UI
+disconnects. Observing UIs do not append.
+
+The agent view uses the `shell_command` native output limits, process headers,
+source-labeled `out`/`err` lines, and saved-output format. The complete attributed
+frame fits the final output allowance. The source-labeled spill is separate
+from the plain UI spill. `!` displays feedback without adding context or starting
+inference.
 
 OS effects, transient terminal delivery, and transcript commit are not atomic.
 Interception can drop the terminal independently of the append. A failed append

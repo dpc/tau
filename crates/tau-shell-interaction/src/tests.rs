@@ -221,6 +221,7 @@ fn passive_output_is_retained_until_real_terminal_and_always_in_history() {
             .execute("!!remote printf ok", Some(agent))
             .expect("execute");
         let appended = Event::AgentPassiveContextAppended(tau_proto::AgentPassiveContextAppended {
+            inference_activation: false,
             session_id: request.context.session_id.clone(),
             agent_id: request.context.agent_id.clone().expect("agent"),
             publisher: target.instance.clone(),

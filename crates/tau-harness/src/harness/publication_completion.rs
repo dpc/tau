@@ -3258,6 +3258,23 @@ impl Harness {
             agent.identity.originator = tau_proto::PromptOriginator::User;
             agent.identity.source_connection = None;
         }
+        if let Event::AgentPassiveContextAppended(output) = event
+            && output.inference_activation
+            && let Some(outcome) = append_outcome
+            && let Some(cid) =
+                self.runtime_agent_id_for_target_agent(Some(output.agent_id.as_str()))
+        {
+            self.activate_committed_fact(
+                &cid,
+                outcome,
+                event,
+                received_at.unwrap_or_else(Instant::now),
+                path_crate_agent::PendingMessageWakeSource::ExtensionOutput {
+                    durable_event_seq: outcome.seq,
+                },
+                tau_proto::ActivationKind::Other,
+            );
+        }
         self.react_to_committed_tool_terminal(source, event, append_outcome);
         if let Event::ToolOutputUpdated(update) = event {
             if let Some(outcome) = append_outcome {

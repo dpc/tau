@@ -42,12 +42,7 @@ impl ToolFinalOutput {
     #[must_use]
     pub fn capture_native(value: &CborValue, status: crate::ProviderToolResultStatus<'_>) -> Self {
         if let crate::ProviderToolResultStatus::Cancelled { reason } = status {
-            let mut output = BoundedToolOutput {
-                prefix: String::new(),
-                tail: String::new(),
-                total: 0,
-                prefix_closed: false,
-            };
+            let mut output = BoundedToolOutput::with_limit(MAX_TOOL_OUTPUT_FINAL_BYTES);
             crate::context::write_cancelled_tool_output(value, reason, &mut output)
                 .expect("bounded output sink cannot reject canonical text");
             let (text, omitted_bytes) = output.finish();
@@ -72,12 +67,7 @@ impl ToolFinalOutput {
             crate::ProviderToolResultStatus::Cancelled { .. } => ToolCompletionOutcome::Cancelled,
         };
         let output = if let crate::ProviderToolResultStatus::Cancelled { reason } = status {
-            let mut output = BoundedToolOutput {
-                prefix: String::new(),
-                tail: String::new(),
-                total: 0,
-                prefix_closed: false,
-            };
+            let mut output = BoundedToolOutput::with_limit(MAX_TOOL_OUTPUT_FINAL_BYTES);
             if matches!(value, CborValue::Null) {
                 use std::fmt::Write as _;
                 output.write_str("reason: ").expect("bounded sink");
@@ -208,6 +198,8 @@ impl ToolOutputUpdate {
 /// Canonically rendered final text with a bounded prefix and recent
 /// diagnostics. Omissions describe rendered UTF-8 bytes, not raw process bytes.
 pub struct BoundedToolOutput {
+    /// Per-side byte allowance, reserving room for omission diagnostics.
+    part: usize,
     /// Retained text, excluding the gap marker.
     prefix: String,
     /// Most recent rendered bytes following the prefix.
@@ -222,15 +214,22 @@ impl BoundedToolOutput {
     /// Render a native result without allocating its complete textual form.
     #[must_use]
     pub fn render(value: &CborValue, status: crate::ProviderToolResultStatus<'_>) -> Self {
-        let mut output = Self {
+        let mut output = Self::with_limit(MAX_TOOL_OUTPUT_FINAL_BYTES);
+        crate::write_provider_tool_result_text(value, status, &mut output)
+            .expect("bounded output sink cannot reject canonical text");
+        output
+    }
+
+    /// Create a final-output sink with room reserved for an outer context
+    /// frame.
+    pub fn with_limit(bytes: usize) -> Self {
+        Self {
+            part: bytes.min(MAX_TOOL_OUTPUT_FINAL_BYTES).saturating_sub(128) / 2,
             prefix: String::new(),
             tail: String::new(),
             total: 0,
             prefix_closed: false,
-        };
-        crate::write_provider_tool_result_text(value, status, &mut output)
-            .expect("bounded output sink cannot reject canonical text");
-        output
+        }
     }
 
     /// Return the bounded text and the count of omitted rendered bytes.
@@ -254,7 +253,7 @@ impl BoundedToolOutput {
 impl std::fmt::Write for BoundedToolOutput {
     fn write_str(&mut self, text: &str) -> std::fmt::Result {
         // Leave room for the gap marker inside the final allowance.
-        let part = (MAX_TOOL_OUTPUT_FINAL_BYTES - 128) / 2;
+        let part = self.part;
         self.total = self.total.saturating_add(text.len());
         let mut prefix_end = if self.prefix_closed {
             0

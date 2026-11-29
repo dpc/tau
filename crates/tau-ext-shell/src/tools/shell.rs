@@ -2940,6 +2940,13 @@ pub(crate) struct CommandDetails {
 }
 
 pub(crate) fn command_details_value(details: CommandDetails) -> CborValue {
+    command_details_output(details)
+        .into_cbor()
+        .expect("valid command output")
+}
+
+/// Build the same native presentation for tool and operator command results.
+fn command_details_output(details: CommandDetails) -> tau_proto::ToolOutput {
     let CommandDetails {
         status,
         signal,
@@ -2984,5 +2991,5 @@ pub(crate) fn command_details_value(details: CommandDetails) -> CborValue {
     if let Some(duration_seconds) = duration_seconds {
         result = result.duration(path_std_time::Duration::from_secs(duration_seconds));
     }
-    result.into_cbor().expect("valid command output")
+    result
 }

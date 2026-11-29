@@ -303,6 +303,11 @@ pub(crate) enum PendingMessageWakeSource {
         /// Peer body weight retained until checkpoint or lifecycle cleanup.
         peer_admission_bytes: Option<usize>,
     },
+    /// Explicitly activating attributed extension output.
+    ExtensionOutput {
+        /// Sequence of the unique append in the target journal.
+        durable_event_seq: tau_core::PersistedAgentEventSeq,
+    },
     /// Canonical external-message fact activation.
     MessageFact {
         /// Sequence of the canonical raw fact in the owning agent log.
@@ -320,6 +325,7 @@ impl PendingMessageWakeSource {
             Self::AgentMessageReceived {
                 durable_event_seq, ..
             }
+            | Self::ExtensionOutput { durable_event_seq }
             | Self::MessageFact {
                 durable_event_seq, ..
             }
@@ -335,7 +341,7 @@ impl PendingMessageWakeSource {
             Self::AgentMessageReceived {
                 activation_class, ..
             } => *activation_class,
-            Self::MessageFact { .. } | Self::ToolOutput { .. } => {
+            Self::ExtensionOutput { .. } | Self::MessageFact { .. } | Self::ToolOutput { .. } => {
                 AgentMessageActivationClass::OrdinaryAgentInput
             }
         }
@@ -348,7 +354,9 @@ impl PendingMessageWakeSource {
                 peer_admission_bytes,
                 ..
             } => *peer_admission_bytes,
-            Self::MessageFact { .. } | Self::ToolOutput { .. } => None,
+            Self::ExtensionOutput { .. } | Self::MessageFact { .. } | Self::ToolOutput { .. } => {
+                None
+            }
         }
     }
 }

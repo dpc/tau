@@ -1094,8 +1094,8 @@ intent.
 
 ## Extension-owned shell interaction
 
-Use `!!instance command` to append completed output passively to the selected
-agent, or `!instance command` for no model context. The instance is mandatory.
+Use `!!instance command` to deliver completed output and wake the selected
+agent, or `!instance command` for UI feedback only. The instance is mandatory.
 The UI discovers extension capabilities and process nonces, then sends exactly
 one addressed request. Acceptance timeout means unconfirmed outcome, not a
 safe-to-retry failure.
@@ -1114,12 +1114,12 @@ retires an opaque operation ID, and disconnect clears all owner holds. These
 events never enter semantic replay. Holds prevent idle shutdown only and have no
 expiry. See [SPEC-extension-activity-leases](../specs/SPEC-extension-activity-leases.md).
 
-For `!!`, the extension submits `extension.passive_context_append_request` after its
-terminal observation. The harness publishes `agent.passive_context_appended`
-and an `extension.passive_context_append_result` reporting actual commit or failure.
-The append preserves attributed output without activating inference. OS effects,
-terminal delivery, and append commit are not atomic. `!` shows feedback without
-adding agent context; it still uses ordinary event and debug transport.
+For `!!`, the extension submits `extension.passive_context_append_request` after
+its terminal observation and opts the append into activation. Appends are
+passive by default. The harness publishes `agent.passive_context_appended` and
+reports commit or failure through `extension.passive_context_append_result`.
+OS effects, terminal delivery, and append commit are not atomic. `!` shows
+feedback without adding agent context and uses ordinary event and debug transport.
 
 Old `shell.command_progress`, `shell.command_finished`, and their `_reported`
 forms remain decodable, but live intake rejects them. Old completed journal

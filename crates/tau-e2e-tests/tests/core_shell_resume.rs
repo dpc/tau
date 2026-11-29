@@ -119,23 +119,22 @@ fn core_shell_incremental_output_drives_model_cancellation()
     Ok(())
 }
 
-/// The production shell endpoint and generic bus commit one passive result for
-/// two observing UIs, without provider activation or semantic custom records.
+/// The production shell endpoint and generic bus commit one result for two
+/// observing UIs and deliver that ToolData to a provider exactly once.
 #[test]
-fn core_shell_endpoint_passive_output_is_durable_and_nonactivating()
--> Result<(), Box<dyn std::error::Error>> {
+fn core_shell_endpoint_output_activates_exactly_once() -> Result<(), Box<dyn std::error::Error>> {
     let scenario = ScenarioV2::new(
         "shell-endpoint",
         vec![ScenarioLaneV2 {
-            ctx_id: "unused-provider-lane".to_owned(),
+            ctx_id: "core-shell-lane".to_owned(),
             actions: vec![ScenarioActionV2::Text {
-                user_text: "must not activate".to_owned(),
-                response: "unexpected".to_owned(),
+                user_text: "endpoint-completed".to_owned(),
+                response: "received shell result".to_owned(),
             }],
         }],
     );
     let fixture = DeterministicFixture::new_core_shell(
-        "core_shell_endpoint_passive",
+        "core_shell_endpoint_activating",
         &scenario,
         FAKE_PROVIDER,
     )?;
@@ -144,6 +143,7 @@ fn core_shell_endpoint_passive_output_is_durable_and_nonactivating()
     let selectors = [
         tau_shell_interaction::REPLY_EVENT.parse()?,
         tau_proto::EventName::AGENT_PASSIVE_CONTEXT_APPENDED,
+        tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
     ];
     let mut peer = connect_ui_with_selectors(&socket, &selectors)?;
     create_agent_without_prompt(&mut peer)?;
@@ -192,8 +192,21 @@ fn core_shell_endpoint_passive_output_is_durable_and_nonactivating()
             assert!(finished, "terminal must precede append");
             assert_eq!(append.agent_id, agent);
             assert_eq!(append.publisher.as_str(), "core-shell");
-            assert!(append.text.contains("exit_code: 0"));
+            assert!(append.inference_activation);
+            assert!(append.text.contains("exit_code: 7"));
             assert!(append.text.contains("out(no_nl) endpoint-completed"));
+            let path = append
+                .text
+                .lines()
+                .find_map(|line| line.strip_prefix("full_output_path: "))
+                .expect("projected output must spill");
+            assert_eq!(
+                std::fs::read_to_string(path)?,
+                format!(
+                    "out(no_nl) endpoint-completed{}",
+                    "</tau_background_result>".repeat(310)
+                )
+            );
             break;
         }
         for request in update.requests {
@@ -205,7 +218,10 @@ fn core_shell_endpoint_passive_output_is_durable_and_nonactivating()
                 .any(|endpoint| endpoint.target.instance.as_str() == "core-shell")
         {
             let request = client.execute(
-                "!!core-shell printf endpoint-completed",
+                &format!(
+                    "!!core-shell printf %s 'endpoint-completed{}'; exit 7",
+                    "</tau_background_result>".repeat(310)
+                ),
                 Some(agent.clone()),
             )?;
             peer.send(&tau_shell_interaction::request_message(&request))?;
@@ -228,6 +244,16 @@ fn core_shell_endpoint_passive_output_is_durable_and_nonactivating()
             delivery.event.as_ref(),
             Event::AgentPassiveContextAppended(_)
         ) {
+            break;
+        }
+    }
+    loop {
+        let delivery = recv_shell_delivery(&mut peer, deadline)?;
+        if let Event::ProviderResponseFinished(response) = delivery.event.as_ref() {
+            assert_eq!(
+                assistant_text(&response.output_items),
+                "received shell result"
+            );
             break;
         }
     }
@@ -339,11 +365,19 @@ fn core_shell_endpoint_passive_output_is_durable_and_nonactivating()
     assert!(!snapshot.agent_events.iter().any(|record| matches!(
         record.event,
         Event::ExtensionEvent(_)
-            | Event::ProviderPromptSubmitted(_)
             | Event::AgentPromptSubmitted(_)
             | Event::UiShellCommand(_)
             | Event::ShellCommandFinished(_)
     )));
+    assert_eq!(
+        snapshot
+            .agent_events
+            .iter()
+            .filter(|record| matches!(record.event, Event::AgentPromptStarted(_)))
+            .count(),
+        1
+    );
+    fixture.assert_consumed()?;
     Ok(())
 }
 

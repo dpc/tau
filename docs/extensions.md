@@ -484,9 +484,9 @@ User shell commands require `!instance command` or `!!instance command`; no
 default executor is inferred. The configured extension owns execution,
 cancellation, discovery, and running snapshots via transient opaque custom
 events. Both shortcuts show output in the UI. After `!!` finishes, the extension
-also requests a passive, attributed append to agent context. Neither shortcut
-starts inference. If the UI loses the acceptance reply, the outcome remains
-unconfirmed and the UI does not retry execution.
+also requests an attributed context append and opts it into activation. The
+committed append wakes the selected agent. If the UI loses the acceptance reply,
+the outcome remains unconfirmed and the UI does not retry execution.
 
 Configured extensions can hold generic background activity with
 `extension.activity_lease_request` (`acquire`/`release`) and observe the live,
@@ -499,8 +499,9 @@ idle shutdown, not explicit shutdown or crashes. Disconnect clears them; UI
 detach does not. There is no expiry or heartbeat, so an unreleased hold can keep
 the session alive indefinitely. See
 [the activity ownership contract](../specs/SPEC-extension-activity-leases.md).
-User shell execution acquires before acceptance and releases after terminal and
-any passive-context outcome; the harness never interprets the command.
+The shell extension acquires the lease before accepting the command. For `!`,
+it releases the lease after publishing the terminal; for `!!`, it waits for the
+append outcome. The harness does not interpret the command.
 
 `Path` and `PathFuzzy` completion use extension-host filesystem enumeration at
 the instance's remembered cwd, not local terminal paths or the namespace of an

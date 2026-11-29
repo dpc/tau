@@ -1,4 +1,5 @@
-//! Generic extension-owned, non-activating transcript appends.
+//! Generic extension-owned transcript appends, passive unless explicitly
+//! activated.
 
 use std::borrow::Cow;
 
@@ -9,14 +10,17 @@ use crate::{AgentId, ExtensionName, SessionId};
 /// Maximum UTF-8 body size accepted by the passive append API.
 pub const PASSIVE_CONTEXT_BODY_LIMIT: usize = 64 * 1024;
 
-/// Request to append attributed output without scheduling inference.
+/// Request to append attributed output, optionally waking the recipient.
 ///
 /// The configured publisher owns operation IDs within each agent. Retrying the
-/// same ID and body is idempotent, including after harness restart; reusing it
-/// with different content fails. This facility never executes the operation
-/// that produced the output.
+/// same ID, body and activation choice is idempotent, including after harness
+/// restart; reusing it with different content fails. This facility never
+/// executes the operation that produced the output.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExtPassiveContextAppendRequest {
+    /// Explicitly request a turn when this new output commits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inference_activation: bool,
     /// Bound harness session expected by the caller.
     pub session_id: SessionId,
     /// Loaded transcript receiving the output.
@@ -27,12 +31,16 @@ pub struct ExtPassiveContextAppendRequest {
     pub body: String,
 }
 
-/// Canonical, attributed passive output accepted into an agent journal.
+/// Canonical, attributed extension output accepted into an agent journal.
 ///
 /// The harness stamps publisher identity and renders the shared output
-/// envelope. This fact never creates an inference activation obligation.
+/// envelope. Only an explicitly activating fact creates a wake obligation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentPassiveContextAppended {
+    /// Whether this occurrence owes an inference. Historical appends are
+    /// passive.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inference_activation: bool,
     /// Session that admitted the append.
     pub session_id: SessionId,
     /// Transcript receiving the output.

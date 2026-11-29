@@ -533,6 +533,27 @@ pub fn format_envelope_time(time: crate::UnixMicros) -> Option<String> {
     Some(format!("{timestamp:.0}"))
 }
 
+/// Protect internal close tokens in untrusted provider-facing material.
+pub fn escape_internal_closes(body: &str) -> Cow<'_, str> {
+    let mut escaped = crate::TAU_INTERNAL_PAYLOAD_ENVELOPE.escape_body(body);
+    for family in crate::SEMANTIC_PAYLOAD_ENVELOPES {
+        if escaped.contains(family.exact_close) {
+            escaped = Cow::Owned(escaped.replace(family.exact_close, family.visible_close));
+        }
+    }
+    escaped
+}
+
+/// Project untrusted generic context text before applying source-specific
+/// framing. Output budgeting and prompt assembly must account for the same
+/// visible escapes.
+pub fn project_untrusted_context_text(body: &str) -> Cow<'_, str> {
+    match TAU_BACKGROUND_RESULT_PAYLOAD_ENVELOPE.escape_body(body) {
+        Cow::Borrowed(body) => escape_internal_closes(body),
+        Cow::Owned(body) => Cow::Owned(escape_internal_closes(&body).into_owned()),
+    }
+}
+
 /// Why a registered attributed envelope could not be rendered.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PayloadEnvelopeRenderError {

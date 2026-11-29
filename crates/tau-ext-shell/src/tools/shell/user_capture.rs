@@ -2,9 +2,12 @@
 
 use tau_proto::{OutputOmission, ShellStream, ToolOutput, UiShellCommand};
 
-use super::output_stream::PendingOutput;
-use super::{MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, MAX_SAVED_OUTPUT_BYTES, UserProgressBudget};
+use super::{
+    CapturedOutput, CommandDetails, MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, MAX_SAVED_OUTPUT_BYTES,
+    OutputStream, UserProgressBudget, command_details_output,
+};
 use crate::Output;
+use crate::user_shell_output::bounded_operator_body;
 
 #[derive(Default)]
 pub(super) struct UserCapture {
@@ -21,14 +24,14 @@ pub(super) struct UserCapture {
     /// Live endpoint progress has its own bounded budget.
     progress: UserProgressBudget,
     /// Source-labeled tail, only for commands addressed to an agent.
-    labeled: Option<PendingOutput>,
+    labeled: Option<CapturedOutput>,
 }
 
 impl UserCapture {
     /// Start capturing shell output for the selected audience.
     pub(super) fn new(include_in_context: bool) -> Self {
         Self {
-            labeled: include_in_context.then(PendingOutput::default),
+            labeled: include_in_context.then(CapturedOutput::default),
             ..Self::default()
         }
     }
@@ -36,14 +39,23 @@ impl UserCapture {
     /// Decode each pipe separately; present complete characters in observation
     /// order.
     pub(super) fn observe_bytes(&mut self, stream: ShellStream, bytes: &[u8]) -> Option<String> {
+        if let Some(capture) = &mut self.labeled {
+            capture.push_bytes(
+                match stream {
+                    ShellStream::Stdout => OutputStream::Stdout,
+                    ShellStream::Stderr => OutputStream::Stderr,
+                },
+                bytes,
+            );
+        }
         let index = usize::from(stream == ShellStream::Stderr);
         let text = super::output_stream::decode_chunk(&mut self.carry[index], bytes);
-        self.observe(stream, &text)
+        self.observe_ui(&text)
     }
 
     /// Feed the UI, optional agent capture, and bounded live progress from one
     /// observation.
-    pub(super) fn observe(&mut self, stream: ShellStream, chunk: &str) -> Option<String> {
+    fn observe_ui(&mut self, chunk: &str) -> Option<String> {
         if chunk.is_empty() {
             return None;
         }
@@ -63,9 +75,6 @@ impl UserCapture {
             .newlines
             .saturating_add(chunk.bytes().filter(|&b| b == b'\n').count());
         self.ends_with_lf = chunk.ends_with('\n');
-        if let Some(labeled) = &mut self.labeled {
-            labeled.push(stream == ShellStream::Stderr, chunk);
-        }
         self.progress.chunk(chunk)
     }
 
@@ -78,31 +87,31 @@ impl UserCapture {
         facts: tau_proto::ShellProcessFacts,
         tx: &Output,
     ) {
-        let (ui, agent) = self.render(note);
+        let publisher = tx
+            .user_shell
+            .as_ref()
+            .map_or("", |scope| scope.target.instance.as_str());
+        let (ui, agent) = self.render(note, &cmd.command, facts, publisher);
         let cancelled = matches!(
             facts.reason(),
             tau_proto::ShellTerminationReason::Canceled
                 | tau_proto::ShellTerminationReason::Timeout
         );
-        super::publish_user_shell_finished(
-            cmd,
-            ui,
-            agent.map(|a| a.shell_process_facts(facts)),
-            facts.exit_code(),
-            cancelled,
-            tx,
-        );
+        super::publish_user_shell_finished(cmd, ui, agent, facts.exit_code(), cancelled, tx);
     }
 
-    /// Build both bounded presentations, sharing one raw recovery artifact if
-    /// needed.
-    pub(super) fn render(mut self, note: Option<String>) -> (String, Option<ToolOutput>) {
-        for (i, stream) in [ShellStream::Stdout, ShellStream::Stderr]
-            .into_iter()
-            .enumerate()
-        {
+    /// Render the plain UI view and the independently bounded native model
+    /// view.
+    pub(super) fn render(
+        mut self,
+        note: Option<String>,
+        command: &str,
+        facts: tau_proto::ShellProcessFacts,
+        publisher: &str,
+    ) -> (String, Option<ToolOutput>) {
+        for i in 0..self.carry.len() {
             if !self.carry[i].is_empty() {
-                self.observe(stream, "�");
+                self.observe_ui("�");
             }
         }
         let lines = self
@@ -113,15 +122,7 @@ impl UserCapture {
             .saturating_add(note.as_ref().map_or(0, |n| n.len() + 1))
             > MAX_OUTPUT_BYTES
             || MAX_OUTPUT_LINES < lines;
-        let agent = self.labeled.take().map(|mut labeled| {
-            labeled.finish_lines();
-            let (text, omitted) = labeled.take(tau_proto::MAX_TOOL_OUTPUT_CHUNK_BYTES);
-            let output = ToolOutput::new().body(text.strip_prefix('\n').unwrap_or(&text));
-            (output, omitted)
-        });
-        let agent_omitted = agent.as_ref().map_or(0, |(_, omitted)| *omitted);
-        // Both audiences recover the same unlabelled, observed-order artifact.
-        let retention = (ui_clipped || agent_omitted != 0).then(|| {
+        let retention = ui_clipped.then(|| {
             crate::shell_output_spool::retention(
                 &self.raw,
                 self.bytes > self.raw.len(),
@@ -130,28 +131,38 @@ impl UserCapture {
                 }),
             )
         });
-        let ui = self.render_ui(
-            lines,
-            note.as_deref(),
-            retention.as_ref().filter(|_| ui_clipped),
-        );
-        let agent = agent.map(|(output, omitted)| {
-            let output = if let Some(note) = note {
-                output.custom_header("detail", note)
-            } else {
-                output
-            };
-            if omitted != 0 {
-                let mut retention = retention.expect("omitted output has retention");
-                retention.omission = Some(OutputOmission {
-                    rendered_bytes_omitted: Some(tau_proto::ByteCount::new(omitted)),
-                });
-                output
-                    .custom_header("saved_output_format", "plain output in read order")
-                    .output_retention(retention)
-            } else {
-                output
+        let ui = self.render_ui(lines, note.as_deref(), retention.as_ref());
+        let agent = self.labeled.take().map(|mut capture| {
+            capture.finish();
+            let native = capture.truncate();
+            let mut output = command_details_output(CommandDetails {
+                status: facts.exit_code(),
+                signal: facts.signal(),
+                duration_seconds: None,
+                termination_reason: facts.reason(),
+                total_lines: native.was_truncated.then_some(native.total_lines),
+                total_bytes: native.was_truncated.then_some(native.total_bytes),
+                output: native.content,
+                truncated: native.was_truncated,
+                valid_utf8: !capture.stdout.had_invalid_utf8 && !capture.stderr.had_invalid_utf8,
+                saved_output: None,
+            });
+            if let Some(note) = note {
+                output =
+                    output.custom_header("detail", crate::user_shell_output::header_preview(&note));
             }
+            if native.was_truncated
+                || bounded_operator_body(output.clone(), command, publisher).1 != 0
+            {
+                output = output.output_retention(crate::shell_output_spool::retention(
+                    &capture.saved_output,
+                    capture.saved_output_incomplete,
+                    native.was_truncated.then_some(OutputOmission {
+                        rendered_bytes_omitted: None,
+                    }),
+                ));
+            }
+            output
         });
         (ui, agent)
     }

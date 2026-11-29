@@ -30,8 +30,8 @@ rendered header to contain a bare key. Import accepts that key, a plain URI, or
 a Markdown autolink through shared `BlobReference` deserialization.
 
 User-endpoint tests distinguish execution intent from live authenticated activity
-acquisition acknowledgement, verify no pre-ACK effects and sticky cancellation,
-and keep the hold through passive-context settlement. Harness lifecycle tests
+acquisition acknowledgement. They check that effects wait for acknowledgement,
+cancellation stays sticky, and the hold lasts through context settlement. Harness lifecycle tests
 cover ownership, idempotency, interception, UI detach, disconnect, and idle-only
 shutdown inhibition.
 
@@ -99,8 +99,9 @@ shared-fragment coalescing/lifecycle, and the cold-resume prompt oracle.
 User-shell producers emit opaque `shellux.reply` events rather than first-party
 `_reported` frames. Generic harness tests cover immutable publisher identity,
 agent-scoped debug suppression, and passive append commit/failure and replay.
-The production endpoint E2E covers two observing UIs, duplicate intent, one durable
-passive append, and no provider activation.
+The production endpoint E2E test submits duplicate intent with two UIs observing.
+It checks for one durable activating append and one provider response to the
+resulting `ToolData`.
 Schema coverage keeps `shell_command` limited to its current `workdir` spelling;
 Blob coverage drives fake correlated export and import RPC responses, proves
 original-byte equality and private imported-file permissions, asserts

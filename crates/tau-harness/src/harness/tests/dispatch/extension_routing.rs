@@ -18,6 +18,7 @@ fn passive_context_append_is_attributed_idempotent_and_nonactivating() {
     let cid = ensure_test_user_agent(&mut h);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
     let mut request = tau_proto::ExtPassiveContextAppendRequest {
+        inference_activation: false,
         session_id: h.session_runtime.current_session_id.clone(),
         agent_id: agent_id.clone(),
         operation_id: "output-1".to_owned(),
@@ -72,6 +73,9 @@ fn passive_context_append_is_attributed_idempotent_and_nonactivating() {
     for tree in [live, &cold] {
         let original = facts[0];
         assert_eq!(tree.passive_context_matches(original), Some(true));
+        let mut changed_policy = original.clone();
+        changed_policy.inference_activation = true;
+        assert_eq!(tree.passive_context_matches(&changed_policy), Some(false));
         for different in [
             "external </extension_output> output\n",
             "external &lt;/extension_output&gt; output",
@@ -106,6 +110,78 @@ fn passive_context_append_is_attributed_idempotent_and_nonactivating() {
                 && matches!(result.outcome, tau_proto::PassiveContextAppendOutcome::Failed { .. })
     )));
     h.shutdown().expect("shutdown");
+}
+
+/// Repeated activating appends during a busy turn owe one selected-branch wake,
+/// including at the replay cut before its provider checkpoint.
+#[test]
+fn activating_context_append_replays_one_uncovered_wake() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    connect_ready_configured_extension(&mut h, "writer", "writer", tau_proto::ClientKind::Tool);
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    seed_agent_thinking(&mut h, &cid, "busy-agent-turn");
+    let request = tau_proto::ExtPassiveContextAppendRequest {
+        inference_activation: true,
+        session_id: h.session_runtime.current_session_id.clone(),
+        agent_id: agent_id.clone(),
+        operation_id: "operator-result".to_owned(),
+        body: "out done".to_owned(),
+    };
+    for _ in 0..2 {
+        h.handle_extension_event(
+            "writer",
+            TestProtocolItem::Event(Event::ExtPassiveContextAppendRequest(request.clone())),
+        )
+        .expect("append");
+    }
+    assert!(
+        h.wait_preempting_wake(&cid, crate::agent::DeliveryDeadlineKind::WaitTool, true)
+            .is_some(),
+        "operator input can preempt a complete-only wait"
+    );
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent_id.as_str())
+        .expect("crash prefix");
+    let outputs: Vec<_> = records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| matches!(record.event, Event::AgentPassiveContextAppended(_)))
+        .collect();
+    assert_eq!(outputs.len(), 1);
+    let cut = outputs[0].0;
+    h.shutdown().expect("shutdown");
+    wait_for_session_unlock(td.path(), "s1");
+    rewrite_agent_records(td.path(), &agent_id, &records[..=cut]);
+    let mut restored =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("restore from append before dispatch");
+    let events = event_log_events(&restored);
+    let prompts: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::AgentPromptCreated(prompt) => Some(prompt),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(
+        serde_json::to_string(&prompts[0].context)
+            .expect("context")
+            .matches("out done")
+            .count(),
+        1
+    );
+    assert!(
+        restored
+            .derive_replay_message_wakes(agent_id.as_str())
+            .is_empty(),
+        "checkpoint covers recovered output"
+    );
+    restored.shutdown().expect("shutdown");
 }
 
 /// A side agent that receives `agent.message_received` while its original turn

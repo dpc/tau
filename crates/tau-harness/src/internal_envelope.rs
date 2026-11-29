@@ -13,13 +13,7 @@ pub(crate) fn frame(body: &str) -> String {
 /// Neutralize the sole exact close token that could terminate a trusted
 /// envelope. Apply this to every untrusted provider-visible payload.
 pub(crate) fn escape_untrusted_close(body: &str) -> Cow<'_, str> {
-    let mut escaped = tau_proto::TAU_INTERNAL_PAYLOAD_ENVELOPE.escape_body(body);
-    for family in tau_proto::SEMANTIC_PAYLOAD_ENVELOPES {
-        if escaped.contains(family.exact_close) {
-            escaped = Cow::Owned(escaped.replace(family.exact_close, family.visible_close));
-        }
-    }
-    escaped
+    tau_proto::escape_internal_closes(body)
 }
 
 /// Return the body of one exact internal envelope.

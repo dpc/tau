@@ -47,9 +47,9 @@ keeps draining child output for process liveness and final truncation metadata b
 forwarding arbitrary output volume into the event stream.
 The extension owns acceptance, duplicate rejection, and cancellation, including
 sticky cancellation while queued. A request targets its configured name and
-process nonce; restart never retries execution. The extension requests a
-generic passive context append after `!!` finishes. `!` produces UI feedback
-without a context append.
+process nonce; restart never retries execution. After `!!` finishes, the
+extension requests a generic context append and opts it into activation. With
+`!`, the extension sends UI feedback only.
 See [SPEC-extension-owned-shell-interaction](../../../specs/SPEC-extension-owned-shell-interaction.md).
 
 Model shell capture retains complete byte and line totals while bounding memory.
