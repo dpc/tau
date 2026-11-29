@@ -1515,6 +1515,7 @@ impl EventRenderer {
             },
             event_owners: renderer_state::EventOwnershipState::default(),
             watches: renderer_state::WatchActivityState::default(),
+            interactive_shell: interactive_shell::InteractiveShellQueue::default(),
             transcript: renderer_state::TranscriptState::default(),
             session: renderer_state::SessionPresentationState {
                 started_session: true,
@@ -2488,6 +2489,7 @@ impl EventRenderer {
     }
 
     fn take_visible_agent_state(&mut self) -> AgentUiState {
+        self.hide_interactive_shell_queue();
         let output = self.resources.handle.take_output_snapshot();
         self.take_visible_agent_state_with_output(output)
     }
@@ -2515,6 +2517,7 @@ impl EventRenderer {
     fn restore_agent_ui_state(&mut self, state: AgentUiState, mode: AgentUiRestoreMode) {
         if matches!(mode, AgentUiRestoreMode::Visible) {
             self.resources.handle.replace_output_snapshot(state.output);
+            self.show_interactive_shell_queue();
         }
         let mut transcript = state.transcript;
         transcript.status.main_agent_turn_active = transcript.status.main_agent_turn_active
@@ -2832,6 +2835,8 @@ impl EventRenderer {
     /// Applies a runtime `:theme` change to this renderer-only UI process.
     pub(crate) fn apply_theme(&mut self, theme: tau_themes::Theme) {
         self.resources.theme = theme;
+        self.hide_interactive_shell_queue();
+        self.show_interactive_shell_queue();
         self.resources
             .handle
             .set_left_prompt(crate::theme::active_prompt_marker(
@@ -4651,7 +4656,7 @@ impl EventRenderer {
     pub(crate) fn take_created_shell(
         &self,
         result: &tau_proto::UiCreateAgentResult,
-    ) -> Option<(tau_proto::AgentId, tau_shell_interaction::PreparedExecution)> {
+    ) -> Option<(tau_proto::AgentId, crate::shell_submission::ShellSubmission)> {
         // Snapshot the raw editor after acquiring intent: an edit may already
         // be visible in the terminal while its BufferChanged event is queued.
         let mut intent = self.selection.current_agent_state.lock().ok()?;
@@ -8992,7 +8997,7 @@ impl EventRenderer {
             .resources
             .handle
             .new_block(format!("shell-command:{}", cmd.command_id), block);
-        self.resources.handle.push_above_active(block_id);
+        self.place_running_shell_row(&cmd.command_id, block_id);
         self.resources.handle.redraw();
         self.transcript.runtime.shell_blocks.insert(
             cmd.command_id.clone(),
@@ -9967,6 +9972,7 @@ mod completed_prompt_ids;
 mod effort_completion;
 mod finished_response_projection;
 mod inner_turns;
+mod interactive_shell;
 mod native_tool_activity;
 mod prepared_renderer_event;
 mod presentation_facts;

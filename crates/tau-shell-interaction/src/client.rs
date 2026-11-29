@@ -43,6 +43,11 @@ impl PreparedExecution {
     pub fn line(&self) -> &str {
         &self.line
     }
+
+    /// Whether execution requires a resolved agent recipient.
+    pub fn includes_agent_context(&self) -> bool {
+        self.include_in_context
+    }
 }
 
 /// Validated observations for the UI's renderer and asynchronous completion
@@ -274,14 +279,27 @@ impl Client {
             .collect()
     }
 
+    /// Whether a registered execution is still awaiting a definitive endpoint
+    /// outcome. Missing acceptance alone does not settle an execution.
+    pub fn execution_pending(&self, request_id: &str) -> bool {
+        self.commands
+            .get(request_id)
+            .is_some_and(|command| !command.terminal)
+    }
+
     /// Mark timed-out acceptance as unconfirmed without retrying execution.
     pub fn tick(&mut self) -> ClientUpdate {
+        self.tick_at(Instant::now())
+    }
+
+    /// Evaluate all acceptance deadlines against a single clock reading.
+    pub(crate) fn tick_at(&mut self, now: Instant) -> ClientUpdate {
         let mut update = ClientUpdate::default();
         for command in self.commands.values_mut() {
             if !command.accepted
                 && !command.terminal
                 && !command.acceptance_notified
-                && Instant::now() >= command.acceptance_deadline
+                && now >= command.acceptance_deadline
             {
                 command.acceptance_notified = true;
                 update.diagnostics.push(format!(

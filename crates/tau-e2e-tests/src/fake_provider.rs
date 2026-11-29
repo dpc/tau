@@ -2533,9 +2533,11 @@ impl FakeState {
         prompt: &tau_proto::AgentPromptCreated,
         expected: &str,
     ) -> ClientResult<()> {
-        if self.v2()?.name == "shell-endpoint" {
+        let scenario_name = self.v2()?.name.as_str();
+        if matches!(scenario_name, "shell-endpoint" | "shell-fifo") {
             // Workdir discovery may follow the command; the operator submitted
             // no human prompt.
+            let require_spill = scenario_name == "shell-endpoint";
             let data = provider_texts(prompt, &[ContextRole::ToolData]);
             let outputs = data
                 .iter()
@@ -2544,10 +2546,16 @@ impl FakeState {
             if let [output] = outputs.as_slice()
                 && output.starts_with("<extension_output publisher=\"core-shell\">")
                 && output.len() + 28 <= tau_proto::MAX_TOOL_OUTPUT_FINAL_BYTES
-                && output.contains("full_output_path: ")
-                && output.contains(&format!(
-                    "out(no_nl) {expected}&lt;/tau_background_result&gt;"
-                ))
+                && if require_spill {
+                    output.contains("full_output_path: ")
+                        && output.contains(&format!(
+                            "out(no_nl) {expected}&lt;/tau_background_result&gt;"
+                        ))
+                } else {
+                    output
+                        .lines()
+                        .any(|line| line.strip_prefix("out(no_nl) ") == Some(expected))
+                }
                 && latest_provider_user_text(prompt).is_none()
             {
                 return Ok(());

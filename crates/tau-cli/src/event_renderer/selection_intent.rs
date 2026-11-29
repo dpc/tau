@@ -52,7 +52,7 @@ struct PendingUiCreate {
     /// recovery.
     request: tau_proto::UiCreateAgent,
     /// Local command awaiting this exact promptless create result.
-    shell: Option<tau_shell_interaction::PreparedExecution>,
+    shell: Option<crate::shell_submission::ShellSubmission>,
     /// Intent epoch that owned the create submission.
     submitted_epoch: u64,
     /// Terminal editor revision immediately after the submitted prompt cleared.
@@ -232,7 +232,7 @@ impl SelectionIntent {
         &mut self,
         request: tau_proto::UiCreateAgent,
         editor_revision: u64,
-        shell: Option<tau_shell_interaction::PreparedExecution>,
+        shell: Option<crate::shell_submission::ShellSubmission>,
     ) -> Result<(), &'static str> {
         if !self.is_creating() {
             return Err("Use :agent new before creating an agent.");
@@ -279,7 +279,7 @@ impl SelectionIntent {
         &mut self,
         result: &tau_proto::UiCreateAgentResult,
         revision: u64,
-    ) -> Option<(tau_proto::AgentId, tau_shell_interaction::PreparedExecution)> {
+    ) -> Option<(tau_proto::AgentId, crate::shell_submission::ShellSubmission)> {
         let pending = self.pending_create.as_mut()?;
         if pending.shell.is_none()
             || pending.request.request_id != result.request_id
@@ -324,7 +324,11 @@ impl SelectionIntent {
         let submitted_text = pending
             .request
             .initial_prompt
-            .or_else(|| pending.shell.map(|command| command.line().to_owned()))
+            .or_else(|| {
+                pending
+                    .shell
+                    .map(|submission| submission.command.line().to_owned())
+            })
             .unwrap_or_default();
         match &result.outcome {
             tau_proto::UiCreateAgentOutcome::Created { agent_id, .. } => {

@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use tau_proto::{EventDelivery, EventPublisher, ExtensionInstanceId};
 
 use super::*;
@@ -166,6 +168,16 @@ fn command_results_validate_target_fields_and_deduplicate() {
         target,
         response: Response::Finished(finished.clone()),
     };
+    assert!(client.execution_pending(&reply.context.request_id));
+    let after_deadline = Instant::now() + Duration::from_secs(6);
+    let timeout = client.tick_at(after_deadline);
+    assert_eq!(timeout.diagnostics.len(), 1);
+    assert!(
+        timeout.requests.is_empty(),
+        "silence must not retry execution"
+    );
+    assert!(client.tick_at(after_deadline).diagnostics.is_empty());
+    assert!(client.execution_pending(&reply.context.request_id));
     reply.target.nonce = nonce();
     assert!(client.observe(&delivery(&reply)).events.is_empty());
     reply.target = request.target.expect("target");
@@ -173,6 +185,7 @@ fn command_results_validate_target_fields_and_deduplicate() {
     changed.command = "different command".to_owned();
     reply.response = Response::Finished(changed);
     assert!(client.observe(&delivery(&reply)).events.is_empty());
+    assert!(client.execution_pending(&reply.context.request_id));
     reply.response = Response::Finished(finished);
     let events = client.observe(&delivery(&reply)).events;
     assert_eq!(
@@ -184,6 +197,25 @@ fn command_results_validate_target_fields_and_deduplicate() {
         matches!(&events[1], Event::ShellCommandFinished(finished) if finished.command == "!remote  printf ok")
     );
     assert!(client.observe(&delivery(&reply)).events.is_empty());
+    assert!(!client.execution_pending(&reply.context.request_id));
+}
+
+/// An authenticated execute rejection releases a slot even if no start came.
+#[test]
+fn execute_rejection_settles_an_unaccepted_command_once() {
+    let (mut client, target) = discovered_client();
+    let request = client.execute("!remote true", None).expect("request");
+    let reply = Reply {
+        context: request.context,
+        target,
+        response: Response::Rejected {
+            reason: "activity lease denied".to_owned(),
+        },
+    };
+    assert!(client.execution_pending(&reply.context.request_id));
+    assert_eq!(client.observe(&delivery(&reply)).diagnostics.len(), 1);
+    assert!(!client.execution_pending(&reply.context.request_id));
+    assert!(client.observe(&delivery(&reply)).diagnostics.is_empty());
 }
 
 /// Generic privacy metadata must exactly match the payload's scope; a changed

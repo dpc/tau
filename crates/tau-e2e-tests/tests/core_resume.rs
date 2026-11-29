@@ -1579,3 +1579,149 @@ fn staged_shell_first_input_creates_and_wakes_agent() -> Result<(), Box<dyn std:
     fixture.complete();
     Ok(())
 }
+
+/// Hold the first real shell at a private FIFO while the attachment queues both
+/// a staged `!!` and another `!`. The first shell fails; the others must
+/// advance in order and only the shared command may start a provider turn.
+#[test]
+fn interactive_shell_fifo_advances_after_failure() -> Result<(), Box<dyn std::error::Error>> {
+    let scenario = ScenarioV2::new(
+        "shell-fifo",
+        vec![ScenarioLaneV2 {
+            ctx_id: "shell-fifo".into(),
+            actions: vec![ScenarioActionV2::Text {
+                user_text: "fifo-agent-output".into(),
+                response: "fifo agent received output".into(),
+            }],
+        }],
+    );
+    let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+    let mut command = fixture.command(None);
+    let mut release = shell_test_gate(&command)?;
+    command.args(["--enable-extension", "core-shell"]);
+    let mut terminal = PtyProcess::spawn(command, false, None)?;
+    let deadline = Instant::now() + DEADLINE;
+    terminal.wait_ready_to_start_role(DUMMY_ROLE, deadline)?;
+    terminal.send_line(&format!(":new {DUMMY_ROLE}"))?;
+    terminal.send_line("!core-shell printf 'fifo-%s\\n' held; read x < .gate; exit 7")?;
+    terminal.wait_for("fifo-held", deadline)?;
+    terminal.wait_ready_to_start_role(DUMMY_ROLE, deadline)?;
+
+    const SHARED: &str = "!!core-shell  printf 'fifo-%s\\n' shared-live; read x < .gate; : > .shared; printf 'fifo-%s' agent-output";
+    const LOCAL: &str = "!core-shell  if [ -f .shared ]; then printf 'fifo-%s' local-after; fi";
+    let shared_queued = format!("{SHARED} (queued)");
+    let local_queued = format!("{LOCAL} (queued)");
+    terminal.send_line(SHARED)?;
+    terminal.wait_for("printf 'fifo-%s' agent-output (queued)", deadline)?;
+    terminal.send_line(LOCAL)?;
+    terminal.wait_for("local-after; fi (queued)", deadline)?;
+    let pending = terminal.screen_contents()?;
+    let shared_row = pending.find(&shared_queued).ok_or(&*pending)?;
+    let local_row = pending.find(&local_queued).ok_or(&*pending)?;
+    assert!(shared_row < local_row, "{pending}");
+    assert!(!pending.contains("fifo-agent-output"), "{pending}");
+    assert!(!pending.contains("fifo-local-after"), "{pending}");
+
+    // Switch away before dispatch. Waiting rows belong to this attachment;
+    // the command still goes to the agent staged at original submission.
+    terminal.send_line(&format!(":new {DUMMY_ROLE}"))?;
+    terminal.wait_ready_to_start_role(DUMMY_ROLE, deadline)?;
+    let creating = terminal.screen_contents()?;
+    assert_eq!(creating.matches(&shared_queued).count(), 1, "{creating}");
+    assert_eq!(creating.matches(&local_queued).count(), 1, "{creating}");
+    let before_release = terminal.read_generation()?;
+    release.write_all(b"go\n")?;
+    terminal.wait_for("[exit 7]", deadline)?;
+    terminal.wait_for_absence_after("agent-output (queued)", before_release, deadline)?;
+    terminal.send_line(":agent switch @main")?;
+    terminal.wait_for("fifo-shared-live", deadline)?;
+    let running = terminal.screen_contents()?;
+    let running_row = running.find("fifo-shared-live").ok_or(&*running)?;
+    let local_row = running.find(&local_queued).ok_or(&*running)?;
+    assert!(running_row < local_row, "{running}");
+    assert!(!running.contains(&shared_queued), "{running}");
+    assert!(!running.contains("fifo-local-after"), "{running}");
+    release.write_all(b"go\n")?;
+    terminal.wait_for("fifo agent received output", deadline)?;
+    let finished = terminal.wait_for("fifo-local-after", deadline)?;
+    assert!(!finished.contains("(queued)"), "{finished}");
+    terminal.finish()?;
+    assert_eq!(
+        fixture
+            .trace()?
+            .lines()
+            .filter(|line| line.contains(" matched "))
+            .count(),
+        1
+    );
+    fixture.complete();
+    Ok(())
+}
+
+/// Reject overflowing staged work before it creates a blank agent, then
+/// cancel the active shell and discard its matching undispatched successors.
+#[test]
+fn interactive_shell_full_queue_preserves_staging_and_cancels()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scenario = ScenarioV2::new(
+        "unused-shell-capacity",
+        vec![ScenarioLaneV2 {
+            ctx_id: "unused".into(),
+            actions: vec![ScenarioActionV2::Text {
+                user_text: "unused".into(),
+                response: "unused".into(),
+            }],
+        }],
+    );
+    let fixture = GateFixture::new(&scenario, Path::new(FAKE_PROVIDER))?;
+    let mut command = fixture.command(None);
+    let gate = shell_test_gate(&command)?;
+    let sentinel = command.get_current_dir().expect("fixture cwd").join(".ran");
+    command.args(["--enable-extension", "core-shell"]);
+    let mut terminal = PtyProcess::spawn(command, false, None)?;
+    let deadline = Instant::now() + DEADLINE;
+    terminal.wait_ready_to_start_role(DUMMY_ROLE, deadline)?;
+    terminal.send_line("!core-shell printf 'fifo-%s\\n' held; read x < .gate")?;
+    terminal.wait_for("fifo-held", deadline)?;
+    for index in 0..32 {
+        terminal.send_line(&format!("!core-shell : > .ran; : queue-item-{index}"))?;
+    }
+    terminal.wait_for("queue-item-31 (queued)", deadline)?;
+    terminal.send_line(&format!(":new {DUMMY_ROLE}"))?;
+    let before_rejection = terminal.read_generation()?;
+    terminal.send_line("!!core-shell : > .ran")?;
+    terminal.wait_for_frame_after(before_rejection, deadline, |frame| {
+        frame.contains("interactive shell queue is full") && frame.contains("!!core-shell : > .ran")
+    })?;
+    terminal.send_clear_prompt_key()?;
+    terminal.wait_ready_to_start_role(DUMMY_ROLE, deadline)?;
+    terminal.send_line(":cancel")?;
+    terminal.wait_for("32 queued shell command(s) cancelled", deadline)?;
+    terminal.wait_for("\ncancelled", deadline)?;
+    terminal.send_line("!core-shell printf 'fifo-%s' reused")?;
+    terminal.wait_for("fifo-reused", deadline)?;
+    terminal.finish()?;
+    assert!(!sentinel.exists());
+    drop(gate);
+    fixture.complete();
+    Ok(())
+}
+
+/// Own both ends of one private FIFO so opening it cannot hang the test.
+fn shell_test_gate(command: &std::process::Command) -> std::io::Result<std::fs::File> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use nix::sys::stat::Mode;
+
+    let path = command
+        .get_current_dir()
+        .expect("private fixture cwd")
+        .join(".gate");
+    nix::unistd::mkfifo(&path, Mode::S_IRUSR | Mode::S_IWUSR)?;
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(path)
+}

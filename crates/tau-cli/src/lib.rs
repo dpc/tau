@@ -36,6 +36,7 @@ mod render_request;
 mod renderer_handle;
 mod send;
 mod settings_registry;
+mod shell_submission;
 mod skill_commands;
 mod terminal_text;
 mod theme;

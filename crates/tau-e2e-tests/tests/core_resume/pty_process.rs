@@ -295,6 +295,12 @@ impl PtyProcess {
         }
     }
 
+    /// Returns the current VT screen without collapsing the submitted spacing.
+    pub(super) fn screen_contents(&self) -> Result<String, Box<dyn std::error::Error>> {
+        let capture = self.capture.0.lock().map_err(|_| "PTY capture poisoned")?;
+        Ok(capture.parser.screen().contents())
+    }
+
     /// Returns the completed-read generation of the semantic VT model.
     pub(super) fn read_generation(&self) -> Result<PtyReadGeneration, Box<dyn std::error::Error>> {
         Ok(self

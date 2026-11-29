@@ -744,6 +744,9 @@ fn staged_shell_creation_binds_one_execution_to_the_created_agent() {
     let command = client
         .prepare_execution("!!remote printf hello")
         .expect("advertised executor");
+    let command = Arc::new(ShellAdmission::default())
+        .reserve(command)
+        .expect("queue reservation");
     let mut intent = SelectionIntent::default();
     intent.set_target(UiTarget::Creating);
     let request = crate::ui_prompt::create_user_agent(
@@ -778,7 +781,7 @@ fn staged_shell_creation_binds_one_execution_to_the_created_agent() {
     let (agent, prepared) = intent.take_created_shell(&result, 7).expect("owned result");
     assert!(intent.take_created_shell(&result, 7).is_none());
     let execution = client
-        .start_execution(prepared, Some(agent))
+        .start_execution(prepared.command, Some(agent))
         .expect("execute");
     assert_eq!(execution.context.agent_id, Some(agent_id("created")));
     assert_eq!(execution.target, Some(target));

@@ -1617,6 +1617,25 @@ pub(crate) fn render_shell_block(
     output: &str,
     status_suffix: Option<&str>,
 ) -> tau_cli_term::StyledBlock {
+    render_shell_block_inner(theme, command, output, status_suffix, false)
+}
+
+/// Render an attachment-local invocation waiting for the interactive shell
+/// slot.
+pub(crate) fn render_queued_shell_block(
+    theme: &tau_themes::Theme,
+    command: &str,
+) -> tau_cli_term::StyledBlock {
+    render_shell_block_inner(theme, command, "", None, true)
+}
+
+fn render_shell_block_inner(
+    theme: &tau_themes::Theme,
+    command: &str,
+    output: &str,
+    status_suffix: Option<&str>,
+    queued: bool,
+) -> tau_cli_term::StyledBlock {
     use tau_cli_term::resolve::resolve;
     use tau_cli_term::{Span, StyledBlock, StyledText};
     use tau_themes::names;
@@ -1649,6 +1668,13 @@ pub(crate) fn render_shell_block(
         text.push('\n');
     }
     spans.push(Span::new(text, plain));
+    if queued {
+        spans.push(Span::new(" ", plain));
+        spans.push(Span::new(
+            "(queued)",
+            resolve(theme, names::QUEUED_INDICATOR),
+        ));
+    }
     if let Some(status) = status_suffix {
         let style = if status.starts_with("[exit 0]") {
             names::TOOL_STATUS_SUCCESS

@@ -23,6 +23,8 @@ pub(crate) struct EventRenderer {
     pub(super) event_owners: EventOwnershipState,
     /// Cross-agent watch and prompt activity projections.
     pub(super) watches: WatchActivityState,
+    /// Interactive shell submissions from this attachment only.
+    pub(super) interactive_shell: interactive_shell::InteractiveShellQueue,
     /// State owned by the currently folded transcript.
     pub(super) transcript: TranscriptState,
     /// Session-wide presentation and extension lifecycle state.

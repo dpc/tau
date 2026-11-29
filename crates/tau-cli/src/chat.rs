@@ -65,6 +65,7 @@ use crate::event_renderer::selection_intent::{EmptyUiTarget, SelectionIntent, Ui
 use crate::event_renderer::{EventRenderer, ToolTimerNotifier, ToolTimerState, UiIoStats};
 use crate::peer_exit::PeerExit;
 use crate::prompt_history::{PromptHistoryAdmission, PromptHistoryStore};
+use crate::shell_submission::{ShellAdmission, ShellSubmission};
 use crate::tool_render::ui_dir_block;
 use crate::ui_client::subscription_handoff::SubscriptionHandoff;
 #[cfg(test)]
@@ -1411,6 +1412,7 @@ fn run_chat_session(
     let shell_client = Arc::new(Mutex::new(tau_shell_interaction::Client::new(
         session_id.clone(),
     )));
+    let shell_admission = Arc::new(ShellAdmission::default());
     let shell_completion =
         shell_completion::ShellCompletion::new(shell_client.clone(), writer.clone());
     let (initial_quit_applied_tx, initial_quit_applied_rx) = mpsc::sync_channel(1);
@@ -1669,9 +1671,11 @@ fn run_chat_session(
         queued_remote_items,
         renderer_byte_budget,
         shell_client.clone(),
+        shell_admission.clone(),
         shell_completion.clone(),
         writer.clone(),
         LocalTerminalOutput::new(handle.clone(), theme.clone()),
+        remote_disconnected.clone(),
     );
     let discovery = shell_client.lock().expect(MUTEX_POISONED).discover();
     send_frame(&writer, &tau_shell_interaction::request_message(&discovery))?;
@@ -1721,6 +1725,7 @@ fn run_chat_session(
             &mut active_session_id,
             TerminalInputLoopCtx {
                 shell_client,
+                shell_admission: shell_admission.clone(),
                 paste_upload: paste_upload.clone(),
                 clipboard_export: clipboard_export.clone(),
                 blob_edit: blob_edit.clone(),
@@ -1751,6 +1756,7 @@ fn run_chat_session(
             },
         )
     });
+    shell_admission.set_paused(true);
     let mut foreground_restoration_diagnostic = None;
     let (exit, attachment_error) = match input_result {
         Ok(exit) => (exit, None),
@@ -1852,9 +1858,11 @@ fn spawn_renderer_thread(
     queued_remote_items: Arc<path_std_sync_atomic::AtomicUsize>,
     renderer_byte_budget: Arc<RendererByteBudget>,
     shell_client: Arc<Mutex<tau_shell_interaction::Client>>,
+    shell_admission: Arc<ShellAdmission>,
     shell_completion: shell_completion::ShellCompletion,
     writer: WriterHandle,
     shell_output: LocalTerminalOutput,
+    remote_disconnected: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut renderer = renderer;
@@ -1946,14 +1954,10 @@ fn spawn_renderer_thread(
                             }
                             if let Event::UiCreateAgentResult(result) = &*event
                                 && let Some((id, command)) = renderer.take_created_shell(result)
+                                && let Err(error) =
+                                    renderer.enqueue_interactive_shell(command, Some(id))
                             {
-                                send_prepared_shell(
-                                    &shell_client,
-                                    &writer,
-                                    &shell_output,
-                                    command,
-                                    Some(id),
-                                );
+                                shell_output.command_feedback(error);
                             }
                             if !update.suppress_event {
                                 match presentation {
@@ -2041,8 +2045,31 @@ fn spawn_renderer_thread(
                                 "remote disconnect dequeued"
                             );
                             renderer.handle_disconnect(reason);
+                            let discarded = renderer.close_interactive_shell_queue();
+                            if discarded != 0 {
+                                shell_output.command_feedback(&format!(
+                                    "{discarded} queued shell command(s) were not sent"
+                                ));
+                            }
                             finish_disconnect_memory(delivery_memory.as_deref(), delivery_id);
                         }
+                        RendererCmd::SubmitShell {
+                            submission,
+                            agent_id,
+                        } => {
+                            if let Err(error) =
+                                renderer.enqueue_interactive_shell(submission, agent_id)
+                            {
+                                shell_output.command_feedback(error);
+                            }
+                        }
+                        RendererCmd::CancelShell { agent_id } => cancel_interactive_shell(
+                            &mut renderer,
+                            &shell_client,
+                            &writer,
+                            &shell_output,
+                            agent_id.as_ref(),
+                        ),
                         RendererCmd::UiQuitDispositionChanged {
                             disposition,
                             initial_applied,
@@ -2095,7 +2122,19 @@ fn spawn_renderer_thread(
             {
                 shell_output.command_feedback(&diagnostic);
             }
+            if renderer.has_waiting_interactive_shell()
+                && !remote_disconnected.load(Ordering::Acquire)
+            {
+                advance_interactive_shell(
+                    &mut renderer,
+                    &shell_admission,
+                    &shell_client,
+                    &writer,
+                    &shell_output,
+                );
+            }
         }
+        renderer.close_interactive_shell_queue();
     })
 }
 
@@ -2676,6 +2715,18 @@ fn tool_timer_loop(state: Arc<(Mutex<ToolTimerState>, Condvar)>, renderer_tx: Lo
 /// Local commands remain independent from socket admission, while prompt and
 /// cancel uplink bypass renderer work entirely.
 enum RendererCmd {
+    /// Validated interactive shell input, bound to the original recipient.
+    SubmitShell {
+        /// Invocation and exact executor incarnation chosen by the submitter.
+        submission: ShellSubmission,
+        /// Selected transcript and, for `!!`, context recipient.
+        agent_id: Option<tau_proto::AgentId>,
+    },
+    /// Interrupt shell work in the same renderer lane that sends execute.
+    CancelShell {
+        /// The agent owning the targeted shell work, or the no-agent composer.
+        agent_id: Option<tau_proto::AgentId>,
+    },
     /// Optional attach-time historical roster loaded off the startup path.
     AttachRoster {
         /// Requester-directed metadata result from the separate roster client.
@@ -2781,6 +2832,8 @@ struct TerminalInputLoopCtx {
     clipboard_export: clipboard_export::ClipboardExport,
     /// UI-owned authenticated extension inventory and operation correlations.
     shell_client: Arc<Mutex<tau_shell_interaction::Client>>,
+    /// Bounds reservations before staged create and fences dispatch on exit.
+    shell_admission: Arc<ShellAdmission>,
     /// Upload control on this attachment's existing bidirectional transport.
     paste_upload: paste_upload::PasteUpload,
     /// Directed quit acknowledgments, consumed before explicit detach exits.
@@ -2883,7 +2936,7 @@ impl InputRoutingState {
         &self,
         request: tau_proto::UiCreateAgent,
         editor_revision: u64,
-        shell: Option<tau_shell_interaction::PreparedExecution>,
+        shell: Option<ShellSubmission>,
     ) -> Result<(), &'static str> {
         let mut intent = self
             .current_agent_state
@@ -3150,6 +3203,9 @@ trait SubmittedLineHandlers: RecordedLineHandlers {
     fn record_prompt_line(&mut self, record: SubmittedLineRecord<'_>);
     fn is_known_command_or_action(&self, text: &str) -> bool;
     fn command_echo(&mut self, text: &str);
+    fn submit_shell(&mut self, _line: &str) -> bool {
+        false
+    }
     fn submit_literal_prompt(
         &mut self,
         text: &str,
@@ -3826,7 +3882,7 @@ impl<'a> TerminalInputSession<'a> {
         self.handle_clipboard_export_command(text)
             || self.handle_custom_prompt_command(text)
             || self.handle_navigation_or_role_shortcut(text)
-            || self.handle_utility_or_shell_shortcut(text)
+            || self.handle_utility_shortcut(text)
     }
 
     /// Keeps blob bytes outside prompt state and ordinary command feedback.
@@ -3897,12 +3953,11 @@ impl<'a> TerminalInputSession<'a> {
         self.handle_tree_or_compact_command(text) || self.handle_role_setting_shortcut(text)
     }
 
-    fn handle_utility_or_shell_shortcut(&mut self, text: &str) -> bool {
+    fn handle_utility_shortcut(&mut self, text: &str) -> bool {
         self.handle_effort_command(text)
             || self.handle_ephemeral_command(text)
             || self.handle_utility_command(text)
             || self.handle_role_selection_command(text)
-            || self.handle_shell_shortcut(text)
     }
 
     fn handle_effort_command(&mut self, text: &str) -> bool {
@@ -4012,8 +4067,12 @@ impl<'a> TerminalInputSession<'a> {
 
     fn handle_session_command(&mut self, text: &str) -> Result<CommandOutcome, CliError> {
         let exit = interactive_exit::InteractiveExit {
-            prepare: &|| self.term.prepare_interactive_exit(),
-            resume: &|| self.term.cancel_prepared_exit(),
+            prepare: &|| self.pause_shell_for_exit(),
+            resume: &|| {
+                self.term.cancel_prepared_exit()?;
+                self.ctx.shell_admission.set_paused(false);
+                Ok(())
+            },
             shutdown: &|| send_ui_shutdown_request(self.writer),
             detach: &|| request_ui_quit(self.writer, &locked(&self.ctx.quit_results), true),
             disconnected: &|| self.ctx.remote_disconnected.load(Ordering::Acquire),
@@ -4101,21 +4160,9 @@ impl<'a> TerminalInputSession<'a> {
 
     fn send_cancel_prompt(&self) {
         let target_agent_id = self.selected_side_agent_id();
-        let requests = self
-            .ctx
-            .shell_client
-            .lock()
-            .expect(MUTEX_POISONED)
-            .cancel(target_agent_id.as_ref());
-        for request in requests {
-            if let Err(error) = send_frame(
-                self.writer,
-                &tau_shell_interaction::request_message(&request),
-            ) {
-                self.output
-                    .command_feedback(&format!("shell cancellation unconfirmed: {error}"));
-            }
-        }
+        let _ = self.ctx.renderer_tx.send(RendererCmd::CancelShell {
+            agent_id: target_agent_id.clone(),
+        });
         tracing::info!(
             target: "tau_cli::frontend_progress",
             target_agent_id = target_agent_id.as_ref().map(ToString::to_string),
@@ -4666,53 +4713,80 @@ impl<'a> TerminalInputSession<'a> {
         }
     }
 
-    fn handle_shell_shortcut(&mut self, text: &str) -> bool {
-        if !text.starts_with('!') {
-            return false;
-        }
+    fn handle_shell_shortcut(&mut self, text: &str) {
         let target = self.ctx.routing.target();
-        let prepared = self
+        let command = self
             .ctx
             .shell_client
             .lock()
             .expect(MUTEX_POISONED)
             .prepare_execution(text);
-        match prepared {
-            Err(error) => self.output.command_feedback(&error),
-            Ok(command) if text.starts_with("!!") && target == UiTarget::Creating => {
-                match self.stage_first_submission(
-                    text,
-                    Some(command),
-                    PromptCommandHandling::Interpret,
+        let command = match command {
+            Ok(command) => command,
+            Err(error) => {
+                self.output.command_feedback(&error);
+                return;
+            }
+        };
+        let staged = command.includes_agent_context() && target == UiTarget::Creating;
+        let agent_id = match target {
+            UiTarget::Viewing(id) => Some(id),
+            _ => None,
+        };
+        if command.includes_agent_context() && !staged && agent_id.is_none() {
+            self.output.command_feedback(
+                "!! requires a selected loaded agent; use !instance command for UI-only output",
+            );
+            return;
+        }
+        let submission = match self.ctx.shell_admission.reserve(command) {
+            Ok(submission) => submission,
+            Err(error) => {
+                let handle = self.term.handle();
+                if handle.set_buffer_if_revision(
+                    submitted_editor_revision(handle),
+                    text.to_owned(),
+                    text.len(),
                 ) {
-                    Ok(Some(request)) => {
-                        self.invalidate_pending_draft();
-                        let request_id = request.request_id.clone();
-                        if let Err(error) = send_event(self.writer, &Event::UiCreateAgent(request))
-                        {
-                            self.ctx.routing.clear_staged_create(&request_id);
-                            self.output.command_feedback(&format!("Agent creation outcome unconfirmed: {error}; shell command was not sent."));
-                        }
-                    }
-                    Ok(None) => (),
-                    Err(error) => self.output.command_feedback(error),
+                    self.update_draft();
+                }
+                self.output.command_feedback(error);
+                return;
+            }
+        };
+        if staged {
+            self.send_staged_shell_create(text, submission);
+        } else if self
+            .ctx
+            .renderer_tx
+            .send(RendererCmd::SubmitShell {
+                submission,
+                agent_id,
+            })
+            .is_err()
+        {
+            self.output
+                .command_feedback("shell command was not sent: attachment disconnected");
+        }
+    }
+
+    /// Keep the reserved shell slot with its original staged create request.
+    fn send_staged_shell_create(&mut self, text: &str, submission: ShellSubmission) {
+        match self.stage_first_submission(text, Some(submission), PromptCommandHandling::Interpret)
+        {
+            Ok(Some(request)) => {
+                self.invalidate_pending_draft();
+                let request_id = request.request_id.clone();
+                if let Err(error) = send_event(self.writer, &Event::UiCreateAgent(request)) {
+                    self.ctx.routing.clear_staged_create(&request_id);
+                    self.output.command_feedback(&format!(
+                        "Agent creation outcome unconfirmed: {error}; shell command was not sent."
+                    ));
                 }
             }
-            Ok(command) => {
-                let agent_id = match target {
-                    UiTarget::Viewing(id) => Some(id),
-                    _ => None,
-                };
-                send_prepared_shell(
-                    &self.ctx.shell_client,
-                    self.writer,
-                    &self.output,
-                    command,
-                    agent_id,
-                );
-            }
+            Ok(None) => (),
+            Err(error) => self.output.command_feedback(error),
         }
-        true
     }
 
     /// Consume one-shot creation options only after a valid first input is
@@ -4720,7 +4794,7 @@ impl<'a> TerminalInputSession<'a> {
     fn stage_first_submission(
         &mut self,
         text: &str,
-        shell: Option<tau_shell_interaction::PreparedExecution>,
+        shell: Option<ShellSubmission>,
         command_handling: PromptCommandHandling,
     ) -> Result<Option<tau_proto::UiCreateAgent>, &'static str> {
         let is_prompt = shell.is_none();
@@ -4877,9 +4951,15 @@ impl<'a> TerminalInputSession<'a> {
     /// Cancels user-selected lifecycle operations before any daemon side effect
     /// when terminal input ownership cannot be safely released.
     fn prepare_interactive_exit(&self) -> bool {
-        interactive_exit::prepare(&|| self.term.prepare_interactive_exit(), &|message| {
+        interactive_exit::prepare(&|| self.pause_shell_for_exit(), &|message| {
             self.output.command_feedback(message)
         })
+    }
+
+    fn pause_shell_for_exit(&self) -> io::Result<()> {
+        self.term.prepare_interactive_exit()?;
+        self.ctx.shell_admission.set_paused(true);
+        Ok(())
     }
 
     fn update_draft(&self) {
@@ -5308,6 +5388,11 @@ impl SubmittedLineHandlers for TerminalInputSession<'_> {
         self.output.command_echo(text);
     }
 
+    fn submit_shell(&mut self, line: &str) -> bool {
+        self.handle_shell_shortcut(line);
+        true
+    }
+
     fn submit_literal_prompt(
         &mut self,
         text: &str,
@@ -5454,30 +5539,57 @@ fn terminal_input_loop(
     .run()
 }
 
-/// Submit an execution against its frozen endpoint and recipient. Both selected
-/// and freshly created agents share this registration and send boundary.
-fn send_prepared_shell(
+/// Drain definitively failed submissions until one starts or the queue stalls.
+fn advance_interactive_shell(
+    renderer: &mut EventRenderer,
+    admission: &ShellAdmission,
     client: &Mutex<tau_shell_interaction::Client>,
     writer: &WriterHandle,
     output: &LocalTerminalOutput,
-    command: tau_shell_interaction::PreparedExecution,
-    agent: Option<tau_proto::AgentId>,
 ) {
-    let request = client
-        .lock()
-        .expect(MUTEX_POISONED)
-        .start_execution(command, agent);
-    match request {
-        Ok(request) => {
-            if let Err(error) =
-                send_frame(writer, &tau_shell_interaction::request_message(&request))
-            {
-                output.command_feedback(&format!(
-                    "shell command outcome unconfirmed: {error}; execution was not retried"
-                ));
+    let Some(guard) = admission.dispatch_guard() else {
+        return;
+    };
+    loop {
+        let next = renderer.start_next_interactive_shell(&mut client.lock().expect(MUTEX_POISONED));
+        match next {
+            None => break,
+            Some(Err(error)) => output.command_feedback(&error),
+            Some(Ok(request)) => {
+                if let Err(error) =
+                    send_frame(writer, &tau_shell_interaction::request_message(&request))
+                {
+                    // A partially written request may have been delivered. Keep
+                    // the slot until a terminal or disconnect; never resend it.
+                    output.command_feedback(&format!(
+                        "shell command outcome unconfirmed: {error}; execution was not retried"
+                    ));
+                }
+                break;
             }
         }
-        Err(error) => output.command_feedback(&error),
+    }
+    drop(guard);
+    renderer.show_interactive_shell_queue();
+}
+
+/// Cancel pending commands locally and send active cancellation after execute.
+fn cancel_interactive_shell(
+    renderer: &mut EventRenderer,
+    client: &Mutex<tau_shell_interaction::Client>,
+    writer: &WriterHandle,
+    output: &LocalTerminalOutput,
+    agent_id: Option<&tau_proto::AgentId>,
+) {
+    let cancelled = renderer.cancel_waiting_interactive_shell(agent_id);
+    if cancelled != 0 {
+        output.command_feedback(&format!("{cancelled} queued shell command(s) cancelled"));
+    }
+    let requests = client.lock().expect(MUTEX_POISONED).cancel(agent_id);
+    for request in requests {
+        if let Err(error) = send_frame(writer, &tau_shell_interaction::request_message(&request)) {
+            output.command_feedback(&format!("shell cancellation unconfirmed: {error}"));
+        }
     }
 }
 
@@ -5497,7 +5609,7 @@ fn route_create_submission(
     routing: &InputRoutingState,
     handle: &tau_cli_term::TermHandle,
     text: &str,
-    shell: Option<tau_shell_interaction::PreparedExecution>,
+    shell: Option<ShellSubmission>,
     make_request: impl FnOnce() -> tau_proto::UiCreateAgent,
 ) -> Result<Option<tau_proto::UiCreateAgent>, &'static str> {
     if text.is_empty() {
@@ -5917,7 +6029,11 @@ fn handle_submitted_line_with_handlers(
     if handlers.is_known_command_or_action(text) {
         handlers.command_echo(&presentation_text);
     }
-    let result = handle_recorded_line_with_handlers(text, submission, handlers);
+    let result = if text.starts_with('!') && handlers.submit_shell(line) {
+        Ok(None)
+    } else {
+        handle_recorded_line_with_handlers(text, submission, handlers)
+    };
     handlers.finalize_last_submitted_prompt_history();
     result
 }
