@@ -3935,22 +3935,22 @@ fn delegate_completion_keeps_input_stats_for_empty_output() {
 }
 
 #[test]
-fn render_shell_block_abbreviates_inline_command_and_status_but_preserves_output() {
-    let command = "printf 1234567890123456789012345678901234567890";
-    let status = "err: command failed after printing a very long diagnostic";
-    let output = "full output line one\nfull output line two";
-    let block = render_shell_block(&cli_test_theme(), command, output, Some(status));
-    let text: String = block
-        .content
-        .spans()
-        .iter()
-        .map(|span| span.text.as_str())
-        .collect();
-
-    assert!(text.contains("printf 1234567890123┄12345678901234567890"));
-    assert!(text.contains("err: command failed ┄very long diagnostic"));
-    assert!(!text.contains(status));
-    assert!(text.contains(output));
+fn render_shell_block_keeps_the_invocation_and_plain_output_above_its_footer() {
+    let command = "!!remote printf 1234567890123456789012345678901234567890";
+    let output = "full output line one\n\x1b[31mfull output line two\x1b[0m\n";
+    let block = render_shell_block(
+        &cli_test_theme(),
+        command,
+        output,
+        Some("[exit 0] [agent_visible]"),
+    );
+    let spans = block.content.spans();
+    assert_eq!(spans[0].style, tau_cli_term::Style::default());
+    assert_eq!(
+        spans[0].text,
+        format!("{command}\nfull output line one\nfull output line two\n")
+    );
+    assert_eq!(spans[1].text, "[exit 0] [agent_visible]");
 }
 
 #[test]

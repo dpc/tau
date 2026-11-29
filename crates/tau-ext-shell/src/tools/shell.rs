@@ -34,7 +34,8 @@ use crate::truncate::{
 pub(crate) const SLOW_COMMAND_EXEC_TIME_THRESHOLD_SECS: u64 = 5;
 const VCR_REPLAY_SPEEDUP: u64 = 100;
 const MAX_CAPTURED_LINE_BYTES: usize = MAX_SAVED_OUTPUT_BYTES - 128;
-const MAX_USER_STDERR_CHUNKS: usize = 4096;
+mod user_capture;
+use user_capture::UserCapture;
 /// Native `output` body budget for model-shell results.
 ///
 /// Small result metadata is deliberately outside this budget; this budget does
@@ -739,230 +740,28 @@ fn send_user_shell_finished(
     cancelled: bool,
     tx: &Output,
 ) {
-    let _ = tx.send_checked(HarnessInputMessage::emit(
-        Event::ShellCommandFinishedReported(tau_proto::ShellCommandFinished {
-            command_id: cmd.command_id,
-            session_id: cmd.session_id,
-            command: cmd.command,
-            include_in_context: cmd.include_in_context,
-            target_agent_id: cmd.target_agent_id,
-            output,
-            exit_code,
-            cancelled,
-        }),
-    ));
+    publish_user_shell_finished(cmd, output, None, exit_code, cancelled, tx);
 }
 
-/// Bounded capture state for one user-shell output stream.
-#[derive(Default)]
-struct UserStreamCapture {
-    /// Visible prefix retained for final context.
-    captured: String,
-    /// Whether visible capture omitted later bytes.
-    clipped: bool,
-    /// Complete decoded byte count observed on this stream.
-    total_bytes: usize,
-    /// Complete newline count observed on this stream.
-    newline_count: usize,
-    /// Whether the latest observed byte was a newline.
-    ends_with_newline: bool,
-}
-
-impl UserStreamCapture {
-    fn push_chunk(&mut self, chunk: &str) {
-        self.total_bytes = self.total_bytes.saturating_add(chunk.len());
-        self.newline_count = self
-            .newline_count
-            .saturating_add(chunk.bytes().filter(|byte| *byte == b'\n').count());
-        if let Some(last) = chunk.as_bytes().last() {
-            self.ends_with_newline = *last == b'\n';
-        }
-        if self.captured.len() < MAX_OUTPUT_BYTES {
-            let remaining = MAX_OUTPUT_BYTES - self.captured.len();
-            let mut end = remaining.min(chunk.len());
-            while !chunk.is_char_boundary(end) {
-                end -= 1;
-            }
-            self.captured.push_str(&chunk[..end]);
-            self.clipped |= end < chunk.len();
-        } else {
-            self.clipped = true;
-        }
-    }
-}
-
-/// One ordered, aggregate-bounded retained user-shell artifact.
-///
-/// `bytes` is one fixed 16 MiB arena. Valid UTF-8 stdout occupies
-/// `0..stdout_len`. Valid UTF-8 stderr chunks occupy disjoint ranges allocated
-/// backward from `stderr_cursor`; `stderr_chunks` records those ranges in
-/// arrival order. The native rendering is stdout, an optional newline, the
-/// stderr label, then chunks in descriptor order. All lengths are character
-/// boundaries and stdout growth evicts whole latest stderr chunks, so capture
-/// remains a prefix without moving retained bytes. Descriptor count is at most
-/// `MAX_USER_STDERR_CHUNKS`; range lengths sum to `stderr_bytes`, every range
-/// begins at or above `stderr_cursor`, and no range overlaps stdout.
-/// `stdout_len <= stderr_cursor <= bytes.len()`; the cursor equals the lowest
-/// range start when stderr is nonempty and `bytes.len()` otherwise.
-struct UserSavedCapture {
-    /// Fixed-size arena containing stdout and stderr regions.
-    bytes: Vec<u8>,
-    /// End of the stdout prefix at the arena front.
-    stdout_len: usize,
-    /// Lowest arena offset occupied by reverse-allocated stderr.
-    stderr_cursor: usize,
-    /// Stderr chunk ranges in native arrival order.
-    stderr_chunks: Vec<std::ops::Range<usize>>,
-    /// Total retained stderr content bytes.
-    stderr_bytes: usize,
-    /// Whether stdout has omitted a byte and must stop accepting suffixes.
-    stdout_incomplete: bool,
-    /// Whether stderr has omitted a byte and must stop accepting suffixes.
-    stderr_incomplete: bool,
-    /// Whether either native section omitted bytes.
-    incomplete: bool,
-}
-
-impl Default for UserSavedCapture {
-    fn default() -> Self {
-        Self {
-            bytes: vec![0; MAX_SAVED_OUTPUT_BYTES],
-            stdout_len: 0,
-            stderr_cursor: MAX_SAVED_OUTPUT_BYTES,
-            stderr_chunks: Vec::with_capacity(MAX_USER_STDERR_CHUNKS),
-            stderr_bytes: 0,
-            stdout_incomplete: false,
-            stderr_incomplete: false,
-            incomplete: false,
-        }
-    }
-}
-
-impl UserSavedCapture {
-    const STDERR_LABEL: &'static str = "[stderr]\n";
-
-    fn framing_len(&self) -> usize {
-        if self.stderr_bytes == 0 {
-            0
-        } else {
-            Self::STDERR_LABEL.len() + usize::from(self.stdout_len != 0)
-        }
-    }
-
-    fn push(&mut self, stream: tau_proto::ShellStream, chunk: &str) {
-        match stream {
-            tau_proto::ShellStream::Stdout => {
-                if self.stdout_incomplete {
-                    return;
-                }
-                let mut accepted = chunk.len().min(
-                    MAX_SAVED_OUTPUT_BYTES
-                        .saturating_sub(self.stdout_len)
-                        .saturating_sub(self.framing_len()),
-                );
-                while !chunk.is_char_boundary(accepted) {
-                    accepted -= 1;
-                }
-                while self.stderr_cursor
-                    < self
-                        .stdout_len
-                        .saturating_add(accepted)
-                        .saturating_add(self.framing_len())
-                {
-                    let Some(range) = self.stderr_chunks.pop() else {
-                        break;
-                    };
-                    self.stderr_cursor = range.end;
-                    self.stderr_bytes -= range.len();
-                    self.stderr_incomplete = true;
-                    self.incomplete = true;
-                }
-                let available = self
-                    .stderr_cursor
-                    .saturating_sub(self.stdout_len)
-                    .saturating_sub(self.framing_len());
-                accepted = accepted.min(available);
-                while !chunk.is_char_boundary(accepted) {
-                    accepted -= 1;
-                }
-                if accepted < chunk.len() {
-                    self.stderr_chunks.clear();
-                    self.stderr_cursor = MAX_SAVED_OUTPUT_BYTES;
-                    self.stderr_bytes = 0;
-                    self.stderr_incomplete = true;
-                }
-                self.incomplete |= accepted < chunk.len();
-                self.stdout_incomplete |= accepted < chunk.len();
-                let new_stdout_len = self.stdout_len + accepted;
-                self.bytes[self.stdout_len..new_stdout_len]
-                    .copy_from_slice(&chunk.as_bytes()[..accepted]);
-                self.stdout_len = new_stdout_len;
-            }
-            tau_proto::ShellStream::Stderr => {
-                if self.stderr_incomplete {
-                    return;
-                }
-                if MAX_USER_STDERR_CHUNKS <= self.stderr_chunks.len() {
-                    self.stderr_incomplete = true;
-                    self.incomplete = true;
-                    return;
-                }
-                let overhead = Self::STDERR_LABEL.len() + usize::from(0 < self.stdout_len);
-                let remaining = self
-                    .stderr_cursor
-                    .saturating_sub(self.stdout_len)
-                    .saturating_sub(overhead);
-                let mut accepted = remaining.min(chunk.len());
-                while !chunk.is_char_boundary(accepted) {
-                    accepted -= 1;
-                }
-                if accepted != 0 {
-                    self.stderr_cursor -= accepted;
-                    self.bytes[self.stderr_cursor..self.stderr_cursor + accepted]
-                        .copy_from_slice(&chunk.as_bytes()[..accepted]);
-                    self.stderr_chunks
-                        .push(self.stderr_cursor..self.stderr_cursor + accepted);
-                    self.stderr_bytes += accepted;
-                }
-                self.stderr_incomplete |= accepted < chunk.len();
-                self.incomplete |= accepted < chunk.len();
-            }
-        }
-    }
-
-    fn stdout(&self) -> &str {
-        std::str::from_utf8(&self.bytes[..self.stdout_len])
-            .expect("saved user stdout remains UTF-8")
-    }
-
-    fn stderr_parts(&self) -> impl Iterator<Item = &str> {
-        self.stderr_chunks.iter().map(|range| {
-            std::str::from_utf8(&self.bytes[range.clone()])
-                .expect("saved user stderr remains UTF-8")
-        })
-    }
-
-    fn rendering_parts(&self) -> Vec<&str> {
-        let mut parts = Vec::with_capacity(self.stderr_chunks.len() + 3);
-        parts.push(self.stdout());
-        if self.stderr_bytes != 0 {
-            if self.stdout_len != 0 {
-                parts.push("\n");
-            }
-            parts.push(Self::STDERR_LABEL);
-            parts.extend(self.stderr_parts());
-        }
-        parts
-    }
-}
-
-/// Shared saved-output capture and live-progress state for a user shell.
-#[derive(Default)]
-struct UserCaptureState {
-    /// Ordered retained artifact capture state.
-    saved: UserSavedCapture,
-    /// Live progress budget.
-    progress: UserProgressBudget,
+fn publish_user_shell_finished(
+    cmd: tau_proto::UiShellCommand,
+    output: String,
+    agent_output: Option<tau_proto::ToolOutput>,
+    exit_code: Option<i32>,
+    cancelled: bool,
+    tx: &Output,
+) {
+    let finished = tau_proto::ShellCommandFinished {
+        command_id: cmd.command_id,
+        session_id: cmd.session_id,
+        command: cmd.command,
+        include_in_context: cmd.include_in_context,
+        target_agent_id: cmd.target_agent_id,
+        output,
+        exit_code,
+        cancelled,
+    };
+    let _ = tx.finish_user_shell(finished, agent_output);
 }
 
 /// Shared live-progress budget across user-shell stdout and stderr.
@@ -1000,99 +799,6 @@ impl UserProgressBudget {
     }
 }
 
-fn merged_user_shell_output(
-    stdout: UserStreamCapture,
-    stderr: UserStreamCapture,
-    saved: UserSavedCapture,
-    status_note: Option<String>,
-) -> String {
-    let total_bytes = stdout
-        .total_bytes
-        .saturating_add(stderr.total_bytes)
-        .saturating_add(usize::from(
-            0 < stdout.total_bytes && 0 < stderr.total_bytes,
-        ))
-        .saturating_add(if 0 < stderr.total_bytes {
-            "[stderr]\n".len()
-        } else {
-            0
-        });
-    let total_lines = stdout
-        .newline_count
-        .saturating_add(stderr.newline_count)
-        .saturating_add(usize::from(
-            0 < stdout.total_bytes && !stdout.ends_with_newline,
-        ))
-        .saturating_add(usize::from(
-            0 < stderr.total_bytes && !stderr.ends_with_newline,
-        ))
-        .saturating_add(usize::from(0 < stderr.total_bytes))
-        .saturating_add(usize::from(
-            0 < stdout.total_bytes && stdout.ends_with_newline && 0 < stderr.total_bytes,
-        ));
-    let stream_clipped = stdout.clipped || stderr.clipped;
-    let mut merged = stdout.captured;
-    if !stderr.captured.is_empty() {
-        if !merged.is_empty() {
-            merged.push('\n');
-        }
-        merged.push_str("[stderr]\n");
-        merged.push_str(&stderr.captured);
-    }
-    if stream_clipped {
-        append_guaranteed_output_truncated_marker(&mut merged);
-    }
-    if let Some(note) = status_note {
-        if !merged.is_empty() {
-            merged.push('\n');
-        }
-        merged.push_str(&note);
-    }
-    let clipped = stream_clipped
-        || MAX_OUTPUT_BYTES < merged.len()
-        || MAX_OUTPUT_LINES < merged.lines().count();
-    let mut footer = String::new();
-    if clipped {
-        footer.push_str("\n\n[tau-output-metadata]\ntruncated: true");
-        footer.push_str(&format!(
-            "\ntotal_lines: {total_lines}\ntotal_bytes: {total_bytes}\ntruncation_warning: fetching excessive output is inefficient; prefer narrower commands or filters"
-        ));
-        let parts = saved.rendering_parts();
-        match crate::shell_output_spool::save_parts(&parts, saved.incomplete) {
-            Ok(saved) => {
-                let label = if saved.incomplete {
-                    "saved_output_path"
-                } else {
-                    "full_output_path"
-                };
-                let mut artifact_fields = format!("\n{label}: {}", saved.path.display());
-                if saved.incomplete {
-                    artifact_fields.push_str(&format!(
-                        "\nsaved_output_truncated: true\nsaved_output_bytes: {}",
-                        saved.saved_bytes
-                    ));
-                }
-                if footer.len().saturating_add(artifact_fields.len()) <= MAX_OUTPUT_BYTES {
-                    footer.push_str(&artifact_fields);
-                } else {
-                    footer.push_str("\nsaved_output_unavailable: true");
-                }
-            }
-            Err(_) => footer.push_str("\nsaved_output_unavailable: true"),
-        }
-    }
-    let content_budget = MAX_OUTPUT_BYTES.saturating_sub(footer.len());
-    let visible = crate::truncate::truncate_line_oriented_lines_with_byte_limit(
-        merged.lines(),
-        merged.lines().count(),
-        merged.len(),
-        content_budget,
-    )
-    .content;
-    format!("{visible}{footer}")
-}
-
-#[cfg(unix)]
 #[cfg(unix)]
 const USER_SHELL_READ_CHUNK_BYTES: usize = 8192;
 #[cfg(unix)]
@@ -1115,8 +821,7 @@ fn read_available_user_shell<R: std::io::Read>(
     stream: tau_proto::ShellStream,
     command_id: &tau_proto::ShellCommandId,
     target_agent_id: &Option<tau_proto::AgentId>,
-    capture: &mut UserStreamCapture,
-    capture_state: &mut UserCaptureState,
+    capture: &mut UserCapture,
     tx: &Output,
 ) {
     let Some(pipe_ref) = pipe.as_mut() else {
@@ -1132,10 +837,7 @@ fn read_available_user_shell<R: std::io::Read>(
                 break;
             }
             Ok(n) => {
-                let chunk = String::from_utf8_lossy(&buf[..n]).into_owned();
-                capture.push_chunk(&chunk);
-                capture_state.saved.push(stream, &chunk);
-                if let Some(chunk) = capture_state.progress.chunk(&chunk) {
+                if let Some(chunk) = capture.observe_bytes(stream, &buf[..n]) {
                     let _ = tx.send(HarnessInputMessage::emit(
                         Event::ShellCommandProgressReported(tau_proto::ShellCommandProgress {
                             command_id: command_id.clone(),
@@ -1409,9 +1111,7 @@ fn dispatch_user_shell_command_unix(
         }
     });
 
-    let mut stdout = UserStreamCapture::default();
-    let mut stderr = UserStreamCapture::default();
-    let mut capture_state = UserCaptureState::default();
+    let mut capture = UserCapture::new(cmd.include_in_context);
     let mut status = None;
     let mut wait_failed = false;
     let mut timed_out = false;
@@ -1424,8 +1124,7 @@ fn dispatch_user_shell_command_unix(
             tau_proto::ShellStream::Stdout,
             &cmd.command_id,
             &cmd.target_agent_id,
-            &mut stdout,
-            &mut capture_state,
+            &mut capture,
             tx,
         );
         read_available_user_shell(
@@ -1433,8 +1132,7 @@ fn dispatch_user_shell_command_unix(
             tau_proto::ShellStream::Stderr,
             &cmd.command_id,
             &cmd.target_agent_id,
-            &mut stderr,
-            &mut capture_state,
+            &mut capture,
             tx,
         );
         if collect_user_shell_status(&event_rx, &mut status, &mut wait_failed, &mut cancelled) {
@@ -1496,8 +1194,7 @@ fn dispatch_user_shell_command_unix(
             tau_proto::ShellStream::Stdout,
             &cmd.command_id,
             &cmd.target_agent_id,
-            &mut stdout,
-            &mut capture_state,
+            &mut capture,
             tx,
         );
         read_available_user_shell(
@@ -1505,8 +1202,7 @@ fn dispatch_user_shell_command_unix(
             tau_proto::ShellStream::Stderr,
             &cmd.command_id,
             &cmd.target_agent_id,
-            &mut stderr,
-            &mut capture_state,
+            &mut capture,
             tx,
         );
         let _ = collect_user_shell_status(&event_rx, &mut status, &mut wait_failed, &mut cancelled);
@@ -1530,7 +1226,6 @@ fn dispatch_user_shell_command_unix(
         }
     }
 
-    let exit_code = status.as_ref().and_then(|status| status.code());
     let status_note = if timed_out {
         Some(format!(
             "command killed after {}s timeout",
@@ -1543,8 +1238,12 @@ fn dispatch_user_shell_command_unix(
     } else {
         None
     };
-    let output = merged_user_shell_output(stdout, stderr, capture_state.saved, status_note);
-    send_user_shell_finished(cmd, output, exit_code, timed_out || cancelled, tx);
+    capture.finish(
+        cmd,
+        status_note,
+        process_facts(status.as_ref(), timed_out, cancelled),
+        tx,
+    );
 }
 
 #[cfg(not(unix))]
@@ -1563,11 +1262,8 @@ fn dispatch_user_shell_command_blocking(
         command_id: tau_proto::ShellCommandId,
         target_agent_id: Option<tau_proto::AgentId>,
         tx: Output,
-        capture: std::sync::Arc<std::sync::Mutex<UserStreamCapture>>,
-        progress: std::sync::Arc<std::sync::Mutex<UserProgressBudget>>,
-        saved_capture: std::sync::Arc<std::sync::Mutex<UserSavedCapture>>,
+        capture: std::sync::Arc<std::sync::Mutex<UserCapture>>,
         stop: std::sync::Arc<path_std_sync::atomic::AtomicBool>,
-        progress_gate: std::sync::Arc<std::sync::Mutex<()>>,
         done_tx: mpsc::Sender<()>,
     ) {
         std::thread::spawn(move || {
@@ -1576,30 +1272,11 @@ fn dispatch_user_shell_command_blocking(
                 match pipe.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let chunk = String::from_utf8_lossy(&buf[..n]).into_owned();
+                        let mut capture = capture.lock().unwrap_or_else(|e| e.into_inner());
                         if stop.load(path_std_sync_atomic::Ordering::SeqCst) {
                             break;
                         }
-                        {
-                            let mut capture =
-                                capture.lock().unwrap_or_else(|error| error.into_inner());
-                            let mut saved_capture = saved_capture
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner());
-                            capture.push_chunk(&chunk);
-                            saved_capture.push(stream, &chunk);
-                        }
-                        let _progress_guard = progress_gate
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner());
-                        let progress_chunk = progress
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .chunk(&chunk);
-                        if let Some(chunk) = progress_chunk {
-                            if stop.load(path_std_sync_atomic::Ordering::SeqCst) {
-                                break;
-                            }
+                        if let Some(chunk) = capture.observe_bytes(stream, &buf[..n]) {
                             let _ = tx.send(HarnessInputMessage::emit(
                                 Event::ShellCommandProgressReported(
                                     tau_proto::ShellCommandProgress {
@@ -1620,14 +1297,10 @@ fn dispatch_user_shell_command_blocking(
 
     let stdout_pipe = process.stdout.take();
     let stderr_pipe = process.stderr.take();
-    let stdout = path_std_sync::Arc::new(path_std_sync::Mutex::new(UserStreamCapture::default()));
-    let stderr = path_std_sync::Arc::new(path_std_sync::Mutex::new(UserStreamCapture::default()));
+    let capture = path_std_sync::Arc::new(path_std_sync::Mutex::new(UserCapture::new(
+        cmd.include_in_context,
+    )));
     let stop_pipe_readers = path_std_sync::Arc::new(path_std_sync_atomic::AtomicBool::new(false));
-    let progress_gate = path_std_sync::Arc::new(path_std_sync::Mutex::new(()));
-    let progress =
-        path_std_sync::Arc::new(path_std_sync::Mutex::new(UserProgressBudget::default()));
-    let saved_capture =
-        path_std_sync::Arc::new(path_std_sync::Mutex::new(UserSavedCapture::default()));
     let (pipe_done_tx, pipe_done_rx) = mpsc::channel();
     if let Some(p) = stdout_pipe {
         pump(
@@ -1636,11 +1309,8 @@ fn dispatch_user_shell_command_blocking(
             cmd.command_id.clone(),
             cmd.target_agent_id.clone(),
             tx.clone(),
-            path_std_sync::Arc::clone(&stdout),
-            path_std_sync::Arc::clone(&progress),
-            path_std_sync::Arc::clone(&saved_capture),
+            path_std_sync::Arc::clone(&capture),
             path_std_sync::Arc::clone(&stop_pipe_readers),
-            path_std_sync::Arc::clone(&progress_gate),
             pipe_done_tx.clone(),
         );
     } else {
@@ -1653,11 +1323,8 @@ fn dispatch_user_shell_command_blocking(
             cmd.command_id.clone(),
             cmd.target_agent_id.clone(),
             tx.clone(),
-            path_std_sync::Arc::clone(&stderr),
-            path_std_sync::Arc::clone(&progress),
-            path_std_sync::Arc::clone(&saved_capture),
+            path_std_sync::Arc::clone(&capture),
             path_std_sync::Arc::clone(&stop_pipe_readers),
-            path_std_sync::Arc::clone(&progress_gate),
             pipe_done_tx,
         );
     } else {
@@ -1672,6 +1339,7 @@ fn dispatch_user_shell_command_blocking(
         "waiting for user shell child"
     );
     let child_event = child_wait.recv();
+    let deadline_elapsed = matches!(child_event, NonUnixChildEvent::TimedOut);
     let (status, status_note, cancelled) = match child_event {
         NonUnixChildEvent::Exited => (process.child.wait().ok(), None, false),
         NonUnixChildEvent::Cancelled => match process.child.try_wait() {
@@ -1710,44 +1378,21 @@ fn dispatch_user_shell_command_blocking(
     };
     child_wait.join_exit_and_timeout_watchers();
     drain_nonunix_pipe_captures(&pipe_done_rx, NON_UNIX_PIPE_CAPTURE_COUNT);
-    {
-        let _progress_guard = progress_gate
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+    let capture = {
+        let mut capture = capture.lock().unwrap_or_else(|e| e.into_inner());
         stop_pipe_readers.store(true, path_std_sync_atomic::Ordering::SeqCst);
-    }
-    let exit_code = status.and_then(|status| status.code());
-
-    let stdout = std::mem::take(&mut *stdout.lock().unwrap_or_else(|error| error.into_inner()));
-    let stderr = std::mem::take(&mut *stderr.lock().unwrap_or_else(|error| error.into_inner()));
-    let saved = std::mem::take(
-        &mut *saved_capture
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()),
+        std::mem::take(&mut *capture)
+    };
+    capture.finish(
+        cmd,
+        status_note,
+        process_facts(
+            status.as_ref(),
+            cancelled && deadline_elapsed,
+            cancelled && !deadline_elapsed,
+        ),
+        tx,
     );
-    let output = merged_user_shell_output(stdout, stderr, saved, status_note);
-    send_user_shell_finished(cmd, output, exit_code, cancelled, tx);
-}
-
-fn append_guaranteed_output_truncated_marker(output: &mut String) {
-    let separator = if output.is_empty() { "" } else { "\n" };
-    let tail_len = separator.len() + USER_OUTPUT_TRUNCATED_MARKER.len();
-    if output.len().saturating_add(tail_len) <= MAX_OUTPUT_BYTES {
-        output.push_str(separator);
-        output.push_str(USER_OUTPUT_TRUNCATED_MARKER);
-        return;
-    }
-
-    let budget = MAX_OUTPUT_BYTES.saturating_sub(tail_len);
-    let mut end = budget.min(output.len());
-    while !output.is_char_boundary(end) {
-        end -= 1;
-    }
-    output.truncate(end);
-    if !output.is_empty() {
-        output.push('\n');
-    }
-    output.push_str(USER_OUTPUT_TRUNCATED_MARKER);
 }
 
 const SHELL_WAIT_READ_CHUNK_BYTES: usize = 8192;
@@ -2718,27 +2363,38 @@ fn kill_process_group_by_pid(pid: u32) {
     }
 }
 
+fn process_facts(
+    status: Option<&std::process::ExitStatus>,
+    timed_out: bool,
+    cancelled: bool,
+) -> ShellProcessFacts {
+    let code = status.and_then(|s| s.code());
+    let signal = status.and_then(exit_status_signal);
+    let reason = if cancelled {
+        ShellTerminationReason::Canceled
+    } else if timed_out {
+        ShellTerminationReason::Timeout
+    } else if signal.is_some() {
+        ShellTerminationReason::Signal
+    } else if code.is_some() {
+        ShellTerminationReason::Exit
+    } else {
+        ShellTerminationReason::Unknown
+    };
+    ShellProcessFacts::new(reason, code, signal).expect("valid platform exit observations")
+}
+
 fn wait_result_from_parts(
     status: Option<std::process::ExitStatus>,
     timed_out: bool,
     cancelled: bool,
     output: CapturedOutput,
 ) -> WaitResult {
-    let status_code = status.as_ref().and_then(|status| status.code());
-    let signal = status.as_ref().and_then(exit_status_signal);
-    let success =
-        !timed_out && !cancelled && status.as_ref().is_some_and(|status| status.success());
-    let termination_reason = if cancelled {
-        ShellTerminationReason::Canceled
-    } else if timed_out {
-        ShellTerminationReason::Timeout
-    } else if signal.is_some() {
-        ShellTerminationReason::Signal
-    } else if status.is_some() {
-        ShellTerminationReason::Exit
-    } else {
-        ShellTerminationReason::Unknown
-    };
+    let facts = process_facts(status.as_ref(), timed_out, cancelled);
+    let status_code = facts.exit_code();
+    let signal = facts.signal();
+    let success = facts.success();
+    let termination_reason = facts.reason();
 
     let had_invalid_utf8 = output.stdout.had_invalid_utf8 || output.stderr.had_invalid_utf8;
     WaitResult {

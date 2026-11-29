@@ -8957,9 +8957,9 @@ impl EventRenderer {
 
     fn shell_running_label(include_in_context: bool) -> String {
         if include_in_context {
-            "running".to_owned()
+            "running [agent_visible]".to_owned()
         } else {
-            "running [no context]".to_owned()
+            "running".to_owned()
         }
     }
 
@@ -9029,8 +9029,7 @@ impl EventRenderer {
             .remove(&finished.command_id)
         {
             // Use the final, post-truncation output from the extension rather
-            // than our streaming buffer so the UI matches what the harness
-            // injected into context.
+            // than our potentially incomplete streaming buffer.
             self.resources.handle.remove_block(state.block_id);
             state.include_in_context
         } else {
@@ -9164,15 +9163,14 @@ impl EventRenderer {
             "cancelled".to_owned()
         } else {
             match finished.exit_code {
-                Some(0) => "[0]".to_owned(),
-                Some(code) => format!("[{code}]"),
-                None => "[?]".to_owned(),
+                Some(code) => format!("[exit {code}]"),
+                None => "[exit unknown]".to_owned(),
             }
         };
         if include_in_context {
-            suffix
+            format!("{suffix} [agent_visible]")
         } else {
-            format!("{suffix} [no context]")
+            suffix
         }
     }
 

@@ -201,9 +201,9 @@ pub fn decode_reply(event: &Event) -> Option<Reply> {
 pub fn parse_command(line: &str) -> Result<(ExtensionName, &str, bool), &'static str> {
     let line = line.trim_start();
     let (rest, include) = if let Some(rest) = line.strip_prefix("!!") {
-        (rest, false)
-    } else if let Some(rest) = line.strip_prefix('!') {
         (rest, true)
+    } else if let Some(rest) = line.strip_prefix('!') {
+        (rest, false)
     } else {
         return Err("expected !instance command or !!instance command");
     };

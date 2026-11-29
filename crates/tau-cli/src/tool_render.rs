@@ -641,24 +641,6 @@ pub(crate) fn format_tool_duration(duration: Duration) -> String {
     format!("{}s", duration.as_secs())
 }
 
-fn abbreviate_inline_text(text: &str) -> String {
-    const EDGE_CHARS: usize = 20;
-
-    let one_line = normalize_inline_text(text);
-    let chars: Vec<char> = one_line.chars().collect();
-    if chars.len() <= EDGE_CHARS * 2 {
-        return one_line;
-    }
-
-    let head: String = chars.iter().take(EDGE_CHARS).copied().collect();
-    let tail: String = chars
-        .iter()
-        .skip(chars.len() - EDGE_CHARS)
-        .copied()
-        .collect();
-    format!("{head}┄{tail}")
-}
-
 /// Replaces line boundaries with spaces using the historical compact-field
 /// normalization shared by tool headers and shell summaries.
 fn normalize_inline_text(text: &str) -> String {
@@ -1577,15 +1559,8 @@ fn overlay_style(base: tau_cli_term::Style, overlay: tau_cli_term::Style) -> tau
     }
 }
 
-/// Render a user `!`/`!!` shell block: a `shell <cmd>` header in the
-/// same three-span theme used for tool calls, with streaming output
-/// below in the default style.
-///
-/// `status_suffix`:
-///   - `Some("running")` while the command is in-flight (info style),
-///   - `Some("[0]")` / `Some("[N]")` on completion (success / error style,
-///     keyed off exit code),
-///   - `Some("cancelled")` on cancel (info style).
+/// Render an operator invocation and its terminal-safe output above a status
+/// footer.
 pub(crate) fn render_shell_block(
     theme: &tau_themes::Theme,
     command: &str,
@@ -1596,27 +1571,25 @@ pub(crate) fn render_shell_block(
     use tau_cli_term::{Span, StyledBlock, StyledText};
     use tau_themes::names;
 
-    let name_style = resolve(theme, names::TOOL_NAME);
-    let args_style = resolve(theme, names::TOOL_ARGS);
-    let status_name = match status_suffix {
-        Some(s) if s.starts_with("[0]") => names::TOOL_STATUS_SUCCESS,
-        Some(s) if s.starts_with('[') => names::TOOL_STATUS_ERROR,
-        _ => names::TOOL_STATUS_INFO,
-    };
-    let status_style = resolve(theme, status_name);
-
-    let mut spans = vec![
-        Span::new("shell", name_style),
-        Span::new(" ", args_style),
-        Span::new(abbreviate_inline_text(command), args_style),
-    ];
-    if let Some(suffix) = status_suffix {
-        spans.push(Span::new(" ", args_style));
-        spans.push(Span::new(abbreviate_inline_text(suffix), status_style));
-    }
+    let plain = tau_cli_term::Style::default();
+    let mut text = crate::terminal_text::sanitize_terminal_body(command);
     if !output.is_empty() {
-        spans.push(Span::new("\n", args_style));
-        spans.push(Span::new(output.to_owned(), args_style));
+        text.push('\n');
+        text.push_str(&crate::terminal_text::sanitize_terminal_body(output));
+    }
+    if status_suffix.is_some() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let mut spans = vec![Span::new(text, plain)];
+    if let Some(status) = status_suffix {
+        let style = if status.starts_with("[exit 0]") {
+            names::TOOL_STATUS_SUCCESS
+        } else if status.starts_with("[exit ") {
+            names::TOOL_STATUS_ERROR
+        } else {
+            names::TOOL_STATUS_INFO
+        };
+        spans.push(Span::new(status, resolve(theme, style)));
     }
     StyledBlock::new(StyledText::from(spans))
 }

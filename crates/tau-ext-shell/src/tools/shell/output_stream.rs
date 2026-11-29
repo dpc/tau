@@ -17,6 +17,39 @@ use super::{LineEndingKind, OutputStream, format_output_line, line_ending_marker
 use crate::Output;
 use crate::tools::world::RecordedShellUpdate;
 
+/// Decode one observation without splitting UTF-8 characters across pipe reads.
+pub(super) fn decode_chunk(carry: &mut Vec<u8>, bytes: &[u8]) -> String {
+    let mut input = std::mem::take(carry);
+    input.extend_from_slice(bytes);
+    let mut remainder = input.as_slice();
+    let mut decoded = String::new();
+    loop {
+        match std::str::from_utf8(remainder) {
+            Ok(text) => {
+                decoded.push_str(text);
+                break;
+            }
+            Err(error) => {
+                let valid = error.valid_up_to();
+                decoded.push_str(
+                    std::str::from_utf8(&remainder[..valid]).expect("valid UTF-8 prefix"),
+                );
+                match error.error_len() {
+                    Some(invalid) => {
+                        decoded.push('\u{fffd}');
+                        remainder = &remainder[valid + invalid..];
+                    }
+                    None => {
+                        carry.extend_from_slice(&remainder[valid..]);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    decoded
+}
+
 /// Optional VCR copy of the same bounded batches, never an aggregate capture.
 pub(super) type OutputRecording = Arc<Mutex<Vec<RecordedShellUpdate>>>;
 
@@ -88,7 +121,7 @@ impl Fragment {
 /// Rolling recent output, bounded in both text and fragment count by its byte
 /// allowance. Omission counts describe the normalized rendered representation.
 #[derive(Default)]
-struct PendingOutput {
+pub(super) struct PendingOutput {
     /// Recent fragments in pipe-observation order.
     fragments: VecDeque<Fragment>,
     /// Rendered bytes including stream labels.
@@ -100,7 +133,7 @@ struct PendingOutput {
 }
 
 impl PendingOutput {
-    fn push(&mut self, stderr: bool, text: &str) {
+    pub(super) fn push(&mut self, stderr: bool, text: &str) {
         let pipe = usize::from(stderr);
         let mut text = text;
         if !text.is_empty() && std::mem::take(&mut self.pending_cr[pipe]) {
@@ -160,7 +193,7 @@ impl PendingOutput {
 
     /// Resolve a final bare CR only at process completion, not a batch
     /// boundary.
-    fn finish_lines(&mut self) {
+    pub(super) fn finish_lines(&mut self) {
         for stderr in [false, true] {
             if std::mem::take(&mut self.pending_cr[usize::from(stderr)]) {
                 self.push_segment(stderr, "", Some(LineEndingKind::Cr));
@@ -198,7 +231,7 @@ impl PendingOutput {
         }
     }
 
-    fn take(&mut self, limit: usize) -> (String, u64) {
+    pub(super) fn take(&mut self, limit: usize) -> (String, u64) {
         self.trim(limit);
         let mut text = String::with_capacity(self.bytes);
         for fragment in self.fragments.drain(..) {
@@ -392,34 +425,7 @@ impl OutputStreamCapture {
         } else {
             &mut self.stdout_carry
         };
-        let mut input = std::mem::take(carry);
-        input.extend_from_slice(bytes);
-        let mut remainder = input.as_slice();
-        let mut decoded = String::new();
-        loop {
-            match std::str::from_utf8(remainder) {
-                Ok(text) => {
-                    decoded.push_str(text);
-                    break;
-                }
-                Err(error) => {
-                    let valid = error.valid_up_to();
-                    decoded.push_str(
-                        std::str::from_utf8(&remainder[..valid]).expect("valid UTF-8 prefix"),
-                    );
-                    match error.error_len() {
-                        Some(invalid) => {
-                            decoded.push('\u{fffd}');
-                            remainder = &remainder[valid + invalid..];
-                        }
-                        None => {
-                            carry.extend_from_slice(&remainder[valid..]);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        let decoded = decode_chunk(carry, bytes);
         self.pending.push(stderr, &decoded);
     }
 

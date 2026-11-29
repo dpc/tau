@@ -22,6 +22,6 @@ pending command map, report canonicalizer, output injector, or running snapshot.
 
 Current behavior is governed by
 [SPEC-extension-owned-shell-interaction](SPEC-extension-owned-shell-interaction.md).
-New `!` history uses
+New `!!` history appears as an attributed context entry under
 [SPEC-passive-extension-context](SPEC-passive-extension-context.md), not the
 historical shell terminal format.

@@ -208,16 +208,17 @@ the harness never selects an executor or interprets a terminal.
 
 Admission reserves the ID but waits for a live harness acknowledgement of a
 generic activity lease before acceptance or worker scheduling. Cancellation
-remains sticky while waiting. `!!` releases after terminal publication; `!`
+remains sticky while waiting. `!` releases after terminal publication; `!!`
 retains the hold until the passive append reports success or failure. Unknown
 outcomes do not release or retry automatically; disconnect retires all holds.
 See [SPEC-extension-activity-leases](../../../specs/SPEC-extension-activity-leases.md).
 
 The extension sends each checked terminal before requesting generic passive
-context insertion for `!`; `!!` never requests insertion. The append outcome is
-independent of execution and never causes a rerun. Path completion uses bounded
-extension-host filesystem traversal and the selected agent's committed workdir
-on a cheap lane, without launching a shell or evaluating its wrapper.
+context insertion for `!!`. For `!`, it sends the terminal without requesting
+context insertion. The append outcome is independent of execution and never
+causes a rerun. Path completion uses bounded extension-host filesystem traversal
+and the selected agent's committed workdir on a cheap lane, without launching
+a shell or evaluating its wrapper.
 See [SPEC-extension-owned-shell-interaction](../../../specs/SPEC-extension-owned-shell-interaction.md).
 
 ## Scheduler and shutdown ordering

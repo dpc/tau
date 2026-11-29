@@ -58,6 +58,7 @@ impl UserShellOutput {
         &self,
         output: &crate::Output,
         finished: tau_proto::ShellCommandFinished,
+        agent_output: Option<tau_proto::ToolOutput>,
     ) -> tau_client::ClientResult<()> {
         if self
             .registry
@@ -82,21 +83,7 @@ impl UserShellOutput {
                 .expect("user command registry")
                 .pending_context
                 .insert(self.operation_id(), self.context.clone());
-            let exit = finished.exit_code.map_or_else(
-                || {
-                    if finished.cancelled {
-                        "cancelled"
-                    } else {
-                        "unknown"
-                    }
-                    .to_owned()
-                },
-                |code| code.to_string(),
-            );
-            let body = format!(
-                "Command: {}\nExit status: {exit}\n\n{}",
-                finished.command, finished.output,
-            );
+            let body = passive_shell_body(finished, agent_output);
             output.send_wire_checked(HarnessInputMessage::emit_with_persist(
                 Event::ExtPassiveContextAppendRequest(tau_proto::ExtPassiveContextAppendRequest {
                     session_id: self.context.session_id.clone(),
@@ -128,4 +115,48 @@ impl UserShellOutput {
     pub(crate) fn operation_id(&self) -> String {
         format!("{}:{}", self.target.nonce, self.context.request_id)
     }
+}
+
+/// Keep process facts and escaped command metadata inside the registered
+/// passive envelope.
+fn passive_shell_body(
+    finished: tau_proto::ShellCommandFinished,
+    agent_output: Option<tau_proto::ToolOutput>,
+) -> String {
+    let output = agent_output.unwrap_or_else(|| {
+        let facts = if finished.cancelled {
+            tau_proto::ShellProcessFacts::canceled(None, None).expect("pre-execution cancellation")
+        } else {
+            tau_proto::ShellProcessFacts::start_error()
+        };
+        tau_proto::ToolOutput::new()
+            .body(finished.output)
+            .shell_process_facts(facts)
+    });
+    let mut response = output
+        .custom_header("command", finished.command)
+        .into_response()
+        .expect("valid operator shell result");
+    let body = response.render();
+    if body.len() <= tau_proto::PASSIVE_CONTEXT_BODY_LIMIT {
+        return body;
+    }
+    // Escaping can expand a 32 KiB command past the passive append budget.
+    let command = &mut response
+        .headers
+        .iter_mut()
+        .find(|h| h.key == "command")
+        .expect("command header")
+        .value;
+    command.truncate(command.floor_char_boundary(1024));
+    command.push_str(" [command truncated]");
+    let mut body = response.render();
+    if body.len() > tau_proto::PASSIVE_CONTEXT_BODY_LIMIT {
+        const MARKER: &str = "\n[output truncated]";
+        body.truncate(
+            body.floor_char_boundary(tau_proto::PASSIVE_CONTEXT_BODY_LIMIT - MARKER.len()),
+        );
+        body.push_str(MARKER);
+    }
+    body
 }

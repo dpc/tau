@@ -309,8 +309,8 @@ fn user_shell_endpoint_denied_activity_never_starts_effects() {
     runtime.final_shutdown();
 }
 
-/// A single-bang command publishes a UI result and a separate generic passive
-/// append; double-bang never appends, even when a target agent exists.
+/// A double-bang command publishes a UI result and a separate generic passive
+/// append; single-bang never appends, even when a target agent exists.
 #[test]
 fn user_shell_endpoint_owns_passive_append_policy() {
     for include in [false, true] {
@@ -357,7 +357,9 @@ fn user_shell_endpoint_owns_passive_append_policy() {
             };
             if let Event::ExtPassiveContextAppendRequest(append) = emit.event.as_ref() {
                 assert!(saw_finish, "UI result must be sent before passive append");
-                assert!(append.body.contains("completed"));
+                assert!(append.body.contains("command: printf completed"));
+                assert!(append.body.contains("exit_code: 0"));
+                assert!(append.body.ends_with("\n\nout(no_nl) completed"));
                 saw_append = true;
                 append_request = Some(append.clone());
                 break;

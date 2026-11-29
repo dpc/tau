@@ -106,7 +106,8 @@ fn selectors_are_mandatory_and_command_bytes_are_preserved() {
     let (name, command, include) = parse_command("!!remote printf '%s' 'hé llo'").expect("command");
     assert_eq!(name.as_str(), "remote");
     assert_eq!(command, "printf '%s' 'hé llo'");
-    assert!(!include);
+    assert!(include);
+    assert!(!parse_command("!remote pwd").expect("UI-only command").2);
     let (mut client, _) = discovered_client();
     assert!(client.execute("!pwd", None).is_err());
     assert!(client.execute("!!unknown pwd", None).is_err());
@@ -149,7 +150,7 @@ fn discovery_requires_original_publisher_and_live_correlation() {
 #[test]
 fn command_results_validate_target_fields_and_deduplicate() {
     let (mut client, target) = discovered_client();
-    let request = client.execute("!!remote printf ok", None).expect("request");
+    let request = client.execute("!remote  printf ok", None).expect("request");
     let finished = ShellCommandFinished {
         session_id: request.context.session_id.clone(),
         command_id: request.context.request_id.parse().expect("command"),
@@ -180,7 +181,7 @@ fn command_results_validate_target_fields_and_deduplicate() {
         "a dropped started frame is reconstructed from the pending request"
     );
     assert!(
-        matches!(&events[1], Event::ShellCommandFinished(finished) if finished.command == "remote printf ok")
+        matches!(&events[1], Event::ShellCommandFinished(finished) if finished.command == "!remote  printf ok")
     );
     assert!(client.observe(&delivery(&reply)).events.is_empty());
 }
@@ -217,7 +218,7 @@ fn passive_output_is_retained_until_real_terminal_and_always_in_history() {
         let (mut client, target) = discovered_client();
         let agent = "agent".parse().expect("agent");
         let request = client
-            .execute("!remote printf ok", Some(agent))
+            .execute("!!remote printf ok", Some(agent))
             .expect("execute");
         let appended = Event::AgentPassiveContextAppended(tau_proto::AgentPassiveContextAppended {
             session_id: request.context.session_id.clone(),

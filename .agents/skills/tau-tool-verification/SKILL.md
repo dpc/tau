@@ -270,7 +270,8 @@ Incremental shell source uses the same `out`/`err` line-ending conventions for
 bounded source-line segments. `(no_nl)` means the segment has no source newline
 at its boundary; later output from the same pipe can continue it, even across
 updates or intervening output from the other pipe. It does not mean process EOF.
-Use `tau-tool-verification-file-shell` for streaming UTF-8 and retention probes,
+Use `tau-tool-verification-file-shell` for streaming UTF-8, retention, and
+checks of `!` and `!!` output display and agent context,
 and `tau-tool-verification-background-cancel` for source ordering and receipts.
 For both shell surfaces, verify that `stream` defaults to true and `stream: false`
 suppresses intermediate output while preserving terminal capture.

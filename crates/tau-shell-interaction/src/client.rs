@@ -45,6 +45,8 @@ struct TrackedCommand {
     endpoint: Endpoint,
     /// Original command before instance-labelled display projection.
     command: UiShellCommand,
+    /// Submitted selector and spacing, or the canonical spelling for observers.
+    invocation_prefix: String,
     /// Whether this UI has observed extension acceptance.
     accepted: bool,
     /// Whether a terminal or unconfirmed-outcome notice was already shown.
@@ -133,7 +135,7 @@ impl Client {
             })?;
         if include_in_context && agent_id.is_none() {
             return Err(
-                "! requires a selected loaded agent; use !!instance command for UI-only output"
+                "!! requires a selected loaded agent; use !instance command for UI-only output"
                     .to_owned(),
             );
         }
@@ -152,6 +154,13 @@ impl Client {
         self.commands.insert(
             context.request_id.clone(),
             TrackedCommand {
+                invocation_prefix: line
+                    .strip_suffix(command)
+                    .filter(|prefix| prefix.len() <= COMMAND_LIMIT)
+                    .map_or_else(
+                        || invocation_prefix(&endpoint, include_in_context),
+                        str::to_owned,
+                    ),
                 endpoint,
                 command: UiShellCommand {
                     session_id: context.session_id,
@@ -397,13 +406,11 @@ impl Client {
                     && finished.output.len() <= 64 * 1024
                 {
                     if !command.accepted {
-                        update
-                            .events
-                            .push(display_start(&command.endpoint, &command.command));
+                        update.events.push(command.display_start());
                     }
                     command.terminal = true;
                     command.finished_observed = true;
-                    finished.command = format!("{} {}", reply.target.instance, finished.command);
+                    finished.command = command.display_invocation();
                     update.events.push(Event::ShellCommandFinished(finished));
                 }
             }
@@ -454,6 +461,7 @@ impl Client {
             self.commands.insert(
                 command.command_id.to_string(),
                 TrackedCommand {
+                    invocation_prefix: invocation_prefix(endpoint, command.include_in_context),
                     endpoint: endpoint.clone(),
                     command: command.clone(),
                     accepted: false,
@@ -474,7 +482,7 @@ impl Client {
             && !known.terminal
         {
             known.accepted = true;
-            update.events.push(display_start(endpoint, &command));
+            update.events.push(known.display_start());
         }
     }
 
@@ -493,7 +501,7 @@ impl Client {
                         session_id: command.command.session_id.clone(),
                         command_id: command.command.command_id.clone(),
                         target_agent_id: command.command.target_agent_id.clone(),
-                        command: format!("{name} {}", command.command.command),
+                         command: command.display_invocation(),
                         include_in_context: command.command.include_in_context,
                         output: "Executor disconnected. Execution outcome unknown; the command was not retried.".to_owned(),
                         exit_code: None,
@@ -511,8 +519,19 @@ fn command_context_matches(command: &UiShellCommand, context: &Context) -> bool 
         && command.target_agent_id == context.agent_id
 }
 
-fn display_start(endpoint: &Endpoint, command: &UiShellCommand) -> Event {
-    let mut command = command.clone();
-    command.command = format!("{} {}", endpoint.target.instance, command.command);
-    Event::UiShellCommand(command)
+fn invocation_prefix(endpoint: &Endpoint, include_in_context: bool) -> String {
+    let bang = if include_in_context { "!!" } else { "!" };
+    format!("{bang}{} ", endpoint.target.instance)
+}
+
+impl TrackedCommand {
+    fn display_invocation(&self) -> String {
+        format!("{}{}", self.invocation_prefix, self.command.command)
+    }
+
+    fn display_start(&self) -> Event {
+        let mut command = self.command.clone();
+        command.command = self.display_invocation();
+        Event::UiShellCommand(command)
+    }
 }

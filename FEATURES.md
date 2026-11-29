@@ -31,9 +31,9 @@ without surrounding them with heavy chrome. It includes:
 - [best-effort persistent prompt history](docs/cli-keybindings.md#prompt-history-persistence),
   path and action completion, configurable key bindings, and prompt editing in
   `$EDITOR`;
-- explicit `!instance command` shell commands with passive context output,
-  `!!instance command` without context insertion, arbitrary picker commands such as `fzf`, and
-  user-defined prompt templates;
+- shell shortcuts (`!instance command` for UI output only, `!!instance command`
+  to also add output to agent context without starting inference), arbitrary
+  picker commands such as `fzf`, and user-defined prompt templates;
 - commands for agents, sessions, roles, models, transcript branches, and
   display settings; and
 - built-in dark and light themes plus user-defined JSON5 themes.

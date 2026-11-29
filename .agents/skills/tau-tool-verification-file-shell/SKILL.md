@@ -102,7 +102,7 @@ Then verify the live surfaces. Configure every listed variable to a distinct
 hostile value under `extensions.core-shell.config.shell.extra_env`, configure
 `TERM: tau-verification-term`, restart Tau, and run this exact command once
 through an exposed model `shell` / `shell_command` and once as user
-`!!instance <command>` (replace `instance` with the explicitly selected configured
+`!instance <command>` (replace `instance` with the explicitly selected configured
 shell instance; no default executor is inferred):
 
 ```sh
@@ -114,9 +114,15 @@ printf '%s|%s|%s|%s|%s|%s|%s|%s\n' \
 Both surfaces must print five `cat` values, the configured TERM, and the two
 ordinary tool-specific values in that order.
 
+With an agent selected, compare `!instance command` with `!!instance command`.
+Both show the invocation above plain output in observed read order, with status
+on its own line below the output. Check that only `!!` shows `[agent_visible]`
+and adds one bounded, attributed passive result with process headers and
+`out`/`err` source labels. Neither shortcut starts inference.
+
 With idle shutdown enabled, a quiet accepted user command must keep the session
 alive after the UI detaches. Acquisition acknowledgement must precede effects;
-release follows the `!!` terminal or `!` passive-context settlement. Explicit
+release follows the `!` terminal or `!!` passive-context settlement. Explicit
 shutdown still stops the session. Never retry execution to resolve an unknown
 acquisition or context result.
 
@@ -125,7 +131,7 @@ To verify the explicit opt-out, copy
 path, set `non_interactive_pager: false`, set `PAGER` to that path, and set
 `user_command_timeout_secs: 2`. After restart, `printf payload | "$PAGER"` must
 reach the fixture and time out through both a two-second model call and user
-`!!`; with protection enabled it must instead complete through `cat`. The
+`!`; with protection enabled it must instead complete through `cat`. The
 fixture consumes EOF and then stalls, so this procedure does not rely on host
 pager configuration.
 

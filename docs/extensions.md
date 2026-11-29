@@ -483,9 +483,10 @@ merely to state that no problem occurred.
 User shell commands require `!instance command` or `!!instance command`; no
 default executor is inferred. The configured extension owns execution,
 cancellation, discovery, and running snapshots via transient opaque custom
-events. `!` requests generic passive, attributed context insertion after the
-command finishes; `!!` does not. Neither activates inference. Lost acceptance
-means an unconfirmed outcome and never triggers execution retry.
+events. Both shortcuts show output in the UI. After `!!` finishes, the extension
+also requests a passive, attributed append to agent context. Neither shortcut
+starts inference. If the UI loses the acceptance reply, the outcome remains
+unconfirmed and the UI does not retry execution.
 
 Configured extensions can hold generic background activity with
 `extension.activity_lease_request` (`acquire`/`release`) and observe the live,

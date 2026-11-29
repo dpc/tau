@@ -43,7 +43,7 @@ unconfirmed operation. Running-state queries recover only still-active work,
 not a durable execution ledger.
 Before publishing acceptance or scheduling effects, the extension acquires a
 generic [activity lease](SPEC-extension-activity-leases.md). It releases after
-the `!!` terminal or after `!` passive-context settlement, including failure.
+the `!` terminal or after `!!` passive-context settlement, including failure.
 Quiet work therefore prevents idle shutdown without restoring shell awareness
 to the harness. Acquisition failure never runs the command.
 Running recovery emits separately scoped command rows followed by a content-free
@@ -53,11 +53,16 @@ and ordinary command text in one unscoped payload.
 
 ## Context and history
 
-After finishing `!`, the extension publishes its terminal observation, then
-requests a bounded, attributed, nonactivating append to the captured agent under
-[SPEC-passive-extension-context](SPEC-passive-extension-context.md).
-The extension owns this request even if the initiating UI disconnects.
-Multiple observing UIs do not append anything. `!!` submits no append.
+For both forms, the UI shows the invocation above plain shell output in observed
+read order. It shows the running or exit status on its own line below the output.
+Only `!!` carries the `[agent_visible]` marker.
+
+After finishing `!!`, the extension publishes its terminal observation, then
+requests one bounded, attributed append to the captured agent under
+[SPEC-passive-extension-context](SPEC-passive-extension-context.md). The append
+uses process headers and source-labeled `out`/`err` lines. The extension owns
+the request even if the initiating UI disconnects; observing UIs do not append.
+`!` displays feedback without adding agent context. Neither form starts inference.
 
 OS effects, transient terminal delivery, and transcript commit are not atomic.
 Interception can drop the terminal independently of the append. A failed append
@@ -67,7 +72,7 @@ A UI that already showed the matching live terminal suppresses its duplicate
 live context entry, without suppressing history on a later attach.
 
 Custom traffic uses ordinary debug treatment and generic agent privacy metadata;
-`!!` means no model context, not confidential transport.
+`!` means no model context, not confidential transport.
 Historical first-party shell DTOs retain only the read contract in
 [SPEC-shell-command-reports-and-canonical-facts](SPEC-shell-command-reports-and-canonical-facts.md).
 

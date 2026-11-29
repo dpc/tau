@@ -222,14 +222,24 @@ impl Output {
 
     /// Sends mandatory lifecycle traffic in order and waits for writer flush.
     fn send_checked(&self, mut message: HarnessInputMessage) -> tau_client::ClientResult<()> {
-        if let Some(scope) = &self.user_shell
-            && let HarnessInputMessage::Emit(emit) = &message
-            && let Event::ShellCommandFinishedReported(finished) = emit.event.as_ref()
-        {
-            return scope.finish(self, finished.clone());
-        }
         self.scope_message(&mut message);
         self.send_wire_checked(message)
+    }
+
+    /// Publish the UI terminal separately from the command's optional agent
+    /// presentation.
+    fn finish_user_shell(
+        &self,
+        finished: tau_proto::ShellCommandFinished,
+        agent_output: Option<tau_proto::ToolOutput>,
+    ) -> tau_client::ClientResult<()> {
+        if let Some(scope) = &self.user_shell {
+            scope.finish(self, finished, agent_output)
+        } else {
+            self.send_checked(HarnessInputMessage::emit(
+                Event::ShellCommandFinishedReported(finished),
+            ))
+        }
     }
 
     /// Flush an already scoped protocol message without re-entering adaptation.
@@ -2183,8 +2193,8 @@ fn dispatch_locked_tool_invoke(
 }
 
 fn send_ui_shell_saturated_failure(cmd: tau_proto::UiShellCommand, message: String, tx: &Output) {
-    let _ = tx.send_checked(HarnessInputMessage::emit(
-        Event::ShellCommandFinishedReported(tau_proto::ShellCommandFinished {
+    let _ = tx.finish_user_shell(
+        tau_proto::ShellCommandFinished {
             command_id: cmd.command_id,
             session_id: cmd.session_id,
             command: cmd.command,
@@ -2193,8 +2203,9 @@ fn send_ui_shell_saturated_failure(cmd: tau_proto::UiShellCommand, message: Stri
             output: message,
             exit_code: None,
             cancelled: false,
-        }),
-    ));
+        },
+        None,
+    );
 }
 
 fn send_identity_failure(

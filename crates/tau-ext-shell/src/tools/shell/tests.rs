@@ -393,20 +393,6 @@ fn replay_rejects_legacy_gpt_cwd_without_consuming_outcome() {
     );
 }
 
-/// Protects user shell clipping feedback for a single huge no-newline
-/// stdout stream. The final tail truncation must not drop the explicit
-/// marker that tells session history the captured context is incomplete.
-#[test]
-fn clipped_user_shell_output_marker_survives_tail_truncation() {
-    let mut output = "x".repeat(MAX_OUTPUT_BYTES);
-
-    append_guaranteed_output_truncated_marker(&mut output);
-    let truncated = crate::truncate::truncate_tail(&output);
-
-    assert!(truncated.content.ends_with(USER_OUTPUT_TRUNCATED_MARKER));
-    assert!(truncated.content.len() <= MAX_OUTPUT_BYTES);
-}
-
 /// Ensures user shell progress streaming shares one bounded budget while
 /// output capture can keep draining both child pipes.
 #[test]
@@ -424,206 +410,93 @@ fn user_shell_progress_stream_is_bounded() {
     assert!(progress.chunk("more").is_none());
 }
 
-/// Ensures merged stdout/stderr, metadata, and saved rendering share the
-/// final 10 KiB/16 MiB bounds rather than multiplying them per stream.
+/// The final UI and spool share progress read order; only the agent gets stream
+/// labels.
 #[test]
-fn merged_user_shell_output_uses_shared_budgets() {
-    let mut stdout = UserStreamCapture::default();
-    let mut stderr = UserStreamCapture::default();
-    let mut saved = UserSavedCapture::default();
-    let stdout_chunk = "o".repeat(6 * 1024);
-    let stderr_chunk = "e".repeat(6 * 1024);
-    stdout.push_chunk(&stdout_chunk);
-    saved.push(tau_proto::ShellStream::Stdout, &stdout_chunk);
-    stderr.push_chunk(&stderr_chunk);
-    saved.push(tau_proto::ShellStream::Stderr, &stderr_chunk);
-
-    let output = merged_user_shell_output(stdout, stderr, saved, None);
-    assert!(output.len() <= MAX_OUTPUT_BYTES);
-    assert!(output.contains("[tau-output-metadata]"));
-    assert!(output.contains("total_bytes: 12298"));
-    let path = output
-        .lines()
-        .find_map(|line| line.strip_prefix("full_output_path: "))
-        .expect("saved output path");
-    let saved = std::fs::read_to_string(path).expect("saved merged output");
-    assert!(saved.starts_with('o'));
-    assert!(saved.contains("[stderr]\n"));
-    assert!(saved.ends_with('e'));
-}
-
-/// Ensures one stream can use the full shared 16 MiB saved budget rather
-/// than an artificial per-stream partition.
-#[test]
-fn merged_user_shell_output_keeps_large_single_stream_complete() {
-    let chunk = "x".repeat(12 * 1024 * 1024);
-    let mut stdout = UserStreamCapture::default();
-    let mut saved = UserSavedCapture::default();
-    stdout.push_chunk(&chunk);
-    saved.push(tau_proto::ShellStream::Stdout, &chunk);
-
-    let output = merged_user_shell_output(stdout, UserStreamCapture::default(), saved, None);
-    assert!(output.len() <= MAX_OUTPUT_BYTES);
-    let path = output
-        .lines()
-        .find_map(|line| line.strip_prefix("full_output_path: "))
-        .expect("complete saved output path");
-    assert_eq!(
-        std::fs::metadata(path).expect("saved metadata").len(),
-        chunk.len() as u64
-    );
-}
-
-/// Ensures native user-shell totals include the blank separator created
-/// when newline-terminated stdout precedes stderr.
-#[test]
-fn merged_user_shell_output_counts_trailing_newline_separator() {
-    let stdout_chunk = "o\n".repeat(6_000);
-    let stderr_chunk = "e";
-    let mut stdout = UserStreamCapture::default();
-    let mut stderr = UserStreamCapture::default();
-    let mut saved = UserSavedCapture::default();
-    stdout.push_chunk(&stdout_chunk);
-    saved.push(tau_proto::ShellStream::Stdout, &stdout_chunk);
-    stderr.push_chunk(stderr_chunk);
-    saved.push(tau_proto::ShellStream::Stderr, stderr_chunk);
-
-    let output = merged_user_shell_output(stdout, stderr, saved, None);
-    assert!(output.contains("total_lines: 6003"));
-    assert!(output.contains("total_bytes: 12011"));
-    assert!(output.len() <= MAX_OUTPUT_BYTES);
-}
-
-/// Ensures output beyond the shared 16 MiB retained budget exposes honest
-/// partial-artifact metadata within the final visible cap.
-#[test]
-fn merged_user_shell_output_reports_partial_saved_artifact() {
-    let chunk = "x".repeat(MAX_SAVED_OUTPUT_BYTES + 1);
-    let mut stdout = UserStreamCapture::default();
-    let mut saved = UserSavedCapture::default();
-    stdout.push_chunk(&chunk);
-    saved.push(tau_proto::ShellStream::Stdout, &chunk);
-
-    let output = merged_user_shell_output(stdout, UserStreamCapture::default(), saved, None);
-    assert!(output.contains("saved_output_path: "));
-    assert!(output.contains("saved_output_truncated: true"));
-    assert!(output.contains(&format!("saved_output_bytes: {MAX_SAVED_OUTPUT_BYTES}")));
-    assert!(output.len() <= MAX_OUTPUT_BYTES);
-}
-
-/// Ensures the fixed Vec arena preserves distinct native-order UTF-8
-/// sections and never changes capacity during stderr reclamation.
-#[test]
-fn user_saved_capture_bounds_capacity_after_stderr_reclaim() {
-    let stderr_first = "é".repeat(1024 * 1024);
-    let stderr_second = "z".repeat(2 * 1024 * 1024);
-    let stdout_chunk = "o".repeat(12 * 1024 * 1024);
-    let mut saved = UserSavedCapture::default();
-    let fixed_capacity = saved.bytes.capacity();
-    saved.push(tau_proto::ShellStream::Stderr, &stderr_first);
-    saved.push(tau_proto::ShellStream::Stderr, &stderr_second);
-    saved.push(tau_proto::ShellStream::Stdout, &stdout_chunk);
-
-    assert_eq!(saved.bytes.capacity(), fixed_capacity);
-    assert_eq!(saved.stdout(), stdout_chunk);
-    let rendering = saved.rendering_parts().concat();
-    let expected = format!(
-        "{stdout_chunk}\n{}{stderr_first}",
-        UserSavedCapture::STDERR_LABEL
-    );
-    assert_eq!(rendering, expected);
-    let stderr = saved.stderr_parts().collect::<String>();
-    assert_eq!(stderr, stderr_first);
-    assert!(
-        stdout_chunk.len() + 1 + UserSavedCapture::STDERR_LABEL.len() + stderr.len()
-            <= MAX_SAVED_OUTPUT_BYTES
-    );
-    assert!(std::str::from_utf8(&saved.bytes).is_ok());
-    assert_eq!(saved.stdout_len, stdout_chunk.len());
-    assert_eq!(saved.stderr_bytes, stderr.len());
-    assert_eq!(saved.stderr_cursor, saved.stderr_chunks[0].start);
-    assert_eq!(
-        saved
-            .stderr_chunks
-            .iter()
-            .map(std::ops::Range::len)
-            .sum::<usize>(),
-        saved.stderr_bytes
-    );
-    assert!(saved.stdout_len <= saved.stderr_cursor);
-    assert!(saved.stderr_incomplete);
-    assert!(saved.incomplete);
-}
-
-/// Ensures UTF-8 backoff that omits stdout also removes later stderr so the
-/// retained artifact remains a native-order prefix without holes.
-#[test]
-fn user_saved_capture_drops_stderr_after_stdout_utf8_backoff() {
-    let mut saved = UserSavedCapture::default();
-    saved.push(tau_proto::ShellStream::Stderr, "S");
-    saved.push(
-        tau_proto::ShellStream::Stdout,
-        &"x".repeat(MAX_SAVED_OUTPUT_BYTES - 12),
-    );
-    saved.push(tau_proto::ShellStream::Stdout, "€");
-
-    assert_eq!(saved.stderr_bytes, 0);
-    assert!(saved.stderr_parts().next().is_none());
-    assert!(saved.incomplete);
-    assert!(saved.stdout_incomplete);
-    assert_eq!(
-        saved.rendering_parts().concat(),
-        "x".repeat(MAX_SAVED_OUTPUT_BYTES - 12)
-    );
-    assert_eq!(saved.stderr_cursor, saved.bytes.len());
-}
-
-/// Ensures byte-at-a-time stderr cannot create unbounded descriptors or
-/// final write parts outside the fixed arena budget.
-#[test]
-fn user_saved_capture_bounds_stderr_descriptors() {
-    let mut saved = UserSavedCapture::default();
-    for _ in 0..=MAX_USER_STDERR_CHUNKS {
-        saved.push(tau_proto::ShellStream::Stderr, "x");
+fn operator_capture_renders_both_audiences_from_observed_reads() {
+    use tau_proto::ShellStream::{Stderr, Stdout};
+    let mut capture = UserCapture::new(true);
+    for (stream, text) in [
+        (Stderr, "first\n"),
+        (Stdout, "sec"),
+        (Stdout, "ond\n"),
+        (Stderr, "third"),
+    ] {
+        assert_eq!(capture.observe(stream, text).as_deref(), Some(text));
     }
-
-    assert_eq!(saved.stderr_chunks.len(), MAX_USER_STDERR_CHUNKS);
-    assert!(saved.stderr_incomplete);
-    assert!(saved.incomplete);
-    assert_eq!(saved.rendering_parts().len(), MAX_USER_STDERR_CHUNKS + 2);
+    assert!(capture.observe_bytes(Stderr, &[0xc3]).is_none());
+    assert_eq!(capture.observe_bytes(Stderr, &[0xa9]).as_deref(), Some("é"));
+    let (ui, agent) = capture.render(None);
+    assert_eq!(ui, "first\nsecond\nthirdé");
     assert_eq!(
-        saved.rendering_parts().concat(),
-        format!(
-            "{}{}",
-            UserSavedCapture::STDERR_LABEL,
-            "x".repeat(MAX_USER_STDERR_CHUNKS)
-        )
-    );
-    assert_eq!(
-        saved.stderr_cursor,
-        saved.stderr_chunks.last().expect("range").start
-    );
-    assert_eq!(
-        saved
-            .stderr_chunks
-            .iter()
-            .map(std::ops::Range::len)
-            .sum::<usize>(),
-        saved.stderr_bytes
+        agent.expect("agent presentation").body_text(),
+        "err first\nout second\nerr(no_nl) thirdé"
     );
 }
 
-/// Ensures multiple retained stderr descriptors render in arrival order.
+/// Recovery preserves interleaving, complete totals and a UTF-8-safe bounded
+/// prefix.
 #[test]
-fn user_saved_capture_preserves_stderr_descriptor_order() {
-    let mut saved = UserSavedCapture::default();
-    saved.push(tau_proto::ShellStream::Stderr, "first-");
-    saved.push(tau_proto::ShellStream::Stderr, "second");
+fn operator_capture_saves_bounded_ordered_output() {
+    use tau_proto::ShellStream::{Stderr, Stdout};
+    for size in [MAX_OUTPUT_BYTES, MAX_SAVED_OUTPUT_BYTES] {
+        let partial = size == MAX_SAVED_OUTPUT_BYTES;
+        let mut capture = UserCapture::new(!partial);
+        let text = "é".repeat(size / 2);
+        capture.observe(Stderr, "e");
+        capture.observe(Stdout, &text);
+        capture.observe(Stderr, "z");
+        let (ui, agent) = capture.render(None);
+        assert!(ui.starts_with("eééé"), "preserve the streamed prefix");
+        assert!(ui.contains(USER_OUTPUT_TRUNCATED_MARKER));
+        assert!(ui.len() <= MAX_OUTPUT_BYTES);
+        assert!(ui.contains(&format!("total_bytes: {}", size + 2)));
+        let key = if partial {
+            "saved_output_path: "
+        } else {
+            "full_output_path: "
+        };
+        let path = ui
+            .lines()
+            .find_map(|l| l.strip_prefix(key))
+            .expect("saved output path");
+        let saved = std::fs::read_to_string(path).expect("read saved output");
+        if partial {
+            assert!(agent.is_none());
+            assert!(ui.contains("saved_output_truncated: true"));
+            assert_eq!(saved, format!("e{}", &text[..size - 2]));
+        } else {
+            let response = agent
+                .expect("agent output")
+                .into_response()
+                .expect("valid headers")
+                .render();
+            assert!(response.contains("rendered_bytes_omitted: "));
+            assert!(response.contains(&format!("full_output_path: {path}")));
+            assert_eq!(saved, format!("e{text}z"));
+        }
+    }
+}
 
-    assert_eq!(
-        saved.rendering_parts().concat(),
-        format!("{}first-second", UserSavedCapture::STDERR_LABEL)
-    );
+/// A spool path that expands past the UI budget must not crowd out the result.
+#[test]
+fn operator_capture_bounds_escaped_recovery_path() {
+    let retention = tau_proto::OutputRetention {
+        omission: Some(tau_proto::OutputOmission {
+            rendered_bytes_omitted: None,
+        }),
+        saved: Some(tau_proto::SavedArtifact::Available(
+            tau_proto::SavedOutput {
+                path: PathBuf::from("\u{2028}".repeat(1360)),
+                retained_rendered_bytes: tau_proto::ByteCount::new(50000),
+                complete_rendering: true,
+            },
+        )),
+    };
+    let footer = user_capture::recovery_footer(1, 50000, retention, MAX_OUTPUT_BYTES);
+    assert!(footer.len() <= MAX_OUTPUT_BYTES);
+    assert!(footer.contains("saved_output_unavailable: true"));
+    assert!(footer.contains("total_bytes: 50000"));
 }
 
 fn record_cancelled_shell(cassette_dir: &std::path::Path, call_id: &str) -> CborValue {

@@ -4638,7 +4638,8 @@ pub struct ShellCommandFinished {
     /// Original target, if present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_agent_id: Option<AgentId>,
-    /// Native user-shell stdout followed by an optional `[stderr]` section.
+    /// Native user-shell text in observed read order. Historical journals may
+    /// contain separate stdout and `[stderr]` sections.
     /// When the 10 KiB visible bound truncates it, the final suffix is a
     /// `[tau-output-metadata]` block containing `truncated`, complete
     /// `total_lines`/`total_bytes`, a warning, and exactly one full, partial,

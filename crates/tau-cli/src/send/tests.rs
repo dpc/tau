@@ -121,7 +121,7 @@ fn headless_shell_socket_discovers_submits_once_and_waits_for_acceptance() {
     });
     super::send_shell_connected(
         &session,
-        "!!remote printf 'hé llo'",
+        "!remote printf 'hé llo'",
         &"remote".parse().expect("instance"),
         &mut reader,
         &mut writer,
@@ -144,7 +144,7 @@ fn headless_shell_deadline_never_retries_execution() {
     ));
     let error = super::send_shell_connected(
         &SESSION_ID.parse().expect("session"),
-        "!!remote pwd",
+        "!remote pwd",
         &"remote".parse().expect("instance"),
         &mut reader,
         &mut writer,
@@ -457,12 +457,12 @@ fn role_delete_command_updates_roles() {
 fn shell_commands_require_endpoint_discovery() {
     let session = SESSION_ID.parse().expect("session");
     assert!(
-        matches!(super::classify_send_line(&session, "!!shell echo hi").expect("explicit shell"),
-        super::SendLineDisposition::Shell(line) if line == "!!shell echo hi")
+        matches!(super::classify_send_line(&session, "!shell echo hi").expect("explicit shell"),
+        super::SendLineDisposition::Shell(line) if line == "!shell echo hi")
     );
-    assert!(super::classify_send_line(&session, "!shell echo hi").is_err());
+    assert!(super::classify_send_line(&session, "!!shell echo hi").is_err());
     assert!(super::classify_send_line(&session, "!! echo hi").is_err());
-    assert!(event("!!shell echo hi").is_none());
+    assert!(event("!shell echo hi").is_none());
     assert_eq!(event("!!"), None);
     assert_eq!(event("!"), None);
 }

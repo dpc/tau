@@ -192,7 +192,8 @@ fn core_shell_endpoint_passive_output_is_durable_and_nonactivating()
             assert!(finished, "terminal must precede append");
             assert_eq!(append.agent_id, agent);
             assert_eq!(append.publisher.as_str(), "core-shell");
-            assert!(append.text.contains("endpoint-completed"));
+            assert!(append.text.contains("exit_code: 0"));
+            assert!(append.text.contains("out(no_nl) endpoint-completed"));
             break;
         }
         for request in update.requests {
@@ -203,8 +204,10 @@ fn core_shell_endpoint_passive_output_is_durable_and_nonactivating()
                 .endpoints()
                 .any(|endpoint| endpoint.target.instance.as_str() == "core-shell")
         {
-            let request =
-                client.execute("!core-shell printf endpoint-completed", Some(agent.clone()))?;
+            let request = client.execute(
+                "!!core-shell printf endpoint-completed",
+                Some(agent.clone()),
+            )?;
             peer.send(&tau_shell_interaction::request_message(&request))?;
             // A duplicate live intent crosses the same opaque bus but cannot
             // run twice.
@@ -234,7 +237,7 @@ fn core_shell_endpoint_passive_output_is_durable_and_nonactivating()
     create_agent_without_prompt_with_privacy(&mut peer, true)?;
     let private_agent = wait_agent_and_context_ready(&mut peer, false, fixture.shell_base())?;
     let private_request = client.execute(
-        &format!("!!core-shell {}", fixture.shell_recovery_hold_command()?),
+        &format!("!core-shell {}", fixture.shell_recovery_hold_command()?),
         Some(private_agent.clone()),
     )?;
     peer.send(&tau_shell_interaction::request_message(&private_request))?;

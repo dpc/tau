@@ -91,7 +91,8 @@ cover source/agent isolation, superseded tokens, timeout/disconnect fallback,
 required-skill repair, source reconnection, and both retained prompt phases.
 Endpoint tests cover explicit instance selection, stale-session/process rejection,
 targeted execution, owner-bound cancellation, bounded IDs, duplicate execution
-rejection, and exactly one terminal result.
+rejection, and exactly one terminal result. Capture tests compare interleaved UI output,
+source-labeled agent output, and the bounded recovery file.
 Prompt coverage asserts the shell-owned declaration and prose, default/prefixed
 and unavailable rendering, effective-capability and contributor filtering,
 shared-fragment coalescing/lifecycle, and the cold-resume prompt oracle.
@@ -230,7 +231,7 @@ reservation; only successful checked terminal publication releases it.
 Production FIFO regressions also block the real writer, observe actual exhaustion
 of tau-client's 64-frame detached queue, and then cover model result, ordinary
 error, directory-lock error, cancellation, normal and scheduler-rejected
-include-in-context user-shell completion, and the complete workdir
+`!!` user-shell completion, and the complete workdir
 prerequisite/echo/terminal transaction. Each asserts exactly one correlated
 reported terminal or prerequisite. Tau-client tests independently prove checked
 synchronous output remains ordered and cannot starve behind continuous optional

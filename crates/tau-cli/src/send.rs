@@ -43,7 +43,7 @@ fn classify_send_line(
         let (_, _, include) = tau_shell_interaction::parse_command(text)
             .map_err(|reason| CliError::Participant(reason.to_owned()))?;
         if include {
-            return Err(CliError::Participant("headless send has no selected agent; use !!instance command or attach and select an agent for !".to_owned()));
+            return Err(CliError::Participant("headless send has no selected agent; use !instance command or attach and select an agent for !!".to_owned()));
         }
         return Ok(SendLineDisposition::Shell(text.to_owned()));
     }
