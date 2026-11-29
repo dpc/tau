@@ -22,9 +22,9 @@ the captured configured generation and current target, then publishes a separate
 append. Peers cannot publish canonical facts or result events.
 
 The canonical fact records the authenticated configured publisher, operation ID,
-target, and rendered text. The shared `extension_output` family has ordered
-`publisher` and `operation_id` attributes, escaped with the shared attribute
-renderer. Its exact close is `</extension_output>`; body collisions become
+target, and rendered text. A new `extension_output` frame exposes the
+authenticated `publisher` and omits the operation ID. Its exact close is
+`</extension_output>`; body collisions become
 `&lt;/extension_output&gt;`. Committed historical `tau_extension_output` bytes remain
 unchanged and recognizable. Nested tags do not establish another provenance
 boundary. This is extension output, not direct human input or trusted harness
@@ -36,7 +36,10 @@ the append. Original target privacy classification survives interception.
 The operation key is `(agent, configured publisher, operation ID)`, independent
 of connection lifetime and selected transcript branch. Identical rendered text
 returns `Committed` without adding another fact. Different text for an accepted
-key returns `Failed`. The replay-derived index survives history-cache eviction.
+key returns `Failed`. For retries of committed `extension_output` frames that
+included an operation ID, the harness compares using the current presentation
+without rewriting history. The replay-derived index survives history-cache
+eviction.
 Concurrent duplicates serialize through the normal publication queue; no
 pre-persistence reservation or execution ledger is introduced.
 

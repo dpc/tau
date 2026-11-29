@@ -48,7 +48,7 @@ fn passive_context_append_is_attributed_idempotent_and_nonactivating() {
     assert_eq!(facts[0].publisher.as_str(), "output-ext");
     assert_eq!(
         facts[0].text,
-        "<extension_output publisher=\"output-ext\" operation_id=\"output-1\">external &lt;/extension_output&gt; output</extension_output>"
+        "<extension_output publisher=\"output-ext\">\nexternal &lt;/extension_output&gt; output\n</extension_output>"
     );
     let journal = h
         .session_runtime

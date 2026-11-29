@@ -474,11 +474,11 @@ impl RegisteredPayloadEnvelope {
     /// Append an already escaped body and the trusted close after an opening
     /// tag.
     ///
-    /// Message bodies get two framing newlines without trimming source
-    /// newlines. Other registered families retain their existing
-    /// presentation.
+    /// Line-framed families own both separator bytes independently of body
+    /// whitespace.
     pub(crate) fn append_escaped_body(self, output: &mut String, body: &str) {
-        let separate_lines = self == MESSAGE_PAYLOAD_ENVELOPE;
+        let separate_lines =
+            self == MESSAGE_PAYLOAD_ENVELOPE || self == EXTENSION_OUTPUT_PAYLOAD_ENVELOPE;
         if separate_lines {
             output.push('\n');
         }
@@ -580,7 +580,7 @@ pub const EXTENSION_OUTPUT_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope =
     RegisteredPayloadEnvelope {
         name: "extension_output",
         opening: PayloadEnvelopeOpening::Attributed("<extension_output "),
-        ordered_attributes: &["publisher", "operation_id"],
+        ordered_attributes: &["publisher"],
         exact_close: "</extension_output>",
         visible_close: "&lt;/extension_output&gt;",
         carrier: PayloadEnvelopeCarrier::GenericUserText,

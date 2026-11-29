@@ -1572,15 +1572,33 @@ pub(crate) fn render_shell_block(
     use tau_themes::names;
 
     let plain = tau_cli_term::Style::default();
-    let mut text = crate::terminal_text::sanitize_terminal_body(command);
+    let command = crate::terminal_text::sanitize_terminal_body(command);
+    let mut spans = Vec::new();
+    let mut text = command.as_str();
+    if let Ok((instance, _, shared)) = tau_shell_interaction::parse_command(&command) {
+        let start = command.len() - command.trim_start().len();
+        let end = start + if shared { 2 } else { 1 } + instance.as_str().len();
+        if start != 0 {
+            spans.push(Span::new(&command[..start], plain));
+        }
+        spans.push(Span::new(
+            &command[start..end],
+            resolve(theme, names::PSEUDO_TOOL_NAME),
+        ));
+        text = &command[end..];
+    }
+    let mut text = text.to_owned();
     if !output.is_empty() {
         text.push('\n');
-        text.push_str(&crate::terminal_text::sanitize_terminal_body(output));
+        append_shell_output(
+            &mut text,
+            &crate::terminal_text::sanitize_terminal_body(output),
+        );
     }
     if status_suffix.is_some() && !text.ends_with('\n') {
         text.push('\n');
     }
-    let mut spans = vec![Span::new(text, plain)];
+    spans.push(Span::new(text, plain));
     if let Some(status) = status_suffix {
         let style = if status.starts_with("[exit 0]") {
             names::TOOL_STATUS_SUCCESS
@@ -1592,6 +1610,27 @@ pub(crate) fn render_shell_block(
         spans.push(Span::new(status, resolve(theme, style)));
     }
     StyledBlock::new(StyledText::from(spans))
+}
+
+/// Expand shell output tabs from column zero on each logical line, before
+/// the transcript lays out or wraps the sanitized text.
+fn append_shell_output(text: &mut String, output: &str) {
+    if !output.contains('\t') {
+        text.push_str(output);
+        return;
+    }
+    for line in output.split_inclusive('\n') {
+        let mut column = 0;
+        for (i, field) in line.split('\t').enumerate() {
+            if i != 0 {
+                let padding = 8 - column % 8;
+                text.extend(std::iter::repeat_n(' ', padding));
+                column += padding;
+            }
+            text.push_str(field);
+            column += tau_term_screen::display_width(field);
+        }
+    }
 }
 
 pub(crate) fn render_action_output_block(

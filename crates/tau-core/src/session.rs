@@ -1201,7 +1201,7 @@ impl AgentTree {
         self.indexes
             .passive_context_operations
             .get(&(appended.publisher.clone(), appended.operation_id.clone()))
-            .map(|hash| *hash == blake3::hash(appended.text.as_bytes()))
+            .map(|hash| *hash == blake3::hash(appended.comparison_text().as_bytes()))
     }
 
     /// Reconstruct only the provisional response chain for this compact prompt.
@@ -4422,7 +4422,7 @@ impl AgentTree {
             Event::AgentPassiveContextAppended(appended) => {
                 self.indexes.passive_context_operations.insert(
                     (appended.publisher.clone(), appended.operation_id.clone()),
-                    blake3::hash(appended.text.as_bytes()),
+                    blake3::hash(appended.comparison_text().as_bytes()),
                 );
                 // The journal retains the original idempotency bytes. Only the
                 // admitted projection gains time, so retries compare unchanged

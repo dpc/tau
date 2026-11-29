@@ -3936,21 +3936,27 @@ fn delegate_completion_keeps_input_stats_for_empty_output() {
 
 #[test]
 fn render_shell_block_keeps_the_invocation_and_plain_output_above_its_footer() {
-    let command = "!!remote printf 1234567890123456789012345678901234567890";
-    let output = "full output line one\n\x1b[31mfull output line two\x1b[0m\n";
-    let block = render_shell_block(
-        &cli_test_theme(),
-        command,
-        output,
-        Some("[exit 0] [agent_visible]"),
-    );
-    let spans = block.content.spans();
-    assert_eq!(spans[0].style, tau_cli_term::Style::default());
-    assert_eq!(
-        spans[0].text,
-        format!("{command}\nfull output line one\nfull output line two\n")
-    );
-    assert_eq!(spans[1].text, "[exit 0] [agent_visible]");
+    let theme = tau_themes::Theme::builtin_named("tau-dpc").expect("built-in theme");
+    for (selector, footer) in [
+        ("!remote", "[exit 0]"),
+        ("!!remote", "[exit 0] [agent_visible]"),
+    ] {
+        let block = render_shell_block(
+            &theme,
+            &format!("{selector}  ls -C"),
+            "\x1b[31m猫\x1b[0m\tfile\tother\n12345678\tother\n",
+            Some(footer),
+        );
+        let spans = block.content.spans();
+        assert_eq!(spans[0].text, selector);
+        assert_ne!(spans[0].style, tau_cli_term::Style::default());
+        assert_eq!(spans[1].style, tau_cli_term::Style::default());
+        assert_eq!(
+            spans[1].text,
+            "  ls -C\n猫      file    other\n12345678        other\n"
+        );
+        assert_eq!(spans[2].text, footer);
+    }
 }
 
 #[test]

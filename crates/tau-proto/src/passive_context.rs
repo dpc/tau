@@ -43,6 +43,54 @@ pub struct AgentPassiveContextAppended {
     pub text: String,
 }
 
+impl AgentPassiveContextAppended {
+    /// Compare retries across the presentation change that removed the
+    /// operation ID from the frame. Only normalize the old canonical opening
+    /// for this exact publisher and ID. The journal and its transcript remain
+    /// untouched.
+    pub fn comparison_text(&self) -> std::borrow::Cow<'_, str> {
+        use std::borrow::Cow;
+
+        use crate::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE as CURRENT;
+
+        let Some((opening, rest)) = self.text.split_once('>') else {
+            return Cow::Borrowed(&self.text);
+        };
+        if !opening.contains(" operation_id=\"") {
+            return Cow::Borrowed(&self.text);
+        }
+        const OLD: crate::RegisteredPayloadEnvelope = crate::RegisteredPayloadEnvelope {
+            ordered_attributes: &["publisher", "operation_id"],
+            ..CURRENT
+        };
+        let publisher = ("publisher", self.publisher.to_string());
+        let empty = OLD
+            .render_attributed(
+                &[
+                    publisher.clone(),
+                    ("operation_id", self.operation_id.clone()),
+                ],
+                "",
+            )
+            .expect("historical passive attributes are registered");
+        let body = if self.text == empty {
+            ""
+        } else if Some(opening) == empty.strip_suffix("/>")
+            && let Some(body) = rest.strip_suffix(OLD.exact_close)
+            && !body.contains(OLD.exact_close)
+        {
+            body
+        } else {
+            return Cow::Borrowed(&self.text);
+        };
+        Cow::Owned(
+            CURRENT
+                .render_attributed(&[publisher], body)
+                .expect("registered passive publisher"),
+        )
+    }
+}
+
 /// Outcome of one passive append attempt, not of the external operation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

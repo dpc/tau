@@ -53,10 +53,7 @@ impl Harness {
         }
         appended.text = tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE
             .render_attributed(
-                &[
-                    ("publisher", appended.publisher.to_string()),
-                    ("operation_id", appended.operation_id.clone()),
-                ],
+                &[("publisher", appended.publisher.to_string())],
                 &request.body,
             )
             .expect("fixed passive output attributes match shared registry");

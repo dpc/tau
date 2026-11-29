@@ -277,6 +277,36 @@ fn passive_context_operations_survive_cold_replay_without_activation() {
     )));
 }
 
+/// A retry after an upgrade compares the same body against the old frame,
+/// including payload-local lookalikes and original trailing whitespace.
+#[test]
+fn passive_context_retry_matches_previous_presentation() {
+    let historical = tau_proto::AgentPassiveContextAppended {
+        session_id: "s1".parse().expect("session"),
+        agent_id: agent_id(),
+        publisher: "shell".parse().expect("publisher"),
+        operation_id: "old&id".into(),
+        text: "<extension_output publisher=\"shell\" operation_id=\"old&amp;id\">x &lt;/extension_output&gt;\n</extension_output>".into(),
+    };
+    let journal = PersistedAgentEvent {
+        observation_id: tau_proto::ObservationId::from_bytes([1; 16]),
+        seq: PersistedAgentEventSeq::new(0),
+        source: None,
+        event: Event::AgentPassiveContextAppended(historical.clone()),
+        parent: AgentEventParent::InheritHead,
+        fold_semantics: AgentJournalFoldSemantics::CommitOrder,
+        recorded_at: UnixMicros::new(1),
+    };
+    let replay = AgentTree::from_events(agent_id(), &[journal]);
+    let mut retry = historical;
+    retry.text = tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE
+        .render_attributed(&[("publisher", "shell".into())], "x </extension_output>\n")
+        .expect("registered publisher");
+    assert_eq!(replay.passive_context_matches(&retry), Some(true));
+    retry.text = retry.text.replace("\n\n", "\n");
+    assert_eq!(replay.passive_context_matches(&retry), Some(false));
+}
+
 /// Typed citation semantics and opaque hosted-call replay remain identical
 /// across live fold, journal decode, and a restart cut. The hosted item never
 /// becomes a Tau tool call.
