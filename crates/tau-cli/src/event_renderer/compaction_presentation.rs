@@ -5,28 +5,6 @@ use tau_proto::ProviderResponseCompactionStatus;
 
 use super::{CompactionStatus, EventRenderer, format_token_count};
 
-/// Adds backend-neutral counts without treating transient activity as
-/// completion.
-pub(super) fn append_compaction_progress(
-    text: &mut String,
-    progress: Option<(Option<u64>, Option<u64>)>,
-    canonical_success: bool,
-) {
-    let Some((current, total)) = progress else {
-        return;
-    };
-    let total = total.or_else(|| canonical_success.then_some(current).flatten());
-    if current.is_none() && total.is_none() {
-        return;
-    }
-    let current = current.map_or_else(|| "?".to_owned(), |n| n.to_string());
-    let total = total.map_or_else(|| "?".to_owned(), |n| n.to_string());
-    if !text.is_empty() {
-        text.push(' ');
-    }
-    text.push_str(&format!("{current}/{total}"));
-}
-
 /// Formats ordinary inline provider compaction, whose status is provider-owned.
 pub(super) fn update_compaction_status(
     update: &tau_proto::ProviderResponseUpdated,
@@ -38,7 +16,7 @@ pub(super) fn update_compaction_status(
             EventRenderer::compaction_progress_status(compaction.original_input_tokens),
         )),
         ProviderResponseCompactionStatus::Completed => Some((
-            CompactionStatus::Success,
+            CompactionStatus::Success(None),
             EventRenderer::compaction_success_status(compaction.original_input_tokens),
         )),
     }
@@ -121,11 +99,7 @@ impl EventRenderer {
                 (tool.request_id == requested.request_id).then(|| call_id.clone())
             })
         {
-            self.update_self_compaction_tool_status(
-                &call_id,
-                CompactionStatus::Progress,
-                "(queued)",
-            );
+            self.update_self_compaction_tool_status(&call_id, CompactionStatus::Queued, "");
             return;
         }
         if self
@@ -136,11 +110,8 @@ impl EventRenderer {
         {
             return;
         }
-        let block = super::render_compaction_block(
-            &self.resources.theme,
-            "(queued)",
-            CompactionStatus::Progress,
-        );
+        let block =
+            super::render_compaction_block(&self.resources.theme, "", CompactionStatus::Queued);
         let id = self.resources.handle.new_block("compaction-queued", block);
         self.resources
             .handle

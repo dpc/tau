@@ -2951,7 +2951,7 @@ fn queued_prompt_projection_styles_synthetic_annotations_separately() {
         r#"{
             styles: {
                 "user.prompt.queued": { fg: "white" },
-                "user.prompt.queued.marker": { fg: "yellow" },
+                "queued.indicator": { fg: "yellow" },
             }
         }"#,
     )
@@ -6588,16 +6588,14 @@ fn tool_ownership_uses_typed_protocol_ids_across_live_lifecycles() {
 /// invent a count for an attached UI that missed transient activity.
 #[test]
 fn compaction_count_formatting_preserves_unknowns() {
-    for (progress, success, expected) in [
-        (None, true, "compact"),
-        (Some((None, None)), true, "compact"),
-        (Some((Some(2), None)), false, "compact 2/?"),
-        (Some((Some(2), None)), true, "compact 2/2"),
-        (Some((None, Some(5))), false, "compact ?/5"),
-        (Some((Some(2), Some(5))), false, "compact 2/5"),
+    for (current, total, success, expected) in [
+        (None, None, true, None),
+        (Some(2), None, false, Some("2/?")),
+        (Some(2), None, true, Some("2/2")),
+        (None, Some(5), false, Some("?/5")),
+        (Some(2), Some(5), false, Some("2/5")),
     ] {
-        let mut text = "compact".to_owned();
-        super::append_compaction_progress(&mut text, progress, success);
-        assert_eq!(text, expected);
+        let text = super::CompactionProgress { current, total }.label(success);
+        assert_eq!(text.as_deref(), expected);
     }
 }

@@ -22,6 +22,12 @@ In a custom JSON5 theme, set `fg` or `bg` to any of these:
 - A hex RGB color, such as `"#5fafff"`. Tau uses truecolor for hex RGB even
   when the same color is in the 256-color palette.
 
+In `styles`, use `queued.indicator` for all `(queued)` labels. Set
+`progress.indicator` separately for progress indicators such as streaming ellipses
+and compaction step counts (`N/M`). If your theme has a `user.prompt.queued.marker`
+entry, rename it to `queued.indicator`. Use `user.prompt.queued` to style the
+queued prompt text.
+
 ## Event flow
 
 The interactive UI has three main flows:

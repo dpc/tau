@@ -8,7 +8,6 @@
     // -- User input --
     "user.prompt":          { fg: "white" },
     "user.prompt.queued":   { fg: "white" },
-    "user.prompt.queued.marker": { fg: "yellow" },
 
     // -- Agent responses --
     "agent.response":       { fg: "cyan" },
@@ -47,6 +46,7 @@
     "tool.status.time":     { fg: "dark_grey" },
     "shell.output":         { },
     "progress.indicator":   { fg: "cyan", bold: true },
+    "queued.indicator":     { fg: "cyan", bold: true },
 
     // -- Action output --
     "action.output":        { },

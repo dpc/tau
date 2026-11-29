@@ -7,7 +7,7 @@ fn queued_context_marker_style_and_compact_priority_match_user_prompts() {
         r#"{styles: {
             "system.info": {fg: "blue"},
             "markdown.code": {fg: "green"},
-            "user.prompt.queued.marker": {fg: "yellow", italic: true}
+            "queued.indicator": {fg: "yellow", italic: true}
         }}"#,
     )
     .expect("theme");

@@ -11,7 +11,6 @@
   styles: {
     // -- User input --
     "user.prompt":          { fg: "white" },
-    "user.prompt.queued.marker": { fg: "yellow" },
 
     // -- Agent responses --
     "agent.response":       { fg: "cyan" },
@@ -40,6 +39,7 @@
     "tool.status.error":    { fg: "red" },
     "tool.status.info":     { fg: "cyan" },
     "progress.indicator":   { fg: "cyan", bold: true },
+    "queued.indicator":     { fg: "cyan", bold: true },
 
     // -- Action output --
     "action.id":            { fg: "yellow", bold: true },

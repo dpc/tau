@@ -606,7 +606,7 @@ impl EventRenderer {
                     render_compaction_block(
                         &self.resources.theme,
                         Self::compaction_success_status(finished.compaction_original_input_tokens),
-                        CompactionStatus::Success,
+                        CompactionStatus::Success(None),
                     ),
                 )),
                 _ => None,

@@ -6547,7 +6547,7 @@ fn native_tool_started_update(prompt_id: &str) -> Event {
 fn render_compaction_block_uses_distinct_tool_like_header() {
     let theme = tau_themes::Theme::builtin_named("tau-dpc").expect("built-in theme");
 
-    let block = render_compaction_block(&theme, "ok", CompactionStatus::Success);
+    let block = render_compaction_block(&theme, "ok", CompactionStatus::Success(None));
     let cells = priority_header_cells(&block, 100);
     let text: String = cells.iter().map(|cell| cell.ch).collect();
     let compact_start = text.find("compact").expect("compaction identity");
@@ -6569,14 +6569,27 @@ fn render_compaction_block_uses_distinct_tool_like_header() {
     assert_eq!(cells[ok_start].style, success_style);
 }
 
-/// Native and built-in compaction share the same display builder, with metrics
-/// using the neutral stats chip while only terminal `ok` uses success color.
+/// A completed compaction row keeps its metrics, success, and step counts
+/// visually distinct.
 #[test]
-fn compaction_tool_display_styles_metrics_as_stats() {
-    let theme = cli_test_theme();
+fn completed_compaction_styles_metrics_success_and_counts_independently() {
+    let theme = tau_themes::Theme::parse(
+        r#"{
+            styles: {
+                "queued.indicator": {fg: "ansi256:214", italic: true},
+                "progress.indicator": {fg: "ansi256:33", bold: true},
+                "tool.status.info": {fg: "grey"},
+                "tool.status.success": {fg: "green"}
+            }
+        }"#,
+    )
+    .expect("valid compaction theme");
     let display = compaction_tool_display(
         "~#110k → ~#27.7k (25%) ok".to_owned(),
-        CompactionStatus::Success,
+        CompactionStatus::Success(Some(crate::tool_render::CompactionProgress {
+            current: Some(2),
+            total: None,
+        })),
     );
     let block = render_tool_block(&theme, &display);
     let cells = priority_header_cells(&block, 100);
@@ -6587,6 +6600,8 @@ fn compaction_tool_display_styles_metrics_as_stats() {
     let ok_start = text[..text.rfind("ok").expect("terminal success status")]
         .chars()
         .count();
+    assert!(text.contains("ok 2/2"), "{text}");
+    let progress_start = ok_start + "ok ".len();
 
     assert_eq!(
         cells[metrics_start].style,
@@ -6596,6 +6611,41 @@ fn compaction_tool_display_styles_metrics_as_stats() {
         cells[ok_start].style,
         tau_cli_term::resolve::resolve(&theme, tau_themes::names::TOOL_STATUS_SUCCESS)
     );
+    assert_eq!(
+        cells[progress_start].style,
+        tau_cli_term::resolve::resolve(&theme, tau_themes::names::PROGRESS_INDICATOR)
+    );
+}
+
+/// The header renderer keeps queued and progress segments independent even
+/// when a caller combines them on one row.
+#[test]
+fn tool_header_styles_queue_and_progress_independently_on_one_row() {
+    let theme = tau_themes::Theme::parse(
+        r#"{
+            styles: {
+                "queued.indicator": {fg: "ansi256:214", italic: true},
+                "progress.indicator": {fg: "ansi256:33", bold: true}
+            }
+        }"#,
+    )
+    .expect("valid queue/progress theme");
+    let mut queued = compaction_tool_display("", CompactionStatus::Queued);
+    let running = compaction_tool_display("2/5", CompactionStatus::Progress);
+    queued.suffixes.extend(running.suffixes);
+    let block = render_tool_block(&theme, &queued);
+    let cells = priority_header_cells(&block, 100);
+    let text: String = cells.iter().map(|cell| cell.ch).collect();
+    for (label, key) in [
+        ("(queued)", tau_themes::names::QUEUED_INDICATOR),
+        ("2/5", tau_themes::names::PROGRESS_INDICATOR),
+    ] {
+        let start = text.find(label).expect("styled label");
+        assert_eq!(
+            cells[start].style,
+            tau_cli_term::resolve::resolve(&theme, key),
+        );
+    }
 }
 
 #[test]

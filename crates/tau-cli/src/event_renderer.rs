@@ -24,7 +24,7 @@ use tau_proto::{
 
 const MAX_SUBMITTED_PROMPT_CORRELATIONS: usize = 64;
 
-use self::compaction_presentation::{append_compaction_progress, update_compaction_status};
+use self::compaction_presentation::update_compaction_status;
 use self::completed_prompt_ids::CompletedPromptIds;
 use self::prepared_renderer_event::{DeferredRendererEvent, PreparedRendererEvent};
 pub(crate) use self::presentation_facts::PresentationFactClass;
@@ -59,10 +59,10 @@ use crate::renderer_handle::RendererHandle;
 use crate::skill_commands::SkillCommandState;
 use crate::theme::PromptInputTarget;
 use crate::tool_render::{
-    CompactionStatus, ToolCallDisplay, ToolLineSegment, ToolStatus, ToolSummaryDisplay,
-    agent_context_initialized_block, build_delegate_completion_display, build_tool_summary_display,
-    compaction_tool_display, config_profile_selection_block, diff_payload_counts,
-    extension_status_block, format_context_token_count, format_token_count,
+    CompactionProgress, CompactionStatus, ToolCallDisplay, ToolLineSegment, ToolStatus,
+    ToolSummaryDisplay, agent_context_initialized_block, build_delegate_completion_display,
+    build_tool_summary_display, compaction_tool_display, config_profile_selection_block,
+    diff_payload_counts, extension_status_block, format_context_token_count, format_token_count,
     pending_tool_call_display, render_action_output_block, render_compaction_block,
     render_diff_tool_block, render_harness_notice, render_multi_diff_tool_block,
     render_shell_block, render_tool_block, render_tool_header_block, render_tool_use_state,
@@ -846,7 +846,7 @@ struct PromptState {
     is_standalone_compaction: bool,
     /// Latest transient backend work counts; canonical success alone seals
     /// them.
-    standalone_compaction_progress: Option<(Option<u64>, Option<u64>)>,
+    standalone_compaction_progress: Option<CompactionProgress>,
     /// Model selected for this prompt, when its start fact reached the CLI.
     model: Option<tau_proto::ModelId>,
     /// Exact model controls selected for this prompt, when available.
@@ -7573,15 +7573,16 @@ impl EventRenderer {
                 state.standalone_compaction_progress = None;
             }
             if let Some(compaction) = &update.compaction {
-                state.standalone_compaction_progress = Some((compaction.current, compaction.total));
+                state.standalone_compaction_progress = Some(CompactionProgress {
+                    current: compaction.current,
+                    total: compaction.total,
+                });
             }
             let progress = state.standalone_compaction_progress;
             if update.status.is_some() || update.compaction.is_some() {
-                let mut text = String::new();
-                append_compaction_progress(&mut text, progress, false);
-                if text.is_empty() {
-                    text.push_str("?/?");
-                }
+                let text = progress
+                    .and_then(|progress| progress.label(false))
+                    .unwrap_or_else(|| "?/?".to_owned());
                 if let Some(call_id) = self.self_compaction_tool_for_prompt(spid) {
                     self.update_self_compaction_tool_status(
                         &call_id,
@@ -8465,6 +8466,7 @@ impl EventRenderer {
                         | ToolStatus::Warning
                         | ToolStatus::Error
                         | ToolStatus::Pending
+                        | ToolStatus::Queued
                         | ToolStatus::Progress
                 )
             })
@@ -8480,7 +8482,7 @@ impl EventRenderer {
             suffix.no_leading_space = true;
         }
         if let Some(next) = display.suffixes.get_mut(insert_at)
-            && matches!(next.status, ToolStatus::Progress)
+            && matches!(next.status, ToolStatus::Queued | ToolStatus::Progress)
         {
             next.no_leading_space = false;
         }
@@ -8572,7 +8574,7 @@ impl EventRenderer {
             .self_compaction_tools
             .get(call_id)
             .and_then(|tool| tool.status.clone())
-            .filter(|(status, _)| matches!(status, CompactionStatus::Success))
+            .filter(|(status, _)| matches!(status, CompactionStatus::Success(_)))
         {
             compaction_tool_display(status_text, status)
         } else if is_blocker {
@@ -9562,20 +9564,19 @@ impl EventRenderer {
                         .prompts
                         .get(&prompt_id)
                         .and_then(|state| state.standalone_compaction_progress);
-                    let mut status = Self::standalone_compaction_success_status(
+                    let summary = Self::standalone_compaction_success_status(
                         compacted.effectiveness.as_ref(),
                     );
-                    append_compaction_progress(&mut status, progress, true);
+                    let status = CompactionStatus::Success(progress);
                     let self_tool_call_id = self.self_compaction_tool_for_prompt(&prompt_id);
                     if self_tool_call_id.is_some() {
                         self.complete_standalone_compaction_prompt(
                             &prompt_id,
-                            Some((&status, CompactionStatus::Success)),
+                            Some((&summary, status)),
                         );
                     } else {
                         self.complete_standalone_compaction_prompt(&prompt_id, None);
-                        let mut display =
-                            compaction_tool_display(&status, CompactionStatus::Success);
+                        let mut display = compaction_tool_display(&summary, status);
                         if let Some(key) = self
                             .transcript
                             .runtime

@@ -412,6 +412,8 @@ pub(crate) enum ToolStatus {
     AgentContext,
     Counter,
     InnerTurns,
+    /// Work waiting for admission, rather than in progress.
+    Queued,
     Progress,
     DiffAdded,
     DiffRemoved,
@@ -420,17 +422,47 @@ pub(crate) enum ToolStatus {
     Time,
 }
 
-/// Status variant for completed compaction lines. Kept separate from
+/// Lifecycle state for compaction lines. Kept separate from
 /// tool-call display state because compaction is not a model-visible tool
 /// invocation.
 #[derive(Clone, Copy)]
 pub(crate) enum CompactionStatus {
     /// The compaction stopped without an accepted replacement window.
     Failure,
-    /// The compaction completed with an accepted replacement window.
-    Success,
+    /// The compaction completed, optionally with the last observed counts.
+    Success(Option<CompactionProgress>),
+    /// The request was accepted but has not started.
+    Queued,
     /// The compaction provider work is still in progress.
     Progress,
+}
+
+/// Backend-neutral step counts from standalone compaction updates.
+#[derive(Clone, Copy)]
+pub(crate) struct CompactionProgress {
+    /// Steps reported complete so far.
+    pub(crate) current: Option<u64>,
+    /// Total steps reported, if known.
+    pub(crate) total: Option<u64>,
+}
+
+impl CompactionProgress {
+    /// Formats known counts, inferring the total only after canonical success.
+    pub(crate) fn label(self, completed: bool) -> Option<String> {
+        let total = if completed {
+            self.total.or(self.current)
+        } else {
+            self.total
+        };
+        if self.current.is_none() && total.is_none() {
+            return None;
+        }
+        let current = self
+            .current
+            .map_or_else(|| "?".to_owned(), |n| n.to_string());
+        let total = total.map_or_else(|| "?".to_owned(), |n| n.to_string());
+        Some(format!("{current}/{total}"))
+    }
 }
 
 /// One generic compact header segment, renderable before or after tool fields.
@@ -977,24 +1009,39 @@ pub(crate) fn compaction_tool_display(
 ) -> ToolCallDisplay {
     let status_text = status_text.into();
     let (status_text, info_chips) = match status {
-        CompactionStatus::Success => status_text
+        CompactionStatus::Success(_) => status_text
             .strip_suffix(" ok")
             .filter(|metrics| !metrics.is_empty())
             .map(|metrics| ("ok".to_owned(), vec![metrics.to_owned()]))
             .unwrap_or((status_text, Vec::new())),
-        CompactionStatus::Failure | CompactionStatus::Progress => (status_text, Vec::new()),
+        _ => (status_text, Vec::new()),
     };
     let state = ToolUseState {
         status: match status {
             CompactionStatus::Failure => ToolUseStatus::Error,
-            CompactionStatus::Success => ToolUseStatus::Success,
-            CompactionStatus::Progress => ToolUseStatus::InProgress,
+            CompactionStatus::Success(_) => ToolUseStatus::Success,
+            CompactionStatus::Queued | CompactionStatus::Progress => ToolUseStatus::InProgress,
         },
         status_text,
         info_chips,
         ..Default::default()
     };
-    let mut display = render_tool_use_state("compact", &state);
+    let mut display = if matches!(status, CompactionStatus::Queued) {
+        let mut display = render_tool_use_state_without_status("compact", &state);
+        display
+            .suffixes
+            .push(tool_suffix("(queued)".to_owned(), ToolStatus::Queued));
+        display
+    } else {
+        render_tool_use_state("compact", &state)
+    };
+    if let CompactionStatus::Success(Some(progress)) = status
+        && let Some(counts) = progress.label(true)
+    {
+        display
+            .suffixes
+            .push(tool_suffix(counts, ToolStatus::Progress));
+    }
     display.tool_name_style = Some(tau_themes::names::COMPACTION_NAME);
     display
 }
@@ -1141,6 +1188,7 @@ fn tool_status_style(status: ToolStatus) -> &'static str {
         | ToolStatus::AgentContext
         | ToolStatus::Counter => names::TOOL_STATUS_INFO,
         ToolStatus::Error => names::TOOL_STATUS_ERROR,
+        ToolStatus::Queued => names::QUEUED_INDICATOR,
         ToolStatus::Progress => names::PROGRESS_INDICATOR,
         ToolStatus::DiffAdded => names::DIFF_ADDED,
         ToolStatus::DiffRemoved => names::DIFF_REMOVED,
@@ -1154,9 +1202,11 @@ fn tool_status_style(status: ToolStatus) -> &'static str {
 /// Returns the priority category for a non-error suffix.
 fn tool_suffix_element(status: ToolStatus) -> ToolLineElement {
     match status {
-        ToolStatus::Success | ToolStatus::Warning | ToolStatus::Pending | ToolStatus::Progress => {
-            ToolLineElement::ResultStatus
-        }
+        ToolStatus::Success
+        | ToolStatus::Warning
+        | ToolStatus::Pending
+        | ToolStatus::Queued
+        | ToolStatus::Progress => ToolLineElement::ResultStatus,
         ToolStatus::Agent => ToolLineElement::AgentId,
         ToolStatus::AgentContext => ToolLineElement::AgentContext,
         ToolStatus::DiffAdded

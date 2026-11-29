@@ -196,7 +196,7 @@ pub(super) fn queued_marker(
 ) -> tau_cli_term::StyledText {
     markdown_block_with_osc8(
         theme,
-        tau_themes::names::USER_PROMPT_QUEUED_MARKER,
+        tau_themes::names::QUEUED_INDICATOR,
         " (queued)",
         osc8_links,
     )
@@ -281,7 +281,7 @@ pub(super) fn queued_prompt_projection(
     let styled_marker = |value| {
         markdown_block_with_osc8(
             theme,
-            tau_themes::names::USER_PROMPT_QUEUED_MARKER,
+            tau_themes::names::QUEUED_INDICATOR,
             value,
             osc8_links,
         )

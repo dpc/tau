@@ -5,8 +5,6 @@
 // -- User input --
 pub const USER_PROMPT: &str = "user.prompt";
 pub const USER_PROMPT_QUEUED: &str = "user.prompt.queued";
-/// Synthetic queued-state annotation appended to queued prompt projections.
-pub const USER_PROMPT_QUEUED_MARKER: &str = "user.prompt.queued.marker";
 
 // -- Agent responses --
 pub const AGENT_RESPONSE: &str = "agent.response";
@@ -62,10 +60,11 @@ pub const ACTION_VALUE: &str = "action.value";
 pub const ACTION_ID: &str = "action.id";
 pub const ACTION_ERROR: &str = "action.error";
 
-/// Streaming-`…` indicator appended to in-progress agent responses,
-/// thinking blocks, and running tool-call lines. Painted independently
-/// from the surrounding body so themes can make it stand out.
+/// Activity indicators, including streaming ellipses and compaction progress
+/// counts.
 pub const PROGRESS_INDICATOR: &str = "progress.indicator";
+/// Synthetic markers for queued work, independent of its eventual progress.
+pub const QUEUED_INDICATOR: &str = "queued.indicator";
 
 // -- Extensions --
 pub const EXTENSION_LIFECYCLE: &str = "extension.lifecycle";

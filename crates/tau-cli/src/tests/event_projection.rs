@@ -1591,11 +1591,17 @@ fn thinking_created_while_off_stays_invisible_after_toggle_on() {
 #[test]
 fn mismatched_self_compaction_correlation_fails_open_to_distinct_rows() {
     let (_term, handle, vt) = setup(100, 24);
-    let mut renderer = EventRenderer::new(
-        handle.clone(),
-        tau_cli_term::CompletionData::new(),
-        cli_test_theme(),
-    );
+    let theme = tau_themes::Theme::parse(
+        r#"{
+            styles: {
+                "queued.indicator": {fg: "ansi256:214", italic: true},
+                "progress.indicator": {fg: "ansi256:33", bold: true}
+            }
+        }"#,
+    )
+    .expect("valid queue/progress theme");
+    let mut renderer =
+        EventRenderer::new(handle.clone(), tau_cli_term::CompletionData::new(), theme);
     renderer.switch_agent(agent_id("main"));
     renderer.apply_setting("show-tools", "compact");
 
@@ -1614,12 +1620,35 @@ fn mismatched_self_compaction_correlation_fails_open_to_distinct_rows() {
     renderer.handle(&Event::AgentPromptStarted(
         standalone_compaction_prompt_started("ap-mismatch"),
     ));
+    renderer.handle(&Event::ProviderResponseUpdated(ProviderResponseUpdated {
+        agent_prompt_id: test_agent_prompt_id("ap-mismatch"),
+        agent_id: agent_id("main"),
+        deltas: Vec::new(),
+        compaction: Some(tau_proto::ProviderResponseCompactionUpdate {
+            current: Some(2),
+            total: Some(5),
+            status: tau_proto::ProviderResponseCompactionStatus::Started,
+            original_input_tokens: None,
+            compaction_output_tokens: None,
+        }),
+        status: None,
+        response_stats: None,
+        originator: tau_proto::PromptOriginator::User,
+    }));
     sync(&handle);
 
     let text = vt.screen_text(100).join("\n");
-    assert_eq!(text.matches("compact ?/?").count(), 1, "{text}");
+    assert_eq!(text.matches("compact 2/5").count(), 1, "{text}");
     assert!(!text.contains("Compacting"), "{text}");
     assert!(text.contains("compact 0s (queued)"), "{text}");
+    assert_eq!(
+        rendered_cell_attributes(&vt, 100, "(queued)").0,
+        expected_rendered_color(vt100::Color::Idx(214))
+    );
+    assert_eq!(
+        rendered_cell_attributes(&vt, 100, "2/5").0,
+        expected_rendered_color(vt100::Color::Idx(33))
+    );
 }
 
 /// Ensures cold catch-up can fold the durable standalone start and replacement
