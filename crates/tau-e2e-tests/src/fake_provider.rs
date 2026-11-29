@@ -37,7 +37,10 @@ const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
 const STATUS_REMINDER: &str =
     "Reminder: your status is not working. Update it if you’ve resumed sustained work.";
 const WORKING_FINAL_STATUS_REMINDER: &str = "Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.";
-const STATUS_GUIDANCE: &str = "Use a `tau-status` trailer to report meaningful changes to your own working state. Before pausing or finishing, include the trailer if your state or description differs from your last report.\n\n\
+const ATTENTION_GUIDANCE: &str = "### Requesting user attention\n\n\
+    When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.";
+const STATUS_GUIDANCE: &str = "### Reporting work status\n\n\
+    Use a `tau-status` trailer to report meaningful changes to your own working state. Before pausing or finishing, include the trailer if your state or description differs from your last report.\n\n\
     `tau-status: <state> - <description>`\n\n\
     Use `working`, `waiting` (you expect an event), `blocked` (you need external help), or `done`. Keep the description short and understandable on its own.";
 const STATUS_TASK: &str = "Exercise current status policy";
@@ -1167,12 +1170,9 @@ impl FakeState {
                 &format!("status-policy tool snapshot mismatch: {tool_names:?}"),
             ));
         }
-        if !prompt
-            .system_prompt
-            .contains("`tau-request-attention: <short sentence saying what you need>`")
-            || ["`status` instructions", "`request_attention` instructions"]
-                .iter()
-                .any(|heading| prompt.system_prompt.contains(heading))
+        if ["`status` instructions", "`request_attention` instructions"]
+            .iter()
+            .any(|heading| prompt.system_prompt.contains(heading))
         {
             return Err(self.mismatch(index, "trailer guidance must not advertise hidden tools"));
         }
@@ -1368,14 +1368,23 @@ impl FakeState {
         if prompt
             .tools
             .iter()
-            .any(|tool| tool.name.as_str() == "status")
+            .any(|tool| matches!(tool.name.as_str(), "status" | "request_attention"))
         {
-            return Err(self.mismatch(index, "status must not be advertised as a tool"));
+            return Err(self.mismatch(index, "trailer tools must not be advertised"));
         }
         if index == 0
             && prompt.system_prompt.matches(STATUS_GUIDANCE).count() != usize::from(status_enabled)
         {
             return Err(self.mismatch(index, "status trailer guidance does not match role policy"));
+        }
+        if index == 0
+            && prompt.system_prompt.matches(ATTENTION_GUIDANCE).count()
+                != usize::from(status_enabled)
+        {
+            return Err(self.mismatch(
+                index,
+                "attention trailer guidance does not match role policy",
+            ));
         }
         if prompt.model.provider.as_str() != "fake"
             || prompt.model.model.as_str() != "test"

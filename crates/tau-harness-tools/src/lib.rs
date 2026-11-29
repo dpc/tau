@@ -254,13 +254,15 @@ impl InternalToolHandler for BuiltinTools {
             return Some(tau_proto::PromptFragment::new(
                 "agent.attention",
                 tau_proto::PromptPriority::new(0),
-                "When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.",
+                "### Requesting user attention\n\n\
+                 When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.",
             ));
         }
         (internal_tool_name.as_str() == STATUS_TOOL_NAME).then(|| tau_proto::PromptFragment::new(
             "agent.work-status",
             tau_proto::PromptPriority::new(0),
-             "Use a `tau-status` trailer to report meaningful changes to your own working state. Before pausing or finishing, include the trailer if your state or description differs from your last report.\n\n\
+             "### Reporting work status\n\n\
+             Use a `tau-status` trailer to report meaningful changes to your own working state. Before pausing or finishing, include the trailer if your state or description differs from your last report.\n\n\
              `tau-status: <state> - <description>`\n\n\
              Use `working`, `waiting` (you expect an event), `blocked` (you need external help), or `done`. Keep the description short and understandable on its own.",
         ))
