@@ -338,6 +338,18 @@ pub(crate) struct PermittedMessageTarget {
     socket_identity: FileIdentity,
 }
 
+/// Result of an exact outbound target lookup that completed without an I/O
+/// error.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum MessageTargetLookup {
+    /// A live target admitted by the caller's policy.
+    Found(PermittedMessageTarget),
+    /// No live target was found, and no outbound filter could have hidden it.
+    NotFound,
+    /// A filter may have hidden the target, or it changed after the live probe.
+    Unavailable,
+}
+
 /// One discovery candidate bound to a stable claim and socket pathname.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct PeerDiscoveryTarget {
@@ -884,10 +896,10 @@ pub(crate) fn find_permitted_message_target_until(
     deadline: Instant,
     cancelled: &AtomicBool,
     policy: &tau_config::inter_session_policy::InterSessionPolicy,
-) -> Result<Option<PermittedMessageTarget>, FindHarnessForSessionError> {
+) -> Result<MessageTargetLookup, FindHarnessForSessionError> {
     #[cfg(test)]
     if let Some(target) = test_permitted_message_target(session_id, policy) {
-        return Ok(Some(target));
+        return Ok(MessageTargetLookup::Found(target));
     }
     let Some(harness_path) = find_harness_for_session_with_timing(
         session_id,
@@ -897,18 +909,29 @@ pub(crate) fn find_permitted_message_target_until(
         Some(policy),
     )?
     else {
-        return Ok(None);
+        return Ok(
+            if policy.allow_project_roots.is_none()
+                && policy.deny_project_roots.as_ref().is_none_or(Vec::is_empty)
+            {
+                MessageTargetLookup::NotFound
+            } else {
+                MessageTargetLookup::Unavailable
+            },
+        );
     };
     let claim_path =
         claim_path(&tau_proto::SessionId::parse(session_id).map_err(|_| incomplete(session_id))?);
-    permitted_message_target(
+    // A live probe already succeeded. Losing its claim before capture must
+    // not be reported as an ordinary missing session.
+    Ok(permitted_message_target(
         session_id,
         harness_path,
         claim_path,
         policy,
         deadline,
         cancelled,
-    )
+    )?
+    .map_or(MessageTargetLookup::Unavailable, MessageTargetLookup::Found))
 }
 
 /// Revalidates the exact claim/root and socket pathname identity after target

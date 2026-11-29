@@ -103,6 +103,7 @@ fn spawn_peer_daemon(
 #[derive(Clone, Copy)]
 enum ExactProbeReply {
     Correlated,
+    ClaimDisappears,
     Close,
     DelayedAcceptance(Duration),
     Timeout,
@@ -119,6 +120,7 @@ fn spawn_exact_probe_daemon(
     claim.reclaim_stale_socket().expect("reclaim exact socket");
     let listener = UnixListener::bind(claim.socket_path()).expect("bind exact socket");
     claim.publish(false).expect("publish exact claim");
+    let claim_path = claim.claim_path.clone();
     let wrong_project = root.path().join("wrong");
     let project = root.path().join("project");
     let thread = std::thread::spawn(move || {
@@ -171,6 +173,9 @@ fn spawn_exact_probe_daemon(
             Some(tau_proto::HarnessInputMessage::GetCurrentSession(request)) => request,
             other => panic!("expected current-session request, got {other:?}"),
         };
+        if matches!(reply, ExactProbeReply::ClaimDisappears) {
+            std::fs::remove_file(&claim_path).expect("remove claim before probe reply");
+        }
         writer
             .write_message(&tau_proto::HarnessOutputMessage::CurrentSessionResult(
                 tau_proto::CurrentSessionResult {
@@ -1408,13 +1413,35 @@ fn exact_message_lookup_cannot_bypass_project_root_policy() {
             &AtomicBool::new(false),
             &policy,
         ),
-        Ok(None)
+        Ok(MessageTargetLookup::Unavailable)
     );
     assert!(matches!(
         denied_listener.accept(),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock
     ));
     drop(denied_claim);
+}
+
+/// A session that answers the probe but loses its claim before capture is
+/// unavailable, even when no outbound policy could hide it.
+#[test]
+fn exact_message_lookup_handles_claim_disappearing_after_probe() {
+    let _serial = TEST_DISCOVERY_SERIAL.lock().expect("discovery serial lock");
+    let root = bounded_runtime_root();
+    let _override = override_runtime_dir(root.path());
+    let id = "message-claim-disappears";
+    let (_claim, server) = spawn_exact_probe_daemon(&root, id, ExactProbeReply::ClaimDisappears);
+
+    assert_eq!(
+        find_permitted_message_target_until(
+            id,
+            Instant::now() + Duration::from_secs(2),
+            &AtomicBool::new(false),
+            &InterSessionPolicy::default(),
+        ),
+        Ok(MessageTargetLookup::Unavailable)
+    );
+    server.join().expect("exact probe responder");
 }
 
 /// Ensures a same-session daemon restart cannot reuse an earlier allowed

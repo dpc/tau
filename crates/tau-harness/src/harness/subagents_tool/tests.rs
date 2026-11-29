@@ -57,9 +57,8 @@ fn external_message_protocol_warning_is_major_skew_only() {
     );
 }
 
-/// Missing and policy-excluded targets must have identical model-visible
-/// errors, without revealing the excluded root or connecting to its synthetic
-/// listener.
+/// Only unrestricted lookups report missing targets explicitly. Under a
+/// restrictive policy, missing and excluded targets have the same error.
 #[test]
 fn external_message_missing_and_denied_targets_are_indistinguishable() {
     // The lookup runs on its own worker thread, so isolate the process runtime
@@ -100,10 +99,8 @@ fn external_message_missing_and_denied_targets_are_indistinguishable() {
             .to_string_lossy()
     ))
     .expect("unique session id");
-    let policy = tau_config::inter_session_policy::InterSessionPolicy {
-        allow_project_roots: Some(vec![]),
-        ..Default::default()
-    };
+    use tau_config::inter_session_policy::{InterSessionPolicy, ProjectRootGlob};
+
     let request = || tau_proto::ExternalAgentMessageRequest {
         delivery_delay: None,
         request_id: "policy-diagnostic".to_owned(),
@@ -119,22 +116,53 @@ fn external_message_missing_and_denied_targets_are_indistinguishable() {
         sender_notice: None,
         message: "must not be delivered".to_owned().into(),
     };
-    let failed_message = |cancelled| match send_external_agent_message_request_inner(
-        request(),
-        &Arc::new(cancelled),
-        &policy,
-    ) {
-        Ok(_) => panic!("unavailable target must not receive the message"),
-        Err(failure) => {
-            assert!(failure.protocol_warning.is_none());
-            failure.error.tool_message()
-        }
-    };
-    let absent = failed_message(path_std_sync_atomic::AtomicBool::new(false));
-    assert_eq!(
-        absent,
-        format!("session `{session_id}` is unavailable or excluded by outbound policy")
-    );
+    let failed_message =
+        |policy: &InterSessionPolicy, cancelled| match send_external_agent_message_request_inner(
+            request(),
+            &Arc::new(path_std_sync_atomic::AtomicBool::new(cancelled)),
+            policy,
+        ) {
+            Ok(_) => panic!("unavailable target must not receive the message"),
+            Err(failure) => {
+                assert!(failure.protocol_warning.is_none());
+                failure.error.tool_message()
+            }
+        };
+    let unrestricted = InterSessionPolicy::default();
+    for policy in [
+        unrestricted.clone(),
+        InterSessionPolicy {
+            deny_project_roots: Some(vec![]),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            failed_message(&policy, false),
+            format!("session `{session_id}` not found")
+        );
+    }
+    let policies = [
+        InterSessionPolicy {
+            allow_project_roots: Some(vec![]),
+            ..Default::default()
+        },
+        InterSessionPolicy {
+            allow_project_roots: Some(vec![
+                ProjectRootGlob::new("/srv/allowed".to_owned()).expect("allow glob"),
+            ]),
+            ..Default::default()
+        },
+        InterSessionPolicy {
+            deny_project_roots: Some(vec![
+                ProjectRootGlob::new("/**".to_owned()).expect("deny glob"),
+            ]),
+            ..Default::default()
+        },
+    ];
+    let unavailable = format!("session `{session_id}` is unavailable");
+    for policy in &policies {
+        assert_eq!(failed_message(policy, false), unavailable);
+    }
 
     // Only this test's fresh exact session claim is inspected; no live daemon
     // participates, and the denied root must be filtered before any connection.
@@ -148,23 +176,23 @@ fn external_message_missing_and_denied_targets_are_indistinguishable() {
         .set_nonblocking(true)
         .expect("nonblocking listener");
     claim.publish(true).expect("publish synthetic target");
-    let denied = failed_message(path_std_sync_atomic::AtomicBool::new(false));
-    assert_eq!(absent, denied);
-    assert!(!denied.contains(root.path().to_str().expect("root UTF-8")));
+    for policy in &policies {
+        assert_eq!(failed_message(policy, false), unavailable);
+    }
     assert!(matches!(
         listener.accept(),
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
     ));
 
-    // An incomplete lookup is not a confirmed absence or policy denial.
-    let incomplete = failed_message(path_std_sync_atomic::AtomicBool::new(true));
-    assert_eq!(
-        incomplete,
-        crate::runtime_dir::FindHarnessForSessionError::Incomplete {
-            session_id: session_id.to_string(),
-        }
-        .to_string()
-    );
+    // A published claim with no listening socket is an incomplete lookup, as
+    // is cancellation, not a confirmed absence or policy denial.
+    drop(listener);
+    let incomplete = path_crate_runtime_dir::FindHarnessForSessionError::Incomplete {
+        session_id: session_id.to_string(),
+    }
+    .to_string();
+    assert_eq!(failed_message(&unrestricted, false), incomplete);
+    assert_eq!(failed_message(&unrestricted, true), incomplete);
 }
 
 /// Ensures a same-session restart under a denied project root is rejected on
@@ -251,7 +279,7 @@ fn external_message_rechecks_live_project_root_after_lookup() {
     assert!(matches!(
         failure.error,
         ExternalMessageDeliveryError::Local(message)
-            if message == "session `restarted-target` is unavailable or excluded by outbound policy"
+            if message == "session `restarted-target` is unavailable"
     ));
     server.join().expect("restarted target server");
 }

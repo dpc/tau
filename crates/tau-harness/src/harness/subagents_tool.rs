@@ -4262,28 +4262,31 @@ fn send_external_agent_message_request_inner(
     cancelled: &Arc<path_std_sync::atomic::AtomicBool>,
     policy: &tau_config::inter_session_policy::InterSessionPolicy,
 ) -> Result<ExternalMessageDeliverySuccess, ExternalMessageDeliveryFailure> {
+    use crate::runtime_dir::MessageTargetLookup;
+
     let deadline = Instant::now() + EXTERNAL_AGENT_MESSAGE_RESULT_TIMEOUT;
-    let harness_target = bounded_permitted_message_target(
-        request.recipient_session_id.as_str(),
-        deadline,
-        cancelled,
-        policy,
-    )
-    .map_err(|err| {
-        external_message_delivery_failure(
-            ExternalMessageDeliveryError::Local(err.to_string()),
-            None,
-        )
-    })?
-    .ok_or_else(|| {
-        external_message_delivery_failure(
-            ExternalMessageDeliveryError::Local(format!(
-                "session `{}` is unavailable or excluded by outbound policy",
-                request.recipient_session_id
-            )),
-            None,
-        )
-    })?;
+    let session_id = &request.recipient_session_id;
+    let lookup = bounded_permitted_message_target(session_id.as_str(), deadline, cancelled, policy)
+        .map_err(|err| {
+            external_message_delivery_failure(
+                ExternalMessageDeliveryError::Local(err.to_string()),
+                None,
+            )
+        })?;
+    let lookup_failure = |message| {
+        external_message_delivery_failure(ExternalMessageDeliveryError::Local(message), None)
+    };
+    let harness_target = match lookup {
+        MessageTargetLookup::Found(target) => target,
+        MessageTargetLookup::NotFound => {
+            return Err(lookup_failure(format!("session `{session_id}` not found")));
+        }
+        MessageTargetLookup::Unavailable => {
+            return Err(lookup_failure(format!(
+                "session `{session_id}` is unavailable"
+            )));
+        }
+    };
     let socket = crate::runtime_dir::socket_path(harness_target.harness_path());
     check_peer_io_active(deadline, cancelled).map_err(|error| {
         external_message_delivery_failure(ExternalMessageDeliveryError::Local(error), None)
@@ -4357,10 +4360,7 @@ fn send_external_agent_message_request_inner(
         cancelled,
     ) {
         return Err(external_message_delivery_failure(
-            ExternalMessageDeliveryError::Local(format!(
-                "session `{}` is unavailable or excluded by outbound policy",
-                request.recipient_session_id
-            )),
+            ExternalMessageDeliveryError::Local(format!("session `{session_id}` is unavailable")),
             protocol_warning,
         ));
     }
@@ -4602,10 +4602,8 @@ fn bounded_permitted_message_target(
     deadline: Instant,
     cancelled: &Arc<path_std_sync::atomic::AtomicBool>,
     policy: &tau_config::inter_session_policy::InterSessionPolicy,
-) -> Result<
-    Option<crate::runtime_dir::PermittedMessageTarget>,
-    crate::runtime_dir::FindHarnessForSessionError,
-> {
+) -> Result<crate::runtime_dir::MessageTargetLookup, crate::runtime_dir::FindHarnessForSessionError>
+{
     let Some(permit) = RuntimeLookupPermit::try_acquire() else {
         return Err(
             path_crate_runtime_dir::FindHarnessForSessionError::Incomplete {
