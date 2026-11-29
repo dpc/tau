@@ -274,17 +274,28 @@ impl PtyProcess {
         needle: &str,
         deadline: Instant,
     ) -> Result<String, Box<dyn std::error::Error>> {
+        self.wait_for_matching(needle, deadline, |frame| frame.contains(needle))
+    }
+
+    /// Waits until the normalized current screen satisfies a semantic
+    /// predicate.
+    pub(super) fn wait_for_matching(
+        &self,
+        description: &str,
+        deadline: Instant,
+        matches: impl Fn(&str) -> bool,
+    ) -> Result<String, Box<dyn std::error::Error>> {
         let (lock, wake) = &*self.capture;
         let mut capture = lock.lock().map_err(|_| "PTY capture poisoned")?;
         loop {
             let frame = normalized_screen(&capture.parser);
-            if frame.contains(needle) {
+            if matches(&frame) {
                 return Ok(frame);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() || capture.closed {
                 return Err(format!(
-                    "timed out waiting for terminal `{needle}`; last frame:\n{frame}"
+                    "timed out waiting for terminal `{description}`; last frame:\n{frame}"
                 )
                 .into());
             }

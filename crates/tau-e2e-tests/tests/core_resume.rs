@@ -573,8 +573,10 @@ fn live_attached_public_ptys_share_selected_agent_and_cancellation_settlement()
             fixture.artifact_path("attach-cancel-second.normalized.txt"),
         )),
     )?;
-    let original_running = original.wait_for(&format!("@{}", agent_id.as_str()), deadline)?;
-    let attached_running = attached.wait_for(&format!("@{}", agent_id.as_str()), deadline)?;
+    let selected = format!("@{agent_id}");
+    let shows_selected = |frame: &str| has_terminal_token(frame, &selected);
+    let original_running = original.wait_for_matching(&selected, deadline, shows_selected)?;
+    let attached_running = attached.wait_for_matching(&selected, deadline, shows_selected)?;
     assert_live_attach_semantics(&original_running, &agent_id)?;
     assert_live_attach_semantics(&attached_running, &agent_id)?;
 
@@ -628,10 +630,14 @@ fn assert_live_attach_semantics(
     agent_id: &AgentId,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let needle = format!("@{agent_id}");
-    if !frame.split_whitespace().any(|word| word == needle) {
+    if !has_terminal_token(frame, &needle) {
         return Err(format!("missing semantic row `{needle}` in:\n{frame}").into());
     }
     Ok(())
+}
+
+fn has_terminal_token(frame: &str, token: &str) -> bool {
+    frame.split_whitespace().any(|word| word == token)
 }
 
 /// Proves Boot A selects `deterministic-e2e` / `fake/test`, exposes only
