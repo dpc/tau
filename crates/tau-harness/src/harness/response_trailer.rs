@@ -148,21 +148,20 @@ impl Harness {
 
 /// Collect the contiguous trailer lines at the end of one eligible message.
 fn trailer_lines(text: &str, eligible_start: usize) -> Vec<(usize, ResponseTrailer)> {
-    let trimmed = text.trim_end_matches([' ', '\t', '\r', '\n']);
+    let trimmed = text[eligible_start..].trim_end_matches([' ', '\t', '\r', '\n']);
     let mut lines = Vec::new();
     let mut end = trimmed.len();
     for line in trimmed.rsplit('\n') {
         let start = end - line.len();
-        if start < eligible_start {
-            break;
-        }
         let Some(trailer) = ResponseTrailer::parse(line.trim_end_matches([' ', '\t', '\r'])) else {
             break;
         };
-        lines.push((start, trailer));
+        lines.push((eligible_start + start, trailer));
         end = start.saturating_sub(1);
     }
-    if lines.is_empty() || inside_fence(&text[..end]) {
+    // Each message starts a new directive line, but the rendered Markdown can
+    // carry an open fence from a previous message.
+    if lines.is_empty() || inside_fence(&text[..eligible_start + end]) {
         return Vec::new();
     }
     lines.reverse();
@@ -247,8 +246,8 @@ impl Harness {
             if lines.is_empty() {
                 continue;
             }
-            // Partial answers are omitted in watcher summaries. Preserve the
-            // line and fence boundaries of that view as well as the full text.
+            // Partial answers are omitted in watcher summaries. Also check
+            // whether the trailer is inside a fence in that view.
             if check_summary && message.phase != Some(tau_proto::MessagePhase::PartialAnswer) {
                 let mut summary = assistant_text_from_output_items(&response.output_items[..index])
                     .unwrap_or_default();

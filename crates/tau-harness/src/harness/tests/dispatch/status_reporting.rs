@@ -503,7 +503,56 @@ fn response_trailer_requires_success_but_not_end_turn() {
     }
 }
 
-/// Message boundaries do not close Markdown fences or introduce new lines.
+/// A status-only commentary message is a valid report after another
+/// commentary message, even when the first message has no trailing newline.
+#[test]
+fn standalone_status_in_following_commentary_message_is_applied() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path().join("state")).expect("start");
+    h.install_internal_tool_handlers(vec![std::sync::Arc::new(RejectingStatusTool)]);
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("publish".into()))
+        .expect("dispatch prompt");
+    let AgentTurnState::AgentThinking { agent_prompt_id } =
+        &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state
+    else {
+        panic!("expected dispatched prompt");
+    };
+    let prompt = agent_prompt_id.clone();
+    let prose = "I'll publish the revision and verify it from the public seed.";
+    let title = "Publishing the tested directory-serving revision.";
+    let mut response = provider_text_response(&prompt, id.clone(), prose);
+    response.output_items.extend(
+        provider_text_response(&prompt, id, &format!("tau-status: waiting - {title}")).output_items,
+    );
+    for item in &mut response.output_items {
+        let ContextItem::Message(message) = item else {
+            panic!("expected message");
+        };
+        message.phase = Some(tau_proto::MessagePhase::Commentary);
+    }
+    h.handle_provider_response_finished(response)
+        .expect("accept ordinary response");
+
+    let status = &h.agent_runtime.agent_registry.agents[&cid].turn.work_status;
+    assert_eq!(status.phase(), tau_proto::AgentWorkStatusPhase::Waiting);
+    assert_eq!(status.title(), Some(title));
+    let canonical = event_log_events(&h)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::ProviderResponseFinished(r) if r.agent_prompt_id == prompt => Some(r),
+            _ => None,
+        })
+        .expect("canonical response");
+    assert_eq!(
+        assistant_text_from_output_items(&canonical.output_items).as_deref(),
+        Some(prose)
+    );
+    h.shutdown().expect("shutdown");
+}
+
+/// Message boundaries do not close Markdown fences or combine fragments.
 /// A complete directive must be standalone in the originating message.
 #[test]
 fn final_response_trailer_cannot_escape_its_text_or_tool_authority() {
@@ -515,14 +564,8 @@ fn final_response_trailer_cannot_escape_its_text_or_tool_authority() {
     let line = "tau-status: done - Example";
     for (before, last, phase, visible) in [
         ("```\n", line, None, true),
-        ("inline ", line, None, true),
+        ("Previous.", "inline tau-status: done - Example", None, true),
         ("tau-", "status: done - Example", None, true),
-        (
-            "inline ",
-            line,
-            Some(tau_proto::MessagePhase::Commentary),
-            true,
-        ),
         (
             "```\n",
             line,
