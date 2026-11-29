@@ -3317,7 +3317,7 @@ fn ordinary_queued_steers_retry_after_capacity_recovery() {
 /// Interceptors can rewrite a notice while preserving its trusted span. Only
 /// the committed instruction, not that span alone, spends the agent's notice.
 #[test]
-fn rewritten_status_reminder_leaves_next_round_eligible() {
+fn rewritten_status_reminder_leaves_next_wake_eligible() {
     let tmp = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(tmp.path()).expect("harness");
     let cid = ensure_test_user_agent(&mut h);
@@ -3342,8 +3342,18 @@ fn rewritten_status_reminder_leaves_next_round_eligible() {
             .expect("agent")
             .turn
             .work_status
-            .record_substantive_tool_admission();
-        h.queue_working_reminder_if_needed(&cid);
+            .reset_working_reminder_rounds();
+        for _ in 0..3 {
+            h.agent_runtime
+                .agent_registry
+                .agents
+                .get_mut(&cid)
+                .expect("agent")
+                .turn
+                .work_status
+                .record_substantive_tool_admission();
+            h.queue_working_reminder_if_needed(&cid);
+        }
         h.fold_pending_prompts_as_steered(&cid);
         let (mut event, _) = intercepted_payload(&interceptor);
         interceptor.lock().expect("events").clear();
@@ -3362,15 +3372,19 @@ fn rewritten_status_reminder_leaves_next_round_eligible() {
         )
         .expect("release steer");
     }
-    h.agent_runtime
+    let status = &mut h
+        .agent_runtime
         .agent_registry
         .agents
         .get_mut(&cid)
         .expect("agent")
         .turn
-        .work_status
-        .record_substantive_tool_admission();
-    h.queue_working_reminder_if_needed(&cid);
+        .work_status;
+    status.reset_working_reminder_rounds();
+    for _ in 0..3 {
+        status.record_substantive_tool_admission();
+        assert!(!status.take_working_reminder());
+    }
     assert!(
         h.agent_runtime.agent_registry.agents[&cid]
             .dispatch

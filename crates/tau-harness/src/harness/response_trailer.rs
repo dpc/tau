@@ -16,31 +16,47 @@ pub(crate) enum ResponseTrailer {
 }
 
 impl ResponseTrailer {
+    /// Validate the same status values for tool arguments and trailers.
+    fn status(state: &str, description: String) -> Result<crate::WorkStatusReport, String> {
+        use tau_proto::AgentWorkStatusPhase as Phase;
+        let phase = match state {
+            "working" => Phase::Working,
+            "waiting" => Phase::Waiting,
+            "blocked" => Phase::Blocked,
+            "done" => Phase::Done,
+            _ => return Err("status state must be working, waiting, blocked, or done".to_owned()),
+        };
+        crate::WorkStatusReport::new(phase, description)
+    }
+
+    /// Normalize a one-line reason for both authorized entry points.
+    fn attention(reason: &str) -> Result<String, String> {
+        let reason = reason.trim();
+        if reason.is_empty()
+            || reason.len() > 256
+            || reason
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err(
+                "reason must be one line without control characters and 1–256 UTF-8 bytes"
+                    .to_owned(),
+            );
+        }
+        Ok(reason.to_owned())
+    }
+
     /// Parse a registered directive. Unknown or malformed lines remain prose.
     fn parse(line: &str) -> Option<Self> {
         if let Some(value) = line.strip_prefix(tau_proto::response_trailer::STATUS_PREFIX) {
-            let (phase, title) = value.split_once(" - ")?;
-            use tau_proto::AgentWorkStatusPhase as Phase;
-            let phase = match phase {
-                "working" => Phase::Working,
-                "waiting" => Phase::Waiting,
-                "blocked" => Phase::Blocked,
-                "done" => Phase::Done,
-                _ => return None,
-            };
-            crate::WorkStatusReport::new(phase, title.to_owned())
+            let (state, description) = value.split_once(" - ")?;
+            Self::status(state, description.to_owned())
                 .ok()
                 .map(Self::Status)
         } else if let Some(reason) =
             line.strip_prefix(tau_proto::response_trailer::ATTENTION_PREFIX)
         {
-            let reason = reason.trim();
-            (!reason.is_empty()
-                && reason.len() <= 256
-                && !reason
-                    .chars()
-                    .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')))
-            .then(|| Self::Attention(reason.to_owned()))
+            Self::attention(reason).ok().map(Self::Attention)
         } else {
             None
         }
@@ -71,22 +87,7 @@ impl ResponseTrailer {
     pub(super) fn apply(self, harness: &mut Harness, cid: &AgentId) {
         match self {
             Self::Attention(reason) => {
-                if let Some(id) = harness
-                    .agent_runtime
-                    .agent_registry
-                    .agents
-                    .get(cid)
-                    .and_then(|agent| agent.identity.agent_id.as_ref())
-                {
-                    harness.publish_event(
-                        Some(harness_connection_id()),
-                        Event::AgentAttentionRequested(tau_proto::AgentAttentionRequested {
-                            session_id: harness.session_runtime.current_session_id.clone(),
-                            agent_id: crate::parse_agent_id(id),
-                            reason,
-                        }),
-                    );
-                }
+                harness.publish_agent_attention(cid, reason);
             }
             Self::Status(report) => {
                 if let Err(error) = harness.report_agent_work_status(cid, report) {
@@ -94,6 +95,54 @@ impl ResponseTrailer {
                 }
             }
         }
+    }
+}
+
+impl Harness {
+    /// Apply a status tool call through the same reducer as a committed
+    /// trailer.
+    pub(crate) fn apply_status_control(
+        &mut self,
+        cid: &AgentId,
+        state: &str,
+        description: String,
+    ) -> Result<(), String> {
+        let report = ResponseTrailer::status(state, description)?;
+        self.report_agent_work_status(cid, report).map(|_| ())
+    }
+
+    /// Validate and publish attention from a tool call.
+    pub(crate) fn apply_attention_control(
+        &mut self,
+        cid: &AgentId,
+        reason: &str,
+    ) -> Result<(), String> {
+        let reason = ResponseTrailer::attention(reason)?;
+        self.publish_agent_attention(cid, reason)
+            .then_some(())
+            .ok_or_else(|| "agent identity is unavailable".to_owned())
+    }
+
+    /// Emit the live attention event once per accepted control.
+    fn publish_agent_attention(&mut self, cid: &AgentId, reason: String) -> bool {
+        let Some(id) = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(cid)
+            .and_then(|agent| agent.identity.agent_id.as_ref())
+        else {
+            return false;
+        };
+        self.publish_event(
+            Some(harness_connection_id()),
+            Event::AgentAttentionRequested(tau_proto::AgentAttentionRequested {
+                session_id: self.session_runtime.current_session_id.clone(),
+                agent_id: crate::parse_agent_id(id),
+                reason,
+            }),
+        );
+        true
     }
 }
 

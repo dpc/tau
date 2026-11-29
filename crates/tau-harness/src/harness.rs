@@ -133,7 +133,11 @@ use crate::{
 };
 
 /// Model-visible reminder to report work status.
-pub(crate) const STATUS_REMINDER: &str = "Reminder: Stale `status` detected.";
+pub(crate) const STATUS_REMINDER: &str =
+    "Reminder: your status is not working. Update it if you’ve resumed sustained work.";
+pub(crate) const WORKING_FINAL_STATUS_REMINDER: &str = "Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.";
+pub(crate) const UNREPORTED_FINAL_STATUS_REMINDER: &str =
+    "Reminder: report your working state before ending your turn.";
 
 /// Diagnostic-only lag that indicates a component is pathologically behind.
 const LIVE_EGRESS_LAG_WARNING_POSITIONS: u64 = 10_000;

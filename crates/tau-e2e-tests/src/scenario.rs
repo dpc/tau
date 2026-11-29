@@ -722,9 +722,13 @@ pub enum ScenarioTurnV1 {
     /// Accept later substantive work without a repeated start reminder, then
     /// attempt a final while Working.
     WorkingFollowupToolResult {
-        /// Whether the follow-up round should still see the initial reminder.
+        /// Whether the follow-up round should continue while still non-working.
         initial_status: InitialStatusOutcome,
     },
+    /// Check the third work round advises once and call the two hidden tools.
+    StatusPolicyAdvisory,
+    /// Accept the hidden tool results and attempt a final while Working.
+    StatusPolicyHiddenToolResults,
     /// Match the Working-final challenge and report terminal status.
     WorkingFinalStatusTrailer {
         /// Phase used to release the Working-final challenge.
@@ -839,8 +843,14 @@ impl ScenarioV1 {
             },
             ScenarioTurnV1::StatusPolicyToolResult { initial_status },
             ScenarioTurnV1::WorkingFollowupToolResult { initial_status },
-            ScenarioTurnV1::WorkingFinalStatusTrailer { terminal_phase },
         ];
+        if initial_status == InitialStatusOutcome::Rejected {
+            turns.extend([
+                ScenarioTurnV1::StatusPolicyAdvisory,
+                ScenarioTurnV1::StatusPolicyHiddenToolResults,
+            ]);
+        }
+        turns.push(ScenarioTurnV1::WorkingFinalStatusTrailer { terminal_phase });
         if terminal_phase == StatusTerminalPhase::Blocked {
             turns.push(ScenarioTurnV1::TerminalStatusToolResult {
                 response: "status policy completed".to_owned(),

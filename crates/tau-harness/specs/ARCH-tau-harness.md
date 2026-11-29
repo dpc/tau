@@ -373,19 +373,20 @@ The harness also owns the detailed transient turn-activity reducer. It combines
 provider activity, prompt-frozen static tool categories, and the union of
 configured Tool/Core ambient-indicator contributions without changing binary
 runtime or outer-turn semantics.
-The harness challenges successful no-tool responses while Working unless it has
-accepted a Waiting, Done, or Blocked report in the current outer turn. Once
-the harness accepts such a report, it skips both start reminders and final
-challenges for the rest of that turn, even if the agent returns to Working. While
-Unreported, it challenges a response if the frozen prompt permits status
-trailers, unless it knows the current outer turn admitted no substantive model
-tool work. Inference count and calls to `wait`
-do not affect this runtime-only exemption. On cold recovery, the harness keeps
-the gate for an open turn unless it knows the turn admitted no substantive
-model tool work; resuming the turn does not establish that fact. It replays
-existing durable final-status dispositions unchanged. Challenged responses
-remain durable assistant transcript entries, but the harness withholds their
-watch, worker-result, and detach projections.
+While the agent is Working, the harness challenges successful no-tool
+responses unless it has accepted a Waiting, Done, or Blocked report in the
+current outer turn. An accepted report in any of those three phases exempts
+the rest of the turn from final challenges, even if the agent returns to
+Working. The advisory for sustained tool work while non-working still applies.
+While the agent is Unreported, the harness challenges a response if the frozen
+prompt permits status trailers, unless the harness knows the turn admitted no
+substantive model tool work. Neither inference count nor calls to `wait` affect
+this runtime-only exemption. On cold recovery, the harness keeps the gate for
+an open turn unless it knows the turn admitted no substantive model tool work.
+Resuming the turn does not establish that fact. The harness replays existing
+durable final-status dispositions unchanged. Challenged responses remain durable
+assistant transcript entries; the harness withholds their watch, worker-result,
+and detach projections.
 Each unresolved phase allows two challenges. Entering Working resets the budget
 even after Unreported challenges in the same outer turn. Waiting, Done, or
 Blocked permits the next successful final to project. Otherwise, the third

@@ -2734,6 +2734,10 @@ fn configure_delegate_error_roles(h: &mut Harness) {
 struct RejectingStatusTool;
 
 impl crate::InternalToolHandler for RejectingStatusTool {
+    fn hide_from_model(&self, name: &ToolName) -> bool {
+        matches!(name.as_str(), "status" | "request_attention")
+    }
+
     fn tool_specs(&self) -> Vec<tau_proto::ToolSpec> {
         let mut attention = shared_test_tool_spec("request_attention");
         attention.enabled_by_default = false;
@@ -2741,7 +2745,7 @@ impl crate::InternalToolHandler for RejectingStatusTool {
     }
 
     fn handles(&self, internal_tool_name: &ToolName) -> bool {
-        internal_tool_name.as_str() == "status"
+        self.hide_from_model(internal_tool_name)
     }
 
     fn handle_event(
@@ -2755,14 +2759,35 @@ impl crate::InternalToolHandler for RejectingStatusTool {
         let Some(owner) = host.agent_owned_internal_started_call(started) else {
             return Ok(());
         };
-        host.finish_tool_with_error(
-            owner.conversation_id(),
-            owner.call().id.clone(),
-            owner.visible_tool_name().clone(),
-            owner.call().tool_type,
-            "invalid status state".to_owned(),
-            None,
-        );
+        let call = owner.call();
+        let result = if call.name.as_str() == "request_attention" {
+            let reason = tau_proto::cbor_text_field(&call.arguments, "reason").unwrap_or_default();
+            host.apply_attention_tool(&owner, &reason)
+        } else {
+            let state = tau_proto::cbor_text_field(&call.arguments, "state").unwrap_or_default();
+            let description =
+                tau_proto::cbor_text_field(&call.arguments, "description").unwrap_or_default();
+            host.apply_status_tool(&owner, &state, description)
+        };
+        if let Err(error) = result {
+            host.finish_tool_with_error(
+                owner.conversation_id(),
+                call.id.clone(),
+                owner.visible_tool_name().clone(),
+                call.tool_type,
+                error,
+                None,
+            );
+        } else {
+            host.finish_tool_with_result(
+                owner.conversation_id(),
+                call.id.clone(),
+                owner.visible_tool_name().clone(),
+                call.tool_type,
+                "reported".to_owned(),
+                None,
+            );
+        }
         Ok(())
     }
 }

@@ -492,6 +492,7 @@ impl Harness {
                 agent.turn.outer_turn =
                     path_crate_agent::OuterTurnRuntimeState::Active(outer_turn_id.clone());
                 agent.turn.tool_free_outer_turn = Some(outer_turn_id.clone());
+                agent.turn.work_status.reset_working_reminder_rounds();
                 agent.turn.terminal_status_was_available = false;
                 agent.turn.terminal_notice_eligible = false;
                 agent.turn.terminal_notice_outer_turn_id = None;
@@ -2272,9 +2273,8 @@ impl Harness {
             effective_tool_names.contains("status") && self.has_internal_status_capability();
         let attention_enabled = effective_tool_names.contains("request_attention")
             && self.has_internal_capability("request_attention");
-        // Keep the policy selector for trailer guidance, but never route it as
-        // a model call.
-        specs.retain(|spec| !self.is_trailer_capability(spec));
+        // Hidden tools stay in the frozen invocation surface; publish only
+        // visible schemas to the provider.
         let tools = self.tool_definitions_from_specs(&specs);
         if let Some(timing) = timing {
             timing.record(
@@ -2784,7 +2784,9 @@ impl Harness {
         }
         let enabled_group_keys = providers
             .iter()
-            .filter(|provider| provider_enabled(provider))
+            .filter(|provider| {
+                provider_enabled(provider) && !self.is_model_hidden_tool(&provider.tool)
+            })
             .filter_map(|provider| {
                 provider
                     .tool_group
@@ -2795,6 +2797,19 @@ impl Harness {
         let mut seen_group_fragments = HashSet::new();
         let mut tool_fragments = Vec::new();
         for provider in providers.iter().copied() {
+            if self.is_model_hidden_tool(&provider.tool) {
+                if provider_enabled(provider)
+                    && let Some(fragment) = &provider.prompt_fragment
+                {
+                    fragments.push(SourcedPromptFragment {
+                        source: PromptFragmentSource::Tool {
+                            connection_id: provider.connection_id.clone(),
+                        },
+                        fragment: fragment.clone(),
+                    });
+                }
+                continue;
+            }
             let tool_prompt_repeated_by_group = provider
                 .tool_group
                 .as_ref()
@@ -2839,8 +2854,7 @@ impl Harness {
         (fragments, tool_fragments)
     }
 
-    /// The internal `status` registration is a role policy selector, not a
-    /// callable tool.
+    /// Check that the internal `status` tool still owns its capability.
     pub(super) fn has_internal_status_capability(&self) -> bool {
         self.has_internal_capability("status")
     }
@@ -2858,8 +2872,8 @@ impl Harness {
         spec.name.as_str() == "status" && self.has_internal_status_capability()
     }
 
-    fn is_trailer_capability(&self, spec: &tau_proto::ToolSpec) -> bool {
-        matches!(spec.name.as_str(), "status" | "request_attention")
+    fn is_model_hidden_tool(&self, spec: &tau_proto::ToolSpec) -> bool {
+        self.tool_routing.hidden_internal_tools.contains(&spec.name)
             && self.has_internal_capability(spec.name.as_str())
     }
 
@@ -2867,7 +2881,7 @@ impl Harness {
     /// callable tools to system prompt templates in both previews and dispatch.
     fn split_prompt_capabilities(&self, specs: &mut Vec<tau_proto::ToolSpec>) -> HashSet<ToolName> {
         let selectors = specs.iter().map(|spec| spec.name.clone()).collect();
-        specs.retain(|spec| !self.is_trailer_capability(spec));
+        specs.retain(|spec| !self.is_model_hidden_tool(spec));
         selectors
     }
 
@@ -2877,7 +2891,7 @@ impl Harness {
     ) -> Vec<ToolDefinition> {
         specs
             .iter()
-            .filter(|spec| !self.is_trailer_capability(spec))
+            .filter(|spec| !self.is_model_hidden_tool(spec))
             .map(|spec| ToolDefinition {
                 name: spec.name.clone(),
                 model_visible_name: spec.model_visible_name.clone(),
@@ -2917,7 +2931,7 @@ impl Harness {
             return Ok(());
         }
         let mut specs = self.gather_effective_tool_specs_for_role_model(role_name, model);
-        specs.retain(|spec| !self.is_trailer_capability(spec));
+        specs.retain(|spec| !self.is_model_hidden_tool(spec));
         let declared = role.web_tools.declared_tool_names().collect::<HashSet<_>>();
         specs.retain(|spec| {
             let alias = self.tool_model_visible_name(spec);
@@ -3137,7 +3151,7 @@ impl Harness {
             .into_iter()
             .filter(|provider| {
                 self.is_tool_provider_enabled_for_role(provider, role_name)
-                    && !self.is_trailer_capability(&provider.tool)
+                    && !self.is_model_hidden_tool(&provider.tool)
             })
             .map(|provider| self.tool_model_visible_name(&provider.tool).as_str());
         nearest_name_suggestion(requested_name.as_str(), names)
@@ -3160,6 +3174,7 @@ impl Harness {
             .get(agent_prompt_id)?;
         let names = specs
             .iter()
+            .filter(|spec| !self.is_model_hidden_tool(spec))
             .map(|spec| self.tool_model_visible_name(spec).as_str());
         nearest_name_suggestion(requested_name.as_str(), names)
     }
@@ -3564,10 +3579,7 @@ impl Harness {
         let Some(model) = model else {
             return self
                 .resolve_enabled_tool_spec_for_role(requested_name, &role_name)
-                .filter(|spec| {
-                    !self.is_trailer_capability(spec)
-                        && self.tool_identity_is_authorized(&spec.name, Some(cid))
-                })
+                .filter(|spec| self.tool_identity_is_authorized(&spec.name, Some(cid)))
                 .cloned();
         };
         self.prepare_prompt_surface_for_dispatch_timed(

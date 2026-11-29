@@ -122,6 +122,7 @@ impl Harness {
                 registry: ToolRegistry::new(),
                 action_registry: ActionRegistry::new(),
                 internal_tool_handlers: Vec::new(),
+                hidden_internal_tools: HashSet::new(),
                 tool_runtime: ToolRuntimeState::default(),
             },
             agent_runtime: AgentRuntimeState {

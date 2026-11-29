@@ -926,6 +926,13 @@ fn deterministic_current_status_policy_round() -> Result<(), Box<dyn std::error:
                 )?;
                 let outcome = fixture.run_turn(&prompt)?;
                 let mut expected_calls = vec!["status-policy-work", "status-policy-followup-work"];
+                if initial_status == InitialStatusOutcome::Rejected {
+                    expected_calls.extend([
+                        "status-policy-third-work",
+                        "status-policy-hidden-status",
+                        "status-policy-hidden-attention",
+                    ]);
+                }
                 let expected_response = match terminal_phase {
                     StatusTerminalPhase::Done => "",
                     StatusTerminalPhase::Blocked => {

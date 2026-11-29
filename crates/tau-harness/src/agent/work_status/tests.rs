@@ -31,15 +31,18 @@ fn report_validation_rejects_non_model_phases_and_titles() {
     }
 }
 
-/// Direct substantive admission while nonworking creates one reminder
-/// obligation for the current foreground round.
+/// Parallel admissions count once; a settled non-working run gets one advisory.
 #[test]
-fn substantive_nonworking_tool_admission_requests_a_reminder() {
+fn substantive_nonworking_rounds_request_one_reminder() {
     let mut status = WorkStatus::default();
     assert!(!status.take_working_reminder());
-    status.record_substantive_tool_admission();
-    assert!(status.take_working_reminder());
-    assert!(!status.take_working_reminder());
+    for round in 1..=4 {
+        for _ in 0..5 {
+            status.record_substantive_tool_admission();
+        }
+        assert_eq!(status.take_working_reminder(), round == 3);
+        assert!(!status.take_working_reminder());
+    }
 }
 
 /// An accepted Working report suppresses the current round's reminder in either
@@ -92,9 +95,12 @@ fn current_phase_alone_controls_later_tool_reminders() {
         assert!(!status.take_working_reminder());
     }
     for phase in [AgentWorkStatusPhase::Done, AgentWorkStatusPhase::Blocked] {
+        status.reset_working_reminder_rounds();
         assert!(report(&mut status, phase, "not currently working"));
-        status.record_substantive_tool_admission();
-        assert!(status.take_working_reminder());
+        for round in 1..=3 {
+            status.record_substantive_tool_admission();
+            assert_eq!(status.take_working_reminder(), round == 3);
+        }
     }
 }
 
@@ -103,6 +109,10 @@ fn current_phase_alone_controls_later_tool_reminders() {
 #[test]
 fn rejected_status_report_does_not_suppress_working_reminder() {
     let mut status = WorkStatus::default();
+    for _ in 0..2 {
+        status.record_substantive_tool_admission();
+        assert!(!status.take_working_reminder());
+    }
     status.record_substantive_tool_admission();
     assert!(WorkStatusReport::new(AgentWorkStatusPhase::Unreported, "invalid".to_owned()).is_err());
     assert!(status.take_working_reminder());
@@ -255,7 +265,7 @@ fn repeated_wait_guard_is_one_shot_and_progress_scoped() {
     assert!(status.record_input_wait_timeout());
     assert!(!status.record_input_wait_timeout());
 
-    status.record_substantive_tool_admission();
+    status.record_substantive_tool_progress();
     assert!(!status.record_input_wait_timeout());
     assert!(!status.record_input_wait_timeout());
     assert!(status.record_input_wait_timeout());

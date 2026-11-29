@@ -689,7 +689,7 @@ impl DeterministicFixture {
                 }),
             );
             if status_policy {
-                serde_json::json!(["status", "restart_test_dummy"])
+                serde_json::json!(["status", "request_attention", "restart_test_dummy"])
             } else if dummy_mode == FixtureDummyMode::TypedImage {
                 serde_json::json!([tau_ext_test_dummy::TYPED_IMAGE_TEST_DUMMY_TOOL_NAME])
             } else {

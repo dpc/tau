@@ -2991,7 +2991,10 @@ impl Harness {
                 && trusted_internal_spans.iter().any(|span| {
                     span.envelope == Some(tau_proto::SemanticEnvelope::StatusReminder)
                         && span.authority == tau_proto::ContextAuthority::System
-                        && text.get(span.start as usize..span.end as usize) == Some(STATUS_REMINDER)
+                         && matches!(
+                             text.get(span.start as usize..span.end as usize),
+                             Some(STATUS_REMINDER | WORKING_FINAL_STATUS_REMINDER | UNREPORTED_FINAL_STATUS_REMINDER)
+                         )
                 })
             {
                 c.turn.work_status.record_reminder_delivery();

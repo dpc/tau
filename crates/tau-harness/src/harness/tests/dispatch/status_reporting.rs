@@ -4,7 +4,10 @@ use tau_config::settings::AgentWatchRetryNotificationPolicy;
 use tau_proto::ProviderStopReason;
 
 use super::*;
-use crate::harness::assistant_text_from_output_items;
+use crate::harness::{
+    UNREPORTED_FINAL_STATUS_REMINDER, WORKING_FINAL_STATUS_REMINDER,
+    assistant_text_from_output_items,
+};
 
 /// The originating role controls attention independently of status. Only
 /// committed requests reach live subscribers; the provider gets no schema.
@@ -107,6 +110,135 @@ fn request_attention_follows_role_and_committed_trailer_block() {
             });
         assert_eq!(body.as_deref(), Some(visible.as_str()));
         drop(frames);
+        h.shutdown().expect("shutdown");
+    }
+}
+
+/// Hidden controls are callable only by an agent with the corresponding role
+/// permission. A peer cannot borrow the agent's enabled route.
+#[test]
+fn hidden_response_controls_obey_role_and_caller() {
+    for enabled in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        h.install_internal_tool_handlers(vec![path_std_sync::Arc::new(RejectingStatusTool)]);
+        let cid = ensure_test_user_agent(&mut h);
+        let agent_id = durable_agent_id_for_conversation(&h, &cid);
+        let role = h.role_name_for_agent_id(&cid);
+        let role = h.config.available_roles.get_mut(&role).expect("role");
+        if enabled {
+            role.enable_tools.push(ToolName::new("request_attention"));
+        } else {
+            role.disable_tools.push(ToolName::new("status"));
+        }
+        let live = connect_test_tool(&mut h, "attention-call-observer");
+        let observer = crate::test_connection_id("attention-call-observer");
+        h.runtime_io
+            .bus
+            .set_protocol_version(&observer, tau_proto::PROTOCOL_VERSION);
+        h.complete_subscription(
+            &observer,
+            vec![],
+            vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_ATTENTION_REQUESTED,
+            )],
+        )
+        .expect("subscribe to attention");
+        connect_ready_configured_extension(
+            &mut h,
+            "peer-caller",
+            "peer-caller",
+            tau_proto::ClientKind::Tool,
+        );
+        let args = |pairs: &[(&str, &str)]| {
+            CborValue::Map(
+                pairs
+                    .iter()
+                    .map(|(key, value)| {
+                        (
+                            CborValue::Text((*key).into()),
+                            CborValue::Text((*value).into()),
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        let status_args = args(&[("state", "done"), ("description", "Complete")]);
+        let attention_args = args(&[("reason", "Please approve the change.")]);
+        for (name, arguments) in [
+            ("status", &status_args),
+            ("request_attention", &attention_args),
+        ] {
+            h.handle_extension_event(
+                "peer-caller",
+                TestProtocolItem::Message(TestMessage::Emit(tau_proto::Emit {
+                    event: Box::new(Event::ToolRequest(tau_proto::ToolRequest {
+                        call_id: format!("peer-{name}").into(),
+                        tool_name: ToolName::new(name),
+                        tool_type: tau_proto::ToolType::Function,
+                        arguments: arguments.clone(),
+                        agent_id: agent_id.clone(),
+                        originator: tau_proto::PromptOriginator::User,
+                    })),
+                    persist: false,
+                })),
+            )
+            .expect("reject spoofed ownership");
+        }
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .turn
+                .work_status
+                .phase(),
+            tau_proto::AgentWorkStatusPhase::Unreported
+        );
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("call controls".into()))
+            .expect("prompt");
+        let prompt = read_nth_prompt_created(&h, 0);
+        assert!(
+            prompt
+                .tools
+                .iter()
+                .all(|tool| !matches!(tool.name.as_str(), "status" | "request_attention"))
+        );
+        let mut response = provider_tool_response(&prompt, "agent-status", "status", status_args);
+        response.output_items.extend(
+            provider_tool_response(
+                &prompt,
+                "agent-attention",
+                "request_attention",
+                attention_args,
+            )
+            .output_items,
+        );
+        h.handle_provider_response_finished(response.clone())
+            .expect("apply authorized calls");
+        h.handle_provider_response_finished(response)
+            .expect("ignore repeated terminal");
+        assert_eq!(
+            h.agent_runtime.agent_registry.agents[&cid]
+                .turn
+                .work_status
+                .title(),
+            enabled.then_some("Complete")
+        );
+        assert_eq!(
+            event_log_count(&h, |event| matches!(event, Event::ToolStarted(started)
+                if matches!(started.call_id.as_str(), "agent-status" | "agent-attention")
+            )),
+            if enabled { 2 } else { 0 },
+        );
+        assert_eq!(
+            live.lock()
+                .expect("live events")
+                .iter()
+                .filter(|frame| matches!(
+                    peel_inner_event(&frame.frame), Some(Event::AgentAttentionRequested(r))
+                        if r.agent_id == agent_id && r.reason == "Please approve the change."
+                ))
+                .count(),
+            usize::from(enabled)
+        );
         h.shutdown().expect("shutdown");
     }
 }
@@ -1207,49 +1339,84 @@ fn watch_chain_provider_status_turn_does_not_fan_out_final_response() {
 
 /// Both reminder paths use the same phase-neutral wording.
 #[test]
-fn status_reminder_uses_approved_wording() {
-    assert_eq!(STATUS_REMINDER, "Reminder: Stale `status` detected.");
-}
-
-/// Count delivered notices, not provisional obligations or copies of prior
-/// notices in the provider context. A settled report rearms the notice but
-/// suppresses it until the next outer turn. An ignored notice spans turns.
-#[test]
-fn status_reminder_rearms_only_on_accepted_report() {
+fn status_reminder_counts_substantive_rounds_per_wake() {
+    const ADVISORY: &str =
+        "Reminder: your status is not working. Update it if you’ve resumed sustained work.";
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
     h.install_internal_tool_handlers(vec![path_std_sync::Arc::new(RejectingStatusTool)]);
     let cid = ensure_test_user_agent(&mut h);
     let id = durable_agent_id_for_conversation(&h, &cid);
+    connect_ready_configured_extension(
+        &mut h,
+        "work-tool",
+        "work-tool",
+        tau_proto::ClientKind::Tool,
+    );
+    let tool_connection = crate::test_connection_id("work-tool");
+    h.extensions
+        .entries
+        .get_mut(&tool_connection)
+        .expect("extension")
+        .tool_prefix = Some(tau_proto::ToolNamePrefix::parse("ops").expect("prefix"));
+    for tool in ["ops_do_work", "ops_timer", "ops_papercut"] {
+        h.tool_routing
+            .registry
+            .register(&tool_connection, shared_test_tool_spec(tool));
+    }
     let mut prompt_index = 0;
     let done = Some("tau-status: done - Reported");
     let turns: &[&[(_, _, usize)]] = &[
         &[
-            (Some("tau-status: bad - Invalid"), "self_info", 1),
-            (None, "status", 1),
-            (None, "self_info", 1),
-            (done, "self_info", 1),
-            (None, "self_info", 1),
+            (
+                done,
+                &["ops_do_work", "ops_do_work", "ops_do_work", "self_info"][..],
+                0,
+            ),
+            (None, &["ops_do_work"], 0),
         ],
-        &[(done, "self_info", 1), (None, "self_info", 1)], // unchanged report in a new turn
-        &[(None, "self_info", 2), (None, "self_info", 2)], // inherited Done
         &[
-            (None, "self_info", 2), // unanswered notice crosses the turn boundary
-            (Some("tau-status: waiting - Waiting"), "self_info", 2),
-            (Some("tau-status: working - Resumed"), "self_info", 2),
+            (None, &["ops_do_work"], 0), // new wake, despite two rounds in the previous one
+            (None, &["self_info", "ops_timer", "ops_papercut"], 0),
+            (None, &["ops_do_work", "ops_timer"], 0),
+            (done, &["ops_do_work"], 1), // reaffirming Done doesn't hide sustained work
+            (done, &["ops_do_work"], 1),
+        ],
+        &[
+            (None, &["ops_do_work"], 1),
+            (None, &["ops_do_work"], 1),
+            (None, &["ops_do_work"], 2),
+        ],
+        &[
+            (None, &["ops_do_work"], 2),
+            (None, &["ops_do_work"], 2),
+            (None, &["ops_do_work"], 2), // ignored notice still suppresses duplicates
+            (Some("tau-status: waiting - Waiting"), &["self_info"], 2),
+            (Some("tau-status: working - Resumed"), &["ops_do_work"], 2),
         ],
     ];
     for (turn, rounds) in turns.iter().enumerate() {
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("work".into()))
             .expect("dispatch");
-        for (round, &(trailer, tool, expected)) in rounds.iter().enumerate() {
+        for (round, &(trailer, tools, expected)) in rounds.iter().enumerate() {
             let prompt = read_nth_prompt_created(&h, prompt_index);
+            let calls: Vec<_> = tools
+                .iter()
+                .enumerate()
+                .map(|(idx, &tool)| (format!("work-{turn}-{round}-{idx}"), tool))
+                .collect();
             let mut response = provider_tool_response(
                 &prompt,
-                &format!("work-{turn}-{round}"),
-                tool,
+                &calls[0].0,
+                calls[0].1,
                 CborValue::Map(Vec::new()),
             );
+            for (call, tool) in &calls[1..] {
+                response.output_items.extend(
+                    provider_tool_response(&prompt, call, tool, CborValue::Map(Vec::new()))
+                        .output_items,
+                );
+            }
             if let Some(text) = trailer {
                 response.output_items.extend(
                     provider_text_response(&prompt.agent_prompt_id, id.clone(), text).output_items,
@@ -1257,11 +1424,22 @@ fn status_reminder_rearms_only_on_accepted_report() {
             }
             h.handle_provider_response_finished(response)
                 .expect("tool round");
+            for (call, tool) in calls
+                .iter()
+                .rev()
+                .filter(|(_, tool)| tool.starts_with("ops_"))
+            {
+                h.handle_extension_event_inner(
+                    &tool_connection,
+                    Event::ToolResultReported(final_tool_result(call, tool, "finished")),
+                )
+                .expect("complete extension tool in reverse order");
+            }
             prompt_index += 1;
             assert_eq!(
                 event_log_count(
                     &h,
-                    |event| matches!(event, Event::AgentPromptSteered(p) if p.agent_id == id && p.text == STATUS_REMINDER)
+                    |event| matches!(event, Event::AgentPromptSteered(p) if p.agent_id == id && p.text == ADVISORY)
                 ),
                 expected,
                 "turn={turn} round={round}"
@@ -1303,17 +1481,16 @@ fn status_reminder_rearms_only_on_accepted_report() {
     assert_eq!(
         event_log_count(
             &h,
-            |event| matches!(event, Event::AgentPromptSteered(p) if p.agent_id == id && p.text == STATUS_REMINDER)
+            |event| matches!(event, Event::AgentPromptSteered(p) if p.agent_id == id && p.text == "Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.")
         ),
-        3
+        1
     );
     h.shutdown().expect("shutdown");
 }
 
-/// The production dispatch boundary records only admitted substantive calls
-/// from a frozen status-capable tool surface.
+/// Harness calls and rejected calls leave the advisory count unchanged.
 #[test]
-fn working_reminder_is_recorded_at_substantive_tool_admission() {
+fn housekeeping_tool_admission_does_not_request_working_reminder() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("start");
@@ -1405,9 +1582,9 @@ fn working_reminder_is_recorded_at_substantive_tool_admission() {
         .prompt_runtime
         .record_tool_call_prompt(call.id.clone(), prompt_id.clone());
     h.execute_agent_tool_call(&cid, &call)
-        .expect("accept substantive skill call");
+        .expect("accept skill call");
     assert!(
-        h.agent_runtime
+        !h.agent_runtime
             .agent_registry
             .agents
             .get_mut(&cid)
@@ -1520,16 +1697,20 @@ fn cancelled_tool_round_does_not_leak_working_reminder() {
     let mut h = echo_harness(td.path().join("state")).expect("start");
     h.install_internal_tool_handlers(vec![path_std_sync::Arc::new(RejectingStatusTool)]);
     let cid = ensure_test_user_agent(&mut h);
-    h.agent_runtime
+    let status = &mut h
+        .agent_runtime
         .agent_registry
         .agents
         .get_mut(&cid)
         .expect("agent")
         .turn
-        .work_status
-        .record_substantive_tool_admission();
+        .work_status;
+    for _ in 0..2 {
+        status.record_substantive_tool_admission();
+        assert!(!status.take_working_reminder());
+    }
+    status.record_substantive_tool_admission();
 
-    h.queue_working_reminder_if_needed(&cid);
     h.finalize_cancelled_tool_turn(&cid);
     h.queue_working_reminder_if_needed(&cid);
 
@@ -1553,8 +1734,8 @@ fn cancelled_tool_round_does_not_leak_working_reminder() {
             &h,
             |event| matches!(event, Event::AgentPromptSteered(p) if p.text == STATUS_REMINDER)
         ),
-        1,
-        "a cancelled queued notice does not spend the next opportunity"
+        0,
+        "a cancelled substantive round does not leak an advisory"
     );
     h.shutdown().expect("shutdown");
 }
@@ -1565,53 +1746,46 @@ fn cancelled_tool_round_does_not_leak_working_reminder() {
 fn background_completion_substantive_tool_admission_records_working_reminder() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
+    h.install_internal_tool_handlers(vec![path_std_sync::Arc::new(RejectingStatusTool)]);
     let cid = ensure_test_user_agent(&mut h);
+    connect_ready_configured_extension(
+        &mut h,
+        "work-tool",
+        "work-tool",
+        tau_proto::ClientKind::Tool,
+    );
+    let connection = crate::test_connection_id("work-tool");
+    h.tool_routing
+        .registry
+        .register(&connection, shared_test_tool_spec("do_work"));
     h.dispatch_prompt_for_agent(
         &cid,
         PendingPrompt::activating_background_completion("background work ready".to_owned()),
     )
     .expect("dispatch activating background completion");
-    let prompt_id = match &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state {
-        AgentTurnState::AgentThinking { agent_prompt_id } => agent_prompt_id.clone(),
-        state => panic!("background completion did not activate: {state:?}"),
-    };
-    h.prompt_coordination
-        .prompt_runtime
-        .trailer_prompts
-        .status
-        .insert(prompt_id.clone());
-    h.prompt_coordination
-        .prompt_runtime
-        .tool_specs
-        .insert(prompt_id.clone(), vec![shared_test_tool_spec("skill")]);
-    let call = AgentToolCall {
-        call_ref: None,
-        id: "background-substantive-work".into(),
-        name: ToolName::new("skill"),
-        tool_type: tau_proto::ToolType::Function,
-        arguments: CborValue::Map(vec![(
-            CborValue::Text("query".to_owned()),
-            CborValue::Text("dpc".to_owned()),
-        )]),
-    };
-    h.prompt_coordination
-        .prompt_runtime
-        .record_tool_call_prompt(call.id.clone(), prompt_id);
-
-    h.execute_agent_tool_call(&cid, &call)
-        .expect("admit background substantive work");
-
-    assert!(
-        h.agent_runtime
-            .agent_registry
-            .agents
-            .get_mut(&cid)
-            .expect("agent")
-            .turn
-            .work_status
-            .take_working_reminder(),
-        "activating background substantive work must request Working"
-    );
+    for round in 0..3 {
+        let prompt = read_nth_prompt_created(&h, round);
+        let call_id = format!("background-work-{round}");
+        h.handle_provider_response_finished(provider_tool_response(
+            &prompt,
+            &call_id,
+            "do_work",
+            CborValue::Map(Vec::new()),
+        ))
+        .expect("run extension work");
+        h.handle_extension_event_inner(
+            &connection,
+            Event::ToolResultReported(final_tool_result(&call_id, "do_work", "finished")),
+        )
+        .expect("finish extension work");
+        assert_eq!(
+            event_log_count(
+                &h,
+                |event| matches!(event, Event::AgentPromptSteered(p) if p.text == STATUS_REMINDER)
+            ),
+            usize::from(round == 2),
+        );
+    }
     h.shutdown().expect("shutdown");
 }
 /// Self metadata uses the exact prompt-owned model parameters rather than
@@ -1869,7 +2043,7 @@ fn unreported_final_without_substantive_work_finishes_unchallenged() {
                     event,
                     Event::ToolStarted(started) if started.call_id.as_str() == "rejected-status"
                 )),
-                0
+                1
             );
             read_nth_prompt_created(&h, 1)
         } else {
@@ -1916,8 +2090,8 @@ fn unreported_final_without_substantive_work_finishes_unchallenged() {
     }
 }
 
-/// A tool-round reminder spends the shared notice. An unreported final then
-/// finishes without a reminder-only retry.
+/// A short tool wake skips the advisory but still challenges an unreported
+/// final.
 #[test]
 fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
     let td = TempDir::new().expect("tempdir");
@@ -1935,10 +2109,29 @@ fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
         CborValue::Map(Vec::new()),
     ))
     .expect("handle substantive tool response");
+    let candidate_prompt_id = match &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state {
+        AgentTurnState::AgentThinking { agent_prompt_id } => agent_prompt_id.clone(),
+        state => panic!("candidate lacks an active prompt: {state:?}"),
+    };
+    h.handle_provider_response_finished(provider_text_response(
+        &candidate_prompt_id,
+        agent_id.clone(),
+        "premature unreported final",
+    ))
+    .expect("challenge unreported final");
+    assert_eq!(
+        event_log_count(&h, |event| matches!(
+            event,
+            Event::AgentPromptSteered(prompt)
+                if prompt.text == "Reminder: report your working state before ending your turn."
+        )),
+        1,
+    );
     let escape_prompt_id = match &h.agent_runtime.agent_registry.agents[&cid].turn.turn_state {
         AgentTurnState::AgentThinking { agent_prompt_id } => agent_prompt_id.clone(),
         state => panic!("escape lacks an active prompt: {state:?}"),
     };
+    assert_ne!(escape_prompt_id, candidate_prompt_id);
     h.handle_provider_response_finished(provider_text_response(
         &escape_prompt_id,
         agent_id,
@@ -2320,7 +2513,16 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
         .enumerate()
         .skip(first + 1)
         .find_map(|(i, record)| match &record.event {
-            Event::AgentPromptSteered(prompt) if prompt.text == STATUS_REMINDER => Some(i),
+            Event::AgentPromptSteered(prompt)
+                if prompt.text
+                    == if working {
+                        WORKING_FINAL_STATUS_REMINDER
+                    } else {
+                        UNREPORTED_FINAL_STATUS_REMINDER
+                    } =>
+            {
+                Some(i)
+            }
             _ => None,
         })
         .expect("challenge reminder");
@@ -2577,15 +2779,17 @@ fn foreground_settlement_follows_current_working_status() {
             )
             .expect("accept Working");
         }
-        h.agent_runtime
-            .agent_registry
-            .agents
-            .get_mut(&cid)
-            .expect("agent")
-            .turn
-            .work_status
-            .record_substantive_tool_admission();
-        h.queue_working_reminder_if_needed(&cid);
+        for _ in 0..3 {
+            h.agent_runtime
+                .agent_registry
+                .agents
+                .get_mut(&cid)
+                .expect("agent")
+                .turn
+                .work_status
+                .record_substantive_tool_admission();
+            h.queue_working_reminder_if_needed(&cid);
+        }
         assert_eq!(
             h.agent_runtime.agent_registry.agents[&cid]
                 .dispatch

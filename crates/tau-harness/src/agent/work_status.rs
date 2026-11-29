@@ -12,6 +12,8 @@ const MAX_FINAL_CHALLENGES: u8 = 2;
 /// Timed-out activating-input waits before the harness advises event-driven
 /// waiting.
 const REPEATED_WAIT_NUDGE_THRESHOLD: u8 = 3;
+/// Completed substantive tool rounds before advising a non-working agent.
+const WORKING_REMINDER_THRESHOLD: u8 = 3;
 
 /// Compact ordered range of crossed long-wait thresholds.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,16 +68,18 @@ impl WorkStatusReport {
         }
         let canonical = title.trim();
         if canonical.is_empty() {
-            return Err("status task_name must not be empty".to_owned());
+            return Err("status description must not be empty".to_owned());
         }
         if 160 < canonical.len() {
-            return Err("status task_name must be at most 160 UTF-8 bytes".to_owned());
+            return Err("status description must be at most 160 UTF-8 bytes".to_owned());
         }
         if canonical
             .chars()
             .any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'))
         {
-            return Err("status task_name must be one line without control characters".to_owned());
+            return Err(
+                "status description must be one line without control characters".to_owned(),
+            );
         }
         Ok(Self {
             phase,
@@ -143,16 +147,6 @@ pub(crate) enum FinalStatusDecision {
     Accept,
 }
 
-/// A round can request a notice, but only an accepted report rearms a notice
-/// that was already committed to this agent's transcript.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum Reminder {
-    #[default]
-    Ready,
-    Pending,
-    Sent,
-}
-
 /// Runtime-only self-reported work state for one loaded agent.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct WorkStatus {
@@ -162,8 +156,14 @@ pub(crate) struct WorkStatus {
     title: Option<String>,
     /// Runtime-local generation incremented by a new working epoch.
     epoch: tau_proto::AgentWorkStatusEpoch,
-    /// Shared by substantive tool rounds and final-status challenges.
-    reminder: Reminder,
+    /// Whether a committed status notice remains unanswered.
+    reminder_delivered: bool,
+    /// True if this foreground round admitted at least one qualifying tool.
+    substantive_round_pending: bool,
+    /// Completed substantive rounds during this turn's non-working run.
+    substantive_rounds: u8,
+    /// Whether this outer turn already queued its non-working advisory.
+    working_reminder_queued: bool,
     /// Most recent outer turn in which the agent explicitly reported a
     /// non-working phase. Later Working reports do not revoke this exemption.
     settled_report_turn: Option<tau_proto::AgentOuterTurnId>,
@@ -192,7 +192,10 @@ impl Default for WorkStatus {
             phase: AgentWorkStatusPhase::Unreported,
             title: None,
             epoch: tau_proto::AgentWorkStatusEpoch::initial(),
-            reminder: Reminder::Ready,
+            reminder_delivered: false,
+            substantive_round_pending: false,
+            substantive_rounds: 0,
+            working_reminder_queued: false,
             settled_report_turn: None,
             final_challenges_sent: 0,
             completed_wait: Duration::ZERO,
@@ -252,7 +255,10 @@ impl WorkStatus {
         {
             self.settled_report_turn = Some(turn.clone());
         }
-        self.reminder = Reminder::Ready;
+        self.reminder_delivered = false;
+        if phase == AgentWorkStatusPhase::Working {
+            self.substantive_rounds = 0;
+        }
         self.reset_repeated_wait_guard();
         if self.phase == phase && self.title.as_deref() == Some(title.as_str()) {
             if phase == AgentWorkStatusPhase::Working {
@@ -411,7 +417,7 @@ impl WorkStatus {
             return (self.phase == AgentWorkStatusPhase::Working)
                 .then_some(FinalStatusDecision::Accept);
         }
-        if self.reminder == Reminder::Sent || MAX_FINAL_CHALLENGES <= self.final_challenges_sent {
+        if self.reminder_delivered || MAX_FINAL_CHALLENGES <= self.final_challenges_sent {
             return Some(FinalStatusDecision::Accept);
         }
         let challenge = match self.phase {
@@ -438,13 +444,9 @@ impl WorkStatus {
         }
     }
 
-    /// Record admitted substantive tool work while the current status is not
-    /// Working.
+    /// Mark the foreground round as substantive, even if several tools qualify.
     pub(crate) fn record_substantive_tool_admission(&mut self) {
-        self.record_substantive_tool_progress();
-        if self.phase != AgentWorkStatusPhase::Working && self.reminder == Reminder::Ready {
-            self.reminder = Reminder::Pending;
-        }
+        self.substantive_round_pending = true;
     }
 
     /// Record substantive progress even when the current prompt cannot report
@@ -453,27 +455,39 @@ impl WorkStatus {
         self.reset_repeated_wait_guard();
     }
 
-    /// Consume the current foreground round's reminder obligation.
+    /// Settle the current round and return whether to queue an advisory.
     pub(crate) fn take_working_reminder(&mut self) -> bool {
-        if self.reminder != Reminder::Pending {
+        if !std::mem::take(&mut self.substantive_round_pending)
+            || self.phase == AgentWorkStatusPhase::Working
+            || self.working_reminder_queued
+        {
             return false;
         }
-        self.reminder = Reminder::Ready;
+        self.substantive_rounds = self.substantive_rounds.saturating_add(1);
+        if self.substantive_rounds < WORKING_REMINDER_THRESHOLD || self.reminder_delivered {
+            return false;
+        }
+        self.working_reminder_queued = true;
         true
+    }
+
+    /// Start a fresh threshold for the next outer turn.
+    pub(crate) fn reset_working_reminder_rounds(&mut self) {
+        self.substantive_round_pending = false;
+        self.substantive_rounds = 0;
+        self.working_reminder_queued = false;
     }
 
     /// A queued steer may be intercepted or cancelled. Only its committed
     /// harness-authored prompt spends the shared notice.
     pub(crate) fn record_reminder_delivery(&mut self) {
-        self.reminder = Reminder::Sent;
+        self.reminder_delivered = true;
     }
 
     /// Discard a reminder obligation when its foreground round is suppressed or
     /// cancelled.
     pub(crate) fn clear_working_reminder(&mut self) {
-        if self.reminder == Reminder::Pending {
-            self.reminder = Reminder::Ready;
-        }
+        self.substantive_round_pending = false;
     }
 
     /// Record one activating-input wait timeout and return whether to attach

@@ -7,7 +7,7 @@ advertise: false
 # Tau Tool Verification: Status
 
 Load `tau-tool-verification` first for shared verification and reporting rules.
-Use this plan to verify `tau-status: <state> - <task_name>` trailers and their
+Use this plan to verify `tau-status: <state> - <description>` trailers and their
 role authorization. Pair it with `tau-tool-verification-agent-coordination` when
 testing watched agents or direct messages.
 
@@ -34,13 +34,13 @@ distinct nonce.
   work.
 * Watched-child progress and status updates remain deliverable but do not steer
   the watcher into reporting Working.
-* Genuine activating inputs still activate appropriately: a visible user
-  prompt, a direct agent message, and a watched child's final response. Each
-  activation should cause at most one acknowledgement request for that work,
-  not a reminder loop.
-* The harness uses “Reminder: Stale `status` detected.” for both start
-  reminders and final challenges. Status watch notices carry agent, status,
-  and task attributes.
+* A visible user prompt, a direct agent message, and a watched child's final
+  response can each activate the agent. Verify activation separately from
+  status steering.
+* Advisory: “Reminder: your status is not working. Update it if you’ve resumed sustained work.”
+* Working final challenge: “Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.”
+* Unreported final challenge: “Reminder: report your working state before ending your turn.”
+* Status watch notices carry agent, status, and task attributes.
 
 ## Efficient live plan
 
@@ -65,29 +65,38 @@ Use a nonce-tagged title and record exact results for:
    characters.
 
 Use a watcher or `self_info` to verify the current phase and title after each
-report. Verify that the tool list omits `status` even when the prompt authorizes
-trailers.
+report. Verify that the model tool list omits `status` and `request_attention`
+even when enabled. Where the probe supports agent-owned direct calls, verify
+that enabled `status` accepts `state` and `description`, and that opt-in
+`request_attention` accepts `reason` and leaves work status unchanged.
 
-The former `status` tool could echo the requested state and title in
-empty-title or overlong-title errors, making a rejection look like current
-status. Verify that these invalid trailers remain prose and leave status
-unchanged.
+Verify that invalid trailers remain prose and leave status unchanged. For a
+rejected direct `status` call, verify that the diagnostic does not present the
+rejected state or description as current status and omits `ToolError.details`.
 
 ### Working persistence across routine rounds
 
 Include a Working trailer alongside the first tool call. Run at least five
-ordinary tool rounds without genuine activating input, mixing quick read-only
-calls across rounds. Record every acknowledgement directive and status report.
-Report `done` once, then run
-two more substantive tool rounds in the same outer turn. Start a new outer
-turn and run another substantive tool round.
+ordinary tool rounds without genuine activating input, using quick read-only
+calls. Record each acknowledgement directive and status report. No routine
+round should request or cause another Working acknowledgement.
 
-Pass if no routine round requests or causes another Working acknowledgement.
-After the Done report, expect no reminder for the rest of that outer turn. In
-the next outer turn, admitting `self_info`, skill, shell, or another
-substantive tool call can trigger one fresh reminder. A `wait` call alone is
-exempt. Leave the notice unanswered and verify that the harness skips further
-notices until it accepts a status report.
+Report `done`, settle two qualifying rounds, and finish the outer turn. In a
+fresh outer turn, leave the agent non-working and settle three qualifying tool
+rounds. Expect the advisory after the third round settles, not after the first
+or second. Put several parallel shell calls in one of the rounds to check that
+they count once. Interleave rounds containing only excluded calls to check that
+they do not advance the count: harness tools such as `self_info`, `skill`, and
+`wait`, and extension tools registered as `timer` or `papercut`, even with a
+configured prefix. Provider-native calls outside harness tool routing also do
+not count. Use shell or another qualifying routed extension for the counted
+rounds.
+
+Leave the advisory unanswered. Settle another qualifying round in the same
+outer turn, then settle three in a fresh outer turn without reporting status.
+Expect no further advisory. After the harness accepts a status report, check
+that a fresh outer turn can advise again on its third qualifying round while
+the agent is non-working.
 
 ### Watched progress isolation
 
@@ -133,10 +142,9 @@ repeated acknowledgement directives, provider retries, and extra turns.
 These observations can regress or disappear; verify them rather than assuming
 them:
 
-* A delegate that reports Done can receive repeated directives to return to
-  Working after subsequent parent/delegate messages or lifecycle events. Bound
-  the observation window and report the exact triggering sequence; do not keep
-  a delegate alive merely to count an unbounded repeat loop.
+* After a delegate reports Done, watch for repeated directives to return to
+  Working after parent/delegate messages or lifecycle events. Bound the
+  observation window and report the exact sequence for any repeats.
 
 ## Report
 

@@ -100,21 +100,27 @@ and initial-delivery metadata stay outside the snapshot. A malformed live or
 historical notification fails closed with one bounded diagnostic; consumers receive
 no compatibility representation.
 
-The default `status` role selector authorizes status trailers. It does not expose
-a tool. The harness checks for a start reminder when the frozen prompt permits
-status trailers and the harness admits substantive model tool work (other than
-`wait`). Working suppresses the reminder. Otherwise, the harness queues a notice
-after the tools settle in the first eligible foreground round. For each loaded
-agent, start reminders and final challenges share one unanswered notice. The harness skips further
-notices while that notice is unanswered. Any accepted `tau-status` trailer clears
-it, even if the state and title stay the same.
-Invalid or unauthorized reports leave it unanswered. An accepted Working
-report in the same parallel batch suppresses the reminder regardless of
-provider call order. Pure conversation, status-only, wait-only,
-status-unavailable, passive background completion, and isolated
-watch-notification turns do not require a reminder. An activating
-background-completion turn follows the same rule as any other activation
-that admits substantive tool work with status trailers enabled.
+Tau enables the internal `status` tool by default. It accepts `state` and
+`description`. The internal `request_attention` tool is opt-in and accepts
+`reason`. Tau omits both tools from model tool lists, suggestions, and
+required-tool selection. When enabled, each tool accepts agent-owned calls
+and authorizes its trailer on the frozen prompt. Calls and trailers share
+validation and have the same live effect.
+
+When status reporting is enabled, the harness can advise a non-working agent
+after the third qualifying tool round settles in the same outer turn. A model
+round counts once if it admitted at least one routed extension tool other than
+`timer` or `papercut`. The harness checks the registered tool name without the
+configured extension prefix. Harness-owned tools and provider-hosted calls
+outside harness tool routing do not count. A Working report ends the non-working
+run. Each outer turn starts a fresh count and allows at most one advisory.
+An activating background completion starts an ordinary turn. Passive background
+completions and isolated watch-notification turns do not count.
+
+Each loaded agent can have at most one unanswered notice, whether it came from
+an advisory or a final challenge. Any accepted status report clears the notice,
+even if the state and description stay the same. Invalid or unauthorized reports
+leave it unanswered.
 
 Work status is current agent state, not an activation acknowledgement. Working
 therefore suppresses start reminders across later prompts, messages, and tool
@@ -122,11 +128,10 @@ rounds until an accepted Waiting, Done, or Blocked report changes it. Waiting
 means progress is paused pending an expected self-resolving event; Blocked means
 progress requires external intervention. Waiting, Done, and Blocked mutate
 reported status only, never close a turn or install a wait. Once the harness
-accepts a Waiting, Done, or Blocked report from a `tau-status` trailer, it skips
-both start reminders and final challenges for the rest of that outer turn. This
-applies even if the report leaves the phase and title unchanged or the agent
-later reports Working. The usual reminder policy applies
-in the next outer turn; starting a turn does not clear an unanswered notice.
+accepts a Waiting, Done, or Blocked report, it skips final challenges for the
+rest of that outer turn. This applies even if the report leaves the phase and
+description unchanged or the agent later reports Working. Such a report does
+not prevent an advisory if sustained work follows.
 
 Noninitial provider, work, long-wait, and lifecycle notifications use the
 harness-owned status delivery policy. An exact tool wait selects its wait-tool
@@ -135,35 +140,31 @@ wait-any. `Done` and `Blocked` select idle. These scheduling meanings affect onl
 trigger readiness and wait interruption; they do not turn a status report into a
 mechanical suspension. Replay never recreates watch topology or refans a watch
 notification.
-When the prompt permits status trailers, it asks agents to update their status
-when starting a task and before pausing or finishing. Tau injects “Reminder:
-Stale `status` detected.” The task label should make sense on its own.
-Internal events and projections call the canonical metadata `title`.
+When Tau permits status trailers, it asks agents to report meaningful changes,
+including a changed state or description before pausing or finishing. Internal
+events and projections call the canonical description `title`.
 
 An agent with the status capability for a prompt can report status with
-`tau-status: <state> - <task_name>` in a contiguous block of trailers at the
+`tau-status: <state> - <description>` in a contiguous block of trailers at the
 end of any assistant message that Tau commits as part of a successful ordinary
-response. This includes commentary,
-partial answers, messages accompanying tool calls, and final answers. The
-harness validates the state and single-line task label. At commit, it
-applies the reports in message order before dispatching tools or continuing
-inference. The last accepted report sets the current phase. Any accepted
-Waiting, Done, or Blocked report in the sequence suppresses reminders for the
-rest of the outer turn. Canonical messages and watcher responses
-omit accepted trailers; raw provider reports and provisional deltas retain the
-original bytes. Unknown or malformed controls and quoted or fenced examples
-remain prose. Failed and truncated responses do not report status.
+response. This includes commentary, partial answers, messages accompanying tool
+calls, and final answers. The harness validates the state and single-line
+description. At commit, it applies reports in message order before dispatching
+tools or continuing inference. The last accepted report sets the current phase.
+Canonical messages and watcher responses omit accepted trailers. Raw provider
+reports and provisional deltas retain the original bytes. Unknown or malformed
+controls and quoted or fenced examples remain prose. Failed and truncated
+responses do not report status.
 
 Roles opt in to `request_attention` separately from status. An authorized
 agent can put `tau-request-attention: <reason>` in the same trailer block.
-If both trailers are present, either order works. An accepted request prompts
-Tau to emit a live `agent.attention_requested` event and leaves work status
+If both trailers are present, either order works. When Tau accepts an attention
+request, it emits a live `agent.attention_requested` event and leaves work status
 unchanged.
 
-The former `status` tool emitted and persisted human-readable diagnostics for
-rejected calls without `ToolError.details`. Rejected state and `task_name` fields
-could not resemble accepted or current status. That event-payload behavior
-received explicit approval under
+Rejected `status` calls emit human-readable diagnostics without
+`ToolError.details`. Diagnostics do not echo rejected state or description
+values as current status. That event-payload behavior received explicit approval under
 [GATE-persistence-and-extension-interface-change-approval](GATE-persistence-and-extension-interface-change-approval.md).
 
 The harness challenges successful no-tool finals while Working unless it

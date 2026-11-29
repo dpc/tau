@@ -223,17 +223,13 @@ impl InternalToolHandler for BuiltinTools {
             agent_compact_tool_spec(),
             session_list_tool_spec(),
             agent_list_tool_spec(),
-            response_trailer::tool_spec(
-                STATUS_TOOL_NAME,
-                "Report work status through assistant message trailers.",
-                true,
-            ),
-            response_trailer::tool_spec(
-                REQUEST_ATTENTION_TOOL_NAME,
-                "Request user attention through assistant message trailers.",
-                false,
-            ),
+            response_trailer::tool_spec(true),
+            response_trailer::tool_spec(false),
         ]
+    }
+
+    fn hide_from_model(&self, internal_tool_name: &ToolName) -> bool {
+        response_trailer::handles(internal_tool_name)
     }
 
     fn tool_group(&self, internal_tool_name: &ToolName) -> Option<tau_proto::ToolGroup> {
@@ -256,17 +252,17 @@ impl InternalToolHandler for BuiltinTools {
     ) -> Option<tau_proto::PromptFragment> {
         if internal_tool_name.as_str() == REQUEST_ATTENTION_TOOL_NAME {
             return Some(tau_proto::PromptFragment::new(
-                REQUEST_ATTENTION_TOOL_NAME,
+                "agent.attention",
                 tau_proto::PromptPriority::new(0),
                 "When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.",
             ));
         }
         (internal_tool_name.as_str() == STATUS_TOOL_NAME).then(|| tau_proto::PromptFragment::new(
-            STATUS_TOOL_NAME,
+            "agent.work-status",
             tau_proto::PromptPriority::new(0),
-            "When starting a task and before pausing or finishing, update your status using `tau-status` trailer response line:\n\n\
-             `tau-status: <state> - <task_name>`\n\n\
-             Use working, waiting (expect an event), blocked (need external help), or done. Give the task a short label that makes sense on its own.",
+             "Use a `tau-status` trailer to report meaningful changes to your own working state. Before pausing or finishing, include the trailer if your state or description differs from your last report.\n\n\
+             `tau-status: <state> - <description>`\n\n\
+             Use `working`, `waiting` (you expect an event), `blocked` (you need external help), or `done`. Keep the description short and understandable on its own.",
         ))
     }
 
@@ -296,6 +292,10 @@ impl InternalToolHandler for BuiltinTools {
         event: &Event,
     ) -> Result<(), HarnessError> {
         match event {
+            Event::ToolStarted(started) if response_trailer::handles(&started.tool_name) => {
+                response_trailer::handle_started(host, started);
+                Ok(())
+            }
             Event::ToolStarted(started) => {
                 let Some((conversation_id, call, visible_tool_name)) = started_call(host, started)
                 else {
@@ -390,17 +390,6 @@ impl InternalToolHandler for BuiltinTools {
                         &call,
                         visible_tool_name,
                     ),
-                    STATUS_TOOL_NAME | REQUEST_ATTENTION_TOOL_NAME => {
-                        host.finish_tool_with_error(
-                            &conversation_id,
-                            call.id.clone(),
-                            visible_tool_name,
-                            call.tool_type,
-                            "unsupported-caller".to_owned(),
-                            error_output("use an assistant response trailer"),
-                        );
-                        Ok(())
-                    }
                     _ => Ok(()),
                 }
             }

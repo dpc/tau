@@ -27,6 +27,12 @@ pub trait InternalToolHandler: Send + Sync {
     /// Tool specifications this handler registers as internal tools.
     fn tool_specs(&self) -> Vec<ToolSpec>;
 
+    /// Hide an internal tool from model-facing schemas and suggestions.
+    /// The ordinary role and caller checks still govern invocation.
+    fn hide_from_model(&self, _internal_tool_name: &ToolName) -> bool {
+        false
+    }
+
     /// Optional independent policy group for one registered tool.
     fn tool_group(&self, _internal_tool_name: &ToolName) -> Option<tau_proto::ToolGroup> {
         None
@@ -1046,6 +1052,33 @@ impl<'a> InternalToolHost<'a> {
         })
     }
 
+    /// Apply a validated status report from an agent-owned status call.
+    pub fn apply_status_tool(
+        &mut self,
+        owner: &AgentOwnedInternalToolCall,
+        state: &str,
+        description: String,
+    ) -> Result<(), String> {
+        if owner.call().name.as_str() != "status" {
+            return Err("expected an agent-owned status call".to_owned());
+        }
+        self.harness
+            .apply_status_control(owner.conversation_id(), state, description)
+    }
+
+    /// Request attention from an agent-owned attention call.
+    pub fn apply_attention_tool(
+        &mut self,
+        owner: &AgentOwnedInternalToolCall,
+        reason: &str,
+    ) -> Result<(), String> {
+        if owner.call().name.as_str() != "request_attention" {
+            return Err("expected an agent-owned request_attention call".to_owned());
+        }
+        self.harness
+            .apply_attention_control(owner.conversation_id(), reason)
+    }
+
     /// Return authoritative self metadata for an agent-owned internal tool
     /// call.
     ///
@@ -1541,8 +1574,14 @@ impl Harness {
         handlers.retain(|handler| !handler.handles(&reserved_name));
         handlers.insert(0, crate::self_info_tool::handler());
         self.tool_routing.internal_tool_handlers = handlers;
+        self.tool_routing.hidden_internal_tools.clear();
         for handler in &self.tool_routing.internal_tool_handlers {
             for spec in handler.tool_specs() {
+                if handler.hide_from_model(&spec.name) {
+                    self.tool_routing
+                        .hidden_internal_tools
+                        .insert(spec.name.clone());
+                }
                 self.tool_routing.registry.register_internal_with_metadata(
                     crate::harness::harness_connection_id(),
                     tau_core::ToolRegistration {

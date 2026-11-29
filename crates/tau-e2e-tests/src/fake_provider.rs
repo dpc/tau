@@ -34,7 +34,12 @@ use crate::scenario::{
 const MAX_TURNS: usize = 8;
 const MAX_SCENARIO_BYTES: usize = 16 * 1024;
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
-const STATUS_REMINDER: &str = "Reminder: Stale `status` detected.";
+const STATUS_REMINDER: &str =
+    "Reminder: your status is not working. Update it if you’ve resumed sustained work.";
+const WORKING_FINAL_STATUS_REMINDER: &str = "Reminder: your status is still working. Report waiting, blocked, or done before ending your turn.";
+const STATUS_GUIDANCE: &str = "Use a `tau-status` trailer to report meaningful changes to your own working state. Before pausing or finishing, include the trailer if your state or description differs from your last report.\n\n\
+    `tau-status: <state> - <description>`\n\n\
+    Use `working`, `waiting` (you expect an event), `blocked` (you need external help), or `done`. Keep the description short and understandable on its own.";
 const STATUS_TASK: &str = "Exercise current status policy";
 const INVALID_WORKING_TRAILER: &str = "tau-status: working - bad\u{7}label";
 const WORKING_PROSE: &str = "Starting the status policy exercise.";
@@ -1162,6 +1167,15 @@ impl FakeState {
                 &format!("status-policy tool snapshot mismatch: {tool_names:?}"),
             ));
         }
+        if !prompt
+            .system_prompt
+            .contains("`tau-request-attention: <short sentence saying what you need>`")
+            || ["`status` instructions", "`request_attention` instructions"]
+                .iter()
+                .any(|heading| prompt.system_prompt.contains(heading))
+        {
+            return Err(self.mismatch(index, "trailer guidance must not advertise hidden tools"));
+        }
         let trailer = match initial_status {
             InitialStatusOutcome::AcceptedWorking => format!("tau-status: working - {STATUS_TASK}"),
             InitialStatusOutcome::Rejected => INVALID_WORKING_TRAILER.to_owned(),
@@ -1200,19 +1214,12 @@ impl FakeState {
         }) {
             return Err(self.mismatch(index, "initial status message was not canonicalized"));
         }
-        if prompt_text_occurrences(prompt, STATUS_REMINDER) != usize::from(rejected) {
+        if prompt_text_occurrences(prompt, STATUS_REMINDER) != 0 {
             return Err(self.mismatch(index, "initial status reminder count mismatch"));
         }
-        let mut output_items = Vec::new();
-        if rejected {
-            output_items.push(assistant_message(format!(
-                "tau-status: working - {STATUS_TASK}"
-            )));
-        }
-        output_items.push(status_policy_work("status-policy-followup-work"));
         Ok(Event::ProviderResponseFinishedReported(finished(
             prompt,
-            output_items,
+            vec![status_policy_work("status-policy-followup-work")],
             ProviderStopReason::ToolCalls,
         )))
     }
@@ -1225,20 +1232,60 @@ impl FakeState {
     ) -> ClientResult<Event> {
         require_tool_result(prompt, "status-policy-followup-work", "restart succeeded")
             .map_err(|message| self.mismatch(index, message))?;
-        let expected_reminders = match initial_status {
-            InitialStatusOutcome::AcceptedWorking => 0,
-            InitialStatusOutcome::Rejected => 1,
-        };
-        if prompt_text_occurrences(prompt, STATUS_REMINDER) != expected_reminders {
+        if prompt_text_occurrences(prompt, STATUS_REMINDER) != 0 {
             return Err(self.mismatch(index, "Working reminder count changed"));
+        }
+        if initial_status == InitialStatusOutcome::Rejected {
+            return Ok(Event::ProviderResponseFinishedReported(finished(
+                prompt,
+                vec![status_policy_work("status-policy-third-work")],
+                ProviderStopReason::ToolCalls,
+            )));
+        }
+        Ok(status_policy_premature_final(prompt))
+    }
+
+    fn status_policy_advisory(
+        &mut self,
+        index: usize,
+        prompt: &tau_proto::AgentPromptCreated,
+    ) -> ClientResult<Event> {
+        require_tool_result(prompt, "status-policy-third-work", "restart succeeded")
+            .map_err(|message| self.mismatch(index, message))?;
+        if prompt_text_occurrences(prompt, STATUS_REMINDER) != 1 {
+            return Err(self.mismatch(index, "third round must receive one non-working advisory"));
         }
         Ok(Event::ProviderResponseFinishedReported(finished(
             prompt,
-            vec![assistant_message(
-                "premature final while Working".to_owned(),
-            )],
-            ProviderStopReason::EndTurn,
+            vec![
+                status_policy_call(
+                    "status-policy-hidden-status",
+                    "status",
+                    &[("state", "working"), ("description", STATUS_TASK)],
+                ),
+                status_policy_call(
+                    "status-policy-hidden-attention",
+                    "request_attention",
+                    &[("reason", "Please check the status result.")],
+                ),
+            ],
+            ProviderStopReason::ToolCalls,
         )))
+    }
+
+    fn status_policy_hidden_tool_results(
+        &mut self,
+        index: usize,
+        prompt: &tau_proto::AgentPromptCreated,
+    ) -> ClientResult<Event> {
+        for (id, text) in [
+            ("status-policy-hidden-status", "Status reported."),
+            ("status-policy-hidden-attention", "Attention requested."),
+        ] {
+            require_tool_result(prompt, id, text)
+                .map_err(|message| self.mismatch(index, message))?;
+        }
+        Ok(status_policy_premature_final(prompt))
     }
 
     fn working_final_status_trailer(
@@ -1326,12 +1373,7 @@ impl FakeState {
             return Err(self.mismatch(index, "status must not be advertised as a tool"));
         }
         if index == 0
-            && prompt
-                .system_prompt
-                .lines()
-                .filter(|line| *line == "### `status` instructions")
-                .count()
-                != usize::from(status_enabled)
+            && prompt.system_prompt.matches(STATUS_GUIDANCE).count() != usize::from(status_enabled)
         {
             return Err(self.mismatch(index, "status trailer guidance does not match role policy"));
         }
@@ -1474,6 +1516,10 @@ impl FakeState {
             }
             ScenarioTurnV1::WorkingFollowupToolResult { initial_status } => {
                 self.working_followup_tool_result(index, prompt, initial_status)?
+            }
+            ScenarioTurnV1::StatusPolicyAdvisory => self.status_policy_advisory(index, prompt)?,
+            ScenarioTurnV1::StatusPolicyHiddenToolResults => {
+                self.status_policy_hidden_tool_results(index, prompt)?
             }
             ScenarioTurnV1::WorkingFinalStatusTrailer { terminal_phase } => {
                 self.working_final_status_trailer(index, prompt, terminal_phase)?
@@ -4177,20 +4223,56 @@ fn assistant_message(text: String) -> ContextItem {
 
 fn is_status_notice(item: ContextItem) -> bool {
     matches!(item, ContextItem::Message(message) if message.content.iter().any(|part| matches!(
-        part, ContentPart::Text { text } | ContentPart::HarnessInternalText { text, .. } if text.contains(STATUS_REMINDER)
+        part, ContentPart::Text { text } | ContentPart::HarnessInternalText { text, .. } if text.contains(WORKING_FINAL_STATUS_REMINDER)
     )))
 }
 
 /// Build one substantive dummy call for the status-policy fixture.
 fn status_policy_work(call_id: &str) -> ContextItem {
+    status_policy_call(
+        call_id,
+        tau_ext_test_dummy::RESTART_TEST_DUMMY_TOOL_NAME,
+        &[],
+    )
+}
+
+fn status_policy_call(call_id: &str, name: &str, arguments: &[(&str, &str)]) -> ContextItem {
     ContextItem::ToolCall(ToolCallItem {
         call_id: call_id.into(),
-        name: ToolName::new(tau_ext_test_dummy::RESTART_TEST_DUMMY_TOOL_NAME),
+        name: ToolName::new(name),
         tool_type: ToolType::Function,
-        arguments: CborValue::Map(Vec::new()),
-        raw_arguments_json: Some("{}".to_owned()),
+        arguments: CborValue::Map(
+            arguments
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        CborValue::Text((*key).to_owned()),
+                        CborValue::Text((*value).to_owned()),
+                    )
+                })
+                .collect(),
+        ),
+        raw_arguments_json: Some(
+            serde_json::to_string(
+                &arguments
+                    .iter()
+                    .copied()
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+            )
+            .expect("valid arguments"),
+        ),
         responses_envelope: None,
     })
+}
+
+fn status_policy_premature_final(prompt: &tau_proto::AgentPromptCreated) -> Event {
+    Event::ProviderResponseFinishedReported(finished(
+        prompt,
+        vec![assistant_message(
+            "premature final while Working".to_owned(),
+        )],
+        ProviderStopReason::EndTurn,
+    ))
 }
 
 /// Require one exact successful tool result in the current prompt.

@@ -945,11 +945,19 @@ impl Harness {
                     }
                     if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
                         agent.turn.work_status.record_final_challenge(&challenge);
+                        let text = match challenge {
+                            path_crate_agent::FinalStatusChallenge::Working { .. } => {
+                                WORKING_FINAL_STATUS_REMINDER
+                            }
+                            path_crate_agent::FinalStatusChallenge::Unreported => {
+                                UNREPORTED_FINAL_STATUS_REMINDER
+                            }
+                        };
                         agent
                             .dispatch
                             .pending_prompts
                             .push_back(PendingPrompt::semantic(
-                                STATUS_REMINDER.to_owned(),
+                                text.to_owned(),
                                 tau_proto::SemanticEnvelope::StatusReminder,
                             ));
                     }

@@ -54,23 +54,38 @@ pub(super) fn validate_v1(scenario: &ScenarioV1) -> ClientResult<()> {
             ScenarioTurnV1::WorkingFollowupToolResult {
                 initial_status: followup_status,
             },
-            ScenarioTurnV1::WorkingFinalStatusTrailer {
-                terminal_phase: StatusTerminalPhase::Done,
-            },
-        ]
-        | [
-            ScenarioTurnV1::StatusPolicyMixedResponse { initial_status, .. },
-            ScenarioTurnV1::StatusPolicyToolResult {
-                initial_status: result_status,
-            },
-            ScenarioTurnV1::WorkingFollowupToolResult {
-                initial_status: followup_status,
-            },
-            ScenarioTurnV1::WorkingFinalStatusTrailer {
-                terminal_phase: StatusTerminalPhase::Blocked,
-            },
-            ScenarioTurnV1::TerminalStatusToolResult { .. },
-        ] if initial_status == result_status && result_status == followup_status => {}
+            rest @ ..,
+        ] if initial_status == result_status && result_status == followup_status => {
+            let rest = if *initial_status == InitialStatusOutcome::Rejected {
+                match rest {
+                    [
+                        ScenarioTurnV1::StatusPolicyAdvisory,
+                        ScenarioTurnV1::StatusPolicyHiddenToolResults,
+                        rest @ ..,
+                    ] => rest,
+                    _ => {
+                        return Err(ClientError::handler(
+                            "rejected status must exercise the advisory and hidden tools",
+                        ));
+                    }
+                }
+            } else {
+                rest
+            };
+            if !matches!(
+                rest,
+                [ScenarioTurnV1::WorkingFinalStatusTrailer {
+                    terminal_phase: StatusTerminalPhase::Done
+                }] | [
+                    ScenarioTurnV1::WorkingFinalStatusTrailer {
+                        terminal_phase: StatusTerminalPhase::Blocked
+                    },
+                    ScenarioTurnV1::TerminalStatusToolResult { .. }
+                ]
+            ) {
+                return Err(ClientError::handler("invalid terminal status sequence"));
+            }
+        }
         [
             ScenarioTurnV1::Text {
                 user_text: _,

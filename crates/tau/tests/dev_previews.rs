@@ -533,8 +533,9 @@ agents:
     };
     let prompt = render("engineer");
     assert!(prompt.starts_with("# Tau harness\n"));
+    let status_trailer = "`tau-status: <state> - <description>`";
     let capability_sections = [
-        "### `status` instructions",
+        status_trailer,
         "## Web tools",
         "## Available agent roles for `agent_start`",
         "### Shell workdirs",
@@ -545,13 +546,13 @@ agents:
         "\n\n## Built-in documentation\n\n",
         "\n\n## Blob references\n\n",
         "\n\n## Tool calling\n\n",
-        "\n\n### `status` instructions\n\n",
         "\n\n### `papercut` instructions\n\n",
         "\n\n### `timer` instructions\n\n",
         "\n\n## Skills and skill system",
         "\n\n## Web tools",
         "\n\n## Available agent roles for `agent_start`",
         "\n\n### Shell workdirs",
+        "\n\n`tau-status: <state> - <description>`\n\n",
         "\n\n# Configured prompt",
         "\n\nConfigured epilogue",
     ];
@@ -562,6 +563,7 @@ agents:
             .unwrap_or_else(|| panic!("missing or misplaced {section:?} in:\n{prompt}"));
     }
     assert!(!prompt.contains("# Agent identity"));
+    assert!(!prompt.contains("### `status` instructions"));
     let restricted = render("engineer-junior");
     for section in capability_sections {
         assert_eq!(prompt.matches(section).count(), 1);

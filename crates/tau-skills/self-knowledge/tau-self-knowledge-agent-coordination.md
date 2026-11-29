@@ -14,9 +14,13 @@ the parent conversation is not copied, though metadata such as shell workdir
 can be inherited. The result gives agent IDs and starts a watch; the child's
 final response arrives asynchronously. Use
 `message({"recipient_id":"<sub_agent_id>","message":"Also check the CLI path."})`
-for follow-up. Success confirms acceptance, not action or completion. Use
-`tau-status: working - Inspecting CLI behavior` on the last line of an assistant
-message to report progress; tool activity does not set status.
+for follow-up. Success confirms acceptance, not action or completion.
+
+Status reporting is on by default. Report meaningful changes with a
+`tau-status: <state> - <description>` trailer, for example
+`tau-status: working - Inspecting CLI behavior`. Tool activity does not set
+status. If your role opts in to `request_attention`, use a
+`tau-request-attention: <reason>` trailer when you need the user to act or decide.
 
 `agent_watch({"agent_id":"<agent_id>","enable":true})` subscribes to another
 live same-session agent's responses, direct user prompts, and status changes,

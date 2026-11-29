@@ -288,15 +288,21 @@ fn queue_prompt_during_manual_compaction_resumes_tool_continuation() {
         CborValue::Map(Vec::new()),
     ))
     .expect("start foreground tool");
-    // The tool round owes an activating status reminder at its close.
-    h.agent_runtime
+    // Model two earlier settled rounds so this completion crosses the
+    // threshold.
+    let status = &mut h
+        .agent_runtime
         .agent_registry
         .agents
         .get_mut(&cid)
         .expect("agent")
         .turn
-        .work_status
-        .record_substantive_tool_admission();
+        .work_status;
+    for _ in 0..2 {
+        status.record_substantive_tool_admission();
+        assert!(!status.take_working_reminder());
+    }
+    status.record_substantive_tool_admission();
     h.handle_compact_request(
         crate::harness::harness_connection_id(),
         h.session_runtime.current_session_id.clone(),

@@ -1489,12 +1489,7 @@ impl Harness {
         let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
             return;
         };
-        if agent.turn.lifecycle_notification_only_turn
-            || agent
-                .turn
-                .work_status
-                .has_settled_report_in(agent.turn.outer_turn.active_id())
-        {
+        if agent.turn.lifecycle_notification_only_turn {
             agent.turn.work_status.clear_working_reminder();
             return;
         }
@@ -1508,6 +1503,57 @@ impl Harness {
                 STATUS_REMINDER.to_owned(),
                 tau_proto::SemanticEnvelope::StatusReminder,
             ));
+    }
+
+    /// Count only routed extension tools, except housekeeping registrations.
+    fn tool_counts_toward_working_reminder(&self, route: &tau_core::ToolRouteReport) -> bool {
+        let ToolRouteTarget::Extension(connection_id) = &route.target else {
+            return false;
+        };
+        let registered = route.invoke.tool_name.as_str();
+        let unprefixed = self
+            .extensions
+            .entries
+            .get(connection_id)
+            .and_then(|entry| entry.tool_prefix.as_ref())
+            .and_then(|prefix| registered.strip_prefix(prefix.as_str()))
+            .and_then(|suffix| suffix.strip_prefix('_'))
+            .unwrap_or(registered);
+        !matches!(unprefixed, "timer" | "papercut")
+    }
+
+    /// Keep final-gate and repeated-wait accounting independent of the narrower
+    /// advisory rule.
+    fn note_admitted_tool_for_status(
+        &mut self,
+        cid: &AgentId,
+        visible_name: &ToolName,
+        prompt_id: Option<&AgentPromptId>,
+        route: &tau_core::ToolRouteReport,
+    ) {
+        let counts_toward_reminder = prompt_id.is_some_and(|id| {
+            self.prompt_coordination
+                .prompt_runtime
+                .trailer_prompts
+                .status
+                .contains(id)
+        }) && self.tool_counts_toward_working_reminder(route);
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
+            return;
+        };
+        if agent.turn.lifecycle_notification_only_turn {
+            return;
+        }
+        let neutral_internal_tool = matches!(visible_name.as_str(), "status" | "wait")
+            || (matches!(route.target, ToolRouteTarget::Internal)
+                && route.invoke.tool_name.as_str() == "request_attention");
+        if !neutral_internal_tool {
+            agent.turn.tool_free_outer_turn = None;
+            agent.turn.work_status.record_substantive_tool_progress();
+        }
+        if counts_toward_reminder && agent.turn.outer_turn.active_id().is_some() {
+            agent.turn.work_status.record_substantive_tool_admission();
+        }
     }
 
     pub(super) fn publish_prompts_as_steered(
@@ -2438,29 +2484,12 @@ impl Harness {
                 {
                     pending.image_storage = route.invoke.invocation_policy.prepared_image_storage;
                 }
-                let status_was_available = prompt_id.as_ref().is_some_and(|prompt_id| {
-                    self.prompt_coordination
-                        .prompt_runtime
-                        .trailer_prompts
-                        .status
-                        .contains(prompt_id)
-                });
-                if !matches!(visible_tool_name.as_str(), "status" | "wait")
-                    && self
-                        .agent_runtime
-                        .agent_registry
-                        .agents
-                        .get(cid)
-                        .is_some_and(|agent| !agent.turn.lifecycle_notification_only_turn)
-                    && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid)
-                {
-                    agent.turn.tool_free_outer_turn = None;
-                    if status_was_available {
-                        agent.turn.work_status.record_substantive_tool_admission();
-                    } else {
-                        agent.turn.work_status.record_substantive_tool_progress();
-                    }
-                }
+                self.note_admitted_tool_for_status(
+                    cid,
+                    &visible_tool_name,
+                    prompt_id.as_ref(),
+                    &route,
+                );
                 let started = route.invoke;
                 match route.target {
                     ToolRouteTarget::Internal => {
