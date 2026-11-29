@@ -79,8 +79,38 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 1));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 2));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
+}
+
+/// A standalone notifier can subscribe to and decode the typed live request.
+#[test]
+fn packaged_sdk_exposes_live_attention_requests() {
+    use tau_proto::{
+        AgentAttentionRequested, Event, EventName, HarnessOutputMessage, UnixMicros,
+        decode_message_from_slice, encode_message_to_vec,
+    };
+
+    let request = AgentAttentionRequested {
+        session_id: "build".parse().expect("session"),
+        agent_id: "worker".parse().expect("agent"),
+        reason: "Approve the migration?".into(),
+    };
+    let delivery = HarnessOutputMessage::deliver_live(
+        UnixMicros::new(1),
+        Event::AgentAttentionRequested(request.clone()),
+    );
+    let bytes = encode_message_to_vec(&delivery).expect("encode request delivery");
+    let decoded: HarnessOutputMessage =
+        decode_message_from_slice(&bytes).expect("decode request delivery");
+    let delivery = decoded.as_delivery().expect("event delivery");
+    assert!(!delivery.replay);
+    assert_eq!(delivery.event.name(), EventName::AGENT_ATTENTION_REQUESTED);
+    assert_eq!(
+        delivery.event.name().to_string(),
+        "agent.attention_requested"
+    );
+    assert_eq!(*delivery.event, Event::AgentAttentionRequested(request));
 }
 
 /// Registry consumers retain explicit cancellation capability, schedule
@@ -465,6 +495,7 @@ fn packaged_sdk_preserves_discovery_context() {
         version: "example-version".into(),
         authority: ContextAuthority::ToolData,
         content: "Example skill advertisement".into(),
+        applies_to: None,
     };
     let delivery = DiscoveryContextDelivery {
         notice_only: false,
@@ -854,6 +885,7 @@ fn packaged_sdk_preserves_streamed_output_and_completion() {
     assert_eq!(capture.omitted_bytes, 0);
     let terminal = ToolBackgroundError {
         outcome: ToolBackgroundErrorOutcome::Cancelled,
+        restart_repair: false,
         captured_output: Some(capture),
         call_id: call_id.clone(),
         tool_name,

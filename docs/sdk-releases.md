@@ -82,8 +82,29 @@ not modify the published source or archive.
 ### Unpublished SDK 0.48.0: explicit attention requests (protocol 29.2)
 
 `dpc-tau-client` pins `dpc-tau-proto` at `=0.48.0`. Subscribe to
-`agent.attention_requested` to receive live requests that identify the agent
-and describe the action it needs from the user.
+`agent.attention_requested` to receive live requests with the agent's identity
+and the action it needs from the user. The packaged SDK fixture checks that a
+standalone extension can decode the typed event when it arrives.
+
+`dpc-tau-skills` advances to **0.5.0** and shares the `=0.48.0` proto pin.
+Skills exposes proto types, so extensions such as the Zulip bridge need skills
+0.5.0 to use the same Rust types as the client. Verify skills outside the Rust
+1.91 SDK suite with Rust 1.97 or newer.
+
+Run the full pre-release check above. Then use Cargo 1.100 for a combined,
+locked publish dry run with verification enabled. This stages proto for both
+downstream packages:
+
+```bash
+cargo publish --dry-run --locked --registry crates-io \
+  -p dpc-tau-proto -p dpc-tau-client -p dpc-tau-skills
+```
+
+Publish only with separate authorization. Publish proto first. Once `=0.48.0`
+resolves from crates.io, verify and publish client and skills against it. Then
+run the registry-only SDK check and verify that the Zulip dependency graph
+resolves skills 0.5.0 and exactly one proto version, 0.48.0. The existing SDK
+support packages stay at 0.1.0.
 
 ### Unpublished SDK 0.47.0: owner-served guides (protocol 29.1)
 
