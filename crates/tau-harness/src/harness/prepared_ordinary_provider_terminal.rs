@@ -105,8 +105,9 @@ impl Harness {
             Vec::new()
         };
         let report = trailers
-            .last()
-            .map(response_trailer::ResponseTrailer::report);
+            .iter()
+            .rev()
+            .find_map(response_trailer::ResponseTrailer::report);
         let (final_status_plan, status_was_available) = self
             .prepare_final_status_provider_terminal(cid, response, requested_tool_calls, &trailers);
         let final_status_challenged = matches!(

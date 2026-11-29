@@ -213,6 +213,7 @@ fn startup_uses_exact_notification_subscriptions() {
         tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_PROMPT_TERMINATED),
         tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_STARTED),
         tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_DISPLAY_NAME_SET),
+        tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_ATTENTION_REQUESTED),
         tau_proto::EventSelector::Exact(tau_proto::EventName::AGENT_STATE),
         tau_proto::EventSelector::Exact(tau_proto::EventName::SESSION_STARTED),
         tau_proto::EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
@@ -3441,6 +3442,51 @@ fn json_helper_quotes_untrusted_template_values() {
     };
     let payload: serde_json::Value = serde_json::from_str(&osc.value).expect("valid JSON");
     assert_eq!(payload["body"], "quote: \"yes\"\nnext");
+}
+
+/// A live explicit request alone fires the opt-in hook, including for a
+/// background agent, and its reason is data rather than template syntax.
+#[test]
+fn request_attention_emits_only_live_json_safe_request() {
+    let mut input = Vec::new();
+    let mut writer = EventWriter::new(&mut input);
+    writer.write_frame(&configure_frame(tau_proto::json_to_cbor(&serde_json::json!({
+        "request_attention": [{"osc1337":{"key":TEXT_VAR_NAME,"value":r#"{"urgency":"normal","title":"Tau","body":{{json (concat agent.address ": " reason)}},"app_name":"tau"}"#}}]
+    })))).expect("write notification configuration");
+    let reason = "Approve \"λ\", {{agent.id}} & '$HOME'?\n\u{7}";
+    let event = Event::AgentAttentionRequested(tau_proto::AgentAttentionRequested {
+        session_id: "build".parse().expect("valid session id"),
+        agent_id: "worker".parse().expect("valid agent id"),
+        reason: reason.to_owned(),
+    });
+    writer
+        .write_frame(&HarnessOutputMessage::deliver_replay(
+            tau_proto::UnixMicros::new(1),
+            event.clone(),
+        ))
+        .expect("write replay");
+    writer.write_event(&event).expect("write live request");
+    writer
+        .write_frame(&disconnect_frame(None))
+        .expect("disconnect");
+    writer.flush().expect("flush frames");
+    let output = run_with_idle_output(input, Duration::from_secs(3600));
+    let mut reader = EventReader::new(Cursor::new(output));
+    drain_lifecycle(&mut reader);
+    let Some(Event::Osc1337SetUserVar(osc)) = reader.read_event().expect("read notification")
+    else {
+        panic!("expected OSC")
+    };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&osc.value).expect("parse notification JSON"),
+        serde_json::json!({"urgency":"normal","title":"Tau","body":format!("&build/@worker: {reason}"),"app_name":"tau"})
+    );
+    assert!(
+        reader
+            .read_event()
+            .expect("read remaining output")
+            .is_none()
+    );
 }
 
 /// Oversized rendered OSC values are skipped so untrusted model text cannot

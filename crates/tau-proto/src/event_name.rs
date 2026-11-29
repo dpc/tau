@@ -556,6 +556,9 @@ impl EventName {
         Self::from_static(EventCategory::Agent, "user_interaction_recorded");
     pub const AGENT_DISPLAY_NAME_SET: Self =
         Self::from_static(EventCategory::Agent, "display_name_set");
+    /// An authorized agent explicitly requested user input.
+    pub const AGENT_ATTENTION_REQUESTED: Self =
+        Self::from_static(EventCategory::Agent, "attention_requested");
     pub const AGENT_METADATA_SET: Self = Self::from_static(EventCategory::Agent, "metadata_set");
     pub const AGENT_METADATA_UNSET: Self =
         Self::from_static(EventCategory::Agent, "metadata_unset");

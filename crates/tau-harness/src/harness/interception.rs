@@ -1173,6 +1173,7 @@ const MUST_PASS_BY_DEFAULT: &[EventName] = &[
     EventName::AGENT_PROMPT_TERMINATED,
     EventName::AGENT_COMPACTED,
     EventName::AGENT_COMPACTION_ARCHIVE_READY,
+    EventName::AGENT_ATTENTION_REQUESTED,
     // Session lifecycle facts drive extension/context-provider setup and
     // teardown. Dropping one can wedge startup or leave stale per-session
     // state.
@@ -1390,6 +1391,7 @@ pub(super) fn immutable_protected_fact_was_modified(original: &Event, replacemen
             | Event::AgentCompactionTriggered(_)
             | Event::AgentCompacted(_)
             | Event::AgentCompactionArchiveReady(_)
+            | Event::AgentAttentionRequested(_)
             | Event::AgentManualCompactionRequested(_)
             | Event::AgentManualCompactionRequestFailed(_)
             | Event::AgentManualCompactionRequestSatisfied(_)

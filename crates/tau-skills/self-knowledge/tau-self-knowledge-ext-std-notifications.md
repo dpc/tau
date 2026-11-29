@@ -32,6 +32,32 @@ later stale completions do not trigger hooks.
 
 ## Configuration
 
+To get notifications only when an agent asks you to act, add
+`enable_tools: [request_attention]` to its role or role group and configure only
+the `request_attention` hook:
+
+```yaml
+extensions:
+  std-notifications:
+    enable: true
+    config:
+      request_attention:
+        - osc1337:
+            key: user-text-notification
+            value: '{"urgency":"normal","title":"Tau","body":{{json (concat agent.address ": " reason)}},"app_name":"tau"}'
+```
+
+The agent adds `tau-request-attention: Approve the release target?` on its own
+line in the trailer block at the end of a response. If it also adds
+`tau-status`, either trailer can come first. The CLI displays the requesting
+agent and reason even when you select another agent. The hook runs only for
+explicit live requests, regardless of idle state or turn completion.
+
+With a WezTerm handler for `user-text-notification`, the desktop notification
+body reads `&build/@worker: Approve the release target?` for agent `worker`
+in session `build`. The template uses `concat` to join the address, `: `, and
+the reason, then uses `json` to encode the result as one JSON string.
+
 Configured under `extensions.std-notifications.config`. Configuration keys use
 snake_case; kebab-case keys are rejected as typos.
 
@@ -82,7 +108,14 @@ elements over 16 KiB.
 
 Template variables:
 
-- `hook` — hook currently firing: `agent_start`, `agent_end`, `agent_idle`, or `agent_idle_all`.
+- `hook`: `request_attention`, `agent_start`, `agent_end`, `agent_idle`, or
+  `agent_idle_all`.
+- `reason`: short sentence from an explicit attention request; empty for
+  other hooks.
+- `session.id`: ID of the session the attention request came from.
+- `agent.address`: routable address of the requesting agent, in the form
+  `&<session>/@<agent>`.
+  Both fields are empty for other hooks.
 - `agent.id` — durable Tau agent id for the triggering conversation/agent.
 - `agent.name` — current display name for the agent, falling back to `agent.id` when unset.
 - `host` — hostname observed by the extension process.

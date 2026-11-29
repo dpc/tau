@@ -79,6 +79,12 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Unpublished SDK 0.48.0: explicit attention requests (protocol 29.2)
+
+`dpc-tau-client` pins `dpc-tau-proto` at `=0.48.0`. Subscribe to
+`agent.attention_requested` to receive live requests that identify the agent
+and describe the action it needs from the user.
+
 ### Unpublished SDK 0.47.0: owner-served guides (protocol 29.1)
 
 `dpc-tau-client` pins `dpc-tau-proto` at `=0.47.0`. The source adds

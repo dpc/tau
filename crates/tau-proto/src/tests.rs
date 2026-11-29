@@ -1942,6 +1942,11 @@ fn representative_events() -> Vec<Event> {
                 notice: Some("Communicate only about this task.".to_owned()),
             },
         }),
+        Event::AgentAttentionRequested(AgentAttentionRequested {
+            session_id: test_session_id("session_123"),
+            agent_id: agent_id("engineer_child"),
+            reason: "Approve the migration?".to_owned(),
+        }),
         Event::AgentWatchesUpdated(AgentWatchesUpdated {
             session_id: test_session_id("session_123"),
             watcher_id: agent_id("engineer_parent"),
@@ -3510,6 +3515,7 @@ fn expected_default_persist(event: &Event) -> bool {
                 | Event::ProviderQuotaClearReported(_)
                 | Event::HarnessProviderQuotaChanged(_)
                 | Event::AgentWatchesUpdated(_)
+                | Event::AgentAttentionRequested(_)
                 | Event::AgentStatsUpdated(_)
                 | Event::AgentRuntimeUnavailable(_)
                 | Event::HarnessAgentContextInitialized(_)
@@ -3573,6 +3579,7 @@ fn expected_first_party_event_names() -> std::collections::BTreeSet<String> {
         "action.schema_declared",
         "action.schema_published",
         "agent.compaction_triggered",
+        "agent.attention_requested",
         "agent.compacted",
         "agent.compaction_archive_ready",
         "agent.display_name_set",

@@ -1438,6 +1438,7 @@ impl Harness {
                 | Event::SessionAgentLoaded(_)
                 | Event::SessionAgentUnloaded(_)
                 | Event::AgentStatsUpdated(_)
+                | Event::AgentAttentionRequested(_)
                 | Event::AgentRuntimeUnavailable(_)
                 | Event::AgentStarted(_)
                 | Event::AgentPromptStarted(_)

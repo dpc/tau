@@ -367,6 +367,10 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
 - **`agent.watches_updated`** — Transient session-local full snapshot of the
   agents watched by one watcher agent. Empty watched sets are valid after a
   disable; late subscribers receive only current non-empty snapshots.
+- **`agent.attention_requested`** — The harness emits this transient event
+  after committing a role-authorized `tau-request-attention` trailer. It carries
+  `session_id`, `agent_id`, and `reason`. UIs display the request regardless of focus.
+  Notification hooks run on live delivery.
 - **`agent.stats_updated`** — Transient, content-free operational snapshot for
   one loaded agent: binary runtime state, required detailed turn activity,
   current/cumulative tool counters, and latest

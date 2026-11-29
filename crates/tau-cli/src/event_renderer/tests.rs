@@ -54,13 +54,47 @@ fn response_trailer_waits_for_authoritative_terminal() {
         append(
             2,
             Some(tau_proto::MessagePhase::PartialAnswer),
-            "Next.\ntau-status: done - Finished"
+            "Next.\ntau-request-attention: Pick one.\ntau-status: done - Finished"
         ),
         "Answer.\nNext.\n"
     );
     assert_eq!(
         append(0, Some(tau_proto::MessagePhase::Commentary), "More prose"),
         "Answer.\ntau-status: done - Tested\n\nMore proseNext.\n"
+    );
+}
+
+/// Attention from a hidden agent reaches the active transcript once, even if
+/// the UI also receives replay history.
+#[test]
+fn request_attention_visible_across_focus_only_on_live_delivery() {
+    let (_term, handle, vt) = crate::tests::setup(80, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        tau_themes::Theme::new(),
+    );
+    renderer.selection.current_agent_id = Some(agent_id("main"));
+    renderer.selection.displayed_agent_id = Some(agent_id("main"));
+    let request = tau_proto::Event::AgentAttentionRequested(tau_proto::AgentAttentionRequested {
+        session_id: "session".parse().expect("valid session id"),
+        agent_id: agent_id("worker"),
+        reason: "Pick the target.".into(),
+    });
+    renderer.handle_replay_socket_delivery(
+        &request,
+        tau_proto::UnixMicros::new(1),
+        RendererDeliveryId::new(1),
+    );
+    renderer.handle(&request);
+    handle.redraw_sync();
+    let output = vt.screen_text(80).join("\n");
+    assert_eq!(
+        output
+            .matches("worker requests your attention: Pick the target.")
+            .count(),
+        1,
+        "{output}"
     );
 }
 

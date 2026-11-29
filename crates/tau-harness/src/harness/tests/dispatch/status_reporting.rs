@@ -6,6 +6,111 @@ use tau_proto::ProviderStopReason;
 use super::*;
 use crate::harness::assistant_text_from_output_items;
 
+/// The originating role controls attention independently of status. Only
+/// committed requests reach live subscribers; the provider gets no schema.
+#[test]
+fn request_attention_follows_role_and_committed_trailer_block() {
+    let attention = "tau-request-attention: Approve the \"λ\" release?";
+    let status = "tau-status: done - Ready";
+    for (enabled, lines, visible) in [
+        (true, vec![attention], "Ready.".to_owned()),
+        (true, vec![attention, status], "Ready.".to_owned()),
+        (true, vec![status, attention], "Ready.".to_owned()),
+        (
+            false,
+            vec![attention, status],
+            format!("Ready.\n{attention}"),
+        ),
+        (
+            false,
+            vec![status, attention],
+            format!("Ready.\n{attention}"),
+        ),
+    ] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("start");
+        h.install_internal_tool_handlers(vec![path_std_sync::Arc::new(RejectingStatusTool)]);
+        let cid = ensure_test_user_agent(&mut h);
+        if enabled {
+            let role = h.role_name_for_agent_id(&cid);
+            h.config
+                .available_roles
+                .get_mut(&role)
+                .expect("configured role")
+                .enable_tools
+                .push(ToolName::new("request_attention"));
+        }
+        let mut subscribe = |name, version| {
+            let frames = connect_test_tool(&mut h, name);
+            let connection = crate::test_connection_id(name);
+            h.runtime_io.bus.set_protocol_version(&connection, version);
+            h.complete_subscription(
+                &connection,
+                vec![],
+                vec![EventSelector::Exact(
+                    tau_proto::EventName::AGENT_ATTENTION_REQUESTED,
+                )],
+            )
+            .expect("subscribe");
+            frames
+        };
+        let live = subscribe("attention-observer", tau_proto::PROTOCOL_VERSION);
+        let old = subscribe("older-observer", tau_proto::ProtocolVersion::new(29, 1));
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("finish".into()))
+            .expect("dispatch prompt");
+        let prompt = read_nth_prompt_created(&h, 0);
+        assert!(
+            !prompt
+                .tools
+                .iter()
+                .any(|tool| tool.name.as_str() == "request_attention")
+        );
+        let raw = format!("Ready.\n{}", lines.join("\n"));
+        let response =
+            provider_text_response(&prompt.agent_prompt_id, prompt.agent_id.clone(), &raw);
+        h.handle_provider_response_finished(response.clone())
+            .expect("commit response");
+        h.handle_provider_response_finished(response)
+            .expect("ignore repeated terminal");
+        let frames = live.lock().expect("live captured frames");
+        let requests = frames
+            .iter()
+            .filter_map(|routed| match peel_inner_event(&routed.frame) {
+                Some(Event::AgentAttentionRequested(request)) => Some(request),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(requests.len(), usize::from(enabled));
+        assert!(
+            !old.lock()
+                .expect("older peer frames")
+                .iter()
+                .any(|frame| matches!(
+                    peel_inner_event(&frame.frame),
+                    Some(Event::AgentAttentionRequested(_))
+                ))
+        );
+        if let Some(request) = requests.first() {
+            assert_eq!(request.session_id, h.session_runtime.current_session_id);
+            assert_eq!(request.agent_id, prompt.agent_id);
+            assert_eq!(request.reason, "Approve the \"λ\" release?");
+        }
+        let body = event_log_events(&h)
+            .into_iter()
+            .find_map(|event| match event {
+                Event::ProviderResponseFinished(r)
+                    if r.agent_prompt_id == prompt.agent_prompt_id =>
+                {
+                    assistant_text_from_output_items(&r.output_items)
+                }
+                _ => None,
+            });
+        assert_eq!(body.as_deref(), Some(visible.as_str()));
+        drop(frames);
+        h.shutdown().expect("shutdown");
+    }
+}
+
 /// A trailer closes a Working task without a status tool continuation; the
 /// watcher gets the ordinary transition and only the actual response body.
 #[test]
@@ -305,7 +410,8 @@ fn final_response_trailer_cannot_escape_its_text_or_tool_authority() {
         if !visible {
             h.prompt_coordination
                 .prompt_runtime
-                .status_prompts
+                .trailer_prompts
+                .status
                 .remove(&prompt);
         }
         let mut response = provider_text_response(&prompt, id.clone(), before);
@@ -911,7 +1017,8 @@ fn isolated_watch_notification_does_not_request_status_acknowledgement() {
     let prompt_id = test_agent_prompt_id("isolated-watch-status");
     h.prompt_coordination
         .prompt_runtime
-        .status_prompts
+        .trailer_prompts
+        .status
         .insert(prompt_id.clone());
     h.prompt_coordination
         .prompt_runtime
@@ -1274,7 +1381,8 @@ fn working_reminder_is_recorded_at_substantive_tool_admission() {
     let prompt_id = test_agent_prompt_id("working-reminder-admission");
     h.prompt_coordination
         .prompt_runtime
-        .status_prompts
+        .trailer_prompts
+        .status
         .insert(prompt_id.clone());
     h.prompt_coordination.prompt_runtime.tool_specs.insert(
         prompt_id.clone(),
@@ -1469,7 +1577,8 @@ fn background_completion_substantive_tool_admission_records_working_reminder() {
     };
     h.prompt_coordination
         .prompt_runtime
-        .status_prompts
+        .trailer_prompts
+        .status
         .insert(prompt_id.clone());
     h.prompt_coordination
         .prompt_runtime
@@ -1769,7 +1878,8 @@ fn unreported_final_without_substantive_work_finishes_unchallenged() {
         assert!(
             h.prompt_coordination
                 .prompt_runtime
-                .status_prompts
+                .trailer_prompts
+                .status
                 .contains(&prompt.agent_prompt_id),
         );
         let prompt_id = prompt.agent_prompt_id;
@@ -1887,7 +1997,8 @@ fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
         !statusless_h
             .prompt_coordination
             .prompt_runtime
-            .status_prompts
+            .trailer_prompts
+            .status
             .contains(&statusless_prompt_id),
         "the immutable dispatched prompt surface must not expose status"
     );
@@ -1916,7 +2027,8 @@ fn unreported_final_gate_uses_frozen_status_availability_and_bounded_escape() {
         statusless_h
             .prompt_coordination
             .prompt_runtime
-            .status_prompts
+            .trailer_prompts
+            .status
             .contains(&next.agent_prompt_id),
     );
     statusless_h
@@ -2136,7 +2248,8 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
         let initial = read_nth_prompt_created(&h, 0);
         h.prompt_coordination
             .prompt_runtime
-            .status_prompts
+            .trailer_prompts
+            .status
             .remove(&initial.agent_prompt_id);
         let mut response = provider_tool_response(
             &initial,
@@ -2156,7 +2269,8 @@ fn assert_delegated_final_status_cold_cuts(working: bool, harness_owned: bool) {
         assert!(
             h.prompt_coordination
                 .prompt_runtime
-                .status_prompts
+                .trailer_prompts
+                .status
                 .contains(&prompt_id)
         );
         // Working exercises budget escape; Unreported exercises an

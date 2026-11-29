@@ -1,4 +1,4 @@
-use super::split_trailer;
+use super::trailer_lines;
 
 #[test]
 fn final_response_trailer_requires_a_valid_standalone_last_line() {
@@ -16,7 +16,7 @@ fn final_response_trailer_requires_a_valid_standalone_last_line() {
         "tau-status: done - Bad\u{7}label".into(),
         format!("tau-status: done - {}", "λ".repeat(81)),
     ] {
-        assert!(split_trailer(&body, 0).is_none(), "{body:?}");
+        assert!(trailer_lines(&body, 0).is_empty(), "{body:?}");
     }
     for (body, expected) in [
         (control.to_owned(), ""),
@@ -27,8 +27,10 @@ fn final_response_trailer_requires_a_valid_standalone_last_line() {
             "~~~\nexample\n~~~~",
         ),
     ] {
-        let (body, trailer) = split_trailer(&body, 0).expect("valid trailer");
-        assert_eq!(body, expected);
-        assert_eq!(trailer.report().title(), "Built λ");
+        let [(offset, trailer)] = &trailer_lines(&body, 0)[..] else {
+            panic!("expected one trailer")
+        };
+        assert_eq!(body[..*offset].trim_end(), expected);
+        assert_eq!(trailer.report().expect("parsed status").title(), "Built λ");
     }
 }

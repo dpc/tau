@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.2 and source SDK 0.48.0 add the transient, harness-authored
+`agent.attention_requested` event. Peers that advertise 29.2 or a later 29.x
+minor version can receive it. Delivery to older peers stays the same.
+
 Protocol 29.1 and source SDK 0.47.0 add skill catalogs served by the owners of
 the files. Both peers must advertise support: the producer sends its version
 in Hello and the harness sends its version in Configure. If either omits its

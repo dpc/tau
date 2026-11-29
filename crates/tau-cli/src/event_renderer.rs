@@ -4971,6 +4971,26 @@ impl EventRenderer {
             return;
         }
         self.record_session_token_usage(event);
+        if let Event::AgentAttentionRequested(request) = event {
+            if !matches!(
+                presentation,
+                DeliveryPresentation::Replay | DeliveryPresentation::ColdAttach { replay: true }
+            ) {
+                let block = self.marked_plain_block(
+                    tau_themes::names::SYSTEM_ATTENTION,
+                    crate::transcript_markers::NOTICE,
+                    format!(
+                        "{} requests your attention: {}",
+                        tau_proto::visible_escape_metadata(request.agent_id.as_str()),
+                        tau_proto::visible_escape_metadata(&request.reason)
+                    ),
+                );
+                self.resources
+                    .handle
+                    .print_output("request-attention", block);
+            }
+            return;
+        }
         if let Event::AgentStatsUpdated(updated) = event {
             let replay = matches!(
                 presentation,

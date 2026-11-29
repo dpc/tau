@@ -140,9 +140,10 @@ when starting a task and before pausing or finishing. Tau injects “Reminder:
 Stale `status` detected.” The task label should make sense on its own.
 Internal events and projections call the canonical metadata `title`.
 
-An agent with the status capability for a prompt can report status on the last
-nonblank line of any assistant message committed as part of a successful
-ordinary response: `tau-status: <state> - <task_name>`. This includes commentary,
+An agent with the status capability for a prompt can report status with
+`tau-status: <state> - <task_name>` in a contiguous block of trailers at the
+end of any assistant message that Tau commits as part of a successful ordinary
+response. This includes commentary,
 partial answers, messages accompanying tool calls, and final answers. The
 harness validates the state and single-line task label. At commit, it
 applies the reports in message order before dispatching tools or continuing
@@ -152,6 +153,12 @@ rest of the outer turn. Canonical messages and watcher responses
 omit accepted trailers; raw provider reports and provisional deltas retain the
 original bytes. Unknown or malformed controls and quoted or fenced examples
 remain prose. Failed and truncated responses do not report status.
+
+Roles opt in to `request_attention` separately from status. An authorized
+agent can put `tau-request-attention: <reason>` in the same trailer block.
+If both trailers are present, either order works. An accepted request prompts
+Tau to emit a live `agent.attention_requested` event and leaves work status
+unchanged.
 
 The former `status` tool emitted and persisted human-readable diagnostics for
 rejected calls without `ToolError.details`. Rejected state and `task_name` fields

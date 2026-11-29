@@ -2985,6 +2985,17 @@ pub const MAX_AGENT_METADATA_KEY_BYTES: usize = 256;
 /// Maximum opaque metadata mutation-correlation identifier size.
 pub const MAX_AGENT_METADATA_MUTATION_ID_BYTES: usize = crate::AGENT_METADATA_MUTATION_ID_MAX_BYTES;
 
+/// A live, harness-authorized request for the user's attention.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AgentAttentionRequested {
+    /// Immutable session hosting the requesting agent.
+    pub session_id: SessionId,
+    /// Agent whose accepted response requested attention.
+    pub agent_id: AgentId,
+    /// Short, single-line description of the decision or action needed.
+    pub reason: String,
+}
+
 /// Durable fact that updates an agent's human-friendly display name.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentDisplayNameSet {
@@ -7893,6 +7904,8 @@ pub enum Event {
     AgentOuterTurnFinished(AgentOuterTurnFinished),
     #[serde(rename = "agent.user_interaction_recorded")]
     AgentUserInteractionRecorded(AgentUserInteractionRecorded),
+    #[serde(rename = "agent.attention_requested")]
+    AgentAttentionRequested(AgentAttentionRequested),
     #[serde(rename = "agent.display_name_set")]
     AgentDisplayNameSet(AgentDisplayNameSet),
     /// Durable harness-authored canonical metadata-set fact.
@@ -8385,6 +8398,7 @@ impl Event {
             Self::AgentHeadMoved(_) => EventName::AGENT_HEAD_MOVED,
             Self::AgentStarted(_) => EventName::AGENT_STARTED,
             Self::AgentUserInteractionRecorded(_) => EventName::AGENT_USER_INTERACTION_RECORDED,
+            Self::AgentAttentionRequested(_) => EventName::AGENT_ATTENTION_REQUESTED,
             Self::AgentDisplayNameSet(_) => EventName::AGENT_DISPLAY_NAME_SET,
             Self::AgentMetadataSet(_) => EventName::AGENT_METADATA_SET,
             Self::AgentMetadataUnset(_) => EventName::AGENT_METADATA_UNSET,
@@ -8551,6 +8565,7 @@ impl Event {
                 | Self::AgentPromptPrewarmRequested(_)
                 | Self::AgentState(_)
                 | Self::AgentWatchesUpdated(_)
+                | Self::AgentAttentionRequested(_)
                 | Self::AgentStatsUpdated(_)
                 | Self::AgentRuntimeUnavailable(_)
                 | Self::HarnessAgentContextInitialized(_)

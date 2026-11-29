@@ -1131,7 +1131,8 @@ impl Harness {
             let status_was_available = self
                 .prompt_coordination
                 .prompt_runtime
-                .status_prompts
+                .trailer_prompts
+                .status
                 .contains(&canceled_prompt_id);
             if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
                 agent.turn.terminal_status_was_available = status_was_available;
@@ -1228,7 +1229,8 @@ impl Harness {
         let status_was_available = self
             .prompt_coordination
             .prompt_runtime
-            .status_prompts
+            .trailer_prompts
+            .status
             .contains(&canceled_prompt_id);
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
             agent.turn.terminal_status_was_available = status_was_available;

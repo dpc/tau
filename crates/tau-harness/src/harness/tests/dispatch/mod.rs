@@ -2735,7 +2735,9 @@ struct RejectingStatusTool;
 
 impl crate::InternalToolHandler for RejectingStatusTool {
     fn tool_specs(&self) -> Vec<tau_proto::ToolSpec> {
-        vec![shared_test_tool_spec("status")]
+        let mut attention = shared_test_tool_spec("request_attention");
+        attention.enabled_by_default = false;
+        vec![shared_test_tool_spec("status"), attention]
     }
 
     fn handles(&self, internal_tool_name: &ToolName) -> bool {

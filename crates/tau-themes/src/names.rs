@@ -78,6 +78,8 @@ pub const SESSION_STATUS: &str = "session.status";
 pub const SYSTEM_INFO: &str = "system.info";
 /// Nonfatal notices that warrant attention without error-level emphasis.
 pub const SYSTEM_WARNING: &str = "system.warning";
+/// An agent is explicitly asking for human input.
+pub const SYSTEM_ATTENTION: &str = "system.attention";
 /// Harness-authored internal notices shown in human-facing transcripts.
 pub const SYSTEM_INTERNAL_NOTICE: &str = "system.internal_notice";
 /// Literal bodies of verbose internal notices and external notifications.

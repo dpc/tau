@@ -405,6 +405,7 @@ pub(crate) fn chat_subscription_selectors() -> Vec<EventSelector> {
         EventSelector::Exact(E::AGENT_PROMPT_TERMINATED),
         EventSelector::Exact(E::AGENT_PROMPT_FAILED),
         EventSelector::Exact(E::AGENT_WATCHES_UPDATED),
+        EventSelector::Exact(E::AGENT_ATTENTION_REQUESTED),
         EventSelector::Exact(E::AGENT_STATS_UPDATED),
         EventSelector::Exact(E::AGENT_STARTED),
         EventSelector::Exact(E::AGENT_DISPLAY_NAME_SET),
@@ -472,6 +473,7 @@ pub(crate) fn chat_subscribe_message() -> HarnessInputMessage {
             .parse()
             .expect("static event name"),
         EventName::EXT_PASSIVE_CONTEXT_APPEND_RESULT,
+        EventName::AGENT_ATTENTION_REQUESTED,
         EventName::AGENT_PROMPT_TERMINATED,
         EventName::AGENT_PROMPT_FAILED,
         EventName::AGENT_PROMPT_REJECTED,

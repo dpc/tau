@@ -51,6 +51,7 @@
     "agent.message.identity": { bold: true },
     "system.info.important": { fg: "red", bold: true },
     "system.warning":       { fg: "yellow" },
+    "system.attention":     { fg: "red" },
     "system.disconnect":    { fg: "red", bold: true },
     "system.path":          { fg: "cyan" },
 

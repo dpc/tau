@@ -2884,7 +2884,8 @@ impl Harness {
                 |_| {
                     self.prompt_coordination
                         .prompt_runtime
-                        .status_prompts
+                        .trailer_prompts
+                        .status
                         .contains(agent_prompt_id)
                 },
             );
@@ -4630,7 +4631,8 @@ impl Harness {
         let status_was_available = self
             .prompt_coordination
             .prompt_runtime
-            .status_prompts
+            .trailer_prompts
+            .status
             .contains(&response.agent_prompt_id);
         let plan = match self
             .agent_runtime
@@ -4644,9 +4646,12 @@ impl Harness {
                 } else {
                     preview = agent.turn.work_status.clone();
                     let now = Instant::now();
-                    for trailer in trailers {
+                    for report in trailers
+                        .iter()
+                        .filter_map(response_trailer::ResponseTrailer::report)
+                    {
                         preview.report_in_turn_at(
-                            trailer.report().clone(),
+                            report.clone(),
                             agent.turn.outer_turn.active_id(),
                             now,
                             false,

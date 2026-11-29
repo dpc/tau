@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 mod message_release;
 mod owner_skill_query;
-mod status;
+mod response_trailer;
 
 use tau_harness::internal_tools::{InternalAgentState, InternalSkill, InternalSkillSource};
 use tau_harness::{AgentId, AgentToolCall, HarnessError, InternalToolHandler, InternalToolHost};
@@ -39,6 +39,7 @@ const AGENT_COMPACT_TOOL_NAME: &str = "agent_compact";
 const SESSION_LIST_TOOL_NAME: &str = "session_list";
 const AGENT_LIST_TOOL_NAME: &str = "agent_list";
 const STATUS_TOOL_NAME: &str = "status";
+const REQUEST_ATTENTION_TOOL_NAME: &str = "request_attention";
 const DISCOVERY_MAX_RESULTS: usize = 50;
 const WAIT_DISPLAY_TARGET_LIMIT: usize = 4;
 
@@ -222,7 +223,16 @@ impl InternalToolHandler for BuiltinTools {
             agent_compact_tool_spec(),
             session_list_tool_spec(),
             agent_list_tool_spec(),
-            status::tool_spec(),
+            response_trailer::tool_spec(
+                STATUS_TOOL_NAME,
+                "Report work status through assistant message trailers.",
+                true,
+            ),
+            response_trailer::tool_spec(
+                REQUEST_ATTENTION_TOOL_NAME,
+                "Request user attention through assistant message trailers.",
+                false,
+            ),
         ]
     }
 
@@ -244,6 +254,13 @@ impl InternalToolHandler for BuiltinTools {
         &self,
         internal_tool_name: &ToolName,
     ) -> Option<tau_proto::PromptFragment> {
+        if internal_tool_name.as_str() == REQUEST_ATTENTION_TOOL_NAME {
+            return Some(tau_proto::PromptFragment::new(
+                REQUEST_ATTENTION_TOOL_NAME,
+                tau_proto::PromptPriority::new(0),
+                "When you need the user to act or decide, append `tau-request-attention: <short sentence saying what you need>` on its own line. Put all trailer lines together at the end, in any order.",
+            ));
+        }
         (internal_tool_name.as_str() == STATUS_TOOL_NAME).then(|| tau_proto::PromptFragment::new(
             STATUS_TOOL_NAME,
             tau_proto::PromptPriority::new(0),
@@ -269,6 +286,7 @@ impl InternalToolHandler for BuiltinTools {
                 | SESSION_LIST_TOOL_NAME
                 | AGENT_LIST_TOOL_NAME
                 | STATUS_TOOL_NAME
+                | REQUEST_ATTENTION_TOOL_NAME
         )
     }
 
@@ -372,14 +390,14 @@ impl InternalToolHandler for BuiltinTools {
                         &call,
                         visible_tool_name,
                     ),
-                    STATUS_TOOL_NAME => {
+                    STATUS_TOOL_NAME | REQUEST_ATTENTION_TOOL_NAME => {
                         host.finish_tool_with_error(
                             &conversation_id,
                             call.id.clone(),
                             visible_tool_name,
                             call.tool_type,
                             "unsupported-caller".to_owned(),
-                            error_output("status is reported via an assistant response trailer"),
+                            error_output("use an assistant response trailer"),
                         );
                         Ok(())
                     }

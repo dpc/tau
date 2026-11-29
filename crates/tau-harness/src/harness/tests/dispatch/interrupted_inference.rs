@@ -116,7 +116,8 @@ fn resumed_tool_round_keeps_unreported_final_gate() {
     assert!(
         h.prompt_coordination
             .prompt_runtime
-            .status_prompts
+            .trailer_prompts
+            .status
             .contains(&next.agent_prompt_id),
     );
     h.handle_provider_response_finished(provider_text_response(

@@ -54,6 +54,15 @@ impl UncertainInferenceTerminal {
     }
 }
 
+/// Trailer permissions frozen when the harness materializes an ordinary prompt.
+#[derive(Default)]
+pub(super) struct TrailerPrompts {
+    /// Prompts that may update their agent's work status.
+    pub(super) status: HashSet<AgentPromptId>,
+    /// Prompts that may request human action.
+    pub(super) attention: HashSet<AgentPromptId>,
+}
+
 /// Runtime-only state associated with provider prompts and their continuations.
 #[derive(Default)]
 pub(crate) struct PromptRuntimeState {
@@ -113,8 +122,8 @@ pub(crate) struct PromptRuntimeState {
     pub(super) operations: HashMap<AgentPromptId, (tau_proto::PromptOperation, bool)>,
     /// Effective tool specifications captured for each prompt.
     pub(super) tool_specs: HashMap<AgentPromptId, Vec<tau_proto::ToolSpec>>,
-    /// Ordinary prompts authorized to accept model-authored status trailers.
-    pub(super) status_prompts: HashSet<AgentPromptId>,
+    /// Frozen permissions for model-authored response trailers.
+    pub(super) trailer_prompts: TrailerPrompts,
     /// Exact chosen connections for aliases participating in scoped selection.
     pub(super) backing_tool_connections:
         HashMap<AgentPromptId, HashMap<ToolName, tau_proto::ConnectionId>>,
@@ -188,7 +197,8 @@ impl PromptRuntimeState {
     /// Clears one prompt snapshot and every exact call backreference it owns.
     pub(super) fn clear_prompt_tool_snapshot(&mut self, prompt_id: &AgentPromptId) {
         self.tool_specs.remove(prompt_id);
-        self.status_prompts.remove(prompt_id);
+        self.trailer_prompts.status.remove(prompt_id);
+        self.trailer_prompts.attention.remove(prompt_id);
         self.backing_tool_connections.remove(prompt_id);
         self.tool_invocation_policies.remove(prompt_id);
         if let Some(call_ids) = self.tool_calls_by_prompt.remove(prompt_id) {
@@ -232,7 +242,8 @@ impl PromptRuntimeState {
         if retire {
             self.tool_calls_by_prompt.remove(prompt_id);
             self.tool_specs.remove(prompt_id);
-            self.status_prompts.remove(prompt_id);
+            self.trailer_prompts.status.remove(prompt_id);
+            self.trailer_prompts.attention.remove(prompt_id);
             self.backing_tool_connections.remove(prompt_id);
             self.tool_invocation_policies.remove(prompt_id);
         }

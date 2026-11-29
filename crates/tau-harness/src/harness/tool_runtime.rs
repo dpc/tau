@@ -2441,7 +2441,8 @@ impl Harness {
                 let status_was_available = prompt_id.as_ref().is_some_and(|prompt_id| {
                     self.prompt_coordination
                         .prompt_runtime
-                        .status_prompts
+                        .trailer_prompts
+                        .status
                         .contains(prompt_id)
                 });
                 if !matches!(visible_tool_name.as_str(), "status" | "wait")

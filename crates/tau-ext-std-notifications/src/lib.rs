@@ -144,7 +144,10 @@ fn template_context<'a>(
     let (cwd, cwd_basename) = cwd_parts();
     TemplateContext {
         hook: hook.as_str(),
+        reason: "",
+        session: SessionTemplateContext { id: "" },
         agent: AgentTemplateContext {
+            address: String::new(),
             id: agent_id.as_ref(),
             name: agent_name,
         },
@@ -162,6 +165,8 @@ fn template_context<'a>(
 /// Closed identity of a notification trigger and its external hook name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum NotificationHook {
+    /// An authorized agent explicitly requested a decision or action.
+    RequestAttention,
     /// User submitted a main-agent prompt.
     Start,
     /// Main-agent turn reached its final response.
@@ -178,6 +183,7 @@ impl NotificationHook {
     /// hook.
     fn as_str(self) -> &'static str {
         match self {
+            Self::RequestAttention => "request_attention",
             Self::Start => "agent_start",
             Self::End => "agent_end",
             Self::Idle => "agent_idle",
@@ -191,6 +197,10 @@ impl NotificationHook {
 struct TemplateContext<'a> {
     /// Name of the hook currently being rendered, e.g. `agent_start`.
     hook: &'a str,
+    /// Short action requested by this agent, empty for other hooks.
+    reason: &'a str,
+    /// Session hosting an explicit attention request.
+    session: SessionTemplateContext<'a>,
     /// Agent identity and display-name fields for the triggering agent.
     agent: AgentTemplateContext<'a>,
     /// Hostname of the machine running the extension process.
@@ -206,10 +216,27 @@ struct TemplateContext<'a> {
 /// Agent fields exposed to notification hook templates.
 #[derive(serde::Serialize)]
 struct AgentTemplateContext<'a> {
+    /// Routable address of the agent behind an attention request.
+    address: String,
     /// Stable agent id, exposed as `agent.id`.
     id: &'a str,
     /// Durable display name, or the id fallback, exposed as `agent.name`.
     name: &'a str,
+}
+
+/// Session identity exposed to attention hooks.
+#[derive(serde::Serialize)]
+struct SessionTemplateContext<'a> {
+    /// Stable ID supplied by the harness.
+    id: &'a str,
+}
+
+impl<'a> TemplateContext<'a> {
+    fn set_attention(&mut self, session_id: &'a str, reason: &'a str) {
+        self.session.id = session_id;
+        self.agent.address = format!("&{session_id}/@{}", self.agent.id);
+        self.reason = reason;
+    }
 }
 
 /// Last known turn text exposed to notification hook templates.
@@ -459,6 +486,8 @@ impl PendingIdleHook {
 struct ExtConfig {
     /// Actions to run when a user-authored prompt starts a main-agent turn.
     agent_start: Vec<HookConfig>,
+    /// Actions to run on an explicit attention request from any agent.
+    request_attention: Vec<HookConfig>,
     /// Actions to run when the main-agent turn reaches its final response.
     agent_end: Vec<HookConfig>,
     /// Actions to run after one agent remains idle past a configured delay.
@@ -470,6 +499,7 @@ struct ExtConfig {
 impl ExtConfig {
     fn validate(&self) -> Result<(), String> {
         validate_hooks(NotificationHook::Start, &self.agent_start)?;
+        validate_hooks(NotificationHook::RequestAttention, &self.request_attention)?;
         validate_hooks(NotificationHook::End, &self.agent_end)?;
         for idle in &self.agent_idle {
             validate_hook(NotificationHook::Idle, &idle.hook)?;
@@ -648,7 +678,7 @@ impl TauExtension for StdNotificationsExtension {
     }
 }
 
-fn subscribed_events() -> [tau_proto::EventName; 22] {
+fn subscribed_events() -> [tau_proto::EventName; 23] {
     [
         tau_proto::EventName::PROVIDER_PROMPT_SUBMITTED,
         tau_proto::EventName::PROVIDER_RESPONSE_FINISHED,
@@ -657,6 +687,7 @@ fn subscribed_events() -> [tau_proto::EventName; 22] {
         tau_proto::EventName::AGENT_PROMPT_TERMINATED,
         tau_proto::EventName::AGENT_STARTED,
         tau_proto::EventName::AGENT_DISPLAY_NAME_SET,
+        tau_proto::EventName::AGENT_ATTENTION_REQUESTED,
         tau_proto::EventName::AGENT_STATE,
         tau_proto::EventName::SESSION_STARTED,
         tau_proto::EventName::SESSION_AGENT_LOADED,
@@ -882,6 +913,23 @@ impl NotificationLoop {
         handle: &ClientHandle,
     ) -> tau_client::ClientResult<()> {
         match &event {
+            Event::AgentAttentionRequested(request) => {
+                if self.config.request_attention.is_empty() {
+                    return Ok(());
+                }
+                let name = display_name_for_agent(&self.agent_display_names, &request.agent_id);
+                let mut ctx = template_context(
+                    NotificationHook::RequestAttention,
+                    &request.agent_id,
+                    &name,
+                    "",
+                    "",
+                    "",
+                );
+                ctx.set_attention(request.session_id.as_str(), &request.reason);
+                return emit_hooks(handle, &self.config.request_attention, &ctx)
+                    .map_err(|error| ClientError::handler(error.to_string()));
+            }
             Event::SessionStarted(started) => match self.bound_session_id.as_ref() {
                 Some(bound) if bound != &started.session_id => {
                     return Err(ClientError::handler(format!(
@@ -1867,7 +1915,7 @@ fn validate_hook(hook_name: NotificationHook, hook: &HookConfig) -> Result<(), S
         ));
     }
     let agent_id = tau_proto::AgentId::parse("agent").expect("valid test agent id");
-    let ctx = template_context(
+    let mut ctx = template_context(
         hook_name,
         &agent_id,
         "Agent",
@@ -1875,6 +1923,9 @@ fn validate_hook(hook_name: NotificationHook, hook: &HookConfig) -> Result<(), S
         "agent response",
         "agent summary",
     );
+    if hook_name == NotificationHook::RequestAttention {
+        ctx.set_attention("session", "attention reason");
+    }
     if let Some(osc) = &hook.osc1337 {
         let rendered_key = render_template(&osc.key, &ctx)
             .map_err(|e| format!("{name} osc1337.key template failed: {e}"))?;
@@ -1900,7 +1951,31 @@ fn render_template(template: &str, ctx: &TemplateContext<'_>) -> Result<String, 
     handlebars.set_strict_mode(true);
     handlebars.register_escape_fn(handlebars::no_escape);
     handlebars.register_helper("json", Box::new(JsonHelper));
+    handlebars.register_helper("concat", Box::new(ConcatHelper));
     Ok(handlebars.render_template(template, ctx)?)
+}
+
+/// Combine literal and data strings before escaping the whole JSON field.
+struct ConcatHelper;
+
+impl handlebars::HelperDef for ConcatHelper {
+    fn call_inner<'reg: 'rc, 'rc>(
+        &self,
+        helper: &handlebars::Helper<'rc>,
+        _: &'reg handlebars::Handlebars<'reg>,
+        _: &'rc handlebars::Context,
+        _: &mut handlebars::RenderContext<'reg, 'rc>,
+    ) -> Result<handlebars::ScopedJson<'rc>, handlebars::RenderError> {
+        let mut joined = String::new();
+        for param in helper.params() {
+            joined.push_str(param.value().as_str().ok_or_else(|| {
+                handlebars::RenderErrorReason::Other("concat expects strings".into())
+            })?);
+        }
+        Ok(handlebars::ScopedJson::Derived(serde_json::Value::String(
+            joined,
+        )))
+    }
 }
 
 /// Handlebars helper that renders its first argument as a JSON literal.
