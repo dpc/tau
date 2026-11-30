@@ -31,6 +31,7 @@ impl Harness {
                     && entry.state != ExtensionState::Disconnected
             });
         let mut appended = AgentPassiveContextAppended {
+            kind: request.kind,
             inference_activation: request.inference_activation,
             session_id: request.session_id.clone(),
             agent_id: request.agent_id.clone(),

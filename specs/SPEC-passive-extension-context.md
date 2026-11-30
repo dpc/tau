@@ -24,14 +24,16 @@ the captured configured generation and current target, then publishes a separate
 append. Peers cannot publish canonical facts or result events.
 
 The canonical fact records the authenticated configured publisher, operation ID,
-target, and rendered text. A new `extension_output` frame exposes the
-authenticated `publisher` and omits the operation ID. Its exact close is
-`</extension_output>`; body collisions become
-`&lt;/extension_output&gt;`. Committed historical `tau_extension_output` bytes remain
-unchanged and recognizable. Nested tags do not establish another provenance
-boundary. This is extension output, not direct human input or trusted harness
-instructions. Canonical facts are immutable under interception; Drop rejects
-the append. Original target privacy classification survives interception.
+target, presentation kind, and generic `extension_output` text. Keeping the
+generic frame allows older harnesses to replay new facts. The typed kind selects
+`user_command_output`, `directory_lock_lost`, or the default `extension_output`
+in model context. Each exposes `publisher` and escapes its exact closing tag.
+The model projection keeps any closing tags escaped in the stored generic frame.
+Historical `extension_output` and `tau_extension_output` frames remain unchanged.
+The kind is descriptive: all three carry ToolData. Nested tags do not establish
+another provenance boundary. Interception cannot change the request's kind or
+replace the canonical fact; Drop rejects the append. Original target privacy
+classification survives interception.
 
 ## Operation and outcome semantics
 
@@ -40,7 +42,8 @@ of connection lifetime and selected transcript branch. New facts track the
 identity of the original body bytes separately from the rendered text. A retry
 with the same body bytes and activation choice returns `Committed` without
 adding another fact. A retry with a different activation choice returns `Failed`,
-even if the body is unchanged. This also applies when retrying against a
+even if the body is unchanged. A presentation-kind change alone leaves the
+original occurrence intact. This also applies when retrying against a
 historical passive fact. A retry with different bytes returns `Failed`, even if
 framing or escaping makes the two bodies look identical. Historical
 `extension_output` facts retain only the

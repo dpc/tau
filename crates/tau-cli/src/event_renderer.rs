@@ -6920,7 +6920,7 @@ impl EventRenderer {
             text
         };
         match submission_source {
-            tau_proto::PromptSubmissionSource::Extension { name } => {
+            tau_proto::PromptSubmissionSource::Extension { name, .. } => {
                 let text = content
                     .filter(|_| message_class.is_internal())
                     .map(|content| content.ui_body().as_str())

@@ -2356,6 +2356,7 @@ fn prompt_correction_preserves_prompt_identity_fields() {
         query_id: "query-1".to_owned(),
     };
     prompt.submission_source = tau_proto::PromptSubmissionSource::Extension {
+        timer_fired: false,
         name: tau_proto::ExtensionName::parse("fixture")
             .expect("test extension name must satisfy the identifier grammar"),
     };
@@ -2393,6 +2394,7 @@ fn prompt_correction_preserves_prompt_identity_fields() {
     assert_eq!(
         replaced.submission_source,
         tau_proto::PromptSubmissionSource::Extension {
+            timer_fired: false,
             name: tau_proto::ExtensionName::parse("fixture")
                 .expect("test extension name must satisfy the identifier grammar"),
         }

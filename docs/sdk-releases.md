@@ -79,12 +79,15 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
-### Unpublished SDK 0.48.0: explicit attention requests (protocol 29.2)
+### Unpublished SDK 0.48.0 (protocol 29.3)
 
 `dpc-tau-client` pins `dpc-tau-proto` at `=0.48.0`. Subscribe to
 `agent.attention_requested` to receive live requests with the agent's identity
 and the action it needs from the user. The packaged SDK fixture checks that a
 standalone extension can decode the typed event when it arrives.
+
+Protocol 29.3 also adds optional presentation metadata to passive appends and
+extension prompt sources. Protocol 29.2 peers can ignore the new fields.
 
 `dpc-tau-skills` advances to **0.5.0** and shares the `=0.48.0` proto pin.
 Skills exposes proto types, so extensions such as the Zulip bridge need skills

@@ -4633,6 +4633,7 @@ fn timer_wakeup_frame_recognition_preserves_payload_and_requires_metadata() {
             originator: tau_proto::PromptOriginator::User,
             submission_source: if timer_source {
                 tau_proto::PromptSubmissionSource::Extension {
+                    timer_fired: false,
                     name: tau_proto::ExtensionName::parse("utils").expect("valid extension name"),
                 }
             } else {

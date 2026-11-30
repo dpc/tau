@@ -175,6 +175,9 @@ fn registered_families_have_unique_complete_lexical_contracts() {
         families,
         &[
             super::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE,
+            super::USER_COMMAND_OUTPUT_PAYLOAD_ENVELOPE,
+            super::DIRECTORY_LOCK_LOST_PAYLOAD_ENVELOPE,
+            super::TIMER_FIRED_PAYLOAD_ENVELOPE,
             super::DISCOVERY_PAYLOAD_ENVELOPE,
             super::SKILLS_PAYLOAD_ENVELOPE,
             super::WORKDIR_PAYLOAD_ENVELOPE,

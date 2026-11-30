@@ -21,7 +21,8 @@ stable configured publisher, exact run-local `ConnectionId`, instance id, and
 kind before ordinary same-name interception.
 
 Drop produces no downstream effect. Replacement repeats structural and
-authority admission. After commit, the consumer revalidates the complete live
+authority admission and preserves whether the request is a timer firing.
+After commit, the consumer revalidates the complete live
 connection generation. A stale generation's request remains observable but
 cannot submit a prompt for a successor or disconnected extension.
 
@@ -50,8 +51,9 @@ configured extension name as `PromptSubmissionSource::Extension`; it never
 trusts extension-supplied provenance. CLI presentation renders that source once
 as an attributed message block, while typed `HarnessInternal` prompt facts use
 the default-off `show_internal_prompts` diagnostic setting. Legacy provenance
-remains hidden. Model projection uses the registered `extension_output` frame
-with authenticated publisher metadata and preserves authority on replay.
+remains hidden. Model projection uses the registered `timer_fired` frame for
+typed timer activations and `extension_output` otherwise. Both frames identify
+the authenticated publisher and preserve the content's authority on replay.
 
 Canonical submitted and steered facts can retain the original
 `InternalPromptContent` as optional UI display metadata. It does not replace
@@ -63,7 +65,7 @@ rewritten prompts without metadata use the existing text fallback. Timer
 coalescing and scheduling are unchanged.
 
 The request is operational traffic, not an extension-lifecycle activation
-declaration. Its typed provenance only classifies the harness-authored
+declaration. Its typed provenance also classifies the harness-authored
 `agent.activation_queued` observation. Pre-Ready requests remain behind the
 extension activation barrier and execute only after the source reaches Ready
 and earlier ordered activation work settles.

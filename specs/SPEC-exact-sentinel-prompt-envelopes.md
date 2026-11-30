@@ -39,7 +39,8 @@ model-facing payload families:
 | Family | Carrier | Opening schema |
 | --- | --- | --- |
 | `user` | Generic user-role text | Fixed `source="ui"`, then optional `delayed="true"`; direct Tau user-channel input |
-| `extension_output` | Generic user-role text | `publisher` only; passive output from a configured extension |
+| `extension_output` | Generic user-role text | `publisher`; unclassified configured-extension content |
+| `user_command_output`, `directory_lock_lost`, `timer_fired` | Generic user-role text for ToolData; instruction role for typed timer Notices | `publisher`; user-run command result, lost directory update lock, or elapsed timer |
 | `skills` | Generic user-role text | Fieldless; one catalog list containing only new or latest-content-changed advertisements, with updated markers for changes |
 | `agents_md` | Generic user-role text | `path`, optional `updated`; full instructions from one new or latest-content-changed file, including reverted content |
 | `agent_update` | Generic user-role text | Typed agent and status/task attributes; observed prompt/response or long-wait events retain a distinct `event` attribute |

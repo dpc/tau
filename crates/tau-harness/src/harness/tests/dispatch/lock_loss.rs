@@ -176,7 +176,7 @@ fn lost_lock_reaches_first_automatic_shell_repair_prompt() {
     let (mut h, recovery) = resume_shell_round(state, false);
     let warnings = lock_warnings(&recovery);
     assert_eq!(warnings.len(), 1);
-    assert!(tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE.matches_whole(&warnings[0]));
+    assert!(tau_proto::DIRECTORY_LOCK_LOST_PAYLOAD_ENVELOPE.matches_whole(&warnings[0]));
     assert!(warnings[0].contains(&state.join("test-project").display().to_string()));
     // A second restart after the append committed but before the shell received
     // its ACK must settle the original operation without another transcript

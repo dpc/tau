@@ -4779,6 +4779,7 @@ fn interception_keeps_internal_content_coherent_for_submitted_and_steered_prompt
             let pending = PendingPrompt::extension_content(
                 original_content.clone(),
                 crate::test_extension_name("utils-ext"),
+                None,
             );
             let original = if steered {
                 Event::AgentPromptSteered(tau_proto::AgentPromptSteered {

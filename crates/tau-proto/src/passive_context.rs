@@ -10,6 +10,34 @@ use crate::{AgentId, ExtensionName, SessionId};
 /// Maximum UTF-8 body size accepted by the passive append API.
 pub const PASSIVE_CONTEXT_BODY_LIMIT: usize = 64 * 1024;
 
+/// A configured extension's typed description of passive ToolData.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassiveContextKind {
+    /// Unclassified output from a configured extension.
+    #[default]
+    ExtensionOutput,
+    /// Output from a user-run command, not an agent tool call.
+    UserCommandOutput,
+    /// A previously held directory update lock is no longer valid.
+    DirectoryLockLost,
+}
+
+impl PassiveContextKind {
+    /// Select this kind's shared output family.
+    pub const fn family(self) -> crate::RegisteredPayloadEnvelope {
+        match self {
+            Self::ExtensionOutput => crate::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE,
+            Self::UserCommandOutput => crate::USER_COMMAND_OUTPUT_PAYLOAD_ENVELOPE,
+            Self::DirectoryLockLost => crate::DIRECTORY_LOCK_LOST_PAYLOAD_ENVELOPE,
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Request to append attributed output, optionally waking the recipient.
 ///
 /// The configured publisher owns operation IDs within each agent. Retrying the
@@ -18,6 +46,9 @@ pub const PASSIVE_CONTEXT_BODY_LIMIT: usize = 64 * 1024;
 /// executes the operation that produced the output.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ExtPassiveContextAppendRequest {
+    /// Descriptive provenance claimed by the configured producer.
+    #[serde(default, skip_serializing_if = "PassiveContextKind::is_default")]
+    pub kind: PassiveContextKind,
     /// Explicitly request a turn when this new output commits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inference_activation: bool,
@@ -37,6 +68,9 @@ pub struct ExtPassiveContextAppendRequest {
 /// envelope. Only an explicitly activating fact creates a wake obligation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AgentPassiveContextAppended {
+    /// Admitted presentation kind, independent of operation identity.
+    #[serde(default, skip_serializing_if = "PassiveContextKind::is_default")]
+    pub kind: PassiveContextKind,
     /// Whether this occurrence owes an inference. Historical appends are
     /// passive.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -49,7 +83,7 @@ pub struct AgentPassiveContextAppended {
     pub publisher: ExtensionName,
     /// Idempotency key within this publisher and agent.
     pub operation_id: String,
-    /// Complete registered output envelope.
+    /// Complete generic output frame, retained for older journal readers.
     pub text: String,
     /// Identity of producer bytes, absent on historical rendered-text facts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +124,36 @@ pub enum PassiveOperationIdentity {
 }
 
 impl AgentPassiveContextAppended {
+    /// Project this fact into context without altering the stable journal
+    /// frame.
+    pub fn context_text_at(&self, time: crate::UnixMicros) -> String {
+        use crate::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE as GENERIC;
+        if !GENERIC.matches_whole(&self.text) {
+            return crate::TAU_EXTENSION_OUTPUT_PAYLOAD_ENVELOPE.with_time(self.text.clone(), time);
+        }
+        if self.kind == PassiveContextKind::ExtensionOutput {
+            return GENERIC.with_time(self.text.clone(), time);
+        }
+        // The immutable generic frame has already escaped its own exact close.
+        // Keep those visible bytes and let the specific family escape its
+        // close.
+        let body = if self.text.ends_with("/>") {
+            Some("")
+        } else {
+            self.text
+                .split_once(">\n")
+                .and_then(|(_, body)| body.strip_suffix(GENERIC.exact_close))
+        };
+        let Some(body) = body else {
+            return GENERIC.with_time(self.text.clone(), time);
+        };
+        let family = self.kind.family();
+        let frame = family
+            .render_attributed(&[("publisher", self.publisher.to_string())], body)
+            .expect("registered publisher");
+        family.with_time(frame, time)
+    }
+
     /// Index only the evidence available on the immutable original fact.
     pub fn operation_identity(&self) -> PassiveOperationIdentity {
         if let Some(identity) = &self.body_identity {

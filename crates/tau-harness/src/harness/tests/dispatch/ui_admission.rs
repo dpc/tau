@@ -2291,6 +2291,7 @@ fn prompt_acceptance_traces_exclude_non_ui_prompt_and_metadata_traffic() {
 
         let mut extension_prompt = PendingPrompt::user("IMMEDIATE-EXTENSION-CANARY".to_owned());
         extension_prompt.submission_source = tau_proto::PromptSubmissionSource::Extension {
+            timer_fired: false,
             name: tau_proto::ExtensionName::parse("trace-test").expect("extension name"),
         };
         assert_eq!(submit(extension_prompt), PromptSubmission::Dispatched);

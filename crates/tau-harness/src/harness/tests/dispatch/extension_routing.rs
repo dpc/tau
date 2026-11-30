@@ -18,6 +18,7 @@ fn passive_context_append_is_attributed_idempotent_and_nonactivating() {
     let cid = ensure_test_user_agent(&mut h);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
     let mut request = tau_proto::ExtPassiveContextAppendRequest {
+        kind: tau_proto::PassiveContextKind::ExtensionOutput,
         inference_activation: false,
         session_id: h.session_runtime.current_session_id.clone(),
         agent_id: agent_id.clone(),
@@ -123,6 +124,7 @@ fn activating_context_append_replays_one_uncovered_wake() {
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
     seed_agent_thinking(&mut h, &cid, "busy-agent-turn");
     let request = tau_proto::ExtPassiveContextAppendRequest {
+        kind: tau_proto::PassiveContextKind::UserCommandOutput,
         inference_activation: true,
         session_id: h.session_runtime.current_session_id.clone(),
         agent_id: agent_id.clone(),
@@ -152,7 +154,17 @@ fn activating_context_append_replays_one_uncovered_wake() {
         .filter(|(_, record)| matches!(record.event, Event::AgentPassiveContextAppended(_)))
         .collect();
     assert_eq!(outputs.len(), 1);
-    let cut = outputs[0].0;
+    let (cut, record) = outputs[0];
+    let generic = tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE;
+    let Event::AgentPassiveContextAppended(appended) = &record.event else {
+        panic!("canonical passive output");
+    };
+    assert!(generic.matches_whole(&appended.text));
+    let family = tau_proto::USER_COMMAND_OUTPUT_PAYLOAD_ENVELOPE;
+    let frame = family
+        .render_attributed(&[("publisher", "writer".to_owned())], "out done")
+        .expect("attributed command output");
+    let frame = family.with_time(frame, record.recorded_at);
     h.shutdown().expect("shutdown");
     wait_for_session_unlock(td.path(), "s1");
     rewrite_agent_records(td.path(), &agent_id, &records[..=cut]);
@@ -168,13 +180,18 @@ fn activating_context_append_replays_one_uncovered_wake() {
         })
         .collect();
     assert_eq!(prompts.len(), 1);
+    let items = prompts[0].context.flatten();
+    let mut outputs = items.iter().filter(|item| {
+        text_part(item)
+            .is_some_and(|text| family.matches_whole(text) || generic.matches_whole(text))
+    });
+    let output = outputs.next().expect("one command output after restart");
+    assert_eq!(text_part(output), Some(frame.as_str()));
     assert_eq!(
-        serde_json::to_string(&prompts[0].context)
-            .expect("context")
-            .matches("out done")
-            .count(),
-        1
+        output.authority(),
+        Some(tau_proto::ContextAuthority::ToolData)
     );
+    assert!(outputs.next().is_none());
     assert!(
         restored
             .derive_replay_message_wakes(agent_id.as_str())
@@ -853,6 +870,7 @@ fn extension_internal_prompt_submit_request_routes_as_internal_prompt() {
                 && prompt.message_class == tau_proto::PromptMessageClass::Internal
                 && prompt.submission_source
                     == tau_proto::PromptSubmissionSource::Extension {
+                        timer_fired: false,
                         name: tau_proto::ExtensionName::parse("utils-ext")
                             .expect("configured extension name"),
                     }
@@ -956,6 +974,7 @@ fn extension_internal_content_survives_publication_and_replay() {
             assert_eq!(
                 source,
                 &tau_proto::PromptSubmissionSource::Extension {
+                    timer_fired: true,
                     name: crate::test_extension_name("utils-ext"),
                 }
             );
@@ -1168,6 +1187,7 @@ fn queued_extension_internal_prompt_submit_request_preserves_ctx_id_when_steered
                 && steered.message_class == tau_proto::PromptMessageClass::Internal
                 && steered.submission_source
                     == tau_proto::PromptSubmissionSource::Extension {
+                        timer_fired: false,
                         name: tau_proto::ExtensionName::parse("utils-ext")
                             .expect("configured extension name"),
                     }

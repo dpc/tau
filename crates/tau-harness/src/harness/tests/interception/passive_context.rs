@@ -30,6 +30,7 @@ fn passive_context_publication_failures_are_not_execution_retries() {
         h.handle_extension_event_inner(
             &crate::test_connection_id("writer"),
             Event::ExtPassiveContextAppendRequest(tau_proto::ExtPassiveContextAppendRequest {
+                kind: tau_proto::PassiveContextKind::ExtensionOutput,
                 inference_activation: true,
                 session_id: h.session_runtime.current_session_id.clone(),
                 agent_id,
@@ -84,6 +85,7 @@ fn passive_context_canonical_output_is_immutable_and_harness_owned() {
     h.handle_extension_event_inner(
         &crate::test_connection_id("writer"),
         Event::ExtPassiveContextAppendRequest(tau_proto::ExtPassiveContextAppendRequest {
+            kind: tau_proto::PassiveContextKind::ExtensionOutput,
             inference_activation: false,
             session_id: h.session_runtime.current_session_id.clone(),
             agent_id: agent_id.clone(),
@@ -93,6 +95,7 @@ fn passive_context_canonical_output_is_immutable_and_harness_owned() {
     )
     .expect("request");
     let forged = Event::AgentPassiveContextAppended(tau_proto::AgentPassiveContextAppended {
+        kind: tau_proto::PassiveContextKind::ExtensionOutput,
         inference_activation: false,
         session_id: h.session_runtime.current_session_id.clone(),
         agent_id,

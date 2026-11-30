@@ -196,6 +196,7 @@ impl LockReceipts {
             if emit(
                 tx,
                 Event::ExtPassiveContextAppendRequest(tau_proto::ExtPassiveContextAppendRequest {
+                    kind: tau_proto::PassiveContextKind::DirectoryLockLost,
                     inference_activation: false,
                     session_id: ready.session_id.clone(),
                     agent_id: agent.clone(),

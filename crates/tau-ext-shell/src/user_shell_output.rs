@@ -86,6 +86,7 @@ impl UserShellOutput {
             let body = operator_shell_body(finished, agent_output, self.target.instance.as_str());
             output.send_wire_checked(HarnessInputMessage::emit_with_persist(
                 Event::ExtPassiveContextAppendRequest(tau_proto::ExtPassiveContextAppendRequest {
+                    kind: tau_proto::PassiveContextKind::UserCommandOutput,
                     inference_activation: true,
                     session_id: self.context.session_id.clone(),
                     agent_id,
@@ -181,9 +182,10 @@ pub(crate) fn bounded_operator_body(
 /// Count the same timestamp, source framing, and untrusted-close escaping as
 /// the recipient.
 fn projected_size(rendered: &str, publisher: &str) -> usize {
-    let family = tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE;
+    let rendered = tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE.escape_body(rendered);
+    let family = tau_proto::PassiveContextKind::UserCommandOutput.family();
     let frame = family
-        .render_attributed(&[("publisher", publisher.to_owned())], rendered)
+        .render_attributed(&[("publisher", publisher.to_owned())], &rendered)
         .expect("registered publisher");
     tau_proto::project_untrusted_context_text(
         &family.with_time(frame, tau_proto::UnixMicros::new(1)),

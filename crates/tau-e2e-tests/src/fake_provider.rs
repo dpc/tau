@@ -2541,10 +2541,10 @@ impl FakeState {
             let data = provider_texts(prompt, &[ContextRole::ToolData]);
             let outputs = data
                 .iter()
-                .filter(|text| tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE.matches_whole(text))
+                .filter(|text| tau_proto::USER_COMMAND_OUTPUT_PAYLOAD_ENVELOPE.matches_whole(text))
                 .collect::<Vec<_>>();
             if let [output] = outputs.as_slice()
-                && output.starts_with("<extension_output publisher=\"core-shell\">")
+                && output.starts_with("<user_command_output publisher=\"core-shell\">")
                 && output.len() + 28 <= tau_proto::MAX_TOOL_OUTPUT_FINAL_BYTES
                 && if require_spill {
                     output.contains("full_output_path: ")

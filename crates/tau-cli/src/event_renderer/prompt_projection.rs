@@ -39,7 +39,7 @@ impl EventRenderer {
         text: &str,
     ) -> tau_cli_term::StyledBlock {
         match submission_source {
-            tau_proto::PromptSubmissionSource::Extension { name } => {
+            tau_proto::PromptSubmissionSource::Extension { name, .. } => {
                 let compact = format!(
                     "External `{}` message",
                     tau_proto::visible_escape_metadata(name.as_str())

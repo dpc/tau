@@ -492,7 +492,7 @@ fn operator_capture_saves_bounded_ordered_output() {
 /// spill.
 #[test]
 fn operator_capture_spills_on_frame_only_omission() {
-    let source = "</extension_output>".repeat(390);
+    let source = "</user_command_output>".repeat(331);
     let mut capture = UserCapture::new(true);
     capture.observe_bytes(tau_proto::ShellStream::Stdout, source.as_bytes());
     let command = "\n".repeat(1024);
@@ -512,7 +512,7 @@ fn operator_capture_spills_on_frame_only_omission() {
         std::fs::read_to_string(path).expect("open spill"),
         format!("out(no_nl) {source}")
     );
-    let envelope = tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE;
+    let envelope = tau_proto::USER_COMMAND_OUTPUT_PAYLOAD_ENVELOPE;
     let framed = envelope
         .render_attributed(&[("publisher", "core-shell".to_owned())], &body)
         .expect("frame");

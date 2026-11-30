@@ -595,6 +595,7 @@ fn extension_prompt_steered_uses_message_marker() {
         self_compaction_terminal: None,
         inference_activation: false,
         submission_source: tau_proto::PromptSubmissionSource::Extension {
+            timer_fired: false,
             name: tau_proto::ExtensionName::parse("fixture").expect("valid extension name"),
         },
         agent_id: agent_id("engineer_abc12345"),
@@ -633,6 +634,7 @@ fn source_aware_internal_prompt_projection_and_toggle_are_exactly_once() {
     let (_term, handle, vt) = setup(100, 24);
     let mut renderer = marker_test_renderer(handle.clone());
     let extension = tau_proto::PromptSubmissionSource::Extension {
+        timer_fired: false,
         name: tau_proto::ExtensionName::parse("std-swarm").expect("valid extension name"),
     };
     let harness = tau_proto::PromptSubmissionSource::HarnessInternal;
@@ -818,6 +820,7 @@ fn semantic_internal_content_renders_literal_bodies_live_and_replayed() {
                 internal_kind: None,
                 originator: tau_proto::PromptOriginator::User,
                 submission_source: tau_proto::PromptSubmissionSource::Extension {
+                    timer_fired: false,
                     name: tau_proto::ExtensionName::parse("utils-ext").expect("extension name"),
                 },
                 display_name: None,
@@ -2623,6 +2626,7 @@ fn extension_steering_does_not_promote_matching_queued_user_prompt() {
         self_compaction_terminal: None,
         inference_activation: false,
         submission_source: tau_proto::PromptSubmissionSource::Extension {
+            timer_fired: false,
             name: tau_proto::ExtensionName::parse("fixture").expect("valid extension name"),
         },
         text: "queued extension collision".into(),
@@ -2653,6 +2657,7 @@ fn extension_steering_does_not_promote_matching_queued_user_prompt() {
 #[test]
 fn nonfront_queued_match_remains_a_message_without_consuming_the_front_prompt() {
     for submission_source in [tau_proto::PromptSubmissionSource::Extension {
+        timer_fired: false,
         name: tau_proto::ExtensionName::parse("fixture").expect("valid extension name"),
     }] {
         let (_term, handle, vt) = setup(80, 24);

@@ -8,6 +8,16 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.3 adds optional passive-context `kind` and extension prompt-source
+`timer_fired` metadata. A 29.2 extension can still decode the existing events;
+the new fields are ignorable and no closed semantic-span variant was added.
+An older passive producer gets the generic frame from a 29.3 harness. An older
+harness ignores the passive request kind and continues to use `extension_output`.
+New canonical passive facts still store the generic frame, so older harnesses can
+also replay those journals.
+An older interceptor that omits the new metadata in a replacement leaves the
+original occurrence intact.
+
 Protocol 29.2 and source SDK 0.48.0 add the transient, harness-authored
 `agent.attention_requested` event. Peers that advertise 29.2 or a later 29.x
 minor version can receive it. Delivery to older peers stays the same.

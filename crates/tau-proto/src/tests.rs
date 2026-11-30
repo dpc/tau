@@ -5,6 +5,39 @@ use ciborium::value as path_ciborium_value;
 
 use super::*;
 
+/// A 29.2 peer can decode the source of 29.3 timer facts without knowing
+/// which envelope a new harness uses to present them.
+#[test]
+fn timer_prompt_source_is_compatible_with_29_2() {
+    #[derive(Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+    #[serde(rename_all = "snake_case")]
+    enum LegacySource {
+        Extension { name: ExtensionName },
+    }
+
+    let name = ExtensionName::parse("std-utils").expect("publisher");
+    let current = PromptSubmissionSource::Extension {
+        name: name.clone(),
+        timer_fired: true,
+    };
+    let legacy = LegacySource::Extension { name: name.clone() };
+    let mut bytes = Vec::new();
+    ciborium::into_writer(&current, &mut bytes).expect("current source");
+    assert_eq!(
+        ciborium::from_reader::<LegacySource, _>(bytes.as_slice()).expect("legacy read"),
+        legacy
+    );
+    bytes.clear();
+    ciborium::into_writer(&legacy, &mut bytes).expect("legacy source");
+    assert_eq!(
+        ciborium::from_reader::<PromptSubmissionSource, _>(bytes.as_slice()).expect("current read"),
+        PromptSubmissionSource::Extension {
+            name,
+            timer_fired: false,
+        }
+    );
+}
+
 /// Older queue frames omit the retention bit; only an explicitly marked slot
 /// should survive the user-cancel queue cut.
 #[test]

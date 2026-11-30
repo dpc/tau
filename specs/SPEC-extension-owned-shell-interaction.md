@@ -71,9 +71,10 @@ requests one bounded, attributed append to the captured agent under
 opts the append into activation and owns the request even if the initiating UI
 disconnects. Observing UIs do not append.
 
-The agent view uses the `shell_command` native output limits, process headers,
-source-labeled `out`/`err` lines, and saved-output format. The complete attributed
-frame fits the final output allowance. The source-labeled spill is separate
+The agent view uses the `user_command_output` frame with the configured shell
+publisher. It uses the `shell_command` native output limits, process headers,
+source-labeled `out`/`err` lines, and saved-output format. The complete frame
+fits the final output allowance. The source-labeled spill is separate
 from the plain UI spill. `!` displays feedback without adding context or starting
 inference.
 

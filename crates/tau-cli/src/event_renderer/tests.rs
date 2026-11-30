@@ -4699,6 +4699,7 @@ fn external_facts_and_internal_notices_keep_literal_markdown() {
         renderer.submitted_message_fact_block(format!("External `bridge` message:\n{body}")),
         renderer.render_source_aware_prompt_block(
             &tau_proto::PromptSubmissionSource::Extension {
+                timer_fired: false,
                 name: tau_proto::ExtensionName::parse("bridge").expect("valid extension name"),
             },
             body,

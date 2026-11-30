@@ -623,6 +623,39 @@ pub const EXTENSION_OUTPUT_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope =
         carrier: PayloadEnvelopeCarrier::GenericUserText,
     };
 
+/// Output of a user-run command included in agent context.
+pub const USER_COMMAND_OUTPUT_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope =
+    RegisteredPayloadEnvelope {
+        name: "user_command_output",
+        opening: PayloadEnvelopeOpening::Attributed("<user_command_output "),
+        ordered_attributes: &["publisher"],
+        exact_close: "</user_command_output>",
+        visible_close: "&lt;/user_command_output&gt;",
+        carrier: PayloadEnvelopeCarrier::GenericUserText,
+    };
+
+/// A configured extension's report that an earlier directory update lock is
+/// gone.
+pub const DIRECTORY_LOCK_LOST_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope =
+    RegisteredPayloadEnvelope {
+        name: "directory_lock_lost",
+        opening: PayloadEnvelopeOpening::Attributed("<directory_lock_lost "),
+        ordered_attributes: &["publisher"],
+        exact_close: "</directory_lock_lost>",
+        visible_close: "&lt;/directory_lock_lost&gt;",
+        carrier: PayloadEnvelopeCarrier::GenericUserText,
+    };
+
+/// Prompt submitted when a configured extension's timer elapses.
+pub const TIMER_FIRED_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayloadEnvelope {
+    name: "timer_fired",
+    opening: PayloadEnvelopeOpening::Attributed("<timer_fired "),
+    ordered_attributes: &["publisher"],
+    exact_close: "</timer_fired>",
+    visible_close: "&lt;/timer_fired&gt;",
+    carrier: PayloadEnvelopeCarrier::GenericUserText,
+};
+
 /// Registered fieldless envelope for harness-authenticated asynchronous input.
 pub const TAU_INTERNAL_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayloadEnvelope {
     name: "tau_internal",
@@ -779,6 +812,9 @@ pub const AGENTS_MD_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayl
 pub const fn registered_payload_envelopes() -> &'static [RegisteredPayloadEnvelope] {
     &[
         EXTENSION_OUTPUT_PAYLOAD_ENVELOPE,
+        USER_COMMAND_OUTPUT_PAYLOAD_ENVELOPE,
+        DIRECTORY_LOCK_LOST_PAYLOAD_ENVELOPE,
+        TIMER_FIRED_PAYLOAD_ENVELOPE,
         DISCOVERY_PAYLOAD_ENVELOPE,
         SKILLS_PAYLOAD_ENVELOPE,
         WORKDIR_PAYLOAD_ENVELOPE,

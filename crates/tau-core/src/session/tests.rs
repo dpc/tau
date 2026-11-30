@@ -236,6 +236,7 @@ fn peer_review_occurrences_and_receipts_survive_hidden_branch_replay() {
 #[test]
 fn passive_context_operations_survive_cold_replay_without_activation() {
     let appended = tau_proto::AgentPassiveContextAppended {
+        kind: tau_proto::PassiveContextKind::ExtensionOutput,
         inference_activation: false,
         session_id: "s1".parse().expect("session"),
         agent_id: agent_id(),
@@ -276,6 +277,7 @@ fn passive_context_operations_survive_cold_replay_without_activation() {
 #[test]
 fn passive_context_retry_matches_previous_presentation() {
     let historical = tau_proto::AgentPassiveContextAppended {
+        kind: tau_proto::PassiveContextKind::ExtensionOutput,
         inference_activation: false,
         session_id: "s1".parse().expect("session"),
         agent_id: agent_id(),
@@ -294,6 +296,7 @@ fn passive_context_retry_matches_previous_presentation() {
         recorded_at: UnixMicros::new(1),
     };
     let mut retry = historical;
+    retry.kind = tau_proto::PassiveContextKind::DirectoryLockLost;
     retry.body_identity = Some(tau_proto::PassiveBodyIdentity::new(
         "x </extension_output>\n",
     ));

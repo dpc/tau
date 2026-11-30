@@ -1452,11 +1452,19 @@ fn protected_prompt_fields_were_modified(original: &Event, replacement: &Event) 
             Event::ExtPassiveContextAppendRequest(original),
             Event::ExtPassiveContextAppendRequest(replacement),
         ) => {
-            original.inference_activation != replacement.inference_activation
+            original.kind != replacement.kind
+                || original.inference_activation != replacement.inference_activation
                 || (original.inference_activation
                     && (original.agent_id != replacement.agent_id
                         || original.session_id != replacement.session_id
                         || original.operation_id != replacement.operation_id))
+        }
+        (
+            Event::ExtInternalPromptSubmitRequest(original),
+            Event::ExtInternalPromptSubmitRequest(replacement),
+        ) => {
+            let timer = Some(tau_proto::InternalPromptActivationKind::Timer);
+            (original.activation_kind == timer) != (replacement.activation_kind == timer)
         }
         (Event::AgentPromptSubmitted(original), Event::AgentPromptSubmitted(replacement)) => {
             original.agent_id != replacement.agent_id

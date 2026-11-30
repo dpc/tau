@@ -2345,12 +2345,24 @@ fn project_user_prompt_items(
                                 |kind| match (kind, submission_source) {
                                     (
                                         tau_proto::SemanticEnvelope::ExtensionOutput,
-                                        Some(tau_proto::PromptSubmissionSource::Extension { name }),
-                                    ) => kind.render_fields_at(
-                                        time,
-                                        &[("publisher", name.to_string())],
-                                        text,
-                                    ),
+                                        Some(tau_proto::PromptSubmissionSource::Extension {
+                                            name,
+                                            timer_fired,
+                                        }),
+                                    ) => {
+                                        let family = if *timer_fired {
+                                            tau_proto::TIMER_FIRED_PAYLOAD_ENVELOPE
+                                        } else {
+                                            kind.family()
+                                        };
+                                        let frame = family
+                                            .render_attributed(
+                                                &[("publisher", name.to_string())],
+                                                text,
+                                            )
+                                            .expect("registered publisher");
+                                        family.with_time(frame, time)
+                                    }
                                     _ => kind.render_at(time, text),
                                 },
                             ),

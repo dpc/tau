@@ -3790,9 +3790,12 @@ impl Harness {
             ));
             return Ok(());
         };
-        let mut prompt =
-            PendingPrompt::extension_content(request.content.clone(), extension_name.clone())
-                .with_ctx_id(request.ctx_id.clone());
+        let mut prompt = PendingPrompt::extension_content(
+            request.content.clone(),
+            extension_name.clone(),
+            request.activation_kind,
+        )
+        .with_ctx_id(request.ctx_id.clone());
         if request.activation_kind == Some(tau_proto::InternalPromptActivationKind::Timer) {
             prompt.source = path_crate_agent::PendingPromptSource::Timer;
         }

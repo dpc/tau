@@ -4430,19 +4430,10 @@ impl AgentTree {
                 // The journal retains the original idempotency bytes. Only the
                 // admitted projection gains time, so retries compare unchanged
                 // content.
-                let family =
-                    if tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE.matches_whole(&appended.text) {
-                        tau_proto::EXTENSION_OUTPUT_PAYLOAD_ENVELOPE
-                    } else {
-                        tau_proto::TAU_EXTENSION_OUTPUT_PAYLOAD_ENVELOPE
-                    };
                 self.record_context_entry(
                     parent,
                     Self::user_text_input_entry(
-                        family.with_time(
-                            appended.text.clone(),
-                            self.recorded_at_for_event(durable_event_seq),
-                        ),
+                        appended.context_text_at(self.recorded_at_for_event(durable_event_seq)),
                         &[],
                         None,
                         false,

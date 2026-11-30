@@ -652,13 +652,16 @@ impl PendingPrompt {
     pub(crate) fn extension_content(
         content: tau_proto::InternalPromptContent,
         name: tau_proto::ExtensionName,
+        activation_kind: Option<tau_proto::InternalPromptActivationKind>,
     ) -> Self {
         let mut prompt = Self::semantic(
             content.render(),
             tau_proto::SemanticEnvelope::ExtensionOutput,
         );
         prompt.trusted_internal_spans[0].authority = content.authority();
-        prompt.submission_source = tau_proto::PromptSubmissionSource::Extension { name };
+        let timer_fired = activation_kind == Some(tau_proto::InternalPromptActivationKind::Timer);
+        prompt.submission_source =
+            tau_proto::PromptSubmissionSource::Extension { name, timer_fired };
         prompt.internal_content = Some(content);
         prompt
     }

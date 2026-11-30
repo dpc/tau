@@ -37,6 +37,9 @@ pub enum PromptSubmissionSource {
     Extension {
         /// Authenticated extension instance name.
         name: ExtensionName,
+        /// Whether an elapsed timer triggered this submission.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        timer_fired: bool,
     },
     /// Harness-internal input.
     HarnessInternal,
