@@ -1339,6 +1339,23 @@ fn daemon_mode_renders_system_prompt_for_requested_role() {
     let td = TempDir::new().expect("tempdir");
     let sock = td.path().join("daemon.sock");
     let sp = td.path().join("state");
+    let config = sp.join("config");
+    std::fs::create_dir_all(&config).expect("config directory");
+    std::fs::write(
+        config.join("harness.yaml"),
+        r#"
+agents:
+  role_groups:
+    engineer:
+      roles:
+        engineer-senior:
+          prompt_fragments:
+            - name: example.role-marker
+              priority: 80
+              text: "Custom role marker: {{role.name}}."
+"#,
+    )
+    .expect("custom role configuration");
 
     let server = thread::spawn({
         let sock = sock.clone();
@@ -1355,7 +1372,7 @@ fn daemon_mode_renders_system_prompt_for_requested_role() {
 
     wait_for_socket(&sock);
 
-    let prompt = get_daemon_rendered_system_prompt(&sock, &session_id("s1"), "engineer")
+    let prompt = get_daemon_rendered_system_prompt(&sock, &session_id("s1"), "engineer-senior")
         .expect("render prompt");
     assert!(!prompt.contains("## Your mission"));
     assert!(prompt.starts_with("# Tau harness\n"));
@@ -1375,18 +1392,11 @@ fn daemon_mode_renders_system_prompt_for_requested_role() {
     );
     assert_eq!(
         prompt
-            .lines()
-            .filter(|line| *line == "## Best practices")
+            .matches("Custom role marker: engineer-senior.")
             .count(),
         1
     );
-    assert_eq!(
-        prompt
-            .lines()
-            .filter(|line| *line == "### Best practices")
-            .count(),
-        0
-    );
+    assert!(!prompt.contains("You are an expert software engineering agent."));
     assert!(!prompt.contains("Your agent id is"));
 
     server.join().expect("join").expect("daemon clean exit");

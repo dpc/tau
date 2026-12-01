@@ -1324,7 +1324,7 @@ fn build_system_prompt_renders_role_prompt_handlebars_context() {
     let skills = path_std_collections::HashMap::new();
     let fragments = vec![
         tau_proto::PromptFragment::new(
-            "engineer.instructions",
+            "example.role-context",
             tau_proto::PromptPriority::new(100),
             "ROLE {{role.name}} is working in {{#each agent_context.cwd}}{{#if @first}}{{value}}{{/if}}{{/each}}.",
         ),

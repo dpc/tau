@@ -446,10 +446,9 @@ fn provider_switch_dispatch_warns_once_and_sends_portable_history() {
     h.shutdown().expect("shutdown");
 }
 
-/// The built-in fragment follows the effective dispatch model, independent of
-/// account name and without carrying instructions across a same-agent switch.
+/// Custom model-aware fragments follow the effective model across switches.
 #[test]
-fn codex_gpt6_workflow_follows_effective_model_switches() {
+fn custom_prompt_fragment_follows_effective_model_switches() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path().join("state")).expect("start");
     let cid = ensure_test_user_agent(&mut h);
@@ -457,26 +456,52 @@ fn codex_gpt6_workflow_follows_effective_model_switches() {
     let original: ModelId = "test/model".into();
     let owner = h.provider_runtime.model_routes[&original].clone();
     let metadata = h.provider_runtime.model_info[&original].clone();
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("selected role")
+        .prompt_fragments
+        .push(tau_config::settings::RolePromptFragment {
+            name: "example.model-context".to_owned(),
+            priority: tau_proto::PromptPriority::new(90),
+            text: r#"{{#if (array_contains model.tags "example:backend")~}}
+{{#if (regex_match model.name "^example-model(-[0-9]+)?$")~}}
+Example model context.
+{{/if~}}
+{{/if~}}"#
+                .into(),
+        });
 
     let cases = [
-        ("arbitrary-account/gpt-6.2-astra", true, true),
-        ("codex/gpt-6.2-astra", false, false),
-        ("work-account/gpt-6-sol", true, true),
-        ("work-account/gpt-6.10-luna", true, true),
-        ("work-account/gpt-6.1-terra", true, true),
-        ("work-account/gpt-60-astra", true, false),
-        ("work-account/gpt-6.x-sol", true, false),
-        ("work-account/gpt-6.2-astra-experimental", true, false),
-        ("work-account/gpt-6.2-other", true, false),
-        ("work-account/gpt-5.6-luna", true, false),
-        ("arbitrary-account/gpt-6.2-astra", true, true),
+        (
+            "first-account/example-model-12",
+            Some("example:backend"),
+            true,
+        ),
+        ("second-account/example-model-12", None, false),
+        (
+            "second-account/example-model-preview",
+            Some("example:backend"),
+            false,
+        ),
+        (
+            "second-account/example-model",
+            Some("example:backend"),
+            true,
+        ),
+        ("miko/gpt-6.2-astra", Some("backend:codex"), false),
+        (
+            "first-account/example-model-12",
+            Some("example:backend"),
+            true,
+        ),
     ];
-    for (name, codex_backend, expected) in cases {
+    for (name, tag, expected) in cases {
         let model: ModelId = name.into();
         let mut info = metadata.clone();
         info.id = model.clone();
-        if codex_backend {
-            info.tags.push(tau_proto::ModelTag::new("backend:codex"));
+        if let Some(tag) = tag {
+            info.tags.push(tau_proto::ModelTag::new(tag));
         }
         h.provider_runtime.model_info.insert(model.clone(), info);
         h.provider_runtime
@@ -503,11 +528,18 @@ fn codex_gpt6_workflow_follows_effective_model_switches() {
         assert_eq!(
             prompt
                 .system_prompt
-                .matches("## Follow-through and verification")
+                .matches("Example model context.")
                 .count(),
             usize::from(expected),
             "{name}"
         );
+        if tag == Some("backend:codex") {
+            assert!(
+                !prompt
+                    .system_prompt
+                    .contains("## Follow-through and verification")
+            );
+        }
         h.handle_provider_response_finished(provider_text_response(
             &prompt.agent_prompt_id,
             prompt.agent_id,

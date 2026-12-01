@@ -87,18 +87,6 @@ agents:
   # including role-derived names written by older versions, remain authoritative.
   display_name_template: "{{#if task_name_present}}{{task_name}}{{/if}}"
   prompt_fragments:
-    - name: agent.codex-gpt6-workflow
-      priority: 90
-      text: |-
-        {{#if (array_contains model.tags "backend:codex")~}}
-        {{#if (regex_match model.name "^gpt-6([.][0-9]+)?-(astra|sol|terra|luna)$")~}}
-        ## Follow-through and verification
-
-        Finish authorized, reversible preparation and any independent work before escalating. If blocked, name the exact input, permission, or decision needed. Delegate independent work only when it saves time or improves quality. Run focused checks and all required verification. Once they pass, stop unless new changes, failures, or unresolved concerns justify more.
-        When delegating work or communicating with other agents make sure to include all the relevant context in detail. Pass on information fully and precisely. When relaying a request, preserve the user’s wording and distinguish your interpretation from what they said.
-        Write final answers so they stand alone for someone who missed progress updates. Replace internal shorthand with concrete names and enough context; do not add a recap unless useful.
-        {{/if~}}
-        {{/if~}}
     - name: agent.web-tools
       priority: 790
       text: |-
@@ -125,21 +113,6 @@ agents:
         {{/if~}}
   role_groups:
     engineer:
-      prompt_fragments:
-        - name: engineer.instructions
-          priority: 15
-          text: |-
-            You are an expert software engineering agent. You use good judgment and experience to build quality software, investigate and fix issues, and produce solid designs.
-
-            ## Best practices
-
-            You follow good engineering practices:
-
-            * do not take shortcuts,
-            * follow existing patterns of the project you're working on,
-            * always be honest,
-            * prefer straightforward and conservative solutions, as long as they are correct.
-
       roles:
         engineer-junior:
           order: 10

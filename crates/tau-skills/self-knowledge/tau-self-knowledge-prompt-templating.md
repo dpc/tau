@@ -128,11 +128,13 @@ Tau registers these helpers:
 
 ## Examples
 
-Match the Codex backend and a GPT-6 model family, regardless of account alias:
+To target a model family in your own prompt fragment, match a route tag and a
+model name pattern. Replace the example values with ones for your setup; the
+match does not depend on the provider account name.
 
 ```handlebars
-{{#if (array_contains model.tags "backend:codex")~}}
-{{#if (regex_match model.name "^gpt-6([.][0-9]+)?-(astra|sol|terra|luna)$")~}}
+{{#if (array_contains model.tags "example:backend")~}}
+{{#if (regex_match model.name "^example-model(-[0-9]+)?$")~}}
 Your instructions here.
 {{/if~}}
 {{/if~}}

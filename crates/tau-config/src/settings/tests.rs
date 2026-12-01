@@ -5899,28 +5899,15 @@ fn harness_built_in_roles_load_with_global_delegate_role_prompt() {
             .text
             .contains("## Available agent roles for `agent_start`")
     );
-    let engineer_instructions = engineer
-        .prompt_fragments
-        .iter()
-        .find(|fragment| fragment.name == "engineer.instructions")
-        .expect("engineer prompt fragment");
-    assert_eq!(engineer_instructions.priority, PromptPriority::new(15));
-    assert_eq!(
-        engineer_instructions
-            .text
-            .lines()
-            .filter(|line| *line == "## Best practices")
-            .count(),
-        1
-    );
-    assert_eq!(
-        engineer_instructions
-            .text
-            .lines()
-            .filter(|line| *line == "### Best practices")
-            .count(),
-        0
-    );
+    for role in ["engineer-junior", "engineer", "engineer-senior"] {
+        assert!(
+            s.roles[role]
+                .prompt_fragments
+                .iter()
+                .all(|fragment| fragment.name != "engineer.instructions"),
+            "{role} must not inherit the removed engineer guidance"
+        );
+    }
     assert!(!s.roles.contains_key("assistant"));
     let engineer_senior = &s.roles["engineer-senior"];
     assert_eq!(
