@@ -2,10 +2,10 @@
 
 use std::ops::Range;
 
-use unicode_segmentation::UnicodeSegmentation as _;
-
 use crate::style::{screen_grapheme_width, visit_styled_graphemes};
 use crate::{Span, Style, StyledText, display_width};
+
+mod column_stress;
 
 /// Delimiter markers and horizontal placement of one table column.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -106,8 +106,13 @@ impl StyledTable {
         {
             return None;
         }
-        let (baseline, candidate) =
-            table_widths(&self.rows, &self.delimiter_widths, &minima, budget)?;
+        let (baseline, candidate) = table_widths(
+            &self.rows,
+            &self.delimiter_widths,
+            &minima,
+            budget,
+            self.max_output_bytes,
+        )?;
         candidate
             .and_then(|widths| self.project_widths(&widths, preceding_width, reserved))
             .or_else(|| self.project_widths(&baseline, preceding_width, reserved))
@@ -231,28 +236,21 @@ impl StyledTable {
     }
 }
 
-/// Keeps intrinsic widths on fitting tables, otherwise tries one content-aware
-/// redistribution of the common-cap allocation.
+/// Keeps intrinsic widths on fitting tables, otherwise balances column stress
+/// and retains a common-cap allocation as a fallback.
 fn table_widths(
     rows: &[Vec<StyledText>],
     delimiter_widths: &[usize],
     minima: &[usize],
     budget: usize,
+    max_output_bytes: usize,
 ) -> Option<(Vec<usize>, Option<Vec<usize>>)> {
     let mut content_widths = minima.to_vec();
-    let measures = rows
-        .iter()
-        .map(|row| {
-            row.iter()
-                .zip(&mut content_widths)
-                .map(|(cell, maximum)| {
-                    let width = cell.char_count();
-                    *maximum = (*maximum).max(width);
-                    width
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
+    for row in rows {
+        for (cell, maximum) in row.iter().zip(&mut content_widths) {
+            *maximum = (*maximum).max(cell.char_count());
+        }
+    }
     let mut baseline = content_widths
         .iter()
         .zip(delimiter_widths)
@@ -266,96 +264,10 @@ fn table_widths(
     }
     shrink_widths(&mut baseline, minima, budget)?;
 
-    let (mut candidate, floors) =
-        content_width_candidate(&measures, content_widths, minima, &baseline);
-    shrink_widths(&mut candidate, &floors, budget)?;
-    let candidate = (candidate != baseline
-        && improves_height(rows, &measures, &baseline, &candidate))
-    .then_some(candidate);
+    let candidate =
+        column_stress::allocate(rows, &content_widths, minima, budget, max_output_bytes)
+            .filter(|widths| *widths != baseline);
     Some((baseline, candidate))
-}
-
-/// Reclaim space from cells that are not expected to set any row's height.
-/// Reserve one line of slack for word breaks when sizing those cells, and
-/// only redistribute spare width to columns with height-driving content.
-fn content_width_candidate(
-    measures: &[Vec<usize>],
-    mut content_widths: Vec<usize>,
-    minima: &[usize],
-    baseline: &[usize],
-) -> (Vec<usize>, Vec<usize>) {
-    let mut floors = minima.to_vec();
-    let mut drives_height = vec![false; baseline.len()];
-    for row in measures {
-        let height = row
-            .iter()
-            .zip(baseline)
-            .map(|(width, available)| width.div_ceil(*available))
-            .max()
-            .unwrap_or(0);
-        let target = height.saturating_sub(1).max(1);
-        for (index, width) in row.iter().enumerate() {
-            let baseline_width = baseline[index];
-            drives_height[index] |= 1 < height && width.div_ceil(baseline_width) == height;
-            floors[index] = floors[index].max(width.div_ceil(target).min(baseline_width));
-        }
-    }
-    for (index, drives_height) in drives_height.into_iter().enumerate() {
-        if drives_height {
-            floors[index] = baseline[index];
-        } else {
-            content_widths[index] = floors[index];
-        }
-    }
-    (content_widths, floors)
-}
-
-/// Check the estimate against real wrapping, without constructing styled rows.
-/// A shorter table wins; a narrower one may tie (e.g. excess delimiter
-/// padding).
-fn improves_height(
-    rows: &[Vec<StyledText>],
-    measures: &[Vec<usize>],
-    baseline: &[usize],
-    candidate: &[usize],
-) -> bool {
-    let mut scratch = String::new();
-    let mut graphemes = Vec::new();
-    let mut heights = [0, 0];
-    for (row, row_measures) in rows.iter().zip(measures) {
-        let mut row_heights = [1, 1];
-        for (index, (cell, &measure)) in row.iter().zip(row_measures).enumerate() {
-            let widths = [baseline[index], candidate[index]];
-            if measure <= widths[0].min(widths[1]) {
-                continue;
-            }
-            scratch.clear();
-            for span in cell.spans() {
-                scratch.push_str(&span.text);
-            }
-            graphemes.clear();
-            graphemes.extend(scratch.graphemes(true).map(|text| {
-                (
-                    (),
-                    screen_grapheme_width(text),
-                    text.chars().all(char::is_whitespace),
-                )
-            }));
-            for (height, width) in row_heights.iter_mut().zip(widths) {
-                let mut lines = 0;
-                if wrap_ranges(&graphemes, width, |_| lines += 1).is_none() {
-                    return false;
-                }
-                *height = (*height).max(lines);
-            }
-        }
-        for (total, height) in heights.iter_mut().zip(row_heights) {
-            *total += height;
-        }
-    }
-    heights[1] < heights[0]
-        || (heights[1] == heights[0]
-            && candidate.iter().sum::<usize>() < baseline.iter().sum::<usize>())
 }
 
 /// Shrinks widest columns to a common ceiling; ties shrink earlier columns

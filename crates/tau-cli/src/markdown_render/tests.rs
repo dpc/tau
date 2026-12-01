@@ -996,14 +996,23 @@ fn markdown_table_gives_prose_the_width_a_short_choice_column_does_not_need() {
         widths[0] <= 15 && widths[1] > 26 && widths[2] > 26,
         "{widths:?}"
     );
-    assert!(visible.contains("| Network share |"));
+    let choice_words = visible
+        .lines()
+        .filter_map(|line| line.split('|').nth(1))
+        .flat_map(str::split_whitespace)
+        .collect::<Vec<_>>();
+    assert!(
+        choice_words
+            .windows(2)
+            .any(|words| words == ["Network", "share"])
+    );
     assert!(
         visible
             .lines()
             .all(|line| tau_term_screen::display_width(line) <= width)
     );
     let rows = tau_term_screen::layout_block(&block, width);
-    assert!(rows.len() <= 16, "{visible}");
+    assert!(rows.len() < 19, "{visible}");
     assert_eq!(
         rows.iter()
             .flatten()

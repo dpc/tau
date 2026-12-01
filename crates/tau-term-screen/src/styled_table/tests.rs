@@ -79,24 +79,31 @@ fn constrained_grid_can_drop_excess_delimiter_padding() {
     );
 }
 
-/// Content-width estimates can miss the effect of word boundaries. Keep the
-/// common cap if redistributing width would make the rendered table taller.
+/// Two equally long cells at the common cap wrap to three lines each, but the
+/// unbroken token also incurs two splits. Give it room to eliminate a split.
 #[test]
-fn grid_rejects_an_estimate_that_wraps_to_more_lines() {
+fn grid_gives_unbroken_text_more_space_than_equally_long_words() {
     let mut table = table();
-    table.alignments.truncate(2);
-    table.delimiter_widths.truncate(2);
-    table.rows[0].truncate(2);
-    table.rows[1] = vec![
-        "directory directory directory directory directory".into(),
-        "x".repeat(61).into(),
+    table.alignments = vec![TableColumnAlignment::Left; 2];
+    table.delimiter_widths = vec![3; 2];
+    table.rows = vec![
+        vec!["Words".into(), "Token".into()],
+        vec![
+            "alpha bravo gamma delta".into(),
+            "abcdefghijklmnopqrstuvw".into(),
+        ],
     ];
-    let projected = text(&table.project(47, 0).expect("minimum grid fits"));
-    let lines = projected.lines().collect::<Vec<_>>();
-    assert_eq!(lines.len(), 6);
+    let projected = text(&table.project(29, 0).expect("minimum grid fits"));
     assert_eq!(
-        lines[0].match_indices('|').collect::<Vec<_>>(),
-        [(0, "|"), (23, "|"), (46, "|")]
+        projected,
+        concat!(
+            "| Words      | Token        |\n",
+            "| ---------- | ------------ |\n",
+            "| alpha      | abcdefghijkl |\n",
+            "| bravo      | mnopqrstuvw  |\n",
+            "| gamma      |              |\n",
+            "| delta      |              |\n",
+        )
     );
 }
 
@@ -111,25 +118,62 @@ fn grid_retries_common_cap_when_compact_layout_exceeds_byte_limit() {
         vec!["An example option".into(), "Value".into()],
         vec!["short".into(), "x".repeat(61).into()],
     ];
-    // The candidate retains three em spaces per row that the common cap
-    // replaces with a line break. Their extra bytes outweigh one saved line.
+    // The candidate retains 17 em spaces per row that the common cap replaces
+    // with a line break. Their extra bytes outweigh the saved lines.
     table.rows.extend(std::iter::repeat_n(
         vec![
-            "short".into(),
-            "x\u{2003}\u{2003}\u{2003}yyyyyyyyyyyyyyyy zzz".into(),
+            "a".into(),
+            format!("x{}{} zzz", "\u{2003}".repeat(17), "y".repeat(15)).into(),
         ],
         9,
     ));
     table.indents.resize(table.rows.len() + 1, String::new());
     let compact = text(&table.project(47, 0).expect("compact layout fits"));
-    assert_eq!(compact.lines().count(), 23);
-    assert_eq!(compact.matches('\u{2003}').count(), 27);
+    assert_eq!(compact.lines().count(), 18);
+    assert_eq!(compact.matches('\u{2003}').count(), 153);
 
     table.max_output_bytes = 24 * (47 + 1);
     let baseline = text(&table.project(47, 0).expect("common-cap layout fits"));
     assert_eq!(baseline.len(), table.max_output_bytes);
     assert_eq!(baseline.lines().count(), 24);
     assert!(!baseline.contains('\u{2003}'));
+}
+
+/// Very long tokens in a wide grid can exhaust the scoring allowance before all
+/// columns are allocated. The common cap still renders the entire table.
+#[test]
+fn grid_uses_common_cap_when_wrap_scoring_exhausts_work_allowance() {
+    let mut table = table();
+    table.alignments = vec![TableColumnAlignment::Left; 2];
+    table.delimiter_widths = vec![3; 2];
+    table.rows = vec![
+        vec!["First".into(), "Second".into()],
+        vec!["x".repeat(4000).into(), "y".repeat(2000).into()],
+    ];
+    table.max_output_bytes = 12_000;
+    let projected = text(&table.project(407, 0).expect("common-cap grid fits"));
+    assert!(projected.contains(&format!("| {} | {} |", "x".repeat(200), "y".repeat(200))));
+    assert_eq!(projected.matches('x').count(), 4000);
+    assert_eq!(projected.matches('y').count(), 2000);
+}
+
+/// A single grapheme can be wider than the three-column alignment minimum.
+/// Allocate it room even if the other column must wrap.
+#[test]
+fn grid_starts_at_widths_that_can_fit_indivisible_graphemes() {
+    let mut table = table();
+    table.alignments = vec![TableColumnAlignment::Left; 2];
+    table.delimiter_widths = vec![3; 2];
+    let conjunct = "\u{0915}\u{094d}\u{0915}\u{094d}\u{0915}\u{094d}\u{0915}";
+    assert_eq!(display_width(conjunct), 4);
+    table.rows = vec![
+        vec!["A".into(), "B".into()],
+        vec![conjunct.into(), "abcd".into()],
+    ];
+    assert!(table.project(13, 0).is_none());
+    let projected = text(&table.project(14, 0).expect("4/3 grid fits"));
+    assert!(projected.contains(&format!("| {conjunct} | abc |")));
+    assert!(projected.contains("|      | d   |"));
 }
 
 /// Exhaustive small cases compare the optimized common-cap allocator against

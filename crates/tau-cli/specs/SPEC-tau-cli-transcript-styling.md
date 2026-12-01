@@ -28,9 +28,9 @@ intentional table layout.
 Table bounds and alignment use terminal display columns, counting the visible
 link label with OSC 8 enabled and the label plus target otherwise. Tau keeps
 intrinsic column widths when the table fits. When space is tight, it tries to
-give more room to columns whose wrapped content drives row height. The delimiter
-row sets alignment for header and body cells: left (`---`/`:---`), right
-(`---:`), or center (`:---:`). For centered cells with an odd amount of spare
+give more room to columns whose cells wrap into more lines or split more words.
+The delimiter row sets alignment for header and body cells: left (`---`/`:---`),
+right (`---:`), or center (`:---:`). For centered cells with an odd amount of spare
 space, Tau puts less padding on the left. Tau keeps delimiter colons and wraps
 at word or grapheme boundaries without cutting non-whitespace cell content or
 losing styles or structured links. It replaces whitespace used as a wrap
