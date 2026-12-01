@@ -155,6 +155,13 @@ fn recorded_media_names_only_generated_files() {
             b"\0",
             format!("{BASENAME}.wav"),
         ),
+        (None, "audio/ogg", b"\0", format!("{BASENAME}.ogg")),
+        (
+            Some("utterance.ogg"),
+            "audio/ogg",
+            b"OggS\0",
+            "utterance.ogg".to_owned(),
+        ),
         (
             Some("notes"),
             "text/markdown",

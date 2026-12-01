@@ -32,13 +32,11 @@ fn label(content: Option<&InternalPromptContent>) -> Option<(&'static str, &str)
     let kind = match (attr("type"), attr("speaker_verification")) {
         (Some("fast-preview"), Some("unverified")) => "fast transcript",
         (Some("slow-accurate"), Some("unverified")) => "slow transcript",
-        (None, _) if BlobKey::parse(attr("recording_key")?).is_ok() => {
-            match attr("recording_status")? {
-                "ready" => "recording ready",
-                "unavailable" => "recording unavailable",
-                _ => return None,
-            }
-        }
+        (None, _) => match attr("recording_status")? {
+            "ready" if BlobKey::parse(attr("recording_key")?).is_ok() => "recording ready",
+            "unavailable" => "recording unavailable",
+            _ => return None,
+        },
         _ => return None,
     };
     Some((kind, id))

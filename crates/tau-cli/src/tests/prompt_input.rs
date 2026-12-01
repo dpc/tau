@@ -679,7 +679,7 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
     };
     send(
         &mut renderer,
-        "WAV body",
+        "Recording body",
         &[
             ("utterance_id", id),
             ("recording_status", "ready"),
@@ -706,6 +706,20 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
             ("private_fixture", "never show this attribute"),
         ],
     );
+    send(
+        &mut renderer,
+        "Unavailable body",
+        &[("utterance_id", id), ("recording_status", "unavailable")],
+    );
+    send(
+        &mut renderer,
+        "Invalid key body",
+        &[
+            ("utterance_id", id),
+            ("recording_status", "ready"),
+            ("recording_key", "not-a-blob-key"),
+        ],
+    );
     send(&mut renderer, "Unrelated body", &[("utterance_id", id)]);
     send(
         &mut renderer,
@@ -720,19 +734,32 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
     for verbose in [true, false] {
         sync(&handle);
         let transcript = visible_lines(&vt, 100).join("\n");
-        let labels = ["recording ready", "slow transcript", "fast transcript"];
+        let labels = [
+            "recording ready",
+            "slow transcript",
+            "fast transcript",
+            "recording unavailable",
+        ];
         let positions = labels.map(|label| {
             transcript
                 .find(&format!("External `voice-room` {label} [{id}]"))
                 .unwrap_or_else(|| panic!("missing {label} in {transcript}"))
         });
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(transcript.matches(id).count(), 3);
+        assert_eq!(transcript.matches(id).count(), 4);
         assert_eq!(
             transcript.matches("External `voice-room` message").count(),
-            2
+            3
         );
-        for body in ["WAV", "Final", "Preview", "Unrelated", "Malformed"] {
+        for body in [
+            "Recording",
+            "Final",
+            "Preview",
+            "Unavailable",
+            "Invalid key",
+            "Unrelated",
+            "Malformed",
+        ] {
             assert_eq!(transcript.contains(&format!("{body} body")), verbose);
         }
         assert!(!transcript.contains("never show this attribute"));

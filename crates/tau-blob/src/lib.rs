@@ -72,7 +72,7 @@ pub fn filename_extension(mime: &str) -> Option<&'static str> {
         "application/zstd" => "zst",
         "application/vnd.rar" => "rar",
         "audio/mpeg" => "mp3",
-        "application/ogg" => "ogg",
+        "application/ogg" | "audio/ogg" => "ogg",
         "audio/wav" => "wav",
         "video/avi" => "avi",
         "video/mp4" => "mp4",

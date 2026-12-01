@@ -777,6 +777,10 @@ fn export_blob_media_hints_preserve_explicit_claims_and_bound_them() {
         hints::export_mime(&invoke, Some("archive.ZST")),
         Some("application/zstd".into())
     );
+    assert_eq!(
+        hints::export_mime(&invoke, Some("utterance.ogg")),
+        Some("audio/ogg".into())
+    );
     assert_eq!(hints::export_mime(&invoke, Some("unknown.custom")), None);
     assert_eq!(hints::export_mime(&invoke, None), None);
     invoke.arguments = CborValue::Map(vec![text_entry("mime_type", "   ".into())]);
@@ -834,6 +838,7 @@ fn unnamed_imports_use_known_suffixes_without_rewriting_mime() {
     for (mime, bytes, extension) in [
         (Some("text/markdown"), b"# Heading".as_slice(), "md"),
         (Some("audio/wav"), b"\0", "wav"),
+        (Some("audio/ogg"), b"OggS\0", "ogg"),
         (None, b"legacy text", "txt"),
         (Some("application/custom"), b"\0", "bin"),
     ] {
