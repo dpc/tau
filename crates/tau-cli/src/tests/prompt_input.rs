@@ -688,6 +688,16 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
     );
     send(
         &mut renderer,
+        "Single body",
+        &[
+            ("utterance_id", id),
+            ("type", "utterance"),
+            ("speaker_verification", "unverified"),
+            ("speaker_status", "pending"),
+        ],
+    );
+    send(
+        &mut renderer,
         "Final body",
         &[
             ("utterance_id", id),
@@ -723,10 +733,24 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
     send(&mut renderer, "Unrelated body", &[("utterance_id", id)]);
     send(
         &mut renderer,
+        "Local microphone transcription (unverified speaker): Legacy body",
+        &[],
+    );
+    send(
+        &mut renderer,
+        "Unrecognized status body",
+        &[
+            ("utterance_id", id),
+            ("type", "utterance"),
+            ("speaker_verification", "verified"),
+        ],
+    );
+    send(
+        &mut renderer,
         "Malformed body",
         &[
             ("utterance_id", "bad\ntext"),
-            ("type", "fast-preview"),
+            ("type", "utterance"),
             ("speaker_verification", "unverified"),
         ],
     );
@@ -736,6 +760,7 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
         let transcript = visible_lines(&vt, 100).join("\n");
         let labels = [
             "recording ready",
+            "transcript",
             "slow transcript",
             "fast transcript",
             "recording unavailable",
@@ -746,18 +771,21 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
                 .unwrap_or_else(|| panic!("missing {label} in {transcript}"))
         });
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(transcript.matches(id).count(), 4);
+        assert_eq!(transcript.matches(id).count(), labels.len());
         assert_eq!(
             transcript.matches("External `voice-room` message").count(),
-            3
+            5
         );
         for body in [
             "Recording",
+            "Single",
             "Final",
             "Preview",
             "Unavailable",
             "Invalid key",
             "Unrelated",
+            "Legacy",
+            "Unrecognized status",
             "Malformed",
         ] {
             assert_eq!(transcript.contains(&format!("{body} body")), verbose);

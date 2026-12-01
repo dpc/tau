@@ -30,6 +30,7 @@ fn label(content: Option<&InternalPromptContent>) -> Option<(&'static str, &str)
     }
 
     let kind = match (attr("type"), attr("speaker_verification")) {
+        (Some("utterance"), Some("unverified")) => "transcript",
         (Some("fast-preview"), Some("unverified")) => "fast transcript",
         (Some("slow-accurate"), Some("unverified")) => "slow transcript",
         (None, _) => match attr("recording_status")? {
