@@ -194,22 +194,6 @@ fn deterministic_cli_message_one_way_and_final_response() -> Result<(), Box<dyn 
     Ok(())
 }
 
-/// Each command gets an isolated runtime root and no ambient provider
-/// credentials.
-fn cli(fixture: &DeterministicFixture) -> Command {
-    let mut command = Command::new(E2E_CLI);
-    command
-        .env_clear()
-        .envs(tau_test_support::llvm_profile_environment())
-        .env("HOME", fixture.root().join("home"))
-        .env("XDG_CONFIG_HOME", fixture.root().join("xdg-config"))
-        .env("XDG_STATE_HOME", fixture.root().join("xdg-state"))
-        .env("XDG_CACHE_HOME", fixture.root().join("xdg-cache"))
-        .env("XDG_RUNTIME_DIR", fixture.runtime_dir())
-        .env("LANG", "C.UTF-8");
-    command
-}
-
 /// Serialize requests behind a completed provider turn, not an arbitrary sleep.
 fn wait_for_idle(peer: &mut SocketPeer, agent: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut finished = false;

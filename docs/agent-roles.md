@@ -494,6 +494,13 @@ Ordinary workers may reuse either role without becoming main. No designation
 is required; old mainless sessions remain valid and resumable.
 
 Normal UI create/attach and bare peer input request one prompt-free main on demand.
+To request main at headless startup, set `create_main_on_serve: true` at the top
+level of the standard `harness.yaml`. The setting defaults to `false` and applies
+only to `tau serve`. After normal session discovery and restore, `tau serve`
+uses the same prompt-free resolver as UI attach and peer input. The resolver
+honors an existing main binding. Without one, it requires an enabled role with
+`main_priority` and does not fall back to an ordinary role.
+
 The harness binds its ID in session membership, preserving it across restart and
 configuration changes. Creation alone does not start inference. Ordinary unload
 cannot remove main, and the harness cannot replace it when unavailable. UI selection
@@ -513,11 +520,11 @@ direct worker delivery. See [agent messaging](agent-messaging.md).
 
 Remove `agents.default_role` and `inter_session.receiver` (including `role` and
 `auto_start`); these retired keys now fail unknown-field validation. Put
-`main_priority` on candidate roles instead. There is no role-pool or auto-start
-switch: main is optional and created on demand. Ordinary startup defaults to the
-effective main role, with role/group ordering as the mainless fallback. Use
-`--role` to override that default. Profiles can replace or
-clear role priorities; an existing bound main is never replaced by a new winner.
+`main_priority` on candidate roles instead. Main remains optional. The harness
+normally creates it on demand. Ordinary startup defaults to the effective main
+role, with role/group ordering as the mainless fallback. Use `--role` to
+override that default. Profiles can replace or clear role priorities without
+changing an existing main binding.
 The unshipped boolean `main` role field is not accepted.
 See [the migration handoff](main-agent-migration.md) for Nix-generated config
 and shared SDK updates.

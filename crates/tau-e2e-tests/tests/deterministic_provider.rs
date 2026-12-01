@@ -21,6 +21,8 @@ mod daemon_support;
 mod peer_review;
 #[path = "deterministic_provider/persistence_barrier.rs"]
 mod persistence_barrier;
+#[path = "deterministic_provider/serve_main.rs"]
+mod serve_main;
 #[path = "deterministic_provider/session_restore.rs"]
 mod session_restore;
 #[path = "deterministic_provider/standalone_compaction.rs"]

@@ -22,11 +22,13 @@ identity. Runtime unavailability of the winning role fails explicitly without
 falling back to another priority. Priorities select a role only for an unbound
 session; they do not change an existing canonical binding.
 
-The harness creates main on UI, peer, or explicit serve-bootstrap demand through
-prompt-free ordinary agent construction. Creating a session or designating a role
-must not start inference. Creation and session binding are separate durable facts; a crash
-may leave an unused unbound agent, but the harness must never infer main identity
-from that agent's existence. Concurrent live requests share the pending candidate.
+UI create/attach, bare peer input, opt-in `tau serve` startup, and explicit serve
+bootstrap share the main resolver when they request canonical main. The resolver
+uses ordinary agent construction without a prompt. Creating a session or
+designating a role must not start inference. Creation and session binding are
+separate durable facts; a crash may leave an unused unbound agent, but the
+harness must never infer main identity from that agent's existence. Concurrent
+live requests share the pending candidate.
 
 `SessionAgentLoaded.main` binds the canonical ID in session membership. That
 binding survives restart and configuration changes. Ordinary unload cannot
@@ -57,6 +59,14 @@ agents are eligible for selection.
 An explicit startup role starts ordinary work separately. Without one, the harness
 selects the effective main role for ordinary startup and developer previews.
 Mainless configurations retain ordered role fallback.
+
+The top-level `create_main_on_serve` setting in the standard `harness.yaml`
+defaults to `false` and applies only to `tau serve`. With the setting enabled,
+`tau serve` requests main through the shared prompt-free resolver after normal
+session discovery and restore. A persisted main binding takes precedence.
+Without one, the resolver requires an enabled role with `main_priority` and
+does not fall back to an ordinary role. The ready record keeps its existing
+meaning and may appear before the asynchronous main membership commit.
 
 Serve bootstrap targets canonical main when one is bound or configured, sharing
 the same lazy resolver as UI and peer demand. A conflicting explicit startup role

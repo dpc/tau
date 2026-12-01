@@ -212,6 +212,50 @@ pub(super) fn spawn_daemon(
     spawn_daemon_inner(fixture, socket, status, None)
 }
 
+/// Each CLI command gets isolated paths and no ambient credentials.
+pub(super) fn cli(fixture: &DeterministicFixture) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tau-e2e-cli"));
+    command
+        .env_clear()
+        .envs(tau_test_support::llvm_profile_environment())
+        .env("HOME", fixture.root().join("home"))
+        .env("XDG_CONFIG_HOME", fixture.root().join("xdg-config"))
+        .env("XDG_STATE_HOME", fixture.root().join("xdg-state"))
+        .env("XDG_CACHE_HOME", fixture.root().join("xdg-cache"))
+        .env("XDG_RUNTIME_DIR", fixture.runtime_dir())
+        .env("LANG", "C.UTF-8");
+    command
+}
+
+/// Runs the production foreground CLI path with the same bounded cleanup as
+/// other subprocess tests.
+pub(super) fn spawn_serve(
+    fixture: &DeterministicFixture,
+    socket: &Path,
+    session: &str,
+) -> Result<DaemonGuard, IoError> {
+    fixture.mark_daemon_started();
+    let stderr_path = fixture.root().join("serve.stderr");
+    let child = cli(fixture)
+        .current_dir(fixture.root())
+        .args(["serve", "--session", session, "--create-or-existing"])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(path_std_fs::File::create(&stderr_path)?)
+        .spawn()?;
+    Ok(DaemonGuard {
+        pidfd: open_pidfd(child.id())?,
+        pgid: path_nix_unistd::Pid::from_raw(
+            i32::try_from(child.id()).expect("child pid fits i32"),
+        ),
+        child: Some(child),
+        completed: false,
+        stderr_path,
+        socket_path: socket.to_path_buf(),
+    })
+}
+
 /// Spawns a deterministic daemon with an exact session id and client budget.
 pub(super) fn spawn_daemon_for_cli_unload(
     fixture: &DeterministicFixture,
@@ -453,6 +497,15 @@ pub(super) fn connect_ui_with_selectors(
     socket: &Path,
     extra: &[EventName],
 ) -> Result<SocketPeer, Box<dyn std::error::Error>> {
+    connect_session_ui(socket, extra, None)
+}
+
+/// Attach a passive UI to a daemon that requires an exact session claim.
+pub(super) fn connect_session_ui(
+    socket: &Path,
+    extra: &[EventName],
+    expected_session_id: Option<tau_proto::SessionId>,
+) -> Result<SocketPeer, Box<dyn std::error::Error>> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut peer = loop {
         match SocketPeer::connect(socket) {
@@ -471,7 +524,7 @@ pub(super) fn connect_ui_with_selectors(
         client_name: tau_proto::ExtensionName::parse("tau-e2e-daemon")
             .expect("test extension name must satisfy the identifier grammar"),
         client_kind: ClientKind::Ui,
-        expected_session_id: None,
+        expected_session_id,
         capabilities: Default::default(),
     }))?;
     let selectors = [

@@ -1139,6 +1139,8 @@ pub struct HarnessSettings {
     pub provider_aliases: crate::provider_aliases::ProviderAliases,
     /// Handlebars template used by the CLI to mint new session identifiers.
     pub session_id_template: String,
+    /// Whether `tau serve` requests a canonical main during startup.
+    pub create_main_on_serve: bool,
     /// Optional lifetime of inactive session state directories.
     pub session_retention: Option<RetentionDuration>,
     /// Optional inactivity period before the running session shuts down.
@@ -1240,6 +1242,9 @@ struct HarnessSettingsWire {
     timers: BTreeMap<String, tau_proto::timer_preset::TimerPreset>,
     /// Handlebars template for automatically generated session identifiers.
     session_id_template: String,
+    /// Opt-in promptless canonical main for foreground serve.
+    #[serde(default)]
+    create_main_on_serve: bool,
     /// Optional whole-session directory retention.
     session_retention: Option<RetentionDuration>,
     /// Optional runtime inactivity period before session shutdown.
@@ -1379,6 +1384,7 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             timers: wire.timers,
             provider_aliases: Default::default(),
             session_id_template: wire.session_id_template,
+            create_main_on_serve: wire.create_main_on_serve,
             session_retention: wire.session_retention,
             session_idle_shutdown: wire.session_idle_shutdown,
             agent_retention: wire.agent_retention,
