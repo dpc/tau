@@ -626,6 +626,121 @@ fn extension_prompt_steered_uses_message_marker() {
     assert!(!vt.screen_contains(100, "⬤ extension-steered prompt"));
 }
 
+#[test]
+fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = marker_test_renderer(handle.clone());
+    let id = "0123456789abcdef0123456789abcdef";
+    let send = |renderer: &mut crate::event_renderer::EventRenderer,
+                body: &str,
+                attrs: &[(&str, &str)]| {
+        let data = attrs.iter().fold(
+            tau_proto::ContextMessage::builder(body),
+            |msg, &(key, value)| {
+                msg.custom_attribute(key, value)
+                    .expect("valid observation attribute")
+            },
+        );
+        let internal_content = Some(tau_proto::InternalPromptContent::Data(data));
+        let submission_source = tau_proto::PromptSubmissionSource::Extension {
+            timer_fired: false,
+            name: tau_proto::ExtensionName::parse("voice-room").expect("valid extension name"),
+        };
+        if body == "WAV body" {
+            renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+                internal_content,
+                delayed: false,
+                inference_activation: false,
+                submission_source,
+                agent_id: agent_id("engineer_abc12345"),
+                text: "model framing".to_owned(),
+                trusted_internal_spans: Vec::new(),
+                message_class: tau_proto::PromptMessageClass::Internal,
+                internal_kind: None,
+                originator: tau_proto::PromptOriginator::User,
+                display_name: None,
+                ctx_id: None,
+            }));
+        } else {
+            renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+                internal_content,
+                delayed: false,
+                self_compaction_terminal: None,
+                inference_activation: false,
+                submission_source,
+                agent_id: agent_id("engineer_abc12345"),
+                text: "model framing".to_owned(),
+                trusted_internal_spans: Vec::new(),
+                message_class: tau_proto::PromptMessageClass::Internal,
+                internal_kind: None,
+                ctx_id: None,
+            }));
+        }
+    };
+    send(
+        &mut renderer,
+        "WAV body",
+        &[
+            ("utterance_id", id),
+            ("recording_status", "ready"),
+            ("recording_key", "0123456789abcdef01234567"),
+        ],
+    );
+    send(
+        &mut renderer,
+        "Final body",
+        &[
+            ("utterance_id", id),
+            ("type", "slow-accurate"),
+            ("speaker_verification", "unverified"),
+            ("recording_status", "unavailable"),
+        ],
+    );
+    send(
+        &mut renderer,
+        "Preview body",
+        &[
+            ("utterance_id", id),
+            ("type", "fast-preview"),
+            ("speaker_verification", "unverified"),
+            ("private_fixture", "never show this attribute"),
+        ],
+    );
+    send(&mut renderer, "Unrelated body", &[("utterance_id", id)]);
+    send(
+        &mut renderer,
+        "Malformed body",
+        &[
+            ("utterance_id", "bad\ntext"),
+            ("type", "fast-preview"),
+            ("speaker_verification", "unverified"),
+        ],
+    );
+
+    for verbose in [true, false] {
+        sync(&handle);
+        let transcript = visible_lines(&vt, 100).join("\n");
+        let labels = ["recording ready", "slow transcript", "fast transcript"];
+        let positions = labels.map(|label| {
+            transcript
+                .find(&format!("External `voice-room` {label} [{id}]"))
+                .unwrap_or_else(|| panic!("missing {label} in {transcript}"))
+        });
+        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(transcript.matches(id).count(), 3);
+        assert_eq!(
+            transcript.matches("External `voice-room` message").count(),
+            2
+        );
+        for body in ["WAV", "Final", "Preview", "Unrelated", "Malformed"] {
+            assert_eq!(transcript.contains(&format!("{body} body")), verbose);
+        }
+        assert!(!transcript.contains("never show this attribute"));
+        assert!(!transcript.contains("model framing"));
+        renderer.toggle_verbose_mode();
+    }
+}
+
 /// Internal prompt facts use authenticated source rather than payload class:
 /// extensions are always attributed messages, while typed harness prompts
 /// reproject in place through the default-off diagnostic toggle.

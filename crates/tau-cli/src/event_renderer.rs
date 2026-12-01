@@ -6925,10 +6925,7 @@ impl EventRenderer {
                     .filter(|_| message_class.is_internal())
                     .map(|content| content.ui_body().as_str())
                     .unwrap_or(text);
-                let compact = format!(
-                    "External `{}` message",
-                    tau_proto::visible_escape_metadata(name.as_str())
-                );
+                let compact = avatar_utterance::extension_header(name, content);
                 let verbose = format!("{compact}:\n{text}");
                 self.print_external_message("extension-prompt", compact, verbose, None);
                 true
@@ -9967,6 +9964,7 @@ impl EventRenderer {
 mod agent_message_block;
 mod agent_status;
 mod attach_presentation;
+mod avatar_utterance;
 mod compaction_presentation;
 mod completed_prompt_ids;
 mod effort_completion;
