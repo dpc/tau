@@ -769,6 +769,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
     use std::process::ExitCode;
 
     use clap::{CommandFactory, FromArgMatches};
+    use tau_config::paths::{Directory, HARNESS_CONFIG_FILE_ENV, environment_path};
 
     let run = || -> Result<(), CliError> {
         let role_cli_overrides = parse_role_cli_overrides(std::env::args_os());
@@ -852,18 +853,48 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             })
         );
         let consumes_harness_settings = consumes_harness_settings(&command);
-        if harness.harness_config_file.is_some()
-            && (!consumes_harness_settings || dump_initial_prompt)
-        {
+        // Provider maintenance loads settings to resolve instance names and
+        // named secrets, without starting or validating a live harness.
+        let provider_maintenance = matches!(
+            &command,
+            DispatchCommand::Other(cli::Command::Provider { .. })
+        );
+        let supports_file =
+            (consumes_harness_settings && !dump_initial_prompt) || provider_maintenance;
+        if harness.harness_config_file.is_some() && !supports_file {
             return Err(CliError::Participant(
                 "--harness-config-file cannot be used with this command".to_owned(),
             ));
         }
-        let harness_config_file = harness
-            .harness_config_file
-            .as_ref()
-            .map(std::path::absolute)
-            .transpose()?;
+        if harness.harness_config_file.is_some() && profile_was_explicitly_selected {
+            return Err(CliError::Participant(
+                "--harness-config-file cannot be used with --profile".to_owned(),
+            ));
+        }
+        let config_file = harness.harness_config_file.clone().or_else(|| {
+            // Attach loads no harness YAML on entry, but its interactive
+            // provider authentication can later consult this source explicitly.
+            if (supports_file || attaching)
+                && harness.harness_config_dir.is_none()
+                && !profile_was_explicitly_selected
+            {
+                environment_path(HARNESS_CONFIG_FILE_ENV)
+            } else {
+                None
+            }
+        });
+        tau_config::paths::initialize(
+            |directory| match directory {
+                Directory::Config => harness.harness_config_dir.clone(),
+                Directory::State => harness.harness_state_dir.clone(),
+                Directory::Cache => harness.harness_cache_dir.clone(),
+                Directory::Runtime => harness.harness_runtime_dir.clone(),
+            },
+            config_file,
+        )?;
+        let harness_config_file = supports_file
+            .then(tau_config::paths::harness_config_file)
+            .flatten();
         if rejects_model_reference_alias_inputs(&command) || direct_harness_component {
             reject_model_reference_alias_inputs(
                 ModelReferenceAliasInputPresence {
@@ -1189,6 +1220,8 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     },
             }) => {
                 reject_harness_config_overrides(&harness_config_overrides, "session show")?;
+                let sessions_dir =
+                    sessions_dir.unwrap_or_else(tau_session_inspect::default_sessions_dir);
                 for line in tau_session_inspect::session_lines(sessions_dir, &session_id)? {
                     println!("{line}");
                 }
@@ -1203,6 +1236,8 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     },
             }) => {
                 reject_harness_config_overrides(&harness_config_overrides, "session stats")?;
+                let sessions_dir =
+                    sessions_dir.unwrap_or_else(tau_session_inspect::default_sessions_dir);
                 let stats = tau_session_inspect::read_session_stats(&sessions_dir, &session)?
                     .ok_or_else(|| {
                         CliError::Participant(format!("session `{session}` not found"))
@@ -1242,7 +1277,10 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     }),
             }) => {
                 reject_harness_config_overrides(&harness_config_overrides, "agent export chat")?;
-                let chat = tau_session_inspect::load_agent_chat(&args.agents_dir, &args.agent_id)?;
+                let agents_dir = args
+                    .agents_dir
+                    .unwrap_or_else(tau_session_inspect::default_agents_dir);
+                let chat = tau_session_inspect::load_agent_chat(&agents_dir, &args.agent_id)?;
                 let output = if args.toons {
                     chat.to_toon()?
                 } else {
@@ -1286,7 +1324,9 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 };
                 validate_agent_trace_mode(args.format, args.mode)?;
                 let mut output = tau_session_inspect::prepare_agent_trace(
-                    &args.agents_dir,
+                    &args
+                        .agents_dir
+                        .unwrap_or_else(tau_session_inspect::default_agents_dir),
                     &args.agent_id,
                     if args.include_descendants {
                         tau_session_inspect::DescendantSelection::Include
@@ -1531,7 +1571,9 @@ fn run_cache_report(
     scope: tau_session_inspect::CacheScope,
 ) -> Result<(), CliError> {
     let options = tau_session_inspect::CacheOptions {
-        state_dir: args.state_dir,
+        state_dir: args
+            .state_dir
+            .unwrap_or_else(tau_session_inspect::default_state_dir),
         scope,
         prompt: args.prompt,
         selection: tau_session_inspect::CacheSelection {

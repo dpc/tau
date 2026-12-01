@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use provider_access::prepare_provider_access;
+use tau_config::paths::{Directory, HARNESS_CONFIG_FILE_ENV};
 use tau_config::settings::TauDirs;
 
 use crate::CliError;
@@ -304,15 +305,23 @@ impl TmuxEnvironment {
                 }
             }
         }
+        let isolated_keys = Directory::ALL
+            .map(Directory::env)
+            .into_iter()
+            .chain([HARNESS_CONFIG_FILE_ENV])
+            .map(|key| format!("-u {key}"))
+            .collect::<Vec<_>>()
+            .join(" ");
         Ok([
             format!("cd {}", shell_quote_path(&self.workdir)),
             format!(
-                "HOME={} XDG_CONFIG_HOME={} XDG_STATE_HOME={} XDG_RUNTIME_DIR={} {} \
+                "env {isolated_keys} HOME={} XDG_CONFIG_HOME={} XDG_STATE_HOME={} XDG_CACHE_HOME={} XDG_RUNTIME_DIR={} {} \
                  --disable-extensions-all --enable-extension core-shell{} \
                  --harness-config={}",
                 shell_quote_path(&self.home),
                 shell_quote_path(&self.config),
                 shell_quote_path(&self.state),
+                shell_quote_path(&self.home.join(".cache")),
                 shell_quote_path(&self.runtime),
                 shell_quote_path(tau_bin),
                 provider_extension_args,

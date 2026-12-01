@@ -2,9 +2,9 @@
 
 #![cfg(target_os = "linux")]
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -55,6 +55,11 @@ fn spawn_session(root: &Path, session_id: &str) -> Child {
 /// Waits until session discovery reports one exact identifier while proving
 /// that its foreground server remains alive during startup.
 fn wait_for_session(root: &Path, expected: &str, child: &mut Child) {
+    wait_for_session_using(|| command(root), expected, child);
+}
+
+/// Waits for discovery through the same runtime selection as the server.
+fn wait_for_session_using(command: impl Fn() -> Command, expected: &str, child: &mut Child) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert_eq!(
@@ -62,7 +67,7 @@ fn wait_for_session(root: &Path, expected: &str, child: &mut Child) {
             None,
             "session server exited before becoming discoverable"
         );
-        let output = command(root)
+        let output = command()
             .args(["session", "list"])
             .output()
             .expect("list sessions");
@@ -77,6 +82,85 @@ fn wait_for_session(root: &Path, expected: &str, child: &mut Child) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Root selectors work across creation, discovery, state-only inspection, and
+/// strict restart, without changing HOME or XDG bases.
+#[test]
+fn custom_state_and_runtime_roots_survive_strict_restart() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let runtime_parent = support::bounded_runtime_tempdir();
+    let runtime = runtime_parent.path().join("r");
+    let work = root.path().join("work");
+    let session = "custom-roots";
+    let selected = || {
+        let mut cmd = command(root.path());
+        cmd.env("TAU_HARNESS_RUNTIME_DIR", &runtime)
+            .env("TAU_HARNESS_STATE_DIR", "durable");
+        cmd
+    };
+    let mut initial = command(root.path());
+    initial
+        .env("TAU_HARNESS_RUNTIME_DIR", "wrong-runtime")
+        .env("TAU_HARNESS_STATE_DIR", "wrong-state")
+        .arg("--harness-runtime-dir")
+        .arg(&runtime)
+        .args(["--harness-state-dir", "durable"]);
+    for (mut cmd, mode) in [(initial, "--create"), (selected(), "--existing")] {
+        let mut child = cmd
+            .args(["serve", "--session", session, mode])
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("start Tau under selected roots");
+        wait_for_session_using(selected, session, &mut child);
+        let output = selected()
+            .args(["session", "kill", session])
+            .output()
+            .expect("kill through selected runtime");
+        assert!(output.status.success(), "{:?}", output.stderr);
+        wait_for_success(&mut child);
+        let output = selected()
+            .env("TAU_HARNESS_CONFIG_FILE", "missing-config.yaml")
+            .args(["session", "stats", "--session", session])
+            .output()
+            .expect("inspect selected durable state");
+        assert!(output.status.success(), "{:?}", output.stderr);
+    }
+    assert!(work.join("durable/sessions").is_dir());
+    assert!(!work.join("wrong-state").exists());
+    assert!(!work.join("wrong-runtime").exists());
+    assert!(!root.path().join(".state/tau").exists());
+}
+
+/// An explicitly selected root may be an unrelated directory. Never chmod it.
+#[test]
+fn explicit_runtime_root_rejects_public_directory_without_modifying_it() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let runtime = support::bounded_runtime_tempdir();
+    std::fs::set_permissions(runtime.path(), Permissions::from_mode(0o755))
+        .expect("fixture permissions");
+    let output = command(root.path())
+        .arg("--harness-runtime-dir")
+        .arg(runtime.path())
+        .args(["serve", "--session", "bad-runtime", "--create"])
+        .output()
+        .expect("reject nonprivate runtime root");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("must have mode 0700"),
+        "{stderr}"
+    );
+    assert_eq!(
+        runtime
+            .path()
+            .metadata()
+            .expect("runtime metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    assert!(!runtime.path().join("harnesses").exists());
 }
 
 /// Waits boundedly for a server's graceful successful exit.

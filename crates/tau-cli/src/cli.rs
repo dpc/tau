@@ -2,9 +2,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tau_proto::SessionId;
-use tau_session_inspect::{
-    default_agents_dir, default_session_id, default_sessions_dir, default_state_dir,
-};
+use tau_session_inspect::default_session_id;
 
 #[cfg(test)]
 mod tests;
@@ -47,9 +45,30 @@ pub struct HarnessArgs {
     pub profile: Option<String>,
 
     /// Use one harness YAML file over built-ins, skipping discovery and
-    /// profiles. Relative paths are resolved from the invocation directory.
-    #[arg(long, value_name = "PATH", conflicts_with = "profile")]
+    /// profiles. Otherwise uses TAU_HARNESS_CONFIG_FILE, if set.
+    #[arg(long, global = true, value_name = "PATH")]
     pub harness_config_file: Option<PathBuf>,
+
+    /// Use this directory for layered Tau configuration instead of
+    /// TAU_HARNESS_CONFIG_DIR or the default XDG config location.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub harness_config_dir: Option<PathBuf>,
+
+    /// Use this directory for durable Tau state instead of
+    /// TAU_HARNESS_STATE_DIR or the default XDG state location.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub harness_state_dir: Option<PathBuf>,
+
+    /// Use this directory for Tau caches instead of TAU_HARNESS_CACHE_DIR or
+    /// the default XDG cache location.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub harness_cache_dir: Option<PathBuf>,
+
+    /// Use this directory for live harness discovery and sockets instead of
+    /// TAU_HARNESS_RUNTIME_DIR or the default runtime location.
+    /// An existing directory must be owned by you and have mode 0700.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub harness_runtime_dir: Option<PathBuf>,
 
     /// Override one harness config key after all config files are loaded.
     #[arg(
@@ -323,8 +342,8 @@ pub enum SessionCommand {
         session_id: tau_proto::SessionId,
 
         /// Path to per-session storage root (`<state-dir>/sessions/`)
-        #[arg(long, default_value_os_t = default_sessions_dir())]
-        sessions_dir: PathBuf,
+        #[arg(long)]
+        sessions_dir: Option<PathBuf>,
     },
 
     /// Print exact durable activity accounting for one session as TOON.
@@ -334,8 +353,8 @@ pub enum SessionCommand {
         session: tau_proto::SessionId,
 
         /// Path to per-session storage root (`<state-dir>/sessions/`).
-        #[arg(long, default_value_os_t = default_sessions_dir())]
-        sessions_dir: PathBuf,
+        #[arg(long)]
+        sessions_dir: Option<PathBuf>,
     },
 }
 
@@ -409,8 +428,8 @@ pub struct AgentExportChatArgs {
     #[arg(long, conflicts_with = "toons")]
     pub markdown: bool,
     /// Durable agent journal root.
-    #[arg(long, default_value_os_t = default_agents_dir())]
-    pub agents_dir: PathBuf,
+    #[arg(long)]
+    pub agents_dir: Option<PathBuf>,
 }
 
 /// Offline cache report options shared by agent and session scopes.
@@ -452,8 +471,8 @@ pub struct CacheArgs {
     #[arg(long, value_enum, default_value_t)]
     pub view: CacheView,
     /// Existing Tau state root; inspection never creates it.
-    #[arg(long, default_value_os_t = tau_session_inspect::default_state_dir())]
-    pub state_dir: PathBuf,
+    #[arg(long)]
+    pub state_dir: Option<PathBuf>,
     /// Inclusive compressed byte limit per capture.
     #[arg(long, default_value_t = 16 * 1024 * 1024)]
     pub max_compressed_bytes: u64,
@@ -598,8 +617,8 @@ pub struct AgentTraceArgs {
     pub mode: AgentTraceMode,
 
     /// Durable agent journal root.
-    #[arg(long, default_value_os_t = default_agents_dir())]
-    pub agents_dir: PathBuf,
+    #[arg(long)]
+    pub agents_dir: Option<PathBuf>,
 }
 
 /// Machine-readable agent trace export format.
@@ -778,8 +797,8 @@ pub enum PapercutCommand {
         markdown: bool,
 
         /// Tau state directory containing the standard reporter's records.
-        #[arg(long, default_value_os_t = default_state_dir())]
-        state_dir: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
     },
 
     /// Archive the reviewed snapshot if it is still active.
@@ -789,8 +808,8 @@ pub enum PapercutCommand {
         expected_generation: String,
 
         /// Tau state directory containing the standard reporter's records.
-        #[arg(long, default_value_os_t = default_state_dir())]
-        state_dir: PathBuf,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
     },
 }
 

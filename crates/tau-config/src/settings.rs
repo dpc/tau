@@ -22,6 +22,7 @@ use tau_proto::{
 };
 
 use crate::inter_session_policy::InterSessionPolicy;
+use crate::paths::Directory;
 use crate::web_tools::*;
 
 // ---------------------------------------------------------------------------
@@ -4174,18 +4175,22 @@ impl From<config::ConfigError> for SettingsError {
     }
 }
 
-/// Returns the default tau config directory (`~/.config/tau`).
+/// Returns the selected Tau config directory (default `~/.config/tau`).
 #[must_use]
 pub fn config_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("tau"))
+    Directory::Config
+        .override_path()
+        .or_else(|| dirs::config_dir().map(|dir| dir.join("tau")))
 }
 
-/// Returns the default tau state directory (`~/.local/state/tau`).
+/// Returns the selected Tau state directory (default `~/.local/state/tau`).
 #[must_use]
 pub fn state_dir() -> Option<PathBuf> {
-    dirs::state_dir()
-        .or_else(dirs::data_local_dir)
-        .map(|d| d.join("tau"))
+    Directory::State.override_path().or_else(|| {
+        dirs::state_dir()
+            .or_else(dirs::data_local_dir)
+            .map(|dir| dir.join("tau"))
+    })
 }
 
 /// Returns the per-session storage root inside `state_dir`. Each
@@ -4401,13 +4406,23 @@ pub fn load_testing_settings(dirs: &TauDirs) -> Result<Option<TestingSettings>, 
     Ok(Some(settings))
 }
 
-/// Loads a configured fallback profile, if any, over `harness.yaml` and
-/// `harness.d/*.yaml` overrides.
+/// Loads the selected harness file, or discovers `harness.yaml`, drop-ins,
+/// and a configured fallback profile under the selected config root.
 pub fn load_harness_settings() -> Result<HarnessSettings, SettingsError> {
-    load_harness_settings_in(&TauDirs::default())
+    let dirs = TauDirs::default();
+    match crate::paths::harness_config_file() {
+        Some(path) => load_harness_settings_with_source_and_cli_overrides_in(
+            &dirs,
+            HarnessConfigSource::File(&path),
+            &[],
+            &[],
+        ),
+        None => load_harness_settings_in(&dirs),
+    }
 }
 
-/// Like [`load_harness_settings`] but reads from an explicit directory layout.
+/// Discovers harness configuration and any fallback profile in an explicit
+/// layout.
 pub fn load_harness_settings_in(dirs: &TauDirs) -> Result<HarnessSettings, SettingsError> {
     load_harness_settings_with_cli_overrides_in(dirs, &[], &[])
 }

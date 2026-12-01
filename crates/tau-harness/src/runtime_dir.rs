@@ -8,11 +8,12 @@
 #[cfg(test)]
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::fs::{File, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{
-    FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+    DirBuilderExt as _, FileTypeExt as _, MetadataExt as _, OpenOptionsExt as _,
+    PermissionsExt as _,
 };
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -25,6 +26,7 @@ use std::{error, fmt};
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use tau_config::inter_session_policy::InterSessionPolicy;
+use tau_config::paths::Directory;
 
 #[cfg(test)]
 mod tests;
@@ -462,12 +464,24 @@ impl Drop for SessionClaim {
 /// Returns the effective Tau runtime root for the calling thread.
 #[must_use]
 pub fn root_runtime_dir() -> PathBuf {
+    runtime_root_selection().0
+}
+
+/// Returns the runtime root and whether the caller named that directory itself
+/// rather than asking Tau to reserve its usual private child directory.
+fn runtime_root_selection() -> (PathBuf, bool) {
     if let Some(dir) = runtime_dir_override() {
-        return dir.join("tau");
+        return (dir.join("tau"), false);
     }
-    dirs::runtime_dir()
-        .map(|dir| dir.join("tau"))
-        .unwrap_or_else(|| PathBuf::from(format!("/tmp/tau-{}", current_euid())))
+    if let Some(dir) = Directory::Runtime.override_path() {
+        return (dir, true);
+    }
+    (
+        dirs::runtime_dir()
+            .map(|dir| dir.join("tau"))
+            .unwrap_or_else(|| PathBuf::from(format!("/tmp/tau-{}", current_euid()))),
+        false,
+    )
 }
 
 fn runtime_dir_override() -> Option<PathBuf> {
@@ -520,12 +534,12 @@ fn sockets_dir() -> PathBuf {
 
 /// Creates and validates the private runtime directory hierarchy.
 pub(crate) fn prepare_harnesses_dir() -> io::Result<PathBuf> {
-    let root = root_runtime_dir();
-    ensure_private_runtime_dir(&root)?;
+    let (root, explicit) = runtime_root_selection();
+    ensure_private_runtime_dir(&root, explicit)?;
     let harnesses = root.join(HARNESSES_DIR);
-    ensure_private_runtime_dir(&harnesses)?;
-    ensure_private_runtime_dir(&harnesses.join(CLAIMS_DIR))?;
-    ensure_private_runtime_dir(&harnesses.join(SOCKETS_DIR))?;
+    ensure_private_runtime_dir(&harnesses, false)?;
+    ensure_private_runtime_dir(&harnesses.join(CLAIMS_DIR), false)?;
+    ensure_private_runtime_dir(&harnesses.join(SOCKETS_DIR), false)?;
     std::fs::canonicalize(&harnesses).map_err(|source| {
         runtime_path_io_error("canonicalize runtime directory", &harnesses, source)
     })
@@ -2047,8 +2061,11 @@ pub(crate) fn register_test_permitted_session_harness(
     Guard(session_id.to_owned())
 }
 
-fn ensure_private_runtime_dir(path: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(path)
+fn ensure_private_runtime_dir(path: &Path, preserve_existing_mode: bool) -> io::Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
         .map_err(|source| runtime_path_io_error("create runtime directory", path, source))?;
     let metadata = std::fs::symlink_metadata(path)
         .map_err(|source| runtime_path_io_error("inspect runtime directory", path, source))?;
@@ -2059,6 +2076,12 @@ fn ensure_private_runtime_dir(path: &Path) -> io::Result<()> {
         ));
     }
     if metadata.permissions().mode() & 0o777 != 0o700 {
+        if preserve_existing_mode {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("runtime directory `{}` must have mode 0700", path.display()),
+            ));
+        }
         std::fs::set_permissions(path, Permissions::from_mode(0o700)).map_err(|source| {
             runtime_path_io_error("set runtime directory permissions", path, source)
         })?;

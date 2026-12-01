@@ -869,8 +869,8 @@ impl Harness {
                         )
                     })
             }
-            tau_proto::ExtensionDataScope::Cache => dirs::cache_dir()
-                .map(|dir| dir.join("tau").join("ext").join(name))
+            tau_proto::ExtensionDataScope::Cache => tau_config::paths::cache_dir(|| None)
+                .map(|dir| dir.join("ext").join(name))
                 .ok_or_else(|| {
                     ExtensionDataError::new(
                         tau_proto::ExtensionDataErrorKind::Io,

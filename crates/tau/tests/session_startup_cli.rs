@@ -41,6 +41,7 @@ fn public_attach_ignores_all_ambient_launch_override_environments() {
         ("TAU_EXTENSION_TAU_STATE_ACCESS", "not-a-mode"),
         ("TAU_PROVIDER_ALIASES", "{"),
         ("TAU_MODEL_ALIASES", "{"),
+        ("TAU_HARNESS_CONFIG_FILE", "missing-harness.yaml"),
     ];
 
     for (variable, value) in AMBIENT_LAUNCH_OVERRIDES {
@@ -63,6 +64,42 @@ fn public_attach_ignores_all_ambient_launch_override_environments() {
         assert!(
             !stderr.contains("cannot apply"),
             "{variable} must be ignored rather than rejected: {stderr}"
+        );
+    }
+}
+
+/// The maintenance command can select a named file without adding CLI flags.
+/// An explicit file beats both ambient sources; neither attempt loads the
+/// intentionally broken discovered harness tree.
+#[test]
+fn public_print_tools_uses_explicit_file_from_environment_or_cli() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work = temp.path().join("work");
+    let config = work.join("portable");
+    std::fs::create_dir_all(&config).expect("create discovered config root");
+    std::fs::write(config.join("harness.yaml"), "bad yaml: [").expect("write broken discovery");
+    std::fs::write(work.join("standalone.yaml"), "{}").expect("write explicit source");
+
+    for (ambient, cli) in [
+        ("standalone.yaml", &[][..]),
+        (
+            "missing.yaml",
+            &["--harness-config-file", "standalone.yaml"][..],
+        ),
+    ] {
+        let output = tau_command(&temp)
+            .env("TAU_HARNESS_CONFIG_DIR", "portable")
+            .env("TAU_HARNESS_CONFIG_FILE", ambient)
+            .env("TAU_PROFILE", "missing-profile")
+            .arg("--disable-extensions-all")
+            .args(["dev", "print-tools"])
+            .args(cli)
+            .output()
+            .expect("run public tau");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
         );
     }
 }

@@ -895,6 +895,15 @@ const PROMPT_CONCURRENCY_ENV: &str = "TAU_BUILTIN_PROVIDER_PROMPT_CONCURRENCY";
 
 /// Runs setup commands for registered built-in providers.
 pub fn run_provider_cli(args: &[String]) -> Result<(), Box<dyn Error>> {
+    if args.is_empty()
+        || matches!(
+            args.first().map(String::as_str),
+            Some("help" | "--help" | "-h")
+        )
+    {
+        println!("{PROVIDER_CLI_HELP}");
+        return Ok(());
+    }
     if matches!(args.first().map(String::as_str), Some("login")) && args.len() != 2 {
         return Err("tau provider login requires exactly one NAME".into());
     }

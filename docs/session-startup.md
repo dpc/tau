@@ -17,15 +17,39 @@ a new daemon for it. An unavailable attach target suggests `tau resume
 SESSION`; a missing resume target reports that no persisted session exists.
 Invalid session IDs fail before daemon startup.
 
-## Explicit harness config
+## Tau directories and harness configuration
+
+| CLI flag | Environment variable | Default on Linux | What goes there |
+| --- | --- | --- | --- |
+| `--harness-config-dir` | `TAU_HARNESS_CONFIG_DIR` | `$XDG_CONFIG_HOME/tau` or `~/.config/tau` | Layered CLI and harness YAML, prompts, themes, portable provider profiles |
+| `--harness-state-dir` | `TAU_HARNESS_STATE_DIR` | `$XDG_STATE_HOME/tau` or `~/.local/state/tau` | Sessions, agents, diagnostic logs, UI state, mutable provider profiles, private secrets |
+| `--harness-cache-dir` | `TAU_HARNESS_CACHE_DIR` | `$XDG_CACHE_HOME/tau` or `~/.cache/tau` | Extension Cache data and the OpenRouter model list |
+| `--harness-runtime-dir` | `TAU_HARNESS_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/tau` or `/tmp/tau-<uid>` | Live harness sockets and claims under `harnesses/` |
+
+Each flag takes precedence over its environment variable. Specify the Tau root
+itself, including any `tau/` component. Tau resolves relative paths
+from the directory where you invoke it, even if it launches the harness child
+in another directory. Use a dedicated, short, private runtime directory. Pass
+the same runtime path to `tau attach`, `tau message`, `tau session list`, and
+`tau session kill` when targeting that harness. Use the same state root for cold
+resume and offline inspection. Provider credentials stay under `secrets/` in the
+state root, separate from configuration and caches. Tau has no independent XDG data root;
+project and user skill discovery and OS temporary files keep their existing
+workdir, home, and temporary-directory conventions.
 
 Use `tau --harness-config-file /etc/miko/harness.yaml serve --session miko
---create-or-existing` to load one required YAML document on top of Tau's
-built-in defaults. Tau resolves relative paths for this flag from the directory
-where you run the command. Tau skips the usual `harness.yaml` and `harness.d/`
-and does not select profiles. You cannot combine this flag with `--profile`.
-Tau applies CLI overrides after loading the file and keeps the usual locations
-for CLI settings, provider configuration, credentials, and state.
+--create-or-existing` or set `TAU_HARNESS_CONFIG_FILE=/etc/miko/harness.yaml`
+in a service or maintenance shell. `tau dev print-tools` also honors
+`TAU_HARNESS_CONFIG_FILE`, so you can inspect tools for the same Miko configuration.
+
+In single-file mode, Tau loads one required YAML document over the built-in
+defaults. It skips discovery of `harness.yaml`, `harness.d/` drop-ins, and
+profiles. `--harness-config-file` takes precedence over
+`TAU_HARNESS_CONFIG_FILE`. Pass `--harness-config-dir` or `--profile` to use
+discovery instead of the file named by `TAU_HARNESS_CONFIG_FILE`. You cannot
+combine `--harness-config-file` with `--profile`. CLI settings, portable provider
+configuration, and state still use their selected roots. The environment
+variable applies only to commands that load harness settings.
 
 ## Generated session IDs
 

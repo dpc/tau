@@ -28,6 +28,7 @@ pub(crate) fn run(command: PapercutCommand) -> Result<(), CliError> {
             markdown,
             state_dir,
         } => {
+            let state_dir = state_dir.unwrap_or_else(tau_session_inspect::default_state_dir);
             let snapshot = PapercutStore::new(&state_dir).list()?;
             line_output::write_stdout(&snapshot.render(markdown)?)
         }
@@ -35,6 +36,7 @@ pub(crate) fn run(command: PapercutCommand) -> Result<(), CliError> {
             expected_generation,
             state_dir,
         } => {
+            let state_dir = state_dir.unwrap_or_else(tau_session_inspect::default_state_dir);
             let result = PapercutStore::new(&state_dir).clear(&expected_generation)?;
             line_output::write_stdout(&format_clear_result(&result))
         }

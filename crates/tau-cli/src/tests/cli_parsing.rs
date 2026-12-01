@@ -960,7 +960,7 @@ fn agent_trace_command_parses_defaults() {
                 && !args.include_descendants
                 && args.format == super::super::cli::AgentTraceFormat::AgentToolsToon
                 && args.mode == super::super::cli::AgentTraceMode::Lite
-                && args.agents_dir == tau_session_inspect::default_agents_dir()
+                && args.agents_dir.is_none()
     ));
 }
 
@@ -982,7 +982,7 @@ fn agent_export_chat_parses_markdown_defaults() {
             if args.agent_id.as_str() == "agent-root"
                 && !args.toons
                 && !args.markdown
-                && args.agents_dir == tau_session_inspect::default_agents_dir()
+                && args.agents_dir.is_none()
     ));
 }
 
@@ -1008,7 +1008,7 @@ fn agent_export_chat_accepts_toons_and_rejects_two_formats() {
                     command: super::super::cli::AgentExportCommand::Chat(args),
                 },
             ),
-        }) if args.toons && args.agents_dir == std::path::Path::new("/tmp/agents")
+        }) if args.toons && args.agents_dir.as_deref() == Some(std::path::Path::new("/tmp/agents"))
     ));
     assert!(
         path_super_cli::Cli::try_parse_from([
@@ -1050,7 +1050,7 @@ fn agent_trace_command_parses_all_options() {
             if args.include_descendants
                 && args.format == super::super::cli::AgentTraceFormat::OtlpJson
                 && args.mode == super::super::cli::AgentTraceMode::Lite
-                && args.agents_dir == std::path::Path::new("/tmp/agents")
+                && args.agents_dir.as_deref() == Some(std::path::Path::new("/tmp/agents"))
     ));
 }
 

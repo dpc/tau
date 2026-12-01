@@ -9,10 +9,10 @@ inspect environment variables or secrets, open network connections, or spawn
 child processes. The narrow filesystem exceptions are the configured
 fixture-private Unix socket used by `hold_until_success_release`, the one
 caller-owned fixture-private marker leaf used by `exit_once_then_success`, and
-the disabled `configure_user_data_probe`. That probe uses authenticated
-ExtensionData during Configure to replace exactly the extension's User-scope
-`configure-probe` leaf with fixed `configured` bytes; it accepts no path or
-content from configuration.
+the disabled `configure_user_data_probe` and `configure_cache_data_probe`.
+These probes use authenticated ExtensionData during Configure to replace
+the extension's `configure-probe` leaf in the selected User or Cache scope
+with fixed `configured` bytes. They accept no path or content from configuration.
 
 The harness supplies typed configuration, prompt events, tool starts,
 cancellation, and disconnect. Configuration rejects unknown fields and invalid

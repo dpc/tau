@@ -181,9 +181,7 @@ impl OpenRouterProfile {
 }
 
 fn cache_file_path() -> Option<PathBuf> {
-    dirs::cache_dir()
-        .or_else(dirs::data_local_dir)
-        .map(|d| d.join("tau").join("openrouter_models.json"))
+    tau_config::paths::cache_dir(dirs::data_local_dir).map(|dir| dir.join("openrouter_models.json"))
 }
 
 /// Fetch available models from OpenRouter API and cache successful results.

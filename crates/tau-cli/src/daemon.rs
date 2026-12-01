@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use tau_cli_picker::{PickerError, PickerItem, pick};
+use tau_config::paths::{Directory, HARNESS_CONFIG_FILE_ENV};
 use tau_config::settings::HarnessConfigSource;
 use tau_harness::{HarnessStorageMode, SessionLaunchStatus, runtime_dir};
 
@@ -659,6 +660,9 @@ struct DaemonCommandSpec<'a> {
 /// UI protocol.
 fn build_daemon_command(spec: DaemonCommandSpec<'_>) -> Command {
     let mut cmd = Command::new(spec.tau_binary);
+    for directory in Directory::ALL {
+        directory.forward(&mut cmd);
+    }
     if let Some(workdir) = spec.cli_overrides.workdir {
         cmd.current_dir(workdir);
     }
@@ -684,6 +688,7 @@ fn build_daemon_command(spec: DaemonCommandSpec<'_>) -> Command {
         "LISTEN_FDNAMES",
         tau_config::settings::TAU_PROVIDER_ALIASES_ENV,
         tau_config::settings::TAU_MODEL_ALIASES_ENV,
+        HARNESS_CONFIG_FILE_ENV,
     ] {
         cmd.env_remove(key);
     }

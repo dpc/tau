@@ -90,6 +90,8 @@ enum RestartMode {
 struct ExtConfig {
     /// Writes one fixed User-scope file synchronously during Configure.
     configure_user_data_probe: bool,
+    /// Writes one fixed Cache-scope file synchronously during Configure.
+    configure_cache_data_probe: bool,
     /// Test-only deterministic behavior for `restart_test_dummy`.
     restart_mode: Option<RestartMode>,
     /// Enables the separate fixed typed-image fixture tool.
@@ -108,7 +110,7 @@ struct ExtConfig {
 struct DummyState<T> {
     /// One fixed prepared image upload under captured harness policy.
     image_upload: typed_image_upload::TypedImageUpload,
-    /// Client used by the Configure-time User-scope persistence probe.
+    /// Client used by the Configure-time extension-data probes.
     extension_data: tau_client::ExtensionDataClient,
     /// Random source used by the historical restart fixture mode.
     rng: T,
@@ -296,11 +298,17 @@ where
         builder
             .message_bridge()
             .configure::<ExtConfig>(|cx| {
-                if cx.config().configure_user_data_probe {
+                for (scope, enabled) in [
+                    (tau_proto::ExtensionDataScope::User, cx.config().configure_user_data_probe),
+                    (tau_proto::ExtensionDataScope::Cache, cx.config().configure_cache_data_probe),
+                ] {
+                    if !enabled {
+                        continue;
+                    }
                     cx.state
                         .extension_data
                         .request(
-                            tau_proto::ExtensionDataScope::User,
+                            scope,
                             tau_proto::ExtensionDataRequestOp::WriteFile {
                                 path: tau_proto::ExtensionDataPath::new("configure-probe"),
                                 contents: b"configured".to_vec(),

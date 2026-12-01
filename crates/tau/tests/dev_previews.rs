@@ -181,6 +181,70 @@ profiles:
     );
 }
 
+/// The preview child can change cwd, but it must still load the selected
+/// overlay tree from the original invocation directory.
+#[test]
+fn print_agents_md_forwards_relative_config_tree_to_spawned_harness() {
+    let home = TempDir::new().expect("temporary home");
+    let work = home.path().join("work");
+    let tree = work.join("selected");
+    let overlays = tree.join("harness.d");
+    std::fs::create_dir_all(&overlays).expect("create selected tree");
+    std::fs::create_dir(work.join("other-cwd")).expect("create preview cwd");
+    std::fs::write(tree.join("harness.yaml"), "{}").expect("write base config");
+    std::fs::write(
+        overlays.join("10-invalid-role.yaml"),
+        "agents:\n  role_groups:\n    missing-overlay-group: { invalid_overlay_key: true }\n",
+    )
+    .expect("write invalid overlay");
+
+    let invoke = || {
+        let mut command = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path());
+        command.args([
+            "--disable-extensions-all",
+            "--role",
+            "overlay-role",
+            "dev",
+            "print-agents-md",
+            "--workdir",
+            "other-cwd",
+        ]);
+        command
+    };
+    for (ambient, extra) in [
+        ("selected", &[][..]),
+        ("missing", &["--harness-config-dir", "selected"][..]),
+    ] {
+        let mut command = invoke();
+        command.env("TAU_HARNESS_CONFIG_DIR", ambient).args(extra);
+        if !extra.is_empty() {
+            command.env("TAU_HARNESS_CONFIG_FILE", "ignore-this-missing-file.yaml");
+        }
+        let output = command.output().expect("run preview with invalid overlay");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains("invalid_overlay_key"),
+            "{stderr}"
+        );
+    }
+    std::fs::write(
+        overlays.join("10-invalid-role.yaml"),
+        "agents:\n  role_groups:\n    custom:\n      enable: true\n      roles:\n        overlay-role: {}\n",
+    )
+    .expect("write custom role overlay");
+    let output = invoke()
+        .env("TAU_HARNESS_CONFIG_DIR", "missing")
+        .env("TAU_HARNESS_CONFIG_FILE", "ignore-this-missing-file.yaml")
+        .args(["--harness-config-dir", "selected"])
+        .output()
+        .expect("run preview with valid overlay");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn assert_no_runtime_pairs(home: &Path) {
     let harnesses = isolated_runtime_dir(home).join("tau/harnesses");
     if !harnesses.exists() {
@@ -491,6 +555,57 @@ fn print_tools_allows_configure_time_user_data_without_durable_session() {
         "ephemeral diagnostics must not create resumable sessions"
     );
     assert_no_runtime_pairs(home.path());
+}
+
+/// Configure-time writes routed through the spawned harness reach the selected
+/// cache, not the XDG cache or durable state.
+#[test]
+fn print_tools_routes_extension_data_to_selected_cache_root() {
+    let home = TempDir::new().expect("temporary home");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).expect("create workdir");
+    std::fs::write(
+        work.join("standalone.yaml"),
+        "extensions:\n  test-dummy:\n    config:\n      configure_cache_data_probe: true\n",
+    )
+    .expect("write fixture config");
+
+    for (ambient, cli, selected) in [
+        ("ambient-cache", &[][..], "ambient-cache"),
+        (
+            "ignored-cache",
+            &["--harness-cache-dir", "cli-cache"][..],
+            "cli-cache",
+        ),
+    ] {
+        let output = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path())
+            .env("TAU_HARNESS_CONFIG_FILE", "standalone.yaml")
+            .env("TAU_HARNESS_CACHE_DIR", ambient)
+            .args(cli)
+            .args(["--enable-extension", "test-dummy", "dev", "print-tools"])
+            .output()
+            .expect("probe cache through preview harness");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let probe = work.join(selected).join("ext/test-dummy/configure-probe");
+        assert_eq!(
+            std::fs::read(probe).expect("read cache probe"),
+            b"configured"
+        );
+    }
+    assert!(!work.join("ignored-cache").exists());
+    for root in [".cache/tau", ".state/tau"] {
+        assert!(
+            !home
+                .path()
+                .join(root)
+                .join("ext/test-dummy/configure-probe")
+                .exists()
+        );
+    }
 }
 
 /// The stock prompt puts its built-in, capability-gated guidance before
