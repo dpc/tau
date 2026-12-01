@@ -12,6 +12,8 @@ use tau_proto::{
     UnixSeconds,
 };
 
+mod usage;
+
 const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const WEEK_TOLERANCE: Duration = Duration::from_secs(7 * 24 * 60 * 60 * 5 / 100);
 const CLOCK_TOLERANCE: Duration = Duration::from_secs(5 * 60);
@@ -315,6 +317,19 @@ fn valid_fractions(window: &ProviderQuotaWindow, now_unix_ms: UnixMillis) -> Opt
         return None;
     }
     let duration_ms = duration_millis(Duration::from_secs(window.window_seconds.get()))?;
+    let remaining_ms = trusted_remaining_ms(window, now_unix_ms)?;
+    // At reset the provider must establish a fresh cycle; never synthesize zero
+    // usage locally.
+    if remaining_ms <= 0 {
+        return None;
+    }
+    let elapsed = (1.0 - remaining_ms as f64 / duration_ms as f64).clamp(0.0, 1.0);
+    let used = f64::from(window.used_basis_points) / 10_000.0;
+    Some((used, elapsed))
+}
+
+/// Gets signed time to reset from fresh, consistent timing evidence.
+fn trusted_remaining_ms(window: &ProviderQuotaWindow, now_unix_ms: UnixMillis) -> Option<i128> {
     let relative_remaining_ms = match (
         window.remaining_seconds_at_timing_anchor,
         window.timing_anchor_observed_at_unix_ms,
@@ -353,19 +368,9 @@ fn valid_fractions(window: &ProviderQuotaWindow, now_unix_ms: UnixMillis) -> Opt
         return None;
     }
     let remaining_ms = relative_remaining_ms.or(absolute_remaining_ms)?;
-    if remaining_ms < -duration_millis(CLOCK_TOLERANCE)?
-        || remaining_ms > duration_ms.checked_add(duration_millis(CLOCK_TOLERANCE)?)?
-    {
-        return None;
-    }
-    // At reset the provider must establish a fresh cycle; never synthesize zero
-    // usage locally.
-    if remaining_ms <= 0 {
-        return None;
-    }
-    let elapsed = (1.0 - remaining_ms as f64 / duration_ms as f64).clamp(0.0, 1.0);
-    let used = f64::from(window.used_basis_points) / 10_000.0;
-    Some((used, elapsed))
+    let duration_ms = duration_millis(Duration::from_secs(window.window_seconds.get()))?;
+    (remaining_ms <= duration_ms.checked_add(duration_millis(CLOCK_TOLERANCE)?)?)
+        .then_some(remaining_ms)
 }
 
 /// Returns elapsed wall-clock duration, rejecting observations too far in the

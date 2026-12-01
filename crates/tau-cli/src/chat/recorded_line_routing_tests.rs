@@ -608,6 +608,31 @@ fn session_stats_is_static_with_user_facing_help() {
     assert!(is_known_static_command(":session-stats unexpected"));
 }
 
+/// Provider usage is discoverable under its command family and handled locally.
+#[test]
+fn provider_usage_completes_under_provider() {
+    let commands: Vec<_> = BUILTIN_COMMANDS
+        .iter()
+        .map(|(name, description)| tau_cli_term::CommandCompletion::new(*name, *description))
+        .collect();
+    let input = ":provider u";
+    let candidates = tau_cli_term::completion::build_candidates(
+        &commands,
+        &tau_cli_term::CompletionData::new(),
+        input,
+        input.len(),
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate.description.contains("quota remaining")),
+        "{candidates:?}"
+    );
+    assert!(is_known_static_command(":provider usage"));
+    assert!(is_known_static_command(":provider usage unexpected"));
+    assert!(!is_known_static_command(":providers"));
+}
+
 /// Both attached picker variants must remain discoverable static commands so
 /// users can invoke them without reserving another terminal key chord.
 #[test]

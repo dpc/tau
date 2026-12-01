@@ -1934,6 +1934,120 @@ fn turn_stats_and_session_stats_keep_token_scopes_separate() {
     assert!(vt.screen_contains(80, "session token totals: ↑670/850 ↓95"));
 }
 
+/// Quota observations remain separate by profile and window and need no model
+/// binding. A cleared profile never shows its former account's measurements.
+#[test]
+fn provider_usage_shows_admitted_windows_across_profiles() {
+    use tau_proto::{
+        ProviderQuotaEpoch, ProviderQuotaSequence, ProviderQuotaWindowId, QuotaWindowSeconds,
+        ServerOffsetMillis, SignedSeconds, UnixMillis, UnixSeconds,
+    };
+
+    let (_term, handle, vt) = setup(110, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    let now = UnixMillis::new(1_700_000_000_000);
+    renderer.show_provider_usage(now);
+    sync(&handle);
+    assert!(vt.screen_contains(110, "No provider quota observations yet."));
+
+    let Event::HarnessProviderQuotaChanged(mut first) =
+        danger_quota_event(&"alpha/model".parse().expect("model id"))
+    else {
+        unreachable!("quota fixture")
+    };
+    first.route_bindings.clear();
+    let weekly = &mut first.windows[0];
+    weekly.used_basis_points = 3_225;
+    weekly.usage_observed_at_unix_ms = now;
+    weekly.reset_at_unix_seconds = Some(UnixSeconds::new(1_700_086_400));
+    weekly.remaining_seconds_at_timing_anchor = None;
+    weekly.timing_anchor_observed_at_unix_ms = None;
+    weekly.server_offset_ms = Some(ServerOffsetMillis::new(0));
+    weekly.server_offset_observed_at_unix_ms = Some(now);
+    let mut short = weekly.clone();
+    short.key.window_id = ProviderQuotaWindowId::parse("primary").expect("quota window");
+    short.used_basis_points = 0;
+    short.window_seconds = QuotaWindowSeconds::new(18_000);
+    short.reset_at_unix_seconds = None;
+    short.remaining_seconds_at_timing_anchor = Some(SignedSeconds::new(3_600));
+    short.timing_anchor_observed_at_unix_ms = Some(now);
+    short.server_offset_ms = None;
+    short.server_offset_observed_at_unix_ms = None;
+    first.windows.insert(0, short);
+
+    let mut other = first.clone();
+    other.provider = "omega/model"
+        .parse::<tau_proto::ModelId>()
+        .expect("model id")
+        .provider;
+    other.windows.remove(0);
+    let daily = &mut other.windows[0];
+    daily.window_seconds = QuotaWindowSeconds::new(86_400);
+    daily.used_basis_points = 10_000;
+    // The server's UTC clock is two minutes ahead. Its raw reset looks
+    // upcoming, but the relative anchor and calibration put it in the past.
+    daily.reset_at_unix_seconds = Some(UnixSeconds::new(1_700_000_060));
+    daily.server_offset_ms = Some(ServerOffsetMillis::new(120_000));
+    daily.remaining_seconds_at_timing_anchor = Some(SignedSeconds::new(30));
+    daily.timing_anchor_observed_at_unix_ms = Some(UnixMillis::new(now.get() - 90_000));
+    let mut uncalibrated = daily.clone();
+    uncalibrated.key.window_id =
+        ProviderQuotaWindowId::parse("uncalibrated").expect("quota window");
+    uncalibrated.window_seconds = QuotaWindowSeconds::new(3_600);
+    uncalibrated.reset_at_unix_seconds = Some(UnixSeconds::new(1_699_999_940));
+    uncalibrated.server_offset_ms = None;
+    uncalibrated.server_offset_observed_at_unix_ms = None;
+    uncalibrated.remaining_seconds_at_timing_anchor = None;
+    uncalibrated.timing_anchor_observed_at_unix_ms = None;
+    let mut partial = uncalibrated.clone();
+    partial.key.window_id = ProviderQuotaWindowId::parse("partial").expect("quota window");
+    partial.window_seconds = QuotaWindowSeconds::new(90);
+    partial.reset_at_unix_seconds = None;
+    partial.usage_observed_at_unix_ms = UnixMillis::new(now.get() - 901_000);
+    other.windows.extend([partial, uncalibrated]);
+
+    renderer.handle(&Event::HarnessProviderQuotaChanged(other));
+    renderer.handle(&Event::HarnessProviderQuotaChanged(first.clone()));
+    renderer.show_provider_usage(now);
+    sync(&handle);
+    let screen = vt.screen_text(110).join("\n");
+    let expected = [
+        "alpha:",
+        "weekly (codex/secondary): 67.75% left · resets 2023-11-15 22:13 UTC",
+        "5h (codex/primary): 100% left · resets 2023-11-14 23:13 UTC",
+        "omega:",
+        "daily (codex/secondary): 0% left · reset passed 2023-11-14 22:12 UTC · last known",
+        "1h (codex/uncalibrated): 0% left · reported reset 2023-11-14 22:12 UTC · last known",
+        "90s (codex/partial): 0% left · reset unknown · last known",
+    ];
+    let mut remainder = screen.as_str();
+    for line in expected {
+        remainder = remainder
+            .split_once(line)
+            .unwrap_or_else(|| panic!("missing {line:?} in {screen:?}"))
+            .1;
+    }
+
+    first.profile_epoch = ProviderQuotaEpoch::parse("new-epoch").expect("quota epoch");
+    first.sequence = ProviderQuotaSequence::new(1);
+    first.windows.clear();
+    renderer.handle(&Event::HarnessProviderQuotaChanged(first));
+    renderer.show_provider_usage(now);
+    sync(&handle);
+    let screen = vt.screen_text(110).join("\n");
+    let latest_report = screen
+        .rsplit_once("Provider quota observations:")
+        .expect("latest quota report")
+        .1;
+    assert!(latest_report.contains("alpha: no quota windows available"));
+    assert!(latest_report.contains("omega:"));
+    assert!(!latest_report.contains("67.75%"));
+}
+
 /// The allocation-free retained projection reproduces turn stats across live,
 /// hidden, toggle, and cold-replay paths.
 #[test]

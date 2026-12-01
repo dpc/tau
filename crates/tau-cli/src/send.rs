@@ -376,6 +376,7 @@ fn valid_headless_noop(text: &str) -> bool {
             | [":theme", _]
             | [":prompt", _]
             | [":session", "new"]
+            | [":provider", "usage"]
             | [":provider-auth"]
             | [":provider-auth", _]
             | [":debug-show-ui-event-stats"]

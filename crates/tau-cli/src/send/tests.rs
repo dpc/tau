@@ -223,6 +223,16 @@ fn session_stats_is_an_exact_headless_no_op() {
     assert!(error.to_string().contains("unknown or unsupported command"));
 }
 
+/// Provider usage depends on interactive renderer observations.
+#[test]
+fn provider_usage_is_an_exact_headless_no_op() {
+    run_send("definitely-not-running", ":provider usage")
+        .expect("exact provider usage command must be a no-op");
+    let error = run_send("definitely-not-running", ":provider usage unexpected")
+        .expect_err("provider usage arguments must fail before daemon lookup");
+    assert!(error.to_string().contains("unknown or unsupported command"));
+}
+
 /// `:cancel` maps to the broadcast cancel form; the harness may later
 /// retarget it.
 #[test]

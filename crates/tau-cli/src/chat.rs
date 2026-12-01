@@ -731,6 +731,8 @@ const PROMPT_RESPOND_HISTORY: &str = ":prompt respond-history";
 const PROMPT_EXPORT_CLIPBOARD: &str = ":prompt export clipboard";
 const BLOB_EXPORT_CLIPBOARD: &str = ":blob export clipboard";
 const BLOB_EDIT: &str = ":blob edit";
+const PROVIDER_COMMAND: &str = ":provider";
+const PROVIDER_USAGE: &str = ":provider usage";
 
 const BUILTIN_COMMANDS: &[(&str, &str)] = &[
     (
@@ -829,6 +831,10 @@ const BUILTIN_COMMANDS: &[(&str, &str)] = &[
         "Switch this UI's theme for this run; Tab cycles available themes",
     ),
     (":version", "Print Tau version and build information"),
+    (
+        PROVIDER_USAGE,
+        "Show observed quota remaining and reset times for all reporting providers",
+    ),
     (
         ":provider-auth",
         "Add or replace a provider profile (runs `tau provider add [kind]`)",
@@ -1478,7 +1484,7 @@ fn run_chat_session(
         BUILTIN_COMMANDS
             .iter()
             .map(|(name, _)| *name)
-            .chain(std::iter::once(EFFORT_COMMAND.0)),
+            .chain([EFFORT_COMMAND.0, PROVIDER_COMMAND]),
     );
     let prompt = crate::theme::active_prompt_marker(&theme, &settings.prompt_symbol, None);
     let cwd = std::env::current_dir()?;
@@ -2096,6 +2102,9 @@ fn spawn_renderer_thread(
                         }
                         RendererCmd::SetTheme { theme } => renderer.apply_theme(theme),
                         RendererCmd::ShowSessionStats => renderer.show_session_token_stats(),
+                        RendererCmd::ShowProviderUsage => renderer.show_provider_usage(
+                            tau_proto::UnixMillis::new(crate::event_renderer::unix_time_millis()),
+                        ),
                         RendererCmd::ActionInvoked {
                             invocation_id,
                             owner_agent_id,
@@ -2765,6 +2774,8 @@ enum RendererCmd {
     },
     /// `:session-stats` — print flat totals after admitted remote events.
     ShowSessionStats,
+    /// `:provider usage` — print the latest admitted provider quota snapshots.
+    ShowProviderUsage,
     /// Dynamic extension action was invoked from the current viewed transcript.
     ActionInvoked {
         /// Correlation identity for the later action result.
@@ -4241,7 +4252,7 @@ impl<'a> TerminalInputSession<'a> {
         if self.handle_version_command(text) {
             return true;
         }
-        if self.handle_provider_auth_command(text) {
+        if self.handle_provider_command(text) || self.handle_provider_auth_command(text) {
             return true;
         }
         self.handle_utility_alias_command(text)
@@ -4283,6 +4294,21 @@ impl<'a> TerminalInputSession<'a> {
         }
         if text.starts_with(":version ") {
             self.output.command_feedback(":version takes no arguments");
+            return true;
+        }
+        false
+    }
+
+    /// Handles the local provider command and its usage feedback.
+    fn handle_provider_command(&self, text: &str) -> bool {
+        if tau_cli_term::strip_command_path(text, PROVIDER_USAGE)
+            .is_some_and(|args| args.trim().is_empty())
+        {
+            let _ = self.ctx.renderer_tx.send(RendererCmd::ShowProviderUsage);
+            return true;
+        }
+        if tau_cli_term::strip_command_path(text, PROVIDER_COMMAND).is_some() {
+            self.output.command_feedback("usage: :provider usage");
             return true;
         }
         false
@@ -6075,6 +6101,7 @@ pub(crate) fn is_known_static_command(text: &str) -> bool {
             | ":compact"
             | ":fast"
             | ":verbose-mode-toggle"
+            | PROVIDER_COMMAND
             | ":provider-auth"
             | ":agent"
             | ":new"

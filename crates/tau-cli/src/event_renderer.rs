@@ -5253,36 +5253,6 @@ impl EventRenderer {
         Self::add_finished_token_usage(&mut self.session.session_token_usage, usage);
     }
 
-    /// Returns the flat token total exposed by `:session-stats`.
-    pub(crate) fn session_token_stats_text(&self) -> String {
-        let usage = &self.session.session_token_usage;
-        format!(
-            "session token totals: ↑{}/{} ↓{}",
-            format_token_count(usage.cached_tokens),
-            format_token_count(usage.sent_tokens),
-            format_token_count(usage.received_tokens),
-        )
-    }
-
-    /// Prints the flat session-wide provider token total.
-    pub(crate) fn show_session_token_stats(&mut self) {
-        use tau_cli_term::resolve::themed_block;
-        use tau_themes::names;
-
-        self.resources.handle.print_output(
-            "session-stats",
-            themed_block(
-                &self.resources.theme,
-                names::SYSTEM_INFO,
-                format!(
-                    "{}{}",
-                    crate::transcript_markers::NOTICE,
-                    self.session_token_stats_text()
-                ),
-            ),
-        );
-    }
-
     /// Copy one semantic inter-agent message into the no-agent overview.
     ///
     /// Sender and recipient projections retain their existing transcript
@@ -9983,6 +9953,7 @@ mod terminal_tool_calls;
 mod terminal_tool_calls_tests;
 mod terminal_tool_outcome;
 mod tool_presentation;
+mod usage_reports;
 use finished_response_projection::FinishedResponseProjection;
 use renderer_state::AgentUiState;
 pub(crate) use renderer_state::EventRenderer;
