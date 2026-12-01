@@ -1954,6 +1954,9 @@ fn apply_output_item_event(
         }
     }
     validate_completed_opaque_raw_json(item, kind.is_done(), raw_item_json)?;
+    if kind.is_done() && item["type"].as_str() == Some("web_search_call") {
+        state.hosted_action_guard.complete(item)?;
+    }
     let mut changed = apply_output_item_tool(state, item, output_index, kind)?;
     changed |= apply_output_item_message(state, item, raw_item_json, output_index, kind)?;
     changed |= apply_output_item_reasoning(state, item, raw_item_json, output_index, kind);
@@ -2017,6 +2020,14 @@ fn apply_output_item_tool(
     if call.responses_envelope != responses_envelope {
         call.responses_envelope = responses_envelope;
         changed = true;
+    }
+    drop(call);
+    if kind.is_done()
+        && let Some(OutputItemAccumulator::ToolCall(call)) = state.output_items.get(output_index)
+    {
+        state
+            .hosted_action_guard
+            .complete_local_tool(&call.id, &call.name);
     }
     Ok(changed)
 }

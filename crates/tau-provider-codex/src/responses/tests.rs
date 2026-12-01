@@ -3641,6 +3641,127 @@ fn hosted_web_search_activity_is_transient_and_completion_stays_opaque() {
     assert_eq!(item.raw_json(), raw);
 }
 
+fn complete_hosted_test_action(
+    state: &mut StreamState,
+    index: usize,
+    id: usize,
+    action: serde_json::Value,
+) -> Result<bool, crate::common::LlmError> {
+    let item = serde_json::json!({
+        "type": "web_search_call",
+        "id": format!("hosted-{id}"),
+        "status": "completed",
+        "action": action
+    });
+    let raw = item.to_string();
+    apply_parsed_json_event(
+        state,
+        &serde_json::json!({"type": "response.output_item.done", "output_index": index, "item": item}),
+        Some(&raw),
+        &mut |_| {},
+    )
+}
+
+/// Count call identities once, including after new assistant output breaks a
+/// run. A final snapshot of that same text is not another progress event.
+#[test]
+fn hosted_web_loop_counts_distinct_completed_calls_since_prose() {
+    let mut state = StreamState::new();
+    let action =
+        serde_json::json!({"type": "search", "queries": ["time: {\"utc_offset\":\"-05:00\"}"]});
+    for index in 0..5 {
+        complete_hosted_test_action(&mut state, index, index, action.clone())
+            .expect("first run remains below cutoff");
+    }
+    let message = |state: &mut StreamState, kind: &str, key: &str| {
+        let mut event = serde_json::json!({"type": kind, "output_index": 5});
+        event[key] = serde_json::json!("I found one source.");
+        apply_parsed_json_event(state, &event, None, &mut |_| {})
+    };
+    message(&mut state, "response.output_text.delta", "delta").expect("accept new prose");
+    for index in 6..11 {
+        let reordered =
+            serde_json::json!({"queries": ["time: {\"utc_offset\":\"-05:00\"}"], "type": "search"});
+        complete_hosted_test_action(&mut state, index, index, reordered)
+            .expect("new prose breaks the previous run");
+    }
+    complete_hosted_test_action(&mut state, 11, 0, action.clone())
+        .expect("prior completion does not count twice");
+    message(&mut state, "response.output_text.done", "text").expect("accept unchanged snapshot");
+    assert!(matches!(
+        complete_hosted_test_action(&mut state, 12, 12, action),
+        Err(crate::common::LlmError::HostedActionLoop)
+    ));
+    assert_eq!(state.aggregate_assistant_text(), "I found one source.");
+}
+
+/// A completed callable tool counts as progress once, by its client call ID
+/// even when the provider omits or changes the outer item ID.
+#[test]
+fn hosted_web_loop_recognizes_new_callable_tool_progress() {
+    let mut state = StreamState::new();
+    let action = serde_json::json!({"type": "search", "query": "time"});
+    let tool_item = |state: &mut StreamState, index: usize, outer_id: Option<&str>| {
+        let mut item = serde_json::json!({
+            "type": "function_call",
+            "call_id": "hosted-0",
+            "name": "lookup",
+            "arguments": "{}",
+        });
+        if let Some(outer_id) = outer_id {
+            item["id"] = serde_json::json!(outer_id);
+        }
+        apply_parsed_json_event(
+            state,
+            &serde_json::json!({"type": "response.output_item.done", "output_index": index, "item": item}),
+            None,
+            &mut |_| {},
+        )
+    };
+    for index in 0..5 {
+        complete_hosted_test_action(&mut state, index, index, action.clone())
+            .expect("first run remains below cutoff");
+    }
+    tool_item(&mut state, 5, None).expect("accept client call without outer item ID");
+    for index in 6..11 {
+        complete_hosted_test_action(&mut state, index, index, action.clone())
+            .expect("new client call breaks the previous run");
+    }
+    tool_item(&mut state, 11, Some("second-outer-id")).expect("parse repeated client call");
+    assert!(matches!(
+        complete_hosted_test_action(&mut state, 12, 12, action),
+        Err(crate::common::LlmError::HostedActionLoop)
+    ));
+}
+
+/// Inputs that merely look alike in the activity display must not stop a turn.
+#[test]
+fn hosted_web_loop_uses_complete_meaningful_actions() {
+    let mut state = StreamState::new();
+    let long_prefix = "x".repeat(200);
+    // More than six consecutive calls of each action shape: the varying target
+    // (or lack of a meaningful target) keeps each run admissible.
+    for group in 0..4 {
+        for index in 0..10 {
+            let action = match group {
+                0 => {
+                    serde_json::json!({"type": "search", "query": format!("{long_prefix}{index}")})
+                }
+                1 => {
+                    serde_json::json!({"type": "search", "queries": ["time", format!("offset-{index}")]})
+                }
+                2 => {
+                    serde_json::json!({"type": "find_in_page", "url": "https://example.com", "pattern": format!("needle-{index}")})
+                }
+                _ => serde_json::json!({"type": "search"}),
+            };
+            let slot = group * 10 + index;
+            complete_hosted_test_action(&mut state, slot, slot, action)
+                .expect("different or unknown targets cannot establish a repeat run");
+        }
+    }
+}
+
 /// Hosted activity exposes only recognized action targets in live and completed
 /// updates, while preserving the exact opaque completion for provider replay.
 #[test]

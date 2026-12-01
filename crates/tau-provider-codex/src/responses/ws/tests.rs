@@ -18,6 +18,79 @@ mod scripted_tcp_server;
 mod test_ca;
 mod test_server;
 
+/// An uninterrupted stream of hosted lookups stops before the provider's
+/// terminal event even without assistant text or a client tool call.
+#[test]
+fn hosted_web_loop_surfaces_terminal_error_without_repair() {
+    let (mut conn, inbound, mut outbound) = test_ws_conn();
+    let queue = |text: String| {
+        inbound
+            .send_blocking(InboundEvent::Event {
+                text: text.into(),
+                read: None,
+            })
+            .expect("queue scripted WebSocket event");
+    };
+    let query = r#"time: {"utc_offset":"-05:00"}"#;
+    for id in 0..6 {
+        let mut action = serde_json::json!({
+            "type": "search",
+            "sources": [{"type": "url", "url": format!("https://example.com/result/{id}")}]
+        });
+        if id % 2 == 0 {
+            action["query"] = serde_json::json!(query);
+        } else {
+            action["queries"] = serde_json::json!([query]);
+        }
+        for (event, status) in [("added", "in_progress"), ("done", "completed")] {
+            queue(
+                serde_json::json!({
+                    "type": format!("response.output_item.{event}"),
+                    "output_index": id,
+                    "item": {
+                        "type": "web_search_call", "id": format!("ws_{id}"), "status": status,
+                        "action": action
+                    }
+                })
+                .to_string(),
+            );
+        }
+    }
+    queue(r#"{"type":"response.completed","response":{"id":"must-not-commit"}}"#.to_owned());
+    let config = test_responses_config();
+    let fixture = PromptFixture::new();
+    let error = match conn.run_turn(
+        &config,
+        "ap-hosted-loop",
+        &fixture.payload(),
+        None,
+        None,
+        &mut NeverAbort,
+        &mut |_| {},
+        &mut |_| {},
+    ) {
+        Ok(_) => panic!("hosted loop must not accept the response terminal"),
+        Err(error) => error,
+    };
+    assert!(matches!(error.root_error(), LlmError::HostedActionLoop));
+    assert_eq!(conn.inbound_rx.len(), 1, "terminal remains unread");
+    assert!(outbound.try_recv().is_ok(), "one response was dispatched");
+    assert!(outbound.try_recv().is_err(), "no second response queued");
+    assert_eq!(
+        super::super::pool::recovery_decision(&error, false),
+        super::super::pool::RecoveryDecision::Surface,
+        "even a stream without visible progress must not replay on a new socket",
+    );
+    let error = crate::CodexError(error);
+    assert!(error.retry_decision().is_none());
+    assert!(error.failure_kind().is_none());
+    assert!(error.repetition().is_none(), "no automatic text-loop pivot");
+    assert_eq!(
+        error.to_string(),
+        "provider repeated the same hosted web action; response stopped"
+    );
+}
+
 /// The replay parser must skip unknown events/items exactly like live native
 /// compaction, including when the recognized compact item is not slot zero.
 #[test]

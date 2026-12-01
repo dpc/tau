@@ -65,6 +65,7 @@ mod cache_diagnostic;
 mod canonical_identifier;
 pub(crate) mod common;
 mod compact_prompt;
+mod hosted_action_guard;
 pub mod oauth;
 pub(crate) mod quota;
 mod request_rejection_reason;
@@ -542,6 +543,7 @@ impl std::fmt::Display for CodexError {
             }
             common::LlmError::Vcr(_) => formatter.write_str("provider replay failed"),
             common::LlmError::RepetitionDetected(repetition) => repetition.fmt(formatter),
+            common::LlmError::HostedActionLoop => self.0.fmt(formatter),
             common::LlmError::WsUpgradeRequired => {
                 formatter.write_str("Codex requires WebSocket; Tau has no HTTP/SSE fallback")
             }

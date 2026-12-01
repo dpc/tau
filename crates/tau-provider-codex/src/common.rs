@@ -129,6 +129,9 @@ pub enum LlmError {
     Json(serde_json::Error),
     Vcr(tau_vcr::VcrError),
     RepetitionDetected(tau_provider::StreamRepetition),
+    /// The response repeated a provider-executed action without progress. This
+    /// is a terminal error, not the text-loop signal that starts a new sample.
+    HostedActionLoop,
     /// The provider route rejected Tau's required WebSocket transport.
     WsUpgradeRequired,
     /// A canonical provider envelope proved that replaying the request is
@@ -165,6 +168,9 @@ impl std::fmt::Display for LlmError {
             Self::Json(e) => write!(f, "JSON error: {e}"),
             Self::Vcr(e) => write!(f, "VCR error: {e}"),
             Self::RepetitionDetected(repetition) => write!(f, "{repetition}"),
+            Self::HostedActionLoop => {
+                f.write_str("provider repeated the same hosted web action; response stopped")
+            }
             Self::WsUpgradeRequired => {
                 f.write_str("Codex requires WebSocket; Tau has no HTTP/SSE fallback")
             }
@@ -183,6 +189,7 @@ impl std::error::Error for LlmError {
             Self::Json(e) => Some(e),
             Self::Vcr(e) => Some(e),
             Self::RepetitionDetected(_)
+            | Self::HostedActionLoop
             | Self::WsUpgradeRequired
             | Self::ProviderFailure(_, _)
             | Self::RequestRejected { .. }
@@ -308,6 +315,7 @@ impl LlmError {
             Self::Json(_) => Some(RetryDecision::new(RetryClass::Unknown)),
             Self::Vcr(_)
             | Self::RepetitionDetected(_)
+            | Self::HostedActionLoop
             | Self::WsUpgradeRequired
             | Self::ProviderFailure(_, _)
             | Self::EncodedMessageTooLarge { .. }
@@ -595,6 +603,8 @@ pub struct StreamState {
     pub(crate) unknown: tau_provider::unknown_diagnostics::UnknownDiagnostics,
     /// Validated native standalone activity; never semantic or replay output.
     pub(crate) compact_progress_updates: u64,
+    /// Response-local protection against repeated completed hosted actions.
+    pub(crate) hosted_action_guard: crate::hosted_action_guard::HostedActionGuard,
     /// Provider-indexed semantic accumulators.
     ///
     /// Production mutation must use this type's indexed helpers so the cached
@@ -1002,6 +1012,7 @@ impl StreamState {
         Self {
             unknown: Default::default(),
             compact_progress_updates: 0,
+            hosted_action_guard: Default::default(),
             output_items: Vec::new(),
             active_web_searches: BTreeMap::new(),
             web_search_lifecycle: None,
@@ -1255,6 +1266,9 @@ impl StreamState {
     }
 
     pub(crate) fn append_message_delta_at(&mut self, output_index: usize, delta: &str) {
+        if !delta.trim().is_empty() {
+            self.hosted_action_guard.progress();
+        }
         self.message_at_mut(output_index);
         let old = slot_metrics(&self.output_items[output_index]);
         let OutputItemAccumulator::Message(message) = &mut self.output_items[output_index] else {
@@ -1265,6 +1279,10 @@ impl StreamState {
     }
 
     pub(crate) fn set_message_text_at(&mut self, output_index: usize, text: &str) {
+        let current = self.message_text_at(output_index).unwrap_or_default();
+        if !text.strip_prefix(current).unwrap_or(text).trim().is_empty() {
+            self.hosted_action_guard.progress();
+        }
         self.message_at_mut(output_index);
         let old = slot_metrics(&self.output_items[output_index]);
         let OutputItemAccumulator::Message(message) = &mut self.output_items[output_index] else {

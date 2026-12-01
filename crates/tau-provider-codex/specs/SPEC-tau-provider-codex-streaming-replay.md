@@ -31,11 +31,13 @@ normal bypass and is allowed immediately before the provider prompt closes. The 
 validates provider ownership and broadcasts these stats unchanged; UI clients render
 them directly from provider updates.
 
-For hosted Responses `web_search_call` added/done items, the provider bypasses
+For accepted hosted Responses `web_search_call` added/done items, the provider bypasses
 the ordinary sampling interval and publishes the existing typed transient
 provider-native started/completed status with the upstream call id and generic
 display state. The completed upstream item remains an opaque replay sidecar;
 the lifecycle creates neither a Tau tool call nor a durable transcript fact.
+A repeated hosted action can terminate the response before publishing its
+completion. This terminal error authorizes neither replay nor a new sample.
 
 When details arrive, typically on completion, the provider may project a known
 action as a display label and supply a query or page URL for the same call's row.
