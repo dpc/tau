@@ -55,6 +55,9 @@ or `textFile`.
 - User `cli.yaml` / `harness.yaml` are layered above built-ins.
 - Sorted `*.yaml` / `*.yml` files from `cli.d/` and `harness.d/` are layered in
   lexical order above the base user file.
+- With `--harness-config-file PATH`, `tau-config` layers one required YAML
+  document over built-ins and skips harness discovery and profile selection.
+  Other settings and inputs use the usual config and state roots.
 - `--harness-config KEY=VALUE` overrides are the highest-precedence generic
   harness config layers and must preserve command-line order.
 - `aliases.providers` and `aliases.models` are keyed maps loaded at startup.

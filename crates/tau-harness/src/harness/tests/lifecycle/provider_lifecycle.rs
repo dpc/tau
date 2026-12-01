@@ -488,6 +488,7 @@ fn raw_secret_source_error_prevents_provider_start() {
             )]),
             extension_startup_diagnostics: Vec::new(),
             harness_settings: HarnessSettings::built_in(),
+            explicit_harness_config: false,
         };
         let mut initial_client_error_stream = None;
         let error = match Harness::from_config_with_initial_client(

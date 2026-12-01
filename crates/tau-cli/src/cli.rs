@@ -46,6 +46,11 @@ pub struct HarnessArgs {
     #[arg(long = "profile", value_name = "PROFILE")]
     pub profile: Option<String>,
 
+    /// Use one harness YAML file over built-ins, skipping discovery and
+    /// profiles. Relative paths are resolved from the invocation directory.
+    #[arg(long, value_name = "PATH", conflicts_with = "profile")]
+    pub harness_config_file: Option<PathBuf>,
+
     /// Override one harness config key after all config files are loaded.
     #[arg(
         long = "harness-config",

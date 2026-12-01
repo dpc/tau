@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use tau_cli_picker::{PickerError, PickerItem, pick};
+use tau_config::settings::HarnessConfigSource;
 use tau_harness::{HarnessStorageMode, SessionLaunchStatus, runtime_dir};
 
 use crate::{CliError, mint_short_id};
@@ -457,9 +458,8 @@ fn daemon_output_for_session_in(
 pub(crate) struct DaemonCliOverrides<'a> {
     /// Explicit startup directory for an ephemeral developer preview.
     pub(crate) workdir: Option<&'a Path>,
-    /// Explicit ordered profile selection resolved before the daemon is
-    /// spawned.
-    pub(crate) profile: Option<&'a tau_config::settings::ProfileSelection>,
+    /// Harness document and profiles selected before spawning.
+    pub(crate) config_source: HarnessConfigSource<'a>,
     pub(crate) role: &'a [tau_config::settings::RoleCliOverride],
     pub(crate) extension: &'a [tau_config::settings::ExtensionCliOverride],
     /// Parsed public extension environment to forward deterministically.
@@ -662,6 +662,9 @@ fn build_daemon_command(spec: DaemonCommandSpec<'_>) -> Command {
     if let Some(workdir) = spec.cli_overrides.workdir {
         cmd.current_dir(workdir);
     }
+    if let HarnessConfigSource::File(path) = spec.cli_overrides.config_source {
+        cmd.arg("--harness-config-file").arg(path);
+    }
     cmd.arg("component")
         .arg("harness")
         .env("TAU_SESSION_ID", spec.session_id)
@@ -688,7 +691,7 @@ fn build_daemon_command(spec: DaemonCommandSpec<'_>) -> Command {
     if let Some(role) = spec.startup_role.filter(|role| !role.is_empty()) {
         cmd.env(tau_harness::STARTUP_ROLE_ENV, role);
     }
-    if let Some(profile) = spec.cli_overrides.profile {
+    if let HarnessConfigSource::Discovered(Some(profile)) = spec.cli_overrides.config_source {
         cmd.env(tau_config::settings::TAU_PROFILE_ENV, profile.to_string());
     } else {
         cmd.env_remove(tau_config::settings::TAU_PROFILE_ENV);

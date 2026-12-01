@@ -4449,7 +4449,7 @@ pub fn default_profile_in(dirs: &TauDirs) -> Result<Option<ProfileName>, Setting
     let fallback: HarnessDefaultProfile = load_yaml_layered_with_builtin_and_harness_overrides(
         BUILT_IN_HARNESS_YAML,
         dirs.config_dir.as_deref(),
-        "harness",
+        &yaml_layer_paths(dirs.config_dir.as_deref(), "harness")?,
         &[],
         &[],
     )?;
@@ -4484,6 +4484,37 @@ pub fn load_harness_settings_with_profile_and_cli_overrides_in(
     role_overrides: &[RoleCliOverride],
     harness_config_overrides: &[HarnessConfigCliOverride],
 ) -> Result<HarnessSettings, SettingsError> {
+    load_harness_settings_with_source_and_cli_overrides_in(
+        dirs,
+        HarnessConfigSource::Discovered(profile_selection),
+        role_overrides,
+        harness_config_overrides,
+    )
+}
+
+/// Selects the document layers below CLI harness overrides.
+#[derive(Clone, Copy, Debug)]
+pub enum HarnessConfigSource<'a> {
+    /// Read the user config and drop-ins, followed by the resolved profiles.
+    Discovered(Option<&'a ProfileSelection>),
+    /// Read only this required YAML file above the built-in defaults.
+    File(&'a Path),
+}
+
+/// Loads effective harness settings without changing any other Tau directories.
+pub fn load_harness_settings_with_source_and_cli_overrides_in(
+    dirs: &TauDirs,
+    source: HarnessConfigSource<'_>,
+    role_overrides: &[RoleCliOverride],
+    harness_config_overrides: &[HarnessConfigCliOverride],
+) -> Result<HarnessSettings, SettingsError> {
+    let (paths, profile_selection) = match source {
+        HarnessConfigSource::Discovered(profile) => (
+            yaml_layer_paths(dirs.config_dir.as_deref(), "harness")?,
+            profile,
+        ),
+        HarnessConfigSource::File(path) => (vec![path.to_path_buf()], None),
+    };
     let profiles = match profile_selection {
         Some(selection) => load_harness_profile_layers(dirs, selection)?,
         None => Vec::new(),
@@ -4491,14 +4522,14 @@ pub fn load_harness_settings_with_profile_and_cli_overrides_in(
     let aliases: HarnessAliasesWire = load_yaml_layered_with_builtin_and_harness_overrides(
         BUILT_IN_HARNESS_YAML,
         dirs.config_dir.as_deref(),
-        "harness",
+        &paths,
         &profiles,
         harness_config_overrides,
     )?;
     let mut settings: HarnessSettings = load_yaml_layered_with_builtin_and_harness_overrides(
         BUILT_IN_HARNESS_YAML,
         dirs.config_dir.as_deref(),
-        "harness",
+        &paths,
         &profiles,
         harness_config_overrides,
     )?;
@@ -4533,7 +4564,7 @@ pub fn load_harness_settings_with_profile_and_cli_overrides_in(
     )];
     role_layers.extend(load_yaml_layer_files::<HarnessRoleOverrides>(
         dirs.config_dir.as_deref(),
-        "harness",
+        &paths,
     )?);
     role_layers.extend(profiles.into_iter().map(|profile| HarnessRoleOverrides {
         agents: profile.agents.into(),
@@ -4857,7 +4888,7 @@ fn validate_retention_config_values(
 fn load_yaml_layered_with_builtin_and_harness_overrides<T: for<'de> Deserialize<'de>>(
     built_in_text: &'static str,
     dir: Option<&Path>,
-    name: &str,
+    paths: &[PathBuf],
     profiles: &[HarnessProfile],
     overrides: &[HarnessConfigCliOverride],
 ) -> Result<T, SettingsError> {
@@ -4866,8 +4897,8 @@ fn load_yaml_layered_with_builtin_and_harness_overrides<T: for<'de> Deserialize<
         "built-in harness config",
         dir,
     )?);
-    for path in yaml_layer_paths(dir, name)? {
-        let text = std::fs::read_to_string(&path).map_err(|err| {
+    for path in paths {
+        let text = std::fs::read_to_string(path).map_err(|err| {
             SettingsError::Config(config::ConfigError::Message(format!(
                 "failed to read {}: {err}",
                 path.display()
@@ -5173,12 +5204,12 @@ fn load_yaml_layered_with_builtin<T: for<'de> Deserialize<'de>>(
 
 fn load_yaml_layer_files<T: for<'de> Deserialize<'de>>(
     dir: Option<&Path>,
-    name: &str,
+    paths: &[PathBuf],
 ) -> Result<Vec<T>, SettingsError> {
-    yaml_layer_paths(dir, name)?
-        .into_iter()
+    paths
+        .iter()
         .map(|path| {
-            let text = std::fs::read_to_string(&path).map_err(|error| {
+            let text = std::fs::read_to_string(path).map_err(|error| {
                 SettingsError::Config(config::ConfigError::Message(format!(
                     "failed to read {}: {error}",
                     path.display()

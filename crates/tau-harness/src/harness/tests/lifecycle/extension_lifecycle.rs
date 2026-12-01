@@ -4475,6 +4475,7 @@ fn optional_extension_spawn_failure_is_mandatory_warning_and_nonfatal() {
         )]),
         extension_startup_diagnostics: Vec::new(),
         harness_settings: HarnessSettings::built_in(),
+        explicit_harness_config: false,
     };
     let sessions_dir = tau_config::settings::sessions_dir_of(&sp);
 

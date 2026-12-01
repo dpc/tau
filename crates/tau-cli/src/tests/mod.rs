@@ -56,15 +56,21 @@ fn configured_session_id_honors_role_overrides() {
     .expect("write config");
     let cwd = Path::new("my project");
     assert!(
-        super::mint_configured_session_id(&dirs, cwd, None, &[], &[])
-            .expect_err("tied priorities")
-            .to_string()
-            .contains("main_priority")
+        super::mint_configured_session_id(
+            &dirs,
+            cwd,
+            super::HarnessConfigSource::Discovered(None),
+            &[],
+            &[]
+        )
+        .expect_err("tied priorities")
+        .to_string()
+        .contains("main_priority")
     );
     let id = super::mint_configured_session_id(
         &dirs,
         cwd,
-        None,
+        super::HarnessConfigSource::Discovered(None),
         &[path_tau_config_settings::RoleCliOverride::Disable(
             "b".to_owned(),
         )],

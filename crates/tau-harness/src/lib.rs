@@ -142,7 +142,7 @@ pub use crate::settings::{
     EXTENSION_CLI_OVERRIDES_ENV, ExtensionConfig, HARNESS_CONFIG_CLI_OVERRIDES_ENV,
     ROLE_CLI_OVERRIDES_ENV, STARTUP_ROLE_ENV, builtin_extensions,
     resolve_extensions_with_environment_and_cli_overrides, resolve_inspection_extensions,
-    validate_cli_overrides, validate_cli_overrides_with_profile,
+    validate_cli_overrides, validate_cli_overrides_with_source,
     validate_extension_environment_and_cli_overrides,
-    validate_extension_environment_and_cli_overrides_with_profile,
+    validate_extension_environment_and_cli_overrides_with_source,
 };

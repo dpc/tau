@@ -36,7 +36,7 @@ impl RenderDiagnosticKind {
 pub(crate) fn run_print_prompt(
     role: Option<&str>,
     enable_agents_md: bool,
-    profile: Option<&tau_config::settings::ProfileSelection>,
+    config_source: tau_config::settings::HarnessConfigSource<'_>,
     role_cli_overrides: &[tau_config::settings::RoleCliOverride],
     extension_cli_overrides: &[tau_config::settings::ExtensionCliOverride],
     extension_environment: &[String],
@@ -45,7 +45,7 @@ pub(crate) fn run_print_prompt(
     let mut daemon = launch_render_daemon(
         RenderDiagnosticKind::EffectivePrompt,
         role,
-        profile,
+        config_source,
         role_cli_overrides,
         extension_cli_overrides,
         extension_environment,
@@ -60,7 +60,7 @@ pub(crate) fn run_print_prompt(
 
 pub(crate) fn run_print_system_prompt(
     role: &str,
-    profile: Option<&tau_config::settings::ProfileSelection>,
+    config_source: tau_config::settings::HarnessConfigSource<'_>,
     role_cli_overrides: &[tau_config::settings::RoleCliOverride],
     extension_cli_overrides: &[tau_config::settings::ExtensionCliOverride],
     extension_environment: &[String],
@@ -69,7 +69,7 @@ pub(crate) fn run_print_system_prompt(
     let mut daemon = launch_render_daemon(
         RenderDiagnosticKind::SystemPrompt,
         Some(role),
-        profile,
+        config_source,
         role_cli_overrides,
         extension_cli_overrides,
         extension_environment,
@@ -85,7 +85,7 @@ pub(crate) fn run_print_system_prompt(
 fn launch_render_daemon(
     kind: RenderDiagnosticKind,
     role: Option<&str>,
-    profile: Option<&tau_config::settings::ProfileSelection>,
+    config_source: tau_config::settings::HarnessConfigSource<'_>,
     role_cli_overrides: &[tau_config::settings::RoleCliOverride],
     extension_cli_overrides: &[tau_config::settings::ExtensionCliOverride],
     extension_environment: &[String],
@@ -106,7 +106,7 @@ fn launch_render_daemon(
         role,
         DaemonCliOverrides {
             workdir: None,
-            profile,
+            config_source,
             role: role_cli_overrides,
             extension: extension_cli_overrides,
             extension_environment: Some(extension_environment),

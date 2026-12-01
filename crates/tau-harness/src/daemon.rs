@@ -2019,6 +2019,7 @@ pub fn run_component_with_internal_tools(
     run_component_with_internal_tools_and_initial_client(
         internal_tool_handlers,
         ComponentLaunch::Direct(Vec::new()),
+        None,
     )
 }
 
@@ -2026,10 +2027,12 @@ pub fn run_component_with_internal_tools(
 pub fn run_component_with_internal_tools_and_extension_cli_overrides(
     internal_tool_handlers: crate::InternalToolHandlers,
     extension_cli_overrides: Vec<tau_config::settings::ExtensionCliOverride>,
+    config_file: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     run_component_with_internal_tools_and_initial_client(
         internal_tool_handlers,
         ComponentLaunch::Direct(extension_cli_overrides),
+        config_file,
     )
 }
 
@@ -2042,8 +2045,8 @@ pub struct FixedSessionServeOptions<'a> {
     pub session_id: &'a tau_proto::SessionId,
     /// Emit one bounded, flushed identity JSON line on stdout after readiness.
     pub ready_json: bool,
-    /// Ordered selected configuration profiles.
-    pub profile_selection: Option<&'a tau_config::settings::ProfileSelection>,
+    /// Harness document and profile selection.
+    pub config_source: tau_config::settings::HarnessConfigSource<'a>,
     /// Optional startup role override.
     pub startup_role: Option<&'a str>,
     /// Extension names enabled by the public environment setting.
@@ -2124,7 +2127,7 @@ fn run_fixed_session_component_with_internal_tools(
         reset_incompatible_session,
         session_id,
         ready_json,
-        profile_selection,
+        config_source,
         startup_role,
         environment_extension_names,
         extension_cli_overrides,
@@ -2144,7 +2147,7 @@ fn run_fixed_session_component_with_internal_tools(
     };
     let termination_signals = prepare_termination_signals()?;
     let config = crate::settings::resolve_config_with_cli_overrides(
-        profile_selection,
+        config_source,
         startup_role,
         environment_extension_names,
         extension_cli_overrides,
@@ -2185,10 +2188,12 @@ fn run_fixed_session_component_with_internal_tools(
 /// and an initial UI connection carried over stdio.
 pub fn run_component_with_internal_tools_and_initial_ui_stdio(
     internal_tool_handlers: crate::InternalToolHandlers,
+    config_file: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     run_component_with_internal_tools_and_initial_client(
         internal_tool_handlers,
         ComponentLaunch::SpawnedInitialUiStdio,
+        config_file,
     )
 }
 
@@ -2218,6 +2223,7 @@ impl ComponentLaunch {
 fn run_component_with_internal_tools_and_initial_client(
     internal_tool_handlers: crate::InternalToolHandlers,
     launch: ComponentLaunch,
+    config_file: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let initial_client = launch
         .uses_spawned_transport()
@@ -2256,7 +2262,8 @@ fn run_component_with_internal_tools_and_initial_client(
         let extension_overrides = launch.extension_overrides(std::env::var_os(
             crate::settings::EXTENSION_CLI_OVERRIDES_ENV,
         ))?;
-        let config = resolve_config_with_extension_cli_overrides(&extension_overrides)?;
+        let config =
+            resolve_config_with_extension_cli_overrides(config_file, &extension_overrides)?;
         tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup_started_at.elapsed().as_millis(), "resolved config");
         // The CLI passes the minted/resumed session id via the harness's
         // SESSION_ID env var when spawning a daemon. Fallback to

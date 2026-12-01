@@ -57,7 +57,7 @@ impl From<tau_proto::DiscoveryEffectiveSkill> for SkillPreview {
 /// Prints the collision-resolved, readable effective skill set for one role.
 pub(crate) fn run_print_discovery(
     options: DiscoveryPrintOptions<'_>,
-    profile: Option<&tau_config::settings::ProfileSelection>,
+    config_source: tau_config::settings::HarnessConfigSource<'_>,
     role_cli_overrides: &[tau_config::settings::RoleCliOverride],
     extension_cli_overrides: &[tau_config::settings::ExtensionCliOverride],
     extension_environment: &[String],
@@ -78,7 +78,7 @@ pub(crate) fn run_print_discovery(
         options.role,
         DaemonCliOverrides {
             workdir: options.workdir,
-            profile,
+            config_source,
             role: role_cli_overrides,
             extension: extension_cli_overrides,
             extension_environment: Some(extension_environment),

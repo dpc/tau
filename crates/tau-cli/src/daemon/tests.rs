@@ -1,5 +1,5 @@
 use tau_config::settings as path_tau_config_settings;
-use tau_config::settings::ProfileSelection;
+use tau_config::settings::{HarnessConfigSource, ProfileSelection};
 
 use super::*;
 
@@ -130,7 +130,7 @@ fn daemon_command_sets_and_clears_harness_config_override_env() {
         startup_role: None,
         cli_overrides: DaemonCliOverrides {
             workdir: None,
-            profile: None,
+            config_source: HarnessConfigSource::Discovered(None),
             role: &[],
             extension: &[],
             extension_environment: None,
@@ -153,7 +153,7 @@ fn daemon_command_sets_and_clears_harness_config_override_env() {
         startup_role: None,
         cli_overrides: DaemonCliOverrides {
             workdir: None,
-            profile: None,
+            config_source: HarnessConfigSource::Discovered(None),
             role: &[],
             extension: &[],
             extension_environment: None,
@@ -193,7 +193,7 @@ fn discovery_preview_workdir_does_not_change_parent_directory() {
         startup_role: None,
         cli_overrides: DaemonCliOverrides {
             workdir: Some(tmp.path()),
-            profile: None,
+            config_source: HarnessConfigSource::Discovered(None),
             role: &[],
             extension: &[],
             extension_environment: None,
@@ -220,7 +220,7 @@ fn daemon_command_leaves_tau_log_inherited() {
         startup_role: None,
         cli_overrides: DaemonCliOverrides {
             workdir: None,
-            profile: None,
+            config_source: HarnessConfigSource::Discovered(None),
             role: &[],
             extension: &[],
             extension_environment: None,
@@ -252,7 +252,7 @@ fn daemon_command_sets_and_clears_profile_env() {
         startup_role: None,
         cli_overrides: DaemonCliOverrides {
             workdir: None,
-            profile,
+            config_source: HarnessConfigSource::Discovered(profile),
             role: &[],
             extension: &[],
             extension_environment: None,
@@ -289,7 +289,7 @@ fn daemon_command_clears_empty_extension_transport() {
         startup_role: None,
         cli_overrides: DaemonCliOverrides {
             workdir: None,
-            profile: None,
+            config_source: HarnessConfigSource::Discovered(None),
             role: &[],
             extension: &[],
             extension_environment: None,
@@ -328,7 +328,7 @@ fn daemon_command_forwards_public_extension_environment_separately() {
         startup_role: Some("engineer"),
         cli_overrides: DaemonCliOverrides {
             workdir: None,
-            profile: None,
+            config_source: HarnessConfigSource::Discovered(None),
             role: &[],
             extension: &cli,
             extension_environment: Some(&names),
@@ -365,7 +365,7 @@ fn daemon_command_clears_socket_activation_env() {
         startup_role: None,
         cli_overrides: DaemonCliOverrides {
             workdir: None,
-            profile: None,
+            config_source: HarnessConfigSource::Discovered(None),
             role: &[],
             extension: &[],
             extension_environment: None,
@@ -404,7 +404,7 @@ fn daemon_command_maps_storage_mode_to_exclusive_environment_marker() {
         startup_role: None,
         cli_overrides: DaemonCliOverrides {
             workdir: None,
-            profile: None,
+            config_source: HarnessConfigSource::Discovered(None),
             role: &[],
             extension: &[],
             extension_environment: None,
@@ -433,7 +433,7 @@ fn daemon_command_maps_storage_mode_to_exclusive_environment_marker() {
         startup_role: None,
         cli_overrides: DaemonCliOverrides {
             workdir: None,
-            profile: None,
+            config_source: HarnessConfigSource::Discovered(None),
             role: &[],
             extension: &[],
             extension_environment: None,
@@ -464,7 +464,7 @@ fn daemon_command_maps_storage_mode_to_exclusive_environment_marker() {
         startup_role: None,
         cli_overrides: DaemonCliOverrides {
             workdir: None,
-            profile: None,
+            config_source: HarnessConfigSource::Discovered(None),
             role: &[],
             extension: &[],
             extension_environment: None,
@@ -501,7 +501,7 @@ fn daemon_command_scopes_memory_only_agent_store_to_previews() {
             startup_role: None,
             cli_overrides: DaemonCliOverrides {
                 workdir: None,
-                profile: None,
+                config_source: HarnessConfigSource::Discovered(None),
                 role: &[],
                 extension: &[],
                 extension_environment: None,
@@ -537,7 +537,7 @@ fn daemon_command_uses_initial_ui_stdio() {
         startup_role: None,
         cli_overrides: DaemonCliOverrides {
             workdir: None,
-            profile: None,
+            config_source: HarnessConfigSource::Discovered(None),
             role: &[],
             extension: &[],
             extension_environment: None,

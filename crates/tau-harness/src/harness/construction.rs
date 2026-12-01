@@ -765,7 +765,9 @@ impl Harness {
         harness.register_harness_tools();
         harness.publish_delegate_roles_context();
         tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "harness tools registered");
-        harness.check_config_exists();
+        if !config.explicit_harness_config {
+            harness.check_config_exists();
+        }
         harness.emit_missing_default_role(startup.missing_default_role);
         tracing::debug!(target: "tau_harness::startup", elapsed_ms = startup.started_at.elapsed().as_millis(), "config checks complete");
         #[cfg(test)]

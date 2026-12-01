@@ -5,6 +5,7 @@
 //! Transcript presentation follows `SPEC-tau-cli-transcript-styling`.
 
 use tau_config::settings as path_tau_config_settings;
+use tau_config::settings::HarnessConfigSource;
 
 pub mod cli;
 
@@ -260,17 +261,7 @@ impl From<tau_session_inspect::InspectError> for CliError {
 // ---------------------------------------------------------------------------
 
 fn run_harness_component_default() -> Result<(), Box<dyn std::error::Error>> {
-    run_harness_component(false)
-}
-
-fn run_harness_component(initial_ui_stdio: bool) -> Result<(), Box<dyn std::error::Error>> {
-    if initial_ui_stdio {
-        tau_harness::run_component_with_internal_tools_and_initial_ui_stdio(
-            tau_harness_tools::builtin_handlers(),
-        )
-    } else {
-        tau_harness::run_component_with_internal_tools(tau_harness_tools::builtin_handlers())
-    }
+    tau_harness::run_component_with_internal_tools(tau_harness_tools::builtin_handlers())
 }
 
 fn build_revision() -> String {
@@ -344,13 +335,13 @@ pub(crate) fn build_banner(theme: &tau_themes::Theme) -> tau_cli_term::StyledTex
 fn mint_configured_session_id(
     dirs: &tau_config::settings::TauDirs,
     cwd: &std::path::Path,
-    profile: Option<&tau_config::settings::ProfileSelection>,
+    config_source: HarnessConfigSource<'_>,
     role_overrides: &[tau_config::settings::RoleCliOverride],
     overrides: &[tau_config::settings::HarnessConfigCliOverride],
 ) -> Result<tau_proto::SessionId, CliError> {
-    let settings = tau_config::settings::load_harness_settings_with_profile_and_cli_overrides_in(
+    let settings = tau_config::settings::load_harness_settings_with_source_and_cli_overrides_in(
         dirs,
-        profile,
+        config_source,
         role_overrides,
         overrides,
     )
@@ -807,6 +798,11 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             model_environment: model_alias_environment.is_some(),
         };
         if version {
+            if harness.harness_config_file.is_some() {
+                return Err(CliError::Participant(
+                    "--harness-config-file cannot be used with --version".to_owned(),
+                ));
+            }
             reject_model_reference_alias_inputs(alias_input_presence, "version")?;
             println!("{}", version_label());
             return Ok(());
@@ -855,6 +851,19 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 command: cli::DevCommand::DumpInitialPrompt { .. }
             })
         );
+        let consumes_harness_settings = consumes_harness_settings(&command);
+        if harness.harness_config_file.is_some()
+            && (!consumes_harness_settings || dump_initial_prompt)
+        {
+            return Err(CliError::Participant(
+                "--harness-config-file cannot be used with this command".to_owned(),
+            ));
+        }
+        let harness_config_file = harness
+            .harness_config_file
+            .as_ref()
+            .map(std::path::absolute)
+            .transpose()?;
         if rejects_model_reference_alias_inputs(&command) || direct_harness_component {
             reject_model_reference_alias_inputs(
                 ModelReferenceAliasInputPresence {
@@ -1035,31 +1044,47 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
         ) {
             return preview_declarations::run(
                 harness.profile.as_deref(),
+                harness_config_file.as_deref(),
                 &role_cli_overrides,
                 &extension_cli_overrides,
                 &environment_extension_names,
                 &harness_config_overrides,
             );
         }
-        let consumes_harness_settings = consumes_harness_settings(&command);
-        let selected_profile = if consumes_harness_settings {
+        let selected_profile = if consumes_harness_settings && harness_config_file.is_none() {
             tau_config::settings::selected_profile(harness.profile.as_deref())
                 .map_err(|error| CliError::Participant(error.to_string()))?
         } else {
             None
         };
-        if consumes_harness_settings {
-            tau_harness::validate_cli_overrides_with_profile(
-                selected_profile.as_ref(),
+        let config_source = harness_config_file.as_deref().map_or(
+            HarnessConfigSource::Discovered(selected_profile.as_ref()),
+            HarnessConfigSource::File,
+        );
+        // The spawned component validates explicit-file settings when it
+        // applies the parent's role and config overrides from the startup
+        // transport.
+        let validates_harness_settings = consumes_harness_settings
+            && !(harness_config_file.is_some()
+                && matches!(
+                    &command,
+                    DispatchCommand::Other(cli::Command::Component {
+                        name,
+                        initial_ui_stdio: true,
+                    }) if name == "harness"
+                ));
+        if validates_harness_settings {
+            tau_harness::validate_cli_overrides_with_source(
+                config_source,
                 &role_cli_overrides,
                 &extension_cli_overrides,
                 &harness_config_overrides,
             )
             .map_err(|error| CliError::Participant(error.to_string()))?;
         }
-        if reads_extension_environment && consumes_harness_settings {
-            tau_harness::validate_extension_environment_and_cli_overrides_with_profile(
-                selected_profile.as_ref(),
+        if reads_extension_environment && validates_harness_settings {
+            tau_harness::validate_extension_environment_and_cli_overrides_with_source(
+                config_source,
                 &environment_extension_names,
                 &extension_cli_overrides,
                 &role_cli_overrides,
@@ -1092,7 +1117,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                         mint_configured_session_id(
                             &path_tau_config_settings::TauDirs::default(),
                             &std::env::current_dir()?,
-                            selected_profile.as_ref(),
+                            config_source,
                             &role_cli_overrides,
                             &harness_config_overrides,
                         )?,
@@ -1108,7 +1133,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                         harness.role.as_deref(),
                         crate::daemon::DaemonCliOverrides {
                             workdir: None,
-                            profile: selected_profile.as_ref(),
+                            config_source,
                             role: &role_cli_overrides,
                             extension: &extension_cli_overrides,
                             extension_environment: None,
@@ -1125,7 +1150,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                         harness.role.as_deref(),
                         crate::daemon::DaemonCliOverrides {
                             workdir: None,
-                            profile: selected_profile.as_ref(),
+                            config_source,
                             role: &role_cli_overrides,
                             extension: &extension_cli_overrides,
                             extension_environment: None,
@@ -1302,7 +1327,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     print_prompt::run_print_prompt(
                         harness.role.as_deref(),
                         enable_agents_md,
-                        selected_profile.as_ref(),
+                        config_source,
                         &role_cli_overrides,
                         &extension_cli_overrides,
                         &environment_extension_names,
@@ -1314,7 +1339,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                         required_harness_role(harness.role.as_deref(), "print-system-prompt")?;
                     print_prompt::run_print_system_prompt(
                         role,
-                        selected_profile.as_ref(),
+                        config_source,
                         &role_cli_overrides,
                         &extension_cli_overrides,
                         &environment_extension_names,
@@ -1329,7 +1354,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                             format,
                             agents_md: false,
                         },
-                        selected_profile.as_ref(),
+                        config_source,
                         &role_cli_overrides,
                         &extension_cli_overrides,
                         &environment_extension_names,
@@ -1343,7 +1368,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                         format: cli::SkillOutputFormat::Envelope,
                         agents_md: true,
                     },
-                    selected_profile.as_ref(),
+                    config_source,
                     &role_cli_overrides,
                     &extension_cli_overrides,
                     &environment_extension_names,
@@ -1351,7 +1376,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 ),
                 cli::DevCommand::PrintTools => print_tools::run_print_tools(
                     harness.role.as_deref(),
-                    selected_profile.as_ref(),
+                    config_source,
                     &role_cli_overrides,
                     &extension_cli_overrides,
                     &environment_extension_names,
@@ -1385,14 +1410,18 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 }
                 if name == "harness" && initial_ui_stdio {
                     ui_logging::init_stderr_from_env("tau_harness=info,tau_cli=info,warn");
-                    return run_harness_component(true)
-                        .map_err(|e| CliError::Participant(e.to_string()));
+                    return tau_harness::run_component_with_internal_tools_and_initial_ui_stdio(
+                        tau_harness_tools::builtin_handlers(),
+                        harness_config_file.as_deref(),
+                    )
+                    .map_err(|e| CliError::Participant(e.to_string()));
                 }
                 if name == "harness" {
                     ui_logging::init_stderr_from_env("tau_harness=info,tau_cli=info,warn");
                     return tau_harness::run_component_with_internal_tools_and_extension_cli_overrides(
                         tau_harness_tools::builtin_handlers(),
                         extension_cli_overrides.clone(),
+                        harness_config_file.as_deref(),
                     )
                     .map_err(|error| CliError::Participant(error.to_string()));
                 }
@@ -1441,7 +1470,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     None => mint_configured_session_id(
                         &path_tau_config_settings::TauDirs::default(),
                         &std::env::current_dir()?,
-                        selected_profile.as_ref(),
+                        config_source,
                         &role_cli_overrides,
                         &harness_config_overrides,
                     )?,
@@ -1450,7 +1479,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     session_id: &session,
                     ready_json,
                     reset_incompatible_session,
-                    profile_selection: selected_profile.as_ref(),
+                    config_source,
                     startup_role: harness.role.as_deref(),
                     environment_extension_names: &environment_extension_names,
                     extension_cli_overrides: &extension_cli_overrides,

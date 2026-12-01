@@ -48,7 +48,7 @@ use edit_prompt_completion::{EditPromptCompletion, ResponseSelector, conversatio
 use renderer_scheduler::{LocalRendererSender, RemoteRendererSender, RendererCommandScheduler};
 use session_completion::SessionCompletion;
 use tau_cli_term::RendererDeliveryId;
-use tau_config::settings::CliBindingAction;
+use tau_config::settings::{CliBindingAction, HarnessConfigSource};
 use tau_harness::SessionLaunchStatus;
 use tau_proto::{
     CborValue, Event, HarnessInputMessage, HarnessOutputMessage, PeerInputReader, PeerOutputWriter,
@@ -2193,7 +2193,10 @@ fn start_chat_daemon(
     ),
     CliError,
 > {
-    let startup_profile = (!attach).then(|| cli_overrides.profile.cloned()).flatten();
+    let startup_profile = match cli_overrides.config_source {
+        HarnessConfigSource::Discovered(profile) if !attach => profile.cloned(),
+        _ => None,
+    };
     let state_dir = tau_session_inspect::default_state_dir();
     let ui_logging = if ephemeral {
         ui_logging::init_ephemeral()

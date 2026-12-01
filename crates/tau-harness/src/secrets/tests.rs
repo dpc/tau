@@ -39,6 +39,7 @@ fn config_with_secret(optional: bool) -> Config {
         )]),
         extension_startup_diagnostics: Vec::new(),
         harness_settings: HarnessSettings::built_in(),
+        explicit_harness_config: false,
     }
 }
 

@@ -233,10 +233,11 @@ pub(super) fn spawn_serve(
     fixture: &DeterministicFixture,
     socket: &Path,
     session: &str,
+    mut command: Command,
 ) -> Result<DaemonGuard, IoError> {
     fixture.mark_daemon_started();
     let stderr_path = fixture.root().join("serve.stderr");
-    let child = cli(fixture)
+    let child = command
         .current_dir(fixture.root())
         .args(["serve", "--session", session, "--create-or-existing"])
         .process_group(0)

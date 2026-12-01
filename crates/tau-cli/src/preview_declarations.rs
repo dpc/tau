@@ -138,6 +138,7 @@ impl Preview {
 /// branches.
 pub(crate) fn run(
     profile: Option<&str>,
+    config_file: Option<&std::path::Path>,
     role_overrides: &[tau_config::settings::RoleCliOverride],
     extension_overrides: &[tau_config::settings::ExtensionCliOverride],
     environment_extensions: &[String],
@@ -147,17 +148,25 @@ pub(crate) fn run(
         config_dir: tau_config::settings::config_dir(),
         state_dir: None,
     };
-    let Ok(profile) = tau_config::settings::selected_profile_in(&dirs, profile) else {
-        return Preview::new(true).print();
+    let profile = if config_file.is_none() {
+        let Ok(profile) = tau_config::settings::selected_profile_in(&dirs, profile) else {
+            return Preview::new(true).print();
+        };
+        profile
+    } else {
+        None
     };
-    let Ok(settings) =
-        tau_config::settings::load_harness_settings_with_profile_and_cli_overrides_in(
-            &dirs,
-            profile.as_ref(),
-            role_overrides,
-            harness_overrides,
-        )
-    else {
+    use tau_config::settings::HarnessConfigSource;
+    let source = config_file.map_or(
+        HarnessConfigSource::Discovered(profile.as_ref()),
+        HarnessConfigSource::File,
+    );
+    let Ok(settings) = tau_config::settings::load_harness_settings_with_source_and_cli_overrides_in(
+        &dirs,
+        source,
+        role_overrides,
+        harness_overrides,
+    ) else {
         return Preview::new(true).print();
     };
     let resolved = tau_harness::resolve_inspection_extensions(

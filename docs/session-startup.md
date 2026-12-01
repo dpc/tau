@@ -17,6 +17,16 @@ a new daemon for it. An unavailable attach target suggests `tau resume
 SESSION`; a missing resume target reports that no persisted session exists.
 Invalid session IDs fail before daemon startup.
 
+## Explicit harness config
+
+Use `tau --harness-config-file /etc/miko/harness.yaml serve --session miko
+--create-or-existing` to load one required YAML document on top of Tau's
+built-in defaults. Tau resolves relative paths for this flag from the directory
+where you run the command. Tau skips the usual `harness.yaml` and `harness.d/`
+and does not select profiles. You cannot combine this flag with `--profile`.
+Tau applies CLI overrides after loading the file and keeps the usual locations
+for CLI settings, provider configuration, credentials, and state.
+
 ## Generated session IDs
 
 Plain `tau` and `tau serve --create` without `--session` render the

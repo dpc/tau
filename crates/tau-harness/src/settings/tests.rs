@@ -380,7 +380,7 @@ fn foreground_config_hidden_force_overrides_cli_state_access() {
 
     let config = resolve_config_with_cli_overrides_in(
         &dirs,
-        None,
+        HarnessConfigSource::Discovered(None),
         None,
         &[],
         &[],
@@ -415,7 +415,7 @@ fn foreground_config_read_only_force_overrides_cli_state_access() {
 
     let config = resolve_config_with_cli_overrides_in(
         &dirs,
-        None,
+        HarnessConfigSource::Discovered(None),
         None,
         &[],
         &[],
@@ -448,9 +448,17 @@ fn foreground_config_without_force_preserves_state_access_precedence() {
             .expect("instance override"),
     ];
 
-    let config =
-        resolve_config_with_cli_overrides_in(&dirs, None, None, &[], &[], &[], &overrides, None)
-            .expect("resolve foreground config");
+    let config = resolve_config_with_cli_overrides_in(
+        &dirs,
+        HarnessConfigSource::Discovered(None),
+        None,
+        &[],
+        &[],
+        &[],
+        &overrides,
+        None,
+    )
+    .expect("resolve foreground config");
 
     assert_eq!(
         config.extensions["core-shell"].tau_state_access,
@@ -474,7 +482,7 @@ fn foreground_config_rejects_invalid_state_access_force() {
 
     let error = resolve_config_with_cli_overrides_in(
         &dirs,
-        None,
+        HarnessConfigSource::Discovered(None),
         None,
         &[],
         &[],
@@ -876,8 +884,13 @@ fn extension_startup_timeout_layers_through_file_drop_in_and_cli() {
                 .expect("override syntax"),
         ];
 
-    let settings = load_settings_for_cli_overrides_in(&dirs, None, &[], &overrides)
-        .expect("load layered settings");
+    let settings = load_settings_for_cli_overrides_in(
+        &dirs,
+        HarnessConfigSource::Discovered(None),
+        &[],
+        &overrides,
+    )
+    .expect("load layered settings");
     let resolved = resolve_extensions(&settings, builtin_extensions()).expect("resolve extensions");
     assert_eq!(
         resolved
@@ -1128,8 +1141,13 @@ fn harness_config_cli_override_rejects_invalid_value_without_user_configuration(
     let overrides =
         [HarnessConfigCliOverride::from_str("session_retention=abc").expect("override syntax")];
 
-    let err = load_settings_for_cli_overrides_in(&dirs, None, &[], &overrides)
-        .expect_err("wrong type fails");
+    let err = load_settings_for_cli_overrides_in(
+        &dirs,
+        HarnessConfigSource::Discovered(None),
+        &[],
+        &overrides,
+    )
+    .expect_err("wrong type fails");
 
     let err = err.to_string();
     assert!(err.contains("retention duration"));

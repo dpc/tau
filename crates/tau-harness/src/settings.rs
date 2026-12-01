@@ -15,7 +15,8 @@ use std::{fmt, sync as path_std_sync};
 use tau_config::settings as path_tau_config_settings;
 use tau_config::settings::{
     BuiltinComponentIdentity, ExtensionCliOverride, ExtensionEntry, ExtensionSecretEntry,
-    HarnessConfigCliOverride, HarnessSettings, ProfileSelection, RoleCliOverride, SettingsError,
+    HarnessConfigCliOverride, HarnessConfigSource, HarnessSettings, ProfileSelection,
+    RoleCliOverride, SettingsError,
 };
 
 const TEST_DUMMY_EXTENSION_NAME: &str = "test-dummy";
@@ -32,6 +33,8 @@ pub struct Config {
     /// Complete accepted harness settings from which this launch configuration
     /// was resolved.
     pub(crate) harness_settings: HarnessSettings,
+    /// Whether startup selected a required YAML file instead of discovery.
+    pub(crate) explicit_harness_config: bool,
 }
 
 impl Default for Config {
@@ -40,6 +43,7 @@ impl Default for Config {
             extensions: BTreeMap::new(),
             extension_startup_diagnostics: Vec::new(),
             harness_settings: HarnessSettings::built_in(),
+            explicit_harness_config: false,
         }
     }
 }
@@ -700,13 +704,21 @@ pub const STARTUP_ROLE_ENV: &str = "TAU_STARTUP_ROLE";
 /// startup environment and CLI transport policy.
 pub(crate) fn load_harness_settings(
     dirs: &tau_config::settings::TauDirs,
+    config_file: Option<&std::path::Path>,
 ) -> Result<HarnessSettings, Box<dyn std::error::Error>> {
     let role_overrides = role_cli_overrides_from_env()?;
     let harness_config_overrides = harness_config_overrides_from_env()?;
-    let profile_selection = tau_config::settings::selected_profile_in(dirs, None)?;
+    let profile_selection = if config_file.is_none() {
+        tau_config::settings::selected_profile_in(dirs, None)?
+    } else {
+        None
+    };
     load_harness_settings_with_overrides(
         dirs,
-        profile_selection.as_ref(),
+        config_file.map_or(
+            HarnessConfigSource::Discovered(profile_selection.as_ref()),
+            HarnessConfigSource::File,
+        ),
         &role_overrides,
         &harness_config_overrides,
         true,
@@ -724,22 +736,28 @@ pub(crate) fn load_harness_settings_without_environment(
     let profile_selection = tau_config::settings::default_profile_in(dirs)?
         .map(ProfileSelection::try_from)
         .transpose()?;
-    load_harness_settings_with_overrides(dirs, profile_selection.as_ref(), &[], &[], false)
+    load_harness_settings_with_overrides(
+        dirs,
+        HarnessConfigSource::Discovered(profile_selection.as_ref()),
+        &[],
+        &[],
+        false,
+    )
 }
 
 fn load_harness_settings_with_overrides(
     dirs: &tau_config::settings::TauDirs,
-    profile_selection: Option<&tau_config::settings::ProfileSelection>,
+    source: HarnessConfigSource<'_>,
     role_overrides: &[RoleCliOverride],
     harness_config_overrides: &[HarnessConfigCliOverride],
     apply_startup_environment: bool,
 ) -> Result<HarnessSettings, tau_config::settings::SettingsError> {
-    if let Some(selection) = profile_selection {
+    if let HarnessConfigSource::Discovered(Some(selection)) = source {
         validate_profile_extension_targets(dirs, selection)?;
     }
-    let settings = tau_config::settings::load_harness_settings_with_profile_and_cli_overrides_in(
+    let settings = tau_config::settings::load_harness_settings_with_source_and_cli_overrides_in(
         dirs,
-        profile_selection,
+        source,
         role_overrides,
         harness_config_overrides,
     )?;
@@ -966,6 +984,7 @@ pub(crate) fn default_config() -> Config {
             .collect(),
         extension_startup_diagnostics: Vec::new(),
         harness_settings,
+        explicit_harness_config: false,
     }
 }
 
@@ -975,18 +994,17 @@ pub fn validate_cli_overrides(
     harness_config_overrides: &[HarnessConfigCliOverride],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let profile = tau_config::settings::selected_profile(None)?;
-    validate_cli_overrides_with_profile(
-        profile.as_ref(),
+    validate_cli_overrides_with_source(
+        HarnessConfigSource::Discovered(profile.as_ref()),
         role_overrides,
         extension_overrides,
         harness_config_overrides,
     )
 }
 
-/// Validates CLI overrides against one explicitly selected ordered
-/// configuration profile stack.
-pub fn validate_cli_overrides_with_profile(
-    profile_selection: Option<&tau_config::settings::ProfileSelection>,
+/// Validates CLI overrides against the selected configuration source.
+pub fn validate_cli_overrides_with_source(
+    source: HarnessConfigSource<'_>,
     role_overrides: &[RoleCliOverride],
     extension_overrides: &[ExtensionCliOverride],
     harness_config_overrides: &[HarnessConfigCliOverride],
@@ -994,7 +1012,7 @@ pub fn validate_cli_overrides_with_profile(
     let dirs = path_tau_config_settings::TauDirs::default();
     let settings = load_settings_for_cli_overrides_in(
         &dirs,
-        profile_selection,
+        source,
         role_overrides,
         harness_config_overrides,
     )?;
@@ -1011,8 +1029,8 @@ pub fn validate_extension_environment_and_cli_overrides(
     harness_config_overrides: &[HarnessConfigCliOverride],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let profile = tau_config::settings::selected_profile(None)?;
-    validate_extension_environment_and_cli_overrides_with_profile(
-        profile.as_ref(),
+    validate_extension_environment_and_cli_overrides_with_source(
+        HarnessConfigSource::Discovered(profile.as_ref()),
         environment_names,
         cli_overrides,
         role_overrides,
@@ -1020,10 +1038,10 @@ pub fn validate_extension_environment_and_cli_overrides(
     )
 }
 
-/// Validates extension environment and CLI overrides for an explicit ordered
-/// profile stack.
-pub fn validate_extension_environment_and_cli_overrides_with_profile(
-    profile_selection: Option<&tau_config::settings::ProfileSelection>,
+/// Validates extension environment and CLI overrides against the selected
+/// configuration source.
+pub fn validate_extension_environment_and_cli_overrides_with_source(
+    source: HarnessConfigSource<'_>,
     environment_names: &[String],
     cli_overrides: &[ExtensionCliOverride],
     role_overrides: &[RoleCliOverride],
@@ -1032,7 +1050,7 @@ pub fn validate_extension_environment_and_cli_overrides_with_profile(
     let dirs = path_tau_config_settings::TauDirs::default();
     let settings = load_settings_for_cli_overrides_in(
         &dirs,
-        profile_selection,
+        source,
         role_overrides,
         harness_config_overrides,
     )?;
@@ -1047,13 +1065,13 @@ pub fn validate_extension_environment_and_cli_overrides_with_profile(
 
 fn load_settings_for_cli_overrides_in(
     dirs: &tau_config::settings::TauDirs,
-    profile_selection: Option<&tau_config::settings::ProfileSelection>,
+    source: HarnessConfigSource<'_>,
     role_overrides: &[RoleCliOverride],
     harness_config_overrides: &[HarnessConfigCliOverride],
 ) -> Result<HarnessSettings, Box<dyn std::error::Error>> {
     load_harness_settings_with_overrides(
         dirs,
-        profile_selection,
+        source,
         role_overrides,
         harness_config_overrides,
         true,
@@ -1069,15 +1087,16 @@ pub(crate) fn resolve_config(
 }
 
 pub(crate) fn resolve_config_with_extension_cli_overrides(
+    config_file: Option<&std::path::Path>,
     extension_overrides: &[ExtensionCliOverride],
 ) -> Result<Config, Box<dyn std::error::Error>> {
     let dirs = path_tau_config_settings::TauDirs::default();
-    resolve_config_in_with_extension_cli_overrides(&dirs, extension_overrides)
+    resolve_config_in_with_extension_cli_overrides(&dirs, config_file, extension_overrides)
 }
 
 /// Resolves the complete effective configuration for a foreground CLI launch.
 pub(crate) fn resolve_config_with_cli_overrides(
-    profile_selection: Option<&ProfileSelection>,
+    source: HarnessConfigSource<'_>,
     startup_role: Option<&str>,
     environment_extension_names: &[String],
     extension_overrides: &[ExtensionCliOverride],
@@ -1087,7 +1106,7 @@ pub(crate) fn resolve_config_with_cli_overrides(
     let dirs = path_tau_config_settings::TauDirs::default();
     resolve_config_with_cli_overrides_in(
         &dirs,
-        profile_selection,
+        source,
         startup_role,
         environment_extension_names,
         extension_overrides,
@@ -1100,7 +1119,7 @@ pub(crate) fn resolve_config_with_cli_overrides(
 #[allow(clippy::too_many_arguments)]
 fn resolve_config_with_cli_overrides_in(
     dirs: &path_tau_config_settings::TauDirs,
-    profile_selection: Option<&ProfileSelection>,
+    source: HarnessConfigSource<'_>,
     startup_role: Option<&str>,
     environment_extension_names: &[String],
     extension_overrides: &[ExtensionCliOverride],
@@ -1108,12 +1127,8 @@ fn resolve_config_with_cli_overrides_in(
     harness_config_overrides: &[HarnessConfigCliOverride],
     tau_state_access_environment: Option<std::ffi::OsString>,
 ) -> Result<Config, Box<dyn std::error::Error>> {
-    let mut settings = load_settings_for_cli_overrides_in(
-        dirs,
-        profile_selection,
-        role_overrides,
-        harness_config_overrides,
-    )?;
+    let mut settings =
+        load_settings_for_cli_overrides_in(dirs, source, role_overrides, harness_config_overrides)?;
     if let Some(role) = startup_role.filter(|role| !role.is_empty()) {
         settings.startup_role = Some(role.to_owned());
     }
@@ -1130,13 +1145,14 @@ fn resolve_config_with_cli_overrides_in(
     Ok(config_from_resolved_extensions(
         resolved_extensions,
         settings,
+        matches!(source, HarnessConfigSource::File(_)),
     ))
 }
 
 pub(crate) fn resolve_config_in(
     dirs: &tau_config::settings::TauDirs,
 ) -> Result<Config, Box<dyn std::error::Error>> {
-    resolve_config_in_with_extension_cli_overrides(dirs, &[])
+    resolve_config_in_with_extension_cli_overrides(dirs, None, &[])
 }
 
 /// Resolve one explicit directory layout without process-environment startup
@@ -1155,15 +1171,17 @@ pub(crate) fn resolve_config_in_without_environment(
     Ok(config_from_resolved_extensions(
         resolved_extensions,
         settings,
+        false,
     ))
 }
 
 fn resolve_config_in_with_extension_cli_overrides(
     dirs: &tau_config::settings::TauDirs,
+    config_file: Option<&std::path::Path>,
     extension_overrides: &[ExtensionCliOverride],
 ) -> Result<Config, Box<dyn std::error::Error>> {
     // Extensions live in `harness.yaml` under `extensions: { ... }`.
-    let settings = load_harness_settings(dirs)?;
+    let settings = load_harness_settings(dirs, config_file)?;
     let environment_names = tau_config::settings::parse_enable_extensions_env(std::env::var_os(
         tau_config::settings::TAU_ENABLE_EXTENSIONS_ENV,
     ))?;
@@ -1181,6 +1199,7 @@ fn resolve_config_in_with_extension_cli_overrides(
     Ok(config_from_resolved_extensions(
         resolved_extensions,
         settings,
+        config_file.is_some(),
     ))
 }
 
@@ -1200,6 +1219,7 @@ fn apply_tau_state_access_force(
 fn config_from_resolved_extensions(
     resolved_extensions: ResolvedExtensions,
     harness_settings: HarnessSettings,
+    explicit_harness_config: bool,
 ) -> Config {
     Config {
         extensions: resolved_extensions
@@ -1217,6 +1237,7 @@ fn config_from_resolved_extensions(
             })
             .collect(),
         harness_settings,
+        explicit_harness_config,
     }
 }
 

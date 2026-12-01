@@ -92,7 +92,7 @@ impl From<tau_proto::ToolDefinition> for ModelVisibleToolDefinition {
 
 pub(crate) fn run_print_tools(
     role: Option<&str>,
-    profile: Option<&tau_config::settings::ProfileSelection>,
+    config_source: tau_config::settings::HarnessConfigSource<'_>,
     role_cli_overrides: &[tau_config::settings::RoleCliOverride],
     extension_cli_overrides: &[tau_config::settings::ExtensionCliOverride],
     extension_environment: &[String],
@@ -112,7 +112,7 @@ pub(crate) fn run_print_tools(
         role,
         DaemonCliOverrides {
             workdir: None,
-            profile,
+            config_source,
             role: role_cli_overrides,
             extension: extension_cli_overrides,
             extension_environment: Some(extension_environment),

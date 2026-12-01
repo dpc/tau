@@ -606,6 +606,7 @@ fn builtin_provider_startup_config(
         )]),
         extension_startup_diagnostics: Vec::new(),
         harness_settings: HarnessSettings::built_in(),
+        explicit_harness_config: false,
     }
 }
 
