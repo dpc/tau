@@ -9,8 +9,7 @@ use crate::renderer_handle::RendererHandle;
 /// Returns whether the exact queue front is the user projection for `text`.
 ///
 /// Queue records lack submission provenance, so only their front entry can
-/// establish that a submitted or steered prompt is the user projection to
-/// promote.
+/// establish that the local submission is the user projection to promote.
 pub(super) fn user_front_matches(
     queued_user_blocks: &VecDeque<QueuedUserBlock>,
     text: &str,
@@ -20,27 +19,35 @@ pub(super) fn user_front_matches(
     })
 }
 
-/// A steer can promote only the first queued human prompt. The harness may
-/// have expanded a skill command after queue admission; compare its trusted
-/// name and argument suffix rather than matching the producer's body.
-pub(super) fn steered_front_matches(
-    queue: &VecDeque<QueuedUserBlock>,
+/// Removes the earliest visible queue entry if it matches a human steer.
+///
+/// Hidden slots are tracked for other lifecycle events and may outlive an
+/// internal steer. Leave them in place, and never search past a different
+/// visible prompt. Match expanded skill commands by trusted name and arguments.
+pub(super) fn take_steered_user_prompt(
+    queue: &mut VecDeque<QueuedUserBlock>,
     steered: &tau_proto::AgentPromptSteered,
-) -> bool {
-    !steered.message_class.is_internal()
-        && matches!(
+) -> Option<QueuedUserBlock> {
+    if steered.message_class.is_internal()
+        || !matches!(
             steered.submission_source,
             tau_proto::PromptSubmissionSource::HumanUi
         )
-        && queue.front().is_some_and(|entry| {
-            entry.message_class == steered.message_class
-                && (entry.text == steered.text
-                    || tau_proto::skill_invocation::matches_expansion(
-                        &entry.text,
-                        &steered.text,
-                        &steered.trusted_internal_spans,
-                    ))
-        })
+    {
+        return None;
+    }
+    let index = queue.iter().position(|entry| entry.id.is_some())?;
+    let entry = &queue[index];
+    if entry.text == steered.text
+        || tau_proto::skill_invocation::matches_expansion(
+            &entry.text,
+            &steered.text,
+            &steered.trusted_internal_spans,
+        )
+    {
+        return queue.remove(index);
+    }
+    None
 }
 
 /// Reconciles queued projections with the cancellation path for the exact

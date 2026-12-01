@@ -109,13 +109,11 @@ structured status updates. Extension lifecycle rows, disconnects, and
 command/completion feedback are notices. Tool rendering and provider content
 retain their own semantic renderers and do not acquire these markers.
 
-When a submitted or steered prompt carries extension provenance, or
-harness-internal provenance without a front-exact queued user-prompt
-projection, it is a `■` message. A front-exact queued user prompt retains its
-submitted-prompt marker when submission or steering promotes that exact queued
-projection, regardless of source; queue records have no provenance. The
-renderer does not consume a different front queued projection because a later
-row happens to match.
+The generic source-aware projection uses `■` for extension and harness-internal prompts.
+A queued human prompt uses the submitted-prompt marker when promoted. A
+human steer may promote only the first visible queued prompt, and only when
+its text or authenticated skill expansion matches. Hidden internal slots do
+not block this match, and extension steers cannot claim a queued human row.
 
 Queued prompt presentation occupies at most two display rows when its ordinary
 layout would exceed that bound. The first row keeps the beginning of the first

@@ -7128,13 +7128,10 @@ impl EventRenderer {
         }
         use tau_themes::names;
 
-        if queued_prompt_cancellation::steered_front_matches(
-            &self.transcript.runtime.queued_user_blocks,
+        if let Some(queued) = queued_prompt_cancellation::take_steered_user_prompt(
+            &mut self.transcript.runtime.queued_user_blocks,
             steered,
         ) {
-            let Some(queued) = self.transcript.runtime.queued_user_blocks.pop_front() else {
-                return;
-            };
             self.resources
                 .handle
                 .remove_block(queued.id.expect("matched queued user prompt owns a block"));

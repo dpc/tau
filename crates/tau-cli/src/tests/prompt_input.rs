@@ -2741,6 +2741,98 @@ fn queued_prompt_steered_promotes_without_duplicate() {
     );
 }
 
+/// Hidden queue slots cannot strand a steered row or consume an identical
+/// pending prompt, including on a connection that caught up mid-queue.
+#[test]
+fn human_steer_behind_internal_queue_promotes_one_visible_prompt() {
+    use tau_proto::{PromptMessageClass, PromptSubmissionSource};
+
+    let text = "synthetic repeated prompt";
+    let queued = |text: &str, message_class| {
+        Event::AgentPromptQueued(AgentPromptQueued {
+            text: text.into(),
+            agent_id: agent_id("main"),
+            message_class,
+            retain_on_user_cancel: false,
+        })
+    };
+    let hidden = queued(text, PromptMessageClass::Internal);
+    let user = queued(text, PromptMessageClass::User);
+    let later = queued("later pending prompt", PromptMessageClass::User);
+    let human_steer = AgentPromptSteered {
+        internal_content: None,
+        delayed: false,
+        self_compaction_terminal: None,
+        inference_activation: true,
+        submission_source: PromptSubmissionSource::HumanUi,
+        text: text.into(),
+        trusted_internal_spans: Vec::new(),
+        agent_id: agent_id("main"),
+        message_class: PromptMessageClass::User,
+        internal_kind: None,
+        ctx_id: None,
+    };
+    let internal_steer = Event::AgentPromptSteered(AgentPromptSteered {
+        submission_source: PromptSubmissionSource::HarnessInternal,
+        message_class: PromptMessageClass::Internal,
+        ..human_steer.clone()
+    });
+    let steer = Event::AgentPromptSteered(human_steer);
+
+    for replay in [false, true] {
+        let (_term, handle, vt) = setup(80, 24);
+        let mut renderer = marker_test_renderer(handle.clone());
+        renderer.switch_agent(agent_id("main"));
+        if replay {
+            // A new client gets durable prompt facts, then the active queue.
+            for (index, event) in [&internal_steer, &steer, &user, &later]
+                .into_iter()
+                .enumerate()
+            {
+                let sequence = index as u64 + 1;
+                renderer.handle_replay_socket_delivery(
+                    event,
+                    tau_proto::UnixMicros::new(sequence),
+                    tau_cli_term::RendererDeliveryId::new(sequence),
+                );
+            }
+        } else {
+            renderer.handle(&hidden);
+            renderer.handle(&user);
+            renderer.handle(&user);
+            renderer.handle(&later);
+            renderer.handle(&internal_steer);
+            renderer.handle(&steer);
+        }
+        sync(&handle);
+        let screen = visible_lines(&vt, 80).join("\n");
+        assert_eq!(screen.matches(&format!("⬤ {text}")).count(), 1, "{screen}");
+        assert_eq!(
+            screen.matches(&format!("{text} (queued)")).count(),
+            1,
+            "{screen}"
+        );
+        assert!(screen.contains("later pending prompt (queued)"), "{screen}");
+
+        renderer.handle(&steer);
+        sync(&handle);
+        let screen = visible_lines(&vt, 80).join("\n");
+        assert_eq!(screen.matches(&format!("⬤ {text}")).count(), 2, "{screen}");
+        assert!(!screen.contains(&format!("{text} (queued)")), "{screen}");
+        assert!(screen.contains("later pending prompt (queued)"), "{screen}");
+
+        renderer.handle(&Event::UiCancelPrompt(UiCancelPrompt {
+            session_id: test_session_id("s1"),
+            target_agent_id: Some(agent_id("main")),
+            agent_prompt_id: Some(test_agent_prompt_id("main-active")),
+        }));
+        sync(&handle);
+        let screen = visible_lines(&vt, 80).join("\n");
+        assert_eq!(screen.matches(&format!("⬤ {text}")).count(), 2, "{screen}");
+        assert!(!screen.contains("later pending prompt"), "{screen}");
+    }
+}
+
 /// Promote the queued command, not its authenticated replacement text.
 #[test]
 fn queued_explicit_skill_steer_promotes_the_command_not_the_owner_body() {
@@ -2822,14 +2914,25 @@ fn extension_steering_does_not_promote_matching_queued_user_prompt() {
     );
 }
 
-/// An extension message cannot consume a queued user prompt merely because its
-/// payload matches a later queued row.
+/// Neither a human steer nor an extension message may consume a later
+/// matching row while a different visible prompt is at the front.
 #[test]
-fn nonfront_queued_match_remains_a_message_without_consuming_the_front_prompt() {
-    for submission_source in [tau_proto::PromptSubmissionSource::Extension {
-        timer_fired: false,
-        name: tau_proto::ExtensionName::parse("fixture").expect("valid extension name"),
-    }] {
+fn steer_matching_later_queue_text_leaves_both_pending_rows() {
+    use tau_proto::PromptSubmissionSource;
+
+    for (submission_source, accepted) in [
+        (
+            PromptSubmissionSource::Extension {
+                timer_fired: false,
+                name: tau_proto::ExtensionName::parse("fixture").expect("valid extension name"),
+            },
+            "■ External `fixture` message:",
+        ),
+        (
+            PromptSubmissionSource::HumanUi,
+            "⬤ second queued user prompt",
+        ),
+    ] {
         let (_term, handle, vt) = setup(80, 24);
         let mut renderer = marker_test_renderer(handle.clone());
         for text in ["first queued user prompt", "second queued user prompt"] {
@@ -2856,9 +2959,9 @@ fn nonfront_queued_match_remains_a_message_without_consuming_the_front_prompt() 
         sync(&handle);
 
         assert!(vt.screen_contains(80, "◯ first queued user prompt (queued)"));
+        assert!(vt.screen_contains(80, "◯ second queued user prompt (queued)"));
         assert!(!vt.screen_contains(80, "⬤ first queued user prompt"));
-        assert!(vt.screen_contains(80, "■ External `fixture` message:"));
-        assert!(!vt.screen_contains(80, "⬤ second queued user prompt"));
+        assert!(vt.screen_contains(80, accepted));
     }
 }
 
