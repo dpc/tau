@@ -81,7 +81,7 @@ impl BlobRequest {
                         .is_some_and(|end| end <= BLOB_MAX_BYTES)
             }
             BlobOp::Finalize { upload } | BlobOp::Abort { upload } => blob_identifier(upload),
-            BlobOp::Stat { key } | BlobOp::Open { key } => blob_digest(key).is_some(),
+            BlobOp::Stat { key } | BlobOp::Open { key, .. } => blob_digest(key).is_some(),
             BlobOp::Read {
                 read,
                 offset,
@@ -145,6 +145,10 @@ pub enum BlobOp {
     },
     /// Open a bounded read transfer; cleanup skips active transfers.
     Open {
+        /// Request a distinct NotFound error only for confirmed catalog
+        /// absence.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        report_missing: bool,
         /// Direct content digest key.
         key: BlobKey,
     },

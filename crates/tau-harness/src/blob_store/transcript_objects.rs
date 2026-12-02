@@ -4,7 +4,9 @@
 //! modify published data in place, so an ordinary object detach cannot destroy
 //! this alias. These are the same objects/keys, not another public namespace.
 
-use super::transcript_roots::{path_present, read_regular, require_directory};
+#[cfg(test)]
+use super::transcript_roots::read_regular;
+use super::transcript_roots::{path_present, require_directory};
 use super::*;
 
 #[cfg(test)]
@@ -55,14 +57,23 @@ impl BlobStore {
     /// one object. The bounded scan needs no migration index or writes
     /// during reads.
     pub(super) fn resolve_short_digest(&self, key: &BlobKey) -> Result<StorageDigest, BlobError> {
+        self.find_storage_digest(key)?.ok_or(BlobError::Unavailable)
+    }
+
+    /// Only a completed catalog lookup can confirm object absence.
+    pub(super) fn find_storage_digest(
+        &self,
+        key: &BlobKey,
+    ) -> Result<Option<StorageDigest>, BlobError> {
         let started = Instant::now();
         let mut found = None;
         for catalog in ["blake3", "transcript-objects"] {
-            let entries = match fs::read_dir(self.root.join(catalog)) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(io_error(error)),
-            };
+            let directory = self.root.join(catalog);
+            if !path_present(&directory)? {
+                continue;
+            }
+            require_directory(&directory)?;
+            let entries = fs::read_dir(directory).map_err(io_error)?;
             for entry in entries {
                 if started.elapsed() >= Duration::from_secs(2) {
                     return Err(BlobError::Busy);
@@ -82,7 +93,7 @@ impl BlobStore {
                 found = Some(digest);
             }
         }
-        found.ok_or(BlobError::Unavailable)
+        Ok(found)
     }
 
     /// Publishes and verifies a hardlink alias under the caller's exclusive
@@ -91,6 +102,7 @@ impl BlobStore {
     /// This must finish before root publication. Failure may leave an unrooted
     /// alias, but cannot acknowledge a root with only old-cleaner-vulnerable
     /// bytes.
+    #[cfg(test)]
     pub(super) fn protect_transcript_object(
         &self,
         descriptor: &BlobDescriptor,

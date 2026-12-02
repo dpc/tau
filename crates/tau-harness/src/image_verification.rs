@@ -1,4 +1,4 @@
-//! Bounded worker-side media verification and durable transcript protection.
+//! Bounded worker-side media verification and reference admission.
 
 mod completed;
 mod owner;
@@ -17,10 +17,11 @@ use crate::blob_store::BlobStore;
 pub(crate) enum ImageVerificationCut {
     /// Exact agent deletion exclusion has been acquired, before CAS access.
     Guarded,
-    /// Actual media was validated, before protected backing and roots publish.
+    /// Actual media was validated, while scoped agent custody is held.
     Validated,
-    /// Durable roots exist, before custody ends and completion is delivered.
-    Retained,
+    /// All occurrences have been verified, before custody ends and completion
+    /// is delivered.
+    Finished,
 }
 
 /// Immutable typed output awaiting verification; opaque provider data is never
@@ -83,14 +84,20 @@ impl ImageVerificationRequest {
         if references.is_empty() {
             return Err(BlobError::Invalid);
         }
+        // Bound one verification batch independently of lifetime history.
+        let mut bytes = 0_u64;
         for reference in references {
+            bytes = bytes.saturating_add(reference.blob.size.get());
+            if bytes > 128 * 1024 * 1024 {
+                return Err(BlobError::Invalid);
+            }
             tau_core::validate_provider_image_reference(reference)
                 .map_err(|_| BlobError::Invalid)?;
         }
         Ok(())
     }
 
-    /// Verifies actual media and publishes roots under scoped Agent then CAS
+    /// Verifies actual media under scoped Agent then CAS
     /// custody. No scope or decoded bytes may escape into the completion queue.
     pub(crate) fn verify(
         &self,
@@ -105,7 +112,7 @@ impl ImageVerificationRequest {
         }
         self.owner
             .lease
-            .with_agent_io_guard(|agent_id| {
+            .with_agent_io_guard(|_| {
                 cut(ImageVerificationCut::Guarded);
                 if !alive() {
                     return Err(BlobError::Unavailable);
@@ -114,22 +121,20 @@ impl ImageVerificationRequest {
                     if !alive() {
                         return Err(BlobError::Unavailable);
                     }
-                    store.retain_checked_transcript_blob(agent_id, &reference.blob, |bytes| {
-                        if !alive() {
-                            return Err(BlobError::Unavailable);
-                        }
-                        let mut image = reference.metadata_only_image();
-                        image.data = Arc::from(bytes);
-                        tau_core::validate_inline_provider_image(&image)
-                            .map_err(|_| BlobError::Invalid)?;
-                        cut(ImageVerificationCut::Validated);
-                        if !alive() {
-                            return Err(BlobError::Unavailable);
-                        }
-                        Ok(())
-                    })?;
+                    let bytes = store.verified_image_bytes(&reference.blob)?;
+                    if !alive() {
+                        return Err(BlobError::Unavailable);
+                    }
+                    let mut image = reference.metadata_only_image();
+                    image.data = Arc::from(bytes);
+                    tau_core::validate_inline_provider_image(&image)
+                        .map_err(|_| BlobError::Invalid)?;
+                    cut(ImageVerificationCut::Validated);
+                    if !alive() {
+                        return Err(BlobError::Unavailable);
+                    }
                 }
-                cut(ImageVerificationCut::Retained);
+                cut(ImageVerificationCut::Finished);
                 if !alive() {
                     return Err(BlobError::Unavailable);
                 }

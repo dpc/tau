@@ -385,6 +385,7 @@ fn resolver_cancellation_closes_late_and_queued_open_allocations() {
                         request_id: id,
                         result: blob_reply(
                             &BlobOp::Open {
+                                report_missing: true,
                                 key: descriptor(&png()).key,
                             },
                             &png(),
@@ -401,6 +402,7 @@ fn resolver_cancellation_closes_late_and_queued_open_allocations() {
                         request_id: id,
                         result: blob_reply(
                             &BlobOp::Open {
+                                report_missing: true,
                                 key: descriptor(&png()).key,
                             },
                             &png(),
@@ -475,6 +477,7 @@ fn resolver_rpc_limit_includes_canceled_allocations_and_preserves_demultiplexing
                 Rpc {
                     session: "s1".parse().expect("session"),
                     op: BlobOp::Open {
+                        report_missing: true,
                         key: descriptor(&png()).key,
                     },
                     reply,
@@ -490,6 +493,7 @@ fn resolver_rpc_limit_includes_canceled_allocations_and_preserves_demultiplexing
             Rpc {
                 session: "s1".parse().expect("session"),
                 op: BlobOp::Open {
+                    report_missing: true,
                     key: descriptor(&png()).key,
                 },
                 reply,
@@ -513,6 +517,7 @@ fn resolver_rpc_limit_includes_canceled_allocations_and_preserves_demultiplexing
                     request_id: id,
                     result: blob_reply(
                         &BlobOp::Open {
+                            report_missing: true,
                             key: descriptor(&png()).key,
                         },
                         &png(),
@@ -536,6 +541,7 @@ fn resolver_queued_allocation_reply_closes_when_receiver_is_dropped() {
             Rpc {
                 session: "s1".parse().expect("session"),
                 op: BlobOp::Open {
+                    report_missing: true,
                     key: descriptor(&png()).key,
                 },
                 reply,
@@ -549,6 +555,7 @@ fn resolver_queued_allocation_reply_closes_when_receiver_is_dropped() {
                 request_id: id,
                 result: blob_reply(
                     &BlobOp::Open {
+                        report_missing: true,
                         key: descriptor(&png()).key,
                     },
                     &png(),
@@ -658,6 +665,7 @@ fn resolver_deadlines_bound_silent_rpc_and_cache_waits() {
                         request_id: id,
                         result: blob_reply(
                             &BlobOp::Open {
+                                report_missing: true,
                                 key: descriptor(&png()).key,
                             },
                             &png(),

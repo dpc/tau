@@ -16,6 +16,8 @@ pub enum BlobError {
     Unavailable,
     /// Original content or canonical metadata failed validation.
     Integrity,
+    /// An opted-in Open found no matching object in either catalog.
+    NotFound,
     /// Filesystem operation failed; publication outcome may be unknown.
     Io,
 }

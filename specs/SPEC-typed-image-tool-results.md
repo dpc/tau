@@ -34,7 +34,7 @@ existing argument and web-policy edit behavior. A changed call or agent identity
 forces that field to Inline; subsequent interception cannot restore a discarded
 grant by reverting identity. The original call's captured authority is unchanged.
 Blob mode requires bounded runtime size/digest and actual-media
-verification plus durable transcript protection before canonical admission.
+verification before canonical admission.
 Core remains filesystem-free: reference shape and each logical occurrence's size
 are validated on replay, not eagerly resolved from disk. Inline history continues
 to receive its existing full media validation without rewriting old records.
@@ -52,26 +52,26 @@ substitute inline bytes for requested Blob storage.
 
 Tool-reference admission uses the existing eight-operation blob worker
 budget, including queued work and unconsumed completions. Pure call, permission,
-policy and logical-quota checks precede I/O. Scoped exact Agent lock custody
-precedes CAS coordination; actual media validation precedes protected backing and
-root publication. The main loop rechecks call, configured source, session,
-runtime incarnation and exact persistence lease before ordinary immutable
+policy and batch-size checks precede I/O. Scoped exact Agent lock custody
+precedes CAS coordination and media validation. The main loop rechecks call,
+configured source, session, runtime incarnation and exact persistence lease
+before ordinary immutable
 canonical publication, then rechecks current core constraints. Head navigation
 alone does not revoke a still-owned tool round: existing core call-id ownership
 attaches its result to the original round without selecting that old branch.
 
 Verification is cancelable runtime work, not a semantic terminal reservation.
 A committed cancel request settles this harness-owned phase even though the
-producer has already finished. Late work cannot revive the terminal; a completed
-root may remain conservative orphan protection. Storage overload, missing/corrupt
-bytes and invalid media fail the affected call without inline fallback. Once
-verified output enters ordinary publication, existing interception, backpressure,
+producer has already finished. Late work cannot revive the terminal. Storage
+overload, missing or corrupt bytes, and invalid media fail the affected call
+without inline fallback. Once verified output enters ordinary publication,
+existing interception, backpressure,
 retained-terminal retry and post-commit settlement rules apply without repeating
 storage verification.
 
 Generic standalone replacement windows may contain structurally closed tool
 rounds with new references; prior-source image equality is not required. Their
-actual bytes and roots are verified before the canonical boundary under the
+actual bytes are verified before the canonical boundary under the
 captured transaction, attempt, cut, source and persistence authority. Ordinary
 provider terminals still cannot inject ToolResult. Opaque provider JSON is not
 interpreted as typed references.
@@ -80,10 +80,12 @@ The built-in provider resolves references through bounded Blob RPC before
 image-consuming ordinary, native compact, local-summary and prewarm submission.
 It caches digest-verified encoded bytes, validates every occurrence's media
 metadata, and keeps retry snapshots reference-backed. Unsupported routes preserve
-their explicit omission without fetching images. Missing or corrupt content
-fails the consuming request before model submission; a valid cache hit is not a
-durable-store health check. Cache eviction never releases transcript roots and
-does not imply model-token or embedding caching.
+their explicit omission without fetching images. If Open confirms that a
+prepared object is absent, the provider substitutes a plain image-unavailable
+marker only in its private request copy of the tool result. The call identity
+and the original successful journal event remain intact. Corruption, ambiguous
+unavailability, permission failures, and transport failures stop the request
+before model submission. A verified cache hit can still supply the pixels.
 
 The provider-independent surface is `tau-ext-utils`'s one-image
 `read_image(key)` tool. Prefer a bare 24-digit lowercase hex blob key for the
@@ -93,6 +95,7 @@ identity fields serialize only bare keys; original tool-call arguments retain
 the supplied text for replay. UI locators use the plain URI, while
 model-context references use Markdown
 autolinks as defined by [SPEC-shared-blobs](SPEC-shared-blobs.md).
+If the source is missing, the tool returns an error asking for the source again.
 It verifies immutable original bytes through the
 existing directed Blob RPC without granting shell, workdir, import, or
 provider-account authority. It accepts PNG, JPEG, and WebP and enforces
@@ -139,7 +142,7 @@ llama.cpp. Unsupported projections contain a bounded omission marker and never
 send image bytes.
 
 Canonical image content is durable transcript authority. Legacy inline records
-retain their bytes; references require the associated rooted shared blobs.
+retain their bytes; references describe ordinary, unpinned shared blobs.
 Prepared copies use shared Blob lifetime and may outlive transcript deletion.
 Generic UI completion events, wait results,
 debug logs, and provider diagnostics retain safe metadata but omit image bytes
@@ -147,7 +150,7 @@ and data URLs. They also omit fetchable prepared-image keys, including keys with
 invalid or zero claimed sizes. Generic projections use the existing empty inline
 image shape for safe metadata, never a fake content address.
 The durable agent transcript and the selected provider's directed
-prompt retain typed bytes or protected references as replay and inference authority; generic live
+prompt retain typed bytes or references as replay and inference authority; generic live
 broadcasts and subscriber replay receive byte-free projections regardless of
 client kind. Image buffers use shared immutable
 ownership within a process so diagnostic and prompt projections do not deep-copy
@@ -162,14 +165,11 @@ The Tau-owned local summary fallback for Chat Completions, OpenRouter, and
 public Responses uses the same ordinary provider lowering and therefore retains
 canonical image bytes through the warmed request prefix.
 
-An agent may retain at most 128 MiB of logical canonical image bytes across its
-complete append-only history, including branches and compaction replacement
-windows. The quota is enforced before durable append for both durable and
-ephemeral agents. Encoded agent records are also rejected on write above the
-same 64 MiB bound enforced by the loader. These retained-data bounds complement,
-rather than replace, the per-image and per-provider-request bounds above.
-Repeated references to one digest count repeatedly against this logical quota;
-physical CAS deduplication does not expand transcript or upstream byte budgets.
+For both persistent and ephemeral agents, the 128 MiB history quota counts
+inline image bytes across branches and replacement windows. Neither old nor
+new references count toward that quota. The separate 64 MiB encoded-record
+limit, per-image limits, and per-verification-batch and per-provider-request
+budgets still apply.
 
 The utility tool is foreground-only: it declares `BackgroundSupport::Never`
 because background completion events cannot carry typed provider content. Both

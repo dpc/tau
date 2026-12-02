@@ -407,10 +407,21 @@ fn active_reads_cleanup_and_renewal_serialize_under_stable_lock() {
     cleaner
         .cleanup(Some(Duration::from_secs(10)), 110)
         .expect("cleanup at expiry");
-    assert_eq!(
-        store.open("one", descriptor.key),
-        Err(BlobError::Unavailable)
-    );
+    for (report_missing, expected) in [(false, BlobError::Unavailable), (true, BlobError::NotFound)]
+    {
+        assert_eq!(
+            store.execute(
+                "shell/one",
+                "one",
+                BlobOp::Open {
+                    key: descriptor.key.clone(),
+                    report_missing
+                },
+                110
+            ),
+            Err(expected)
+        );
+    }
 }
 
 /// Session deletion cannot delete a shared original, but different roots do not

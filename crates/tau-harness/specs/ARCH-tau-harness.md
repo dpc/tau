@@ -17,23 +17,20 @@ metadata survive session deletion; independent startup retention skips active
 cross-process-coordinated reads. Memory-only admission and cleanup never access
 the domain. See [SPEC-shared-blobs](../../../specs/SPEC-shared-blobs.md).
 
-The blob store also has transcript-root support for prepared-image references.
-Root creation verifies bytes and
-publishes a durable private hardlink alias before protecting a transcript;
-root-aware cleanup shares its cross-process lock. Known-key reads can resolve
-protected-only bytes without adding a UI catalog entry. Durable agent cleanup
-releases roots only after its staged history deletion is synchronized.
+The blob store preserves legacy transcript roots and protected aliases through
+whole-history deletion. New image references point to ordinary, unpinned objects.
+
 Tool-result intake captures harness storage policy before dispatch and verifies
 references through the same eight-operation worker as Blob RPC. Actual media
-checks precede root publication under scoped Agent deletion exclusion followed by
-CAS coordination. Completion revalidates exact call, source, session, runtime
-incarnation and persistence lease before normal immutable terminal publication.
+checks precede admission under scoped Agent deletion exclusion. Completion
+revalidates exact call, source, session, runtime incarnation and persistence
+lease before normal immutable terminal publication.
 Committed cancellation settles this harness-owned phase without relying on a
 producer that has already finished. Canonical backpressure retains the verified
 terminal without repeating I/O. Generic standalone replacement windows share
-this worker after closed-round, boundary and logical-quota validation. Each
-typed image occurrence is checked against actual bytes before rooting; references
-need not match prior source images. Completion rechecks the captured transaction,
+this worker after closed-round, boundary and batch-size validation. Before
+publication, the worker checks each typed image occurrence against its bytes.
+References need not match prior source images. Completion rechecks the captured transaction,
 attempt and source/lease ownership before ordinary cancellation, branch and
 canonical-boundary handling. Ordinary provider terminals still cannot inject tool
 results, and opaque provider payloads are not scanned for references. Production

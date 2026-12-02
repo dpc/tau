@@ -79,7 +79,12 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 5));
+    let expected = match env!("TAU_SDK_REGISTRY_CONSUMER") {
+        "true" => tau_proto::ProtocolVersion::new(29, 5), // Published SDK 0.49.0
+        "false" => tau_proto::ProtocolVersion::new(29, 6), // Candidate archives
+        _ => panic!("unknown SDK consumer mode"),
+    };
+    assert_eq!(decoded, expected);
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
 }
 

@@ -296,7 +296,7 @@ impl Harness {
         {
             // Ordinary terminals still cannot inject input-side tool results.
             // Generic standalone windows may contain closed rounds, but only
-            // actual-byte verification and durable roots permit their boundary.
+            // actual-byte verification permits their boundary.
             if active_compaction_response
                 && self
                     .begin_compaction_image_admission(&cid, &response)

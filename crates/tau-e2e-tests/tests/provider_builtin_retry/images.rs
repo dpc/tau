@@ -1,4 +1,4 @@
-//! Real utility preparation, harness rooting, cold replay and provider fetch.
+//! Real utility preparation, unpinned storage, cold replay and provider fetch.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -13,9 +13,9 @@ const UTILS: &str = env!("CARGO_BIN_EXE_tau-e2e-utils");
 const CALL: &str = "prepared-image-call";
 
 /// Persistent invocations store references to re-encoded prepared bytes and
-/// cold providers fetch them after simulated catalog loss. Ephemeral
-/// agents retain the same image inline without creating prepared blobs or
-/// roots.
+/// cold providers continue with a marker after simulated catalog loss.
+/// Ephemeral agents retain the same image inline without creating prepared
+/// blobs or roots.
 #[test]
 fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -141,17 +141,13 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
             assert_eq!(reference.blob.size.get(), bytes.len() as u64);
             let digest = prepared_digest.as_str();
             let blobs = fixture.harness_state_dir().join("blobs");
-            let roots = std::fs::read_to_string(
-                blobs
+            assert!(
+                !blobs
                     .join("transcript-roots")
                     .join(agent_id.as_str())
-                    .join("roots.json"),
-            )?;
-            assert!(roots.contains(&prepared_key));
-            assert_eq!(
-                std::fs::read(blobs.join("transcript-objects").join(digest).join("data"))?,
-                bytes
+                    .exists()
             );
+            assert!(!blobs.join("transcript-objects").join(digest).exists());
             let canonical = blobs.join("blake3").join(digest);
             let metadata: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(canonical.join("meta.json"))?)?;
@@ -159,16 +155,50 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
                 metadata["version"], 2,
                 "metadata-bound identity uses its explicit storage schema"
             );
+            // A damaged object still exists: a cold provider must reject the
+            // request rather than submitting a text-only substitute to the
+            // scripted model.
+            let mut corrupt = bytes.clone();
+            corrupt[0] ^= 1;
+            std::fs::write(canonical.join("data"), corrupt)?;
+            let damaged = DaemonGuard::resume(&fixture, &socket)?;
+            peer = connect_images(&socket)?;
+            wait_replay(&mut peer, &mut observed)?;
+            submit_p2(&mut peer, &agent_id)?;
+            let deadline = Instant::now() + EVENT_WATCHDOG;
+            loop {
+                if let Event::ProviderResponseFinished(terminal) =
+                    next_event(&mut peer, &mut observed, deadline)?
+                {
+                    assert_eq!(
+                        terminal.failure_kind,
+                        Some(tau_proto::ProviderFailureKind::RequestRejected)
+                    );
+                    break;
+                }
+            }
+            disconnect_ui(&mut peer)?;
+            damaged.finish()?;
             // Simulate ordinary catalog loss after clean daemon shutdown.
-            // Legacy cleaners preserve the new metadata version; the alias
-            // still supports recovery independently of the ordinary catalog.
             std::fs::remove_dir_all(canonical)?;
             let resumed = DaemonGuard::resume(&fixture, &socket)?;
             peer = connect_images(&socket)?;
             wait_replay(&mut peer, &mut observed)?;
             submit_p2(&mut peer, &agent_id)?;
             let replayed = fixture.recv_request()?;
-            assert_eq!(image_bytes(&replayed)?, bytes);
+            let tool = replayed.body["messages"]
+                .as_array()
+                .ok_or("messages")?
+                .iter()
+                .find(|item| item["tool_call_id"] == CALL)
+                .ok_or("missing tool result")?;
+            assert!(
+                tool["content"]
+                    .as_str()
+                    .ok_or("text-only result")?
+                    .contains("Image unavailable")
+            );
+            assert!(!replayed.body.to_string().contains(&prepared_key));
             wait_text(&mut peer, &mut observed, "image replay accepted")?;
             require_private_projection(&observed, &prepared_key, &bytes)?;
             disconnect_ui(&mut peer)?;

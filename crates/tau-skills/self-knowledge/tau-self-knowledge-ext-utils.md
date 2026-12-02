@@ -14,7 +14,8 @@ reporter. It also supplies blob-backed `read_image`; load
 `read_image` prepares encoded pixels locally. Persistent invocations with scoped
 storage authority use durable Blob references; ephemeral/memory-only calls
 stay inline. Upload failure does not trigger fallback. Back up the complete
-Blob store and roots with reference-bearing journals.
+Blob store alongside journals to preserve available pixels. If the source is
+missing, supply it again.
 
 Use `timer` for real-time external waits, not to poll for tool completion
 (use `wait` for that). Timers belong to the session; they can wake a running

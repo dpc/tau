@@ -203,16 +203,17 @@ object paths or digest components. Those paths would otherwise grant known-key
 read authority for prepared images. Detailed storage inspection remains an
 explicit local operator action, not a generic notice or diagnostic projection.
 
-### Internal transcript retention
+### Prepared images and legacy transcript retention
 
-Harness-owned roots conservatively retain the union of a durable agent's entire
-history, including inactive branches and replaced compaction windows. Root
-establishment verifies exact bytes, size, and digest under the same exclusive
-cross-process lock as cleanup and synchronizes protection before a referencing
-record may be admitted. Media validation and tool authority remain separate
-admission requirements; a root is not permission to append. Failed publication,
-cancellation, or a failed journal append may leak protection, never acknowledge
-unprotected history. No extension can pin or release roots.
+A durable image result records the prepared blob's descriptor without pinning
+the blob. Ordinary shared-blob cleanup can remove the bytes while the journal
+continues to replay. For an Open that opts into a distinct not-found response,
+the store returns it only after a complete lookup finds no object in either
+catalog. A damaged object or failed lookup does not establish absence.
+
+Existing transcript roots from older harnesses protect their bytes until
+whole-history deletion. New image results neither create roots nor migrate
+existing ones.
 
 Protected bytes have a private hardlink alias within the same CAS and key
 namespace. The audited older cleaners only traverse ordinary objects, transfer
@@ -234,7 +235,7 @@ its last known explicit-put timestamp, not a reconstructed later put time.
 Cleanup must finish a bounded, complete root scan before deleting any candidate
 object or alias. Detectably missing expected metadata, malformed authority, read failures, and scan-budget
 exhaustion preserve candidates rather than interpreting a partial scan as an
-empty set. Root-set overflow rejects establishment, never drops older roots.
+empty set.
 Filesystem calls themselves do not acquire a hard deadline from the scan budget.
 Whole-transcript deletion releases roots only after staged history removal and
 its directory sync succeed. Compaction, unload, and cache eviction do not release

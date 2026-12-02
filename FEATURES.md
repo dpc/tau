@@ -222,8 +222,9 @@ Editing follows the upstream source and has local tests, but no live-account
 verification.
 
 `read_image` keeps inspected pixels in their native tool-result round. Durable
-prepared images use rooted shared blobs and bounded provider byte caching;
-ephemeral/memory-only invocations remain inline. Back up
+results reference ordinary shared blobs; ephemeral and memory-only results keep
+the pixels inline. If the provider confirms that a prepared blob is gone, it
+uses an unavailable marker in that tool result for the request. Back up
 [the complete image history and Blob store](docs/blobs.md#prepared-image-history-and-backups),
 not journals alone.
 

@@ -468,31 +468,22 @@ Durable persistent image invocations with ready scoped storage authority upload
 the **prepared, re-encoded bytes**,
 not the original blob or a transformation recipe. Their canonical tool result
 stores the exact key, size and per-use image metadata. The harness verifies actual
-media and synchronizes transcript protection before admitting the reference.
+media before admitting the reference.
 Ephemeral agents, session-ephemeral and memory-only invocations retain inline
 prepared output; they are not silently promoted because a shared store exists.
 
-Roots cover an agent's complete retained history, including inactive branches and
-replaced compaction windows. Compaction, unload and provider-cache eviction do not
-unpin images. Whole-history deletion releases roots only after history removal is
-synchronized; orphan protection is safe. Released objects return to ordinary
-shared retention rather than immediate erasure. Prepared copies can appear in
-authorized blob discovery and can outlive their originating session.
-Ordinary textual blob links still do not pin objects.
+Prepared images are ordinary blobs. Age-based cleanup can remove the pixels
+while the successful tool result remains in history. In a later inference or
+compaction request, confirmed absence replaces the image with a text marker in
+that tool result for the request only. A fresh `read_image` call with a missing
+source returns a tool error and asks for the source again. Corruption and other
+read failures stop the consuming request; Tau does not regenerate the prepared
+image from its source.
 
-Back up and restore the complete selected persistent state, including agent/session
-journals **and the entire `blobs` directory**, its protected objects, root
-registry and marker. Restore these together before cleanup or referenced-history
-use. A journal-only backup is no longer sufficient for reference-bearing images.
-Missing/corrupt bytes fail the consuming provider request before model submission;
-Tau does not regenerate guessed pixels or reinterpret the original as a repair
-recipe. A provider's verified memory-cache hit is not a backing-store health check.
-
-New readers retain old inline history without rewriting it. Old binaries cannot
-decode new reference-bearing journals, even though ordinary CAS metadata remains
-version 1. Preserve a complete pre-upgrade backup for rollback; do not point an old
-harness at new journals. The [source rollout checklist](prepared-image-rollout.md)
-separates tested source behavior from publication and external rebuild work.
+To preserve available pixels, back up the complete `blobs` directory alongside
+the journals. Existing pins from older versions still protect their objects.
+New image references neither pin blobs nor count toward the lifetime quota for
+inline image bytes.
 
 ## Compatibility
 

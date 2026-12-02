@@ -49,7 +49,7 @@ depend on Linux notification and lifecycle behavior.
 The prepared-image case additionally permits only an exact Cargo-built wrapper
 of the production utility entrypoint. It uploads one compiled original through
 normal UI Blob RPC, then exercises real preparation, durable admission,
-provider resolution and cold replay. Its offline old-GC simulation unlinks only
+provider resolution and cold replay. To simulate expiry offline, the test unlinks only
 the known canonical object subtree below the private fixture after clean daemon
 teardown; it is not an old-binary run or a live-state operation. The companion
 ephemeral-agent case checks inline output without prepared CAS objects or roots.

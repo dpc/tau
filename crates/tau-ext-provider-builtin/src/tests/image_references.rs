@@ -203,7 +203,7 @@ fn unresolved_image_reference_fails_prewarm_without_runtime_work() {
 /// A failed real blob lookup is one non-retryable consuming-request
 /// terminal, not a backend attempt or a provider-process failure.
 #[test]
-fn missing_referenced_image_terminalizes_without_backend_retry_or_key_disclosure() {
+fn corrupt_referenced_image_terminalizes_without_backend_retry_or_key_disclosure() {
     for operation in [
         tau_proto::PromptOperation::Inference,
         tau_proto::PromptOperation::StandaloneCompaction,
@@ -266,7 +266,7 @@ fn missing_referenced_image_terminalizes_without_backend_retry_or_key_disclosure
                 );
             });
             resolver_fixture::serve(&mut state, &rx, worker, handle, |_| {
-                Err(tau_proto::BlobError::Unavailable)
+                Err(tau_proto::BlobError::Integrity)
             });
         });
     }

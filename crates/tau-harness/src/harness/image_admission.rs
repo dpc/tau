@@ -438,6 +438,7 @@ fn image_admission_error(result: &ToolResult, message: &str) -> ToolError {
 /// Closed categories preserve useful diagnostics without fetchable authority.
 fn image_admission_failure_message(error: tau_proto::BlobError) -> &'static str {
     match error {
+        tau_proto::BlobError::NotFound => "prepared image blob was not found",
         tau_proto::BlobError::Busy => "prepared image storage is busy",
         tau_proto::BlobError::Integrity => "prepared image failed size or digest verification",
         tau_proto::BlobError::Invalid => "prepared image media or retention metadata was rejected",

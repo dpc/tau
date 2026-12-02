@@ -1049,6 +1049,7 @@ fn blob_error_message(error: BlobError) -> String {
         BlobError::SessionMismatch => "blob request session no longer matches".to_owned(),
         BlobError::Invalid => "blob request or response was invalid".to_owned(),
         BlobError::Busy => "blob storage is busy; retry this tool call".to_owned(),
+        BlobError::NotFound => "blob was not found".to_owned(),
         BlobError::Unavailable => "blob or transfer is unavailable".to_owned(),
         BlobError::Integrity => "blob size or digest verification failed".to_owned(),
         BlobError::Io => "blob storage I/O failed".to_owned(),

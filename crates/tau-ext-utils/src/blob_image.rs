@@ -695,6 +695,7 @@ fn blob_error_message(error: BlobError) -> String {
     match error {
         BlobError::Permission => "blob storage is unavailable".to_owned(),
         BlobError::SessionMismatch => "blob session did not match".to_owned(),
+        BlobError::NotFound => "blob was not found; import or upload the source again".to_owned(),
         BlobError::Unavailable => "blob storage is unavailable".to_owned(),
         BlobError::Integrity => "blob failed size or digest verification".to_owned(),
         BlobError::Invalid => "blob transfer returned an invalid response".to_owned(),

@@ -181,6 +181,27 @@ fn complete_decode_result(
     manager.drain();
 }
 
+/// A fresh lookup asks for a replacement source without echoing its fetchable
+/// key.
+#[test]
+fn missing_image_source_reports_actionable_tool_error() {
+    let (invoke, _, _, _) = prepared_fixture(PreparedImageStorage::Blob);
+    let frames = with_manager(|manager| {
+        manager.start(invoke.clone());
+        respond(manager, &invoke.call_id, Err(BlobError::NotFound));
+    });
+    let terminal = terminals(&frames);
+    let [Event::ToolErrorReported(error)] = terminal.as_slice() else {
+        panic!("one tool error")
+    };
+    assert_eq!(error.message, "image-blob-transfer-failed");
+    let detail = tau_proto::ToolResponse::from_cbor(error.details.as_ref().expect("diagnostic"));
+    assert_eq!(
+        detail.body,
+        "blob was not found; import or upload the source again"
+    );
+}
+
 /// Invalid crops reach the model as a specific error and preserved source-size
 /// diagnostic, without an image fallback or echoed tool arguments.
 #[test]
@@ -818,7 +839,7 @@ fn utility_loop_uploads_prepared_bytes_before_reference_terminal() {
             HarnessInputMessage::BlobRequest(request) => {
                 assert_eq!(request.expected_session_id.as_str(), "upload-session");
                 let value = match request.op {
-                    BlobOp::Open { key } => {
+                    BlobOp::Open { key, .. } => {
                         assert_eq!(key, original_key);
                         BlobValue::Opened {
                             read: "original-read".parse().expect("read"),

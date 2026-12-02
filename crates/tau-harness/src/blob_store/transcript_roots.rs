@@ -1,9 +1,4 @@
-//! Harness-owned transcript retention, independent of ordinary textual links.
-//!
-//! All methods run off-loop. A successful retain must precede admission of any
-//! journal record that relies on it. Failure or cancellation may leak
-//! protection; compaction, branch changes, and failed journal appends must not
-//! release it.
+//! Legacy root discovery and release. New image admissions do not pin blobs.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -55,39 +50,12 @@ impl BlobStore {
         self.retain_transcript_blob_with(agent_id, descriptor, sync_dir)
     }
 
-    /// Validates actual bytes before publishing protection under the same CAS
-    /// lock.
-    ///
-    /// The caller must already own scoped agent deletion exclusion. Validation
-    /// must complete here, not return deferred I/O or an unverified descriptor.
-    pub(crate) fn retain_checked_transcript_blob(
-        &self,
-        agent_id: &AgentId,
-        descriptor: &BlobDescriptor,
-        validate: impl FnOnce(&[u8]) -> Result<(), BlobError>,
-    ) -> Result<(), BlobError> {
-        self.retain_checked_transcript_blob_with(agent_id, descriptor, validate, sync_dir)
-            .map(|_| ())
-    }
-
     /// Keeps the final publication sync injectable for crash-cut tests.
     #[cfg(test)]
     fn retain_transcript_blob_with(
         &self,
         agent_id: &AgentId,
         descriptor: &BlobDescriptor,
-        sync_registry: impl FnOnce(&Path) -> Result<(), BlobError>,
-    ) -> Result<Vec<u8>, BlobError> {
-        self.retain_checked_transcript_blob_with(agent_id, descriptor, |_| Ok(()), sync_registry)
-    }
-
-    /// Keeps physical byte validation and publication inside one cleanup
-    /// exclusion.
-    fn retain_checked_transcript_blob_with(
-        &self,
-        agent_id: &AgentId,
-        descriptor: &BlobDescriptor,
-        validate: impl FnOnce(&[u8]) -> Result<(), BlobError>,
         sync_registry: impl FnOnce(&Path) -> Result<(), BlobError>,
     ) -> Result<Vec<u8>, BlobError> {
         let _lock = self.lock(true)?;
@@ -98,15 +66,7 @@ impl BlobStore {
             Err(error) => return Err(io_error(error)),
         }
         require_directory(&agents.join(agent_id.as_str()))?;
-        if self.descriptor(&descriptor.key)? != *descriptor {
-            return Err(BlobError::Integrity);
-        }
-        let digest = self.storage_digest(&descriptor.key)?;
-        let directory = self.object_directory(&digest)?;
-        require_directory(&directory)?;
-        let bytes = read_regular(&directory.join("data"), descriptor.size.get())?;
-        verify(descriptor, &bytes)?;
-        validate(&bytes)?;
+        let bytes = self.verified_image_bytes_locked(descriptor)?;
         self.protect_transcript_object(descriptor)?;
         let registry = self.prepare_transcript_registry()?;
         let directory = registry.join(agent_id.as_str());
@@ -229,6 +189,7 @@ impl BlobStore {
     }
 
     /// Publishes the registry marker before any transcript can acquire roots.
+    #[cfg(test)]
     fn prepare_transcript_registry(&self) -> Result<PathBuf, BlobError> {
         if let Some(registry) = self.transcript_registry()? {
             return Ok(registry);
@@ -243,6 +204,7 @@ impl BlobStore {
 }
 
 /// Rejects an oversized union without evicting an older retained key.
+#[cfg(test)]
 fn check_manifest_size(roots: &TranscriptRoots, maximum: u64) -> Result<(), BlobError> {
     let encoded = serde_json::to_vec(roots).map_err(|_| BlobError::Integrity)?;
     if encoded.len() as u64 > maximum {

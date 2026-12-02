@@ -130,6 +130,7 @@ impl Harness {
             },
             live: Arc::clone(&live),
         };
+        request.validate_shape()?;
         if self.runtime_io.blobs.is_none() {
             self.runtime_io.blobs = Some(BlobWorker::start_with_limit(
                 &self.session_runtime.state_dir,

@@ -1698,7 +1698,8 @@ this exact model pending private-route evidence.
 The built-in provider can resolve typed prepared-image references through the
 existing Blob channel for inference, compaction and cache prewarm. Its bounded
 process-local cache holds verified encoded bytes, not model tokens or embeddings;
-missing or corrupt content fails the consuming request before model submission.
+confirmed absence produces an unavailable marker in the tool result for that
+request. Corruption or failed access stops the request before model submission.
 Upstream image limits remain unchanged. Durable persistent invocations use
 references when scoped storage authority is ready; ephemeral/memory-only or
 not-yet-ready invocations stay inline. Text-only routes omit

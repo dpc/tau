@@ -29,7 +29,7 @@ fn import_argument_spellings_normalize_to_the_same_download() {
             panic!("accepted import spelling")
         };
         assert!(
-            matches!(download.next_op(), Some(tau_proto::BlobOp::Open { key: parsed }) if parsed == key)
+            matches!(download.next_op(), Some(tau_proto::BlobOp::Open { key: parsed, .. }) if parsed == key)
         );
     }
 }

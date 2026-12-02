@@ -11,8 +11,9 @@ External rebuilds and activation are not implied by that acceptance.
 
 This checklist records the protocol-14 prepared-image introduction. For current
 protocol-27 / SDK 0.42.0 package pins and the deployment handoff, see the
-[coordinated rollout checklist](protocol-27-rollout.md). The image-storage
-requirements below still apply.
+[coordinated rollout checklist](protocol-27-rollout.md). New prepared blobs are
+unpinned. See [Prepared-image history and backups](blobs.md#prepared-image-history-and-backups)
+for current storage and replay behavior.
 
 ## Compatibility boundary
 
@@ -102,11 +103,12 @@ TAU_E2E_PROVIDER_BUILTIN_BIN="$PWD/target/debug/tau-ext-provider-builtin" \
 ```
 
 `provider_builtin_prepared_images_replay_and_ephemeral_fallback` uses the real
-utility entrypoint, real harness admission/rooting, real provider Blob
+utility entrypoint, real harness admission, real provider Blob
 resolution and a bounded loopback model endpoint. It proves that the descriptor
 hashes the re-encoded prepared bytes, not the original; compares actual upstream
-pixels and bytes; checks generic live/replay/notice privacy; cold-restarts both
-harness and provider; and exercises the ephemeral inline/no-prepared-root path.
+pixels and bytes; checks generic live/replay/notice privacy; verifies the
+unavailable marker after cold restart; and exercises the ephemeral
+inline/no-prepared-root path.
 All files and subprocesses belong to its private fixture.
 
 Complementary source oracles cover:
@@ -115,7 +117,7 @@ Complementary source oracles cover:
 |---|---|
 | Policy/fallback/custody | `prepared_image_policy_requires_durable_scoped_authority`, `image_admission_nondurable_modes_never_start_blob_io`, lease replacement and scoped-I/O custody tests |
 | Original and prepared transfers | Utility upload/cancellation tests, `BlobDownload`/`BlobUpload` correlation and integrity suites |
-| Canonical admission | `referenced_tool_image_is_rooted_before_canonical_publication`, actual-media rejection, cancellation, backpressure, old-branch completion and worker-panic tests |
+| Canonical admission | `referenced_tool_image_survives_cleanup_as_durable_metadata`, actual-media rejection, cancellation, backpressure, old-branch completion and worker-panic tests |
 | Legacy inline history | `legacy_inline_image_history_remains_cold_readable_without_blobs` |
 | Generic compaction | `compaction_images_*`, including new replacement refs, per-use metadata, quotas, stale ownership, cancellation, shutdown billing and cold replay |
 | Provider paths/cache | `provider_reference_resolution_reaches_all_codex_submission_paths`, resolver cache/transfer/deadline/cancellation tests, text-only no-fetch omission |
@@ -140,8 +142,8 @@ released binary:
   `incomplete_receipt_recovery_preserves_protected_inode` exercise immutable-data
   and version-1 metadata behavior.
 - The full acceptance unlinks only the ordinary prepared-object catalog subtree
-  after clean fixture shutdown, then proves a fresh provider actually receives
-  protected bytes through normal Blob RPC.
+  after clean fixture shutdown. It then checks that a fresh provider submits a
+  text marker for the expired object.
 
 The audited writers never truncate published data in place, and old cleanup
 does not traverse the protected sibling domain. Revisit this evidence if a

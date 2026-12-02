@@ -123,9 +123,9 @@ Use exact published capabilities, not model-name guesses:
   reasoning; append instructions where possible.
 - Image tool results require exact-route support and role permission.
   `ARCH-tau-provider-codex` records pinned evidence, not live visual-fidelity tests.
-  Reference-bearing image history requires the Blob store and root registry
-  alongside journals for backup/restore; missing/corrupt images fail the consuming
-  request before submission.
+  If the provider confirms a prepared blob is missing, it uses a plain
+  unavailable marker in that tool result for the request. Corruption and access
+  failures stop the request.
 
 Opaque-compacted history can attempt unchanged replay across private account
 aliases only within one built-in provider instance, with the same exact upstream

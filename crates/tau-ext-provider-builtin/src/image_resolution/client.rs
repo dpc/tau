@@ -21,7 +21,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// retry cadence uses a timer; internal waits use completion/cancellation
 /// wakes.
 const BUSY_BACKOFF: Duration = Duration::from_millis(25);
-/// Existing retained-history logical bound also bounds worker materialization.
+/// Per-request bound on worker materialization, independent of transcript
+/// history.
 const MAX_CONTEXT_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Cloneable worker endpoint; all RPC travels through the existing main loop.
@@ -65,8 +66,8 @@ impl Client {
         deadline: Instant,
     ) -> Result<(), BlobError> {
         let mut total = 0_u64;
-        visit_parts(context, |parts| {
-            for part in parts {
+        visit_results(context, |result| {
+            for part in &mut result.provider_content {
                 total = total
                     .checked_add(part.encoded_image_bytes())
                     .ok_or(BlobError::Invalid)?;
@@ -80,13 +81,24 @@ impl Client {
             }
             Ok(())
         })?;
-        visit_parts(context, |parts| {
-            for part in parts {
+        visit_results(context, |result| {
+            for part in &mut result.provider_content {
                 self.check(abort, deadline)?;
                 let ToolResultContentPart::ImageReference(reference) = part else {
                     continue;
                 };
-                let bytes = self.bytes(reference, session, abort, deadline)?;
+                let bytes = match self.bytes(reference, session, abort, deadline) {
+                    Ok(bytes) => bytes,
+                    Err(BlobError::NotFound) => {
+                        result.output =
+                            tau_proto::ToolResponse::from_cbor(&tau_proto::CborValue::Text(
+                                "Image unavailable: the prepared blob was not found.".into(),
+                            ));
+                        result.provider_content.clear();
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                };
                 let mut image = reference.metadata_only_image();
                 image.data = bytes;
                 // Cache identity verifies bytes, not a later occurrence's
@@ -173,7 +185,13 @@ impl Client {
         let mut download = BlobDownload::new(reference.blob.key.clone());
         let result = (|| {
             while let Some(op) = download.next_op() {
-                let value = self.request(session, op, abort, deadline)?;
+                let opening = matches!(op, BlobOp::Open { .. });
+                let value =
+                    self.request(session, op, abort, deadline)
+                        .map_err(|error| match error {
+                            BlobError::NotFound if !opening => BlobError::Invalid,
+                            other => other,
+                        })?;
                 download.accept(value)?;
                 if download
                     .descriptor()
@@ -285,15 +303,15 @@ impl Drop for Pending {
 
 /// Borrow typed parts in all three block families without flattening or copying
 /// opaque data.
-fn visit_parts(
+fn visit_results(
     context: &mut PromptContext,
-    mut visit: impl FnMut(&mut [ToolResultContentPart]) -> Result<(), BlobError>,
+    mut visit: impl FnMut(&mut tau_proto::ToolResultItem) -> Result<(), BlobError>,
 ) -> Result<(), BlobError> {
     for block in &mut context.blocks {
         let items = match block {
             ContextBlock::ToolResults(block) => {
                 for result in &mut block.items {
-                    visit(&mut result.provider_content)?;
+                    visit(result)?;
                 }
                 continue;
             }
@@ -302,7 +320,7 @@ fn visit_parts(
         };
         for item in items {
             if let ContextItem::ToolResult(result) = item {
-                visit(&mut result.provider_content)?;
+                visit(result)?;
             }
         }
     }

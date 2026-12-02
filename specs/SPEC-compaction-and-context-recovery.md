@@ -671,9 +671,11 @@ model changes clear the observation. Live navigation and cold rehydration
 therefore make the same exact-evidence decision.
 
 Typed image tool results remain canonical replay content until a compaction
-replacement window omits them. Logical canonical image bytes are counted across
+replacement window omits them. The history quota counts only inline image bytes across
 the agent's complete append-only history, including branches and replacement
 windows; appends above the 128 MiB per-agent bound fail before persistence.
+Canonical replay reads prepared references without accessing the filesystem.
+The pixels can expire while those references remain in history.
 Agent-record writes must also satisfy the loader's 64 MiB encoded-record bound.
 Provider request lowering independently enforces its raw-image and data-URL
 aggregate limits.

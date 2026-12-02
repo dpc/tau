@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.6 lets `BlobOp::Open` opt into `NotFound` with `report_missing`.
+Older clients omit the flag and receive `Unavailable` for missing blobs. Older
+harnesses ignore the flag and cannot confirm absence. The provider substitutes
+an unavailable image marker only when it can confirm absence.
+
 Protocol 29.5 adds optional `display_text` to delivered-message reports and
 facts. Older peers ignore it and keep using the delivered `text` in transcripts.
 Newer peers also use `text` for records from producers that omit the field.
@@ -393,7 +398,7 @@ does not handle the new enum or policy field. New readers retain old inline imag
 history, while old readers cannot decode reference-bearing records. Journal
 framing is unchanged. Durable persistent image invocations select Artifact under
 captured scoped authority; ephemeral/memory-only invocations retain Inline.
-Canonical admission verifies and roots actual prepared bytes, and consuming
+At introduction, canonical admission verified and rooted actual prepared bytes, and consuming
 providers resolve references before submission. Package publication, compatible
 external rebuilds and deployment remain separately coordinated operations.
 See [SPEC-typed-image-tool-results](SPEC-typed-image-tool-results.md).

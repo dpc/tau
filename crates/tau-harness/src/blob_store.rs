@@ -127,7 +127,13 @@ impl BlobStore {
                 let _lock = self.lock(false)?;
                 Ok(BlobValue::Descriptor(self.descriptor(&key)?))
             }
-            BlobOp::Open { key } => self.open(connection, key),
+            BlobOp::Open {
+                key,
+                report_missing,
+            } => self.open(connection, key).map_err(|error| match error {
+                BlobError::NotFound if !report_missing => BlobError::Unavailable,
+                other => other,
+            }),
             BlobOp::Read {
                 read,
                 offset,
@@ -375,16 +381,45 @@ impl BlobStore {
         self.metadata(key)?.descriptor(key.clone())
     }
 
+    /// Reads and verifies an ordinary prepared blob while cleanup is excluded.
+    pub(crate) fn verified_image_bytes(
+        &self,
+        descriptor: &BlobDescriptor,
+    ) -> Result<Vec<u8>, BlobError> {
+        let _lock = self.lock(false)?;
+        self.verified_image_bytes_locked(descriptor)
+    }
+
+    /// Reads one bounded immutable object under the caller's cleanup exclusion.
+    fn verified_image_bytes_locked(
+        &self,
+        descriptor: &BlobDescriptor,
+    ) -> Result<Vec<u8>, BlobError> {
+        let digest = self.storage_digest(&descriptor.key)?;
+        if self
+            .metadata_at_digest(&digest)?
+            .descriptor(descriptor.key.clone())?
+            != *descriptor
+        {
+            return Err(BlobError::Integrity);
+        }
+        let directory = self.object_directory(&digest)?;
+        transcript_roots::require_directory(&directory)?;
+        let bytes = transcript_roots::read_regular(&directory.join("data"), descriptor.size.get())?;
+        verify(descriptor, &bytes)?;
+        Ok(bytes)
+    }
+
     fn open(&mut self, connection: &str, key: BlobKey) -> Result<BlobValue, BlobError> {
         if self.uploads.len() + self.reads.len() >= TRANSFER_LIMIT {
             return Err(BlobError::Busy);
         }
         let lock = self.lock(false)?;
-        let descriptor = self.descriptor(&key)?;
+        let digest = self.find_storage_digest(&key)?.ok_or(BlobError::NotFound)?;
+        let descriptor = self.metadata_at_digest(&digest)?.descriptor(key)?;
         if descriptor.size.get() > self.max_bytes {
             return Err(BlobError::Invalid);
         }
-        let digest = self.storage_digest(&key)?;
         let data = File::open(self.object_directory(&digest)?.join("data")).map_err(io_error)?;
         if data.metadata().map_err(io_error)?.len() != descriptor.size.get() {
             return Err(BlobError::Integrity);

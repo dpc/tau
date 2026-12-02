@@ -347,11 +347,10 @@ fn ephemeral_agent(h: &mut Harness) -> (AgentId, AgentId) {
     (h.agent_runtime.agent_registry.agent_routes[&id].clone(), id)
 }
 
-/// Root protection must already exist before a reference can enter any
-/// canonical terminal or cold replay; ordinary textual blobs remain outside
-/// this path.
+/// Cleanup can remove verified pixels while cold replay preserves the
+/// reference.
 #[test]
-fn referenced_tool_image_is_rooted_before_canonical_publication() {
+fn referenced_tool_image_survives_cleanup_as_durable_metadata() {
     let mut fixture = ImageFixture::new();
     let (result, descriptor) = fixture.image("verified-image");
     // Exercise the pending-image guard independently of read_image's Never
@@ -377,7 +376,7 @@ fn referenced_tool_image_is_rooted_before_canonical_publication() {
         .pop_dispatchable(Instant::now())
         .expect("dispatch");
     assert!(fixture.h.next_provisional_background_deadline().is_some());
-    let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Retained);
+    let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Finished);
     fixture.report(result.clone());
     pause.wait();
     assert_eq!(fixture.successes("verified-image"), 0);
@@ -401,11 +400,7 @@ fn referenced_tool_image_is_rooted_before_canonical_publication() {
             .tool_turn
             .background_selected(&"verified-image".into())
     );
-    assert!(
-        std::fs::read_to_string(fixture.roots())
-            .expect("synced roots")
-            .contains(descriptor.key.as_str())
-    );
+    assert!(!fixture.roots().exists());
     pause.release();
     fixture.complete();
     assert_eq!(fixture.successes("verified-image"), 1);
@@ -433,7 +428,7 @@ fn referenced_tool_image_is_rooted_before_canonical_publication() {
                 },
                 100
             )
-            .is_ok()
+            .is_err()
     );
     let agent = fixture.h.agent_runtime.agent_registry.agents[&fixture.cid]
         .identity
@@ -455,9 +450,9 @@ fn referenced_tool_image_is_rooted_before_canonical_publication() {
 }
 
 /// Actual media validation rejects a valid digest with false dimensions before
-/// establishing roots, and the failure settles only the affected call.
+/// publication, and the failure settles only the affected call.
 #[test]
-fn referenced_tool_image_validates_actual_media_before_rooting() {
+fn referenced_tool_image_validates_actual_media_before_verification() {
     let mut fixture = ImageFixture::new();
     let (mut result, _) = fixture.image("false-dimensions");
     let ToolResultContentPart::ImageReference(image) = &mut result.provider_content[0] else {
@@ -562,13 +557,12 @@ fn corrupt_prepared_object_notice_omits_digest_and_path() {
 }
 
 /// Once the producer has finished, a lifecycle cancel request must still settle
-/// harness verification once. Late I/O cannot revive it; completed roots may
-/// leak.
+/// harness verification once. Late I/O cannot revive it.
 #[test]
 fn image_admission_cancel_request_settles_before_late_completion() {
     for cut in [
         ImageVerificationCut::Validated,
-        ImageVerificationCut::Retained,
+        ImageVerificationCut::Finished,
     ] {
         let mut fixture = ImageFixture::new();
         let (result, _) = fixture.image("cancel-image");
@@ -609,10 +603,7 @@ fn image_admission_cancel_request_settles_before_late_completion() {
         fixture.complete();
         assert_eq!(fixture.successes("cancel-image"), 0);
         assert_eq!(cancelled(&fixture.h), 1);
-        assert_eq!(
-            fixture.roots().exists(),
-            cut == ImageVerificationCut::Retained
-        );
+        assert!(!fixture.roots().exists());
     }
 }
 
@@ -713,7 +704,7 @@ fn image_admission_retains_verified_terminal_across_persistence_backpressure() {
     fixture.complete();
     assert_eq!(validations.load(Ordering::Acquire), 1);
     assert_eq!(fixture.successes("backpressure-image"), 0);
-    assert!(fixture.roots().exists());
+    assert!(!fixture.roots().exists());
     assert!(
         fixture
             .h
@@ -860,7 +851,7 @@ fn image_admission_missing_corrupt_and_wrong_size_fail_nonfatally() {
 /// Cleanup winning before CAS protection causes bounded failure, not a durable
 /// reference to missing bytes.
 #[test]
-fn image_admission_cleanup_before_rooting_fails_closed() {
+fn image_admission_cleanup_before_verification_fails_closed() {
     let mut fixture = ImageFixture::new();
     let (result, _) = fixture.image("gc-image");
     let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Guarded);
@@ -883,7 +874,7 @@ fn image_admission_revalidates_session_source_and_runtime_incarnation() {
     for stale in ["session", "source", "runtime"] {
         let mut fixture = ImageFixture::new();
         let (result, _) = fixture.image("stale-image");
-        let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Retained);
+        let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Finished);
         fixture.report(result);
         pause.wait();
         match stale {
@@ -926,10 +917,7 @@ fn image_admission_revalidates_session_source_and_runtime_incarnation() {
                 .images
                 .contains("stale-image")
         );
-        assert!(
-            fixture.roots().exists(),
-            "late success is conservative orphan protection"
-        );
+        assert!(!fixture.roots().exists());
     }
 }
 
@@ -1302,7 +1290,7 @@ fn intercepted_identity_edits_cannot_transplant_or_restore_blob_grant() {
         let mut fixture = ImageFixture::new();
         let (_, ephemeral_id) = ephemeral_agent(&mut fixture.h);
         let (result, _) = fixture.image("bound-image");
-        let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Retained);
+        let pause = ImagePause::install(&mut fixture, ImageVerificationCut::Finished);
         fixture.report(result);
         pause.wait();
         let original_agent = durable_agent_id_for_conversation(&fixture.h, &fixture.cid);

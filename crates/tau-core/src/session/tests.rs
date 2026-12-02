@@ -1266,10 +1266,10 @@ fn provider_image_reference_shape_rejects_invalid_size_dimensions_and_tool_kind(
     );
 }
 
-/// Repeated references count each occurrence, including copied compaction
-/// windows.
+/// History containing more than 128 MiB of logical references consumes no
+/// inline quota, including when replayed or copied into compaction windows.
 #[test]
-fn provider_image_reference_quota_counts_occurrences_not_unique_keys() {
+fn provider_image_references_do_not_exhaust_inline_history() {
     let result = tau_proto::ToolResult {
         captured_output: None,
         presentation: Default::default(),
@@ -1295,14 +1295,35 @@ fn provider_image_reference_quota_counts_occurrences_not_unique_keys() {
             .iter()
             .map(context_item_provider_image_bytes)
             .sum::<u64>(),
-        16 * 1024 * 1024
+        0
     );
-    let mut tree = AgentTree::from_events(agent_id(), &[]);
-    tree.retained_provider_image_bytes = MAX_RETAINED_PROVIDER_IMAGE_BYTES_PER_AGENT - 1;
-    let error = tree
-        .validate_event(&Event::ProviderToolResult(result))
-        .expect_err("logical quota");
-    assert!(error.to_string().contains("per-agent limit"));
+    let id = agent_id();
+    let mut tree = AgentTree::from_events(id.clone(), &[]);
+    let mut records = Vec::new();
+    for index in 0..18 {
+        let mut result = result.clone();
+        result.call_id = format!("read-{index}").into();
+        result.tool_name = ToolName::new("tool");
+        let call = tool_calling_response(&id, &format!("ap-{index}"), vec![result.call_id.clone()]);
+        for event in [
+            Event::ProviderResponseFinished(call),
+            Event::ProviderToolResult(result),
+        ] {
+            let record = PersistedAgentEvent {
+                observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
+                seq: tree.next_event_seq(),
+                source: None,
+                event,
+                parent: AgentEventParent::InheritHead,
+                fold_semantics: AgentJournalFoldSemantics::CommitOrder,
+                recorded_at: UnixMicros::default(),
+            };
+            tree.apply_persisted_record(&record).expect("live append");
+            records.push(record);
+        }
+    }
+    let cold = AgentTree::try_from_events(id, &records).expect("cold replay");
+    assert_eq!(cold.retained_provider_image_bytes, 0);
 }
 
 /// Ensures provider output cannot inject input-side tool results and thereby

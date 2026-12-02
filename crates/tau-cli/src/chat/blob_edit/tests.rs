@@ -67,7 +67,7 @@ impl Fixture {
     /// acknowledgment.
     fn download(&mut self) {
         let open = self.request();
-        assert!(matches!(&open.op, BlobOp::Open { key } if key == &self.descriptor.key));
+        assert!(matches!(&open.op, BlobOp::Open { key, .. } if key == &self.descriptor.key));
         self.reply(
             open,
             BlobValue::Opened {

@@ -654,7 +654,7 @@ pub struct AgentTree {
     outer_turns: HashMap<tau_proto::AgentOuterTurnId, OuterTurnFold>,
     /// Sole currently open durable outer turn.
     active_outer_turn: Option<tau_proto::AgentOuterTurnId>,
-    /// Canonical provider image bytes retained across all durable transcript
+    /// Inline provider image bytes retained across all durable transcript
     /// events, including branches and compaction replacement windows.
     retained_provider_image_bytes: u64,
     /// Sole tree-global foreground round, keyed by its assistant node.
@@ -8467,7 +8467,8 @@ fn context_item_provider_image_bytes(item: &ContextItem) -> u64 {
         ContextItem::ToolResult(result) => result
             .provider_content
             .iter()
-            .map(tau_proto::ToolResultContentPart::encoded_image_bytes)
+            .filter_map(tau_proto::ToolResultContentPart::inline_image)
+            .map(|image| image.data.len() as u64)
             .sum(),
         _ => 0,
     }
@@ -8477,7 +8478,8 @@ fn tool_result_provider_image_bytes(result: &tau_proto::ToolResult) -> u64 {
     result
         .provider_content
         .iter()
-        .map(tau_proto::ToolResultContentPart::encoded_image_bytes)
+        .filter_map(tau_proto::ToolResultContentPart::inline_image)
+        .map(|image| image.data.len() as u64)
         .sum()
 }
 
@@ -8587,7 +8589,7 @@ fn validate_provider_content_parts(
         }
         // Runtime admission owns bounded off-loop descriptor/media verification
         // before canonical publication. Cold history validates reference shape
-        // and logical occurrence quotas without filesystem access.
+        // and per-image size without filesystem access.
         if part.is_image_reference() {
             continue;
         }

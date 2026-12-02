@@ -199,15 +199,15 @@ pub(super) fn next_completion(h: &mut Harness) -> Box<ImageVerificationCompleted
 }
 
 /// New replacement refs need no source-image equality and must survive CAS
-/// expiry once their exact window becomes canonical.
+/// expiry as metadata once their exact window becomes canonical.
 #[test]
-fn compaction_images_verify_and_root_new_replacement_before_boundary() {
+fn compaction_images_verify_unpinned_replacement_before_boundary() {
     let mut f = Fixture::new();
     f.report();
     assert_eq!(f.boundaries(), 0);
     let completed = next_completion(&mut f.h);
     assert!(completed.outcome.is_ok());
-    assert!(f.roots().exists());
+    assert!(!f.roots().exists());
     assert_eq!(f.boundaries(), 0);
     f.h.handle_harness_command(HarnessCommand::ImageVerificationCompleted(completed))
         .expect("complete");
@@ -234,7 +234,7 @@ fn compaction_images_verify_and_root_new_replacement_before_boundary() {
                 },
                 100
             )
-            .is_ok()
+            .is_err()
     );
     f.h.session_runtime
         .agent_store
@@ -340,7 +340,7 @@ fn compaction_images_backpressure_retains_verified_terminal() {
     reject_semantic_admissions(&f.h, 1000);
     f.complete();
     assert_eq!(f.boundaries(), 0);
-    assert!(f.roots().exists());
+    assert!(!f.roots().exists());
     reject_semantic_admissions(&f.h, 0);
     f.h.retry_pending_agent_publications();
     assert_eq!(f.boundaries(), 1);

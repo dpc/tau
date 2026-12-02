@@ -27,7 +27,9 @@ references. Every occurrence checks its own size, MIME and dimensions. Existing
 adapter capability checks and raw/data-URL request budgets still apply unchanged.
 The exact selected route's existing image capability gates resolution; text-only
 routes retain explicit omission without fetching or exposing references.
-Missing or corrupt content produces one correlated non-retryable request failure
+On confirmed absence, the provider replaces the image with a plain unavailable
+marker in that tool result. Other lookup failures or corrupt content produce
+one correlated non-retryable request failure
 (or prewarm failure), with cancellation precedence, before backend work. Cache
 hits are not durable-store health checks. Opaque JSON is not scanned. Durable
 persistent harness invocations can emit references; ephemeral/memory-only

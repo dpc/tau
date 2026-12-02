@@ -97,7 +97,7 @@ fn chat_summary_checks_trigger_before_private_image_resolution() {
         });
         finite_attempt::execute_first_on(&input, &output, request.clone());
         let mut seen = HashSet::new();
-        let frames = drive_blobs(&input, &output, &mut seen, |frames| {
+        let frames = drive_blobs(&input, &output, &mut seen, false, |frames| {
             frames.iter().any(|frame| {
                 matches!(
                     input_event(frame),
@@ -188,6 +188,7 @@ fn drive_blobs(
     input: &BlockingInput,
     output: &SharedWriter,
     seen: &mut HashSet<tau_proto::BlobRequestId>,
+    missing: bool,
     done: impl Fn(&[HarnessInputMessage]) -> bool,
 ) -> Vec<HarnessInputMessage> {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -202,7 +203,18 @@ fn drive_blobs(
                         input,
                         HarnessOutputMessage::BlobResult(Box::new(tau_proto::BlobResult {
                             request_id: request.request_id.clone(),
-                            result: images::blob_reply(&request.op, &images::png()),
+                            result: if missing {
+                                assert!(matches!(
+                                    &request.op,
+                                    tau_proto::BlobOp::Open {
+                                        report_missing: true,
+                                        ..
+                                    }
+                                ));
+                                Err(tau_proto::BlobError::NotFound)
+                            } else {
+                                images::blob_reply(&request.op, &images::png())
+                            },
                         })),
                     );
                 }
@@ -223,7 +235,12 @@ fn drive_blobs(
 /// inference, native compact, local-summary fallback and dedicated refresh.
 #[test]
 fn provider_reference_resolution_reaches_all_codex_submission_paths() {
-    for route in ["ordinary-and-prewarm", "native-compact", "local-summary"] {
+    for (route, missing) in [
+        ("ordinary-and-prewarm", false),
+        ("native-compact", false),
+        ("native-compact", true),
+        ("local-summary", false),
+    ] {
         let listener = path_std_net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let address = listener.local_addr().expect("address");
         let server = thread::spawn(move || {
@@ -244,10 +261,11 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
                 let request: serde_json::Value = serde_json::from_str(&request).expect("JSON");
                 let serialized = request.to_string();
                 assert!(
-                    serialized.contains("data:image/png;base64,"),
+                    serialized.contains("data:image/png;base64,") != missing,
                     "{route}: {request}"
                 );
                 assert!(!serialized.contains(images::descriptor(&images::png()).key.as_str()));
+                assert_eq!(serialized.contains("Image unavailable"), missing);
                 if ordinal == 1 {
                     assert_eq!(request["generate"], false);
                 }
@@ -335,7 +353,7 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
         });
         finite_attempt::execute_first_on(&input, &output, request);
         let mut seen = HashSet::new();
-        let frames = drive_blobs(&input, &output, &mut seen, |frames| {
+        let frames = drive_blobs(&input, &output, &mut seen, missing, |frames| {
             frames.iter().any(|frame| {
                 matches!(
                     input_event(frame),
@@ -358,7 +376,7 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
                     }),
                 ),
             );
-            let frames = drive_blobs(&input, &output, &mut seen, |frames| {
+            let frames = drive_blobs(&input, &output, &mut seen, missing, |frames| {
                 frames.iter().any(|frame| {
                     matches!(
                         input_event(frame),
@@ -383,7 +401,7 @@ fn provider_reference_resolution_reaches_all_codex_submission_paths() {
         );
         assert_eq!(
             seen.len(),
-            3,
+            if missing { 1 } else { 3 },
             "one Open/Read/Close, including the warm cache hit"
         );
     }

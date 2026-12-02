@@ -176,7 +176,7 @@ fn main() {
 EOF
 cp "$workspace/.config/selfci/sdk-consumer.rs" "$tmp/consumer/src/lib.rs"
 
-nix shell \
+TAU_SDK_REGISTRY_CONSUMER="$registry_consumer" nix shell \
   "$msrv_nixpkgs#cargo" \
   "$msrv_nixpkgs#rustc" \
   --command bash -euo pipefail -c '

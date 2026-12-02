@@ -26,9 +26,10 @@ visible output, single and parallel tool calls, byte-exact raw argument replay,
 continuation, and terminal usage without downloading or serving a model.
 
 The prepared-image case adds the exact Cargo-built production utility wrapper.
-It compares actual prepared bytes at the model endpoint, verifies durable roots
-and cold replay after a reduced old-GC catalog unlink, and checks ephemeral inline
-fallback and generic-event privacy. It uses the same required
+It compares the prepared bytes at the model endpoint, checks that storage is
+unpinned, and verifies that inference succeeds after a cold restart with the
+prepared object expired. It also checks ephemeral inline fallback and
+generic-event privacy. It uses the same required
 `TAU_E2E_PROVIDER_BUILTIN_BIN` pin and private loopback fixture; no user data,
 credentials, real model endpoint or old released binary participates.
 
