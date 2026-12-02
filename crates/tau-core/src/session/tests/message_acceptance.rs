@@ -59,6 +59,12 @@ fn message_acceptance_replay_retains_identity_but_lost_tail_does_not() {
         replay.message_acceptance_matches(&changed_display),
         Some((true, record.seq))
     );
+    let mut changed_preview = message.clone();
+    changed_preview.display_text = Some("human preview".to_owned());
+    assert_eq!(
+        replay.message_acceptance_matches(&changed_preview),
+        Some((true, record.seq))
+    );
     let lost = AgentTree::try_from_events(agent_id(), &[]).expect("lost asynchronous tail");
     assert_eq!(lost.message_acceptance_matches(&message), None);
     for field in 0..10 {

@@ -285,6 +285,13 @@ pub struct MessageDelivered<Publisher = MessagePublisherId> {
     pub conversation: Option<MessageConversation>,
     /// Untrusted delivered text.
     pub text: String,
+    /// Optional untrusted plain-text transcript body, separate from agent
+    /// input.
+    ///
+    /// Empty values and values exceeding the 128 KiB message text limit are
+    /// ignored. This hint does not affect delivery, identity, or authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_text: Option<String>,
     /// Required bounded extension-private value.
     pub extension_data: MessageExtensionData,
 }
@@ -315,8 +322,18 @@ impl<Publisher> MessageDelivered<Publisher> {
             reply_context: None,
             conversation,
             text: text.into(),
+            display_text: None,
             extension_data: MessageExtensionData::default(),
         }
+    }
+
+    /// Return the plain-text transcript body or fall back to the delivered
+    /// text.
+    pub fn transcript_text(&self) -> &str {
+        self.display_text
+            .as_deref()
+            .filter(|text| valid_message_display_text(text))
+            .unwrap_or(&self.text)
     }
 
     /// Replace the publisher while preserving semantic content. Clear the
@@ -341,9 +358,17 @@ impl<Publisher> MessageDelivered<Publisher> {
             reply_context: self.reply_context,
             conversation: self.conversation,
             text: self.text,
+            display_text: self
+                .display_text
+                .filter(|text| valid_message_display_text(text)),
             extension_data: self.extension_data,
         }
     }
+}
+
+/// Discard an unusable transcript hint without invalidating the delivered text.
+fn valid_message_display_text(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MESSAGE_TEXT_MAX_BYTES
 }
 
 /// Optional publisher-selected presentation for a delivered message.

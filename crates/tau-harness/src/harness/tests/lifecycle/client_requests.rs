@@ -1086,6 +1086,7 @@ fn socket_client_cannot_emit_message_reports_or_canonical_facts() {
         delivery_delay: None,
         attributes: Default::default(),
         connection_id: None,
+        display_text: None,
         incoming_notice: None,
         idempotent_acceptance: false,
         links: None,

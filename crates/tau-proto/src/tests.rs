@@ -1820,6 +1820,7 @@ fn representative_events() -> Vec<Event> {
             delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,
+            display_text: None,
             incoming_notice: None,
             idempotent_acceptance: false,
             links: None,

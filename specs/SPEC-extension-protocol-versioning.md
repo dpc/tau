@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.5 adds optional `display_text` to delivered-message reports and
+facts. Older peers ignore it and keep using the delivered `text` in transcripts.
+Newer peers also use `text` for records from producers that omit the field.
+Model projection and retry identity are unchanged.
+
 With protocol 29.4 and source SDK 0.49.0, an attached UI can omit the extension
 name from its event-stats request to get a bounded connection overview. Before
 omitting the name, clients check the version the harness advertises. Requests

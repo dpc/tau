@@ -105,6 +105,61 @@ fn delivered_body_newlines_survive_cold_projection() {
     }
 }
 
+/// Reports preserve valid display text in stored facts without changing
+/// provider context, and reject only the hint when it cannot be used.
+#[test]
+fn delivered_display_text_roundtrips_without_changing_agent_context() {
+    let legacy = MessageDelivered::new(
+        RawMessagePublisherId::new("bridge"),
+        MessageAgentTarget::new("agent"),
+        MessageFactId::new("message"),
+        MessageParty {
+            stable_id: "sender".into(),
+            display_name: None,
+            sender_auth: None,
+            sender_trust: None,
+        },
+        None,
+        "<machine_format>\nmodel body\n</machine_format>",
+    );
+    let publisher = MessagePublisherId::parse("bridge").expect("publisher");
+    let baseline = Event::MessageDelivered(legacy.clone().with_publisher(publisher.clone()));
+    let model_context = project_message_fact(&baseline);
+    assert!(matches!(model_context, Some(Ok(_))));
+
+    let display_text = "Human reply\n\nIn reply to:\nHuman parent";
+    let oversized = "x".repeat(MESSAGE_TEXT_MAX_BYTES + 1);
+    for (hint, retained) in [
+        (None, None),
+        (Some(display_text), Some(display_text)),
+        (Some(""), None),
+        (Some(oversized.as_str()), None),
+    ] {
+        let mut report = legacy.clone();
+        report.display_text = hint.map(str::to_owned);
+        let wire =
+            encode_message_to_vec(&Event::MessageDeliveredReported(report)).expect("encode report");
+        let Event::MessageDeliveredReported(report) =
+            crate::decode_message_from_slice(&wire).expect("decode report")
+        else {
+            panic!("expected a delivery report");
+        };
+        let canonical = Event::MessageDelivered(report.with_publisher(publisher.clone()));
+        let journal_bytes = encode_message_to_vec(&canonical).expect("encode fact");
+        let replayed = crate::decode_message_from_slice(&journal_bytes).expect("decode fact");
+        assert_eq!(replayed, canonical);
+        assert_eq!(project_message_fact(&replayed), model_context);
+        let Event::MessageDelivered(delivered) = replayed else {
+            panic!("expected a delivered fact");
+        };
+        assert_eq!(delivered.display_text.as_deref(), retained);
+        assert_eq!(
+            delivered.transcript_text(),
+            retained.unwrap_or(&legacy.text)
+        );
+    }
+}
+
 /// Native before snapshots distinguish unknown from empty, survive report
 /// stamping and CBOR, and remain optional for existing publishers.
 #[test]
@@ -1923,6 +1978,7 @@ fn telegram_and_xmpp_fit_delivered_schema() {
             delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,
+            display_text: None,
             incoming_notice: None,
             idempotent_acceptance: false,
             links: None,
@@ -1951,6 +2007,7 @@ fn telegram_and_xmpp_fit_delivered_schema() {
             delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,
+            display_text: None,
             incoming_notice: None,
             idempotent_acceptance: false,
             links: None,

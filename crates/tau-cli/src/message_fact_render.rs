@@ -136,7 +136,7 @@ impl<'a> UiMessageFact<'a> {
     /// Borrow the untrusted body for text-bearing facts.
     fn text(&self) -> Option<&str> {
         match self {
-            Self::Delivered(fact) => Some(&fact.text),
+            Self::Delivered(fact) => Some(fact.transcript_text()),
             Self::Edited(fact) => Some(&fact.text),
             Self::Sent(fact) => Some(&fact.text),
             Self::Deleted(_) | Self::ReactionAdded(_) | Self::ReactionRemoved(_) => None,

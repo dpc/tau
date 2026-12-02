@@ -79,7 +79,11 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
-### Unpublished SDK 0.49.0 (protocol 29.4)
+### Unpublished SDK 0.49.0 (protocol 29.5)
+
+`MessageDelivered::display_text` lets an extension supply a plain-text verbose
+transcript body without changing the `text` the agent receives. A protocol 29.4
+peer can ignore the hint and continue displaying `text`.
 
 `UiDebugEventStatsRequest::extension_name` takes `Option<ExtensionName>`.
 For the existing per-extension report, pass the configured name in `Some`.

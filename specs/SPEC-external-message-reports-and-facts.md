@@ -53,10 +53,10 @@ Ordinary `Emit` and report subscriptions retain their existing semantics.
 
 The marked canonical fact provides retained-history idempotency. Within its recipient
 journal, publisher and message ID identify one immutable semantic submission.
-The digest includes all typed message content, including optional metadata and
-opaque extension data, except the display-only `connection_id`; it also excludes
-the marker and observation metadata. The existing v2 digest inputs and order
-remain unchanged. Opaque CBOR map entry order is part of the submitted content.
+The digest includes typed message content and opaque extension data but excludes
+the display-only `connection_id` and `display_text`, the marker, and observation
+metadata. The existing v2 digest inputs and order remain unchanged. Opaque CBOR
+map entry order is part of the submitted content.
 At the serialized final commit point, an identical retained submission returns accepted-duplicate without
 another fact or wake; changed content is refused without altering the original.
 The index is reconstructed from the surviving fact, not a separate marker,
@@ -638,6 +638,12 @@ rendered system prompt outside the template.
 
 The CLI/UI renders each committed event with a concise directional heading.
 Verbose mode follows the heading with text or reaction content when applicable.
+Delivered-message reports can supply plain `display_text` for the human body,
+independent of the original `text` used by the model. The harness retains it in
+the canonical fact if nonempty and at most 128 KiB. It grants no authority and
+does not enter retry identity; repeat acceptance keeps the first snapshot,
+including absence. The same terminal-safe display rules apply to both body
+choices, and records without a usable hint show their original text literally.
 Compact mode shows one metadata row, as specified by
 [SPEC-tau-cli-transcript-context](../crates/tau-cli/specs/SPEC-tau-cli-transcript-context.md).
 The heading keeps the publisher inline and code-styled, uses

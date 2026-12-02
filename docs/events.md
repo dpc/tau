@@ -12,8 +12,11 @@ valid durable prefix.
 
 Delivered reports and facts may include a positive integer `connection_id` for
 compact display instead of `sender_ref`. It grants no routing or sender authority.
-Acceptance freezes the first display snapshot, including absence. Retry matching
-ignores only this new field. Canonical sender identity stays intact.
+Delivered reports and facts may also include plain `display_text` for verbose
+transcripts when the delivered `text` contains notation meant for the agent.
+Acceptance freezes both display hints at the first occurrence, including absence;
+neither participates in retry matching. Canonical sender identity and model text
+stay intact.
 
 Delivered reports and facts may include an `incoming_notice` snapshot of locally
 configured endpoint guidance. The harness namespaces its scope by authenticated
