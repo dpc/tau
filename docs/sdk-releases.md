@@ -79,7 +79,7 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
-### Unpublished SDK 0.49.0 (protocol 29.5)
+### Published SDK 0.49.0 and skills 0.6.0 (protocol 29.5)
 
 `MessageDelivered::display_text` lets an extension supply a plain-text verbose
 transcript body without changing the `text` the agent receives. A protocol 29.4
@@ -98,25 +98,29 @@ standalone extension can decode the typed event when it arrives.
 Protocol 29.3 added optional presentation metadata to passive appends and
 extension prompt sources. Protocol 29.2 peers can ignore the new fields.
 
-The source version of `dpc-tau-skills` is **0.6.0**. It pins `dpc-tau-proto`
+`dpc-tau-skills` **0.6.0** pins `dpc-tau-proto`
 at `=0.49.0`, matching the client. Skills exposes proto types, so extensions
 such as the Zulip bridge need skills 0.6.0 to share the client's Rust proto
 types. Verify skills outside the Rust 1.91 SDK suite with Rust 1.97 or newer.
 
-Run the full pre-release check above. Then use Cargo 1.100 for a combined,
-locked publish dry run with verification enabled. This stages proto for both
-downstream packages:
+We published proto, client, and skills, in that order, on December 2, 2026
+(UTC) from `70635f37bb9d76f56c8ad362f4ee8783da0d64c7`. The release covers the
+SDK packages only. This revision passed independent review, standard SelfCI,
+the full SDK prerelease check, and locked publish dry runs with verification
+enabled. The registry archives match the dry-run archives byte for byte.
+The Cargo VCS metadata in those archives and all three SDK tags on Radicle
+point to the same clean source revision.
 
-```bash
-cargo publish --dry-run --locked --registry crates-io \
-  -p dpc-tau-proto -p dpc-tau-client -p dpc-tau-skills
-```
+| Package | Registry archive SHA-256 |
+| --- | --- |
+| `dpc-tau-proto` 0.49.0 | `d0eebceb65ac3f0eaa1115d018080a51703ebb53daeb0bdeae78a813bde9a50a` |
+| `dpc-tau-client` 0.49.0 | `243d8f1abe543bd4bce324374b3d8dd88b15ba7e571b5fb205b5976518bc9093` |
+| `dpc-tau-skills` 0.6.0 | `f80737a717acd8461ac119e6b65ef103f97747f8c3d3fadf86a8f96bebfffdf8` |
 
-Publish only with separate authorization. Publish proto first. Once `=0.49.0`
-resolves from crates.io, verify and publish client and skills against it. Then
-run the registry-only SDK check and verify that the Zulip dependency graph
-resolves skills 0.6.0 and exactly one proto version, 0.49.0. The existing SDK
-support packages stay at 0.1.0.
+The unpatched registry-only consumer passed all 29 tests on Rust 1.91 with a
+fresh `CARGO_HOME`. With the updated pins, the Zulip dependency graph resolved
+to skills 0.6.0 and a single proto version, 0.49.0. The existing support
+packages remain at 0.1.0.
 
 ### Published SDK 0.48.0 and skills 0.5.0
 
