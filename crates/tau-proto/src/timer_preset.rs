@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::timer_cron::TimerCron;
+
 /// Maximum number of simultaneous reminders for one agent.
 pub const MAX_TIMERS_PER_AGENT: usize = 32;
 /// Longest accepted reminder text, in bytes.
@@ -29,6 +31,9 @@ pub struct TimerPreset {
     pub interval_seconds: Option<u64>,
     /// Civil time in exact 24-hour `HH:MM` format.
     pub daily_time: Option<String>,
+    /// Five-field crontab expression.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cron: Option<String>,
     /// Optional civil weekday restricting a clock schedule.
     pub weekday: Option<TimerWeekday>,
     /// Interpret the civil time as UTC; omission means host-local.
@@ -151,14 +156,31 @@ impl TimerPreset {
                 "message must be 1..={MAX_TIMER_MESSAGE_BYTES} bytes"
             ));
         }
-        if let Some(time) = &self.daily_time {
+        if self.daily_time.is_some() || self.cron.is_some() {
             if self.delay_seconds.is_some() || self.interval_seconds.is_some() {
-                return Err("daily_time cannot be combined with a relative schedule".to_owned());
+                let mode = if self.cron.is_some() {
+                    "cron"
+                } else {
+                    "daily_time"
+                };
+                return Err(format!(
+                    "{mode} cannot be combined with a relative schedule"
+                ));
             }
-            parse_timer_clock_time(time)?;
+            if let Some(cron) = &self.cron {
+                if self.daily_time.is_some() || self.weekday.is_some() {
+                    return Err("cron cannot be combined with daily_time or weekday".to_owned());
+                }
+                TimerCron::parse(cron)?;
+            } else if let Some(time) = &self.daily_time {
+                parse_timer_clock_time(time)?;
+            }
         } else {
-            if self.utc.is_some() || self.weekday.is_some() || self.fire_if_missed.is_some() {
-                return Err("utc, weekday and fire_if_missed require daily_time".to_owned());
+            if self.weekday.is_some() {
+                return Err("weekday requires daily_time".to_owned());
+            }
+            if self.utc.is_some() || self.fire_if_missed.is_some() {
+                return Err("utc and fire_if_missed require daily_time or cron".to_owned());
             }
             if !self
                 .delay_seconds

@@ -9,13 +9,23 @@ use tau_proto::UnixMicros;
 /// Stable reference used by schedules that explicitly select UTC.
 static UTC_TIMEZONE: TimeZone = TimeZone::UTC;
 
-/// Clock authority for one daily schedule.
+/// Clock authority for a wall-clock schedule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum WallClockZone {
     /// Follow the running host's configured local timezone.
     Local,
     /// Use Coordinated Universal Time.
     Utc,
+}
+
+impl WallClockZone {
+    /// Choose UTC or the runtime's single sampled host-local timezone.
+    pub(crate) fn timezone(self, local_timezone: Option<&TimeZone>) -> Result<&TimeZone, String> {
+        if self == Self::Utc {
+            return Ok(&UTC_TIMEZONE);
+        }
+        local_timezone.ok_or_else(|| "could not determine the host local timezone".to_owned())
+    }
 }
 
 /// One daily wall-clock firing time.
@@ -98,7 +108,7 @@ impl DailySchedule {
         after: UnixMicros,
         local_timezone: Option<&TimeZone>,
     ) -> Result<UnixMicros, String> {
-        let timezone = self.timezone(local_timezone)?;
+        let timezone = self.zone.timezone(local_timezone)?;
         self.next_after_in_timezone(after, timezone)
     }
 
@@ -112,7 +122,7 @@ impl DailySchedule {
         now: UnixMicros,
         local_timezone: Option<&TimeZone>,
     ) -> Result<(UnixMicros, u64), String> {
-        let timezone = self.timezone(local_timezone)?;
+        let timezone = self.zone.timezone(local_timezone)?;
         // Honor the already-due first deadline even if it came from an older
         // timezone. Count only *subsequent* occurrences in the current rules.
         let subsequent = self.next_after_in_timezone(first, timezone)?;
@@ -134,14 +144,6 @@ impl DailySchedule {
         }
         count = count.saturating_sub(self.gaps_between(timezone, subsequent, next)?);
         Ok((unix_micros(next)?, count + 1))
-    }
-
-    /// Choose UTC or the runtime's single sampled host-local timezone.
-    fn timezone<'a>(&self, local_timezone: Option<&'a TimeZone>) -> Result<&'a TimeZone, String> {
-        if self.zone == WallClockZone::Utc {
-            return Ok(&UTC_TIMEZONE);
-        }
-        local_timezone.ok_or_else(|| "could not determine the host local timezone".to_owned())
     }
 
     /// Find the first occurrence in an injected timezone for deterministic
@@ -223,7 +225,7 @@ fn parse_pair(bytes: &[u8]) -> Option<u8> {
 }
 
 /// Convert Tau's nonnegative microsecond timestamp to Jiff.
-fn timestamp(value: UnixMicros) -> Result<Timestamp, String> {
+pub(crate) fn timestamp(value: UnixMicros) -> Result<Timestamp, String> {
     let micros = i64::try_from(value.get())
         .map_err(|_| "timer timestamp exceeds the supported calendar range".to_owned())?;
     Timestamp::from_microsecond(micros)
@@ -231,7 +233,7 @@ fn timestamp(value: UnixMicros) -> Result<Timestamp, String> {
 }
 
 /// Convert Jiff back to Tau's nonnegative wall-clock timestamp.
-fn unix_micros(value: Timestamp) -> Result<UnixMicros, String> {
+pub(crate) fn unix_micros(value: Timestamp) -> Result<UnixMicros, String> {
     let micros = u64::try_from(value.as_microsecond())
         .map_err(|_| "timer timestamp precedes the Unix epoch".to_owned())?;
     Ok(UnixMicros::new(micros))

@@ -13,7 +13,7 @@ problem. Record one concise, best-effort report, then continue the primary task.
 not call it merely to state that no problem occurred, and do not retry.”
 
 
-## Daily timers
+## Wall-clock timers
 
 Relative timers continue to use `delay_seconds` and optional
 `interval_seconds`. A daily timer uses an exact wall-clock time instead:
@@ -49,6 +49,26 @@ This fires at 16:30 each Friday in the host's local timezone, not every 168
 hours. It follows the same UTC option, daylight-saving rules, and missed-fire
 coalescing as a daily timer.
 
+Use `cron` to schedule a reminder at several times or on selected calendar dates:
+
+```json
+{"action":"schedule","timer_id":"queue-check","cron":"0 9,17 * * mon-fri","message":"Check the queue."}
+```
+
+This timer fires at 09:00 and 17:00 on weekdays. The five fields are minute (0–59),
+hour (0–23), day of month (1–31), month (1–12), and day of week (0–7, with
+both 0 and 7 meaning Sunday). Use `*`, comma-separated lists, inclusive ascending
+ranges, or steps on `*` and ranges (`*/15`, `10-50/10`). Three-letter month and
+weekday names are case-insensitive. If either day field starts with `*`, both
+day fields must match. Otherwise, either day field can match. The minute, hour,
+and month must match in both cases.
+
+Cron uses the host's local timezone unless you set `utc: true`. It follows the
+same daylight-saving and catch-up rules as daily timers. Use `list` to see the
+expression and timezone. Use `cron` in place of `daily_time`, `weekday`, and
+relative schedule fields. Supply just the five schedule fields, without a
+command or an `@daily`-style alias.
+
 
 ## Timers from session configuration
 
@@ -67,6 +87,9 @@ timers:
     weekday: friday
     daily_time: '16:30'
     message: Review outstanding work.
+  queue-check:
+    cron: '0 9,17 * * mon-fri'
+    message: Check the queue.
   initial-check:
     delay_seconds: 300
     interval_seconds: 3600
@@ -81,7 +104,7 @@ For example, add this to `harness.d/tau-zulip-bot.yaml`:
 profiles:
   tau-zulip-bot:
     timers:
-      queue-check:
+      bot-queue-check:
         daily_time: '08:30'
         message: Check the bot queue.
 ```
@@ -92,8 +115,9 @@ Tau merges timer fields by ID, so a profile can add a timer or override one
 field of an inherited timer. Within each profile, later drop-ins win. Tau applies
 multiple selected profiles left to right, then applies `--harness-config`
 overrides last. Omitted fields inherit, including schedule fields. When switching
-schedule types, set incompatible optional fields to `null`, such as
-`delay_seconds` when changing to `daily_time`. Tau validates the merged timers.
+schedule types, set incompatible optional fields to `null`. For example, clear
+`daily_time` and `weekday` when switching from weekly to `cron`. Tau validates
+the merged timers.
 The base timers must also be valid without profile or CLI overrides.
 
 By default, Tau installs presets at session start and resume, replacing any
@@ -102,13 +126,14 @@ or `replace: false` on an individual timer to opt out. A preserved timer
 keeps its deadline. A relative timer's delay starts at the session boundary,
 even if Tau creates the main agent later. Omit `interval_seconds` for a one-shot.
 
-Daily and weekly schedules use local time unless `utc: true`. If a requested
-time fell after a recorded stop and at or before resume, Tau sends one
-immediate reminder by default, rather than one per missed occurrence. Set
+Daily, weekly, and cron schedules use local time unless you set `utc: true`.
+If a scheduled occurrence fell after a recorded stop and at or before resume,
+Tau sends one immediate reminder by default, rather than one per missed
+occurrence. Set
 `fire_if_missed: false` to start at the next occurrence after resume instead.
 A stop recorded during shutdown can survive a later shutdown failure, and an
-older stop can survive a failed removal followed by a crash. Missed daily or
-weekly reminders can therefore be best-effort, not exact across crashes.
+older stop can survive a failed removal followed by a crash. Missed wall-clock
+reminders can therefore be best-effort, not exact across crashes.
 If Tau cannot read and consume a stop, it skips
 catch-up without blocking startup or guessing from last activity. If you cancel a
 timer later in the session, Tau does not reinstall it when the extension reconnects.

@@ -12,6 +12,8 @@ use tau_proto::{
 
 use super::*;
 
+mod cron;
+
 /// Check the actual provider projection of a semantic tool result.
 fn rendered(value: &CborValue) -> String {
     tau_proto::ToolResponse::from_cbor(value).render()
@@ -800,9 +802,9 @@ fn daily_timer_coalesces_overdue_occurrences() {
         &agent,
         ScheduleArgs {
             timer_id: "agenda".to_owned(),
-            timing: ScheduleTiming::Daily(
+            timing: ScheduleTiming::WallClock(WallClockSchedule::Daily(
                 DailySchedule::parse("08:00", WallClockZone::Utc).expect("daily schedule"),
-            ),
+            )),
             message: "prepare agenda".to_owned(),
         },
         scheduled_at,
@@ -841,7 +843,7 @@ fn daily_schedule_arguments_are_closed_and_mutually_exclusive() {
     assert!(matches!(
         parsed,
         TimerAction::Schedule(ScheduleArgs {
-            timing: ScheduleTiming::Daily(_),
+            timing: ScheduleTiming::WallClock(WallClockSchedule::Daily(_)),
             ..
         })
     ));
@@ -922,9 +924,9 @@ fn local_timezone_refresh_preserves_due_and_backward_clock_progress() {
         &agent,
         ScheduleArgs {
             timer_id: "local".to_owned(),
-            timing: ScheduleTiming::Daily(
+            timing: ScheduleTiming::WallClock(WallClockSchedule::Daily(
                 DailySchedule::parse("08:00", WallClockZone::Local).expect("daily schedule"),
-            ),
+            )),
             message: "wake".to_owned(),
         },
         scheduled_at,
@@ -967,9 +969,9 @@ fn local_timezone_refresh_obeys_sixty_second_cadence() {
         &agent,
         ScheduleArgs {
             timer_id: "cadence".to_owned(),
-            timing: ScheduleTiming::Daily(
+            timing: ScheduleTiming::WallClock(WallClockSchedule::Daily(
                 DailySchedule::parse("08:00", WallClockZone::Local).expect("daily schedule"),
-            ),
+            )),
             message: "wake".to_owned(),
         },
         start,
@@ -1091,16 +1093,27 @@ fn replay_schedule_anchor_matches_live_across_exact_minute_boundary() {
 /// the next wall-clock occurrence without waiting for live firing.
 #[test]
 fn replayed_daily_prompt_advances_reconstructed_schedule() {
+    check_replayed_wall_clock_prompt("daily_time", "08:00", 1_767_340_800_000_000);
+}
+
+/// Replay advances past the canonical submission time, not just the first
+/// match.
+#[test]
+fn replayed_cron_prompt_advances_reconstructed_schedule() {
+    check_replayed_wall_clock_prompt("cron", "0 7,8,9 * * *", 1_767_258_000_000_000);
+}
+
+fn check_replayed_wall_clock_prompt(key: &str, value: &str, next: u64) {
     let mut rt = runtime();
     let agent = AgentId::parse("agent-one").expect("agent id");
     let started_at = UnixMicros::new(1_767_225_600_000_000); // Jan 1 00:00Z
     let start = started(
-        "call-replay-daily",
+        "call-replay-wall-clock",
         agent.as_ref(),
         cbor_map(vec![
             ("action", CborValue::Text("schedule".to_owned())),
-            ("timer_id", CborValue::Text("daily".to_owned())),
-            ("daily_time", CborValue::Text("08:00".to_owned())),
+            ("timer_id", CborValue::Text("clock".to_owned())),
+            (key, CborValue::Text(value.to_owned())),
             ("utc", CborValue::Bool(true)),
             ("message", CborValue::Text("wake".to_owned())),
         ]),
@@ -1124,14 +1137,14 @@ fn replayed_daily_prompt_advances_reconstructed_schedule() {
             delayed: false,
             inference_activation: false,
             agent_id: agent.clone(),
-            text: "Timer `daily` fired: wake".to_owned(),
+            text: "Timer `clock` fired: wake".to_owned(),
             trusted_internal_spans: Vec::new(),
             message_class: PromptMessageClass::Internal,
             internal_kind: None,
             originator: tau_proto::PromptOriginator::User,
             submission_source: tau_proto::PromptSubmissionSource::HarnessInternal,
             display_name: None,
-            ctx_id: Some("timer:daily:1".to_owned()),
+            ctx_id: Some("timer:clock:1".to_owned()),
         },
         Some(UnixMicros::new(1_767_254_400_000_000)),
     );
@@ -1140,11 +1153,11 @@ fn replayed_daily_prompt_advances_reconstructed_schedule() {
         rt.timers
             .get(&TimerKey {
                 agent_id: agent,
-                timer_id: "daily".to_owned(),
+                timer_id: "clock".to_owned(),
             })
             .expect("timer")
             .next_fire_at(),
-        Some(UnixMicros::new(1_767_340_800_000_000))
+        Some(UnixMicros::new(next))
     );
 }
 
@@ -1463,9 +1476,9 @@ fn timer_display_and_list_summarize_daily_utc_schedule() {
         &agent,
         ScheduleArgs {
             timer_id: "agenda".to_owned(),
-            timing: ScheduleTiming::Daily(
+            timing: ScheduleTiming::WallClock(WallClockSchedule::Daily(
                 DailySchedule::parse("08:00", WallClockZone::Utc).expect("daily schedule"),
-            ),
+            )),
             message: "prepare agenda".to_owned(),
         },
         UnixMicros::new(1_767_254_400_000_000),

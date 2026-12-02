@@ -6,6 +6,7 @@
 //! through harness-managed per-instance storage.
 
 mod blob_image;
+mod cron_schedule;
 mod daily_schedule;
 mod host_timezone;
 pub mod papercut_history;
@@ -13,12 +14,14 @@ mod presets;
 mod read_image;
 #[cfg(test)]
 mod tests;
+mod wall_clock_schedule;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
+use cron_schedule::CronSchedule;
 use daily_schedule::{DailySchedule, WallClockZone};
 use host_timezone::{HostTimezoneProvider, SystemHostTimezoneProvider};
 use jiff::tz::TimeZone;
@@ -32,6 +35,7 @@ use tau_proto::{
     ExtensionDataValue, HarnessInputMessage, ToolCallId, ToolError, ToolResult, ToolResultKind,
     ToolSpec, ToolStarted, ToolType, ToolUseState, ToolUseStats, ToolUseStatus, UnixMicros,
 };
+use wall_clock_schedule::WallClockSchedule;
 
 /// Protocol/logging name for the utility extension.
 pub const EXTENSION_NAME: &str = "tau-ext-utils";
@@ -516,7 +520,7 @@ struct TimerEntry {
     agent_id: AgentId,
     /// Stable path-safe timer id.
     timer_id: String,
-    /// One-shot, fixed-interval, or daily timing state.
+    /// One-shot, fixed-interval, or wall-clock timing state.
     recurrence: TimerRecurrence,
     /// Internal prompt message to submit when the timer fires.
     message: String,
@@ -531,12 +535,12 @@ impl TimerEntry {
         match &self.recurrence {
             TimerRecurrence::OneShot { next_fire_at }
             | TimerRecurrence::Interval { next_fire_at, .. } => Some(*next_fire_at),
-            TimerRecurrence::Daily {
-                deadline: DailyDeadline::At(next_fire_at),
+            TimerRecurrence::WallClock {
+                deadline: WallClockDeadline::At(next_fire_at),
                 ..
             } => Some(*next_fire_at),
-            TimerRecurrence::Daily {
-                deadline: DailyDeadline::AwaitingTimezone,
+            TimerRecurrence::WallClock {
+                deadline: WallClockDeadline::AwaitingTimezone,
                 ..
             } => None,
         }
@@ -547,7 +551,7 @@ impl TimerEntry {
         match &mut self.recurrence {
             TimerRecurrence::OneShot { next_fire_at }
             | TimerRecurrence::Interval { next_fire_at, .. } => *next_fire_at = next,
-            TimerRecurrence::Daily { deadline, .. } => *deadline = DailyDeadline::At(next),
+            TimerRecurrence::WallClock { deadline, .. } => *deadline = WallClockDeadline::At(next),
         }
     }
 }
@@ -568,19 +572,19 @@ enum TimerRecurrence {
         interval_seconds: u64,
     },
     /// Repeat at one UTC or host-local wall-clock time each day.
-    Daily {
-        /// Validated daily wall-clock request.
-        schedule: DailySchedule,
+    WallClock {
+        /// Validated wall-clock request.
+        schedule: WallClockSchedule,
         /// Latest schedule or canonical prompt timestamp already accounted for.
         progress_floor: UnixMicros,
         /// Current resolved deadline or pending host-timezone recovery.
-        deadline: DailyDeadline,
+        deadline: WallClockDeadline,
     },
 }
 
-/// Deadline state for a daily timer.
+/// Deadline state for a wall-clock timer.
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum DailyDeadline {
+enum WallClockDeadline {
     /// Timer has this absolute next firing.
     At(UnixMicros),
     /// Accepted replay state is waiting for a usable local timezone.
@@ -630,7 +634,7 @@ enum TimerAction {
 struct ScheduleArgs {
     /// Stable path-safe timer id.
     timer_id: String,
-    /// Relative or daily timing mode.
+    /// Relative or wall-clock timing mode.
     timing: ScheduleTiming,
     /// Internal prompt body to submit when due.
     message: String,
@@ -646,8 +650,8 @@ enum ScheduleTiming {
         /// Optional recurrence interval after each firing.
         interval_seconds: Option<u64>,
     },
-    /// Daily wall-clock recurrence.
-    Daily(DailySchedule),
+    /// Daily, weekly, or crontab recurrence.
+    WallClock(WallClockSchedule),
 }
 
 /// Successful live timer result and its terminal-only display projection.
@@ -882,7 +886,7 @@ impl TimerRuntime {
             })
             .map(|(key, _)| key.clone())
             .collect();
-        self.refresh_local_daily_deadlines(&due_keys);
+        self.refresh_local_wall_clock_deadlines(&due_keys);
         due_keys.extend(
             self.timers
                 .iter()
@@ -924,16 +928,14 @@ impl TimerRuntime {
                         missed,
                     ))
                 }
-                TimerRecurrence::Daily {
+                TimerRecurrence::WallClock {
                     schedule,
                     progress_floor,
-                    deadline: DailyDeadline::At(next_fire_at),
+                    deadline: WallClockDeadline::At(next_fire_at),
                 } => match schedule.advance_past(*next_fire_at, now, local_timezone) {
                     Ok(advance) => Some(advance),
                     Err(_error) => {
-                        tracing::warn!(
-                            "daily timer could not resolve its next wall-clock occurrence"
-                        );
+                        tracing::warn!("timer could not resolve its next wall-clock occurrence");
                         self.timers.insert(key, timer);
                         continue;
                     }
@@ -941,8 +943,8 @@ impl TimerRuntime {
                 .inspect(|_| {
                     *progress_floor = now;
                 }),
-                TimerRecurrence::Daily {
-                    deadline: DailyDeadline::AwaitingTimezone,
+                TimerRecurrence::WallClock {
+                    deadline: WallClockDeadline::AwaitingTimezone,
                     ..
                 } => None,
             };
@@ -967,12 +969,12 @@ impl TimerRuntime {
     }
 
     /// Recalculate future local deadlines from one cadence-bounded host sample.
-    fn refresh_local_daily_deadlines(&mut self, due: &HashSet<TimerKey>) {
+    fn refresh_local_wall_clock_deadlines(&mut self, due: &HashSet<TimerKey>) {
         let has_active_local = self.timers.values().any(|timer| {
             self.replay_complete_agents.contains(&timer.agent_id)
                 && matches!(
                     &timer.recurrence,
-                    TimerRecurrence::Daily { schedule, .. } if !schedule.is_utc()
+                    TimerRecurrence::WallClock { schedule, .. } if !schedule.is_utc()
                 )
         });
         if !has_active_local || !self.refresh_host_timezone() {
@@ -987,7 +989,7 @@ impl TimerRuntime {
             if due.contains(&key) || !self.replay_complete_agents.contains(&timer.agent_id) {
                 continue;
             }
-            let TimerRecurrence::Daily {
+            let TimerRecurrence::WallClock {
                 schedule,
                 progress_floor,
                 deadline,
@@ -1000,10 +1002,12 @@ impl TimerRuntime {
             }
             match schedule.next_after(*progress_floor, local_timezone) {
                 Ok(next_fire_at) => {
-                    *deadline = DailyDeadline::At(next_fire_at);
+                    *deadline = WallClockDeadline::At(next_fire_at);
                 }
                 Err(_error) => {
-                    tracing::warn!("daily timer could not follow the changed host local timezone")
+                    tracing::warn!(
+                        "wall-clock timer could not follow the changed host local timezone"
+                    )
                 }
             }
         }
@@ -1094,7 +1098,7 @@ impl TimerRuntime {
                 }
                 self.timers.insert(key, timer);
             }
-            TimerRecurrence::Daily {
+            TimerRecurrence::WallClock {
                 schedule,
                 progress_floor,
                 deadline,
@@ -1106,11 +1110,13 @@ impl TimerRuntime {
                 };
                 match schedule.next_after(*progress_floor, self.local_timezone.as_ref()) {
                     Ok(next_fire_at) => {
-                        *deadline = DailyDeadline::At(next_fire_at);
+                        *deadline = WallClockDeadline::At(next_fire_at);
                     }
                     Err(_error) => {
-                        *deadline = DailyDeadline::AwaitingTimezone;
-                        tracing::warn!("replayed daily timer retained pending timezone recovery");
+                        *deadline = WallClockDeadline::AwaitingTimezone;
+                        tracing::warn!(
+                            "replayed wall-clock timer retained pending timezone recovery"
+                        );
                     }
                 }
                 self.timers.insert(key, timer);
@@ -1419,20 +1425,22 @@ impl TimerRuntime {
                     None => TimerRecurrence::OneShot { next_fire_at },
                 }
             }
-            ScheduleTiming::Daily(schedule) => {
+            ScheduleTiming::WallClock(schedule) => {
                 if !schedule.is_utc() {
                     let _refreshed = self.refresh_host_timezone();
                 }
                 let resolution = schedule.next_after(now, self.local_timezone.as_ref());
                 let deadline = match resolution {
-                    Ok(next_fire_at) => DailyDeadline::At(next_fire_at),
+                    Ok(next_fire_at) => WallClockDeadline::At(next_fire_at),
                     Err(_error) if source != ScheduleMutationSource::Live => {
-                        tracing::warn!("restored daily timer retained pending timezone recovery");
-                        DailyDeadline::AwaitingTimezone
+                        tracing::warn!(
+                            "restored wall-clock timer retained pending timezone recovery"
+                        );
+                        WallClockDeadline::AwaitingTimezone
                     }
                     Err(error) => return Err(error),
                 };
-                TimerRecurrence::Daily {
+                TimerRecurrence::WallClock {
                     schedule: schedule.clone(),
                     progress_floor: now,
                     deadline,
@@ -1511,16 +1519,17 @@ impl TimerRuntime {
                     TimerRecurrence::OneShot { .. } => {
                         format!("{}: due in {}s, one-shot", timer.timer_id, due.unwrap_or(0))
                     }
-                    TimerRecurrence::Daily {
+                    TimerRecurrence::WallClock {
                         schedule, deadline, ..
                     } => format!(
                         "{}: {}, {} {}",
                         timer.timer_id,
                         match deadline {
-                            DailyDeadline::At(_) => {
+                            WallClockDeadline::At(_) => {
                                 format!("due in {}s", due.unwrap_or(0))
                             }
-                            DailyDeadline::AwaitingTimezone => "awaiting local timezone".to_owned(),
+                            WallClockDeadline::AwaitingTimezone =>
+                                "awaiting local timezone".to_owned(),
                         },
                         schedule.display_recurrence(),
                         if schedule.is_utc() { "UTC" } else { "local" }
@@ -2172,7 +2181,7 @@ fn schedule_display_args(timer_id: Option<&str>, timing: &ScheduleTiming) -> Str
                 parts.push(format!("every {}", format_seconds(*interval)));
             }
         }
-        ScheduleTiming::Daily(schedule) => {
+        ScheduleTiming::WallClock(schedule) => {
             parts.push(schedule.display_recurrence());
             parts.push(if schedule.is_utc() {
                 "UTC".to_owned()
@@ -2187,8 +2196,8 @@ fn schedule_display_args(timer_id: Option<&str>, timing: &ScheduleTiming) -> Str
 /// Summarize only validated timing fragments from malformed schedule arguments.
 fn fallback_schedule_display_args(arguments: &CborValue) -> String {
     let timer_id = sanitized_display_timer_id(arguments);
-    if let Ok(schedule) = parse_clock_schedule(arguments) {
-        return schedule_display_args(timer_id.as_deref(), &ScheduleTiming::Daily(schedule));
+    if let Ok(Some(schedule)) = parse_clock_schedule(arguments) {
+        return schedule_display_args(timer_id.as_deref(), &ScheduleTiming::WallClock(schedule));
     }
     let mut parts = vec!["schedule".to_owned()];
     if let Some(timer_id) = timer_id {
@@ -2250,7 +2259,7 @@ fn timer_tool_spec() -> ToolSpec {
         provider_scope: None,
         name: tau_proto::ToolName::new(TIMER_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Manage timer reminders. A relative schedule must include delay_seconds for its initial firing; interval_seconds optionally sets the repeat cadence after that initial firing. Alternatively, use daily_time for a daily HH:MM wall-clock timer. Timers wake the agent with internal prompts.".to_owned()),
+        description: Some("Manage timer reminders. Choose a relative delay_seconds (optionally with interval_seconds), daily_time for a daily or weekly wall-clock schedule, or cron for a five-field crontab schedule. Timers wake the agent with internal prompts.".to_owned()),
         tool_type: ToolType::Function,
         parameters: Some(serde_json::json!({
             "type": "object",
@@ -2260,8 +2269,9 @@ fn timer_tool_spec() -> ToolSpec {
                 "delay_seconds": {"type": "integer", "minimum": MIN_DELAY_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Initial delay before the first relative firing. Required for every relative schedule, including one with interval_seconds."},
                 "interval_seconds": {"type": "integer", "minimum": MIN_INTERVAL_SECONDS, "maximum": MAX_DELAY_SECONDS, "description": "Optional fixed recurrence after the first firing. Requires delay_seconds to set that initial firing."},
                 "daily_time": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "Daily wall-clock time in exact HH:MM format. Mutually exclusive with delay_seconds and interval_seconds."},
+                "cron": {"type": "string", "description": "Five crontab fields: minute hour day-of-month month day-of-week. Supports stars, lists, ascending ranges, and steps on stars and ranges. Example: '0 9,17 * * mon-fri'. Mutually exclusive with daily_time, weekday, and relative schedules."},
                 "weekday": {"type": "string", "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"], "description": "With daily_time, fire weekly on this weekday instead of every day."},
-                "utc": {"type": "boolean", "description": "Use UTC instead of local timezone."},
+                "utc": {"type": "boolean", "description": "With daily_time or cron, use UTC instead of the host local timezone."},
                 // Keep the byte limit in runtime validation: JSON Schema
                 // maxLength counts characters, and large values also produce
                 // grammar repetitions that llama.cpp refuses to parse.
@@ -2382,20 +2392,53 @@ fn papercut_not_recorded(reason: &str) -> CborValue {
     ])
 }
 
-fn parse_clock_schedule(value: &CborValue) -> Result<DailySchedule, String> {
-    let time = tau_proto::cbor_text_field(value, "daily_time")
-        .ok_or_else(|| "daily_time must be a string".to_owned())?;
+fn parse_clock_schedule(value: &CborValue) -> Result<Option<WallClockSchedule>, String> {
+    let daily = tau_proto::cbor_field(value, "daily_time");
+    let cron = tau_proto::cbor_field(value, "cron");
+    let weekday = tau_proto::cbor_field(value, "weekday");
+    if daily.is_none() && cron.is_none() {
+        if weekday.is_some() {
+            return Err("weekday requires daily_time".to_owned());
+        }
+        if tau_proto::cbor_field(value, "utc").is_some() {
+            return Err("utc requires daily_time or cron".to_owned());
+        }
+        return Ok(None);
+    }
+    if tau_proto::cbor_field(value, "delay_seconds").is_some()
+        || tau_proto::cbor_field(value, "interval_seconds").is_some()
+    {
+        let mode = if cron.is_some() { "cron" } else { "daily_time" };
+        return Err(format!(
+            "{mode} is mutually exclusive with delay_seconds and interval_seconds"
+        ));
+    }
     let zone = match tau_proto::cbor_field(value, "utc") {
         Some(CborValue::Bool(true)) => WallClockZone::Utc,
         None | Some(CborValue::Bool(false)) => WallClockZone::Local,
         Some(_) => return Err("utc must be a boolean".to_owned()),
     };
-    let schedule = DailySchedule::parse(&time, zone)?;
-    match tau_proto::cbor_field(value, "weekday") {
-        None => Ok(schedule),
-        Some(CborValue::Text(day)) => schedule.on_weekday(day),
-        Some(_) => Err("weekday must be a string".to_owned()),
+    if let Some(cron) = cron {
+        if daily.is_some() || weekday.is_some() {
+            return Err("cron cannot be combined with daily_time or weekday".to_owned());
+        }
+        let CborValue::Text(cron) = cron else {
+            return Err("cron must be a string".to_owned());
+        };
+        return Ok(Some(WallClockSchedule::Cron(CronSchedule::parse(
+            cron, zone,
+        )?)));
     }
+    let Some(CborValue::Text(time)) = daily else {
+        return Err("daily_time must be a string".to_owned());
+    };
+    let schedule = DailySchedule::parse(time, zone)?;
+    let schedule = match weekday {
+        None => schedule,
+        Some(CborValue::Text(day)) => schedule.on_weekday(day)?,
+        Some(_) => return Err("weekday must be a string".to_owned()),
+    };
+    Ok(Some(WallClockSchedule::Daily(schedule)))
 }
 
 fn parse_action(value: &CborValue, call_id: &str) -> Result<TimerAction, String> {
@@ -2407,23 +2450,9 @@ fn parse_action(value: &CborValue, call_id: &str) -> Result<TimerAction, String>
                 Some(id) => validate_timer_id(&id)?,
                 None => generated_timer_id(call_id),
             };
-            let timing = if tau_proto::cbor_field(value, "daily_time").is_some() {
-                if tau_proto::cbor_field(value, "delay_seconds").is_some()
-                    || tau_proto::cbor_field(value, "interval_seconds").is_some()
-                {
-                    return Err(
-                        "daily_time is mutually exclusive with delay_seconds and interval_seconds"
-                            .to_owned(),
-                    );
-                }
-                ScheduleTiming::Daily(parse_clock_schedule(value)?)
+            let timing = if let Some(schedule) = parse_clock_schedule(value)? {
+                ScheduleTiming::WallClock(schedule)
             } else {
-                if tau_proto::cbor_field(value, "weekday").is_some() {
-                    return Err("weekday requires daily_time".to_owned());
-                }
-                if tau_proto::cbor_field(value, "utc").is_some() {
-                    return Err("utc requires daily_time".to_owned());
-                }
                 if tau_proto::cbor_field(value, "delay_seconds").is_none()
                     && tau_proto::cbor_field(value, "interval_seconds").is_some()
                 {

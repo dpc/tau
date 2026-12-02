@@ -13,7 +13,7 @@ fn harness_timer_presets_validate_at_load() {
     let td = TempDir::new().expect("tempdir");
     let file = td.path().join("harness.yaml");
     let dirs = dirs_with_config(td.path());
-    std::fs::write(&file, "timers:\n  agenda: { daily_time: '09:15', weekday: monday, message: plan }\n  check: { delay_seconds: 60, interval_seconds: 90, on_resume: false, replace: false, message: check }\n").expect("write timer config");
+    std::fs::write(&file, "timers:\n  agenda: { daily_time: '09:15', weekday: monday, message: plan }\n  check: { delay_seconds: 60, interval_seconds: 90, on_resume: false, replace: false, message: check }\n  queue: { cron: '0 9,17 * * mon-fri', utc: true, fire_if_missed: false, message: check }\n").expect("write timer config");
     let config = load_harness_settings_in(&dirs).expect("load timer config");
     let agenda = &config.timers["agenda"];
     assert!(agenda.on_start && agenda.on_resume && agenda.replace);
@@ -23,12 +23,20 @@ fn harness_timer_presets_validate_at_load() {
     );
     let check = &config.timers["check"];
     assert!(!check.on_resume && !check.replace);
+    assert_eq!(
+        config.timers["queue"].cron.as_deref(),
+        Some("0 9,17 * * mon-fri")
+    );
     for invalid in [
         "delay_seconds: 9",
         "interval_seconds: 60",
         "daily_time: '25:00'",
         "daily_time: '10:00', weekday: someday",
         "daily_time: '12:00', delay_seconds: 60",
+        "cron: '0 9 31 feb *'",
+        "cron: '0 9 * * mon', weekday: monday",
+        "cron: '0 9 * * mon', daily_time: '09:00'",
+        "cron: '0 9 * * mon', interval_seconds: 60",
         "delay_seconds: 60, fire_if_missed: true",
         "delay_seconds: 60, spelling_error: false",
     ] {

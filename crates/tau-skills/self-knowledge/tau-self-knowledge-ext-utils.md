@@ -1,6 +1,6 @@
 ---
 name: tau-self-knowledge-ext-utils
-description: Use for Tau std-utils timer wakeups, daily reminders, papercut reporting, and private report history.
+description: Use for Tau std-utils timer wakeups, wall-clock reminders, papercut reporting, and private report history.
 advertise: false
 ---
 
@@ -19,17 +19,19 @@ missing, supply it again.
 
 Use `timer` for real-time external waits, not to poll for tool completion
 (use `wait` for that). Timers belong to the session; they can wake a running
-agent, but they do not keep a session open. The tool supports one-shot relative
-delay, optional repeating interval, and daily wall-clock scheduling:
+agent, but they do not keep a session open. Set a relative delay with an optional
+repeat interval, or use a daily, weekly, or five-field `cron` schedule:
 
 ```json
 {"action":"schedule","timer_id":"agenda","daily_time":"08:00","message":"prepare today's agenda"}
+{"action":"schedule","timer_id":"queue-check","cron":"0 9,17 * * mon-fri","message":"check the queue"}
 ```
 
-Daily time follows the host's local timezone unless `"utc": true`; use
-`{"action":"list"}` and `{"action":"cancel","timer_id":"agenda"}` to inspect
-or cancel. Accepted daily timers reconstruct from session replay, but a
-stopped session cannot wake itself; timezone changes and downtime affect
+Wall-clock schedules use the host's local timezone unless you set `"utc": true`.
+Use `{"action":"list"}` to inspect timers or
+`{"action":"cancel","timer_id":"agenda"}` to cancel one. Tau reconstructs
+accepted timers from session replay, but a stopped session cannot wake itself.
+Timezone changes and downtime affect
 firing. See `crates/tau-ext-utils/README.md` for precise DST/restart behavior.
 
 Call `papercut` once for an incidental harness, tooling, environment, confusing,

@@ -45,23 +45,14 @@ impl TimerRuntime {
         id: &str,
         preset: &TimerPreset,
     ) -> Result<(), String> {
-        let (timing, anchor) = if let Some(time) = &preset.daily_time {
-            let zone = if preset.utc == Some(true) {
-                WallClockZone::Utc
-            } else {
-                WallClockZone::Local
-            };
-            let mut schedule = DailySchedule::parse(time, zone)?;
-            if let Some(day) = preset.weekday {
-                schedule = schedule.on_weekday(day.as_str())?;
-            }
+        let (timing, anchor) = if let Some(schedule) = preset_clock_schedule(preset)? {
             // Choosing the first occurrence strictly after end includes an
             // occurrence exactly at resume and excludes one exactly at end.
             let anchor = applied
                 .previous_end
                 .filter(|end| *end < applied.started_at && preset.fire_if_missed.unwrap_or(true))
                 .unwrap_or(applied.started_at);
-            (ScheduleTiming::Daily(schedule), anchor)
+            (ScheduleTiming::WallClock(schedule), anchor)
         } else {
             (
                 ScheduleTiming::Relative {
@@ -87,4 +78,25 @@ impl TimerRuntime {
         )?;
         Ok(())
     }
+}
+
+fn preset_clock_schedule(preset: &TimerPreset) -> Result<Option<WallClockSchedule>, String> {
+    let zone = if preset.utc == Some(true) {
+        WallClockZone::Utc
+    } else {
+        WallClockZone::Local
+    };
+    if let Some(cron) = &preset.cron {
+        return Ok(Some(WallClockSchedule::Cron(CronSchedule::parse(
+            cron, zone,
+        )?)));
+    }
+    let Some(time) = &preset.daily_time else {
+        return Ok(None);
+    };
+    let mut schedule = DailySchedule::parse(time, zone)?;
+    if let Some(day) = preset.weekday {
+        schedule = schedule.on_weekday(day.as_str())?;
+    }
+    Ok(Some(WallClockSchedule::Daily(schedule)))
 }

@@ -129,9 +129,12 @@ occurrences coalesce into one prompt with an exact count. An optional weekday
 restricts this same civil-time recurrence to matching dates, rather than
 approximating a week as a fixed interval. Calendar-distance and
 timezone-transition work bounds that count independently of elapsed days.
+Cron schedules share the wall-clock semantics and active state. The runtime
+counts missed cron occurrences by calendar date and timezone transition instead
+of scanning elapsed minutes.
 Replayed schedule and prompt facts recalculate future instants using the running
 host configuration. The canonical timer prompt timestamp is the occurrence
-floor, so a backward clock move cannot repeat an already prompt-recorded daily
+floor, so a backward clock move cannot repeat an already prompt-recorded wall-clock
 occurrence.
 
 The runtime reads one Jiff system-timezone snapshot per refresh cycle and uses
@@ -143,11 +146,11 @@ on a 60-second monotonic cadence; host configuration changes therefore affect
 timers after Jiff's cache expires. Already-due deadlines fire before
 reinterpretation; replaying agents wait for their boundary; transient lookup
 failure retains accepted restored state for a later refresh. No timezone name or
-database version enters durable timer state. Multiple daily times remain
-independent timers rather than one grouped or cron-like schedule.
+database version enters durable timer state.
 
-For Clank ticket `3y67`, the user approved these interface, local-time, DST,
-missed-fire, and recovery semantics, including registration at `tool.started`,
+For Clank ticket `3y67`, the user approved the pre-cron timer interface and its
+local-time, DST, missed-fire, and recovery semantics. The approval covered
+registration at `tool.started`,
 due-before-reinterpretation ordering, prompt timestamps as the backward-clock
 progress floor, retained unresolved state after transient discovery failure, and
 Jiff's approximately five-minute system-discovery cache. This satisfies
@@ -165,7 +168,7 @@ clear all active timer state, and `session.agent_unloaded` makes that agent's
 timers dormant until a later successful replay boundary. Schedule requests
 reject duplicate active ids instead of acting as implicit updates. The default
 safety floor is 10 seconds for one-shot delays and 60 seconds for fixed recurring
-intervals. Existing per-agent and per-session bounds also cover daily timers.
+intervals. Existing per-agent and per-session bounds also cover wall-clock timers.
 
 ## Timer tool display
 
@@ -173,7 +176,10 @@ Timer tool result/error display metadata is derived from validated `TimerAction`
 values for valid calls, so compact UI lines can show action and timing details
 without re-parsing untrusted strings. If argument parsing fails, display falls
 back only to whitelisted action labels (`schedule`, `cancel`, `list`) plus
-sanitized timer ids and bounded numeric fields. Unknown actions and invalid timer
+sanitized timer ids, bounded numeric fields, and separately validated wall-clock
+timing. For a malformed schedule, the fallback can show daily, weekly, or cron
+timing if the timing arguments together form a valid wall-clock schedule.
+Unknown actions and invalid timer
 ids are not echoed into `ToolUseState.args`. Successful list displays report the
 bounded number of returned timers as the standard match counter. Schedule and
 successful cancel need no additional chip because their validated action
