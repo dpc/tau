@@ -24,7 +24,19 @@ not arguments, shell syntax, secrets, or extension config.
 
 ## Files and retention
 
-Tau follows the XDG directory layout on Linux:
+Tau follows the XDG directory layout on Linux. Override the Tau roots directly
+with `--harness-config-dir`, `--harness-state-dir`, `--harness-cache-dir`, or
+`--harness-runtime-dir` (or the matching `TAU_HARNESS_CONFIG_DIR`,
+`TAU_HARNESS_STATE_DIR`, `TAU_HARNESS_CACHE_DIR`, `TAU_HARNESS_RUNTIME_DIR`).
+Each flag takes precedence over its environment variable. Tau resolves relative
+paths from the directory where you invoke it. Use the same runtime root for
+daemon discovery and the same state root for offline inspection.
+
+Use `--harness-config-file` or `TAU_HARNESS_CONFIG_FILE` to load one harness YAML
+document over the built-in defaults. Tau skips discovery of `harness.yaml`,
+`harness.d/` drop-ins, and profiles in this mode. Pass `--harness-config-dir`
+or `--profile` to use discovery instead of the file named by
+`TAU_HARNESS_CONFIG_FILE`. Provider secrets stay under the state root.
 
 - Config: `~/.config/tau/`
   - `cli.yaml`, `cli.d/*.yaml` — CLI display preferences, key bindings, and prompt completions. See `tau-self-knowledge-cli-ui` for UI-specific behavior.
@@ -36,7 +48,8 @@ Tau follows the XDG directory layout on Linux:
   - `cli.json` — persisted CLI runtime toggles.
   - `providers/<extension>/<provider>.json` — mutable credential-free provider settings.
   - `secrets/ext/<extension>/providers/<provider>/` — typed provider credentials.
-- Runtime: `${XDG_RUNTIME_DIR}/tau/harnesses/` or `/tmp/tau-$USER/harnesses/`.
+- Cache: `~/.cache/tau/` — extension caches and the OpenRouter model list.
+- Runtime: `${XDG_RUNTIME_DIR}/tau/harnesses/` or `/tmp/tau-<uid>/harnesses/`.
 
   - `sockets/<session-key>.sock` — deterministic socket for one immutable session.
   - `claims/<session-key>.lock` — lifetime claim for that session; diagnostic JSON

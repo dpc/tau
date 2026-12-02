@@ -79,8 +79,41 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 2));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 5));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
+}
+
+/// A standalone publisher can send a preview separately from the agent body.
+#[test]
+fn packaged_sdk_round_trips_a_delivery_preview() {
+    use tau_proto::{
+        Event, MessageAgentTarget, MessageDelivered, MessageFactId, MessageParty,
+        RawMessagePublisherId, decode_message_from_slice, encode_message_to_vec,
+    };
+
+    let mut report = MessageDelivered::new(
+        RawMessagePublisherId::new("bridge"),
+        MessageAgentTarget::new("agent"),
+        MessageFactId::new("message"),
+        MessageParty {
+            stable_id: "sender".into(),
+            display_name: None,
+            sender_auth: None,
+            sender_trust: None,
+        },
+        None,
+        "<notification>Agent context</notification>",
+    );
+    report.display_text = Some("A new notification".to_owned());
+    let encoded =
+        encode_message_to_vec(&Event::MessageDeliveredReported(report)).expect("encode report");
+    let Event::MessageDeliveredReported(decoded) =
+        decode_message_from_slice(&encoded).expect("decode report")
+    else {
+        panic!("expected a delivery report");
+    };
+    assert_eq!(decoded.transcript_text(), "A new notification");
+    assert_eq!(decoded.text, "<notification>Agent context</notification>");
 }
 
 /// A standalone notifier can subscribe to and decode the typed live request.
@@ -1041,6 +1074,8 @@ fn packaged_sdk_exposes_clipboard_blob_helpers() {
 fn packaged_sdk_exposes_generic_passive_context() {
     let request = tau_proto::Event::ExtPassiveContextAppendRequest(
         tau_proto::ExtPassiveContextAppendRequest {
+            kind: tau_proto::PassiveContextKind::UserCommandOutput,
+            inference_activation: true,
             session_id: "session".parse().expect("session"),
             agent_id: "agent".parse().expect("agent"),
             operation_id: "operation".to_owned(),
