@@ -79,13 +79,38 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    let expected = match env!("TAU_SDK_REGISTRY_CONSUMER") {
-        "true" => tau_proto::ProtocolVersion::new(29, 5), // Published SDK 0.49.0
-        "false" => tau_proto::ProtocolVersion::new(29, 7), // Candidate archives
-        _ => panic!("unknown SDK consumer mode"),
-    };
-    assert_eq!(decoded, expected);
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 7));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
+}
+
+/// An observer can distinguish fresh, recovered, and unknown prompt triggers.
+#[test]
+fn packaged_sdk_round_trips_prompt_trigger_freshness() {
+    use tau_proto::{
+        AgentPromptStarted, Event, EventDelivery, PromptOperation, PromptOriginator, UnixMicros,
+        decode_message_from_slice, encode_message_to_vec,
+    };
+
+    let event = Event::AgentPromptStarted(AgentPromptStarted {
+        compaction_recall_blob: None,
+        agent_prompt_id: "prompt".parse().expect("prompt"),
+        agent_id: "agent".parse().expect("agent"),
+        session_id: "session".parse().expect("session"),
+        model: "test/model".parse().expect("model"),
+        model_params: None,
+        outer_turn_id: None,
+        operation: PromptOperation::Inference,
+        originator: PromptOriginator::User,
+        ctx_id: None,
+    });
+    for freshness in [Some(true), Some(false), None] {
+        let mut delivery = EventDelivery::live(UnixMicros::new(1), event.clone());
+        delivery.prompt_trigger_fresh = freshness;
+        let encoded = encode_message_to_vec(&delivery).expect("prompt delivery encodes");
+        let decoded: EventDelivery =
+            decode_message_from_slice(&encoded).expect("prompt delivery decodes");
+        assert_eq!(decoded, delivery);
+    }
 }
 
 /// A standalone publisher can send a preview separately from the agent body.

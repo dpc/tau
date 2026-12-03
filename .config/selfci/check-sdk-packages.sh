@@ -85,7 +85,7 @@ expected_internal_dependencies = {
     },
     "dpc-tau-client": {
         "dpc-tau-blocking-notify-channel": "=0.1.0",
-        "dpc-tau-proto": "=0.49.0",
+        "dpc-tau-proto": "=0.50.0",
     },
 }
 
@@ -176,7 +176,7 @@ fn main() {
 EOF
 cp "$workspace/.config/selfci/sdk-consumer.rs" "$tmp/consumer/src/lib.rs"
 
-TAU_SDK_REGISTRY_CONSUMER="$registry_consumer" nix shell \
+nix shell \
   "$msrv_nixpkgs#cargo" \
   "$msrv_nixpkgs#rustc" \
   --command bash -euo pipefail -c '

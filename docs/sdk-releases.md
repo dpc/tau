@@ -79,6 +79,20 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### SDK 0.50.0 and skills 0.7.0 (protocol 29.7)
+
+Use `EventDelivery::prompt_trigger_fresh` to check whether the trigger for a
+live `agent.prompt_started` belongs entirely to the current harness run.
+For speech or other side effects, act on live prompt starts with `Some(true)`
+and skip `Some(false)` and `None`. That keeps Avatar from speaking recovered
+work when a session resumes. A new prompt can carry conversation history, and
+reconnecting an observer does not reset the harness run.
+
+`dpc-tau-client` 0.50.0 and `dpc-tau-skills` 0.7.0 both pin
+`dpc-tau-proto` at `=0.50.0`. If your extension uses both, upgrade them together
+so they share the same Rust protocol types. The support packages remain at
+0.1.0.
+
 ### Published SDK 0.49.0 and skills 0.6.0 (protocol 29.5)
 
 `MessageDelivered::display_text` lets an extension supply a plain-text verbose
