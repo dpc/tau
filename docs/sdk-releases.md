@@ -8,15 +8,17 @@ The Rust SDK packages needed to build standalone extensions are:
 | `dpc-tau-blocking-notify-channel` | none |
 | `dpc-tau-proto` | `dpc-tau-actions` |
 | `dpc-tau-client` | `dpc-tau-blocking-notify-channel`, `dpc-tau-proto` |
+| `dpc-tau-skills` (optional) | `dpc-tau-proto` |
 | `dpc-tau-template` (optional) | none |
 
-These five SDK packages support Rust 1.91; the complete Tau workspace requires
-stable Rust 1.97 or newer.
+The SDK packages other than `dpc-tau-skills` support Rust 1.91. Skills uses the
+workspace minimum of Rust 1.97.
 
 When a release changes the complete closure, publish `dpc-tau-actions` and
 `dpc-tau-blocking-notify-channel` first, followed by `dpc-tau-proto`, then
 `dpc-tau-client`. Rust source continues to import these packages as
 `tau_actions`, `tau_blocking_notify_channel`, `tau_proto`, and `tau_client`.
+Publish `dpc-tau-skills` after its exact protocol dependency.
 The optional `dpc-tau-template` package is imported as `tau_template` and can be
 published independently; neither the client nor protocol depends on it.
 
@@ -43,7 +45,9 @@ scenario builds run locked and offline. It avoids persistent fixture caching so
 repeated or concurrent runs cannot invalidate its no-rebuild assertions.
 
 After publication, `./.config/selfci/check-sdk-packages.sh --registry` verifies
-the registry-only consumer without repeating these local pre-release checks.
+the registry-only consumers without repeating these local pre-release checks.
+It checks a core SDK consumer on Rust 1.91 and a consumer that uses client,
+proto, and skills together on the Rust 1.97 workspace toolchain.
 Verification does not authorize publication, tagging, or activation.
 
 ## Shared templates 0.1.0
@@ -78,6 +82,19 @@ runtime activation, or restart occurred. This separate acceptance record does
 not modify the published source or archive.
 
 ## Package and protocol versions
+
+### SDK 0.51.0 and skills 0.8.0 (protocol 29.8)
+
+Use `tau_proto::BlobHasher` to compute the upload key as you produce payload
+chunks. You don't need to know their total size. New uploads use `MetadataV2`.
+Existing blobs keep their keys and still verify under their original schemes.
+Upgrade the harness and blob or image peers together.
+See [blob transfers](blobs.md#consumer-api) for the API and test vector.
+
+The planned release includes `dpc-tau-client` 0.51.0 and `dpc-tau-skills` 0.8.0.
+Both pin `dpc-tau-proto` at `=0.51.0`. If your extension uses both, update them
+together. The support packages remain at 0.1.0. This release covers SDK packages
+only.
 
 ### SDK 0.50.0 and skills 0.7.0 (protocol 29.7)
 

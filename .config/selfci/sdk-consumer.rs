@@ -79,8 +79,45 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 7));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 8));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
+}
+
+/// A standalone producer can hash chunks with the same identity as its upload.
+#[test]
+fn packaged_sdk_streams_a_canonical_blob_key() {
+    use tau_proto::{BlobDescriptor, BlobHasher, BlobIdentity, BlobOp, BlobValue};
+
+    let mut hasher = BlobHasher::begin(Some("é.txt"), Some("text/plain")).expect("metadata");
+    hasher.update(b"pay");
+    hasher.update(b"load");
+    let key = hasher.finish();
+    assert_eq!(key.as_str(), "86484fd11ba2885c1721ec45");
+
+    let mut upload = tau_client::BlobUpload::with_metadata(
+        b"payload".to_vec(),
+        Some("é.txt".into()),
+        Some("text/plain".into()),
+    )
+    .expect("upload");
+    let Some(BlobOp::Begin { identity, .. }) = upload.next_op() else {
+        panic!("initial upload operation");
+    };
+    assert!(matches!(identity, BlobIdentity::MetadataV2 { .. }));
+    let descriptor = BlobDescriptor::from_bytes(b"payload", identity).expect("descriptor");
+    assert_eq!(descriptor.key, key);
+    upload
+        .accept(BlobValue::Upload {
+            upload: "fixture-upload".parse().expect("upload id"),
+        })
+        .expect("begin response");
+    upload
+        .accept(BlobValue::Written { next_offset: 7 })
+        .expect("write response");
+    upload
+        .accept(BlobValue::Descriptor(descriptor))
+        .expect("verify final descriptor");
+    assert_eq!(upload.descriptor().expect("completed upload").key, key);
 }
 
 /// An observer can distinguish fresh, recovered, and unknown prompt triggers.

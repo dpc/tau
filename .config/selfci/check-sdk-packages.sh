@@ -20,6 +20,7 @@ packages=(
   dpc-tau-blocking-notify-channel
   dpc-tau-proto
   dpc-tau-client
+  dpc-tau-skills
   dpc-tau-template
 )
 msrv_nixpkgs=github:NixOS/nixpkgs/b6018f87da91d19d0ab4cf979885689b469cdd41
@@ -85,7 +86,10 @@ expected_internal_dependencies = {
     },
     "dpc-tau-client": {
         "dpc-tau-blocking-notify-channel": "=0.1.0",
-        "dpc-tau-proto": "=0.50.0",
+        "dpc-tau-proto": "=0.51.0",
+    },
+    "dpc-tau-skills": {
+        "dpc-tau-proto": "=0.51.0",
     },
 }
 
@@ -186,3 +190,41 @@ nix shell \
     cargo generate-lockfile --manifest-path Cargo.toml
     cargo test --locked --manifest-path Cargo.toml -- --color never
   ' bash "$tmp/consumer"
+
+# Skills uses the workspace MSRV, so exercise the mixed SDK on the workspace
+# toolchain without raising the Rust 1.91 gate for the core SDK above.
+mkdir -p "$tmp/mixed/src"
+cat >"$tmp/mixed/Cargo.toml" <<EOF
+[package]
+name = "tau-sdk-mixed-consumer"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[dependencies]
+tau-client = { package = "dpc-tau-client", version = "=${versions[dpc-tau-client]}" }
+tau-proto = { package = "dpc-tau-proto", version = "=${versions[dpc-tau-proto]}" }
+tau-skills = { package = "dpc-tau-skills", version = "=${versions[dpc-tau-skills]}" }
+EOF
+if [[ "$registry_consumer" == false ]]; then
+  printf '\n[patch.crates-io]\n' >>"$tmp/mixed/Cargo.toml"
+  for package in "${packages[@]}"; do
+    printf '%s = { path = "%s" }\n' "$package" \
+      "$tmp/packages/${package}-${versions[$package]}" >>"$tmp/mixed/Cargo.toml"
+  done
+fi
+cat >"$tmp/mixed/src/main.rs" <<'EOF'
+fn main() {
+    let _extension =
+        tau_client::ExtensionBuilder::<()>::new("consumer", tau_proto::ClientKind::Tool)
+            .expect("mixed SDK extension");
+    let skills = tau_skills::built_in_skills();
+    let _: &tau_proto::SkillName = &skills.first().expect("packaged skill").name;
+}
+EOF
+(
+  cd "$tmp/mixed"
+  cargo generate-lockfile
+  cargo run --locked
+)

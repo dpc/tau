@@ -73,6 +73,12 @@ if sdk_metadata := os.environ.get("SDK_METADATA"):
         pathlib.Path(os.environ["SDK_MANIFEST"]).write_text(
             (consumer / "Cargo.toml").read_text()
         )
+    elif name == "cargo" and args == ["generate-lockfile"]:
+        pathlib.Path(os.environ["SDK_MIXED_MANIFEST"]).write_text(
+            pathlib.Path("Cargo.toml").read_text()
+        )
+    elif name == "cargo" and args == ["run", "--locked"]:
+        pass
     else:
         sys.exit(f"unexpected registry command: {name} {args}")
 elif name == "cargo" and args[:1] == ["metadata"] and os.environ.get("STOP_METADATA"):
@@ -246,12 +252,14 @@ class Orchestration(unittest.TestCase):
                         (directory / command).symlink_to(stub)
                     trace = directory / "trace"
                     manifest_file = directory / "consumer.toml"
+                    mixed_manifest_file = directory / "mixed.toml"
                     pins = {
                         "actions": "1.0.0",
                         "blocking-notify-channel": "2.0.0",
                         "proto": "3.0.0",
                         "client": "4.0.0",
                         "template": "5.0.0",
+                        "skills": "6.0.0",
                     }
                     sdk_metadata = {"packages": [
                         {"name": f"dpc-tau-{name}", "version": version}
@@ -267,6 +275,7 @@ class Orchestration(unittest.TestCase):
                             "STOP_METADATA": "1",
                             "SDK_METADATA": json.dumps(sdk_metadata) if registry else "",
                             "SDK_MANIFEST": str(manifest_file),
+                            "SDK_MIXED_MANIFEST": str(mixed_manifest_file),
                         },
                         capture_output=True,
                         text=True,
@@ -277,15 +286,40 @@ class Orchestration(unittest.TestCase):
                     metadata = ["cargo", "metadata", "--format-version", "1", "--no-deps"]
                     if registry:
                         self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(commands[0], metadata)
-                        self.assertEqual(commands[-1][:2], ["nix", "shell"])
+                        first, core, lock, mixed = [
+                            command for command in commands
+                            if command[:2] != ["python3", "-c"]
+                        ]
+                        self.assertEqual(first, metadata)
+                        self.assertEqual(core[:2], ["nix", "shell"])
+                        self.assertEqual(lock, ["cargo", "generate-lockfile"])
+                        self.assertEqual(mixed, ["cargo", "run", "--locked"])
                         consumer = tomllib.loads(manifest_file.read_text())
+                        mixed_consumer = tomllib.loads(mixed_manifest_file.read_text())
                         self.assertNotIn("patch", consumer)
-                        for name, version in pins.items():
-                            self.assertEqual(
-                                consumer["dependencies"][f"tau-{name}"],
-                                {"package": f"dpc-tau-{name}", "version": f"={version}"},
-                            )
+                        self.assertNotIn("patch", mixed_consumer)
+                        dependencies = {
+                            f"tau-{name}": {
+                                "package": f"dpc-tau-{name}", "version": f"={version}",
+                            }
+                            for name, version in pins.items()
+                        }
+                        self.assertEqual(
+                            consumer["dependencies"],
+                            {
+                                name: dependency for name, dependency in dependencies.items()
+                                if name != "tau-skills"
+                            } | {"serde_json": "1"},
+                        )
+                        self.assertEqual(
+                            mixed_consumer["dependencies"],
+                            {
+                                f"tau-{name}": dependencies[f"tau-{name}"]
+                                for name in ("client", "proto", "skills")
+                            },
+                        )
+                        self.assertEqual(consumer["package"]["rust-version"], "1.91")
+                        self.assertEqual(mixed_consumer["package"]["rust-version"], "1.97")
                         self.assertEqual(consumer["build-dependencies"]["tau-client"], {
                             **consumer["dependencies"]["tau-client"], "features": ["build"],
                         })
