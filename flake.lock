@@ -2600,16 +2600,16 @@
         "nixpkgs": "nixpkgs_3"
       },
       "locked": {
-        "lastModified": 1795319298,
-        "narHash": "sha256-3ykcORfyuTgFSadrCiIqiSFKAWHm+ZLYCh8OcnhL1ls=",
+        "lastModified": 1796252031,
+        "narHash": "sha256-BkZgJLcfCv88mPdga/60EI+jbxe9DfKO1hCUo57NRgc=",
         "ref": "refs/heads/master",
-        "rev": "7348b07848d8748e922eb285a8662525edbf0382",
-        "revCount": 39,
+        "rev": "2906158c99ec27cf814adc14ce9eb948634391f6",
+        "revCount": 62,
         "type": "git",
         "url": "https://radicle.dpc.pw/zeY514sMfgDNMC8czs3C1V1MFsaH.git"
       },
       "original": {
-        "rev": "7348b07848d8748e922eb285a8662525edbf0382",
+        "rev": "2906158c99ec27cf814adc14ce9eb948634391f6",
         "type": "git",
         "url": "https://radicle.dpc.pw/zeY514sMfgDNMC8czs3C1V1MFsaH.git"
       }
