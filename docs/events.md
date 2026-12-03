@@ -358,6 +358,15 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   This locator is presentation metadata, not retention or recovery authority.
   The chat UI projects only archive metadata from historical prompt starts; it
   never recreates in-flight activity from them.
+  The live delivery envelope can carry `prompt_trigger_fresh`. Before parsing
+  output for speech or performing similar side effects, require a live
+  `agent.prompt_started` with `prompt_trigger_fresh: true` for the exact
+  session, agent, and prompt.
+  Skip output from recovered, mixed, or unattributable triggers. Freshness
+  describes the triggers in the current harness run, not the prompt's
+  historical context or the extension connection. Reattaching the UI does not
+  start a new harness run. When an observer disconnects, clear its local
+  permits; after reconnecting, skip output if the observer missed its live start.
 - **`agent.outer_turn_started` / `agent.outer_turn_finished`** — Durable
   harness-authored boundaries for one non-overlapping accepted activation. They
   carry the stable turn id and session attribution; the start also identifies the

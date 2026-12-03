@@ -81,7 +81,7 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
 
     let expected = match env!("TAU_SDK_REGISTRY_CONSUMER") {
         "true" => tau_proto::ProtocolVersion::new(29, 5), // Published SDK 0.49.0
-        "false" => tau_proto::ProtocolVersion::new(29, 6), // Candidate archives
+        "false" => tau_proto::ProtocolVersion::new(29, 7), // Candidate archives
         _ => panic!("unknown SDK consumer mode"),
     };
     assert_eq!(decoded, expected);

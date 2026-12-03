@@ -1045,12 +1045,15 @@ fn interrupted_compaction_replay_repair_is_owed_across_publication_failures() {
 fn output_length_continuation_delivers_exactly_one_captured_successor() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path()).expect("start");
+    let observer = PromptStartObserver::connect(&mut h);
     h.submit_user_prompt(test_session_id("s1"), "finish normally".to_owned())
         .expect("submit");
     let source = read_nth_prompt_created(&h, 0);
     h.handle_provider_response_finished(reasoning_only_length_response(&source, 17))
         .expect("source length response");
     let successor = read_nth_prompt_created(&h, 1);
+    observer.assert_start(&source.agent_prompt_id, true);
+    observer.assert_start(&successor.agent_prompt_id, true);
     assert_ne!(successor.agent_prompt_id, source.agent_prompt_id);
     let cid = h
         .prompt_coordination

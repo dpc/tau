@@ -272,6 +272,7 @@ impl Harness {
             } else {
                 message.delivery_delay
             };
+        let live_receipt = received_at.is_some();
         let received_at = received_at.unwrap_or_else(Instant::now);
         let peer_admission_bytes = self
             .peer_messaging
@@ -340,6 +341,7 @@ impl Harness {
             }
             let activation = tau_proto::ObservationId::random();
             let wake_source = path_crate_agent::PendingMessageWakeSource::AgentMessageReceived {
+                live_receipt,
                 durable_event_seq: outcome.seq,
                 activation_class,
                 peer_admission_bytes,
@@ -401,6 +403,7 @@ impl Harness {
             }
         };
         let wake_source = path_crate_agent::PendingMessageWakeSource::AgentMessageReceived {
+            live_receipt,
             durable_event_seq: outcome.seq,
             activation_class,
             peer_admission_bytes,
@@ -497,6 +500,17 @@ impl Harness {
         cid: &AgentId,
         through: tau_proto::AgentHead,
     ) -> HashSet<(ToolCallId, tau_proto::ToolCallRef)> {
+        self.acknowledge_checkpoint_wakes(cid, through, None)
+    }
+
+    /// Share exact branch membership between wake retirement and the live
+    /// observer verdict for the checkpoint that consumed those occurrences.
+    pub(super) fn acknowledge_checkpoint_wakes(
+        &mut self,
+        cid: &AgentId,
+        through: tau_proto::AgentHead,
+        checkpoint: Option<&AgentPromptId>,
+    ) -> HashSet<(ToolCallId, tau_proto::ToolCallRef)> {
         self.resolve_materialized_message_wakes(cid);
         let branch: HashSet<_> = self
             .agent_runtime
@@ -514,6 +528,19 @@ impl Harness {
         let mut batches = HashSet::new();
         let mut ui_queue_changed = false;
         if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) {
+            if let Some(tree) = agent
+                .identity
+                .agent_id
+                .as_deref()
+                .and_then(|id| self.session_runtime.agent_store.agent(id))
+            {
+                agent.dispatch.prompt_triggers.acknowledge(
+                    tree,
+                    &branch,
+                    &agent.dispatch.pending_message_wakes,
+                    checkpoint,
+                );
+            }
             agent.dispatch.pending_replay_activation = false;
             agent.dispatch.pending_message_wakes.retain(|wake| {
                 let retained = wake

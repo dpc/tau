@@ -1913,6 +1913,7 @@ fn peer_input_queue_limit_rejects_before_auto_start_spend() {
             .push_back(crate::agent::PendingMessageWake {
                 ui_context_item: None,
                 source: path_crate_agent::PendingMessageWakeSource::AgentMessageReceived {
+                    live_receipt: true,
                     durable_event_seq: tau_core::PersistedAgentEventSeq::new(index),
                     activation_class:
                         path_crate_agent::AgentMessageActivationClass::OrdinaryAgentInput,
@@ -1994,6 +1995,7 @@ fn pending_endpoint_peer_queue_enforces_count_and_byte_bounds() {
         .extend((0..32).map(|index| crate::agent::PendingMessageWake {
             ui_context_item: None,
             source: path_crate_agent::PendingMessageWakeSource::AgentMessageReceived {
+                live_receipt: true,
                 durable_event_seq: tau_core::PersistedAgentEventSeq::new(index),
                 activation_class: path_crate_agent::AgentMessageActivationClass::OrdinaryAgentInput,
                 peer_admission_bytes: Some(1),
@@ -2025,6 +2027,7 @@ fn pending_endpoint_peer_queue_enforces_count_and_byte_bounds() {
         .extend((0..4).map(|index| crate::agent::PendingMessageWake {
             ui_context_item: None,
             source: path_crate_agent::PendingMessageWakeSource::AgentMessageReceived {
+                live_receipt: true,
                 durable_event_seq: tau_core::PersistedAgentEventSeq::new(index),
                 activation_class: path_crate_agent::AgentMessageActivationClass::OrdinaryAgentInput,
                 peer_admission_bytes: Some(64 * 1024),

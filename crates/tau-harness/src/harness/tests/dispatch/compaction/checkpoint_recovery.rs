@@ -11,6 +11,7 @@ fn check_checkpoint_recovery(recovery: &str) {
     let td = TempDir::new().expect("tempdir");
     let state_dir = td.path().join("state");
     let mut h = quiet_provider_harness(&state_dir).expect("start");
+    let mut observer = PromptStartObserver::connect(&mut h);
     enable_remote_compaction_for_test_model(&mut h);
     let info = h
         .provider_runtime
@@ -173,6 +174,7 @@ fn check_checkpoint_recovery(recovery: &str) {
             tau_proto::SessionStartReason::Resume,
         )
         .expect("cold restore and discovery");
+        observer = PromptStartObserver::connect(&mut h);
         cid = h.agent_runtime.agent_registry.agent_routes[agent_id.as_str()].clone();
         assert!(checkpoints(&h).is_empty(), "off-branch discovery must wait");
         h.retry_pending_agent_publications();
@@ -229,6 +231,7 @@ fn check_checkpoint_recovery(recovery: &str) {
     let committed = checkpoints(&h);
     assert_eq!(committed.len(), 1, "recovery={recovery}");
     let owner = &committed[0];
+    observer.assert_start(&owner.agent_prompt_id, recovery != "cold");
     assert_eq!(owner.through, checkpoint.through);
     assert_eq!(owner.model, checkpoint.model);
     assert_eq!(owner.activation_cut, checkpoint.activation_cut);

@@ -336,6 +336,10 @@ pub enum EventPublisher {
 /// harness-generated catch-up timestamp.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EventDelivery {
+    /// On a live `agent.prompt_started`, true only when all triggering
+    /// occurrences belong to the current harness run. Missing is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_trigger_fresh: Option<bool>,
     /// Original live publisher, absent for historical or synthetic deliveries.
     /// Absence must not be interpreted as an authenticated peer identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -357,6 +361,7 @@ impl EventDelivery {
     #[must_use]
     pub fn direct(event: Event) -> Self {
         Self {
+            prompt_trigger_fresh: None,
             publisher: None,
             event: Box::new(event),
             replay: false,
@@ -368,6 +373,7 @@ impl EventDelivery {
     #[must_use]
     pub fn live(recorded_at: UnixMicros, event: Event) -> Self {
         Self {
+            prompt_trigger_fresh: None,
             publisher: None,
             event: Box::new(event),
             replay: false,
@@ -380,6 +386,7 @@ impl EventDelivery {
     #[must_use]
     pub fn replay(recorded_at: UnixMicros, event: Event) -> Self {
         Self {
+            prompt_trigger_fresh: None,
             publisher: None,
             event: Box::new(event),
             replay: true,

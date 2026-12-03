@@ -2326,6 +2326,7 @@ impl Harness {
                     }
                     Event::AgentMessageReceived(message) => {
                         Some(PendingMessageWakeSource::AgentMessageReceived {
+                            live_receipt: false,
                             durable_event_seq: record.seq,
                             activation_class: agent_message_activation_class(message)?,
                             peer_admission_bytes: None,
@@ -3216,6 +3217,13 @@ impl Harness {
             let replay_prompt_activations =
                 self.derive_replay_prompt_activations(agent_id.as_str());
             if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
+                if let Some(tree) = self.session_runtime.agent_store.agent(agent_id.as_str()) {
+                    let triggers = &mut conv.dispatch.prompt_triggers;
+                    triggers.first_live = tree.next_event_seq();
+                    triggers
+                        .prompts
+                        .extend(replay_prompt_activations.iter().map(|occ| occ.source_seq));
+                }
                 conv.dispatch.pending_message_wakes = replay_message_wakes;
             }
             if derive_activations && !replay_prompt_activations.is_empty() {

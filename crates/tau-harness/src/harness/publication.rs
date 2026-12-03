@@ -3096,6 +3096,13 @@ impl Harness {
                 );
         }
         if commits_inference_activation
+            && let Some(sync) = sync_head_for.as_ref()
+            && let Some(outcome) = append_outcome.as_ref()
+            && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&sync.cid)
+        {
+            agent.dispatch.prompt_triggers.prompts.push(outcome.seq);
+        }
+        if commits_inference_activation
             && let Some(sync) = sync_head_for
                 .as_ref()
                 .filter(|sync| !sync.suppress_activation_dispatch)
@@ -3310,8 +3317,18 @@ impl Harness {
                     &[ClientKind::Ui],
                 );
         } else {
-            let observer_frame =
+            let mut observer_frame =
                 peer_context.live_delivery(recorded_at, event_without_provider_image_bytes(&event));
+            if let Event::AgentPromptStarted(started) = &event
+                && let Some(sync) = sync_head_for.as_ref()
+                && let Some(agent) = self.agent_runtime.agent_registry.agents.get(&sync.cid)
+                && let tau_proto::HarnessOutputMessage::Deliver(delivery) = &mut observer_frame
+            {
+                delivery.prompt_trigger_fresh = Some(
+                    agent.dispatch.prompt_triggers.fresh_prompt.as_ref()
+                        == Some(&started.agent_prompt_id),
+                );
+            }
             if prompt_acceptance.is_some() {
                 let delivery_count = self
                     .runtime_io

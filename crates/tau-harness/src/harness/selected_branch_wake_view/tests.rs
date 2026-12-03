@@ -38,6 +38,7 @@ fn wake(
     PendingMessageWake {
         ui_context_item: None,
         source: PendingMessageWakeSource::AgentMessageReceived {
+            live_receipt: true,
             durable_event_seq: PersistedAgentEventSeq::new(sequence),
             activation_class: class,
             peer_admission_bytes: None,

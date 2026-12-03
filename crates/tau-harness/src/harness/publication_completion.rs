@@ -3655,6 +3655,17 @@ impl Harness {
                     self.acknowledge_deferred_activations_through(&cid, resume_through);
                 }
                 if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
+                    if let Some(tree) = self
+                        .session_runtime
+                        .agent_store
+                        .agent(started.agent_id.as_str())
+                    {
+                        let triggers = &mut agent.dispatch.prompt_triggers;
+                        triggers.start_compaction(
+                            started,
+                            triggers.turn_lineage(tree, agent.turn.outer_turn.owned_id()),
+                        );
+                    }
                     agent.dispatch.activation_dispatch =
                         path_crate_agent::ActivationDispatchState::Running {
                             id: started.transaction_id.clone(),
@@ -4241,6 +4252,15 @@ impl Harness {
                     )
                 });
             if checkpoint_matches {
+                if let Some(transaction) = &started.transaction_id
+                    && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
+                {
+                    let triggers = &mut agent.dispatch.prompt_triggers;
+                    triggers.claim = Some((
+                        started.agent_prompt_id.clone(),
+                        triggers.compact_lineage(transaction),
+                    ));
+                }
                 let materialization_timing = (started.operation
                     == tau_proto::PromptOperation::Inference)
                     .then(|| {
@@ -4284,7 +4304,11 @@ impl Harness {
                     }
                 }
                 self.acknowledge_deferred_activations_through(&cid, started.through);
-                let delivered = self.acknowledge_message_wakes_through(&cid, started.through);
+                let delivered = self.acknowledge_checkpoint_wakes(
+                    &cid,
+                    started.through,
+                    Some(&started.agent_prompt_id),
+                );
                 self.back_off_delivered_shell_output(delivered);
                 if let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) {
                     let owner = match &agent.dispatch.activation_dispatch {
@@ -5321,6 +5345,37 @@ impl Harness {
                 .map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node);
             (agent_prompt_id, through, None)
         };
+        let tree = self
+            .session_runtime
+            .agent_store
+            .agent(durable_agent_id.as_str());
+        let triggers = &mut agent.dispatch.prompt_triggers;
+        // Classify lineage before the checkpoint fold consumes its source.
+        let inherited = tree.map_or(Some(false), |tree| {
+            let source = retry
+                .as_ref()
+                .map(|retry| &retry.failed.agent_prompt_id)
+                .or_else(|| {
+                    output_length_continuation
+                        .as_ref()
+                        .map(|owner| &owner.source_agent_prompt_id)
+                })
+                .or_else(|| {
+                    tree.pending_interrupted_inference()
+                        .map(|source| &source.agent_prompt_id)
+                })
+                .or_else(|| {
+                    tree.pending_inference_continuation()
+                        .map(|source| &source.agent_prompt_id)
+                });
+            let predecessor = source.map(|id| Some(id) == triggers.fresh_prompt.as_ref());
+            let active_turn = triggers.turn_lineage(tree, agent.turn.outer_turn.owned_id());
+            predecessor
+                .into_iter()
+                .chain(active_turn)
+                .reduce(|a, b| a && b)
+        });
+        triggers.claim = Some((agent_prompt_id.clone(), inherited));
         agent.dispatch.activation_dispatch =
             path_crate_agent::ActivationDispatchState::AwaitingCheckpoint {
                 retry: retry.map(Box::new),

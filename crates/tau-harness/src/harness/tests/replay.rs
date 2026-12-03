@@ -1403,9 +1403,37 @@ fn received_agent_message_replay_restores_context_and_activation() {
     };
     wait_for_session_unlock(&state_dir, "s1");
 
-    let mut resumed =
-        quiet_provider_harness_with_start_reason(&state_dir, tau_proto::SessionStartReason::Resume)
-            .expect("resume");
+    let (tx, rx) = mpsc::channel();
+    let target = agent_id.clone();
+    let mut resumed = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+        "s1",
+        &state_dir,
+        tau_proto::SessionStartReason::Resume,
+        crate::HarnessStorageMode::Durable,
+        Some(Box::new(move |h| {
+            tx.send(PromptStartObserver::connect(h)).expect("observer");
+            let cid = h.agent_runtime.agent_registry.agent_routes[&target].clone();
+            h.agent_runtime
+                .agent_registry
+                .agents
+                .get_mut(&cid)
+                .expect("agent")
+                .dispatch
+                .pending_prompts
+                .push_back(PendingPrompt::user("fresh alongside recovered wake".into()));
+            h.fold_pending_prompts_as_steered(&cid);
+        })),
+    )
+    .expect("resume");
+    let prompt = read_nth_prompt_created(&resumed, 0);
+    rx.recv()
+        .expect("observer")
+        .assert_start(&prompt.agent_prompt_id, false);
+    assert!(
+        serde_json::to_string(&prompt.context.flatten())
+            .expect("context")
+            .contains("fresh alongside recovered wake")
+    );
     resumed
         .session_runtime
         .agent_store

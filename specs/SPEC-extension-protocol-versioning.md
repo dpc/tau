@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.7 adds optional `prompt_trigger_fresh` metadata to live prompt-start
+deliveries. Older subscribers ignore it. Freshness is relative to the harness
+run that delivers the start, not the subscriber's connection. Consumers that
+require fresh triggers treat a missing field as unknown, including on older
+harnesses and on replay.
+
 Protocol 29.6 lets `BlobOp::Open` opt into `NotFound` with `report_missing`.
 Older clients omit the flag and receive `Unavailable` for missing blobs. Older
 harnesses ignore the flag and cannot confirm absence. The provider substitutes

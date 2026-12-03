@@ -17,6 +17,7 @@ mod execution_state;
 mod foreground_tool_round;
 mod identity_state;
 mod loop_guard;
+mod prompt_triggers;
 mod turn_runtime_state;
 mod work_status;
 
@@ -298,6 +299,8 @@ pub(crate) enum PendingMessageWakeSource {
     },
     /// Harness-owned inbound agent-message occurrence.
     AgentMessageReceived {
+        /// Whether the initiating receipt survived in this process.
+        live_receipt: bool,
         /// Sequence of the canonical received fact in the owning agent log.
         durable_event_seq: tau_core::PersistedAgentEventSeq,
         /// Whether this input may create ordinary watcher lifecycle edges.
@@ -928,6 +931,7 @@ impl Agent {
                 pending_message_wakes: VecDeque::new(),
                 restored_tool_output_debt: false,
                 pending_replay_activation: false,
+                prompt_triggers: Default::default(),
                 terminating: false,
                 activation_dispatch: ActivationDispatchState::None,
                 pending_cancel: None,

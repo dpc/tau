@@ -100,6 +100,7 @@ fn check_cold_reserved_successor(site: FailureSite, cancel: bool) {
     h.shutdown().expect("shutdown");
     super::interrupted_inference::install_agent_crash_cut(temp.path(), agent_id.as_str(), &records);
     let mut restored = super::interrupted_inference::resume_with_changed_model(temp.path());
+    let observer = PromptStartObserver::connect(&mut restored);
     if matches!(site, FailureSite::PostCompaction) {
         assert!(
             restored
@@ -168,6 +169,7 @@ fn check_cold_reserved_successor(site: FailureSite, cancel: bool) {
     }
     make_retry_due(&mut restored, &cid);
     let successor = read_nth_prompt_created(&restored, 0);
+    observer.assert_start(&successor.agent_prompt_id, false);
     assert_eq!(
         successor.agent_prompt_id,
         failed.retry.successor_agent_prompt_id
@@ -448,6 +450,7 @@ fn parked_retry_fixture_for(
             .expect("output-length continuation");
         prompt = read_nth_prompt_created(&h, 1).agent_prompt_id;
     } else if matches!(site, FailureSite::PostCompaction) {
+        let observer = PromptStartObserver::connect(&mut h);
         let initial = read_nth_prompt_created(&h, 0);
         h.handle_provider_response_finished(context_overflow_response(&initial))
             .expect("reactive rejection");
@@ -459,6 +462,7 @@ fn parked_retry_fixture_for(
         ))
         .expect("compact replacement");
         prompt = read_nth_prompt_created(&h, 2).agent_prompt_id;
+        observer.assert_start(&prompt, true);
     }
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
     fail_transport(&mut h, agent_id, &prompt);
@@ -543,12 +547,14 @@ fn provider_retry_cancellation_retires_debt_without_another_attempt() {
 fn provider_retry_manual_claim_preserves_episode_and_consumes_single_successor() {
     let temp = TempDir::new().expect("temp");
     let (mut h, cid, prompt) = parked_retry_fixture(temp.path());
+    let observer = PromptStartObserver::connect(&mut h);
     let agent_id = durable_agent_id_for_conversation(&h, &cid);
     let failed = h.prompt_coordination.provider_admission.retries[&cid]
         .failed
         .clone();
     assert!(h.retry_provider_attempt_now(&cid, Some(&prompt)));
     assert!(!h.retry_provider_attempt_now(&cid, Some(&prompt)));
+    observer.assert_start(&failed.retry.successor_agent_prompt_id, true);
     h.process_provider_retry_deadlines(Instant::now() + Duration::from_secs(3600));
     let tree = h
         .session_runtime

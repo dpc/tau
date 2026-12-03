@@ -1130,6 +1130,7 @@ pub(super) fn renderer_event_from_delivery(
         replay,
         recorded_at,
         publisher,
+        ..
     } = delivery;
     // Only a requester-directed harness reply may claim local creation intent.
     // Check before substituting a presentation timestamp for direct traffic.

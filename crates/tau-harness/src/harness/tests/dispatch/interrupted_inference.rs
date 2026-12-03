@@ -4,6 +4,83 @@ use std::fs::File;
 
 use super::*;
 
+/// Recover an input that has never dispatched. Its first live prompt is old
+/// even when a fresh steer coalesces. Old conversation remains valid context
+/// for the subsequent, independently triggered prompt.
+#[test]
+fn prompt_trigger_observer_classifies_recovered_and_live_activations() {
+    for mixed in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let state = td.path();
+        let mut h = quiet_provider_harness(state).expect("start");
+        let cid = ensure_test_user_agent(&mut h);
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("prior input".into()))
+            .expect("dispatch");
+        let source = read_nth_prompt_created(&h, 0);
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(source.agent_id.as_str())
+            .expect("records");
+        let cut = records
+            .iter()
+            .take_while(|r| !matches!(r.event, Event::AgentInferenceDispatchStarted(_)))
+            .cloned()
+            .collect::<Vec<_>>();
+        h.shutdown().expect("stop");
+        install_agent_crash_cut(state, source.agent_id.as_str(), &cut);
+
+        let (tx, rx) = mpsc::channel();
+        let target = source.agent_id.clone();
+        let mut h = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+            "s1",
+            state,
+            tau_proto::SessionStartReason::Resume,
+            crate::HarnessStorageMode::Durable,
+            Some(Box::new(move |h| {
+                tx.send(PromptStartObserver::connect(h)).expect("observer");
+                if mixed {
+                    let cid = h.agent_runtime.agent_registry.agent_routes[&target].clone();
+                    h.agent_runtime
+                        .agent_registry
+                        .agents
+                        .get_mut(&cid)
+                        .expect("agent")
+                        .dispatch
+                        .pending_prompts
+                        .push_back(PendingPrompt::user("new steer".into()));
+                    h.fold_pending_prompts_as_steered(&cid);
+                }
+            })),
+        )
+        .expect("resume");
+        let observer = rx.recv().expect("observer");
+        let recovered = read_nth_prompt_created(&h, 0);
+        assert_eq!(recovered.agent_id, source.agent_id);
+        observer.assert_start(&recovered.agent_prompt_id, false);
+        if mixed {
+            assert!(
+                recovered
+                    .context
+                    .flatten()
+                    .iter()
+                    .any(|item| text_part(item).is_some_and(|text| text.contains("new steer")))
+            );
+        }
+        h.handle_provider_response_finished(provider_text_response(
+            &recovered.agent_prompt_id,
+            recovered.agent_id,
+            "answer",
+        ))
+        .expect("finish");
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("next question".into()))
+            .expect("fresh input");
+        let next = read_nth_prompt_created(&h, 1);
+        observer.assert_start(&next.agent_prompt_id, true);
+        h.shutdown().expect("stop");
+    }
+}
+
 /// Changes current selection before startup so recovery must use its
 /// checkpoint.
 pub(super) fn resume_with_changed_model(state: &Path) -> Harness {

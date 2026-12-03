@@ -10,6 +10,8 @@ use crate::prompt::provider_switch_warning::ProviderSwitchWarning;
 /// Queued work and provider-prompt dispatch bookkeeping for one agent.
 #[derive(Debug)]
 pub(crate) struct AgentDispatchState {
+    /// Observer provenance scoped to this live agent incarnation.
+    pub(crate) prompt_triggers: super::prompt_triggers::PromptTriggers,
     /// Runtime-only count of completed responses containing visible assistant
     /// text.
     pub(crate) visible_response_generation: u64,
