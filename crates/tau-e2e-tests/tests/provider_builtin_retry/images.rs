@@ -152,8 +152,8 @@ fn provider_builtin_prepared_images_replay_and_ephemeral_fallback()
             let metadata: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(canonical.join("meta.json"))?)?;
             assert_eq!(
-                metadata["version"], 2,
-                "metadata-bound identity uses its explicit storage schema"
+                metadata["version"], 3,
+                "MetadataV2 uses its explicit storage schema"
             );
             // A damaged object still exists: a cold provider must reject the
             // request rather than submitting a text-only substitute to the
@@ -360,7 +360,7 @@ fn upload_original(
     }
     assert_eq!(
         upload.descriptor().ok_or("descriptor")?.key.as_str(),
-        "c8bc6ccc266fb3d80c7fe1bb"
+        "7f8459da232a4f4158f03add"
     );
     Ok(())
 }

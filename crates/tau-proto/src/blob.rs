@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 mod descriptor;
 mod error;
 mod frame;
+mod hasher;
 mod identifier;
 mod identity;
 mod key;
@@ -22,6 +23,7 @@ mod upload_id;
 pub use descriptor::BlobDescriptor;
 pub use error::BlobError;
 pub use frame::blob_frame_fits;
+pub use hasher::BlobHasher;
 pub use identity::{BLOB_METADATA_BYTES, BlobIdentity, bounded_blob_metadata};
 pub use key::BlobKey;
 pub use limits::BlobLimits;
@@ -66,9 +68,7 @@ impl BlobRequest {
                 blob_prefix_valid(prefix) && *limit > 0 && *limit <= BLOB_LIST_LIMIT
             }
             BlobOp::Available => true,
-            BlobOp::Begin { identity, .. } => {
-                identity.is_bounded() && matches!(identity, BlobIdentity::MetadataV1 { .. })
-            }
+            BlobOp::Begin { identity, .. } => identity.is_valid_for_upload(),
             BlobOp::Write {
                 upload,
                 offset,

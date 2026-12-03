@@ -158,10 +158,7 @@ impl BlobStore {
         size: tau_proto::BlobSize,
         identity: tau_proto::BlobIdentity,
     ) -> Result<BlobValue, BlobError> {
-        if size.get() > self.max_bytes
-            || !identity.is_bounded()
-            || !matches!(identity, tau_proto::BlobIdentity::MetadataV1 { .. })
-        {
+        if size.get() > self.max_bytes || !identity.is_valid_for_upload() {
             return Err(BlobError::Invalid);
         }
         // Preserve the former eight-times-16-MiB concurrent allocation ceiling.

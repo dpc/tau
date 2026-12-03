@@ -1399,7 +1399,8 @@ fn deterministic_clean_resume_restores_fake_cursor_without_replay_consumption()
 fn deterministic_typed_image_tool_result_replays_after_clean_restart()
 -> Result<(), Box<dyn std::error::Error>> {
     const CALL_ID: &str = "typed-image-call";
-    const IMAGE_DIGEST: &str = "c8bc6ccc266fb3d80c7fe1bb865d05d4aa6967c288bed247bed5e42fc0d42dbf";
+    // The fixed PNG uploaded with no metadata (a V2 empty CBOR map).
+    const IMAGE_DIGEST: &str = "7f8459da232a4f4158f03add20ba8e5d5dae216c84613759c25cb1fd97e7228c";
     let fixture = DeterministicFixture::new_typed_image_v2(
         "deterministic_typed_image_tool_result_replays_after_clean_restart",
         &ScenarioV2::new(

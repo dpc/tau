@@ -8,6 +8,14 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.8 uses the streaming `MetadataV2` identity for new blob uploads.
+The harness and SDK still verify existing blobs and receipts under their stored
+schemes. Older peers cannot upload to 29.8 using `MetadataV1` or decode
+`MetadataV2` descriptors, including those in typed image reference history.
+New builds can read older image records. Upgrade blob and image peers together.
+Other operations still use best-effort minor-version admission within the same
+major version. The upgrade requires no store or journal migration.
+
 Protocol 29.7 adds optional `prompt_trigger_fresh` metadata to live prompt-start
 deliveries. Older subscribers ignore it. Freshness is relative to the harness
 run that delivers the start, not the subscriber's connection. Consumers that
@@ -57,7 +65,7 @@ directed requests, results, limits, typed references and tool grants. Rebuild
 configured peers together: a Protocol 29 harness rejects 28.x peers before
 configuration. Existing journal provenance rules still apply. By default,
 the harness refuses journals marked with an earlier major version and leaves
-them unchanged. The [offline store move](../docs/blobs.md#upgrade-from-the-old-store)
+them unchanged. The [offline store move](../docs/blobs.md#upgrade-the-store-from-protocol-28)
 preserves stored objects and their keys without making those journals readable.
 
 Protocol 28.5 and source SDK 0.45.0 remove `ProviderTokenUsage.stats`.

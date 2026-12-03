@@ -50,19 +50,26 @@ not grant model-role, tool, or remote-recipient authority. Configured local
 extensions and cooperative peers remain the existing trust boundary, not
 untrusted Internet ingress.
 
-New uploads use the shared version-one identity framing: the ASCII domain
-`tau.artifact` followed by a zero byte and version byte one; optional filename
-then MIME; unsigned 64-bit big-endian payload length; then raw payload bytes.
-Each optional UTF-8 field has a zero absent tag or a one present tag followed by
-its unsigned 64-bit big-endian byte length and bytes. Each field is bounded to
-255 UTF-8 bytes; absent and present-empty are distinct. Payload limits exclude
-framing. Upload clients require the returned scheme and metadata to equal their
-request, and downloads verify the complete framed identity before use.
-Stored metadata without an identity remains legacy payload-only data. Legacy
-objects and short-key receipts remain readable without migration or invented
-metadata; re-export creates a new metadata-bound identity. Unknown schemes fail
-closed. Descriptors, protected aliases, roots, retry receipts and listing preserve
-the exact immutable identity.
+New uploads use `MetadataV2`: BLAKE3 over ASCII `tau.artifact`, bytes `00 02`,
+a deterministic CBOR map, then the raw payload. The map contains text keys
+`mime` and `name` with text values. Omit absent fields and include empty
+strings. Use definite lengths and the shortest encodings for the CBOR map and
+strings. Sort keys bytewise by their encoded bytes (`mime` before `name`).
+Adding a future optional field leaves the preimage unchanged when the field is
+absent and changes the identity when the field is present. Each metadata value
+has a limit of 255 UTF-8 bytes.
+
+The hash has no payload-length input. Producers can initialize the hash with
+the metadata before the first payload byte and finish it at EOF, independently
+of publication. Transfer size validation still applies to the raw payload.
+
+Upload clients require the returned scheme and metadata to equal their request.
+Downloads verify the complete payload using the descriptor's stored scheme:
+historical `MetadataV1` includes a payload-length prefix; stored metadata without
+an identity uses the legacy payload-only hash. Historical objects and short-key
+receipts keep their keys without migration. New uploads do not recreate
+historical keys. Unknown schemes fail closed. Descriptors, protected aliases,
+roots, retry receipts and listing preserve the exact immutable identity.
 
 Persistent ephemeral sessions may explicitly create and read shared blobs.
 Consumers must disclose that this persists original bytes independently of
@@ -193,8 +200,8 @@ Startup cleanup is opportunistic, not a hard TTL. It revalidates age under the
 same stable cross-process coordination as finalization, durably detaches before
 recursive removal, and recovers prior detached staging. Ordinary textual references do not pin
 originals; a later read may be unavailable even while a transcript preserves
-its digest. A later new put of identical bytes and metadata can restore that same
-key.
+its digest. A later put restores the same key only if the bytes, metadata, and
+identity scheme match.
 Processes sharing a root should use consistent retention settings: any enabled
 cleaner may apply its own configured policy.
 

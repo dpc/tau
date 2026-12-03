@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::BlobError;
+use super::{BlobError, hasher};
 
 #[cfg(test)]
 mod tests;
@@ -24,8 +24,16 @@ pub enum BlobIdentity {
     /// Historical objects hash only the payload and carry no metadata.
     #[default]
     LegacyPayload,
-    /// Version-one domain-separated metadata and payload identity.
+    /// Historical identity that includes the payload length before the payload.
     MetadataV1 {
+        /// Optional original basename, not filesystem path authority.
+        filename: Option<String>,
+        /// Optional declared media type, not content validation.
+        mime_type: Option<String>,
+    },
+    /// Current identity that can be computed before the payload length is
+    /// known.
+    MetadataV2 {
         /// Optional original basename, not filesystem path authority.
         filename: Option<String>,
         /// Optional declared media type, not content validation.
@@ -45,26 +53,47 @@ enum IdentityWire {
         /// Optional media declaration.
         mime_type: Option<String>,
     },
+    /// Version-two metadata fields.
+    MetadataV2 {
+        /// Optional original basename.
+        filename: Option<String>,
+        /// Optional media declaration.
+        mime_type: Option<String>,
+    },
 }
 
 impl TryFrom<IdentityWire> for BlobIdentity {
     type Error = &'static str;
 
     fn try_from(value: IdentityWire) -> Result<Self, Self::Error> {
-        match value {
-            IdentityWire::LegacyPayload => Ok(Self::LegacyPayload),
+        let identity = match value {
+            IdentityWire::LegacyPayload => Self::LegacyPayload,
             IdentityWire::MetadataV1 {
                 filename,
                 mime_type,
-            } => Self::metadata(filename, mime_type).map_err(|_| "blob metadata exceeds bound"),
+            } => Self::MetadataV1 {
+                filename,
+                mime_type,
+            },
+            IdentityWire::MetadataV2 {
+                filename,
+                mime_type,
+            } => Self::MetadataV2 {
+                filename,
+                mime_type,
+            },
+        };
+        if !identity.is_bounded() {
+            return Err("blob metadata exceeds bound");
         }
+        Ok(identity)
     }
 }
 
 impl BlobIdentity {
     /// Selects the current scheme for a new blob without metadata.
     pub fn anonymous() -> Self {
-        Self::MetadataV1 {
+        Self::MetadataV2 {
             filename: None,
             mime_type: None,
         }
@@ -75,7 +104,7 @@ impl BlobIdentity {
         filename: Option<String>,
         mime_type: Option<String>,
     ) -> Result<Self, BlobError> {
-        let identity = Self::MetadataV1 {
+        let identity = Self::MetadataV2 {
             filename,
             mime_type,
         };
@@ -87,24 +116,22 @@ impl BlobIdentity {
 
     /// Checks metadata bounds even for values constructed directly in Rust.
     pub fn is_bounded(&self) -> bool {
-        match self {
-            Self::LegacyPayload => true,
-            Self::MetadataV1 {
-                filename,
-                mime_type,
-            } => [filename, mime_type].iter().all(|field| {
-                field
-                    .as_ref()
-                    .is_none_or(|s| s.len() <= BLOB_METADATA_BYTES)
-            }),
-        }
+        metadata_is_bounded(self.filename(), self.mime_type())
+    }
+
+    /// Accepts only the current identity scheme and bounded metadata for new
+    /// writes.
+    pub fn is_valid_for_upload(&self) -> bool {
+        matches!(self, Self::MetadataV2 { .. }) && self.is_bounded()
     }
 
     /// Returns the recorded basename, without granting path authority.
     pub fn filename(&self) -> Option<&str> {
         match self {
             Self::LegacyPayload => None,
-            Self::MetadataV1 { filename, .. } => filename.as_deref(),
+            Self::MetadataV1 { filename, .. } | Self::MetadataV2 { filename, .. } => {
+                filename.as_deref()
+            }
         }
     }
 
@@ -112,36 +139,25 @@ impl BlobIdentity {
     pub fn mime_type(&self) -> Option<&str> {
         match self {
             Self::LegacyPayload => None,
-            Self::MetadataV1 { mime_type, .. } => mime_type.as_deref(),
+            Self::MetadataV1 { mime_type, .. } | Self::MetadataV2 { mime_type, .. } => {
+                mime_type.as_deref()
+            }
         }
     }
 
-    /// Starts the shared streaming hash with unambiguous, versioned framing.
+    /// Starts verification for this scheme; only historical MetadataV1 uses
+    /// `payload_size`.
+    ///
+    /// To compute a new key before the payload size is known, use
+    /// [`super::BlobHasher`].
     pub fn hasher(&self, payload_size: u64) -> blake3::Hasher {
-        let mut hasher = blake3::Hasher::new();
-        if let Self::MetadataV1 {
-            filename,
-            mime_type,
-        } = self
-        {
-            // Frozen MetadataV1 domain: changing these bytes changes every
-            // stored key.
-            hasher.update(b"tau.artifact\0\x01");
-            for field in [filename, mime_type] {
-                match field {
-                    None => {
-                        hasher.update(&[0]);
-                    }
-                    Some(value) => {
-                        hasher.update(&[1]);
-                        hasher.update(&(value.len() as u64).to_be_bytes());
-                        hasher.update(value.as_bytes());
-                    }
-                }
+        match self {
+            Self::LegacyPayload => blake3::Hasher::new(),
+            Self::MetadataV1 { .. } => {
+                hasher::seed_v1(self.filename(), self.mime_type(), payload_size)
             }
-            hasher.update(&payload_size.to_be_bytes());
+            Self::MetadataV2 { .. } => hasher::seed_current(self.filename(), self.mime_type()),
         }
-        hasher
     }
 
     /// Hashes raw payload bytes using this identity's shared framing.
@@ -150,4 +166,12 @@ impl BlobIdentity {
         hasher.update(bytes);
         hasher.finalize()
     }
+}
+
+/// Checks the UTF-8 byte bound of both optional metadata fields.
+pub(super) fn metadata_is_bounded(filename: Option<&str>, mime_type: Option<&str>) -> bool {
+    [filename, mime_type]
+        .into_iter()
+        .flatten()
+        .all(|field| field.len() <= BLOB_METADATA_BYTES)
 }

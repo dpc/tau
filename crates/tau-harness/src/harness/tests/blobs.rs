@@ -7,6 +7,7 @@ use crate::event::ChannelSink;
 use crate::event_log::EventLog;
 use crate::harness::{ExtensionActivationStage, ExtensionFrameAdmission};
 
+mod identity;
 mod ui;
 
 /// Whole-store UI discovery must not silently grant configured extensions

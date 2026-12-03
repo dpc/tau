@@ -1,6 +1,6 @@
 # Blob transfers
 
-## Upgrade from the old store
+## Upgrade the store from Protocol 28
 
 Before upgrading, stop **all** harnesses and service supervisors that use the
 state directory. Back up the **entire state directory**, not just the store.
@@ -375,6 +375,26 @@ retries.
 are distinct validated types: parse strings at the boundary, then keep the
 types through correlation and transfer state. Descriptors also validate their
 size during construction and decoding; use `descriptor.size.get()` for bytes.
+
+To compute a key as you produce the payload, call
+`tau_proto::BlobHasher::begin(filename, mime_type)` with the optional metadata
+you'll send on upload. Call `update(&chunk)` for each payload chunk in order,
+then `finish()` at EOF to get the `BlobKey`. Hashing needs neither the payload
+size nor a connection to the store. For uploads, `Begin` requires the exact
+payload size and a successful `Finalize` confirms publication.
+
+The V2 preimage starts with `tau.artifact\x00\x02`, followed by a deterministic
+CBOR map of optional `mime` and `name` text fields, then the raw payload. The
+public key is the first 24 lowercase hex digits of the BLAKE3 digest. For the
+payload `payload` and the metadata `name = "é.txt"`, `mime = "text/plain"`,
+the exact input and output are:
+
+```text
+Preimage (hex): 7461752e61727469666163740002a2646d696d656a746578742f706c61696e646e616d6566c3a92e7478747061796c6f6164
+BLAKE3:         86484fd11ba2885c1721ec454b64de110c3629586e716f71408a0fbf6456df2a
+Blob key:       86484fd11ba2885c1721ec45
+```
+
 `tau-client` exports:
 
 - `BlobClient::new(runtime.handle())` and
@@ -486,6 +506,13 @@ New image references neither pin blobs nor count toward the lifetime quota for
 inline image bytes.
 
 ## Compatibility
+
+Protocol 29.8 writes new blobs with `MetadataV2`. Existing references keep their
+keys, and readers verify blobs using their original identity schemes. Upgrading
+from 29.7 requires no migration. Upgrade the harness, UI, and configured blob
+or image peers together. New builds can read older image records, but older
+builds cannot decode V2 descriptors. If your image history contains a V2
+descriptor, keep a build that supports it.
 
 Blob RPC was introduced in protocol **6.0**. Prepared-image references require
 protocol **14.0** and source SDK **0.14.0**. The versioning specification requires a

@@ -17,11 +17,8 @@ pub(super) struct Metadata {
 impl Metadata {
     /// Checks the closed storage schema and its corresponding identity scheme.
     pub(super) fn valid(&self) -> bool {
-        matches!(
-            (&self.identity, self.version),
-            (tau_proto::BlobIdentity::LegacyPayload, 1)
-                | (tau_proto::BlobIdentity::MetadataV1 { .. }, 2)
-        ) && self.identity.is_bounded()
+        self.version == Self::version(&self.identity)
+            && self.identity.is_bounded()
             && self.size <= tau_proto::BLOB_MAX_BYTES
     }
 
@@ -38,11 +35,13 @@ impl Metadata {
         Ok(descriptor)
     }
 
-    /// Preserves legacy receipt recovery while all new writes use version two.
+    /// Uses the schema matching the identity, including for historical receipt
+    /// recovery.
     pub(super) fn version(identity: &tau_proto::BlobIdentity) -> u32 {
         match identity {
             tau_proto::BlobIdentity::LegacyPayload => 1,
             tau_proto::BlobIdentity::MetadataV1 { .. } => 2,
+            tau_proto::BlobIdentity::MetadataV2 { .. } => 3,
         }
     }
 }
