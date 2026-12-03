@@ -1100,9 +1100,7 @@ impl Harness {
         match origin {
             Some(ConnectionOrigin::Socket) => {
                 if self.is_authorized_ui_shutdown_request(&connection_id, &message) {
-                    self.ui_runtime.shutdown_requested = true;
-                    self.ui_runtime.shutdown_cause = Some(ShutdownCause::RemoteKillRequest);
-                    self.publish_ui_quit_dispositions();
+                    self.request_canonical_shutdown(ShutdownCause::RemoteKillRequest);
                 }
                 let is_hello = matches!(message.as_ref(), HarnessInputMessage::Hello(_));
                 self.handle_ui_quit_request(&connection_id, &message);
@@ -1151,6 +1149,13 @@ impl Harness {
     ) -> bool {
         matches!(message, HarnessInputMessage::UiShutdownRequest(_))
             && self.is_attached_socket_ui(connection_id)
+    }
+
+    /// Stop serving and report the decision before canonical teardown.
+    pub(super) fn request_canonical_shutdown(&mut self, cause: ShutdownCause) {
+        self.ui_runtime.shutdown_requested = true;
+        self.ui_runtime.shutdown_cause = Some(cause);
+        self.publish_ui_quit_dispositions();
     }
 
     /// Apply the last-authenticated-UI rule without letting probes or pending
@@ -1398,17 +1403,21 @@ impl Harness {
     /// Directed control frames reach every attached UI regardless of event
     /// subscriptions, without interception or persistence. The existing bounded
     /// writer drain owns delivery and closure even when a UI stops reading.
-    pub(super) fn send_remote_shutdown_disconnects(&mut self) {
-        if self.ui_runtime.shutdown_cause != Some(ShutdownCause::RemoteKillRequest) {
-            return;
-        }
+    pub(super) fn send_requested_shutdown_disconnects(&mut self) {
+        let reason = match self.ui_runtime.shutdown_cause {
+            Some(ShutdownCause::RemoteKillRequest) => {
+                "session is shutting down: remote kill request"
+            }
+            Some(ShutdownCause::AgentToolRequest) => "session is shutting down: agent tool request",
+            _ => return,
+        };
         for client_id in self.ui_runtime.client_writers.keys() {
             if self.is_attached_socket_ui(client_id) {
                 let _ = self.runtime_io.bus.send_to(
                     client_id,
                     None,
                     HarnessOutputMessage::Disconnect(Disconnect {
-                        reason: Some("session is shutting down: remote kill request".to_owned()),
+                        reason: Some(reason.to_owned()),
                     }),
                 );
             }

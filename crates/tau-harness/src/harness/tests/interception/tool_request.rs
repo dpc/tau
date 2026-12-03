@@ -1110,6 +1110,48 @@ fn ambient_indicator_declaration_rejects_duplicates() {
     );
 }
 
+/// A configured caller's agent correlation does not confer model-side
+/// shutdown authority, even when that agent's role has opted in.
+#[test]
+fn peer_request_cannot_invoke_agent_shutdown() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    connect_ready_configured_extension(
+        &mut h,
+        "requester",
+        "configured-requester",
+        tau_proto::ClientKind::Core,
+    );
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("selected role")
+        .enable_tools
+        .push(tau_proto::ToolName::new("shutdown"));
+    let cid = ensure_test_user_agent(&mut h);
+    let agent_id = durable_agent_id_for_conversation(&h, &cid);
+    let Event::ToolRequest(mut request) = request("peer-shutdown", "shutdown", agent_id) else {
+        unreachable!("fixture constructs tool requests");
+    };
+    request.arguments = CborValue::Map(Vec::new());
+    h.handle_extension_event(
+        "requester",
+        TestProtocolItem::Message(TestMessage::Emit(tau_proto::Emit {
+            event: Box::new(Event::ToolRequest(request)),
+            persist: false,
+        })),
+    )
+    .expect("settle unauthorized peer call");
+    assert!(!h.ui_runtime.shutdown_requested);
+    assert!(event_log_events(&h).iter().any(|event| matches!(
+        event,
+        Event::ProviderToolError(error)
+            if error.call_id.as_str() == "peer-shutdown"
+                && error.message == "Only an agent can invoke `shutdown`."
+    )));
+    h.shutdown().expect("cleanup");
+}
+
 /// Trusted peer-internal requests use loaded-agent runtime correlation for
 /// start/wait state; terminal completion and agent unload must settle
 /// accounting and clear that correlation without assigning transcript

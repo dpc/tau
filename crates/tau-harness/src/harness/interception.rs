@@ -2794,6 +2794,9 @@ impl Harness {
         cid: &AgentId,
         captured_activation_cut: Option<tau_proto::AgentHead>,
     ) {
+        if self.agent_shutdown_requested() {
+            return;
+        }
         let _ = self.ensure_agent_id_for_agent(cid);
         let state = self
             .agent_runtime
@@ -4398,7 +4401,9 @@ impl Harness {
         let mut spent_capacity = HashSet::new();
         let mut attempted = Vec::new();
         let mut render_failed_agents = HashSet::new();
-        while self.publish_chain_is_idle() {
+        // An interceptor reply can commit a shutdown result and still drain
+        // already admitted input. Leave its activation for cold restore.
+        while !self.agent_shutdown_requested() && self.publish_chain_is_idle() {
             for index in 0..self.runtime_io.publication.idle_dispatches.len() {
                 if !self.dispatch_scan_allows(
                     &self.runtime_io.publication.idle_dispatches[index].cid,

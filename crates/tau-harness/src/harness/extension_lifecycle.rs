@@ -1272,6 +1272,15 @@ impl Harness {
     /// terminal-event enrichment and transcript attribution can still read the
     /// runtime metadata.
     pub(crate) fn clear_tool_call_tracking(&mut self, call_id: &str) {
+        if self
+            .tool_routing
+            .tool_runtime
+            .agent_shutdown_call
+            .as_deref()
+            == Some(call_id)
+        {
+            self.tool_routing.tool_runtime.agent_shutdown_call = None;
+        }
         self.clear_tool_cancellation(call_id);
         self.clear_tool_runtime_reminders(call_id);
         self.tool_routing.tool_runtime.output_lanes.remove(call_id);

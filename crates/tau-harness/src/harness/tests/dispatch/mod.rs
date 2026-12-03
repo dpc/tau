@@ -3000,6 +3000,7 @@ mod queued_user_prompt;
 mod rendered_previews;
 mod runtime_scheduling;
 mod session_lifecycle;
+mod shutdown_tool;
 mod status_reporting;
 mod tool_delivery_receipts;
 mod tool_execution;

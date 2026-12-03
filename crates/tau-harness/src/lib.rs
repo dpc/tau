@@ -73,6 +73,7 @@ mod self_info_tool;
 mod session_cleanup;
 mod session_init_deadline;
 mod settings;
+mod shutdown_tool;
 mod tool_turn;
 mod turn;
 pub mod version;

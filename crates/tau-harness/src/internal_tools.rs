@@ -1156,6 +1156,15 @@ impl<'a> InternalToolHost<'a> {
         })
     }
 
+    /// Bind the shutdown effect to this agent tool's eventual committed result.
+    pub(crate) fn prepare_agent_shutdown(
+        &mut self,
+        owner: &AgentOwnedInternalToolCall,
+    ) -> Result<(), &'static str> {
+        self.harness
+            .prepare_agent_shutdown(owner.conversation_id(), &owner.call().id)
+    }
+
     /// Dispatch a hidden activating background-completion prompt synchronously.
     #[cfg(test)]
     pub(crate) fn dispatch_test_background_completion(
@@ -1562,16 +1571,20 @@ impl<'a> InternalToolHost<'a> {
 }
 
 impl Harness {
-    /// Install the reserved intrinsic `self_info` handler before all supplied
-    /// handlers, then register every internal tool spec in that order.
+    /// Install the reserved intrinsic handlers before all supplied handlers,
+    /// then register every internal tool spec in that order.
     ///
     /// `self_info` is enabled by default but remains subject to ordinary
-    /// effective role/tool policy. A supplied handler that claims the reserved
-    /// name is excluded completely, so it cannot register other specs or
-    /// observe committed events.
+    /// effective role/tool policy. `shutdown` is opt-in. A supplied handler
+    /// that claims either reserved name is excluded completely, so it cannot
+    /// register other specs or observe committed events.
     pub fn install_internal_tool_handlers(&mut self, mut handlers: InternalToolHandlers) {
-        let reserved_name = ToolName::new(crate::self_info_tool::SELF_INFO_TOOL_NAME);
-        handlers.retain(|handler| !handler.handles(&reserved_name));
+        let reserved_names = [
+            ToolName::new(crate::self_info_tool::SELF_INFO_TOOL_NAME),
+            ToolName::new(crate::shutdown_tool::SHUTDOWN_TOOL_NAME),
+        ];
+        handlers.retain(|handler| !reserved_names.iter().any(|name| handler.handles(name)));
+        handlers.insert(0, crate::shutdown_tool::handler());
         handlers.insert(0, crate::self_info_tool::handler());
         self.tool_routing.internal_tool_handlers = handlers;
         self.tool_routing.hidden_internal_tools.clear();

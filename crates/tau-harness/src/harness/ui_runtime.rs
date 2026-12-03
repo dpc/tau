@@ -45,7 +45,7 @@ pub(crate) struct UiRuntimeState {
     pub(super) pending_bootstrap_creates: HashMap<String, String>,
     /// Private bootstrap waiting for canonical main membership to commit.
     pub(super) pending_main_bootstrap: Option<super::ui_create_agent::PendingMainBootstrap>,
-    /// Explicit cause of termination, from a command or an admitted UI request.
+    /// Explicit cause of termination, from a command, UI, or admitted tool.
     pub(crate) shutdown_cause: Option<crate::event::ShutdownCause>,
     /// Action invocations awaiting their exact provider and requester route.
     pub(super) pending_action_invocations: HashMap<ActionInvocationId, PendingActionInvocation>,
@@ -65,7 +65,7 @@ pub(crate) struct UiRuntimeState {
     pub(super) runtime_probe_peers: HashSet<tau_proto::ConnectionId>,
     /// Socket connections that have not completed Hello admission.
     pub(crate) pending_socket_admission: HashSet<tau_proto::ConnectionId>,
-    /// Authorized UI request for unconditional canonical harness shutdown.
+    /// The runtime loop will exit for canonical harness shutdown.
     pub(super) shutdown_requested: bool,
     /// Initial-UI launches shut down after their last participating UI leaves.
     /// Explicit detach clears this for the daemon lifetime; it is never

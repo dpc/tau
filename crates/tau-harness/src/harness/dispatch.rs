@@ -451,6 +451,9 @@ impl Harness {
     }
 
     fn try_advance_queue_for(&mut self, allowed: Option<&HashSet<AgentId>>) -> Option<AgentId> {
+        if self.agent_shutdown_requested() {
+            return None;
+        }
         self.seal_provisional_tool_rounds_at(Instant::now());
         self.refresh_compaction_failure_pauses();
         if !self.session_runtime.turn_state.is_idle()

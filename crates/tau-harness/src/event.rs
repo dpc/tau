@@ -80,6 +80,8 @@ pub(crate) enum ShutdownCause {
     /// An authenticated attached UI requested unconditional session
     /// termination.
     RemoteKillRequest,
+    /// An authorized agent completed the opt-in session shutdown tool.
+    AgentToolRequest,
     /// An operating-system termination signal requested ordinary success.
     ExternalSignal,
     /// The harness-owned bootstrap worker failed before admission.

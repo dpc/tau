@@ -1780,6 +1780,7 @@ mod runtime_loop;
 mod selected_branch_wake_view;
 mod session_runtime;
 mod session_runtime_state;
+mod shutdown_tool;
 mod side_conversation_terminal_reducer;
 mod standalone_compaction_terminal_reducer;
 mod standalone_execution_accounting_state;
@@ -2684,7 +2685,7 @@ impl Harness {
             let mut observation = observations
                 .lock()
                 .expect("embedded observation mutex poisoned");
-            if observation.is_final {
+            if observation.is_final || self.agent_shutdown_requested() {
                 break 'interaction Ok(InteractionOutcome {
                     lifecycle_messages: Vec::new(),
                     progress_messages: std::mem::take(&mut observation.progress_messages),
@@ -3003,7 +3004,7 @@ impl Harness {
             storage_error = self.settle_retired_storage(retirement_deadline).err();
         }
         let unsettled_recovery = storage_error.is_some();
-        self.send_remote_shutdown_disconnects();
+        self.send_requested_shutdown_disconnects();
         let final_ui_closes = std::mem::take(&mut self.ui_runtime.client_writers)
             .into_values()
             .filter_map(|writer| writer.start_bounded_close(FINAL_UI_DISCONNECT_GRACE))

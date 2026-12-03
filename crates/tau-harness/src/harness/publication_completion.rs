@@ -803,7 +803,11 @@ impl Harness {
         ) {
             return true;
         }
-        if sync.session_generation != self.session_runtime.current_session_generation {
+        // The exit result can commit before an already queued checkpoint.
+        // Keep its durable activation unconsumed for the next harness.
+        if self.agent_shutdown_requested()
+            || sync.session_generation != self.session_runtime.current_session_generation
+        {
             return false;
         }
         let Some(agent) = self.agent_runtime.agent_registry.agents.get(&sync.cid) else {
@@ -2070,6 +2074,9 @@ impl Harness {
     /// recovery, runtime progress, or branch reselection, retaining
     /// `AwaitingCheckpoint` until a commit succeeds.
     pub(super) fn retry_standalone_inference_checkpoint(&mut self, cid: &AgentId) {
+        if self.agent_shutdown_requested() {
+            return;
+        }
         let Some((agent_id, transaction_id, agent_prompt_id, through, dispatch)) =
             self.agent_runtime
                 .agent_registry
@@ -2662,6 +2669,9 @@ impl Harness {
             Event::ToolBackgroundError(error) => &error.call_id,
             _ => return,
         };
+        if let Event::ProviderToolResult(result) = event {
+            self.apply_committed_agent_shutdown(result);
+        }
         let runtime_only_cid = self.take_post_commit_runtime_only_tool_cid(call_id);
         self.retire_skill_tool(call_id);
         if append_outcome.is_some() {

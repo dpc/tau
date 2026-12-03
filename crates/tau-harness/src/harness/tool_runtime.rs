@@ -149,6 +149,8 @@ struct BackgroundCompletionPromptSource {
 /// semantic settlement.
 #[derive(Default)]
 pub(crate) struct ToolRuntimeState {
+    /// The live agent call whose successful terminal authorizes shutdown.
+    pub(super) agent_shutdown_call: Option<ToolCallId>,
     /// Live harness-owned cancellation schedules and publication custody.
     pub(super) cancellation: super::tool_cancellation::ToolCancellationRuntime,
     /// Monotonic reminder progress for live, agent-owned invocations only.
@@ -262,7 +264,7 @@ impl Harness {
     }
 
     fn drain_pending_tool_invocations_inner(&mut self) -> Result<(), HarnessError> {
-        loop {
+        while !self.agent_shutdown_requested() {
             let waits_for_staged_registration = {
                 let Some(next) = self.tool_routing.tool_runtime.tool_turn.next_dispatchable()
                 else {
@@ -1327,6 +1329,10 @@ impl Harness {
     }
 
     pub(super) fn maybe_complete_agent_turn_for(&mut self, cid: &AgentId, completed_call_id: &str) {
+        if self.agent_shutdown_requested() {
+            // Leave the journal's continuation obligation for cold restore.
+            return;
+        }
         let should_send = if let Some(conv) = self.agent_runtime.agent_registry.agents.get_mut(cid)
         {
             if let AgentTurnState::ToolsRunning { remaining_calls } = &mut conv.turn.turn_state {
@@ -1441,6 +1447,9 @@ impl Harness {
         cid: &AgentId,
         completed_call_id: &ToolCallId,
     ) {
+        if self.agent_shutdown_requested() {
+            return;
+        }
         let projected_running = self
             .agent_runtime
             .agent_registry

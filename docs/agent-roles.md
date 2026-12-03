@@ -67,6 +67,12 @@ configurations that previously relied on nonempty replacement, especially
 tool enables that may now remain authorized. The nullable `tools` allow-list
 and unrelated lists retain their replacement semantics.
 
+The built-in `shutdown` tool is off by default. To grant it to a role, add
+`enable_tools: [shutdown]`. With no arguments, an agent can request the same
+graceful shutdown as `:quit-session`, affecting all agents and attached UIs
+in the current session. Grant it sparingly, only to roles that should decide
+when the session ends. You can reopen durable sessions as usual.
+
 System prompt templates receive `agent_id` when Tau dispatches a prompt for a
 concrete agent. Tau's built-in template intentionally omits it because agents
 can query authoritative runtime identity with `self_info`; custom templates
