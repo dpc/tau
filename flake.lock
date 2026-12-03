@@ -2578,16 +2578,16 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1795319281,
-        "narHash": "sha256-8ysKy862nr1nAf88P4o5M6spLnoTM9JmbMs4h2j/O/Y=",
+        "lastModified": 1796265198,
+        "narHash": "sha256-wE0BKXNBf3X70kuvC0V7vW8Rz5ATIAO5fGr1XGVs4PA=",
         "ref": "refs/heads/main",
-        "rev": "ce8282a60e646ca5a6046d2b4439706a76c9763b",
-        "revCount": 72,
+        "rev": "3890dbbb8e495e948cd6c1dd09577ec003417d4f",
+        "revCount": 76,
         "type": "git",
         "url": "https://radicle.dpc.pw/z3xEMWxFEWv7fKYLRhYVCpytsrcSd.git"
       },
       "original": {
-        "rev": "ce8282a60e646ca5a6046d2b4439706a76c9763b",
+        "rev": "3890dbbb8e495e948cd6c1dd09577ec003417d4f",
         "type": "git",
         "url": "https://radicle.dpc.pw/z3xEMWxFEWv7fKYLRhYVCpytsrcSd.git"
       }
@@ -2690,11 +2690,11 @@
         "nixpkgs": "nixpkgs_7"
       },
       "locked": {
-        "lastModified": 1795330045,
-        "narHash": "sha256-Qnsqydqt89rN8Ak6mFdGM6V6iOaoPw2LgWYKt9L5WsE=",
+        "lastModified": 1796265951,
+        "narHash": "sha256-kL2qa1aKkm9IROGwbDm+THuuH3mlPLeTERf+2kgD+fs=",
         "ref": "master",
-        "rev": "dfc062e617038a0dbf2df340bd62ca986fe085f5",
-        "revCount": 196,
+        "rev": "7fca12b933f9731899d4ab539cd3ee93cb33204f",
+        "revCount": 209,
         "type": "git",
         "url": "https://radicle.dpc.pw/z3NJhEtKWCbHPa28wDQSYJ8eEfBjg.git"
       },
@@ -2734,11 +2734,11 @@
         "nixpkgs-coverage": "nixpkgs-coverage_4"
       },
       "locked": {
-        "lastModified": 1795329944,
-        "narHash": "sha256-qlILaupTGcwJFC5Nu3mC7fNs44ar+q6y6VRApmo/9w8=",
+        "lastModified": 1796265462,
+        "narHash": "sha256-csGWlcEscl/G3sGVXkX3LOnLbmXOBwE1oELnxAbv1+0=",
         "ref": "main",
-        "rev": "1cb31ec0b901bc295be30c8770460e714b937b37",
-        "revCount": 168,
+        "rev": "ab82b30aab21a1a1742877507ebdf36d51b2944d",
+        "revCount": 171,
         "type": "git",
         "url": "https://radicle.dpc.pw/z3sPdSePnxtBvP9pTLwUwVgpMU68r.git"
       },
@@ -2756,11 +2756,11 @@
         "nixpkgs": "nixpkgs_10"
       },
       "locked": {
-        "lastModified": 1795328677,
-        "narHash": "sha256-4Je+vQhJk5TdbudK28mkH6En7Cg4mBb8fAMGRiYEwmQ=",
+        "lastModified": 1796265239,
+        "narHash": "sha256-CGKSTICZBSfH0K39aVLxuaK4Zios4aR20RTaXXVJpcg=",
         "ref": "master",
-        "rev": "cdb9cdb5eea735ff4711d2eb8bc3c2cd356c9978",
-        "revCount": 121,
+        "rev": "8bca79fd87250445f3d4d5efa7cf2fb86bed7b2a",
+        "revCount": 125,
         "type": "git",
         "url": "https://radicle.dpc.pw/zpN6uwkd6ok9qRAX5yZaF7w8xzDd.git"
       },
@@ -2778,11 +2778,11 @@
         "nixpkgs-coverage": "nixpkgs-coverage_5"
       },
       "locked": {
-        "lastModified": 1795551850,
-        "narHash": "sha256-2kS7cZUS4SqKYcF8NbicfmOlmqQ9URgwj3fzvRXAHGw=",
+        "lastModified": 1796265051,
+        "narHash": "sha256-Du0g6nXUpZ9Gi/ZOEoSUgSvUNTecRk6ekqEnlnTPUAQ=",
         "ref": "main",
-        "rev": "47f0501c6a3cc0b584a74c12127be48fbd6757c3",
-        "revCount": 116,
+        "rev": "d8126526f836097321a06bc6a46512ff6874eabf",
+        "revCount": 121,
         "type": "git",
         "url": "https://radicle.dpc.pw/z2LFTBWK7VpAwC3Bpxohkh91aqXd.git"
       },
