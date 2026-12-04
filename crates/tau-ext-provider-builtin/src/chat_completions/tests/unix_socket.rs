@@ -9,12 +9,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use tau_proto::{ContextItem, PromptOperation, ProviderName};
+use tau_proto::{
+    ContextItem, EffectiveReasoningEffort, NativeReasoningEffort, PromptOperation, ProviderName,
+    ReasoningIntensity, ReasoningIntent, ReasoningSelection,
+};
 use tau_provider::OutboundNetworkPolicy;
 
 use super::summary_test_prompt;
-use crate::chat_completions::ChatCompletionsProvider;
-use crate::chat_completions::attempt::{PromptAttemptOutcome, run_prompt_attempt};
+use crate::chat_completions::attempt::{
+    PromptAttemptOutcome, models_for_provider, run_prompt_attempt,
+};
+use crate::chat_completions::{ChatCompletionsCompat, ChatCompletionsProvider};
 use crate::{BuiltinProviderProfile, ProviderCredential, parse_settings_profile};
 
 const SOCKET_RESPONSE: &str = "Goal:\nverify socket transport";
@@ -50,9 +55,24 @@ fn run_attempt(
     network: &OutboundNetworkPolicy,
     operation: PromptOperation,
 ) -> PromptAttemptOutcome {
+    run_attempt_with_intensity(profile, network, operation, ReasoningIntensity::MEDIUM)
+}
+
+fn run_attempt_with_intensity(
+    profile: &ChatCompletionsProvider,
+    network: &OutboundNetworkPolicy,
+    operation: PromptOperation,
+    intensity: ReasoningIntensity,
+) -> PromptAttemptOutcome {
     let model = &profile.models[0];
     let mut prompt = summary_test_prompt(model);
     prompt.operation = operation;
+    let capability = &models_for_provider(&ProviderName::new("local"), profile)[0].efforts;
+    let requested = ReasoningIntent::Intensity(intensity);
+    prompt.model_params.effort = ReasoningSelection {
+        requested,
+        effective: capability.select(requested),
+    };
     if operation.is_inference() {
         prompt.context.blocks.pop().expect("compaction trigger");
     }
@@ -120,6 +140,121 @@ fn serve_one(listener: UnixListener, status: &str, headers: &str, body: &str) ->
     )
     .expect("send HTTP response");
     serde_json::from_slice(&request).expect("decode request")
+}
+
+/// The default intensity must publish and send literal `high` on Qwen4, even
+/// when the provider's shared OpenAI defaults would send `medium`.
+#[test]
+fn qwen4_family_selects_supported_efforts_and_honors_route_overrides() {
+    use NativeReasoningEffort::{High, Low, Medium, XHigh};
+
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let socket = directory.path().join("llama.sock");
+    let mut config = settings(&socket, "http://socket-only.invalid/prefix/v1/");
+    config["compat"] = json!({
+        "stream_options": true,
+        "cache_usage": "open_ai",
+        "reasoning_effort": {
+            "mapping": [
+                {"from": "0.0", "level": "minimal"},
+                {"from": "0.2", "level": "low"},
+                {"from": "0.35", "level": "medium"},
+                {"from": "0.65", "level": "high"}
+            ],
+            "wire": "open_ai"
+        }
+    });
+    config["models"] = json!([
+        {"id": "qwen4:35b-a3b"},
+        {"id": "qwen4:35b-a3b-mtp"},
+        {"id": "qwen4:35b-a3b2"},
+        {"id": "other/qwen4:35b-a3b"},
+        {"id": "qwen4:35b-a3b-untuned", "compat": {}}
+    ]);
+    let mut profile = parse_profile(&config);
+    let provider_name = ProviderName::new("local");
+    let published = models_for_provider(&provider_name, &profile);
+    for model in &published[..2] {
+        for (millionths, level) in [
+            (0, Low),
+            (349_999, Low),
+            (350_000, High),
+            (500_000, High),
+            (800_000, High),
+            (800_001, XHigh),
+            (1_000_000, XHigh),
+        ] {
+            assert_eq!(
+                model.efforts.select(ReasoningIntent::Intensity(
+                    ReasoningIntensity::from_millionths(millionths)
+                )),
+                EffectiveReasoningEffort::Native(level),
+                "{} at {millionths}",
+                model.id
+            );
+        }
+    }
+    for model in &published[2..4] {
+        assert_eq!(
+            model
+                .efforts
+                .select(ReasoningIntent::Intensity(ReasoningIntensity::MEDIUM)),
+            EffectiveReasoningEffort::Native(Medium)
+        );
+    }
+    assert_eq!(published[4].efforts, Default::default());
+
+    let listener = UnixListener::bind(&socket).expect("bind fixture socket");
+    profile.models = vec![profile.models.remove(1)];
+    for (millionths, wire) in [(500_000, "high"), (900_000, "xhigh")] {
+        let listener = listener.try_clone().expect("clone fixture listener");
+        let server = thread::spawn(move || {
+            let chunk = json!({"choices": [{
+                "index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"
+            }]});
+            serve_one(
+                listener,
+                "200 OK",
+                "Content-Type: text/event-stream\r\n",
+                &format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+            )
+        });
+        let outcome = run_attempt_with_intensity(
+            &profile,
+            &crate::test_network_policy(),
+            PromptOperation::Inference,
+            ReasoningIntensity::from_millionths(millionths),
+        );
+        let request = server.join().expect("Unix fixture completed");
+        assert!(matches!(outcome, PromptAttemptOutcome::Finished(_)));
+        assert_eq!(request["model"], "qwen4:35b-a3b-mtp");
+        assert_eq!(request["reasoning_effort"], wire);
+        assert_eq!(request["stream_options"], json!({"include_usage": true}));
+    }
+
+    config.as_object_mut().expect("profile").remove("compat");
+    let mut unconfigured = parse_profile(&config);
+    assert_eq!(
+        models_for_provider(&provider_name, &unconfigured)[0].efforts,
+        published[0].efforts
+    );
+    unconfigured.compat = ChatCompletionsCompat::openai_defaults();
+    assert_eq!(
+        models_for_provider(&provider_name, &unconfigured)[0].efforts,
+        published[0].efforts
+    );
+
+    config["compat"]["reasoning_effort"] = json!({
+        "mapping": [{"from": "0.0", "level": "low"}],
+        "wire": "omit"
+    });
+    let fixed = parse_profile(&config);
+    assert_eq!(
+        models_for_provider(&provider_name, &fixed)[0]
+            .efforts
+            .control,
+        tau_proto::ReasoningEffortControl::Fixed { level: Low }
+    );
 }
 
 /// Both finite operations use the same prefix, HTTP authority and socket-only

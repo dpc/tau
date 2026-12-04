@@ -261,10 +261,19 @@ For `Qwen/Qwen3.8-27B`, use model-local explicit `low`/`medium`/`xhigh`
 reasoning bands, `single_initial_system_message: true`, role effort `xhigh`,
 Qwen's fixed thinking sampler, `chat_template_kwargs.preserve_thinking: true`,
 and `reasoning_replay: both`. Use the server's actual context reservation.
-Servers lacking top-level `reasoning_effort`, including current llama.cpp, should
+Servers lacking top-level `reasoning_effort` should
 publish only `xhigh` with wire policy `omit`. Non-thinking needs a separate profile
 with no effort and `chat_template_kwargs.enable_thinking: false`.
 Start local serving with `TAU_BUILTIN_PROVIDER_PROMPT_CONCURRENCY=1`.
+
+For Chat Completions, Tau matches `qwen4:35b-a3b` and variants that append a
+hyphen and a nonempty suffix with no `/`, such as `qwen4:35b-a3b-mtp`.
+If the provider has no effort mapping or uses the standard OpenAI mapping,
+Tau sends literal `low` below `0.35`, `high` from `0.35` through `0.8`
+inclusive, and `xhigh` above `0.8`. Portable effort `0.5` sends `high` for
+the Qwen4 template.
+Custom provider effort mappings and explicit model `compat` objects take
+precedence over this default. Tau preserves other inherited controls.
 
 For a verified vision-capable llama.cpp route, configure both
 `input_modalities: ["text", "image"]` and

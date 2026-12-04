@@ -1,9 +1,14 @@
 //! Extension policy adapter for one finite Chat Completions attempt.
 
+use std::borrow::Cow;
+
 use tau_provider::local_summary_compaction::Config as SummaryCompactionConfig;
 
 use super::sampling::ResponseSampler;
-use super::{ChatCompletionsModel, ChatCompletionsProvider};
+use super::{
+    ChatCompletionsCompat, ChatCompletionsModel, ChatCompletionsProvider,
+    ChatCompletionsReasoningEffort, ChatCompletionsReasoningEffortWire,
+};
 use crate::local_summary_validation_error::LocalSummaryValidationError;
 use crate::report_sink::ProviderReportSink;
 
@@ -39,6 +44,63 @@ fn has_tool_traffic(prompt: &tau_proto::AgentPromptCreated) -> bool {
         })
 }
 
+/// Resolve the same compatibility policy for publication and request lowering.
+fn resolved_compat<'a>(
+    provider: &'a ChatCompletionsProvider,
+    model: &'a ChatCompletionsModel,
+) -> Cow<'a, ChatCompletionsCompat> {
+    if let Some(compat) = &model.compat {
+        return Cow::Borrowed(compat);
+    }
+    let inherited = &provider.compat;
+    if !is_qwen4_35b_a3b(&model.id) || !uses_generic_reasoning_effort(inherited) {
+        return Cow::Borrowed(inherited);
+    }
+
+    use tau_proto::NativeReasoningEffort::{High, Low, XHigh};
+
+    // llama.cpp's Qwen4 template rejects `medium`. Put portable 0.5 in
+    // the high band while keeping the usual Qwen cut points.
+    Cow::Owned(ChatCompletionsCompat {
+        reasoning_effort: Some(ChatCompletionsReasoningEffort {
+            mapping: [(0, Low), (350_000, High), (800_000, XHigh)]
+                .map(|(cut, level)| tau_proto::ReasoningEffortBand {
+                    from: tau_proto::ReasoningIntensity::from_millionths(cut),
+                    level,
+                })
+                .into(),
+            wire: ChatCompletionsReasoningEffortWire::Literal,
+        }),
+        ..inherited.clone()
+    })
+}
+
+/// Match the local alias and its hyphenated variants, not neighboring models.
+fn is_qwen4_35b_a3b(id: &tau_proto::ModelName) -> bool {
+    let Some(suffix) = id.as_str().strip_prefix("qwen4:35b-a3b") else {
+        return false;
+    };
+    suffix.is_empty()
+        || suffix
+            .strip_prefix('-')
+            .is_some_and(|variant| !variant.is_empty() && !variant.contains('/'))
+}
+
+/// Keep custom provider effort policies; specialize only generic defaults.
+fn uses_generic_reasoning_effort(compat: &ChatCompletionsCompat) -> bool {
+    use tau_proto::NativeReasoningEffort::{High, Low, Medium, Minimal};
+
+    let Some(effort) = &compat.reasoning_effort else {
+        return true;
+    };
+    effort.wire == ChatCompletionsReasoningEffortWire::OpenAi
+        && (compat.reasoning_effort == ChatCompletionsCompat::openai_defaults().reasoning_effort
+            // Some compatible endpoints publish the usual OpenAI levels but
+            // don't offer `none`.
+            || effort.mapping
+                == crate::ReasoningEffortMapping::standard([Minimal, Low, Medium, High]).mapping)
+}
+
 /// Resolve profile controls while omitting unsupported tool selectors on the
 /// official tool-less route, including `None` used by local-summary
 /// compaction.
@@ -46,7 +108,7 @@ fn model_compat(
     provider: &ChatCompletionsProvider,
     model: &ChatCompletionsModel,
 ) -> tau_provider_chat_completions::AttemptCompat {
-    let mut compat = lower_compat(model.compat.as_ref().unwrap_or(&provider.compat));
+    let mut compat = lower_compat(&resolved_compat(provider, model));
     if is_toolless_openai_route(provider, model) {
         compat.tool_choice = false;
         compat.parallel_tool_calls = false;
@@ -69,7 +131,7 @@ pub fn models_for_provider(
                     tags.push(tag.clone());
                 }
             }
-            let compat = model.compat.as_ref().unwrap_or(&provider.compat);
+            let compat = resolved_compat(provider, model);
             let builtin = super::builtin_estimated_prices(&model.id);
             let builtin_uncached = builtin.map(|prices| prices.0);
             let builtin_cached = builtin.map(|prices| prices.1);

@@ -1119,10 +1119,23 @@ cuts. Its wire policy is:
   while retaining the shared provider spellings;
 - `omit`: publish one fixed configured effort but send no top-level field.
 
-Omitting `reasoning_effort` publishes unsupported control and sends no field. Use
+Omitting `reasoning_effort` normally publishes unsupported control and sends no field. Use
 `omit` only for one fixed server-side effort, such as
 `mapping: [{"from": "0.0", "level": "xhigh"}]`; publishing several values would
 imply a choice the wire cannot convey.
+
+Tau matches configured model IDs that equal `qwen4:35b-a3b` or append a hyphen
+and a nonempty suffix with no `/`, as in `qwen4:35b-a3b-mtp`. For those IDs,
+Tau uses a Qwen4 effort mapping when the inherited provider mapping is absent
+or uses the standard OpenAI mapping. Tau sends `low` below
+`0.35`, `high` from `0.35` through `0.8` inclusive, and `xhigh` above `0.8`.
+At portable effort `0.5`, Tau sends `high` because the Qwen4 llama.cpp
+template rejects `medium`.
+
+Tau preserves other inherited compatibility settings. A custom provider effort
+mapping or an explicit model `compat` object takes precedence over the Qwen4
+default. If you set model `compat` without `reasoning_effort`, Tau sends no
+effort selector.
 
 Provider profiles using the former `efforts: ["low", ...]` shorthand must migrate
 to explicit bands. For example:
