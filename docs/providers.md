@@ -2234,6 +2234,68 @@ process; excess calls fail busy. Canceled workers and pending Open allocations
 retain capacity until completion/late cleanup or transport closure, so cancel
 churn cannot accumulate unbounded decoding work or cleanup state.
 
+### Local image command fallback
+
+To offer `generate_image` on local or text-only providers, add a Tool extension
+in your harness config and enable `generate_image` for the intended role:
+
+```yaml
+extensions:
+  local-image:
+    suffix: [component, ext-image-command]
+    config:
+      command: [/absolute/path/to/python3, /absolute/path/to/image_adapter.py]
+```
+
+Leave `tool_prefix` unset on both backings (or give them the same prefix).
+Tau uses the configured command only if the selected provider has no eligible
+native implementation. If neither is available, Tau doesn't expose the tool.
+Tau chooses the backend before dispatch. Authentication, command, input,
+generation, and storage failures end the call without a retry or backend switch.
+
+The extension runs `command` as fixed argv, without a shell, in a fresh private
+directory. The extension appends `output.png` as the first argument after the
+configured argv, then one relative input filename per attachment in request
+order, including duplicates. Each input file contains the original bytes,
+including metadata. The extension sends the exact UTF-8 prompt to stdin without
+adding a newline.
+
+With no input filenames, generate an image. If your adapter only supports
+editing, exit nonzero when there are no inputs. On success, write a single
+static PNG to `output.png` (at most 16 MiB and 8192 pixels per axis) and exit
+zero.
+
+The extension discards stdout and stderr. The child inherits no environment variables;
+use absolute program paths and configure any model or cache paths in the
+wrapper. Use a trusted foreground command: it runs with the extension's OS
+permissions. The 7-minute call deadline includes input reads and publication;
+while the extension is running, cancellation stops the local command group.
+Work the adapter sent elsewhere may continue. Forcibly killing the extension
+can leave the adapter running and its private directory on disk.
+
+Use this Python adapter with Pillow to smoke-test your setup. It starts with a
+navy canvas, tiles any supplied originals in order, and adds the prompt as a
+caption. Replace it with your renderer for model-based generation.
+
+```python
+import sys
+from PIL import Image, ImageDraw
+
+out, *inputs = sys.argv[1:]
+canvas = Image.new("RGB", (256 * max(1, len(inputs)), 256), "navy")
+for i, path in enumerate(inputs):
+    with Image.open(path) as image:
+        image.thumbnail((256, 224))
+        canvas.paste(image.convert("RGB"), (256 * i, 0))
+ImageDraw.Draw(canvas).text((8, 232), sys.stdin.buffer.read().decode("utf-8"), fill="white")
+canvas.save(out, "PNG")
+```
+
+Try `{"prompt":"first image"}`, then pass the returned blob key in
+`{"prompt":"edited caption","attachments":["<returned key>"]}`. The tool
+returns the same `blob`, `size`, and `mime_type` fields as the native backend.
+
+
 ## Oversized provider output
 
 If a streaming update is too large to send, Tau suppresses its content and

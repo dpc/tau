@@ -26,6 +26,11 @@ fn main() -> std::process::ExitCode {
             logging: tau_cli::ComponentLogging::RunnerManaged,
         },
         tau_cli::Component {
+            name: "ext-image-command",
+            runner: tau_ext_provider_builtin::run_image_command_stdio,
+            logging: tau_cli::ComponentLogging::RunnerManaged,
+        },
+        tau_cli::Component {
             name: "ext-websearch",
             runner: tau_ext_websearch::run_stdio,
             logging: tau_cli::ComponentLogging::RunnerManaged,

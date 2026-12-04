@@ -70,7 +70,7 @@ fn with_handle(f: impl FnOnce(&ClientHandle)) -> Vec<HarnessInputMessage> {
     with_transport(|handle, _| f(handle))
 }
 
-fn with_transport(
+pub(super) fn with_transport(
     f: impl FnOnce(&ClientHandle, tau_client::ManualRuntimeWaker),
 ) -> Vec<HarnessInputMessage> {
     let mut input = Vec::new();
@@ -180,7 +180,7 @@ fn image_available_starts_exactly_one_selected_account_worker() {
     assert_eq!(frames.iter().filter(|frame| matches!(frame, HarnessInputMessage::Emit(emit) if matches!(*emit.event, tau_proto::Event::ToolErrorReported(_)))).count(), 1);
 }
 
-fn started() -> ToolStarted {
+pub(super) fn started() -> ToolStarted {
     ToolStarted {
         call_id: "image-call".into(),
         tool_name: ToolName::new("image_internal"),
@@ -198,7 +198,7 @@ fn images() -> ImageTools {
     ImageTools {
         declarations: HashMap::from([(
             ToolName::new("image_internal"),
-            ProviderName::new("selected"),
+            Some(ProviderName::new("selected")),
         )]),
         session: Some("session".parse().expect("session")),
         ..Default::default()
@@ -304,11 +304,11 @@ fn image_invalid_request_has_no_display_payload() {
     )));
 }
 
-fn call(phase: Phase) -> ImageCall {
+pub(super) fn call(phase: Phase) -> ImageCall {
     ImageCall {
         started: started(),
         session: "session".parse().expect("session"),
-        provider: ProviderName::new("selected"),
+        provider: Some(ProviderName::new("selected")),
         prompt: "leaf".into(),
         attachments: Vec::new(),
         cancel: Arc::new(GenerationCancellation::default()),

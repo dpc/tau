@@ -24,6 +24,8 @@ use tau_provider_chatgpt::credential::Credential as ChatGptPlanCredential;
 use tau_provider_grok::credential::Credential as GrokCredential;
 mod image_resolution;
 mod image_tools;
+use image_tools::ImageRuntime as _;
+pub use image_tools::command::run_image_command_stdio;
 mod local_summary_validation_error;
 mod oauth_refresh_rejection;
 mod openai_auth;

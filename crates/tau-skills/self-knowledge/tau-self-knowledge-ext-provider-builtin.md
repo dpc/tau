@@ -145,6 +145,15 @@ Hosted search may navigate accessible pages without `web_fetch`;
 fetch only when content is missing, stale, unreadable, or needs another extraction.
 Neither path guarantees complete or current text.
 
+For local models, configure a separate Tool extension with
+`suffix: [component, ext-image-command]` and
+`config.command: [/absolute/adapter]`. Enable `generate_image` for the role.
+Tau sends the prompt to stdin and appends the output PNG filename to the
+configured argv, followed by the input filenames in request order. Tau uses
+the command only when the selected provider has no eligible native
+implementation. A failed call ends without a retry or backend switch. See
+`docs/providers.md` for the runnable adapter.
+
 ChatGPT profiles declare `generate_image` by default; opt out with
 `image_generation: false`. Roles must opt in with `enable_tools: [generate_image]`;
 an instance `tool_prefix` prefixes the alias. Standard and Lite are supported.

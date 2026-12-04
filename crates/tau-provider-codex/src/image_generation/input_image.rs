@@ -28,6 +28,12 @@ pub struct InputImage {
 }
 
 impl InputImage {
+    /// Returns the decoded media type and unmodified original for an image
+    /// backend.
+    pub fn into_original(self) -> (&'static str, Vec<u8>) {
+        (self.mime, self.bytes)
+    }
+
     /// Validates PNG, JPEG or static WebP without resizing or re-encoding.
     ///
     /// Call on a worker: decoding is byte-heavy, bounded to one raster at a

@@ -49,7 +49,7 @@ impl GenerationCancellation {
     }
 
     /// Subscribing observes cancellation even when it preceded this waiter.
-    async fn cancelled(&self) {
+    pub async fn cancelled(&self) {
         let mut receiver = self.0.subscribe();
         let _ = receiver.wait_for(|cancelled| *cancelled).await;
     }

@@ -964,6 +964,7 @@ dependencies = [
  "libc",
  "proptest",
  "reqwest",
+ "rustix 1.1.4",
  "serde",
  "serde_json",
  "tempfile",

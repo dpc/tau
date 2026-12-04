@@ -213,10 +213,11 @@ path. Add ordered `attachments` to edit 1–5 blob originals (static PNG,
 JPEG or WebP) through that same account; omitted or empty attachments still
 generate. Tau sends attached originals, including metadata, to the remote image
 service; expired blobs fail without falling back to generation.
-Generic ordinary tools can share a public alias with a provider-scoped
-backing; the eligible exact-provider backing wins without new selection
-configuration. The declaration remains role-disabled until
-`enable_tools: [generate_image]` enables that public surface.
+For local or text-only providers, configure an
+[image command](docs/providers.md#local-image-command-fallback) to generate and
+edit images with the same tool. Enable it for a role with
+`enable_tools: [generate_image]`. Tau uses the command only when the selected
+provider has no eligible native implementation.
 Generation and edits never retry or fall back to another account after failure.
 Editing follows the upstream source and has local tests, but no live-account
 verification.

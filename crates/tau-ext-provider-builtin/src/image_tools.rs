@@ -16,6 +16,7 @@ use tau_provider_codex::image_generation::{
 
 use crate::{BuiltinProviderProfile, BuiltinProviderProfiles, ProviderRuntime, WorkerMessage};
 
+pub(super) mod command;
 mod inputs;
 #[cfg(test)]
 mod tests;
@@ -38,7 +39,7 @@ type ImageExecutor = fn(
 /// Runtime authority and transfer correlations; no credential-bearing Debug.
 pub(super) struct ImageTools {
     /// Startup-frozen wire name to selected provider namespace.
-    declarations: HashMap<ToolName, ProviderName>,
+    declarations: HashMap<ToolName, Option<ProviderName>>,
     /// Current harness session announcement, not a model argument.
     pub(super) session: Option<SessionId>,
     /// One bounded call state until its ordinary terminal is reported.
@@ -68,13 +69,13 @@ impl Default for ImageTools {
 }
 
 /// One accepted call, owning private bounded originals until worker dispatch.
-struct ImageCall {
+pub(super) struct ImageCall {
     /// Ordinary tool identity and terminal reporting authority.
     started: ToolStarted,
     /// Captured session for directed Blob operations.
     session: SessionId,
     /// Selected declaration's account namespace.
-    provider: ProviderName,
+    provider: Option<ProviderName>,
     /// Bounded instruction moved into the finite worker.
     prompt: String,
     /// Ordered blob occurrences, consumed after availability.
@@ -103,35 +104,44 @@ pub(super) fn declarations(
         if !matches!(profile, BuiltinProviderProfile::Chatgpt(profile) if profile.image_generation) {
             return None;
         }
-        Some(tau_proto::ToolRegistrationDeclared {
-            tool: tau_proto::ToolSpec {
-                cancellable: true,
-                name: ToolName::new(format!("codex_image_{index}")),
-                provider_scope: Some(provider.clone()),
-                model_visible_name: Some(ToolName::new("generate_image")),
-                description: Some("Generate one original PNG using the selected ChatGPT account, or edit with optional ordered attachments (up to 5 blob keys for static PNG, JPEG or WebP originals). Omitted or empty attachments generate a new image. Attached original bytes, including metadata, are disclosed to that account; references can expire. Returns a bare blob key, size and MIME headers; pass directly to import or read_image. Originals persist independently of this session, including ephemeral sessions. No masks or batches.".to_owned()),
-                tool_type: tau_proto::ToolType::Function,
-                parameters: Some(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "prompt": {"type": "string", "minLength": 1, "maxLength": image_generation::MAX_PROMPT_BYTES},
-                        "attachments": {"type": "array", "maxItems": image_generation::MAX_ATTACHMENTS,
-                            "items": {"type": "string", "pattern": tau_proto::BLOB_ARGUMENT_PATTERN},
-                            "description": "Ordered 24-lowercase-hex-digit blob keys; also accepts tau-blob:KEY or <tau-blob:KEY>. Image 1, image 2, etc. No paths, URLs, previews, file IDs or automatic history selection."}
-                    },
-                    "required": ["prompt"],
-                    "additionalProperties": false
-                })),
-                format: None,
-                tags: Vec::new(),
-                enabled_by_default: false,
-                background_support: None,
-                examples: Vec::new(),
-            },
-            tool_group: None,
-            prompt_fragment: None,
-        })
+        Some(declaration(ToolName::new(format!("codex_image_{index}")), Some(provider.clone()), "Generate one original PNG using the selected ChatGPT account, or edit with optional ordered attachments (up to 5 blob keys for static PNG, JPEG or WebP originals). Omitted or empty attachments generate a new image. Attached original bytes, including metadata, are disclosed to that account; references can expire. Returns a bare blob key, size and MIME headers; pass directly to import or read_image. Originals persist independently of this session, including ephemeral sessions. No masks or batches."))
     }).collect()
+}
+
+/// Declares one implementation of the shared model-visible contract.
+fn declaration(
+    name: ToolName,
+    provider_scope: Option<ProviderName>,
+    description: &str,
+) -> tau_proto::ToolRegistrationDeclared {
+    tau_proto::ToolRegistrationDeclared {
+        tool: tau_proto::ToolSpec {
+            cancellable: true,
+            name,
+            provider_scope,
+            model_visible_name: Some(ToolName::new("generate_image")),
+            description: Some(description.to_owned()),
+            tool_type: tau_proto::ToolType::Function,
+            parameters: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "minLength": 1, "maxLength": image_generation::MAX_PROMPT_BYTES},
+                    "attachments": {"type": "array", "maxItems": image_generation::MAX_ATTACHMENTS,
+                        "items": {"type": "string", "pattern": tau_proto::BLOB_ARGUMENT_PATTERN},
+                        "description": "Ordered 24-lowercase-hex-digit blob keys; also accepts tau-blob:KEY or <tau-blob:KEY>. Image 1, image 2, etc. No paths, URLs, previews, file IDs or automatic history selection."}
+                },
+                "required": ["prompt"],
+                "additionalProperties": false
+            })),
+            format: None,
+            tags: Vec::new(),
+            enabled_by_default: false,
+            background_support: None,
+            examples: Vec::new(),
+        },
+        tool_group: None,
+        prompt_fragment: None,
+    }
 }
 
 impl ImageTools {
@@ -163,7 +173,7 @@ impl ImageTools {
                 .clone()
                 .expect("scoped declaration");
             handle.register_local_tool(registration)?;
-            self.declarations.insert(wire, provider);
+            self.declarations.insert(wire, Some(provider));
         }
         Ok(())
     }
@@ -236,6 +246,15 @@ impl ImageTools {
         result: Result<Vec<u8>, GenerationError>,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
+        self.generated_result(call_id, result.map_err(|error| error.to_string()), handle)
+    }
+
+    fn generated_result(
+        &mut self,
+        call_id: ToolCallId,
+        result: Result<Vec<u8>, String>,
+        handle: &ClientHandle,
+    ) -> ClientResult<()> {
         self.workers.remove(&call_id);
         if !self
             .calls
@@ -250,7 +269,7 @@ impl ImageTools {
             .expect("checked generating call");
         let bytes = match result {
             Ok(bytes) => bytes,
-            Err(error) => return report_error(&call.started, &error.to_string(), handle),
+            Err(error) => return report_error(&call.started, &error, handle),
         };
         let Ok(upload) = BlobUpload::with_metadata(bytes, None, Some("image/png".into())) else {
             return report_error(&call.started, "generated image exceeds blob limits", handle);
@@ -341,56 +360,59 @@ impl ImageTools {
     }
 }
 
-impl<F> ProviderRuntime<F>
-where
-    F: FnMut(Option<&ProviderName>) -> BuiltinProviderProfiles + 'static,
-{
+/// Image transfers run identically for a provider or a configured Tool peer.
+/// Only dispatch and the worker wake-up target are backend-specific.
+pub(super) trait ImageRuntime {
+    fn tools(&mut self) -> &mut ImageTools;
+    fn timeout_notifier(&self, id: ToolCallId) -> Option<Box<dyn FnOnce() + Send>>;
+    fn start_available_image(
+        &mut self,
+        call: ImageCall,
+        originals: Vec<Vec<u8>>,
+        handle: &ClientHandle,
+    ) -> ClientResult<()>;
     /// A deadline wakes the ordinary loop without borrowing or polling its
     /// input.
-    pub(super) fn start_image_call(
+    fn start_image_call(
         &mut self,
         started: ToolStarted,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
         let id = started.call_id.clone();
-        if self.images.tools.calls.contains_key(&id) {
+        if self.tools().calls.contains_key(&id) {
             return Ok(());
         }
-        self.images.tools.start(started, handle)?;
-        if let Some(call) = self.images.tools.calls.get_mut(&id)
-            && let Some(waker) = self.worker_waker.clone()
+        self.tools().start(started, handle)?;
+        let notify = self.timeout_notifier(id.clone());
+        if let Some(call) = self.tools().calls.get_mut(&id)
+            && let Some(notify) = notify
         {
             let (finished, completion) = mpsc::channel();
             call.deadline = Some(finished);
-            let tx = self.worker_tx.clone();
             std::thread::spawn(move || {
                 if completion.recv_timeout(Duration::from_secs(420))
                     != Err(mpsc::RecvTimeoutError::Timeout)
                 {
                     return;
                 }
-                let _ = crate::send_worker_message(
-                    &tx,
-                    &waker,
-                    WorkerMessage::ImageTimedOut { call_id: id },
-                );
+                notify();
             });
         }
         Ok(())
     }
-    pub(super) fn handle_image_blob_result(
+    fn handle_image_blob_result(
         &mut self,
         result: BlobResult,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
-        let Some(id) = self.images.tools.requests.remove(&result.request_id) else {
-            if let Some(session) = self.images.tools.opens.remove(&result.request_id) {
+        let Some(id) = self.tools().requests.remove(&result.request_id) else {
+            if let Some(session) = self.tools().opens.remove(&result.request_id) {
                 close_opened(&session, &result, handle);
             }
             return Ok(());
         };
-        let opened_session = self.images.tools.opens.remove(&result.request_id);
-        let Some(mut call) = self.images.tools.calls.remove(&id) else {
+        let opened_session = self.tools().opens.remove(&result.request_id);
+        let Some(mut call) = self.tools().calls.remove(&id) else {
             return Ok(());
         };
         let frame = tau_proto::HarnessOutputMessage::BlobResult(Box::new(result.clone()));
@@ -447,7 +469,7 @@ where
                         handle,
                     );
                 }
-                self.images.tools.submit_upload(call, handle)
+                self.tools().submit_upload(call, handle)
             }
             _ => report_error(&call.started, "unexpected image blob response", handle),
         }
@@ -473,17 +495,14 @@ where
                     }
                 };
             if is_open {
-                self.images
-                    .tools
+                self.tools()
                     .opens
                     .insert(request.clone(), call.session.clone());
             }
-            self.images
-                .tools
+            self.tools()
                 .requests
                 .insert(request, call.started.call_id.clone());
-            self.images
-                .tools
+            self.tools()
                 .calls
                 .insert(call.started.call_id.clone(), call);
             Ok(())
@@ -502,7 +521,26 @@ where
             }
         }
     }
+}
 
+impl<F> ImageRuntime for ProviderRuntime<F>
+where
+    F: FnMut(Option<&ProviderName>) -> BuiltinProviderProfiles + 'static,
+{
+    fn tools(&mut self) -> &mut ImageTools {
+        &mut self.images.tools
+    }
+    fn timeout_notifier(&self, id: ToolCallId) -> Option<Box<dyn FnOnce() + Send>> {
+        let waker = self.worker_waker.clone()?;
+        let tx = self.worker_tx.clone();
+        Some(Box::new(move || {
+            let _ = crate::send_worker_message(
+                &tx,
+                &waker,
+                WorkerMessage::ImageTimedOut { call_id: id },
+            );
+        }))
+    }
     /// Resolves selected credentials only after storage admitted this call.
     fn start_available_image(
         &mut self,
@@ -510,8 +548,9 @@ where
         originals: Vec<Vec<u8>>,
         handle: &ClientHandle,
     ) -> ClientResult<()> {
-        let profiles = self.load_selected_profile(&call.provider, handle)?;
-        let Some(BuiltinProviderProfile::Chatgpt(profile)) = profiles.providers.get(&call.provider)
+        let provider = call.provider.as_ref().expect("scoped provider declaration");
+        let profiles = self.load_selected_profile(provider, handle)?;
+        let Some(BuiltinProviderProfile::Chatgpt(profile)) = profiles.providers.get(provider)
         else {
             return report_error(
                 &call.started,
