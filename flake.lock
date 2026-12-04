@@ -2778,11 +2778,11 @@
         "nixpkgs-coverage": "nixpkgs-coverage_5"
       },
       "locked": {
-        "lastModified": 1796354624,
-        "narHash": "sha256-NxJzC2nqHv0UBj9kq+hy3NrUU05T1fMKJQL5xU1ZGdU=",
+        "lastModified": 1796360293,
+        "narHash": "sha256-iJ4aUo0CO9IBNeqsgNk4LC7gwCifTL4z4xUFuAaLno4=",
         "ref": "main",
-        "rev": "bb93e690c43f92408144d2415a2bf50663311b38",
-        "revCount": 122,
+        "rev": "7a218dc2176c5e24fab4826f1dff02cad4e380bf",
+        "revCount": 123,
         "type": "git",
         "url": "https://radicle.dpc.pw/z2LFTBWK7VpAwC3Bpxohkh91aqXd.git"
       },
