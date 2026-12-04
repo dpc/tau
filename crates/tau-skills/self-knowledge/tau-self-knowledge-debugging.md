@@ -85,7 +85,7 @@ Without a valid `TAU_LOG`, built-in components log their own target at `info`
 and others at `warn`; custom extensions choose their fallback. A valid value
 replaces the filter. Set it when starting/restarting the harness, not on a later
 `tau attach`. Load `tau-self-knowledge-debugging-extensions` for extension
-startup, reconnects, raw stderr privacy, and the lossy service-stderr mirror.
+startup, reconnects, blob version-skew triage, and stderr privacy and mirroring.
 
 ## Drive a running session
 

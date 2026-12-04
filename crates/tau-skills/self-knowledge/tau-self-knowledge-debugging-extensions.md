@@ -37,6 +37,31 @@ be reconnecting internally; use its target/runbook to interpret connection,
 handshake, heartbeat, and retry records. Restart after fixing environment,
 configuration, credentials, or reachability; attaching does not update a child.
 
+## Blob version-skew checklist
+
+For a failed blob read, verification, or transfer, check the running system
+before inspecting a checkout:
+
+1. Identify the harness–extension connection at the time of the failure.
+   Compare the extension's protocol version from `Hello` with
+   `Configure.harness_protocol_version` when that field is available. The
+   harness's minor-version skew warning, when logged, reports both versions.
+   A later reconnect may use a different build.
+2. For a tool call, trace the call ID to the extension instance that handled
+   it, or to the harness for an internal tool. A successful read by a
+   different tool or session does not identify the failing reader.
+3. Check the running processes' build identities and executable paths (on Linux,
+   `/proc/<pid>/exe`). Match them to the deployed package, store path, or
+   revision; a checkout or a binary on your `PATH` is not evidence of what ran.
+4. Have the host operator read only `.version` from the affected object's
+   `meta.json` in the implicated harness state root. Compare that schema version
+   with what the deployed reader supports before diagnosing corruption. If
+   host-side evidence is unavailable, record the version as unknown.
+
+Keep diagnostics content-free: record versions, build IDs, operation and
+error classes, and call/connection IDs, not blob bytes, tool arguments or
+results, or raw log rows.
+
 ## Privacy and mirroring
 
 `logs/<extension-instance>.log` contains authoritative raw stderr: unredacted
