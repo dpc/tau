@@ -51,7 +51,7 @@ fn chat_completions_compaction_persists_same_snapshot_context_estimates() {
         unreachable!("the event was selected by type");
     };
     let estimate = compacted.effectiveness.as_ref().expect("local estimates");
-    assert_eq!(estimate.estimator, "tau-chat-completions-visible-v1");
+    assert_eq!(estimate.estimator, "tau-chat-completions-visible-v2");
     let prefix = estimate.prefix_before.expect("prefix").get();
     let before = estimate.total_before.expect("total before").get();
     let after = estimate.total_after.expect("total after").get();

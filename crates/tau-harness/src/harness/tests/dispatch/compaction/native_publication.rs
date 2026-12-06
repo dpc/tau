@@ -1,6 +1,7 @@
 //! Native parser success remains distinct from canonical replacement admission.
 
 use super::*;
+use crate::harness::compaction_effectiveness::recipe_tokens;
 
 /// A parser-accepted native item is not installed until canonical admission;
 /// release installs it once, unchanged, including after cold replay. Paired
@@ -20,8 +21,29 @@ fn standalone_compaction_accepts_canonical_opaque_provider_item() {
         .expect("test model");
     info.supports_compaction = false;
     info.supports_standalone_compaction = true;
-    let cid = ensure_test_user_agent(&mut h);
-    seed_reactive_compaction_prefix(&mut h, &cid);
+    info.hosted_tool_capabilities = vec![tau_proto::ProviderHostedToolCapability::WebSearch {
+        access_modes: vec![tau_proto::ProviderWebSearchAccess::Cached],
+        supports_allowed_domains: true,
+        supports_context_size: true,
+    }];
+    h.submit_user_prompt(test_session_id("s1"), "research question".to_owned())
+        .expect("submit");
+    let cid = test_user_agent(&h);
+    let inference = read_nth_prompt_created(&h, 0);
+    let mut response = standalone_compaction_success_response(&inference, "answer");
+    for raw in [
+        r#"{"type":"web_search_call","id":"ws1","status":"completed","action":{"type":"search","query":"a","queries":["a","b"]}}"#,
+        r#"{"type":"web_search_call","id":"ws2","status":"completed","action":{"type":"open_page","url":"https://example.org"}}"#,
+    ] {
+        response.output_items.insert(
+            0,
+            ContextItem::UnknownProviderItem(
+                tau_proto::OpaqueProviderItem::from_raw_json(raw).expect("hosted search replay"),
+            ),
+        );
+    }
+    h.handle_provider_response_finished(response)
+        .expect("accept search history");
     let agent_id = h.agent_runtime.agent_registry.agents[&cid]
         .identity
         .agent_id
@@ -32,7 +54,22 @@ fn standalone_compaction_accepts_canonical_opaque_provider_item() {
         test_session_id("s1"),
         Some(&agent_id),
     );
-    let compact = read_nth_prompt_created(&h, 0);
+    let compact = read_nth_prompt_created(&h, 1);
+    assert_eq!(compact.hosted_tools.len(), 1);
+    let mut ordinary_tools_only = compact.clone();
+    ordinary_tools_only.hosted_tools.clear();
+    assert!(
+        recipe_tokens(&compact).expect("hosted recipe")
+            > recipe_tokens(&ordinary_tools_only).expect("ordinary recipe")
+    );
+    assert_eq!(
+        compact
+            .context
+            .flatten_iter()
+            .filter(|item| matches!(item, ContextItem::UnknownProviderItem(_)))
+            .count(),
+        2
+    );
     // Input received during compaction must be on both sides, while a later
     // recipe refresh must not alter this dispatched operation's frozen recipe.
     append_byte_fit_text(&mut h, &cid, "retained arrival ".repeat(100));
@@ -135,7 +172,7 @@ fn standalone_compaction_accepts_canonical_opaque_provider_item() {
         .effectiveness
         .as_ref()
         .expect("same-snapshot estimates");
-    assert_eq!(estimate.estimator, "tau-codex-visible-v1");
+    assert_eq!(estimate.estimator, "tau-codex-visible-v2");
     assert_eq!(
         estimate.replacement_after,
         Some(tau_proto::TokenCount::new(5))

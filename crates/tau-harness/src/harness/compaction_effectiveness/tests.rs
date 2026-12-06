@@ -59,7 +59,7 @@ fn opaque_replacement_uses_versioned_normalization() {
         &[],
         &[ContextItem::Compaction(opaque)],
     );
-    assert_eq!(result.estimator, "tau-codex-visible-v1");
+    assert_eq!(result.estimator, "tau-codex-visible-v2");
     assert_eq!(result.replacement_after, Some(TokenCount::new(104)));
     assert_eq!(result.total_after, Some(TokenCount::new(114)));
     let reasoning = tau_proto::OpaqueProviderItem::from_raw_json(format!(
@@ -120,7 +120,7 @@ fn local_summary_counts_the_installed_user_replacement() {
         &[text(&"a".repeat(40))],
         replacement.items(),
     );
-    assert_eq!(result.estimator, "tau-chat-completions-visible-v1");
+    assert_eq!(result.estimator, "tau-chat-completions-visible-v2");
     assert_eq!(result.prefix_before, Some(TokenCount::new(124)));
     assert_eq!(result.total_before, Some(TokenCount::new(148)));
     assert_eq!(result.replacement_after, Some(TokenCount::new(14)));
@@ -168,4 +168,37 @@ fn unsupported_and_overflow_remain_unknown() {
         measure(Estimator::Codex, Some(0), &[], &[], &[]).total_before,
         Some(TokenCount::new(0))
     );
+}
+
+/// Count the requested action, not provider IDs, wrapper syntax, or unexamined
+/// extensions. In particular a familiar outer type is insufficient by itself.
+#[test]
+fn hosted_search_counts_only_understood_replay() {
+    let replay = |id: &str, action: serde_json::Value| {
+        ContextItem::UnknownProviderItem(OpaqueProviderItem::from_raw_json(
+            serde_json::json!({"type":"web_search_call", "id":id, "status":"completed", "action":action}).to_string()
+        ).expect("opaque search"))
+    };
+    let find =
+        serde_json::json!({"type":"find_in_page", "url":"https://example.org", "pattern":"abc"});
+    let small = replay("ws", find.clone());
+    let tokens = item_tokens(Estimator::Codex, &small).expect("known find action");
+    assert_eq!(
+        item_tokens(Estimator::Codex, &replay(&"x".repeat(2048), find.clone())),
+        Some(tokens)
+    );
+    let mut larger = find.clone();
+    larger["pattern"] = format!("abc{}", "x".repeat(400)).into();
+    assert_eq!(
+        item_tokens(Estimator::Codex, &replay("ws", larger)),
+        Some(tokens + 100)
+    );
+    assert_eq!(item_tokens(Estimator::ChatCompletions, &small), None);
+    for action in [
+        serde_json::json!({"type":"future"}),
+        serde_json::json!({"type":"search", "queries":[false]}),
+        serde_json::json!({"type":"search", "query":"x", "future_media":"..."}),
+    ] {
+        assert_eq!(item_tokens(Estimator::Codex, &replay("ws", action)), None);
+    }
 }

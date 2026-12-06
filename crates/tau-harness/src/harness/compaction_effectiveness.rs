@@ -22,6 +22,8 @@ use tau_proto::{
 
 use super::Harness;
 
+mod hosted_search;
+
 /// Approximate per-message/tool role and delimiter overhead.
 const ITEM_FRAMING: u64 = 4;
 
@@ -45,8 +47,8 @@ impl Estimator {
 
     fn id(self) -> &'static str {
         match self {
-            Self::Codex => "tau-codex-visible-v1",
-            Self::ChatCompletions => "tau-chat-completions-visible-v1",
+            Self::Codex => "tau-codex-visible-v2",
+            Self::ChatCompletions => "tau-chat-completions-visible-v2",
         }
     }
 }
@@ -110,10 +112,9 @@ impl Harness {
 ///
 /// Definitions remain declared during compaction. Local continuation
 /// instructions, output policy, cache IDs and operation controls do not
-/// contribute to this counterfactual ordinary input. Hosted tools are not yet
-/// audited.
+/// contribute to this counterfactual ordinary input.
 pub(super) fn recipe_tokens(prompt: &AgentPromptCreated) -> Option<u64> {
-    if prompt.tools_ref.is_some() || !prompt.hosted_tools.is_empty() {
+    if prompt.tools_ref.is_some() {
         return None;
     }
     let mut total = text_tokens(&prompt.system_prompt)?.checked_add(ITEM_FRAMING + 3)?;
@@ -135,6 +136,12 @@ pub(super) fn recipe_tokens(prompt: &AgentPromptCreated) -> Option<u64> {
             }
         }
         total = total.checked_add(bytes.div_ceil(4).checked_add(ITEM_FRAMING)?)?;
+    }
+    // Estimate the selected hosted declaration (name, access, context size and
+    // domain restrictions), not the cost of running a search.
+    for tool in &prompt.hosted_tools {
+        let tau_proto::HostedToolDefinition::WebSearch { .. } = tool;
+        total = total.checked_add(json_bytes(tool)?.div_ceil(4) + ITEM_FRAMING)?;
     }
     Some(total)
 }
@@ -242,6 +249,9 @@ fn item_tokens(estimator: Estimator, item: &ContextItem) -> Option<u64> {
             } else {
                 encoded.checked_mul(3)?.checked_div(4)?.saturating_sub(650)
             }
+        }
+        ContextItem::UnknownProviderItem(item) if matches!(estimator, Estimator::Codex) => {
+            hosted_search::call_bytes(item)?
         }
         ContextItem::LocalCompactionNarrative(_)
         | ContextItem::CompactionTrigger
