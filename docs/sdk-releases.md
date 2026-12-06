@@ -182,7 +182,7 @@ source. To keep that default in a Rust struct literal, add `section: None`.
 Older harnesses ignore the field. See [agent roles](agent-roles.md) for ordering
 and migration.
 
-### Source SDK 0.53.0 and skills 0.10.0 (protocol 29.10, unpublished)
+### SDK 0.53.0 and skills 0.10.0 (protocol 29.10)
 
 Before emitting `MessageMovedReported`, check the harness's Configure version
 with `ProtocolVersion::supports_message_moves`. Include the original message
@@ -190,6 +190,25 @@ reference and optional source and destination display labels. Bridges send no
 fallback report to older or unversioned hosts. The harness skips move events
 for older subscribers and interceptors. Older harnesses cannot replay journals
 that contain moves.
+
+We published all three SDK packages to crates.io on December 6, 2026 (UTC)
+from revision `552d786defef7782faed438e7c372bd300a83fe8`. Source review, standard
+SelfCI, the SDK prerelease check, and locked, verified publish dry runs passed.
+For each package, the unyanked registry entry and the downloaded archive
+matched the dry-run archive's checksum. The downloaded archives matched the
+dry-run archives byte for byte and identified that clean revision.
+
+| Package | Registry archive SHA-256 |
+| --- | --- |
+| `dpc-tau-proto` 0.53.0 | `0118feb0d4bb8b14be49ff31bfae81745cfefe18f414b3f5bee7ab7341d29ae7` |
+| `dpc-tau-client` 0.53.0 | `2727c4c166865468784310610992530baaafa97dbe3f80917c760f6f2036898e` |
+| `dpc-tau-skills` 0.10.0 | `7ff92c8f49e09ca64e8427af93f753f938395fc0ae66ec0147afeadbeb5424df` |
+
+Starting with an empty Cargo home, the registry-only consumer passed all 32
+tests on Rust 1.91. A mixed client/proto/skills consumer built from the
+registry without patches. In the Radicle publishing namespace, all three
+package-version tags point to the source revision. The release left trunk
+unchanged and did not publish or activate an application.
 
 ### Source SDK 0.52.0 and skills 0.9.0 (protocol 29.9, unpublished)
 
