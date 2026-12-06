@@ -1804,3 +1804,174 @@ fn cold_restore_classifies_legacy_extension_worker_without_creator_as_unavailabl
     );
     h.shutdown().expect("shutdown");
 }
+
+/// One captured turn is one occurrence even when an in-flight tool continuation
+/// opens the first writable cut. A provider cannot consume the first part
+/// alone.
+#[test]
+fn captured_turn_is_visible_together_at_idle_and_active_cuts() {
+    for active in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        connect_ready_configured_extension(
+            &mut h,
+            "capture",
+            "capture",
+            tau_proto::ClientKind::Tool,
+        );
+        let cid = ensure_test_user_agent(&mut h);
+        let id = durable_agent_id_for_conversation(&h, &cid);
+        if active {
+            submit_authenticated_ui_prompt(
+                &mut h,
+                id.clone(),
+                "prior work",
+                tau_proto::PromptMessageClass::User,
+            )
+            .expect("prior work");
+        }
+        let part = |body, voice| {
+            tau_proto::ContextMessage::builder(body)
+                .custom_attribute("voice", voice)
+                .expect("attribute")
+        };
+        let turn = tau_proto::CapturedTurn::new(
+            "old-reader-only".into(),
+            vec![part("first segment", "A"), part("second segment", "B")],
+        )
+        .expect("capture");
+        let content = tau_proto::InternalPromptContent::CapturedTurn(turn);
+        h.handle_extension_event(
+            "capture",
+            TestProtocolItem::Event(Event::ExtInternalPromptSubmitRequest(
+                tau_proto::ExtInternalPromptSubmitRequest {
+                    agent_id: id.clone(),
+                    ctx_id: Some("capture-id".into()),
+                    activation_kind: None,
+                    delivery_delay: Some(Duration::ZERO),
+                    content: content.clone(),
+                },
+            )),
+        )
+        .expect("submit");
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            1
+        );
+        if active {
+            let first = read_nth_prompt_created(&h, 0);
+            assert!(
+                !serde_json::to_string(&first.context)
+                    .expect("context")
+                    .contains("segment")
+            );
+            h.handle_provider_response_finished(provider_tool_response(
+                &first,
+                "capture-tool",
+                "unregistered_capture_tool",
+                CborValue::Map(Vec::new()),
+            ))
+            .expect("continue");
+        }
+        assert_eq!(
+            event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+            1 + usize::from(active)
+        );
+        let prompt = read_nth_prompt_created(&h, usize::from(active));
+        let texts = prompt
+            .context
+            .flatten_iter()
+            .filter_map(|item| match item {
+                ContextItem::Message(message) => Some(message),
+                _ => None,
+            })
+            .flat_map(|message| {
+                message
+                    .content
+                    .into_iter()
+                    .filter_map(move |part| match part {
+                        ContentPart::Text { text } => Some((message.role.clone(), text)),
+                        _ => None,
+                    })
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            !texts
+                .iter()
+                .any(|(_, text)| text.contains("old-reader-only"))
+        );
+        let captured = texts
+            .iter()
+            .filter(|(_, text)| text.contains("segment"))
+            .collect::<Vec<_>>();
+        let [(role, frame)] = captured.as_slice() else {
+            panic!("expected one captured frame: {captured:?}")
+        };
+        assert_eq!(*role, tau_proto::ContextRole::ToolData);
+        assert_eq!(
+            without_context_time(frame),
+            "<extension_output publisher=\"capture\">\n<message voice=\"A\">\nfirst segment\n</message>\n<message voice=\"B\">\nsecond segment\n</message>\n</extension_output>"
+        );
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(&id)
+            .expect("records");
+        assert_eq!(records.iter().filter(|r| matches!(&r.event, Event::AgentActivationQueued(q) if q.kind == tau_proto::ActivationKind::InternalPrompt)).count(), 1);
+        let facts = records
+            .iter()
+            .filter_map(|r| match &r.event {
+                Event::AgentPromptSubmitted(p) if p.ctx_id.as_deref() == Some("capture-id") => {
+                    Some(&r.event)
+                }
+                Event::AgentPromptSteered(p) if p.ctx_id.as_deref() == Some("capture-id") => {
+                    Some(&r.event)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [fact] = facts.as_slice() else {
+            panic!("expected a single capture fact")
+        };
+        let bytes = tau_proto::encode_message_to_vec(fact).expect("encode fact");
+        let (source, spans, retained) =
+            match tau_proto::decode_message_from_slice(&bytes).expect("replay fact") {
+                Event::AgentPromptSubmitted(p) => (
+                    p.submission_source,
+                    p.trusted_internal_spans,
+                    p.internal_content,
+                ),
+                Event::AgentPromptSteered(p) => (
+                    p.submission_source,
+                    p.trusted_internal_spans,
+                    p.internal_content,
+                ),
+                _ => unreachable!("selected canonical prompt"),
+            };
+        assert_eq!(
+            source,
+            tau_proto::PromptSubmissionSource::Extension {
+                name: crate::test_extension_name("capture"),
+                timer_fired: false
+            }
+        );
+        assert_eq!(
+            spans,
+            [tau_proto::TrustedInternalSpan {
+                authority: tau_proto::ContextAuthority::ToolData,
+                envelope: Some(tau_proto::SemanticEnvelope::ExtensionOutput),
+                start: 0,
+                end: u32::try_from(content.render().len()).expect("short capture")
+            }]
+        );
+        assert_eq!(retained, Some(content));
+        let cold = tau_core::AgentTree::try_from_events(id.clone(), &records).expect("cold replay");
+        assert_eq!(
+            &cold,
+            h.session_runtime
+                .agent_store
+                .agent(id.as_str())
+                .expect("live tree")
+        );
+    }
+}

@@ -1,15 +1,15 @@
 use std::fmt::Write as _;
 
-use tau_proto::{BlobKey, ContextMessage, ExtensionName, InternalPromptContent};
+use tau_proto::{BlobKey, ContextMessage, ExtensionName};
 
 /// Render compact and verbose headings, with the compact correlation ID
 /// separate when the heading carries diagnostics.
 pub(super) fn extension_headers(
     name: &ExtensionName,
-    content: Option<&InternalPromptContent>,
+    message: Option<&ContextMessage>,
 ) -> (String, String, Option<String>) {
     let name = tau_proto::visible_escape_metadata(name.as_str());
-    let Some((kind, id, metadata)) = observation(content) else {
+    let Some((kind, id, metadata)) = message.and_then(observation) else {
         let heading = format!("External `{name}` message");
         return (heading.clone(), heading, None);
     };
@@ -27,10 +27,7 @@ pub(super) fn extension_headers(
 
 /// Recognize Avatar's attributed observations independently of its configured
 /// extension alias. Use only a validated correlation ID and known diagnostics.
-fn observation(content: Option<&InternalPromptContent>) -> Option<(&'static str, &str, String)> {
-    let Some(InternalPromptContent::Data(message)) = content else {
-        return None;
-    };
+fn observation(message: &ContextMessage) -> Option<(&'static str, &str, String)> {
     let attr = |key| {
         message
             .custom_attributes()

@@ -899,6 +899,9 @@ transient runtime observations and never enter semantic replay. See
   resubmits it. `tau-ext-utils` uses explicit `timer` provenance. External user messages instead
   enter through bridge `message.delivered_reported` events and the resulting
   canonical `message.delivered` facts.
+  With protocol 29.9, one request can carry the ordered messages from a captured
+  conversational turn. The harness makes one ordinary internal activation
+  decision for the whole turn.
   See [`SPEC-internal-prompt-submit-requests`](../specs/SPEC-internal-prompt-submit-requests.md).
 - **`agent.start_request`** — An extension or harness-owned tool asks
   the harness to start a side/sub-agent conversation: instruction text,

@@ -128,7 +128,10 @@ impl EventRenderer {
         text: Option<&str>,
         content: Option<&tau_proto::InternalPromptContent>,
     ) -> bool {
-        if !message_class.is_internal()
+        if matches!(
+            content,
+            Some(tau_proto::InternalPromptContent::CapturedTurn(_))
+        ) || !message_class.is_internal()
             || !matches!(
                 submission_source,
                 tau_proto::PromptSubmissionSource::HarnessInternal

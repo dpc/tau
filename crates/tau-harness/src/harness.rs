@@ -3773,6 +3773,14 @@ impl Harness {
         request: &tau_proto::ExtInternalPromptSubmitRequest,
         received_at: Instant,
     ) -> Result<(), HarnessError> {
+        if matches!(
+            request.content,
+            tau_proto::InternalPromptContent::CapturedTurn(_)
+        ) && request.activation_kind == Some(tau_proto::InternalPromptActivationKind::Timer)
+        {
+            self.emit_info("extension prompt submit rejected: a captured turn cannot be a timer");
+            return Ok(());
+        }
         let agent_id = &request.agent_id;
         let Some(cid) = self
             .agent_runtime

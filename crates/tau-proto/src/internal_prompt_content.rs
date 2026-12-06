@@ -1,16 +1,17 @@
 //! Configured-extension content keeps instructions separate from supplied data.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
 
 /// Semantic content submitted by a configured extension, not a permission
 /// grant.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "content", rename_all = "snake_case")]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InternalPromptContent {
     /// Configured reminders and extension-authored operational instructions.
     Notice(crate::ContextNotice),
     /// External, observed, or quoted content without instruction authority.
     Data(crate::ContextMessage),
+    /// Successive participant messages from a single captured turn.
+    CapturedTurn(crate::CapturedTurn),
 }
 
 impl InternalPromptContent {
@@ -24,7 +25,7 @@ impl InternalPromptContent {
     pub const fn authority(&self) -> crate::ContextAuthority {
         match self {
             Self::Notice(_) => crate::ContextAuthority::System,
-            Self::Data(_) => crate::ContextAuthority::ToolData,
+            Self::Data(_) | Self::CapturedTurn(_) => crate::ContextAuthority::ToolData,
         }
     }
 
@@ -37,6 +38,12 @@ impl InternalPromptContent {
                 .expect("empty source attributes are valid"),
             Self::Data(message) if message.is_plain_text() => message.body().to_owned(),
             Self::Data(message) => message.render(),
+            Self::CapturedTurn(turn) => turn
+                .parts()
+                .iter()
+                .map(crate::ContextMessage::render)
+                .collect::<Vec<_>>()
+                .join("\n"),
         }
     }
 
@@ -46,6 +53,7 @@ impl InternalPromptContent {
         match self {
             Self::Notice(notice) => notice.body(),
             Self::Data(message) => message.body(),
+            Self::CapturedTurn(turn) => turn.unsplit().body(),
         }
     }
 }
@@ -64,3 +72,63 @@ impl<'a> InternalPromptBody<'a> {
         self.0
     }
 }
+
+/// Preserve the old Data tag and original content on both requests and facts.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Wire<N, M, P> {
+    Notice {
+        content: N,
+    },
+    Data {
+        content: M,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        captured_turn: Option<Parts<P>>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Parts<P> {
+    /// Ordered messages for this one occurrence.
+    parts: P,
+}
+
+impl Serialize for InternalPromptContent {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let wire = match self {
+            Self::Notice(content) => Wire::Notice { content },
+            Self::Data(content) => Wire::Data {
+                content,
+                captured_turn: None,
+            },
+            Self::CapturedTurn(turn) => Wire::Data {
+                content: turn.unsplit(),
+                captured_turn: Some(Parts {
+                    parts: turn.parts(),
+                }),
+            },
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for InternalPromptContent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::Notice { content } => Self::Notice(content),
+            Wire::Data {
+                content,
+                captured_turn: None,
+            } => Self::Data(content),
+            Wire::Data {
+                content,
+                captured_turn: Some(parts),
+            } => Self::CapturedTurn(
+                crate::CapturedTurn::new(content, parts.parts).map_err(de::Error::custom)?,
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

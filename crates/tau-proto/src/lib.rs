@@ -58,6 +58,7 @@ pub use provider_profile_epoch_report::ProviderProfileEpochReport;
 pub use provider_retry_plan::ProviderRetryPlan;
 mod compaction_recall_blob;
 pub use compaction_effectiveness::CompactionEffectiveness;
+mod captured_turn;
 mod context;
 mod context_visibility;
 mod diff;
@@ -124,6 +125,7 @@ pub use activity_lease::*;
 pub use blob::*;
 pub use bridge_receiver::*;
 pub use byte_count::ByteCount;
+pub use captured_turn::CapturedTurn;
 pub use ciborium::value::Value as CborValue;
 pub use compaction_recall_blob::{AgentCompactionArchiveReady, CompactionRecallBlob};
 pub use context::*;
@@ -189,7 +191,7 @@ pub use tool_validation::{
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 8);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 9);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

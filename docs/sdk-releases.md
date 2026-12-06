@@ -83,6 +83,29 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Source SDK 0.52.0 and skills 0.9.0 (protocol 29.9, unpublished)
+
+Pass `ClientHandle::submit_captured_turn_detached` the live Configure's
+`harness_protocol_version`, the target `agent_id`, one optional `ctx_id`,
+`delivery_delay`, the unsplit `ContextMessage`, and an ordered
+`Vec<ContextMessage>`. The caller splits the utterance and assigns per-part IDs.
+For the split form, provide 2–16 parts. The unsplit fallback and all parts must
+fit within 64 KiB combined, measured by `ContextMessage::content_bytes`
+including rich metadata.
+The call requires no permission declaration.
+
+For protocol major 29 with minor 9 or later, the SDK sends one transient internal
+prompt request with content
+`{kind: "data", content: <unsplit>, captured_turn: {parts: [...]}}`.
+For older or unversioned hosts, it chooses ordinary unsplit Data before sending.
+Detached success confirms local enqueue. Do not send a fallback after a delivery
+error or timeout.
+
+When rebuilding, add `CapturedTurn` to exhaustive matches on
+`InternalPromptContent`. Older binaries can read the fallback from new facts.
+The client and protocol packages pin to 0.52.0. If your extension uses
+`dpc-tau-skills`, update it alongside them.
+
 ### SDK 0.51.0 and skills 0.8.0 (protocol 29.8)
 
 Use `tau_proto::BlobHasher` to compute the upload key as you produce payload

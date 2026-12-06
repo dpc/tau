@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-client"
-version = "0.51.0"
+version = "0.52.0"
 dependencies = [
  "blake3",
  "ciborium",
@@ -1121,7 +1121,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-proto"
-version = "0.51.0"
+version = "0.52.0"
 dependencies = [
  "blake3",
  "ciborium",
@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-skills"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "blake3",
  "dpc-tau-proto",

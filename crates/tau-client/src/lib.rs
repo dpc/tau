@@ -24,6 +24,7 @@ mod blob_download;
 mod blob_media;
 mod blob_upload;
 mod bridge_receiver;
+mod captured_turn;
 mod packaged_guides;
 // Exercise the build helper in ordinary test binaries so coverage includes it.
 #[cfg(any(feature = "build", test))]

@@ -6892,20 +6892,29 @@ impl EventRenderer {
         };
         match submission_source {
             tau_proto::PromptSubmissionSource::Extension { name, .. } => {
-                let text = content
-                    .filter(|_| message_class.is_internal())
-                    .map(|content| content.ui_body().as_str())
-                    .unwrap_or(text);
-                let (compact, heading, compact_detail) =
-                    avatar_utterance::extension_headers(name, content);
-                let verbose = format!("{heading}:\n{text}");
-                self.print_external_message(
-                    "extension-prompt",
-                    compact,
-                    verbose,
-                    compact_detail,
-                    None,
-                );
+                let mut row = |message: Option<&tau_proto::ContextMessage>, text: &str| {
+                    let (compact, heading, compact_detail) =
+                        avatar_utterance::extension_headers(name, message);
+                    self.print_external_message(
+                        "extension-prompt",
+                        compact,
+                        format!("{heading}:\n{text}"),
+                        compact_detail,
+                        None,
+                    );
+                };
+                match content.filter(|_| message_class.is_internal()) {
+                    Some(tau_proto::InternalPromptContent::CapturedTurn(turn)) => {
+                        for part in turn.parts() {
+                            row(Some(part), part.body());
+                        }
+                    }
+                    Some(tau_proto::InternalPromptContent::Data(message)) => {
+                        row(Some(message), message.body())
+                    }
+                    Some(content) => row(None, content.body()),
+                    None => row(None, text),
+                }
                 true
             }
             tau_proto::PromptSubmissionSource::HarnessInternal

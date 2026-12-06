@@ -1071,6 +1071,9 @@ fn semantic_internal_content_renders_literal_bodies_live_and_replayed() {
                             );
                             assert!(live.contains("second line"), "{live}");
                         }
+                        tau_proto::InternalPromptContent::CapturedTurn(_) => {
+                            unreachable!("single-content fixture")
+                        }
                         tau_proto::InternalPromptContent::Data(_) => {
                             assert!(live.contains(content.body()), "{live}");
                         }
@@ -3246,4 +3249,64 @@ fn queued_prompt_does_not_replace_dispatched_same_text() {
         "queued prompt should not remove an earlier dispatched prompt with the same text, got: {:?}",
         vt.screen_text(80)
     );
+}
+
+#[test]
+fn captured_turn_rows_keep_each_body_voice_pitch_and_correlation() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = marker_test_renderer(handle.clone());
+    let part = |body, voice, pitch, id| {
+        tau_proto::ContextMessage::builder(body)
+            .custom_attribute("type", "utterance")
+            .expect("type")
+            .custom_attribute("utterance_id", id)
+            .expect("id")
+            .custom_attribute("voice", voice)
+            .expect("voice")
+            .custom_attribute("pitch_p50_hz", pitch)
+            .expect("pitch")
+    };
+    let turn = tau_proto::CapturedTurn::new(
+        "unsplit fallback".into(),
+        vec![
+            part("First body", "A", "108", "01234567"),
+            part("Second body", "B", "191", "89abcdef"),
+        ],
+    )
+    .expect("turn");
+    renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+        internal_content: Some(tau_proto::InternalPromptContent::CapturedTurn(turn)),
+        delayed: false,
+        self_compaction_terminal: None,
+        inference_activation: true,
+        submission_source: tau_proto::PromptSubmissionSource::Extension {
+            name: tau_proto::ExtensionName::parse("room").expect("extension"),
+            timer_fired: false,
+        },
+        agent_id: agent_id("engineer_abc12345"),
+        text: "model framing".into(),
+        trusted_internal_spans: vec![],
+        message_class: tau_proto::PromptMessageClass::Internal,
+        internal_kind: None,
+        ctx_id: Some("timer:literal:3".into()),
+    }));
+    for verbose in [true, false] {
+        sync(&handle);
+        let view = visible_lines(&vt, 100).join("\n");
+        assert_eq!(
+            view.matches("External `room` transcript").count(),
+            2,
+            "{view}"
+        );
+        let (_, second) = view.split_once("voice=A p50=108Hz").expect("first");
+        assert!(second.contains("voice=B p50=191Hz"));
+        for id in ["01234567", "89abcdef"] {
+            assert_eq!(view.matches(id).count(), 1);
+        }
+        for body in ["First body", "Second body"] {
+            assert_eq!(view.contains(body), verbose);
+        }
+        assert!(!view.contains("unsplit fallback"));
+        renderer.toggle_verbose_mode();
+    }
 }

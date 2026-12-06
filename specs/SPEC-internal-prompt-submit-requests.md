@@ -70,6 +70,18 @@ declaration. Its typed provenance also classifies the harness-authored
 extension activation barrier and execute only after the source reaches Ready
 and earlier ordered activation work settles.
 
+## Captured conversational turn
+
+A configured extension can submit the ordered participant messages from one
+captured conversational turn as Data. The harness queues the turn as one entry
+and makes one scheduling decision for it. At the first eligible cut for idle
+dispatch or active continuation, the harness puts the parts in model context as
+ordered, separate `message` envelopes within one authenticated `extension_output`.
+It omits the fallback utterance from model context. The CLI displays one row per
+part, preserving attribution and the original message bodies. Submitted and
+steered facts preserve the part boundaries through replay. Timer provenance is
+invalid on captured turns.
+
 ## Delivery advice
 
 Optional `delivery_delay` is measured from receipt of the complete decoded frame,

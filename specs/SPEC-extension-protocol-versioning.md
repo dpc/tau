@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.9 adds optional captured-turn parts to internal Data prompts.
+Earlier readers see the original unsplit Data.
+See [SPEC-internal-prompt-submit-requests](SPEC-internal-prompt-submit-requests.md).
+
 Protocol 29.8 uses the streaming `MetadataV2` identity for new blob uploads.
 The harness and SDK still verify existing blobs and receipts under their stored
 schemes. Older peers cannot upload to 29.8 using `MetadataV1` or decode
