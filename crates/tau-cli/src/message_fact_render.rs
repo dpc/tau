@@ -19,6 +19,8 @@ enum UiMessageFact<'a> {
     Edited(&'a tau_proto::MessageEdited),
     /// Deleted referenced message.
     Deleted(&'a tau_proto::MessageDeleted),
+    /// Moved referenced message.
+    Moved(&'a tau_proto::MessageMoved),
     /// Reaction added to a referenced message.
     ReactionAdded(&'a tau_proto::MessageReactionAdded),
     /// Reaction removed from a referenced message.
@@ -28,12 +30,13 @@ enum UiMessageFact<'a> {
 }
 
 impl<'a> UiMessageFact<'a> {
-    /// Borrow a typed view from any of the six message event variants.
+    /// Borrow a typed view from any of the canonical message event variants.
     fn from_event(event: &'a Event) -> Option<Self> {
         match event {
             Event::MessageDelivered(fact) => Some(Self::Delivered(fact)),
             Event::MessageEdited(fact) => Some(Self::Edited(fact)),
             Event::MessageDeleted(fact) => Some(Self::Deleted(fact)),
+            Event::MessageMoved(fact) => Some(Self::Moved(fact)),
             Event::MessageReactionAdded(fact) => Some(Self::ReactionAdded(fact)),
             Event::MessageReactionRemoved(fact) => Some(Self::ReactionRemoved(fact)),
             Event::MessageSent(fact) => Some(Self::Sent(fact)),
@@ -47,6 +50,7 @@ impl<'a> UiMessageFact<'a> {
             Self::Delivered(_) => "message.delivered",
             Self::Edited(_) => "message.edited",
             Self::Deleted(_) => "message.deleted",
+            Self::Moved(_) => "message.moved",
             Self::ReactionAdded(_) => "message.reaction_added",
             Self::ReactionRemoved(_) => "message.reaction_removed",
             Self::Sent(_) => "message.sent",
@@ -59,6 +63,7 @@ impl<'a> UiMessageFact<'a> {
             Self::Delivered(_) => "message",
             Self::Edited(_) => "message edited",
             Self::Deleted(_) => "message deleted",
+            Self::Moved(_) => "message moved",
             Self::ReactionAdded(_) => "reaction added",
             Self::ReactionRemoved(_) => "reaction removed",
             Self::Sent(_) => "message sent",
@@ -71,6 +76,7 @@ impl<'a> UiMessageFact<'a> {
             Self::Delivered(fact) => &fact.publisher_extension_id,
             Self::Edited(fact) => &fact.publisher_extension_id,
             Self::Deleted(fact) => &fact.publisher_extension_id,
+            Self::Moved(fact) => &fact.publisher_extension_id,
             Self::ReactionAdded(fact) => &fact.publisher_extension_id,
             Self::ReactionRemoved(fact) => &fact.publisher_extension_id,
             Self::Sent(fact) => &fact.publisher_extension_id,
@@ -83,6 +89,7 @@ impl<'a> UiMessageFact<'a> {
             Self::Delivered(fact) => &fact.agent_id,
             Self::Edited(fact) => &fact.agent_id,
             Self::Deleted(fact) => &fact.agent_id,
+            Self::Moved(fact) => &fact.agent_id,
             Self::ReactionAdded(fact) => &fact.agent_id,
             Self::ReactionRemoved(fact) => &fact.agent_id,
             Self::Sent(fact) => &fact.agent_id,
@@ -94,6 +101,7 @@ impl<'a> UiMessageFact<'a> {
         match self {
             Self::Edited(fact) => Some(&fact.target),
             Self::Deleted(fact) => Some(&fact.target),
+            Self::Moved(fact) => Some(&fact.target),
             Self::ReactionAdded(fact) => Some(&fact.target),
             Self::ReactionRemoved(fact) => Some(&fact.target),
             Self::Delivered(_) | Self::Sent(_) => None,
@@ -106,6 +114,7 @@ impl<'a> UiMessageFact<'a> {
             Self::Delivered(fact) => Some(("from", &fact.sender)),
             Self::Edited(fact) => fact.actor.as_ref().map(|party| ("by", party)),
             Self::Deleted(fact) => fact.actor.as_ref().map(|party| ("by", party)),
+            Self::Moved(_) => None,
             Self::ReactionAdded(fact) => fact.actor.as_ref().map(|party| ("by", party)),
             Self::ReactionRemoved(fact) => fact.actor.as_ref().map(|party| ("by", party)),
             Self::Sent(fact) => fact.recipient.as_ref().map(|party| ("to", party)),
@@ -118,6 +127,7 @@ impl<'a> UiMessageFact<'a> {
             Self::Delivered(fact) => fact.conversation.as_ref(),
             Self::Edited(fact) => fact.conversation.as_ref(),
             Self::Deleted(fact) => fact.conversation.as_ref(),
+            Self::Moved(_) => None,
             Self::ReactionAdded(fact) => fact.conversation.as_ref(),
             Self::ReactionRemoved(fact) => fact.conversation.as_ref(),
             Self::Sent(fact) => fact.conversation.as_ref(),
@@ -129,7 +139,11 @@ impl<'a> UiMessageFact<'a> {
         match self {
             Self::ReactionAdded(fact) => Some(&fact.reaction),
             Self::ReactionRemoved(fact) => Some(&fact.reaction),
-            Self::Delivered(_) | Self::Edited(_) | Self::Deleted(_) | Self::Sent(_) => None,
+            Self::Delivered(_)
+            | Self::Edited(_)
+            | Self::Moved(_)
+            | Self::Deleted(_)
+            | Self::Sent(_) => None,
         }
     }
 
@@ -139,7 +153,10 @@ impl<'a> UiMessageFact<'a> {
             Self::Delivered(fact) => Some(fact.transcript_text()),
             Self::Edited(fact) => Some(&fact.text),
             Self::Sent(fact) => Some(&fact.text),
-            Self::Deleted(_) | Self::ReactionAdded(_) | Self::ReactionRemoved(_) => None,
+            Self::Moved(_)
+            | Self::Deleted(_)
+            | Self::ReactionAdded(_)
+            | Self::ReactionRemoved(_) => None,
         }
     }
 }
@@ -234,6 +251,21 @@ pub(super) fn render(
             push_context_value(&mut output, name);
         } else {
             push_compact_context_value(&mut output, name);
+        }
+    }
+    if let UiMessageFact::Moved(fact) = &view {
+        for (prefix, label) in [
+            (" from ", fact.source.as_deref()),
+            (" to ", fact.destination.as_deref()),
+        ] {
+            if let Some(label) = label {
+                output.push_str(prefix);
+                if verbose {
+                    push_context_value(&mut output, label);
+                } else {
+                    push_compact_context_value(&mut output, label);
+                }
+            }
         }
     }
     if !has_party

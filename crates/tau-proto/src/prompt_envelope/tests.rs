@@ -252,6 +252,8 @@ fn registered_families_have_unique_complete_lexical_contracts() {
                 "recipient_ref",
                 "recipient_display",
                 "conversation",
+                "source",
+                "target",
                 "reaction",
                 "mentions",
                 "reply_relation",

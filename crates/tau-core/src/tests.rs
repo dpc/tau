@@ -86,7 +86,7 @@ fn delivered_message_fact(agent_id: &str, message_id: &str) -> Event {
     ))
 }
 
-/// Construct all six message fact variants, including unresolved references.
+/// Construct all message fact variants, including unresolved references.
 fn all_message_facts(agent_id: &str) -> Vec<Event> {
     let publisher = tau_proto::MessagePublisherId::parse("bridge-main")
         .expect("canonical publisher id must satisfy the identifier grammar");
@@ -111,6 +111,13 @@ fn all_message_facts(agent_id: &str) -> Vec<Event> {
             target.clone(),
             None,
             None,
+        )),
+        Event::MessageMoved(tau_proto::MessageMoved::new(
+            publisher.clone(),
+            agent.clone(),
+            target.clone(),
+            Some("old".into()),
+            Some("new".into()),
         )),
         Event::MessageReactionAdded(MessageReactionAdded::new(
             publisher.clone(),

@@ -83,6 +83,15 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Source SDK 0.53.0 and skills 0.10.0 (protocol 29.10, unpublished)
+
+Before emitting `MessageMovedReported`, check the harness's Configure version
+with `ProtocolVersion::supports_message_moves`. Include the original message
+reference and optional source and destination display labels. Bridges send no
+fallback report to older or unversioned hosts. The harness skips move events
+for older subscribers and interceptors. Older harnesses cannot replay journals
+that contain moves.
+
 ### Source SDK 0.52.0 and skills 0.9.0 (protocol 29.9, unpublished)
 
 Pass `ClientHandle::submit_captured_turn_detached` the live Configure's

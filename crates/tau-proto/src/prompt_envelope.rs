@@ -695,6 +695,8 @@ pub const MESSAGE_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayloa
         "recipient_ref",
         "recipient_display",
         "conversation",
+        "source",
+        "target",
         "reaction",
         "mentions",
         "reply_relation",

@@ -154,6 +154,7 @@ fn live_facts(frames: &Arc<Mutex<Vec<RoutedFrame>>>) -> Vec<Event> {
                     delivery.event(),
                     Event::MessageDelivered(_)
                         | Event::MessageEdited(_)
+                        | Event::MessageMoved(_)
                         | Event::MessageDeleted(_)
                         | Event::AgentMetadataSet(_)
                         | Event::AgentMetadataUnset(_)
@@ -325,7 +326,7 @@ fn retired_reload_adopts_the_writer_only_after_membership_commits() {
     h.shutdown().expect("shutdown");
 }
 
-fn message_facts(agent: &AgentId) -> [Event; 3] {
+fn message_facts(agent: &AgentId) -> [Event; 4] {
     let publisher = MessagePublisherId::parse("retirement-bridge").expect("publisher id");
     let target = MessageAgentTarget::new(agent.as_str());
     let message_id = MessageFactId::new("late-message");
@@ -355,6 +356,13 @@ fn message_facts(agent: &AgentId) -> [Event; 3] {
             None,
             "late edit",
         )),
+        Event::MessageMoved(tau_proto::MessageMoved::new(
+            publisher.clone(),
+            target.clone(),
+            reference.clone(),
+            Some("old".into()),
+            Some("new".into()),
+        )),
         Event::MessageDeleted(MessageDeleted::new(
             publisher, target, reference, None, None,
         )),
@@ -378,8 +386,24 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
             EventSelector::Exact(tau_proto::EventName::MESSAGE_DELIVERED),
             EventSelector::Exact(tau_proto::EventName::MESSAGE_EDITED),
             EventSelector::Exact(tau_proto::EventName::MESSAGE_DELETED),
+            EventSelector::Exact(tau_proto::EventName::MESSAGE_MOVED),
         ],
     );
+    h.runtime_io.bus.set_protocol_version(
+        &crate::test_connection_id("observer"),
+        tau_proto::PROTOCOL_VERSION,
+    );
+    let older = connect_test_tool(&mut h, "older-observer");
+    let older_id = crate::test_connection_id("older-observer");
+    h.runtime_io
+        .bus
+        .set_protocol_version(&older_id, tau_proto::ProtocolVersion::new(29, 9));
+    h.complete_subscription(
+        &older_id,
+        vec![],
+        vec![EventSelector::Prefix("message.".into())],
+    )
+    .expect("subscribe older decoder");
     let _interceptor = intercept(
         &mut h,
         vec![EventSelector::Exact(
@@ -454,6 +478,9 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
             Event::MessageEdited(fact) => {
                 Event::MessageEditedReported(fact.with_publisher(publisher))
             }
+            Event::MessageMoved(fact) => {
+                Event::MessageMovedReported(fact.with_publisher(publisher))
+            }
             Event::MessageDeleted(fact) => {
                 Event::MessageDeletedReported(fact.with_publisher(publisher))
             }
@@ -469,6 +496,17 @@ fn committed_unload_closes_only_target_and_late_messages_replay_cold() {
     await_cold_storage(&mut h, &agent);
     assert_eq!(descriptor_counts(&dir), (0, 0));
     assert_eq!(live_facts(&observer), facts);
+    let older_frames = older.lock().expect("older decoder");
+    assert!(
+        older_frames
+            .iter()
+            .any(|r| matches!(peel_inner_event(&r.frame), Some(Event::MessageDeleted(_))))
+    );
+    assert!(!older_frames.iter().any(|r| matches!(
+        peel_inner_event(&r.frame),
+        Some(Event::MessageMoved(_) | Event::MessageMovedReported(_))
+    )));
+    drop(older_frames);
     await_durability(&h);
     let replay = AgentStore::open_lazy(h.session_runtime.agent_store.agents_dir())
         .expect("independent cold reader")

@@ -287,6 +287,11 @@ impl EventName {
     /// Extension report offering an external message deletion.
     pub const MESSAGE_DELETED_REPORTED: Self =
         Self::from_static(EventCategory::Message, "deleted_reported");
+    /// Canonical external message move published by the harness.
+    pub const MESSAGE_MOVED: Self = Self::from_static(EventCategory::Message, "moved");
+    /// Extension report offering an external message move.
+    pub const MESSAGE_MOVED_REPORTED: Self =
+        Self::from_static(EventCategory::Message, "moved_reported");
     /// Canonical external reaction addition published by the harness.
     pub const MESSAGE_REACTION_ADDED: Self =
         Self::from_static(EventCategory::Message, "reaction_added");

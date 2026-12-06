@@ -1174,6 +1174,16 @@ fn message_projection_charge(event: &Event) -> usize {
             None,
             None,
         ),
+        Event::MessageMoved(value) => (
+            value.publisher_extension_id.as_str(),
+            value.agent_id.as_str(),
+            None,
+            Some(&value.target),
+            None,
+            None,
+            None,
+            None,
+        ),
         Event::MessageReactionAdded(value) => (
             value.publisher_extension_id.as_str(),
             value.agent_id.as_str(),
@@ -1262,6 +1272,11 @@ fn message_projection_charge(event: &Event) -> usize {
         charge = charge.saturating_add(new_vec::<u8>(escaped).saturating_mul(6));
     };
     attribute(publisher);
+    if let Event::MessageMoved(fact) = event {
+        for (_, label) in fact.labels() {
+            attribute(label);
+        }
+    }
     if let Some(id) = message_id {
         attribute(id);
     }

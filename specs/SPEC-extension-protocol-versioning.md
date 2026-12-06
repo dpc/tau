@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.10 adds `message.moved_reported` and durable `message.moved`. Bridges
+check the live Configure version before emitting the report. The harness skips
+both variants for subscribers and interceptors that cannot decode them.
+Existing journals need no migration. Older harnesses cannot replay journals
+that contain a move. See
+[SPEC-external-message-reports-and-facts](SPEC-external-message-reports-and-facts.md).
+
 Protocol 29.9 adds optional captured-turn parts to internal Data prompts.
 Earlier readers see the original unsplit Data.
 See [SPEC-internal-prompt-submit-requests](SPEC-internal-prompt-submit-requests.md).

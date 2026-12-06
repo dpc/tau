@@ -1195,6 +1195,7 @@ const MUST_PASS_BY_DEFAULT: &[EventName] = &[
     EventName::MESSAGE_DELIVERED,
     EventName::MESSAGE_EDITED,
     EventName::MESSAGE_DELETED,
+    EventName::MESSAGE_MOVED,
     EventName::MESSAGE_REACTION_ADDED,
     EventName::MESSAGE_REACTION_REMOVED,
     EventName::MESSAGE_SENT,
@@ -1365,6 +1366,7 @@ pub(super) fn immutable_protected_fact_was_modified(original: &Event, replacemen
             | Event::MessageDelivered(_)
             | Event::MessageEdited(_)
             | Event::MessageDeleted(_)
+            | Event::MessageMoved(_)
             | Event::MessageReactionAdded(_)
             | Event::MessageReactionRemoved(_)
             | Event::MessageSent(_)

@@ -1384,6 +1384,7 @@ impl Harness {
             Event::MessageDeliveredReported(_)
                 | Event::MessageEditedReported(_)
                 | Event::MessageDeletedReported(_)
+                | Event::MessageMovedReported(_)
                 | Event::MessageReactionAddedReported(_)
                 | Event::MessageReactionRemovedReported(_)
                 | Event::MessageSentReported(_)

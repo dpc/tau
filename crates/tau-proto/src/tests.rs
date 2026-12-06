@@ -1886,6 +1886,19 @@ fn representative_events() -> Vec<Event> {
             conversation: None,
             extension_data: MessageExtensionData::default(),
         }),
+        Event::MessageMoved(MessageMoved {
+            delivery_delay: None,
+            publisher_extension_id: crate::MessagePublisherId::parse("bridge-main")
+                .expect("canonical publisher id must satisfy the identifier grammar"),
+            agent_id: MessageAgentTarget::new("agent"),
+            target: MessageFactRef {
+                publisher_extension_id: RawMessagePublisherId::new("other-bridge"),
+                message_id: MessageFactId::new("future"),
+            },
+            source: Some("old".to_owned()),
+            destination: Some("new".to_owned()),
+            extension_data: MessageExtensionData::default(),
+        }),
         Event::MessageReactionAdded(MessageReactionAdded {
             delivery_delay: None,
             publisher_extension_id: crate::MessagePublisherId::parse("bridge-main")
@@ -2877,6 +2890,9 @@ fn representative_events() -> Vec<Event> {
             Event::MessageDeleted(value) => Some(Event::MessageDeletedReported(
                 value.with_publisher(RawMessagePublisherId::new("raw-claim")),
             )),
+            Event::MessageMoved(value) => Some(Event::MessageMovedReported(
+                value.with_publisher(RawMessagePublisherId::new("raw-claim")),
+            )),
             Event::MessageReactionAdded(value) => Some(Event::MessageReactionAddedReported(
                 value.with_publisher(RawMessagePublisherId::new("raw-claim")),
             )),
@@ -3214,7 +3230,7 @@ fn representative_output_messages() -> Vec<HarnessOutputMessage> {
     ]
 }
 
-/// All six message facts remain distinct durable events, preserve universal and
+/// All message facts remain distinct durable events, preserve universal and
 /// opaque fields through both codecs, and require explicit opaque data on wire.
 #[test]
 fn message_fact_events_have_distinct_required_v11_wire_shapes() {
@@ -3222,7 +3238,7 @@ fn message_fact_events_have_distinct_required_v11_wire_shapes() {
         .into_iter()
         .filter(|event| event.message_agent_target().is_some())
         .collect::<Vec<_>>();
-    assert_eq!(facts.len(), 6);
+    assert_eq!(facts.len(), 7);
     for fact in facts {
         assert!(fact.defaults_to_persist());
         let json = serde_json::to_value(&fact).expect("serialize fact to JSON");
@@ -3295,6 +3311,7 @@ fn message_reports_are_transient_and_convert_to_canonical_facts() {
             Event::MessageDeleted(value) => {
                 Event::MessageDeletedReported(value.with_publisher(raw()))
             }
+            Event::MessageMoved(value) => Event::MessageMovedReported(value.with_publisher(raw())),
             Event::MessageReactionAdded(value) => {
                 Event::MessageReactionAddedReported(value.with_publisher(raw()))
             }
@@ -3310,7 +3327,7 @@ fn message_reports_are_transient_and_convert_to_canonical_facts() {
         .into_iter()
         .filter(|event| event.message_agent_target().is_some())
         .collect::<Vec<_>>();
-    assert_eq!(canonical.len(), 6);
+    assert_eq!(canonical.len(), 7);
     for fact in canonical {
         let report = reported(fact.clone(), "bridge-main");
         assert!(report.is_message_report());
@@ -3681,6 +3698,8 @@ fn expected_first_party_event_names() -> std::collections::BTreeSet<String> {
         "harness.verbosities_available",
         "message.deleted",
         "message.deleted_reported",
+        "message.moved",
+        "message.moved_reported",
         "message.delivered",
         "message.delivered_reported",
         "message.edited",

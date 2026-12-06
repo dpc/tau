@@ -26,11 +26,11 @@ use crate::{
     ExtensionInstanceId, ExtensionName, ExtensionSessionDiscoverySnapshotDeclared,
     HarnessAgentContextInitialized, HarnessProviderQuotaChanged, HarnessSessionSkillsAvailable,
     InterSessionNotice, InternalPromptKind, MessageDeleted, MessageDelivered, MessageEdited,
-    MessagePhase, MessageReactionAdded, MessageReactionRemoved, MessageSent, ModelId, ModelTag,
-    ObservationId, PromptContext, PromptFragment, PromptSubmissionSource, ProviderCacheRefreshId,
-    ProviderQuotaClear, ProviderQuotaPatch, ProviderQuotaReplace, ProviderTokenUsage,
-    ReasoningTextKind, SessionId, ToolCallId, ToolCallRef, ToolDefinition, ToolGroupName, ToolName,
-    ToolTag,
+    MessageMoved, MessagePhase, MessageReactionAdded, MessageReactionRemoved, MessageSent, ModelId,
+    ModelTag, ObservationId, PromptContext, PromptFragment, PromptSubmissionSource,
+    ProviderCacheRefreshId, ProviderQuotaClear, ProviderQuotaPatch, ProviderQuotaReplace,
+    ProviderTokenUsage, ReasoningTextKind, SessionId, ToolCallId, ToolCallRef, ToolDefinition,
+    ToolGroupName, ToolName, ToolTag,
 };
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -7624,6 +7624,8 @@ pub enum Event {
     MessageEdited(MessageEdited),
     #[serde(rename = "message.deleted")]
     MessageDeleted(MessageDeleted),
+    #[serde(rename = "message.moved")]
+    MessageMoved(MessageMoved),
     #[serde(rename = "message.reaction_added")]
     MessageReactionAdded(MessageReactionAdded),
     #[serde(rename = "message.reaction_removed")]
@@ -7638,6 +7640,8 @@ pub enum Event {
     MessageEditedReported(MessageEdited<crate::RawMessagePublisherId>),
     #[serde(rename = "message.deleted_reported")]
     MessageDeletedReported(MessageDeleted<crate::RawMessagePublisherId>),
+    #[serde(rename = "message.moved_reported")]
+    MessageMovedReported(MessageMoved<crate::RawMessagePublisherId>),
     #[serde(rename = "message.reaction_added_reported")]
     MessageReactionAddedReported(MessageReactionAdded<crate::RawMessagePublisherId>),
     #[serde(rename = "message.reaction_removed_reported")]
@@ -8023,6 +8027,11 @@ impl Event {
             {
                 Some(Self::MessageDeleted(report.with_publisher(publisher)))
             }
+            Self::MessageMovedReported(report)
+                if report.publisher_extension_id.as_str() == publisher.as_str() =>
+            {
+                Some(Self::MessageMoved(report.with_publisher(publisher)))
+            }
             Self::MessageReactionAddedReported(report)
                 if report.publisher_extension_id.as_str() == publisher.as_str() =>
             {
@@ -8052,6 +8061,7 @@ impl Event {
             Self::MessageDeliveredReported(_)
                 | Self::MessageEditedReported(_)
                 | Self::MessageDeletedReported(_)
+                | Self::MessageMovedReported(_)
                 | Self::MessageReactionAddedReported(_)
                 | Self::MessageReactionRemovedReported(_)
                 | Self::MessageSentReported(_)
@@ -8066,6 +8076,7 @@ impl Event {
             Self::MessageDelivered(fact) => fact.delivery_delay,
             Self::MessageEdited(fact) => fact.delivery_delay,
             Self::MessageDeleted(fact) => fact.delivery_delay,
+            Self::MessageMoved(fact) => fact.delivery_delay,
             Self::MessageReactionAdded(fact) => fact.delivery_delay,
             Self::MessageReactionRemoved(fact) => fact.delivery_delay,
             _ => None,
@@ -8079,6 +8090,7 @@ impl Event {
             Self::MessageDelivered(fact) => Some(&fact.agent_id),
             Self::MessageEdited(fact) => Some(&fact.agent_id),
             Self::MessageDeleted(fact) => Some(&fact.agent_id),
+            Self::MessageMoved(fact) => Some(&fact.agent_id),
             Self::MessageReactionAdded(fact) => Some(&fact.agent_id),
             Self::MessageReactionRemoved(fact) => Some(&fact.agent_id),
             Self::MessageSent(fact) => Some(&fact.agent_id),
@@ -8095,6 +8107,7 @@ impl Event {
             Self::MessageDelivered(fact) => &mut fact.publisher_extension_id,
             Self::MessageEdited(fact) => &mut fact.publisher_extension_id,
             Self::MessageDeleted(fact) => &mut fact.publisher_extension_id,
+            Self::MessageMoved(fact) => &mut fact.publisher_extension_id,
             Self::MessageReactionAdded(fact) => &mut fact.publisher_extension_id,
             Self::MessageReactionRemoved(fact) => &mut fact.publisher_extension_id,
             Self::MessageSent(fact) => &mut fact.publisher_extension_id,
@@ -8197,7 +8210,9 @@ impl Event {
             Self::MessageEdited(_) => EventName::MESSAGE_EDITED,
             Self::MessageEditedReported(_) => EventName::MESSAGE_EDITED_REPORTED,
             Self::MessageDeleted(_) => EventName::MESSAGE_DELETED,
+            Self::MessageMoved(_) => EventName::MESSAGE_MOVED,
             Self::MessageDeletedReported(_) => EventName::MESSAGE_DELETED_REPORTED,
+            Self::MessageMovedReported(_) => EventName::MESSAGE_MOVED_REPORTED,
             Self::MessageReactionAdded(_) => EventName::MESSAGE_REACTION_ADDED,
             Self::MessageReactionAddedReported(_) => EventName::MESSAGE_REACTION_ADDED_REPORTED,
             Self::MessageReactionRemoved(_) => EventName::MESSAGE_REACTION_REMOVED,
@@ -8494,6 +8509,7 @@ impl Event {
                 | Self::MessageDeliveredReported(_)
                 | Self::MessageEditedReported(_)
                 | Self::MessageDeletedReported(_)
+                | Self::MessageMovedReported(_)
                 | Self::MessageReactionAddedReported(_)
                 | Self::MessageReactionRemovedReported(_)
                 | Self::MessageSentReported(_)

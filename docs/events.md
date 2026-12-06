@@ -26,7 +26,7 @@ content even when provider presentation suppresses a repeat. See
 [SPEC-external-message-reports-and-facts](../specs/SPEC-external-message-reports-and-facts.md).
 
 Message bridges publish transient `message.delivered_reported`,
-`message.edited_reported`, `message.deleted_reported`,
+`message.edited_reported`, `message.deleted_reported`, `message.moved_reported`,
 `message.reaction_added_reported`, `message.reaction_removed_reported`, and
 `message.sent_reported` events through ordinary `emit`. These reports use normal
 interception and live broadcast. A downstream harness consumer replaces the
@@ -37,7 +37,7 @@ service.
 
 Each fact carries a claimed Tau agent target, small universal typed fields, and
 bounded opaque `extension_data`. Delivered and sent facts establish
-publisher-scoped message IDs; edit, delete, and reaction facts carry opaque
+publisher-scoped message IDs; edits, deletions, moves, and reactions carry opaque
 references to a base fact. Generic consumers do not resolve those references or
 interpret extension data. Transport authentication, admission, deduplication,
 native routing, reply authority, and send/retry policy remain extension-local.

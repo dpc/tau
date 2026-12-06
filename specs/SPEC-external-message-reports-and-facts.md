@@ -20,13 +20,13 @@ For changes to this report-to-fact contract, follow the approval requirements in
 The underlying publication contract is specified by
 [SPEC-peer-event-publication](SPEC-peer-event-publication.md).
 
-By default, message bridges publish six transient report event types through ordinary
+Message bridges publish seven transient report types by default through ordinary
 `Emit`: `message.delivered_reported`, `message.edited_reported`,
-`message.deleted_reported`, `message.reaction_added_reported`,
+`message.deleted_reported`, `message.moved_reported`, `message.reaction_added_reported`,
 `message.reaction_removed_reported`, and `message.sent_reported`. The harness
 consumes each committed report and publishes the corresponding immutable
 canonical event:
-`message.delivered`, `message.edited`, `message.deleted`,
+`message.delivered`, `message.edited`, `message.deleted`, `message.moved`,
 `message.reaction_added`, `message.reaction_removed`, and `message.sent`. Each
 has small universal typed fields, a harness-stamped stable publisher extension
 ID, and bounded opaque `extension_data`.
@@ -135,7 +135,7 @@ name, with no operation enum or envelope wrapper. Each report/canonical pair
 shares one payload shape. Reports carry a lossless raw top-level publisher
 claim; canonical facts carry the harness-stamped validated publisher identity.
 Delivered and sent facts identify a publisher-scoped base message. Edit,
-delete, and reaction facts instead carry a publisher/message reference. All
+delete, move, and reaction facts instead carry a publisher/message reference. All
 facts also carry a raw agent target, bounded extension-private CBOR data, and
 the operation-specific party, conversation, text, or reaction fields.
 
@@ -145,6 +145,15 @@ representation so accidental omission is visible in conformance fixtures.
 The publishing extension may interpret its own value on live delivery/replay;
 generic harness, model, and UI consumers do not, and other subscribers may
 ignore it.
+
+A move references the original post. The bridge verifies that the post belongs
+to the agent and that at least one endpoint currently allows the agent to read
+or post.
+The move renders as a bodyless `message` envelope with `event="moved"`. The
+optional source and destination labels appear as `source` and `target`. If the
+bridge admits the move, both known labels may appear even if the agent has
+access to only one endpoint. Labels convey no message content or tool
+authority. A deletion alone does not establish a move or its destination.
 
 ### Field semantics
 
@@ -297,8 +306,8 @@ transport.
 6. Restore delivers the same canonical record with ordinary replay metadata.
    Reports do not replay.
 
-The six canonical event types are intrinsically durable. The harness, not peer
-`Emit` metadata, chooses durability when publishing them.
+The seven canonical event types are intrinsically durable. The harness chooses
+durability when publishing them regardless of peer `Emit` metadata.
 
 A parsed target is known when it is in the current session membership, has a
 live agent route, or `AgentStore::agent_is_known_for_routing` validates a loaded
@@ -384,9 +393,9 @@ future-deadline facts at the existing selected-branch materialization cut.
 
 The harness is an ordinary post-commit consumer:
 
-- `message.delivered`, edited, deleted, reaction added, and reaction removed
-  project as `ContextRole::User` transcript items, except for suppressed
-  known-equal edits.
+- The harness projects `message.delivered`, edited, deleted, moved, reaction
+  added, and reaction removed facts as `ContextRole::ToolData` transcript items,
+  except for suppressed known-equal edits.
 - `message.sent` projects as `ContextRole::Assistant` and never activates a
   model by itself.
 - A valid live incoming fact creates one payload-free activation wake, except
@@ -459,7 +468,8 @@ Typed party, conversation, and mention fields carry optional prompt metadata;
 is omitted because it is the owner of the rendered prompt.
 
 Ordinary delivered messages omit the default `event="created"` attribute.
-Edits, deletions, reactions, and sent messages retain their explicit event labels.
+Edits, deletions, moves, reactions, and sent messages retain explicit event
+labels.
 An omitted `event` means ordinary delivery.
 
 Each text-changing edit projects a separate `event="edited"` notification naming the

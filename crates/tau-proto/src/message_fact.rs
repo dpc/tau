@@ -545,6 +545,77 @@ impl<Publisher> MessageDeleted<Publisher> {
     }
 }
 
+/// Shared report/canonical payload describing movement of a referenced message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MessageMoved<Publisher = MessagePublisherId> {
+    /// Receipt-relative delivery advice: absent uses defaults, MAX is
+    /// pull-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_delay: Option<std::time::Duration>,
+    /// Untrusted in a report; harness-stamped in a canonical fact.
+    pub publisher_extension_id: Publisher,
+    /// Raw claimed Tau transcript target.
+    pub agent_id: MessageAgentTarget,
+    /// Opaque referenced base message.
+    pub target: MessageFactRef,
+    /// Optional untrusted source endpoint label; confers no routing authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Optional untrusted destination endpoint label; confers no routing
+    /// authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    /// Required bounded extension-private value.
+    pub extension_data: MessageExtensionData,
+}
+
+impl<Publisher> MessageMoved<Publisher> {
+    /// Iterate over known presentation labels in travel order.
+    pub fn labels(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("source", self.source.as_deref()),
+            ("target", self.destination.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(key, label)| Some((key, label?)))
+    }
+
+    /// Construct a moved-message payload with CBOR null extension data.
+    pub fn new(
+        publisher_extension_id: Publisher,
+        agent_id: MessageAgentTarget,
+        target: MessageFactRef,
+        source: Option<String>,
+        destination: Option<String>,
+    ) -> Self {
+        Self {
+            delivery_delay: None,
+            publisher_extension_id,
+            agent_id,
+            target,
+            source,
+            destination,
+            extension_data: MessageExtensionData::default(),
+        }
+    }
+
+    /// Replace the publisher field while preserving the report payload exactly.
+    pub fn with_publisher<Canonical>(
+        self,
+        publisher_extension_id: Canonical,
+    ) -> MessageMoved<Canonical> {
+        MessageMoved {
+            delivery_delay: self.delivery_delay,
+            publisher_extension_id,
+            agent_id: self.agent_id,
+            target: self.target,
+            source: self.source,
+            destination: self.destination,
+            extension_data: self.extension_data,
+        }
+    }
+}
+
 /// Shared report/canonical payload describing a reaction added to a referenced
 /// message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -795,6 +866,11 @@ pub fn project_message_fact_at(
     {
         return Some(Err(MessageProjectionFailure::InvalidReference));
     }
+    if let MessageFactView::Moved(fact) = &view
+        && fact.labels().any(|(_, label)| !valid_display(label))
+    {
+        return Some(Err(MessageProjectionFailure::InvalidConversation));
+    }
     if view.party().is_some_and(|party| !valid_party(party)) {
         return Some(Err(MessageProjectionFailure::InvalidParty));
     }
@@ -862,6 +938,8 @@ enum MessageFactView<'a> {
     Edited(&'a MessageEdited),
     /// Deleted referenced message.
     Deleted(&'a MessageDeleted),
+    /// Moved referenced message.
+    Moved(&'a MessageMoved),
     /// Reaction added to a referenced message.
     ReactionAdded(&'a MessageReactionAdded),
     /// Reaction removed from a referenced message.
@@ -871,12 +949,13 @@ enum MessageFactView<'a> {
 }
 
 impl<'a> MessageFactView<'a> {
-    /// Borrow a typed view from any of the six message event variants.
+    /// Borrow a typed view from any of the canonical message event variants.
     fn from_event(event: &'a Event) -> Option<Self> {
         match event {
             Event::MessageDelivered(fact) => Some(Self::Delivered(fact)),
             Event::MessageEdited(fact) => Some(Self::Edited(fact)),
             Event::MessageDeleted(fact) => Some(Self::Deleted(fact)),
+            Event::MessageMoved(fact) => Some(Self::Moved(fact)),
             Event::MessageReactionAdded(fact) => Some(Self::ReactionAdded(fact)),
             Event::MessageReactionRemoved(fact) => Some(Self::ReactionRemoved(fact)),
             Event::MessageSent(fact) => Some(Self::Sent(fact)),
@@ -890,6 +969,7 @@ impl<'a> MessageFactView<'a> {
             Self::Delivered(_) => None,
             Self::Edited(_) => Some("edited"),
             Self::Deleted(_) => Some("deleted"),
+            Self::Moved(_) => Some("moved"),
             Self::ReactionAdded(_) => Some("reaction_added"),
             Self::ReactionRemoved(_) => Some("reaction_removed"),
             Self::Sent(_) => Some("sent"),
@@ -902,6 +982,7 @@ impl<'a> MessageFactView<'a> {
             Self::Delivered(fact) => &fact.publisher_extension_id,
             Self::Edited(fact) => &fact.publisher_extension_id,
             Self::Deleted(fact) => &fact.publisher_extension_id,
+            Self::Moved(fact) => &fact.publisher_extension_id,
             Self::ReactionAdded(fact) => &fact.publisher_extension_id,
             Self::ReactionRemoved(fact) => &fact.publisher_extension_id,
             Self::Sent(fact) => &fact.publisher_extension_id,
@@ -914,6 +995,7 @@ impl<'a> MessageFactView<'a> {
             Self::Delivered(fact) => &fact.agent_id,
             Self::Edited(fact) => &fact.agent_id,
             Self::Deleted(fact) => &fact.agent_id,
+            Self::Moved(fact) => &fact.agent_id,
             Self::ReactionAdded(fact) => &fact.agent_id,
             Self::ReactionRemoved(fact) => &fact.agent_id,
             Self::Sent(fact) => &fact.agent_id,
@@ -926,6 +1008,7 @@ impl<'a> MessageFactView<'a> {
             Self::Delivered(fact) => Some(&fact.message_id),
             Self::Sent(fact) => Some(&fact.message_id),
             Self::Edited(_)
+            | Self::Moved(_)
             | Self::Deleted(_)
             | Self::ReactionAdded(_)
             | Self::ReactionRemoved(_) => None,
@@ -937,6 +1020,7 @@ impl<'a> MessageFactView<'a> {
         match self {
             Self::Edited(fact) => Some(&fact.target),
             Self::Deleted(fact) => Some(&fact.target),
+            Self::Moved(fact) => Some(&fact.target),
             Self::ReactionAdded(fact) => Some(&fact.target),
             Self::ReactionRemoved(fact) => Some(&fact.target),
             Self::Delivered(_) | Self::Sent(_) => None,
@@ -949,6 +1033,7 @@ impl<'a> MessageFactView<'a> {
             Self::Delivered(fact) => Some(&fact.sender),
             Self::Edited(fact) => fact.actor.as_ref(),
             Self::Deleted(fact) => fact.actor.as_ref(),
+            Self::Moved(_) => None,
             Self::ReactionAdded(fact) => fact.actor.as_ref(),
             Self::ReactionRemoved(fact) => fact.actor.as_ref(),
             Self::Sent(fact) => fact.recipient.as_ref(),
@@ -961,6 +1046,7 @@ impl<'a> MessageFactView<'a> {
             Self::Delivered(fact) => fact.conversation.as_ref(),
             Self::Edited(fact) => fact.conversation.as_ref(),
             Self::Deleted(fact) => fact.conversation.as_ref(),
+            Self::Moved(_) => None,
             Self::ReactionAdded(fact) => fact.conversation.as_ref(),
             Self::ReactionRemoved(fact) => fact.conversation.as_ref(),
             Self::Sent(fact) => fact.conversation.as_ref(),
@@ -972,7 +1058,11 @@ impl<'a> MessageFactView<'a> {
         match self {
             Self::ReactionAdded(fact) => Some(&fact.reaction),
             Self::ReactionRemoved(fact) => Some(&fact.reaction),
-            Self::Delivered(_) | Self::Edited(_) | Self::Deleted(_) | Self::Sent(_) => None,
+            Self::Delivered(_)
+            | Self::Edited(_)
+            | Self::Moved(_)
+            | Self::Deleted(_)
+            | Self::Sent(_) => None,
         }
     }
 
@@ -982,7 +1072,10 @@ impl<'a> MessageFactView<'a> {
             Self::Delivered(fact) => Some(&fact.text),
             Self::Edited(fact) => Some(&fact.text),
             Self::Sent(fact) => Some(&fact.text),
-            Self::Deleted(_) | Self::ReactionAdded(_) | Self::ReactionRemoved(_) => None,
+            Self::Moved(_)
+            | Self::Deleted(_)
+            | Self::ReactionAdded(_)
+            | Self::ReactionRemoved(_) => None,
         }
     }
 
@@ -1013,6 +1106,7 @@ impl<'a> MessageFactView<'a> {
             Self::Sent(_) => ContextRole::Assistant,
             Self::Delivered(_)
             | Self::Edited(_)
+            | Self::Moved(_)
             | Self::Deleted(_)
             | Self::ReactionAdded(_)
             | Self::ReactionRemoved(_) => ContextRole::ToolData,
@@ -1137,6 +1231,11 @@ fn render_message_fact(
         .and_then(|conversation| conversation.alias.as_deref())
     {
         push_attribute(&mut output, "conversation", alias);
+    }
+    if let MessageFactView::Moved(fact) = view {
+        for (key, label) in fact.labels() {
+            push_attribute(&mut output, key, label);
+        }
     }
     if let Some(reaction) = view.reaction() {
         push_attribute(&mut output, "reaction", reaction);

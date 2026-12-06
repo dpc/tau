@@ -79,8 +79,39 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 8));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 10));
     let _logging_initializer: fn(&'static str) = tau_client::init_logging_for;
+}
+
+/// A standalone bridge can gate and stamp a bodyless move on its original
+/// reference.
+#[test]
+fn packaged_sdk_reports_a_message_move() {
+    use tau_proto::{
+        Event, MessageAgentTarget, MessageFactId, MessageFactRef, MessageMoved, MessagePublisherId,
+        ProtocolVersion, RawMessagePublisherId,
+    };
+    assert!(tau_proto::PROTOCOL_VERSION.supports_message_moves());
+    assert!(!ProtocolVersion::new(29, 9).supports_message_moves());
+    let publisher = RawMessagePublisherId::new("bridge");
+    let target = MessageFactRef {
+        publisher_extension_id: publisher.clone(),
+        message_id: MessageFactId::new("post"),
+    };
+    let reported = Event::MessageMovedReported(MessageMoved::new(
+        publisher,
+        MessageAgentTarget::new("agent"),
+        target.clone(),
+        None,
+        Some("new topic".into()),
+    ));
+    let Some(Event::MessageMoved(fact)) =
+        reported.into_stamped_canonical_message_fact(MessagePublisherId::parse("bridge").unwrap())
+    else {
+        panic!("move should be stamped")
+    };
+    assert_eq!(fact.target, target);
+    assert_eq!(fact.destination.as_deref(), Some("new topic"));
 }
 
 /// A standalone producer can hash chunks with the same identity as its upload.

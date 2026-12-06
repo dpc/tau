@@ -1443,6 +1443,13 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
             Some(party.clone()),
             conversation.clone(),
         )),
+        Event::MessageMoved(MessageMoved::new(
+            publisher.clone(),
+            agent.clone(),
+            target.clone(),
+            Some("<old>".into()),
+            Some("new&topic".into()),
+        )),
         Event::MessageReactionAdded(MessageReactionAdded::new(
             publisher.clone(),
             agent.clone(),
@@ -1485,6 +1492,7 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
             Event::MessageDelivered(_)
             | Event::MessageEdited(_)
             | Event::MessageDeleted(_)
+            | Event::MessageMoved(_)
             | Event::MessageReactionAdded(_)
             | Event::MessageReactionRemoved(_) => (ContextRole::ToolData, true),
             _ => unreachable!("fixture contains only message facts"),
@@ -1559,6 +1567,7 @@ fn all_message_facts_project_with_generic_roles_and_escaping() {
             "<message publisher=\"bridge-main\" message_ref=\"m1\" connection_id=\"7\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" mentions=\"{&quot;mentions_self&quot;:false}\" reply_relation=\"reply\" reply_to_publisher=\"bridge-main\" reply_to=\"m&lt;&amp;1\" content_trust=\"external\">\n<hello>\n</message>",
             "<message event=\"edited\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" content_trust=\"external\">\nPrevious text unavailable.\nNew text: edited\n</message>",
             "<message event=\"deleted\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\"/>",
+            "<message event=\"moved\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" source=\"&lt;old&gt;\" target=\"new&amp;topic\"/>",
             "<message event=\"reaction_added\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" reaction=\"👍\"/>",
             "<message event=\"reaction_removed\" publisher=\"bridge-main\" message_ref_publisher=\"bridge-main\" message_ref=\"m&lt;&amp;1\" sender_ref=\"u&quot;1\" sender_display=\"Ali\\u{202E}ce\" sender_auth=\"verified_allowlisted\" sender_trust=\"untrusted\" conversation=\"room&amp;alias\" reaction=\"👍\"/>",
             "<message event=\"sent\" publisher=\"bridge-main\" message_ref=\"m2\" recipient_ref=\"recipient-1\" recipient_display=\"Recipient\">\nsent\n</message>",

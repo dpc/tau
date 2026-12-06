@@ -386,6 +386,7 @@ pub(crate) fn chat_subscription_selectors() -> Vec<EventSelector> {
         EventSelector::Exact(E::MESSAGE_DELIVERED),
         EventSelector::Exact(E::MESSAGE_EDITED),
         EventSelector::Exact(E::MESSAGE_DELETED),
+        EventSelector::Exact(E::MESSAGE_MOVED),
         EventSelector::Exact(E::MESSAGE_REACTION_ADDED),
         EventSelector::Exact(E::MESSAGE_REACTION_REMOVED),
         EventSelector::Exact(E::MESSAGE_SENT),

@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether a peer can exchange typed external message moves.
+    pub const fn supports_message_moves(self) -> bool {
+        self.major == 29 && self.minor >= 10
+    }
+
     /// Creates an explicit protocol revision.
     pub const fn new(major: u32, minor: u32) -> Self {
         Self { major, minor }
