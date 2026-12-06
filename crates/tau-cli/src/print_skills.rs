@@ -13,8 +13,6 @@ use crate::{CliError, mint_short_id};
 pub(crate) struct DiscoveryPrintOptions<'a> {
     /// Explicit role, or the configured startup role.
     pub(crate) role: Option<&'a str>,
-    /// Optional startup directory for the preview harness and its agent.
-    pub(crate) workdir: Option<&'a std::path::Path>,
     /// Envelope or retained inventory encoding.
     pub(crate) format: SkillOutputFormat,
     /// Select AGENTS.md rather than skill advertisements.
@@ -57,11 +55,7 @@ impl From<tau_proto::DiscoveryEffectiveSkill> for SkillPreview {
 /// Prints the collision-resolved, readable effective skill set for one role.
 pub(crate) fn run_print_discovery(
     options: DiscoveryPrintOptions<'_>,
-    config_source: tau_config::settings::HarnessConfigSource<'_>,
-    role_cli_overrides: &[tau_config::settings::RoleCliOverride],
-    extension_cli_overrides: &[tau_config::settings::ExtensionCliOverride],
-    extension_environment: &[String],
-    harness_config_overrides: &[tau_config::settings::HarnessConfigCliOverride],
+    cli_overrides: DaemonCliOverrides<'_>,
 ) -> Result<(), CliError> {
     let session_id = mint_short_id("print-skills");
     let storage_mode = tau_harness::HarnessStorageMode::SessionEphemeral;
@@ -77,13 +71,8 @@ pub(crate) fn run_print_discovery(
         Some(output),
         options.role,
         DaemonCliOverrides {
-            workdir: options.workdir,
-            config_source,
-            role: role_cli_overrides,
-            extension: extension_cli_overrides,
-            extension_environment: Some(extension_environment),
-            harness_config: harness_config_overrides,
             memory_only_agent_store: true,
+            ..cli_overrides
         },
         storage_mode,
     )?;

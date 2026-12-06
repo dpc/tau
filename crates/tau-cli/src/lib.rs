@@ -807,6 +807,11 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                 ));
             }
             reject_model_reference_alias_inputs(alias_input_presence, "version")?;
+            if !harness.extra_agents_dirs.is_empty() {
+                return Err(CliError::Participant(
+                    "--agents-dir requires starting a harness".to_owned(),
+                ));
+            }
             println!("{}", version_label());
             return Ok(());
         }
@@ -863,6 +868,20 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
         );
         let supports_file =
             (consumes_harness_settings && !dump_initial_prompt) || provider_maintenance;
+        if !harness.extra_agents_dirs.is_empty()
+            && (!consumes_harness_settings
+                || dump_initial_prompt
+                || matches!(
+                    &command,
+                    DispatchCommand::Other(cli::Command::Dev {
+                        command: cli::DevCommand::PreviewDeclarations,
+                    })
+                ))
+        {
+            return Err(CliError::Participant(
+                "--agents-dir requires starting a harness".to_owned(),
+            ));
+        }
         if harness.harness_config_file.is_some() && !supports_file {
             return Err(CliError::Participant(
                 "--harness-config-file cannot be used with this command".to_owned(),
@@ -1094,6 +1113,16 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             HarnessConfigSource::Discovered(selected_profile.as_ref()),
             HarnessConfigSource::File,
         );
+        let launch_overrides = crate::daemon::DaemonCliOverrides {
+            workdir: None,
+            config_source,
+            role: &role_cli_overrides,
+            extension: &extension_cli_overrides,
+            extension_environment: None,
+            harness_config: &harness_config_overrides,
+            extra_agents_dirs: &harness.extra_agents_dirs,
+            memory_only_agent_store: false,
+        };
         // The spawned component validates explicit-file settings when it
         // applies the parent's role and config overrides from the startup
         // transport.
@@ -1104,6 +1133,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     DispatchCommand::Other(cli::Command::Component {
                         name,
                         initial_ui_stdio: true,
+                        ..
                     }) if name == "harness"
                 ));
         if validates_harness_settings {
@@ -1164,15 +1194,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                         attach,
                         session_status,
                         harness.role.as_deref(),
-                        crate::daemon::DaemonCliOverrides {
-                            workdir: None,
-                            config_source,
-                            role: &role_cli_overrides,
-                            extension: &extension_cli_overrides,
-                            extension_environment: None,
-                            harness_config: &harness_config_overrides,
-                            memory_only_agent_store: false,
-                        },
+                        launch_overrides,
                         ephemeral,
                     )
                 } else {
@@ -1181,15 +1203,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                         attach,
                         session_status,
                         harness.role.as_deref(),
-                        crate::daemon::DaemonCliOverrides {
-                            workdir: None,
-                            config_source,
-                            role: &role_cli_overrides,
-                            extension: &extension_cli_overrides,
-                            extension_environment: None,
-                            harness_config: &harness_config_overrides,
-                            memory_only_agent_store: false,
-                        },
+                        launch_overrides,
                         ephemeral,
                     )
                 }
@@ -1369,11 +1383,10 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     print_prompt::run_print_prompt(
                         harness.role.as_deref(),
                         enable_agents_md,
-                        config_source,
-                        &role_cli_overrides,
-                        &extension_cli_overrides,
-                        &environment_extension_names,
-                        &harness_config_overrides,
+                        crate::daemon::DaemonCliOverrides {
+                            extension_environment: Some(&environment_extension_names),
+                            ..launch_overrides
+                        },
                     )
                 }
                 cli::DevCommand::PrintSystemPrompt => {
@@ -1381,48 +1394,44 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                         required_harness_role(harness.role.as_deref(), "print-system-prompt")?;
                     print_prompt::run_print_system_prompt(
                         role,
-                        config_source,
-                        &role_cli_overrides,
-                        &extension_cli_overrides,
-                        &environment_extension_names,
-                        &harness_config_overrides,
+                        crate::daemon::DaemonCliOverrides {
+                            extension_environment: Some(&environment_extension_names),
+                            ..launch_overrides
+                        },
                     )
                 }
                 cli::DevCommand::PrintSkills { format, workdir } => {
                     print_skills::run_print_discovery(
                         print_skills::DiscoveryPrintOptions {
                             role: harness.role.as_deref(),
-                            workdir: workdir.as_deref(),
                             format,
                             agents_md: false,
                         },
-                        config_source,
-                        &role_cli_overrides,
-                        &extension_cli_overrides,
-                        &environment_extension_names,
-                        &harness_config_overrides,
+                        crate::daemon::DaemonCliOverrides {
+                            workdir: workdir.as_deref(),
+                            extension_environment: Some(&environment_extension_names),
+                            ..launch_overrides
+                        },
                     )
                 }
                 cli::DevCommand::PrintAgentsMd { workdir } => print_skills::run_print_discovery(
                     print_skills::DiscoveryPrintOptions {
                         role: harness.role.as_deref(),
-                        workdir: workdir.as_deref(),
                         format: cli::SkillOutputFormat::Envelope,
                         agents_md: true,
                     },
-                    config_source,
-                    &role_cli_overrides,
-                    &extension_cli_overrides,
-                    &environment_extension_names,
-                    &harness_config_overrides,
+                    crate::daemon::DaemonCliOverrides {
+                        workdir: workdir.as_deref(),
+                        extension_environment: Some(&environment_extension_names),
+                        ..launch_overrides
+                    },
                 ),
                 cli::DevCommand::PrintTools => print_tools::run_print_tools(
                     harness.role.as_deref(),
-                    config_source,
-                    &role_cli_overrides,
-                    &extension_cli_overrides,
-                    &environment_extension_names,
-                    &harness_config_overrides,
+                    crate::daemon::DaemonCliOverrides {
+                        extension_environment: Some(&environment_extension_names),
+                        ..launch_overrides
+                    },
                 ),
                 cli::DevCommand::Papercut { command } => papercut::run(command),
                 cli::DevCommand::PreviewDeclarations => {
@@ -1437,6 +1446,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             DispatchCommand::Other(cli::Command::Component {
                 name,
                 initial_ui_stdio,
+                extra_agents_dirs,
             }) => {
                 reject_harness_config_overrides(&harness_config_overrides, "component")?;
                 if harness.profile.is_some() {
@@ -1450,20 +1460,29 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                         "--initial-ui-stdio is only valid for `tau component harness`".to_owned(),
                     ));
                 }
+                if !extra_agents_dirs.is_empty() && name != "harness" {
+                    return Err(CliError::Participant(
+                        "--agents-dir is only valid for `tau component harness`".to_owned(),
+                    ));
+                }
+                let mut roots = harness.extra_agents_dirs;
+                roots.extend(extra_agents_dirs);
                 if name == "harness" && initial_ui_stdio {
                     ui_logging::init_stderr_from_env("tau_harness=info,tau_cli=info,warn");
                     return tau_harness::run_component_with_internal_tools_and_initial_ui_stdio(
                         tau_harness_tools::builtin_handlers(),
                         harness_config_file.as_deref(),
+                        roots,
                     )
                     .map_err(|e| CliError::Participant(e.to_string()));
                 }
                 if name == "harness" {
                     ui_logging::init_stderr_from_env("tau_harness=info,tau_cli=info,warn");
-                    return tau_harness::run_component_with_internal_tools_and_extension_cli_overrides(
+                    return tau_harness::run_component_with_cli_options(
                         tau_harness_tools::builtin_handlers(),
                         extension_cli_overrides.clone(),
                         harness_config_file.as_deref(),
+                        roots,
                     )
                     .map_err(|error| CliError::Participant(error.to_string()));
                 }
@@ -1497,6 +1516,7 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
             }
             DispatchCommand::Other(cli::Command::Serve {
                 session,
+                extra_agents_dirs,
                 ready_json,
                 create,
                 existing,
@@ -1518,6 +1538,11 @@ pub fn main_with_args_and_components(components: &[Component]) -> std::process::
                     )?,
                 };
                 let options = tau_harness::FixedSessionServeOptions {
+                    extra_agents_dirs: harness
+                        .extra_agents_dirs
+                        .into_iter()
+                        .chain(extra_agents_dirs)
+                        .collect(),
                     session_id: &session,
                     ready_json,
                     reset_incompatible_session,

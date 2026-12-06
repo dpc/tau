@@ -70,6 +70,13 @@ pub struct HarnessArgs {
     #[arg(long, global = true, value_name = "DIR")]
     pub harness_runtime_dir: Option<PathBuf>,
 
+    /// Add a user discovery root to the harness (repeatable).
+    ///
+    /// Also reads the TAU_AGENTS_DIRS path list. Each root may contain
+    /// AGENTS.md instructions and a skills/ directory.
+    #[arg(long = "agents-dir", value_name = "PATH")]
+    pub extra_agents_dirs: Vec<PathBuf>,
+
     /// Override one harness config key after all config files are loaded.
     #[arg(
         long = "harness-config",
@@ -202,6 +209,10 @@ pub enum Command {
         #[arg(long, required_unless_present = "create")]
         session: Option<SessionId>,
 
+        /// Add a user AGENTS.md and skills/ discovery root (repeatable).
+        #[arg(long = "agents-dir", value_name = "PATH")]
+        extra_agents_dirs: Vec<PathBuf>,
+
         /// Write one flushed JSON line containing session_id and canonical
         /// project_root to stdout after readiness (at most 64 KiB).
         #[arg(long)]
@@ -309,6 +320,11 @@ pub enum Command {
         /// ext-provider-builtin, ext-websearch,
         /// ext-std-notifications, or ext-test-dummy)
         name: String,
+
+        /// Add a user AGENTS.md and skills/ discovery root (harness only;
+        /// repeatable).
+        #[arg(long = "agents-dir", value_name = "PATH")]
+        extra_agents_dirs: Vec<PathBuf>,
 
         /// Use stdin/stdout as the initial UI connection before starting
         /// harness extensions. Only valid with `tau component harness`.

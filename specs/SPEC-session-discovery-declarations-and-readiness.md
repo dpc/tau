@@ -28,8 +28,9 @@ decoded bytes, individual AGENTS.md content, protocol frames, and activation
 staging are bounded.
 
 At configured startup, the harness captures user skill metadata and AGENTS.md
-files from its own home, even with no configured extensions. It skips these
-files in startup modes that exclude ambient discovery.
+files from the default user roots on its host and from any additional user
+roots in its configuration, even if no extensions are configured. Startup
+modes that exclude ambient discovery skip this step.
 
 Skill behavior should be consistent across harness-owned user roots and
 core-shell project roots. Document intentional differences and their reasons

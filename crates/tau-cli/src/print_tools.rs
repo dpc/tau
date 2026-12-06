@@ -92,11 +92,7 @@ impl From<tau_proto::ToolDefinition> for ModelVisibleToolDefinition {
 
 pub(crate) fn run_print_tools(
     role: Option<&str>,
-    config_source: tau_config::settings::HarnessConfigSource<'_>,
-    role_cli_overrides: &[tau_config::settings::RoleCliOverride],
-    extension_cli_overrides: &[tau_config::settings::ExtensionCliOverride],
-    extension_environment: &[String],
-    harness_config_overrides: &[tau_config::settings::HarnessConfigCliOverride],
+    cli_overrides: DaemonCliOverrides<'_>,
 ) -> Result<(), CliError> {
     let session_id = mint_short_id("print-tools");
     let output = daemon_output_for_session(
@@ -111,13 +107,8 @@ pub(crate) fn run_print_tools(
         Some(output),
         role,
         DaemonCliOverrides {
-            workdir: None,
-            config_source,
-            role: role_cli_overrides,
-            extension: extension_cli_overrides,
-            extension_environment: Some(extension_environment),
-            harness_config: harness_config_overrides,
             memory_only_agent_store: true,
+            ..cli_overrides
         },
         tau_harness::HarnessStorageMode::SessionEphemeral,
     )?;

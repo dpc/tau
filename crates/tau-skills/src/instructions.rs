@@ -122,9 +122,9 @@ pub fn user_agents_roots(home: &Path) -> Vec<PathBuf> {
 
 /// Enumerate explicit user roots first, then their organizational directories.
 /// Directory links beneath a root do not make other trees discovery roots.
-fn user_agents_search_dirs(home: &Path) -> impl Iterator<Item = PathBuf> {
-    let roots = user_agents_roots(home);
+fn user_agents_search_dirs(roots: Vec<PathBuf>) -> impl Iterator<Item = PathBuf> {
     let mut pending = roots.iter().rev().cloned().collect::<Vec<_>>();
+    let direct = roots.clone();
     let nested = std::iter::from_fn(move || {
         while let Some(dir) = pending.pop() {
             let root = roots.contains(&dir);
@@ -148,7 +148,7 @@ fn user_agents_search_dirs(home: &Path) -> impl Iterator<Item = PathBuf> {
         }
         None
     });
-    user_agents_roots(home).into_iter().chain(nested)
+    direct.into_iter().chain(nested)
 }
 
 /// Return project ancestor roots, excluding the owner's explicit user roots.
@@ -184,15 +184,14 @@ pub fn ancestor_dirs(cwd: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Capture direct user instructions and explicitly scoped files in
-/// organizational subdirectories. Project discovery never interprets the
-/// selector.
+/// Capture direct instructions from the given user roots and explicitly scoped
+/// files in their organizational subdirectories. Home expands `~/` selectors.
 pub fn user_agents_files(
-    home: &Path,
+    home: Option<&Path>,
+    roots: &[PathBuf],
     mut warn: impl FnMut(&Path, String),
 ) -> impl Iterator<Item = (DiscoveredAgentsFile, Option<PathBuf>)> {
-    let roots = user_agents_roots(home);
-    agents_files_from_roots(user_agents_search_dirs(home)).filter_map(move |file| {
+    agents_files_from_roots(user_agents_search_dirs(roots.to_vec())).filter_map(move |file| {
         let header = crate::parse_context_frontmatter(&file.content);
         let directory = if let Some(selector) = header.applies_to {
             let Some(dir) = selector.ok().and_then(|s| resolve_instruction_directory(home, &s)) else {
@@ -213,10 +212,10 @@ pub fn user_agents_files(
 }
 
 /// Resolve on the harness user's path namespace, independent of file existence.
-fn resolve_instruction_directory(home: &Path, value: &str) -> Option<PathBuf> {
+fn resolve_instruction_directory(home: Option<&Path>, value: &str) -> Option<PathBuf> {
     let path = Path::new(value);
     let directory = if let Ok(tail) = path.strip_prefix("~") {
-        home.join(tail)
+        home?.join(tail)
     } else {
         path.to_owned()
     };

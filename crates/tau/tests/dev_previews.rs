@@ -959,6 +959,102 @@ fn print_skills_lists_only_effective_role_skills_in_markdown_and_json() {
     assert!(skills.iter().all(|skill| skill["name"] != "default-only"));
 }
 
+/// Both additional-root transports reach the spawned harness, independent of
+/// the shell extension.
+#[test]
+fn extra_harness_user_roots_supply_skills_and_instructions_without_shell_discovery() {
+    let home = TempDir::new().expect("home");
+    let roots = [
+        (home.path().join(".config/agents"), "home-guide"),
+        (home.path().join("environment-first"), "env-guide-a"),
+        (home.path().join("environment-second"), "env-guide-b"),
+        (home.path().join("flag:first"), "flag-guide-a"),
+        (home.path().join("work/-flag-second"), "flag-guide-b"),
+    ];
+    for (root, name) in &roots {
+        let skill_dir = root.join("skills").join(name);
+        std::fs::create_dir_all(&skill_dir).expect("skill directory");
+        std::fs::write(root.join("AGENTS.md"), format!("{name} instruction\n"))
+            .expect("instructions");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {name} description\nadvertise: true\n---\n"),
+        )
+        .expect("skill");
+    }
+    let environment = std::env::join_paths([
+        roots[1].0.as_path(),
+        Path::new(""),
+        Path::new("../environment-second"),
+    ])
+    .expect("join environment roots");
+    let work = home.path().join("work");
+    std::fs::create_dir_all(&work).expect("work directory");
+    std::fs::write(work.join("AGENTS.md"), "empty root must not select cwd\n")
+        .expect("workdir instructions");
+    for (command, marker) in [
+        ("print-agents-md", "instruction"),
+        ("print-skills", "description"),
+    ] {
+        let output = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path())
+            .current_dir(&work)
+            .env("TAU_AGENTS_DIRS", &environment)
+            .arg("--disable-extensions-all")
+            .arg("--agents-dir")
+            .arg(&roots[3].0)
+            .args(["--agents-dir=-flag-second", "dev", command])
+            .output()
+            .expect("run discovery preview");
+        assert!(
+            output.status.success(),
+            "{command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let text = String::from_utf8(output.stdout).expect("UTF-8");
+        let offsets = roots.each_ref().map(|(_, name)| {
+            text.find(&format!("{name} {marker}"))
+                .unwrap_or_else(|| panic!("missing {name} in {text}"))
+        });
+        if command == "print-agents-md" {
+            assert!(offsets.is_sorted(), "user instruction order: {text}");
+            assert!(!text.contains("empty root must not select cwd"));
+        }
+    }
+}
+
+/// An unencodable root fails at startup instead of corrupting discovery.
+#[cfg(unix)]
+#[test]
+fn extra_harness_user_roots_reject_non_utf8_paths_on_both_transports() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let home = TempDir::new().expect("home");
+    let root = home
+        .path()
+        .join(path_std_ffi::OsStr::from_bytes(b"agents-\xff"));
+    std::fs::create_dir_all(&root).expect("non-UTF-8 root");
+    std::fs::write(root.join("AGENTS.md"), "unencodable instruction\n").expect("root instructions");
+    for use_flag in [false, true] {
+        let mut command = isolated_tau_command(env!("CARGO_BIN_EXE_tau"), home.path());
+        if use_flag {
+            command.arg("--agents-dir").arg(&root);
+        } else {
+            command.env("TAU_AGENTS_DIRS", &root);
+        }
+        let output = command
+            .args(["dev", "print-agents-md"])
+            .output()
+            .expect("run discovery preview");
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("additional agents directory")
+                && stderr.contains("must have a UTF-8 path"),
+            "{stderr}"
+        );
+    }
+}
+
 /// Skill listing depends on completed context discovery, not on the prompt
 /// template used only to trigger that lifecycle.
 #[test]

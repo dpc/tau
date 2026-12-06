@@ -1010,6 +1010,7 @@ pub fn run_daemon_with_internal_tools(
             initial_client: None,
             internal_tool_handlers,
             ignore_startup_environment: options.ignore_startup_environment,
+            extra_agents_dirs: Vec::new(),
             memory_only_agent_store: false,
             project_root,
             extension_stderr_mirror: None,
@@ -1774,6 +1775,8 @@ fn next_render_request_id(prefix: &str) -> String {
 
 /// Runtime-path identity and optional initial-client transport for one daemon.
 struct RuntimeHarnessLaunch<'a> {
+    /// Additional core harness user discovery roots from CLI arguments.
+    extra_agents_dirs: Vec<PathBuf>,
     /// Whether foreground startup emits its identity on stdout after readiness.
     ready_json: bool,
     /// Whether fixed-session serve requests a promptless main at startup.
@@ -1810,6 +1813,7 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
     launch: RuntimeHarnessLaunch<'_>,
 ) -> Result<(), HarnessError> {
     let RuntimeHarnessLaunch {
+        extra_agents_dirs,
         ready_json,
         create_main_on_serve,
         initial_client,
@@ -1852,6 +1856,7 @@ fn run_harness_daemon_with_internal_tools_and_initial_client(
                 initial_client,
                 internal_tool_handlers,
                 ignore_startup_environment: false,
+                extra_agents_dirs,
                 memory_only_agent_store: std::env::var_os(MEMORY_ONLY_AGENT_STORE_ENV).is_some(),
                 project_root,
                 extension_stderr_mirror,
@@ -2020,24 +2025,29 @@ pub fn run_component_with_internal_tools(
         internal_tool_handlers,
         ComponentLaunch::Direct(Vec::new()),
         None,
+        Vec::new(),
     )
 }
 
-/// Runs a direct harness component with typed ordered extension CLI overrides.
-pub fn run_component_with_internal_tools_and_extension_cli_overrides(
+/// Runs a direct harness component with explicit CLI startup options.
+pub fn run_component_with_cli_options(
     internal_tool_handlers: crate::InternalToolHandlers,
     extension_cli_overrides: Vec<tau_config::settings::ExtensionCliOverride>,
     config_file: Option<&Path>,
+    extra_agents_dirs: Vec<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     run_component_with_internal_tools_and_initial_client(
         internal_tool_handlers,
         ComponentLaunch::Direct(extension_cli_overrides),
         config_file,
+        extra_agents_dirs,
     )
 }
 
 /// Complete inputs for one supported foreground fixed-session launch.
 pub struct FixedSessionServeOptions<'a> {
+    /// Additional core harness user discovery roots from CLI arguments.
+    pub extra_agents_dirs: Vec<PathBuf>,
     /// Opt in to selected-session legacy/older-wire-major reset; accepted only
     /// by create-or-existing startup.
     pub reset_incompatible_session: bool,
@@ -2124,6 +2134,7 @@ fn run_fixed_session_component_with_internal_tools(
     session_launch_mode: HarnessSessionLaunchMode,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let FixedSessionServeOptions {
+        extra_agents_dirs,
         reset_incompatible_session,
         session_id,
         ready_json,
@@ -2167,6 +2178,7 @@ fn run_fixed_session_component_with_internal_tools(
         session_launch_mode,
         internal_tool_handlers,
         RuntimeHarnessLaunch {
+            extra_agents_dirs,
             ready_json,
             create_main_on_serve: config.harness_settings.create_main_on_serve,
             initial_client: None,
@@ -2189,11 +2201,13 @@ fn run_fixed_session_component_with_internal_tools(
 pub fn run_component_with_internal_tools_and_initial_ui_stdio(
     internal_tool_handlers: crate::InternalToolHandlers,
     config_file: Option<&Path>,
+    extra_agents_dirs: Vec<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     run_component_with_internal_tools_and_initial_client(
         internal_tool_handlers,
         ComponentLaunch::SpawnedInitialUiStdio,
         config_file,
+        extra_agents_dirs,
     )
 }
 
@@ -2224,6 +2238,7 @@ fn run_component_with_internal_tools_and_initial_client(
     internal_tool_handlers: crate::InternalToolHandlers,
     launch: ComponentLaunch,
     config_file: Option<&Path>,
+    extra_agents_dirs: Vec<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let initial_client = launch
         .uses_spawned_transport()
@@ -2295,6 +2310,7 @@ fn run_component_with_internal_tools_and_initial_client(
             HarnessSessionLaunchMode::from_status(session_status),
             internal_tool_handlers,
             RuntimeHarnessLaunch {
+                extra_agents_dirs,
                 ready_json: false,
                 create_main_on_serve: false,
                 initial_client,

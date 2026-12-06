@@ -18,6 +18,8 @@ struct HarnessConstructionInputs {
     launch: HarnessSessionLaunch,
     /// Whether startup suppresses ambient secrets and user discovery.
     ignore_startup_environment: bool,
+    /// Additional explicitly configured user instruction and skill roots.
+    extra_agents_dirs: Vec<PathBuf>,
     /// Whether the agent store is process-local independently of extension
     /// storage.
     memory_only_agent_store: bool,
@@ -622,6 +624,7 @@ impl Harness {
                 initial_client: None,
                 internal_tool_handlers: Vec::new(),
                 ignore_startup_environment: false,
+                extra_agents_dirs: Vec::new(),
                 memory_only_agent_store: false,
                 project_root: std::env::current_dir()?.canonicalize()?,
                 extension_stderr_mirror: None,
@@ -657,6 +660,7 @@ impl Harness {
                 initial_client: None,
                 internal_tool_handlers: Vec::new(),
                 ignore_startup_environment: true,
+                extra_agents_dirs: Vec::new(),
                 memory_only_agent_store: false,
                 project_root: std::env::current_dir()?.canonicalize()?,
                 extension_stderr_mirror: None,
@@ -703,6 +707,7 @@ impl Harness {
             initial_client,
             internal_tool_handlers,
             ignore_startup_environment,
+            extra_agents_dirs,
             memory_only_agent_store,
             project_root,
             extension_stderr_mirror,
@@ -717,6 +722,7 @@ impl Harness {
             HarnessConstructionInputs {
                 launch,
                 ignore_startup_environment,
+                extra_agents_dirs,
                 memory_only_agent_store,
                 project_root,
             },
@@ -874,6 +880,7 @@ impl Harness {
         let HarnessConstructionInputs {
             launch,
             ignore_startup_environment,
+            extra_agents_dirs,
             memory_only_agent_store,
             project_root,
         } = construction;
@@ -947,8 +954,27 @@ impl Harness {
             project_root,
         })?;
         harness.config.provider_settings_snapshots = provider_settings_snapshots;
-        if !ignore_startup_environment && let Some(home) = dirs::home_dir() {
-            harness.capture_user_instructions(&home);
+        if !ignore_startup_environment {
+            let environment = std::env::var_os("TAU_AGENTS_DIRS");
+            let extra_agents_dirs = environment
+                .iter()
+                .flat_map(std::env::split_paths)
+                .chain(extra_agents_dirs)
+                .filter(|path| !path.as_os_str().is_empty())
+                .map(std::path::absolute)
+                .collect::<Result<Vec<_>, _>>()?;
+            for path in &extra_agents_dirs {
+                if path.to_str().is_none()
+                    || path
+                        .canonicalize()
+                        .is_ok_and(|resolved| resolved.to_str().is_none())
+                {
+                    return Err(HarnessError::Participant(format!(
+                        "additional agents directory {path:?} must have a UTF-8 path (TAU_AGENTS_DIRS or --agents-dir)"
+                    )));
+                }
+            }
+            harness.capture_user_roots(dirs::home_dir(), extra_agents_dirs);
         }
         harness.extensions.enabled_names = config
             .extensions

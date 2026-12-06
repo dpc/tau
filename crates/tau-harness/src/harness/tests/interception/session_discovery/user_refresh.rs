@@ -108,7 +108,8 @@ fn user_refresh_shares_one_catalog_across_new_and_active_agents()
 -> Result<(), Box<dyn std::error::Error>> {
     let tmp = TempDir::new()?;
     let home = tmp.path().join("home");
-    let root = home.join(".agents/skills");
+    let extra_root = tmp.path().join("extra");
+    let root = extra_root.join("skills");
     std::fs::create_dir_all(&root)?;
     let write_skill = |name: &str, policy: &str| {
         std::fs::write(
@@ -123,7 +124,7 @@ fn user_refresh_shares_one_catalog_across_new_and_active_agents()
     h.config
         .available_roles
         .insert(restricted.into(), h.config.available_roles[&role].clone());
-    h.capture_user_instructions(&home);
+    h.capture_user_roots(Some(home), [extra_root.clone()]);
     let (active_cid, active) = load(&mut h, &role);
     let (idle_cid, idle) = load(&mut h, restricted);
     h.apply_fixture_session(
@@ -135,7 +136,7 @@ fn user_refresh_shares_one_catalog_across_new_and_active_agents()
     );
     std::fs::remove_file(root.join("old-guide.md"))?;
     write_skill("new-guide", &format!("only-roles: [{role}]\n"))?;
-    std::fs::write(home.join(".agents/AGENTS.md"), "new user instructions")?;
+    std::fs::write(extra_root.join("AGENTS.md"), "new user instructions")?;
     assert!(!h.refresh_discovery_if_due(&active_cid));
     h.prompt_coordination.context_discovery.user.next_scan = Some(Instant::now());
     let (fresh_cid, fresh) = load(&mut h, &role);

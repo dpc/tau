@@ -1905,6 +1905,8 @@ pub(crate) struct HarnessStartupInputs {
     /// Whether startup ignores environment override and secret-source
     /// transports.
     pub(crate) ignore_startup_environment: bool,
+    /// Additional explicitly configured user instruction and skill roots.
+    pub(crate) extra_agents_dirs: Vec<PathBuf>,
     /// Whether this diagnostic startup keeps all agent state process-local
     /// while retaining the launch mode's ordinary extension storage
     /// semantics.

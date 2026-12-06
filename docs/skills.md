@@ -29,8 +29,29 @@ Tau scans skills in priority order:
 3. `~/.config/agents.local/skills`
 4. `~/.agents/skills`
 5. `~/.agents.local/skills`
+6. `skills/` under each additional harness user root, in the order described below.
 
 When multiple skills use the same name, Tau keeps the candidate with the newest available modification time and reports the conflict as a collision. Skills with readable timestamps beat skills without timestamps. If timestamps are equal or unavailable, the earlier discovered candidate stays selected. User XDG skill roots (`~/.config/agents*`) explicitly beat the supported alternate roots (`~/.agents*`) before modified time is considered. Other coding harnesses may store skills in these alternate locations; Tau supports them for interoperability but prefers the XDG locations. Built-in skills use the harness binary build time as their timestamp, falling back to the executable file mtime when build metadata is unavailable.
+
+### Additional harness user roots
+
+Use `TAU_AGENTS_DIRS` (a colon-separated path list on Unix) or repeat
+`--agents-dir PATH` to share user instructions and skills from other locations:
+
+```sh
+TAU_AGENTS_DIRS=/team/agents:/shared/agents tau --agents-dir "$HOME/work/agent-guides"
+```
+
+Use the same layout as `~/.config/agents`: put `AGENTS.md` or `AGENTS.*.md` at
+the root and skills under `skills/`. You can also pass `--agents-dir` after
+`tau serve` or `tau component harness`. The harness checks the default roots
+first, then the roots from `TAU_AGENTS_DIRS`, then those from `--agents-dir`.
+For skill collisions, the extra roots are in the same precedence tier as the
+XDG user roots.
+
+The harness resolves relative paths against its startup working directory and
+reuses the startup root list on refresh. These settings do not change project
+discovery in the shell extension.
 
 Discovery is best-effort and bounded. Tau reads only the bounded frontmatter
 prefix needed for metadata, not the whole skill body, and skips a skill with a

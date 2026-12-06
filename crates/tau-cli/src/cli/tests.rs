@@ -194,6 +194,7 @@ fn serve_requires_exactly_one_explicit_session_mode() {
             bootstrap_prompt_file: None,
             bootstrap_id: None,
             mirror_extension_stderr: false,
+            ..
         }) if session.as_str() == "s1"
     ));
     let parsed = Cli::parse_from(["tau", "serve", "--session", "s2", "--create"]);
@@ -209,6 +210,7 @@ fn serve_requires_exactly_one_explicit_session_mode() {
             bootstrap_prompt_file: None,
             bootstrap_id: None,
             mirror_extension_stderr: false,
+            ..
         }) if session.as_str() == "s2"
     ));
     let parsed = Cli::parse_from(["tau", "serve", "--session", "s3", "--create-or-existing"]);
@@ -224,6 +226,7 @@ fn serve_requires_exactly_one_explicit_session_mode() {
             bootstrap_prompt_file: None,
             bootstrap_id: None,
             mirror_extension_stderr: false,
+            ..
         }) if session.as_str() == "s3"
     ));
 }

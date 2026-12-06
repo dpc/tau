@@ -825,6 +825,7 @@ fn claim_publication_failure_precedes_initial_ui_introduction() {
                 HarnessSessionLaunchMode::New,
                 Vec::new(),
                 RuntimeHarnessLaunch {
+                    extra_agents_dirs: Vec::new(),
                     ready_json: false,
                     create_main_on_serve: false,
                     initial_client: Some(InitialClient::Stream(server_end)),

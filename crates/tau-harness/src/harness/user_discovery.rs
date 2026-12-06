@@ -4,6 +4,8 @@
 use std::thread;
 
 use tau_proto::skill_catalog::{CatalogFailure, CatalogTarget};
+use tau_skills::SkillDir;
+use tau_skills::instructions::user_agents_roots;
 use tau_skills::owned_catalog::OwnedCatalog;
 
 use super::discovery_refresh::{DISCOVERY_FRESHNESS, DISCOVERY_REFRESH_TIMEOUT};
@@ -11,8 +13,8 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct UserDiscovery {
-    /// Startup-selected home; absent when ambient discovery is disabled.
-    home: Option<PathBuf>,
+    /// Startup-selected roots; absent when ambient discovery is disabled.
+    roots: Option<UserDiscoveryRoots>,
     /// Checked only on activity, never scheduled as a wakeup.
     pub(super) next_scan: Option<Instant>,
     /// Occupied until the physical worker returns, even after a timeout.
@@ -25,6 +27,43 @@ pub(super) struct UserDiscovery {
     pub(super) generation: u64,
 }
 
+/// Host user roots selected once for startup and later refreshes.
+#[derive(Clone)]
+struct UserDiscoveryRoots {
+    /// Home directory for expanding `~/` instruction selectors.
+    home: Option<PathBuf>,
+    /// Ordered instruction roots, including built-in home locations.
+    instructions: Vec<PathBuf>,
+    /// Ordered skill roots, one `skills/` directory per instruction root.
+    skills: Vec<SkillDir>,
+}
+
+impl UserDiscoveryRoots {
+    fn new(home: Option<PathBuf>, extra: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut instructions = home.as_deref().map(user_agents_roots).unwrap_or_default();
+        let mut skills = home
+            .as_deref()
+            .map(tau_skills::user_skill_dirs)
+            .unwrap_or_default();
+        for path in extra {
+            if instructions.contains(&path) {
+                continue;
+            }
+            skills.push(SkillDir {
+                path: path.join("skills"),
+                add_to_prompt_by_default: false,
+                source_precedence: Some(0),
+            });
+            instructions.push(path);
+        }
+        Self {
+            home,
+            instructions,
+            skills,
+        }
+    }
+}
+
 /// Independent instruction and skill budgets match configured startup.
 pub(crate) struct UserScan {
     files: Vec<DiscoveredAgentsFile>,
@@ -33,12 +72,14 @@ pub(crate) struct UserScan {
 }
 
 impl UserScan {
-    fn read(home: &Path, target: CatalogTarget) -> Self {
+    fn read(roots: &UserDiscoveryRoots, target: CatalogTarget) -> Self {
         let mut notices = Vec::new();
         let mut selector_warnings = Vec::new();
-        let files = tau_skills::instructions::user_agents_files(home, |path, text| {
-            selector_warnings.push((Some(path.to_owned()), text));
-        })
+        let files = tau_skills::instructions::user_agents_files(
+            roots.home.as_deref(),
+            &roots.instructions,
+            |path, text| selector_warnings.push((Some(path.to_owned()), text)),
+        )
         .map(|(file, directory)| {
             (
                 tau_proto::DiscoveryAgentsFile {
@@ -61,7 +102,7 @@ impl UserScan {
         Self {
             files,
             notices,
-            catalog: OwnedCatalog::scan(target, &tau_skills::user_skill_dirs(home), []),
+            catalog: OwnedCatalog::scan(target, &roots.skills, []),
         }
     }
 }
@@ -75,10 +116,23 @@ impl Harness {
 
     /// Seed the baseline before startup role preflight and retain its exact
     /// roots.
-    pub(super) fn capture_user_instructions(&mut self, home: &Path) {
-        self.prompt_coordination.context_discovery.user.home = Some(home.to_owned());
-        let scan = UserScan::read(home, self.user_scan_target());
+    pub(super) fn capture_user_roots(
+        &mut self,
+        home: Option<PathBuf>,
+        extra: impl IntoIterator<Item = PathBuf>,
+    ) {
+        let roots = UserDiscoveryRoots::new(home, extra);
+        if roots.instructions.is_empty() {
+            return;
+        }
+        let scan = UserScan::read(&roots, self.user_scan_target());
+        self.prompt_coordination.context_discovery.user.roots = Some(roots);
         self.install_user_scan(scan, true);
+    }
+
+    #[cfg(test)]
+    pub(super) fn capture_user_instructions(&mut self, home: &Path) {
+        self.capture_user_roots(Some(home.to_owned()), []);
     }
 
     fn install_user_scan(&mut self, scan: UserScan, startup: bool) {
@@ -154,14 +208,14 @@ impl Harness {
         if !user.next_scan.is_some_and(|next| next <= now) {
             return false;
         }
-        let Some(home) = user.home.clone() else {
+        let Some(roots) = user.roots.clone() else {
             return false;
         };
         let tx = self.runtime_io.tx.clone();
         match thread::Builder::new()
             .name("tau-user-discovery".into())
             .spawn(move || {
-                let scan = UserScan::read(&home, target);
+                let scan = UserScan::read(&roots, target);
                 let _ = tx.send(HarnessEvent::Command(HarnessCommand::UserDiscoveryScanned(
                     Box::new(scan),
                 )));

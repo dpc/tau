@@ -1,5 +1,6 @@
 //! Harness daemon lifecycle: discovery, spawning, and initial UI wiring.
 
+use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
@@ -456,6 +457,7 @@ fn daemon_output_for_session_in(
     })
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct DaemonCliOverrides<'a> {
     /// Explicit startup directory for an ephemeral developer preview.
     pub(crate) workdir: Option<&'a Path>,
@@ -466,6 +468,8 @@ pub(crate) struct DaemonCliOverrides<'a> {
     /// Parsed public extension environment to forward deterministically.
     pub(crate) extension_environment: Option<&'a [String]>,
     pub(crate) harness_config: &'a [tau_config::settings::HarnessConfigCliOverride],
+    /// Additional core harness user discovery roots.
+    pub(crate) extra_agents_dirs: &'a [PathBuf],
     /// Whether the owned child must keep agent storage process-local.
     pub(crate) memory_only_agent_store: bool,
 }
@@ -680,6 +684,11 @@ fn build_daemon_command(spec: DaemonCommandSpec<'_>) -> Command {
         .stdin(spec.stdin)
         .stdout(spec.stdout)
         .stderr(spec.stderr);
+    for path in spec.cli_overrides.extra_agents_dirs {
+        let mut argument = OsString::from("--agents-dir=");
+        argument.push(path);
+        cmd.arg(argument);
+    }
 
     for key in [
         "LISTEN_FDS",

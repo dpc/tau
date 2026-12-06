@@ -36,21 +36,10 @@ impl RenderDiagnosticKind {
 pub(crate) fn run_print_prompt(
     role: Option<&str>,
     enable_agents_md: bool,
-    config_source: tau_config::settings::HarnessConfigSource<'_>,
-    role_cli_overrides: &[tau_config::settings::RoleCliOverride],
-    extension_cli_overrides: &[tau_config::settings::ExtensionCliOverride],
-    extension_environment: &[String],
-    harness_config_overrides: &[tau_config::settings::HarnessConfigCliOverride],
+    cli_overrides: DaemonCliOverrides<'_>,
 ) -> Result<(), CliError> {
-    let mut daemon = launch_render_daemon(
-        RenderDiagnosticKind::EffectivePrompt,
-        role,
-        config_source,
-        role_cli_overrides,
-        extension_cli_overrides,
-        extension_environment,
-        harness_config_overrides,
-    )?;
+    let mut daemon =
+        launch_render_daemon(RenderDiagnosticKind::EffectivePrompt, role, cli_overrides)?;
 
     let result = get_rendered_prompt(&mut daemon, role, enable_agents_md);
     daemon.wait_requested_exit_or_leak(crate::daemon::REQUESTED_DAEMON_EXIT_WAIT);
@@ -60,20 +49,12 @@ pub(crate) fn run_print_prompt(
 
 pub(crate) fn run_print_system_prompt(
     role: &str,
-    config_source: tau_config::settings::HarnessConfigSource<'_>,
-    role_cli_overrides: &[tau_config::settings::RoleCliOverride],
-    extension_cli_overrides: &[tau_config::settings::ExtensionCliOverride],
-    extension_environment: &[String],
-    harness_config_overrides: &[tau_config::settings::HarnessConfigCliOverride],
+    cli_overrides: DaemonCliOverrides<'_>,
 ) -> Result<(), CliError> {
     let mut daemon = launch_render_daemon(
         RenderDiagnosticKind::SystemPrompt,
         Some(role),
-        config_source,
-        role_cli_overrides,
-        extension_cli_overrides,
-        extension_environment,
-        harness_config_overrides,
+        cli_overrides,
     )?;
 
     let result = get_rendered_system_prompt(&mut daemon, role);
@@ -85,11 +66,7 @@ pub(crate) fn run_print_system_prompt(
 fn launch_render_daemon(
     kind: RenderDiagnosticKind,
     role: Option<&str>,
-    config_source: tau_config::settings::HarnessConfigSource<'_>,
-    role_cli_overrides: &[tau_config::settings::RoleCliOverride],
-    extension_cli_overrides: &[tau_config::settings::ExtensionCliOverride],
-    extension_environment: &[String],
-    harness_config_overrides: &[tau_config::settings::HarnessConfigCliOverride],
+    cli_overrides: DaemonCliOverrides<'_>,
 ) -> Result<DaemonHandle, CliError> {
     let session_id = mint_short_id(kind.session_prefix());
     let storage_mode = kind.storage_mode();
@@ -105,13 +82,8 @@ fn launch_render_daemon(
         Some(output),
         role,
         DaemonCliOverrides {
-            workdir: None,
-            config_source,
-            role: role_cli_overrides,
-            extension: extension_cli_overrides,
-            extension_environment: Some(extension_environment),
-            harness_config: harness_config_overrides,
             memory_only_agent_store: true,
+            ..cli_overrides
         },
         storage_mode,
     )?;
