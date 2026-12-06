@@ -109,8 +109,12 @@ impl Harness {
             }
         }
     }
-    fn from_base_parts(parts: HarnessBaseParts) -> Self {
+    fn from_base_parts(mut parts: HarnessBaseParts) -> Self {
         let initial_session_id = parts.session_runtime.current_session_id.clone();
+        parts.session_runtime.agent_store.bind_trace_origin(
+            initial_session_id.clone(),
+            &parts.session_runtime.project_root,
+        );
         let mut provider_runtime = ProviderRuntimeState::new(parts.provider_cache_refresh);
         if !parts.session_runtime.storage_mode.is_memory_only() {
             provider_runtime.usage_writer =

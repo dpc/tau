@@ -14,6 +14,7 @@ mod connection;
 mod journal_event;
 mod memory;
 mod record_log;
+pub use record_log::encoded_size_with_limit;
 mod semantic_persistence;
 mod session;
 pub mod session_detach;
@@ -61,13 +62,13 @@ pub use semantic_persistence::{
 };
 pub use session::{
     ActiveProviderWindow, AgentEntry, AgentEventParent, AgentEventValidationError,
-    AgentJournalFoldSemantics, AgentMessageDirection, AgentMetadataEntry, AgentNode, AgentTree,
-    BackgroundToolCallState, BackgroundToolCompletion, BackgroundToolPlaceholder,
-    InferenceDispatchRecovery, ManualCompactionOutcome, ManualCompactionRecovery, NodeId,
-    OutputLengthContinuationRecovery, OutputLengthDormantRepair, OutputLengthTerminalIncomplete,
-    PersistedAgentEvent, PersistedAgentEventSeq, PersistedEventSource, ReactiveCompactionProgress,
-    SessionMeta, StandaloneCompactionRecovery, validate_inline_provider_image,
-    validate_provider_image_reference,
+    AgentJournalFoldSemantics, AgentMessageDirection, AgentMetadataEntry, AgentNode,
+    AgentTraceOrigin, AgentTree, BackgroundToolCallState, BackgroundToolCompletion,
+    BackgroundToolPlaceholder, InferenceDispatchRecovery, ManualCompactionOutcome,
+    ManualCompactionRecovery, NodeId, OutputLengthContinuationRecovery, OutputLengthDormantRepair,
+    OutputLengthTerminalIncomplete, PersistedAgentEvent, PersistedAgentEventSeq,
+    PersistedEventSource, ReactiveCompactionProgress, SessionMeta, StandaloneCompactionRecovery,
+    validate_inline_provider_image, validate_provider_image_reference,
 };
 pub use session_store::{
     AppendOutcome, PersistedSessionEvent, PersistedSessionEventSeq, SessionMembership,

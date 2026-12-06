@@ -55,6 +55,7 @@ fn history_response(agent_id: &AgentId, prompt: &str) -> Event {
 /// Gives projection-only test facts stable sequence and declaration identities.
 fn history_record(seq: u64, event: Event) -> PersistedAgentEvent {
     PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
@@ -1283,6 +1284,7 @@ fn overlapping_v1_owner_append_rejects_before_mutation() {
     );
     let mut overlapping_replay = before.clone();
     overlapping_replay.push(PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([9; 16]),
         seq: PersistedAgentEventSeq::new(2),
         source: None,
@@ -1929,6 +1931,7 @@ fn agent_started_role_preserves_non_managed_validation_error() {
         journal_path = writer.agent_dir(agent_id.as_str()).join("events.cbor");
     }
     let duplicate_start = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([9; 16]),
         seq: PersistedAgentEventSeq::new(2),
         source: None,
@@ -2018,6 +2021,7 @@ fn encoded_record_length(text_len: usize, seq: u64) -> usize {
     let event = injected_message_event(&agent_id, "x".repeat(text_len));
     let fold_semantics = AgentJournalFoldSemantics::for_new_event(&event);
     let record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([7; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
@@ -2144,6 +2148,7 @@ fn oversized_agent_append_is_atomic() {
         vec![
             events_before[0].clone(),
             PersistedAgentEvent {
+                trace_origin: None,
                 observation_id: retry.observation_id,
                 seq: retry.seq,
                 source: None,
@@ -2391,6 +2396,7 @@ fn strict_replay_rejects_framed_record_with_malformed_watch_work_status() {
         journal_path = store.agent_dir(agent_id.as_str()).join("events.cbor");
     }
     let valid = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([1_u8; 16]),
         seq: PersistedAgentEventSeq::new(1),
         source: None,
@@ -3062,4 +3068,27 @@ fn journal_snapshot_rejects_torn_journal() {
         AgentJournalSnapshot::capture(temp.path(), [agent_id]).expect_err("torn journal must fail");
 
     assert!(matches!(error, AgentStoreError::Read { .. }));
+}
+
+/// The live bound applies before frame decoding: damage before the bounded
+/// checkpoint fingerprint cannot cause a decode error (or replay allocation).
+#[test]
+fn trace_export_oversized_live_prefix_rejects_before_decode() {
+    use std::os::unix::fs::FileExt as _;
+    let temp = tempfile::tempdir().expect("state");
+    let id = AgentId::parse("active").expect("id");
+    let agent_dir = prepared_snapshot_generation(temp.path(), &id, 1);
+    let lock = fs::File::open(agent_dir.join("lock")).expect("open writer lock");
+    fs2::FileExt::lock_exclusive(&lock).expect("hold writer lock");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(agent_dir.join("events.cbor"))
+        .expect("journal")
+        .write_all_at(&[255; 8], 0)
+        .expect("damage first frame length");
+    let result =
+        AgentJournalSnapshot::capture_bounded(agent_dir.parent().expect("agents dir"), id, 1);
+    assert!(
+        matches!(result, Err(AgentStoreError::Read {source,..}) if source.to_string().contains("replay budget"))
+    );
 }

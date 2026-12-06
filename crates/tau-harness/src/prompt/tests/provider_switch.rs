@@ -22,6 +22,7 @@ impl History {
     /// Appends with the same validation used by cold replay.
     fn append(&mut self, event: Event) {
         let record = tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(self.records.len() as u64),
             source: None,

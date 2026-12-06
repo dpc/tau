@@ -424,6 +424,9 @@ pub struct AgentAppendOutcome {
 /// `ARCH-tau-core`.
 #[derive(Debug)]
 pub struct AgentStore {
+    /// Authenticated writer provenance for new occurrences, never inferred on
+    /// read.
+    trace_origin: Option<crate::AgentTraceOrigin>,
     agents_dir: PathBuf,
     /// Default persistence for agents without a per-agent ephemeral override.
     default_persistence: AgentPersistenceMode,
@@ -496,6 +499,16 @@ impl ManagedAgentProjection {
 }
 
 impl AgentStore {
+    /// Bind newly appended records to this harness's immutable startup
+    /// identity.
+    pub fn bind_trace_origin(&mut self, session_id: tau_proto::SessionId, project_root: &Path) {
+        use std::os::unix::ffi::OsStrExt as _;
+        self.trace_origin = Some(crate::AgentTraceOrigin {
+            session_id,
+            project_root: project_root.as_os_str().as_bytes().to_vec(),
+        });
+    }
+
     #[cfg(any(test, feature = "test-persistence"))]
     fn wait_for_fixture_durability(&self) -> Result<(), AgentStoreError> {
         if !self.fixture_auto_prepare {
@@ -621,6 +634,7 @@ impl AgentStore {
         let agents_dir = agents_dir.into();
         Self {
             agents_dir,
+            trace_origin: None,
             default_persistence: AgentPersistenceMode::Durable,
             #[cfg(any(test, feature = "test-persistence"))]
             fixture_auto_prepare: false,
@@ -676,6 +690,7 @@ impl AgentStore {
     pub fn open_memory_only(agents_dir: impl Into<PathBuf>) -> Self {
         Self {
             agents_dir: agents_dir.into(),
+            trace_origin: None,
             default_persistence: AgentPersistenceMode::Ephemeral,
             #[cfg(any(test, feature = "test-persistence"))]
             fixture_auto_prepare: false,
@@ -705,6 +720,7 @@ impl AgentStore {
             .map_err(AgentStoreError::Persistence)?;
         Ok(Self {
             agents_dir,
+            trace_origin: None,
             default_persistence: AgentPersistenceMode::Durable,
             #[cfg(any(test, feature = "test-persistence"))]
             fixture_auto_prepare: false,
@@ -1397,6 +1413,7 @@ impl AgentStore {
         }
         let next_seq = tree.next_event_seq();
         let record = PersistedAgentEvent {
+            trace_origin: self.trace_origin.clone(),
             observation_id,
             seq: next_seq,
             source,
@@ -1476,6 +1493,7 @@ impl AgentStore {
         }
         let next_seq = projection.tree.next_event_seq();
         let record = PersistedAgentEvent {
+            trace_origin: self.trace_origin.clone(),
             observation_id,
             seq: next_seq,
             source,
@@ -1655,6 +1673,7 @@ impl AgentStore {
             .or_insert_with(|| AgentTree::from_events(aid.clone(), &[]));
         let seq = tree.next_event_seq();
         let record = PersistedAgentEvent {
+            trace_origin: self.trace_origin.clone(),
             observation_id: tau_proto::ObservationId::random(),
             seq,
             source,
@@ -1717,6 +1736,7 @@ impl AgentStore {
                 .validate_event_at(parent, event)
                 .map_err(|source| AgentStoreError::InvalidEvent { source })?;
             let prospective_record = PersistedAgentEvent {
+                trace_origin: self.trace_origin.clone(),
                 observation_id: tau_proto::ObservationId::random(),
                 seq: projection.tree.next_event_seq(),
                 source,
@@ -1741,6 +1761,7 @@ impl AgentStore {
         tree.validate_event_at(parent, event)
             .map_err(|source| AgentStoreError::InvalidEvent { source })?;
         let prospective_record = PersistedAgentEvent {
+            trace_origin: self.trace_origin.clone(),
             observation_id: tau_proto::ObservationId::random(),
             seq: tree.next_event_seq(),
             source,

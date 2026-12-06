@@ -5,7 +5,15 @@ description: Use when auditing Tau agent execution, performance, cost, session s
 
 # Durable agent tracing
 
-Choose the least sensitive projection:
+To review a finished agent's work inside Tau, call `agent_trace_export` with
+the agent's `agent_id`, then pass the returned `blob` key to `import`. Start
+with the default content-free performance JSONL. Set `format` to
+`agent-tools-jsonl` to inspect what the agent did within the export limits. The
+tool selects attributable work from your session and from project roots the
+calling harness has granted access to. Check `truncated` and the selected
+sequence range. Treat the key as sensitive.
+
+For offline CLI inspection, choose the least sensitive projection:
 
 ```console
 tau agent trace <agent-id> --include-descendants --format agent-performance-jsonl

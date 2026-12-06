@@ -164,6 +164,7 @@ impl AllocationTrace {
     /// Constructs the next record without changing its candidate tree.
     fn candidate(&self, event: Event, parent: AgentEventParent) -> PersistedAgentEvent {
         PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0; 16]),
             seq: self.tree.next_event_seq(),
             source: None,

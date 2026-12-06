@@ -123,6 +123,7 @@ fn cold_checkpoint_recovery_retains_successful_boundary() {
 /// Builds a contiguous canonical record without changing the tree.
 fn record(tree: &AgentTree, parent: AgentEventParent, event: Event) -> PersistedAgentEvent {
     PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([0; 16]),
         seq: tree.next_event_seq(),
         source: None,

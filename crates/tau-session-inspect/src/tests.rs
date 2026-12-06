@@ -1,7 +1,7 @@
 use std::io::Write as _;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{collections as path_std_collections, fs as path_std_fs, io as path_std_io};
 
 use opentelemetry_proto::tonic::collector::trace as path_opentelemetry_proto_tonic_collector_trace;
@@ -504,6 +504,10 @@ fn append_background_tool_calls(
 ) {
     let agent_id = AgentId::parse(agent_id).expect("agent id");
     let mut store = tau_core::AgentStore::open_fixture(agents_dir).expect("agent store");
+    store.bind_trace_origin(
+        "trace-session".parse().expect("fixture session"),
+        Path::new("/trace-project"),
+    );
     let declaration = store
         .append_agent_event(
             agent_id.as_str(),
@@ -2516,4 +2520,95 @@ fn cache_session_options(root: &std::path::Path) -> crate::CacheOptions {
         producer_build: "fixture".into(),
         index: None,
     }
+}
+
+/// A legacy agent has no project stamp. Its typed prompt start still proves
+/// local ownership; neither an all-project grant nor the target ID proves more.
+#[test]
+fn trace_export_legacy_performance_is_local_and_bounded() {
+    let td = tempfile::tempdir().expect("state");
+    let id = AgentId::parse("legacy").expect("agent id");
+    create_trace_agent(
+        td.path(),
+        id.as_str(),
+        tau_proto::AgentCreator::User,
+        None,
+        1,
+    );
+    append_trace_prompt(td.path(), id.as_str(), "unexportable user body", 1);
+    append_trace_prompt_lifecycle(td.path(), id.as_str(), "my-prompt", 3);
+    let policy = tau_config::settings::AgentTraceExportPolicy {
+        allow_project_roots: vec![
+            tau_config::inter_session_policy::ProjectRootGlob::new("/**".into())
+                .expect("absolute glob"),
+        ],
+    };
+    let export = |session: &str, limit| {
+        scoped_agent_trace(
+            td.path(),
+            &id,
+            &session.parse().expect("session id"),
+            &policy,
+            ScopedTraceFormat::Performance,
+            limit,
+        )
+    };
+    assert!(export("other", usize::MAX).is_err());
+    let trace = export("trace-session", usize::MAX).expect("local performance trace");
+    assert!(!trace.truncated);
+    assert_eq!(trace.selected_records, 1);
+    let text = std::str::from_utf8(&trace.bytes).expect("UTF-8 JSONL");
+    assert!(text.contains("my-prompt"));
+    assert!(!text.contains("unexportable"));
+    let size = text.lines().next().expect("header line").len() + 1;
+    let short = export("trace-session", size).expect("bounded performance trace");
+    assert_eq!(short.bytes, trace.bytes[..size]);
+    assert!(short.truncated);
+}
+
+/// Skip both an oversized argument before conversion and a small CBOR argument
+/// whose JSON escapes exceed the line cap, preserving the next complete call.
+#[test]
+fn trace_export_keeps_complete_calls_after_oversized_rows() {
+    let td = tempfile::tempdir().expect("store");
+    let id = AgentId::parse("worker").expect("agent id");
+    create_trace_agent(
+        td.path(),
+        id.as_str(),
+        tau_proto::AgentCreator::User,
+        None,
+        1,
+    );
+    append_trace_prompt_lifecycle(td.path(), id.as_str(), "prompt-background", 2);
+    append_background_tool_calls(
+        td.path(),
+        id.as_str(),
+        &[
+            ("large", "first", &"x".repeat(40 * 1024)),
+            ("escaped", "second", &"\0".repeat(8 * 1024)),
+            ("normal", "third", "inspect this argument"),
+        ],
+    );
+    let trace = scoped_agent_trace(
+        td.path(),
+        &id,
+        &"trace-session".parse().expect("session"),
+        &Default::default(),
+        ScopedTraceFormat::Tools,
+        usize::MAX,
+    )
+    .expect("bounded tools trace");
+    let rows = std::str::from_utf8(&trace.bytes)
+        .expect("UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("complete JSON row"))
+        .collect::<Vec<_>>();
+    assert!(trace.truncated);
+    let calls = rows
+        .iter()
+        .filter(|row| row["record_type"] == "call")
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["arguments"], "inspect this argument");
+    assert_eq!(calls[0]["output"], "result-normal");
 }

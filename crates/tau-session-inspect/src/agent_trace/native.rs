@@ -44,6 +44,9 @@ struct Occurrence<'a> {
     observation_id: tau_proto::ObservationId,
     /// Durable wall-clock append timestamp.
     recorded_at_unix_micros: tau_proto::UnixMicros,
+    /// Optional authenticated journal writer scope.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_origin: Option<&'a tau_core::AgentTraceOrigin>,
     /// Typed publishing provenance, when known.
     source: &'a Option<tau_core::PersistedEventSource>,
     /// Explicit transcript fold parent.
@@ -98,6 +101,7 @@ pub(super) fn occurrence_json(
         seq: record.seq,
         observation_id: record.observation_id,
         recorded_at_unix_micros: record.recorded_at,
+        trace_origin: record.trace_origin.as_ref(),
         source: &record.source,
         parent: &record.parent,
         fold_semantics: record.fold_semantics,

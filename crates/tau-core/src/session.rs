@@ -8782,6 +8782,16 @@ impl AgentJournalFoldSemantics {
     }
 }
 
+/// Immutable writer identity for authorizing derived trace projections only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentTraceOrigin {
+    /// Session whose harness appended the occurrence.
+    pub session_id: tau_proto::SessionId,
+    /// Canonical startup project root as native Unix pathname bytes.
+    #[serde(with = "serde_bytes")]
+    pub project_root: Vec<u8>,
+}
+
 /// One durable agent-scoped protocol event.
 ///
 /// `parent` is the explicit fold parent that was passed to
@@ -8791,6 +8801,10 @@ impl AgentJournalFoldSemantics {
 /// `UiNavigateTree` head-bouncing dance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PersistedAgentEvent {
+    /// Writer attribution; absent on pre-attribution journals. Never used by
+    /// replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_origin: Option<AgentTraceOrigin>,
     /// Opaque random identity used only for explicit observation references.
     ///
     /// This identity carries no ordering or causality semantics.

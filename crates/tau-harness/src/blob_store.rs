@@ -151,6 +151,61 @@ impl BlobStore {
         }
     }
 
+    /// Uses ordinary CAS upload semantics, including retention renewal. No root
+    /// or permanent pin is created; partial transfers are always disconnected.
+    pub(crate) fn put_original(
+        &mut self,
+        connection: &str,
+        name: &str,
+        mime: &str,
+        bytes: &[u8],
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<BlobDescriptor, BlobError> {
+        let result = (|| {
+            let now = crate::blob_worker::unix_now();
+            let BlobValue::Upload { upload } = self.execute(
+                connection,
+                connection,
+                BlobOp::Begin {
+                    identity: tau_proto::BlobIdentity::metadata(
+                        Some(name.to_owned()),
+                        Some(mime.to_owned()),
+                    )?,
+                    size: tau_proto::BlobSize::new(bytes.len() as u64)
+                        .map_err(|_| BlobError::Invalid)?,
+                },
+                now,
+            )?
+            else {
+                return Err(BlobError::Io);
+            };
+            for (index, chunk) in bytes.chunks(tau_proto::BLOB_CHUNK_BYTES).enumerate() {
+                if cancelled() {
+                    return Err(BlobError::Unavailable);
+                }
+                self.execute(
+                    connection,
+                    connection,
+                    BlobOp::Write {
+                        upload: upload.clone(),
+                        offset: (index * tau_proto::BLOB_CHUNK_BYTES) as u64,
+                        bytes: chunk.to_vec(),
+                    },
+                    now,
+                )?;
+            }
+            if cancelled() {
+                return Err(BlobError::Unavailable);
+            }
+            match self.execute(connection, connection, BlobOp::Finalize { upload }, now)? {
+                BlobValue::Descriptor(descriptor) => Ok(descriptor),
+                _ => Err(BlobError::Io),
+            }
+        })();
+        self.disconnect(connection);
+        result
+    }
+
     fn begin(
         &mut self,
         owner: &str,

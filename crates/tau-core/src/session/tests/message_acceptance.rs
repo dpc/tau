@@ -33,6 +33,7 @@ fn message() -> tau_proto::MessageDelivered {
 fn message_acceptance_replay_retains_identity_but_lost_tail_does_not() {
     let message = message();
     let record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([1; 16]),
         seq: PersistedAgentEventSeq::new(0),
         source: None,
@@ -147,6 +148,7 @@ fn message_acceptance_survives_deferred_placement_and_compaction() {
     let mut records = Vec::new();
     let mut append = |tree: &mut AgentTree, event| {
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
             seq: tree.next_event_seq(),
             source: None,

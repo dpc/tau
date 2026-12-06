@@ -7,6 +7,7 @@ use super::*;
 fn cross_model_replacement_allows_only_explicit_boundary_recovery_live_and_cold() {
     fn append(tree: &mut AgentTree, records: &mut Vec<PersistedAgentEvent>, event: Event) {
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
             seq: tree.next_event_seq(),
             source: None,

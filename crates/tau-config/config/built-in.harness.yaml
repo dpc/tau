@@ -10,6 +10,9 @@ blob_limits:
   expanded_bytes: 33554432
 agent_retention: null
 diagnostic_retention: 30d
+# Other sessions are readable only for occurrences written under a matching project root.
+agent_trace_export:
+  allow_project_roots: []
 inter_session:
   outgoing_notice: null
   incoming_notice: null

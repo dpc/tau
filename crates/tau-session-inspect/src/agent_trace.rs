@@ -4,9 +4,13 @@ use std::fs as path_std_fs;
 
 mod agent_tools;
 mod context;
+mod jsonl_prefix;
 mod native;
 mod otlp;
 mod performance;
+mod scoped;
+mod source;
+pub use scoped::{ScopedTrace, ScopedTraceFormat, scoped_agent_trace};
 #[cfg(test)]
 mod tests;
 mod wait_outcome;

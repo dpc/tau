@@ -34,6 +34,8 @@ pub(crate) struct BlobWorker {
 
 /// Both work families share the same queue and outstanding-operation budget.
 enum Job {
+    /// Session-authorized durable trace projection and publication.
+    Trace(Box<crate::trace_export::Request>, Permit),
     /// Replay-derived compacted-prefix archive; no provider work.
     Recall(Box<crate::compaction_recall::RecallRequest>, Permit),
     /// Existing directed extension/UI transfer work.
@@ -166,6 +168,20 @@ impl BlobWorker {
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     };
                     let command = match job {
+                        Job::Trace(request, permit) => {
+                            let result =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    request.run(&mut store)
+                                }))
+                                .unwrap_or(Err(BlobError::Unavailable));
+                            HarnessCommand::TraceCompleted(Box::new(
+                                crate::trace_export::Completed {
+                                    owner: request.owner,
+                                    result,
+                                    _permit: permit,
+                                },
+                            ))
+                        }
                         Job::Recall(request, permit) => {
                             let result =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -288,6 +304,17 @@ impl BlobWorker {
                 alive,
                 permit,
             })))
+            .map_err(|_| BlobError::Busy)
+    }
+
+    /// Admit one scoped trace within the existing bounded work budget.
+    pub(crate) fn submit_trace(
+        &self,
+        request: crate::trace_export::Request,
+    ) -> Result<(), BlobError> {
+        let permit = self.reserve()?;
+        self.tx
+            .try_send(Job::Trace(Box::new(request), permit))
             .map_err(|_| BlobError::Busy)
     }
 

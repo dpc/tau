@@ -1079,6 +1079,41 @@ impl<'a> InternalToolHost<'a> {
             .apply_attention_control(owner.conversation_id(), reason)
     }
 
+    /// Admit a trace read using only this harness's immutable session identity
+    /// and policy.
+    pub(crate) fn submit_trace_export(
+        &mut self,
+        owner: AgentOwnedInternalToolCall,
+        args: crate::trace_export::Arguments,
+    ) -> Result<(), tau_proto::BlobError> {
+        use crate::blob_worker::BlobWorker;
+        let h = &mut self.harness;
+        if h.session_runtime.storage_mode.is_memory_only() || owner.call().call_ref.is_none() {
+            return Err(tau_proto::BlobError::Unavailable);
+        }
+        let settings = &h.config.accepted_harness_settings;
+        let limit = settings.blob_limits.stored_bytes;
+        if h.runtime_io.blobs.is_none() {
+            h.runtime_io.blobs = Some(BlobWorker::start_with_limit(
+                &h.session_runtime.state_dir,
+                h.runtime_io.tx.clone(),
+                limit,
+            )?);
+        }
+        h.runtime_io
+            .blobs
+            .as_ref()
+            .ok_or(tau_proto::BlobError::Unavailable)?
+            .submit_trace(crate::trace_export::Request {
+                owner,
+                args,
+                agents_dir: h.session_runtime.agent_store.agents_dir().to_owned(),
+                session: h.session_runtime.current_session_id.clone(),
+                policy: settings.agent_trace_export.clone(),
+                limit: limit.get() as usize,
+            })
+    }
+
     /// Return authoritative self metadata for an agent-owned internal tool
     /// call.
     ///
@@ -1574,16 +1609,18 @@ impl Harness {
     /// Install the reserved intrinsic handlers before all supplied handlers,
     /// then register every internal tool spec in that order.
     ///
-    /// `self_info` is enabled by default but remains subject to ordinary
-    /// effective role/tool policy. `shutdown` is opt-in. A supplied handler
-    /// that claims either reserved name is excluded completely, so it cannot
-    /// register other specs or observe committed events.
+    /// `self_info` and `agent_trace_export` are enabled by default but remains
+    /// subject to ordinary effective role/tool policy. `shutdown` is opt-in. A
+    /// supplied handler that claims any reserved name is excluded completely,
+    /// so it cannot register other specs or observe committed events.
     pub fn install_internal_tool_handlers(&mut self, mut handlers: InternalToolHandlers) {
         let reserved_names = [
+            ToolName::new(crate::trace_export::NAME),
             ToolName::new(crate::self_info_tool::SELF_INFO_TOOL_NAME),
             ToolName::new(crate::shutdown_tool::SHUTDOWN_TOOL_NAME),
         ];
         handlers.retain(|handler| !reserved_names.iter().any(|name| handler.handles(name)));
+        handlers.insert(0, crate::trace_export::handler());
         handlers.insert(0, crate::shutdown_tool::handler());
         handlers.insert(0, crate::self_info_tool::handler());
         self.tool_routing.internal_tool_handlers = handlers;

@@ -29,6 +29,8 @@ pub(crate) const SUPERVISED_CLEANUP_GRACE: Duration = Duration::from_secs(2);
 
 /// Commands that mutate harness-owned state from inside the central loop.
 pub(crate) enum HarnessCommand {
+    /// Complete an agent trace export without exposing the journal.
+    TraceCompleted(Box<crate::trace_export::Completed>),
     /// Consume an off-loop writer release or recovery for an unloaded agent.
     RetiredAgentStorageProgress,
     /// Resume a bounded off-loop history request without publishing an event.

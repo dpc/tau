@@ -328,6 +328,7 @@ fn final_capture_is_bounded_and_charged_before_deferred_projection() {
         Event::ProviderResponseFinished(streaming_response(&main)),
     );
     let record = |text: String| PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([44; 16]),
         seq: tree.next_event_seq(),
         source: None,
@@ -502,6 +503,7 @@ fn tool_output_utf8_matches_cold_deferred_context() {
 
 fn append(tree: &mut AgentTree, records: &mut Vec<PersistedAgentEvent>, event: Event) {
     let record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
         seq: tree.next_event_seq(),
         source: None,

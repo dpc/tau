@@ -75,6 +75,7 @@ mod session_init_deadline;
 mod settings;
 mod shutdown_tool;
 mod tool_turn;
+mod trace_export;
 mod turn;
 pub mod version;
 

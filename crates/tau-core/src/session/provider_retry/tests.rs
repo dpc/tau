@@ -12,6 +12,7 @@ fn append_retry_record(
 ) {
     let seq = records.len() as u64;
     let record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: tree.next_event_seq(),
         source: None,
@@ -181,6 +182,7 @@ fn retry_fixture() -> (
     .into_iter()
     .enumerate()
     .map(|(seq, event)| PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: PersistedAgentEventSeq::new(seq as u64),
         source: None,
@@ -231,6 +233,7 @@ fn retry_failure_releases_context_without_assistant_output_live_and_replay() {
     let mut live = AgentTree::try_from_events(agent_id.clone(), &records).expect("attempt");
     assert_eq!(live.nodes().len(), 1);
     let record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([5; 16]),
         seq: live.next_event_seq(),
         source: None,
@@ -334,6 +337,7 @@ fn standalone_retry_keeps_transaction_identity_live_and_replay() {
     ] {
         let seq = live.next_event_seq();
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([seq.get() as u8; 16]),
             seq,
             source: None,
@@ -376,6 +380,7 @@ fn canceled_retry_cannot_claim_successor() {
         automatic_compaction_decision: None,
     });
     let record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([6; 16]),
         seq: tree.next_event_seq(),
         source: None,
@@ -399,6 +404,7 @@ fn canceled_retry_cannot_claim_successor() {
             .is_err()
     );
     let duplicate = PersistedAgentEvent {
+        trace_origin: None,
         seq: tree.next_event_seq(),
         event: terminated,
         ..record

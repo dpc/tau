@@ -23,6 +23,7 @@ fn peer_review_source_survives_deferred_tool_input_and_compaction() {
     let mut records = Vec::new();
     let mut append = |tree: &mut AgentTree, event| {
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
             seq: tree.next_event_seq(),
             source: None,
@@ -171,6 +172,7 @@ fn peer_review_occurrences_and_receipts_survive_hidden_branch_replay() {
         message: "immutable original".to_owned().into(),
     });
     let record = |seq, event| PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
@@ -246,6 +248,7 @@ fn passive_context_operations_survive_cold_replay_without_activation() {
         text: "<tau_extension_output publisher=\"shell\" operation_id=\"operation-1\">output &lt;/tau_extension_output&gt; tail</tau_extension_output>".into(),
     };
     let record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([1; 16]),
         seq: PersistedAgentEventSeq::new(0),
         source: None,
@@ -287,6 +290,7 @@ fn passive_context_retry_matches_previous_presentation() {
         text: "<extension_output publisher=\"shell\" operation_id=\"old&amp;id\">x &lt;/extension_output&gt;\n</extension_output>".into(),
     };
     let journal = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([1; 16]),
         seq: PersistedAgentEventSeq::new(0),
         source: None,
@@ -323,6 +327,7 @@ fn passive_context_retry_matches_previous_presentation() {
 fn hosted_search_citations_and_opaque_call_survive_live_cold_restart() {
     fn record(tree: &AgentTree, index: u8, event: Event) -> PersistedAgentEvent {
         PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([index; 16]),
             seq: tree.next_event_seq(),
             source: None,
@@ -546,6 +551,7 @@ fn randomized_prevalidated_live_fold_matches_cold_replay() {
             _ => AgentEventParent::Under(NodeId::new(random % accepted.len() as u64)),
         };
         let valid_record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes(
                 random.to_le_bytes().repeat(2).try_into().expect("16 bytes"),
             ),
@@ -582,6 +588,7 @@ fn randomized_prevalidated_live_fold_matches_cold_replay() {
         for offset in 0..INVALID_CLASSES.len() {
             let invalid_class = INVALID_CLASSES[(rotation + offset) % INVALID_CLASSES.len()];
             let mut record = PersistedAgentEvent {
+                trace_origin: None,
                 observation_id: tau_proto::ObservationId::from_bytes([step as u8; 16]),
                 seq: live.next_event_seq(),
                 source: None,
@@ -838,6 +845,7 @@ fn persisted_agent_event_commit_order_preserves_legacy_spelling_and_missing_defa
 
     let agent_id = agent_id();
     let mut record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([7; 16]),
         seq: PersistedAgentEventSeq::new(0),
         source: None,
@@ -893,6 +901,7 @@ fn apply_persisted_test_record(
     let seq = tree.next_event_seq;
     let node = tree
         .apply_persisted_record(&PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
             seq,
             source: None,
@@ -914,6 +923,7 @@ fn apply_timed_persisted_test_record(
     let seq = tree.next_event_seq;
     let node = tree
         .apply_persisted_record(&PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([1_u8; 16]),
             seq,
             source: None,
@@ -1310,6 +1320,7 @@ fn provider_image_references_do_not_exhaust_inline_history() {
             Event::ProviderToolResult(result),
         ] {
             let record = PersistedAgentEvent {
+                trace_origin: None,
                 observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
                 seq: tree.next_event_seq(),
                 source: None,
@@ -1698,6 +1709,7 @@ fn compaction_chain_view_is_live_cold_and_restart_equivalent() {
         recorded_at: u64,
     ) {
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
             seq: tree.next_event_seq(),
             source: None,
@@ -1908,6 +1920,7 @@ fn compaction_chain_view_tracks_correlated_provider_response_cut() {
         recorded_at: u64,
     ) {
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
             seq: tree.next_event_seq(),
             source: None,
@@ -2180,6 +2193,7 @@ fn randomized_live_and_cold_ancestry_matches_allocating_reference_at_every_head(
             AgentEventParent::from_head(heads[index])
         };
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes(
                 random.to_le_bytes().repeat(2).try_into().expect("16 bytes"),
             ),
@@ -2374,6 +2388,7 @@ fn transient_compaction_retry_cancellation_is_live_cold_equivalent() {
         fold_semantics: AgentJournalFoldSemantics,
     ) {
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
             seq: tree.next_event_seq(),
             source: None,
@@ -3573,6 +3588,7 @@ fn compaction_start_uses_explicit_parent_with_divergent_write_cursor() {
         event: Event,
     ) {
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0; 16]),
             seq: tree.next_event_seq,
             source: None,
@@ -3588,6 +3604,7 @@ fn compaction_start_uses_explicit_parent_with_divergent_write_cursor() {
     let mut records = Vec::new();
     for text in ["branch A", "branch B"] {
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0; 16]),
             seq: tree.next_event_seq,
             source: None,
@@ -3671,6 +3688,7 @@ fn compaction_start_uses_explicit_parent_with_divergent_write_cursor() {
             .is_err()
     );
     let record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([0; 16]),
         seq: tree.next_event_seq,
         source: None,
@@ -3857,6 +3875,7 @@ fn compaction_boundary_validates_explicit_parent() {
 fn standalone_compaction_opaque_windows_match_live_append_and_cold_replay() {
     fn record(seq: u64, event: Event) -> PersistedAgentEvent {
         PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
             seq: PersistedAgentEventSeq::new(seq),
             source: None,
@@ -4064,6 +4083,7 @@ fn provider_window_indexes_stop_before_dangling_synthetic_parent() {
 #[test]
 fn no_resume_compaction_success_allows_later_independent_start() {
     let record = |seq, event| PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
@@ -4377,6 +4397,7 @@ fn provider_tool_round_waits_for_all_terminal_results() {
         }),
     );
     tree.apply_persisted_record(&PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([1; 16]),
         seq: PersistedAgentEventSeq::new(1),
         source: None,
@@ -4843,6 +4864,7 @@ fn inference_deferred_input_v1_matches_live_append_and_cold_replay() {
     let agent_id = agent_id();
     let prompt_id = tau_proto::AgentPromptId::parse("ap-v1-owner").expect("test prompt id");
     let record = |seq, parent, event, fold_semantics| PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
@@ -5028,6 +5050,7 @@ fn deferred_background_preview_provenance_matches_live_and_cold_replay() {
     let agent_id = agent_id();
     let prompt_id = tau_proto::AgentPromptId::parse("ap-preview-owner").expect("test prompt id");
     let record = |seq, event, fold_semantics| PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
@@ -5138,6 +5161,7 @@ fn tool_round_deferred_background_preview_keeps_exact_node_provenance() {
                         retrieval=\"wait\">done</tau_background_result>";
     let records = vec![
         PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0; 16]),
             seq: PersistedAgentEventSeq::new(0),
             source: None,
@@ -5153,6 +5177,7 @@ fn tool_round_deferred_background_preview_keeps_exact_node_provenance() {
             recorded_at: tau_proto::UnixMicros::new(0),
         },
         PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([1; 16]),
             seq: PersistedAgentEventSeq::new(1),
             source: None,
@@ -5166,6 +5191,7 @@ fn tool_round_deferred_background_preview_keeps_exact_node_provenance() {
             recorded_at: tau_proto::UnixMicros::new(1),
         },
         PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([2; 16]),
             seq: PersistedAgentEventSeq::new(2),
             source: None,
@@ -5187,6 +5213,7 @@ fn tool_round_deferred_background_preview_keeps_exact_node_provenance() {
             recorded_at: tau_proto::UnixMicros::new(2),
         },
         PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([3; 16]),
             seq: PersistedAgentEventSeq::new(3),
             source: None,
@@ -5248,6 +5275,7 @@ fn v1_compaction_retains_exact_suffix_without_splitting_tool_round() {
                           fold_semantics: AgentJournalFoldSemantics| {
             let seq = tree.next_event_seq();
             let record = PersistedAgentEvent {
+                trace_origin: None,
                 observation_id: tau_proto::ObservationId::from_bytes([seq.get() as u8; 16]),
                 seq,
                 source: None,
@@ -5489,6 +5517,7 @@ fn inference_deferred_input_v1_head_move_resets_branch_eligibility() {
     let agent_id = agent_id();
     let prompt_id = tau_proto::AgentPromptId::parse("ap-v1-moved").expect("prompt id");
     let record = |seq, parent, event, fold_semantics| PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
@@ -5587,6 +5616,7 @@ fn inference_deferred_input_v1_defers_only_exact_owner_branch() {
     let agent_id = agent_id();
     let prompt_id = tau_proto::AgentPromptId::parse("ap-v1-branches").expect("prompt id");
     let record = |seq, parent, event, fold_semantics| PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
@@ -5706,6 +5736,7 @@ fn inference_deferred_input_v1_terminal_fallback_rejects_late_response() {
         let prompt_id = tau_proto::AgentPromptId::parse(format!("ap-v1-{reason:?}").to_lowercase())
             .expect("prompt id");
         let record = |seq, parent, event, fold_semantics| PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
             seq: PersistedAgentEventSeq::new(seq),
             source: None,
@@ -5820,6 +5851,7 @@ fn mixed_commit_order_v1_replay_preserves_old_node_targets() {
         tau_proto::AgentPromptId::parse("ap-commit-order").expect("prompt id");
     let v1_prompt = tau_proto::AgentPromptId::parse("ap-v1-mixed").expect("prompt id");
     let record = |seq, parent, event, fold_semantics| PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
@@ -5960,6 +5992,7 @@ fn v1_terminal_fallback_restores_selected_queue_not_global_last_node() {
     );
     let seq = tree.next_event_seq();
     tree.apply_persisted_record(&PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([3; 16]),
         seq,
         source: None,
@@ -6049,6 +6082,7 @@ fn background_terminal_cause_restore_requires_exact_call_and_terminal() {
         item_index: 0,
     };
     let record = |seq: u64, observation_id, event| PersistedAgentEvent {
+        trace_origin: None,
         observation_id,
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
@@ -6706,6 +6740,7 @@ fn prompt_started_requires_unique_matching_owner() {
     assert!(tree.prompt_started_can_materialize(&started));
     let source_error = tree
         .apply_persisted_record(&PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
             seq: tree.next_event_seq(),
             source: Some(PersistedEventSource::Connection(test_connection_id(
@@ -6999,6 +7034,7 @@ fn output_length_record(
     fold_semantics: AgentJournalFoldSemantics,
 ) -> PersistedAgentEvent {
     PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,
@@ -8294,6 +8330,7 @@ fn persisted_full_prompt_record_is_explicitly_unsupported() {
 
     let error = tree
         .apply_persisted_record(&PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
             seq: PersistedAgentEventSeq::new(0),
             source: None,
@@ -9071,6 +9108,7 @@ fn append_model_event(
         .unwrap_or_else(|error| panic!("{label} unexpectedly rejected: {error}"));
     let fold_semantics = AgentJournalFoldSemantics::for_new_event(&event);
     let record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
         seq: PersistedAgentEventSeq::new(records.len() as u64),
         source: None,
@@ -9089,6 +9127,7 @@ fn append_model_event(
 fn assert_rejected_model_event(tree: &mut AgentTree, event: Event, label: &str) {
     let unchanged = tree.clone();
     let record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([255; 16]),
         seq: tree.next_event_seq(),
         source: None,
@@ -9167,6 +9206,7 @@ fn randomized_branched_provider_windows_match_reference_live_and_cold() {
     ) -> Option<NodeId> {
         let seq = tree.next_event_seq();
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes(
                 seq.get()
                     .to_le_bytes()
@@ -9532,6 +9572,7 @@ fn provider_window_index_transition_arms_match_allocating_reference() {
 #[test]
 fn reactive_progress_reaches_prior_suffix_preserving_boundary_live_and_cold() {
     let record = |seq, event| PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,

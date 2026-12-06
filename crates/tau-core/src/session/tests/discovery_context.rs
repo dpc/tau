@@ -37,6 +37,7 @@ fn discovery_receipts_follow_live_replay_and_compaction_suffix() {
     let mut records = Vec::new();
     let mut append = |tree: &mut AgentTree, event| {
         let record = PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
             seq: tree.next_event_seq(),
             source: None,

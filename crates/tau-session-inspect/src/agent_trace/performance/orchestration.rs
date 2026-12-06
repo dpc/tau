@@ -6,7 +6,7 @@ mod tests;
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value, json};
-use tau_core::{AgentJournalSnapshot, PersistedAgentEventSeq};
+use tau_core::PersistedAgentEventSeq;
 use tau_proto::{
     AgentId, AgentOuterTurnId, AgentPromptId, CompactionTransactionId, Event, ObservationId,
     ProviderAttempt, StandaloneCompactionTrigger, StandaloneExecutionUsage, ToolCallId,
@@ -16,6 +16,7 @@ use tau_proto::{
 use super::super::wait_outcome::wait_mode_allows_outcome;
 use super::{observe_clock, projection_error};
 use crate::InspectError;
+use crate::agent_trace::source::TraceSource;
 
 /// One serialized row with deterministic within-agent ordering metadata.
 pub(super) struct OrderedRow {
@@ -160,7 +161,7 @@ impl From<StandaloneExecutionUsage> for AttemptUsage {
 
 /// Collects all content-free orchestration rows for one selected journal.
 pub(super) fn collect(
-    snapshot: &AgentJournalSnapshot,
+    snapshot: &impl TraceSource,
     agent_id: &AgentId,
     origin: Option<UnixMicros>,
 ) -> Result<Vec<OrderedRow>, InspectError> {
@@ -175,10 +176,7 @@ pub(super) fn collect(
 }
 
 /// Reads one validated journal while assigning wall-clock regression epochs.
-fn read_facts(
-    snapshot: &AgentJournalSnapshot,
-    agent_id: &AgentId,
-) -> Result<Vec<Fact>, InspectError> {
+fn read_facts(snapshot: &impl TraceSource, agent_id: &AgentId) -> Result<Vec<Fact>, InspectError> {
     let mut facts = Vec::new();
     let mut previous = None;
     let mut regressions = 0;

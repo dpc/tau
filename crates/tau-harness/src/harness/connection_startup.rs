@@ -591,6 +591,35 @@ impl Harness {
         match command {
             HarnessCommand::AdoptUserDiscovery => self.adopt_ready_user_checkpoints(),
             HarnessCommand::UserDiscoveryScanned(scan) => self.complete_user_scan(*scan),
+            HarnessCommand::TraceCompleted(completed) => {
+                let owner = &completed.owner;
+                let cid = owner.conversation_id();
+                let call = owner.call();
+                if self.wait_tool_call_ref(cid, &call.id) == call.call_ref
+                    && self.tool_routing.tool_runtime.tool_agents.get(&call.id) == Some(cid)
+                    && self.is_running_tool_call(&call.id)
+                {
+                    let mut host = crate::InternalToolHost::new(self);
+                    match completed.result {
+                        Ok(value) => host.finish_tool_with_cbor_result(
+                            cid,
+                            call.id.clone(),
+                            owner.visible_tool_name().clone(),
+                            call.tool_type,
+                            value,
+                            None,
+                        ),
+                        Err(_) => host.finish_tool_with_error(
+                            cid,
+                            call.id.clone(),
+                            owner.visible_tool_name().clone(),
+                            call.tool_type,
+                            "Trace unavailable.".into(),
+                            None,
+                        ),
+                    }
+                }
+            }
             HarnessCommand::RecallCompleted(completed) => {
                 self.complete_compaction_recall(*completed);
             }

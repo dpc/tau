@@ -17,10 +17,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use provider_prompt::ProviderPrompt;
 use serde::Serialize;
 use summary::Summary;
-use tau_core::AgentJournalSnapshot;
 use tau_proto::{AgentId, AgentPromptId, Event, UnixMicros};
 
 use crate::InspectError;
+use crate::agent_trace::source::TraceSource;
 
 const SCHEMA: &str = "tau.agent_performance";
 
@@ -51,7 +51,7 @@ struct Header<'a> {
 /// Writes content-free provider-prompt occurrences and per-agent summaries.
 pub(super) fn write_jsonl(
     root_agent_id: &AgentId,
-    snapshot: &AgentJournalSnapshot,
+    snapshot: &impl TraceSource,
     output: &mut impl std::io::Write,
 ) -> Result<(), InspectError> {
     let origin = trace_origin(snapshot)?;
@@ -104,7 +104,7 @@ pub(super) fn write_jsonl(
 
 /// Collects lifecycle evidence while rejecting ambiguous duplicate facts.
 fn collect_agent(
-    snapshot: &AgentJournalSnapshot,
+    snapshot: &impl TraceSource,
     agent_id: &AgentId,
 ) -> Result<BTreeMap<AgentPromptId, ProviderPrompt>, InspectError> {
     let mut prompts = BTreeMap::<AgentPromptId, ProviderPrompt>::new();
@@ -184,7 +184,7 @@ fn collect_agent(
 }
 
 /// Finds the earliest available included journal timestamp.
-fn trace_origin(snapshot: &AgentJournalSnapshot) -> Result<Option<UnixMicros>, InspectError> {
+fn trace_origin(snapshot: &impl TraceSource) -> Result<Option<UnixMicros>, InspectError> {
     let mut origin = None;
     for agent_id in snapshot.agent_ids() {
         for record in snapshot.records(agent_id)? {

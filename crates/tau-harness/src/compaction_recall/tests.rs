@@ -26,6 +26,7 @@ impl Fixture {
 
     fn append(&mut self, event: Event) {
         let record = tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(self.records.len() as u64),
             source: None,
@@ -354,7 +355,15 @@ fn recursive_summary_only_cut_excludes_retained_suffix_and_links_parent() {
     let mut store = BlobStore::new(root.path());
     let (prior, _) = render(&fixture.tree, &fixture.agent, boundary);
     let bytes = tau_blob::pack(prior.path(), Default::default(), || false).expect("prior bundle");
-    let descriptor = put(&mut store, &bytes, &|| false).expect("prior blob");
+    let descriptor = store
+        .put_original(
+            "internal-compaction-recall",
+            "compaction",
+            tau_blob::DIRECTORY_MIME,
+            &bytes,
+            &|| false,
+        )
+        .expect("prior blob");
     let dir = tempfile::tempdir().expect("staging directory");
     transcript::render(
         &fixture.tree,

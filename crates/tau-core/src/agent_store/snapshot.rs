@@ -117,6 +117,19 @@ struct SnapshotJournal {
     covered_bytes: u64,
 }
 
+impl SnapshotJournal {
+    /// Check the pinned byte boundary before decoding its first frame.
+    fn check_budget(&self, max_bytes: u64) -> Result<(), AgentStoreError> {
+        if self.covered_bytes > max_bytes {
+            return Err(AgentStoreError::Read {
+                path: self.path.clone(),
+                source: io::Error::other("journal exceeds trace replay budget"),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// A fully validated multi-journal snapshot at fixed committed boundaries.
 #[derive(Debug)]
 pub struct AgentJournalSnapshot {
@@ -143,6 +156,11 @@ pub struct AgentJournalReader<'snapshot> {
 }
 
 impl<'snapshot> AgentJournalReader<'snapshot> {
+    /// Encoded bytes consumed from the selected journal prefix.
+    pub fn consumed_bytes(&self) -> u64 {
+        self.offset
+    }
+
     /// Selects a worker-proven complete prefix without opening or seeking a
     /// file.
     pub(crate) fn from_complete_prefix(
@@ -253,7 +271,16 @@ impl AgentJournalSnapshot {
         agents_dir: &Path,
         agent_ids: impl IntoIterator<Item = AgentId>,
     ) -> Result<Self, AgentStoreError> {
-        Self::capture_with_before_lock(agents_dir, agent_ids, |_| {})
+        Self::capture_with_before_lock(agents_dir, agent_ids, u64::MAX, |_| {})
+    }
+
+    /// Reject a single oversized journal before allocating its validation tree.
+    pub fn capture_bounded(
+        agents_dir: &Path,
+        id: AgentId,
+        max_bytes: u64,
+    ) -> Result<Self, AgentStoreError> {
+        Self::capture_with_before_lock(agents_dir, [id], max_bytes, |_| {})
     }
 
     /// Testable capture implementation with a hook immediately before lock
@@ -261,6 +288,7 @@ impl AgentJournalSnapshot {
     fn capture_with_before_lock(
         agents_dir: &Path,
         agent_ids: impl IntoIterator<Item = AgentId>,
+        max_bytes: u64,
         mut before_lock: impl FnMut(&AgentId),
     ) -> Result<Self, AgentStoreError> {
         let agent_ids = agent_ids.into_iter().collect::<BTreeSet<_>>();
@@ -286,7 +314,7 @@ impl AgentJournalSnapshot {
                     )
                 }
                 Err(source) if source.kind() == io::ErrorKind::WouldBlock => (
-                    capture_live_journal(&agent_dir, agent_id, &journal_path)?,
+                    capture_live_journal(&agent_dir, agent_id, &journal_path, max_bytes)?,
                     None,
                 ),
                 Err(source) => {
@@ -296,6 +324,7 @@ impl AgentJournalSnapshot {
                     });
                 }
             };
+            journal.check_budget(max_bytes)?;
             journals.insert(agent_id.clone(), journal);
             inactive_locks.extend(retained_lock);
         }
@@ -313,7 +342,7 @@ impl AgentJournalSnapshot {
         agent_ids: impl IntoIterator<Item = AgentId>,
         before_lock: impl FnMut(&AgentId),
     ) -> Result<Self, AgentStoreError> {
-        Self::capture_with_before_lock(agents_dir, agent_ids, before_lock)
+        Self::capture_with_before_lock(agents_dir, agent_ids, u64::MAX, before_lock)
     }
 
     /// Streams one included journal after all requested journals validated.
@@ -385,8 +414,9 @@ fn capture_live_journal(
     agent_dir: &Path,
     agent_id: &AgentId,
     journal_path: &Path,
+    max_bytes: u64,
 ) -> Result<SnapshotJournal, AgentStoreError> {
-    capture_live_journal_with_before_attempt(agent_dir, agent_id, journal_path, |_| {})
+    capture_live_journal_with_before_attempt(agent_dir, agent_id, journal_path, max_bytes, |_| {})
 }
 
 /// Testable live capture with one hook before each bounded observation attempt.
@@ -394,6 +424,7 @@ fn capture_live_journal_with_before_attempt(
     agent_dir: &Path,
     agent_id: &AgentId,
     journal_path: &Path,
+    max_bytes: u64,
     mut before_attempt: impl FnMut(usize),
 ) -> Result<SnapshotJournal, AgentStoreError> {
     let checkpoint_path = agent_dir.join("meta.json");
@@ -408,6 +439,7 @@ fn capture_live_journal_with_before_attempt(
                     file,
                     covered_bytes: checkpoint.journal.covered_bytes,
                 };
+                journal.check_budget(max_bytes)?;
                 if checkpoint_sequence_matches(&journal, checkpoint.journal.next_seq)? {
                     return Ok(journal);
                 }
@@ -454,6 +486,7 @@ pub(super) fn capture_live_journal_for_test(
         agent_dir,
         agent_id,
         &agent_dir.join("events.cbor"),
+        u64::MAX,
         before_attempt,
     )
     .map(|journal| journal.covered_bytes)

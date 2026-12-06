@@ -54,6 +54,7 @@ fn partial_provider_error_preserves_prose_usage_without_tool_or_length_authority
         ws_pool_delta: None,
     };
     let record = PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([1; 16]),
         seq: live.next_event_seq(),
         source: None,

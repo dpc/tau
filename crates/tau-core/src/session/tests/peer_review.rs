@@ -59,6 +59,7 @@ fn review_source(
 /// Gives every transition its ordinary independent journal occurrence.
 fn record(seq: u64, event: Event) -> PersistedAgentEvent {
     PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         source: None,

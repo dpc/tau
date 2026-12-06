@@ -29,6 +29,7 @@ fn admitted_context_envelope_times_match_live_and_cold_replay() {
     let mut records = Vec::new();
     for (event, time) in events.into_iter().zip(times) {
         let record = tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
             seq: live.next_event_seq(),
             source: None,
@@ -82,6 +83,7 @@ fn completion_notice_projection_tracks_source_window_and_generation() {
         event: Event,
     ) {
         let record = tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
             seq: tree.next_event_seq(),
             source: None,
@@ -260,6 +262,7 @@ fn compact_continuation_without_source_remains_visible_after_replay() {
             live.validate_event(&event).expect("valid fallback history");
             live.apply_event(&event);
             tau_core::PersistedAgentEvent {
+                trace_origin: None,
                 observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
                 seq: tau_core::PersistedAgentEventSeq::new(seq as u64),
                 source: None,
@@ -304,6 +307,7 @@ fn cli_message_live_and_replayed_projection_preserve_reply_policy() {
         let cold = tau_core::AgentTree::from_events(
             crate::parse_agent_id("main"),
             &[tau_core::PersistedAgentEvent {
+                trace_origin: None,
                 observation_id: tau_proto::ObservationId::from_bytes([1_u8; 16]),
                 seq: tau_core::PersistedAgentEventSeq::new(0),
                 source: None,
@@ -391,6 +395,7 @@ fn compaction_prompt_uses_explicit_start_parent_not_write_cursor() {
     .enumerate()
     {
         let record = tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(index as u64),
             source: None,
@@ -1022,6 +1027,7 @@ fn background_preview_only_context_uses_typed_node_provenance() {
                 retrieval=\"wait\">done</tau_background_result>";
     let event = background_completion_prompt(text);
     let record = tau_core::PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([91; 16]),
         seq: tau_core::PersistedAgentEventSeq::new(0),
         source: None,
@@ -2252,6 +2258,7 @@ fn human_ui_prompt_projects_ui_source_envelope_without_changing_canonical_text()
     let mut live_tree = tau_core::AgentTree::from_events(crate::parse_agent_id("main"), &[]);
     live_tree.apply_event(&event);
     let persisted = tau_core::PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
         seq: tau_core::PersistedAgentEventSeq::new(0),
         source: None,
@@ -2353,6 +2360,7 @@ fn semantic_span_projection_preserves_mixed_payload_authority_on_replay() {
     let replay = tau_core::AgentTree::from_events(
         crate::parse_agent_id("main"),
         &[tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([3; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(0),
             source: None,
@@ -2547,6 +2555,7 @@ fn human_ui_steer_projects_complete_expanded_skill_prompt() {
     let tree = tau_core::AgentTree::from_events(
         crate::parse_agent_id("main"),
         &[tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(0),
             source: None,
@@ -2771,6 +2780,7 @@ fn compaction_records(boundary: Event) -> Vec<tau_core::PersistedAgentEvent> {
         .into_iter()
         .enumerate()
         .map(|(seq, event)| tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(seq as u64),
             source: None,
@@ -2815,6 +2825,7 @@ fn assembled_context_resets_message_fact_signal_at_compaction_boundary() {
         tau_proto::AgentPromptId::parse("ap-message-fact-reset").expect("prompt id");
     let events = vec![
         tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(0),
             source: None,
@@ -2837,6 +2848,7 @@ fn assembled_context_resets_message_fact_signal_at_compaction_boundary() {
             recorded_at: tau_proto::UnixMicros::now(),
         },
         tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(1),
             source: None,
@@ -2859,6 +2871,7 @@ fn assembled_context_resets_message_fact_signal_at_compaction_boundary() {
             recorded_at: tau_proto::UnixMicros::now(),
         },
         tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(2),
             source: None,
@@ -2904,6 +2917,7 @@ fn assembled_context_resets_message_fact_signal_at_compaction_boundary() {
 fn raw_message_fact_preflight_matches_live_and_cold_materialization() {
     let agent_id = tau_proto::AgentId::parse("main").expect("agent id");
     let record = tau_core::PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([7_u8; 16]),
         seq: tau_core::PersistedAgentEventSeq::new(0),
         source: None,
@@ -3402,6 +3416,7 @@ fn agent_message_prompt_projection_is_identical_after_cold_replay() {
     let replay_sender = tau_core::AgentTree::from_events(
         crate::parse_agent_id("sender"),
         &[tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(0),
             source: None,
@@ -3429,6 +3444,7 @@ fn agent_message_prompt_projection_is_identical_after_cold_replay() {
     let replay_recipient = tau_core::AgentTree::from_events(
         crate::parse_agent_id("recipient"),
         &[tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([1_u8; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(0),
             source: None,
@@ -3960,6 +3976,7 @@ fn semantic_watch_payloads_replay_with_activation_boundaries() {
         .into_iter()
         .enumerate()
         .map(|(seq, event)| tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(seq as u64),
             source: None,

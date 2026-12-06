@@ -11,13 +11,14 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
-use tau_core::{AgentJournalSnapshot, PersistedAgentEventSeq};
+use tau_core::PersistedAgentEventSeq;
 use tau_proto::{AgentId, CborValue, ContextItem, Event, ObservationId, ToolCallRef, UnixMicros};
 
 use self::semantic::SemanticRecord;
 use self::shell_outcome::ShellOutcome;
 use super::wait_outcome::wait_mode_allows_outcome;
 use crate::InspectError;
+use crate::agent_trace::source::TraceSource;
 
 const SCHEMA: &str = "tau.agent_trace_compact";
 const LITE_OUTPUT_BYTES: usize = 4 * 1024;
@@ -49,11 +50,7 @@ pub(super) struct Header<'a> {
 
 impl<'a> Header<'a> {
     /// Builds the stable compact trace header.
-    fn new(
-        root: &'a AgentId,
-        snapshot: &'a AgentJournalSnapshot,
-        mode: super::AgentTraceMode,
-    ) -> Self {
+    fn new(root: &'a AgentId, snapshot: &'a impl TraceSource, mode: super::AgentTraceMode) -> Self {
         Self {
             schema: SCHEMA,
             schema_version: 0,
@@ -637,7 +634,7 @@ pub(super) struct CancellationRequestedRecord {
 /// Writes compact JSON Lines.
 pub(super) fn write_jsonl(
     root: &AgentId,
-    snapshot: &AgentJournalSnapshot,
+    snapshot: &impl TraceSource,
     mode: super::AgentTraceMode,
     out: &mut impl std::io::Write,
 ) -> Result<(), InspectError> {
@@ -653,7 +650,7 @@ pub(super) fn write_jsonl(
 /// Writes the semantically identical compact TOON document.
 pub(super) fn write_toon(
     root: &AgentId,
-    snapshot: &AgentJournalSnapshot,
+    snapshot: &impl TraceSource,
     mode: super::AgentTraceMode,
     out: &mut impl std::io::Write,
 ) -> Result<(), InspectError> {
@@ -665,7 +662,7 @@ pub(super) fn write_toon(
 }
 
 fn collect(
-    snapshot: &AgentJournalSnapshot,
+    snapshot: &impl TraceSource,
     mode: super::AgentTraceMode,
 ) -> Result<Vec<TimedRecord>, InspectError> {
     let mut facts = Vec::new();
@@ -689,19 +686,28 @@ fn collect(
         }
     }
     facts.sort_by(|a, b| (&a.agent_id, a.seq.get()).cmp(&(&b.agent_id, b.seq.get())));
-    project_facts(facts, mode)
+    project_selected_facts(facts, mode, |reference| snapshot.render_call(reference))
 }
 
+#[cfg(test)]
 fn project_facts(
     facts: Vec<Fact>,
     mode: super::AgentTraceMode,
+) -> Result<Vec<TimedRecord>, InspectError> {
+    project_selected_facts(facts, mode, |_| true)
+}
+
+fn project_selected_facts(
+    facts: Vec<Fact>,
+    mode: super::AgentTraceMode,
+    render_call: impl Fn(ToolCallRef) -> bool,
 ) -> Result<Vec<TimedRecord>, InspectError> {
     let origin = facts
         .iter()
         .map(|fact| fact.at)
         .min()
         .unwrap_or_else(|| UnixMicros::new(0));
-    let mut records = project_keyed_facts(facts, mode)?;
+    let mut records = project_keyed_facts(facts, mode, render_call)?;
     records.sort_by(|a, b| {
         (
             a.recorded_at,
@@ -737,6 +743,7 @@ fn project_facts(
 fn project_keyed_facts(
     facts: Vec<Fact>,
     mode: super::AgentTraceMode,
+    render_call: impl Fn(ToolCallRef) -> bool,
 ) -> Result<Vec<KeyedRecord>, InspectError> {
     let by_id: HashMap<_, _> = facts.iter().map(|f| (f.id, f)).collect();
     let mut calls = HashMap::<ToolCallRef, (&Fact, usize, &tau_proto::ToolCallItem)>::new();
@@ -755,7 +762,9 @@ fn project_keyed_facts(
                         item_index,
                     };
                     calls.insert(call_ref, (fact, index, call));
-                    call_order.push(call_ref);
+                    if render_call(call_ref) {
+                        call_order.push(call_ref);
+                    }
                 }
             }
         }

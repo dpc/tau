@@ -28,6 +28,7 @@ fs2.workspace = true
 image.workspace = true
 libc.workspace = true
 serde.workspace = true
+serde_bytes.workspace = true
 serde_json.workspace = true
 tau-actions.workspace = true
 tau-proto.workspace = true

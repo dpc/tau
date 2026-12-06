@@ -21,6 +21,50 @@ A closed stdout pipe is a successful early consumer exit.
 `agent-tools-jsonl`; every other format is content-fixed.
 
 
+## Export from an agent
+
+Call `agent_trace_export` with `{"agent_id":"finished-worker"}` to get
+content-free `agent-performance-jsonl`. To inspect what the agent did, set
+`"format":"agent-tools-jsonl"`. This format includes lite text, reasoning,
+messages, tool arguments, and outputs that may contain secrets.
+
+Pass the returned `blob` key to `import` to read the JSONL without shell access
+to the journal. Trace scope controls who can create the blob. Anyone with the
+key and read access to the same store can read it.
+
+The tool reads the durable journal of one named agent, which may have finished.
+By default, it selects only occurrences from the caller's session. To allow
+reads of other sessions' work, configure the **calling harness** in `harness.yaml`:
+
+```yaml
+agent_trace_export:
+  allow_project_roots: ["/home/me/work/team-*", "/srv/projects/research/**"]
+```
+
+Use absolute globs that match the canonical startup project workdir. This uses
+the same path convention as `inter_session.allow_project_roots` and grants
+access separately.
+The harness records the session and project root when it appends an occurrence;
+resuming under another root or moving an agent cannot relabel previous work.
+For older records, only provable same-session inference and outer-turn evidence
+is eligible. Unattributed records and inherited context are omitted. Wait
+receipts and compaction replacements aren't exported. Missing and unauthorized
+journals give the same error. Memory-only harnesses cannot publish blobs.
+
+Use `selected_records`, `first_selected_seq`, and `last_selected_seq` to check
+the source selection. Sequence numbers may have gaps. The result also reports
+the artifact's `bytes` and `truncated`. The `truncated` flag tells you whether a
+size or record cap shortened the projection; it doesn't tell you whether the
+session history is complete. A running writer's checkpoint can lag.
+
+Selection stops at 16 MiB or 16,384 source records. The tool rejects snapshots
+over 128 MiB before replay. The JSONL export skips rows over 32 KiB and ends on
+a complete row within 4 MiB or the configured blob limit, whichever is smaller.
+The existing lite text and output measurements still apply to the rows in the
+export.
+
+Scoped tools traces omit `agent_trace_export` receipts so an export does not automatically pass its blob key to another trace reader. Participants can still share a known key explicitly. Calls with more than 32 KiB of CBOR arguments are omitted before JSON conversion.
+
 ## Snapshot and failure behavior
 
 Tau opens only existing lock, journal, and checkpoint files. It first attempts
@@ -146,6 +190,7 @@ agent_id:                  string
 seq:                       integer, journal-local authoritative order
 observation_id:            string, 32 lowercase hexadecimal digits
 recorded_at_unix_micros:   integer
+trace_origin:              optional {session_id, project_root: Unix pathname byte array}
 source:                    string|null
 parent:                    AgentEventParent JSON
 fold_semantics:            optional string, "inference_deferred_input_v1"

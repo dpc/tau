@@ -183,7 +183,7 @@ fn self_info_reserved_handler_claim_is_excluded() {
     let mut h = echo_harness(td.path().join("state")).expect("start");
     h.install_internal_tool_handlers(vec![path_std_sync::Arc::new(ReservedSelfInfoClaim)]);
 
-    assert_eq!(h.tool_routing.internal_tool_handlers.len(), 2);
+    assert_eq!(h.tool_routing.internal_tool_handlers.len(), 3);
     assert!(h.tool_routing.internal_tool_handlers[0].handles(&ToolName::new("self_info")));
     let self_info_specs = h
         .tool_routing

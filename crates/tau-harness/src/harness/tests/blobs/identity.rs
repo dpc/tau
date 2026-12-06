@@ -118,7 +118,7 @@ fn upload(
 
 /// Downloads through the active harness and releases the reader even on
 /// rejection.
-fn download(
+pub(super) fn download(
     h: &mut Harness,
     sink: &Arc<Mutex<Vec<RoutedFrame>>>,
     key: &BlobKey,

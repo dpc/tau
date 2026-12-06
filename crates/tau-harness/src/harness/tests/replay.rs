@@ -1846,6 +1846,7 @@ fn invalid_later_agent_record_prevents_partial_message_replay() {
     append_persisted_record(
         &state_dir.join("agents").join("agent-1").join("events.cbor"),
         &tau_core::PersistedAgentEvent {
+            trace_origin: None,
             observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
             seq: tau_core::PersistedAgentEventSeq::new(3),
             source: None,
@@ -2159,6 +2160,7 @@ fn restore_rejects_membership_without_committed_agent_creation() {
             append_persisted_record(
                 &events_path,
                 &tau_core::PersistedAgentEvent {
+                    trace_origin: None,
                     observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
                     seq: tau_core::PersistedAgentEventSeq::new(0),
                     source: None,

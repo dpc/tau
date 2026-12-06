@@ -1158,6 +1158,8 @@ pub struct HarnessSettings {
     /// Session-level bare-message receiver and outbound remote-session access
     /// policy.
     pub inter_session: InterSessionPolicy,
+    /// Additional canonical project roots readable through agent trace export.
+    pub agent_trace_export: AgentTraceExportPolicy,
     /// Whether a newly spawned interactive harness greets its initial UI with
     /// the Tau onboarding notice.
     pub show_introduction_notice: bool,
@@ -1235,6 +1237,15 @@ pub struct HarnessSettings {
     pub agent_display_name_template: Option<String>,
 }
 
+/// Additional read authority for the harness-owned trace tool, independent of
+/// messaging.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentTraceExportPolicy {
+    /// Match foreign occurrences by the canonical project root at append time.
+    pub allow_project_roots: Vec<crate::inter_session_policy::ProjectRootGlob>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HarnessSettingsWire {
@@ -1262,6 +1273,8 @@ struct HarnessSettingsWire {
     /// Outbound remote-session project-root policy.
     #[serde(default)]
     inter_session: InterSessionPolicy,
+    #[serde(default)]
+    agent_trace_export: AgentTraceExportPolicy,
     /// Whether to show Tau's onboarding notice to the initial UI.
     show_introduction_notice: bool,
     /// Lowest effective activating-input wait timeout in whole minutes.
@@ -1393,6 +1406,7 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             blob_retention: wire.blob_retention,
             blob_limits: wire.blob_limits,
             inter_session: wire.inter_session,
+            agent_trace_export: wire.agent_trace_export,
             show_introduction_notice: wire.show_introduction_notice,
             wait_timeout_bounds,
             agent_watch_retry_notification_threshold: AgentWatchRetryNotificationPolicy::from_raw(

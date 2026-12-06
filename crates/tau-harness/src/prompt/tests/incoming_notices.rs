@@ -8,6 +8,7 @@ fn append(
     event: Event,
 ) {
     let record = tau_core::PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([records.len() as u8; 16]),
         seq: tree.next_event_seq(),
         source: None,

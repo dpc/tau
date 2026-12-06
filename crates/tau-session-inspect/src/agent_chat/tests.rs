@@ -24,6 +24,7 @@ fn record_at(
     event: Event,
 ) -> PersistedAgentEvent {
     PersistedAgentEvent {
+        trace_origin: None,
         observation_id: tau_proto::ObservationId::from_bytes([seq as u8; 16]),
         seq: PersistedAgentEventSeq::new(seq),
         recorded_at: UnixMicros::new(1_700_000_000_000_000 + seq),

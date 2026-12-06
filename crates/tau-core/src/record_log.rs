@@ -29,7 +29,8 @@ pub(crate) fn read_record_length(reader: &mut impl Read) -> io::Result<Option<u6
     Ok(Some(u64::from_le_bytes(length_bytes)))
 }
 
-pub(crate) fn encoded_size_with_limit<T: Serialize>(value: &T, limit: u64) -> Option<u64> {
+/// Count encoded CBOR bytes without retaining them; stop at the supplied bound.
+pub fn encoded_size_with_limit<T: Serialize>(value: &T, limit: u64) -> Option<u64> {
     /// Non-retaining serialized-size counter.
     struct Counter {
         /// Bytes accepted so far.
