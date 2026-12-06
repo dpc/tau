@@ -25,6 +25,8 @@ fn blob_rpc_reads_historical_metadata_and_publishes_streamed_identity() {
     std::fs::write(old.join("meta.json"), V1_METADATA).expect("seed historical metadata");
     std::fs::write(old.join("data"), PAYLOAD).expect("seed historical object");
 
+    // Identity verification starts after retention releases the seeded store.
+    crate::retention_cleanup::finish_next_cleanup_during_startup();
     let mut h = quiet_provider_harness_ephemeral(temp.path()).expect("harness");
     let sink = connect_activated_blob_extension(&mut h);
     let old_key = BlobKey::parse(V1_KEY).expect("historical short key");

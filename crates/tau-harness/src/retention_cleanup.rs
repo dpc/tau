@@ -45,9 +45,26 @@ pub(crate) struct RetentionCleanup {
     pub(crate) diagnostic_retention: Option<Duration>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Consume on this fixture thread's next persistent harness startup.
+    static INLINE_NEXT_CLEANUP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Finish the next fixture's retention pass before its constructor returns.
+#[cfg(test)]
+pub(crate) fn finish_next_cleanup_during_startup() {
+    INLINE_NEXT_CLEANUP.set(true);
+}
+
 /// Starts one ordered opportunistic cleanup pass.
 pub(crate) fn spawn_retention_cleanup(cleanup: RetentionCleanup) {
     if cleanup.memory_only {
+        return;
+    }
+    #[cfg(test)]
+    if INLINE_NEXT_CLEANUP.replace(false) {
+        run_retention_cleanup(cleanup, SystemTime::now());
         return;
     }
     if let Err(error) = thread::Builder::new()
