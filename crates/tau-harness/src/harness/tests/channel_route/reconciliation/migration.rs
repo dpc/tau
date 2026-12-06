@@ -23,9 +23,9 @@ fn resolve(
     )
 }
 
-fn report(h: &mut Harness, target: &str, id: &str) {
-    let mut m = tau_proto::MessageDelivered::new(
-        tau_proto::RawMessagePublisherId::new("bridge"),
+fn legacy_delivery<P>(publisher: P, target: &str, id: &str) -> tau_proto::MessageDelivered<P> {
+    tau_proto::MessageDelivered::new(
+        publisher,
         tau_proto::MessageAgentTarget::new(target),
         tau_proto::MessageFactId::new(id),
         tau_proto::MessageParty {
@@ -36,7 +36,11 @@ fn report(h: &mut Harness, target: &str, id: &str) {
         },
         None,
         "older fact",
-    );
+    )
+}
+
+fn report(h: &mut Harness, target: &str, id: &str) {
+    let mut m = legacy_delivery(tau_proto::RawMessagePublisherId::new("bridge"), target, id);
     m.delivery_delay = Some(Duration::MAX);
     h.handle_extension_event_inner(
         &crate::test_connection_id("bridge"),
@@ -231,18 +235,10 @@ fn retired_snapshot_requires_agreement_with_every_imported_branch() {
         let op = agent_unload_storage::connect_operator(&mut h);
         let lane = resource(&main, &["chat"], RouteLifetime::Stable);
         // Seed an undelayed canonical record without waking the unload target.
-        let message = tau_proto::MessageDelivered::new(
+        let message = legacy_delivery(
             tau_proto::MessagePublisherId::parse("bridge").expect("publisher"),
-            tau_proto::MessageAgentTarget::new(worker.as_str()),
-            tau_proto::MessageFactId::new("fork-a"),
-            tau_proto::MessageParty {
-                stable_id: "sender".into(),
-                display_name: None,
-                sender_auth: None,
-                sender_trust: None,
-            },
-            None,
-            "historical body",
+            worker.as_str(),
+            "fork-a",
         );
         h.persist_message_fact_record(
             None,
@@ -389,6 +385,10 @@ fn mark_historical_record(
     };
     m.message_id = tau_proto::MessageFactId::new("independent");
     records.push(suffix);
+    encode_records(records)
+}
+
+fn encode_records(records: Vec<tau_core::PersistedAgentEvent>) -> Vec<u8> {
     let mut bytes = Vec::new();
     for r in records {
         let mut frame = Vec::new();
@@ -397,4 +397,101 @@ fn mark_historical_record(
         bytes.extend(frame);
     }
     bytes
+}
+
+/// An unloaded worker still vetoes duplicate native deliveries on a cold start.
+/// Changing writer provenance alone invalidates both the restore and a later
+/// backfill cut, even when the delivery ID and observation still match.
+#[test]
+fn retired_native_collision_requires_project_admission_at_both_cuts() {
+    use crate::harness::tests::{agent_unload, agent_unload_storage};
+    let dir = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(dir.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("load").expect("main");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let _sink = connect(&mut h);
+    let lane = resource(&main, &["chat"], RouteLifetime::Stable);
+    h.persist_message_fact_record(
+        None,
+        &Event::MessageDelivered(legacy_delivery(
+            tau_proto::MessagePublisherId::parse("bridge").expect("publisher"),
+            worker.as_str(),
+            "retired-key",
+        )),
+        tau_proto::UnixMicros::now(),
+    )
+    .expect("canonical delivery");
+    let op = agent_unload_storage::connect_operator(&mut h);
+    let req = agent_unload::request(worker.clone());
+    agent_unload_storage::request_unload(&mut h, &req);
+    assert_eq!(
+        agent_unload::directed_outcome(&op, &req),
+        Some(tau_proto::UnloadSessionAgentOutcome::Unloaded)
+    );
+    agent_unload_storage::await_cold_storage(&mut h, &worker);
+    let agents = h.session_runtime.agent_store.agents_dir().to_owned();
+    h.shutdown().expect("flush");
+    drop(h);
+    let path = agents.join(worker.as_str()).join("events.cbor");
+    let snapshot = tau_core::AgentJournalSnapshot::capture(&agents, [worker.clone()])
+        .expect("journal snapshot");
+    let mut records: Vec<_> = snapshot
+        .records(&worker)
+        .expect("records")
+        .collect::<Result<_, _>>()
+        .expect("complete journal");
+    drop(snapshot);
+    let delivery = records
+        .iter_mut()
+        .find(|r| matches!(r.event, Event::MessageDelivered(_)))
+        .expect("retired delivery");
+    delivery
+        .trace_origin
+        .as_mut()
+        .expect("writer stamp")
+        .project_root = b"/other-project".to_vec();
+    let foreign = encode_records(records);
+    let resume = || {
+        quiet_provider_harness_with_start_reason(dir.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume")
+    };
+    let mut h = resume();
+    let sink = connect(&mut h);
+    assert_eq!(
+        settled(&mut h, &sink, &lane, "retired-key"),
+        ChannelRouteOutcome::Unknown
+    );
+    assert!(matches!(
+        settled(&mut h, &sink, &lane, "fresh"),
+        ChannelRouteOutcome::Reconciled {
+            owner: ReconciledOwner::Selected { .. },
+            ..
+        }
+    ));
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut h = resume();
+    let sink = connect(&mut h);
+    std::fs::write(path, foreign).expect("change only the retired delivery's writer");
+    assert_eq!(
+        settled(&mut h, &sink, &lane, "fresh"),
+        ChannelRouteOutcome::Unknown
+    );
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut h = resume();
+    let sink = connect(&mut h);
+    assert_eq!(
+        resolve(
+            &mut h,
+            &sink,
+            &lane,
+            "fresh",
+            1,
+            ReconciliationIntent::ProvenFirst
+        ),
+        ChannelRouteOutcome::Unknown
+    );
 }

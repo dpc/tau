@@ -2487,7 +2487,7 @@ impl Harness {
         Ok(roles)
     }
 
-    pub(super) fn rehydrate_agents_from_session(&mut self) {
+    pub(super) fn rehydrate_agents_from_session(&mut self) -> Result<(), HarnessError> {
         if let Err(error) = self
             .session_runtime
             .store
@@ -2497,7 +2497,7 @@ impl Harness {
             self.emit_harness_failure(&format!(
                 "failed to recover session membership during restore: {error}"
             ));
-            return;
+            return Ok(());
         }
         if let Err(error) = self
             .session_runtime
@@ -2509,7 +2509,7 @@ impl Harness {
             self.emit_harness_failure(&format!(
                 "failed to recover session restore facts during restore: {error}"
             ));
-            return;
+            return Ok(());
         }
         let history = self
             .session_runtime
@@ -2533,7 +2533,7 @@ impl Harness {
                 if events.is_empty() && ephemeral_events.is_empty() =>
             {
                 self.finish_native_restore();
-                return;
+                return Ok(());
             }
             (history, ephemeral_history, membership) => {
                 self.agent_runtime.agent_registry.roster_valid = false;
@@ -2543,7 +2543,7 @@ impl Harness {
                     ephemeral_history.err(),
                     membership.err()
                 ));
-                return;
+                return Ok(());
             }
         };
         let durable_ever_loaded = events
@@ -2591,6 +2591,11 @@ impl Harness {
                     ));
                     continue;
                 }
+                Err(
+                    error @ tau_core::AgentStoreError::Persistence(
+                        tau_core::PersistenceAdmissionError::PermissionDenied(_),
+                    ),
+                ) => return Err(error.into()),
                 Err(error) => {
                     self.emit_harness_failure(&format!(
                         "failed to load restored agent `{agent_id}`: {error}"
@@ -3437,6 +3442,7 @@ impl Harness {
             .collect();
         self.restore_manual_compaction_tools(restored_manual_compactions);
         self.finalize_restored_standalone_costs();
+        Ok(())
     }
 
     /// Rebuild session and agent ledgers from canonical standalone accounting.
@@ -3457,6 +3463,7 @@ impl Harness {
                     .agent_store
                     .has_managed_persistence_lease(agent_id)
             });
+        let mut native_complete = true;
         let mut journals = Vec::new();
         for agent_id in leased {
             let events = match self
@@ -3488,7 +3495,7 @@ impl Harness {
                 }
             };
             for agent_id in inactive {
-                let events = match snapshot
+                let events: Vec<_> = match snapshot
                     .records(&agent_id)
                     .and_then(|records| records.collect())
                 {
@@ -3498,6 +3505,35 @@ impl Harness {
                         return;
                     }
                 };
+                // Admission applies to each writer, even in a history-only
+                // journal. A partial census cannot rule out a native delivery
+                // collision.
+                let events =
+                    events
+                        .into_iter()
+                        .filter(|record| {
+                            if !self.session_runtime.persistence_owner.as_ref().is_some_and(
+                                |owner| {
+                                    owner
+                                        .authorize_agent_records(
+                                            &agent_id,
+                                            std::slice::from_ref(record),
+                                        )
+                                        .is_ok()
+                                },
+                            ) {
+                                native_complete = false;
+                                return false;
+                            }
+                            matches!(
+                                record.event,
+                                Event::AgentStarted(_)
+                                    | Event::MessageDelivered(_)
+                                    | Event::ProviderStandaloneExecutionAccounted(_)
+                                    | Event::ProviderStandaloneExecutionAccountingCorrected(_)
+                            )
+                        })
+                        .collect();
                 journals.push((agent_id, events));
             }
         }
@@ -3530,7 +3566,11 @@ impl Harness {
             }
             facts.extend(events);
         }
-        self.finish_native_restore();
+        if native_complete {
+            self.finish_native_restore();
+        } else {
+            self.native_history_incomplete();
+        }
         for record in facts {
             match record.event {
                 Event::ProviderStandaloneExecutionAccounted(accounted)

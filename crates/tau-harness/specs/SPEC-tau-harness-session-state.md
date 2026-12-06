@@ -68,8 +68,9 @@ recognized unmarked legacy state or an older recorded wire major triggers a rese
 of the selected session. Startup refuses newer, unknown, or malformed provenance;
 equal-major corruption does not authorize reset. The marker records original writer
 provenance independently of event bodies and disposable checkpoints, and replay
-or append never advances it. Without opt-in, legacy replay is unchanged and
-marked incompatible journals refuse before decoding.
+or append never advances it. Without opt-in, unmarked legacy journals remain
+eligible at the protocol-marker check, subject to the separate project check
+for agent loads. The harness rejects marked incompatible journals before decoding.
 
 Startup probes under runtime and durable ownership before recovering either
 session journal. When session provenance permits replay, startup preflights only
@@ -138,8 +139,17 @@ still materialize the latest active bootstrap exactly once rather than compactin
 stale ordinary history. See
 [SPEC-session-discovery-declarations-and-readiness](../../../specs/SPEC-session-discovery-declarations-and-readiness.md).
 
-Loading an existing durable agent into a session that has not previously
-contained it queues a one-shot hidden notice for that agent's next user prompt.
+For each journal occurrence, the receiving harness requires a writer project
+that matches its canonical startup root or an explicit
+`agent_load.allow_project_roots` grant. It denies journals with unstamped or
+otherwise unverifiable occurrences, regardless of grants. Current membership,
+matching session IDs, and trace-export grants confer no load permission. If
+the check denies a current durable member, the harness stops resume before
+subscriber catch-up. Load denial never triggers reset.
+
+After admitting a durable agent created in another session, the harness queues
+a one-shot hidden notice for its next user prompt if the receiving session has
+never contained that agent.
 The notice warns that session-scoped tool and extension state can differ and
 calls out timers as setup that may need recreation. Cold session resume uses the
 same guidance in its restore notice because runtime can stop before the
@@ -464,9 +474,14 @@ Projection uses committed loaded and ever-loaded caches seeded before runtime
 restoration and updated after membership persistence. Restore/commit failure
 invalidates the projection and fails later requests atomically. The fixed entry
 limit is checked before retaining a result.
-Per-agent enrichment reads only the bounded first creation record and an
-already-loaded or journal-bound checkpoint display projection; missing, invalid,
-and unreadable facts remain categorical rows. Any snapshot failure is atomic.
+The harness enriches each row from an admitted projection or an authorized,
+bounded creation record. From a creation record it reports the original display
+name rather than an unattributed checkpoint value. Missing, invalid, and
+unreadable facts remain categorical rows. History-only membership does not
+authorize a transcript load. Cold accounting uses only authorized creation
+edges and accounting facts for this session. Native route reconciliation also
+needs admitted delivery evidence from unloaded members: a partial restore or
+an unauthorized backfill cannot establish first use. Any snapshot failure is atomic.
 For live agents, the same event-loop snapshot copies the current harness-owned
 work-status phase and canonical title; unavailable and unloaded rows omit it.
 Live rows also carry the same harness-owned detailed turn activity as complete

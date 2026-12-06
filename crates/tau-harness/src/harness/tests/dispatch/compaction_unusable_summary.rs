@@ -353,7 +353,7 @@ fn unusable_summary_canonical_rejection_restart_claims_one_retreat() {
         h.shutdown().expect("shutdown");
     }
     wait_for_session_unlock(&state, "s1");
-    let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("store");
+    let mut store = project_agent_fixture(&state);
     store
         .append_agent_event_at(
             agent_id.as_str(),

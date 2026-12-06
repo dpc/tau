@@ -272,7 +272,7 @@ fn local_summary_length_restart_claims_unstarted_successor_once() {
             .expect("id"),
         compact_prompt_id: tau_proto::AgentPromptId::parse("ap-length-successor").expect("id"),
     };
-    let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("store");
+    let mut store = project_agent_fixture(&state);
     store
         .append_agent_event_at(
             agent_id.as_str(),
@@ -722,7 +722,7 @@ fn rejection_restart_oracle(kind: tau_proto::ProviderFailureKind) {
         h.shutdown().expect("shutdown");
     }
     wait_for_session_unlock(&state, "s1");
-    let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("store");
+    let mut store = project_agent_fixture(&state);
     let mut terminal = context_overflow_response(&rejected);
     terminal.failure_kind = Some(kind);
     store
@@ -822,7 +822,7 @@ fn partial_restart_oracle(grew: bool) {
         h.shutdown().expect("shutdown");
     }
     wait_for_session_unlock(&state, "s1");
-    let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("store");
+    let mut store = project_agent_fixture(&state);
     store
         .append_agent_event_at(
             agent_id.as_str(),

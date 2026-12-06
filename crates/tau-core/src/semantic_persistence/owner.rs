@@ -162,6 +162,8 @@ pub enum PersistenceAdmissionError {
     Poisoned,
     /// The stream failed non-destructive first creation.
     CreationFailed,
+    /// Startup or storage authority explicitly denied access to a stream.
+    PermissionDenied(String),
     /// A synchronous lifecycle operation failed.
     Lifecycle(String),
 }
@@ -295,6 +297,7 @@ impl fmt::Display for PersistenceAdmissionError {
             Self::CreationFailed => {
                 formatter.write_str("semantic persistence stream creation failed")
             }
+            Self::PermissionDenied(message) => formatter.write_str(message),
             Self::Lifecycle(message) => {
                 write!(
                     formatter,
@@ -639,6 +642,9 @@ impl fmt::Debug for SemanticPersistenceOwner {
 }
 
 pub(crate) struct Shared {
+    /// Immutable for this harness lifecycle; offline readers have no receiving
+    /// harness.
+    pub(super) agent_load: super::agent_load::AgentLoadAdmission,
     /// Unique process-local owner epoch.
     pub(crate) owner_epoch: u64,
     /// Hard aggregate capacity.
@@ -837,6 +843,30 @@ pub(crate) struct RegisteredStream {
 }
 
 impl SemanticPersistenceOwner {
+    /// Bind the receiving harness's immutable saved-agent policy before startup
+    /// admission.
+    pub fn bind_agent_load_policy(
+        &self,
+        admit: impl Fn(&std::path::Path) -> bool + Send + Sync + 'static,
+    ) {
+        self.shared.agent_load.bind(admit);
+    }
+
+    /// Whether bounded inspection must use attributed facts rather than
+    /// unscoped checkpoints.
+    pub(crate) fn agent_load_policy_bound(&self) -> bool {
+        self.shared.agent_load.is_bound()
+    }
+
+    /// Apply the same policy to read-only histories outside writer preparation.
+    pub fn authorize_agent_records(
+        &self,
+        agent: &tau_proto::AgentId,
+        records: &[crate::PersistedAgentEvent],
+    ) -> std::io::Result<()> {
+        self.shared.agent_load.check_records(agent, records)
+    }
+
     /// Returns the process-unique identity of this lifecycle owner.
     #[must_use]
     pub fn owner_epoch(&self) -> u64 {
@@ -896,6 +926,7 @@ impl SemanticPersistenceOwner {
             }
         }
         let shared = Arc::new(Shared {
+            agent_load: Default::default(),
             owner_epoch,
             capacity,
             backend,

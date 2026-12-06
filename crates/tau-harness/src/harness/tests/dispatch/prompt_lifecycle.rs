@@ -4365,8 +4365,7 @@ fn resume_ignores_later_side_queued_or_steered_default_agent_candidates() {
         }
         drop(sessions);
 
-        let mut agents =
-            tau_core::AgentStore::open_fixture(sp.join("agents")).expect("agent store");
+        let mut agents = project_agent_fixture(&sp);
         for agent_id in ["engineer_default", "worker_steered"] {
             agents
                 .append_agent_event(

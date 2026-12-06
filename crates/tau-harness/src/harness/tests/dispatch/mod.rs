@@ -462,8 +462,7 @@ fn seed_prior_user_message(state_dir: &Path, text: &str) {
 
 fn seed_prior_user_message_at(state_dir: &Path, text: &str, recorded_at: tau_proto::UnixMicros) {
     seed_main_agent_loaded(state_dir);
-    let mut agent_store =
-        tau_core::AgentStore::open_fixture(state_dir.join("agents")).expect("agent store");
+    let mut agent_store = project_agent_fixture(state_dir);
     agent_store
         .append_agent_event_at(
             "main",
@@ -490,8 +489,7 @@ fn seed_prior_user_message_at(state_dir: &Path, text: &str, recorded_at: tau_pro
 
 fn seed_inference_activation_event(state_dir: &Path, event: Event) {
     seed_main_agent_loaded(state_dir);
-    let mut agent_store =
-        tau_core::AgentStore::open_fixture(state_dir.join("agents")).expect("agent store");
+    let mut agent_store = project_agent_fixture(state_dir);
     agent_store
         .append_agent_event_at(
             "main",
@@ -517,8 +515,7 @@ fn append_seed_agent_event(store: &mut tau_core::AgentStore, event: Event) {
 
 fn seed_agent_context_usage(state_dir: &Path, model: Option<&str>, input_tokens: u64) {
     seed_main_agent_loaded(state_dir);
-    let mut store =
-        tau_core::AgentStore::open_fixture(state_dir.join("agents")).expect("agent store");
+    let mut store = project_agent_fixture(state_dir);
     append_seed_agent_event(
         &mut store,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
@@ -597,8 +594,7 @@ fn seed_agent_loaded(state_dir: &Path, session_id: &str, agent_id: &str) {
             }),
         )
         .expect("seed session membership");
-    let mut agent_store =
-        tau_core::AgentStore::open_fixture(state_dir.join("agents")).expect("agent store");
+    let mut agent_store = project_agent_fixture(state_dir);
     if !agent_store.agent_is_known_for_routing(agent_id) {
         agent_store
             .append_agent_event_at(
@@ -718,8 +714,7 @@ fn seed_background_placeholder_for_agent(
 ) {
     seed_agent_loaded(state_dir, "s1", agent_id);
     let parsed_agent_id = tau_proto::AgentId::parse(agent_id).expect("agent id");
-    let mut agent_store =
-        tau_core::AgentStore::open_fixture(state_dir.join("agents")).expect("agent store");
+    let mut agent_store = project_agent_fixture(state_dir);
     agent_store
         .append_agent_event(
             agent_id,
@@ -805,8 +800,7 @@ fn seed_background_placeholder_for_agent(
 }
 
 fn seed_background_result(state_dir: &Path, call_id: &str, tool_name: &str, output: &str) {
-    let mut agent_store =
-        tau_core::AgentStore::open_fixture(state_dir.join("agents")).expect("agent store");
+    let mut agent_store = project_agent_fixture(state_dir);
     agent_store
         .append_agent_event(
             "main",
@@ -826,8 +820,7 @@ fn seed_background_result(state_dir: &Path, call_id: &str, tool_name: &str, outp
 }
 
 fn seed_background_error(state_dir: &Path, call_id: &str, tool_name: &str, message: &str) {
-    let mut agent_store =
-        tau_core::AgentStore::open_fixture(state_dir.join("agents")).expect("agent store");
+    let mut agent_store = project_agent_fixture(state_dir);
     agent_store
         .append_agent_event(
             "main",

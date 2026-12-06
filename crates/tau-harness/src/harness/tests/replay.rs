@@ -2048,8 +2048,7 @@ fn seed_restored_tool_round(state_dir: &Path, call_ids: &[&str], completed_call_
             }),
         )
         .expect("seed session membership");
-    let mut agent_store =
-        tau_core::AgentStore::open_fixture(state_dir.join("agents")).expect("agent store");
+    let mut agent_store = project_agent_fixture(state_dir);
     agent_store
         .append_agent_event(
             "main",
@@ -2155,13 +2154,23 @@ fn restore_rejects_membership_without_committed_agent_creation() {
         if journal_kind != "missing" {
             std::fs::create_dir_all(events_path.parent().expect("agent dir"))
                 .expect("create agent dir");
+            std::fs::write(events_path.with_file_name("lock"), []).expect("create journal lock");
             std::fs::write(&events_path, []).expect("create empty journal");
         }
         if journal_kind == "creationless" {
             append_persisted_record(
                 &events_path,
                 &tau_core::PersistedAgentEvent {
-                    trace_origin: None,
+                    trace_origin: Some(tau_core::AgentTraceOrigin {
+                        session_id: "s1".parse().expect("session"),
+                        project_root: state_dir
+                            .canonicalize()
+                            .expect("canonical state")
+                            .join("test-project")
+                            .as_os_str()
+                            .as_encoded_bytes()
+                            .to_vec(),
+                    }),
                     observation_id: tau_proto::ObservationId::from_bytes([0_u8; 16]),
                     seq: tau_core::PersistedAgentEventSeq::new(0),
                     source: None,
@@ -2258,8 +2267,7 @@ fn seed_restored_tool_round_for_agent(
             }),
         )
         .expect("seed session membership");
-    let mut agent_store =
-        tau_core::AgentStore::open_fixture(state_dir.join("agents")).expect("agent store");
+    let mut agent_store = project_agent_fixture(state_dir);
     agent_store
         .append_agent_event(
             agent_id,
@@ -2352,8 +2360,7 @@ fn resume_repairs_unresolved_tool_call_before_next_prompt_context() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     seed_restored_tool_round(&sp, &["interrupted-call"], &[]);
-    let mut agent_store =
-        tau_core::AgentStore::open_fixture(sp.join("agents")).expect("agent store");
+    let mut agent_store = project_agent_fixture(&sp);
     agent_store
         .append_agent_event(
             "main",
@@ -2483,8 +2490,7 @@ fn resume_drops_partial_plural_wait_and_preserves_completed_member() {
         &["plural-done"],
     );
     {
-        let mut store =
-            tau_core::AgentStore::open_fixture(state.join("agents")).expect("agent store");
+        let mut store = project_agent_fixture(&state);
         let records = store
             .snapshot_agent_events_for_test("main")
             .expect("agent records");
@@ -2986,8 +2992,7 @@ fn live_agent_load_replays_existing_agent_history_to_subscribers() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let agent_id = tau_proto::AgentId::parse("loaded-later").expect("agent id");
-    let mut agent_store =
-        tau_core::AgentStore::open_fixture(sp.join("agents")).expect("agent store");
+    let mut agent_store = project_agent_fixture(&sp);
     agent_store
         .append_agent_event(
             agent_id.as_str(),
@@ -4636,8 +4641,7 @@ fn replay_emits_current_metadata_snapshot_and_selected_mutation_history() {
                 }),
             )
             .expect("seed session membership");
-        let mut agents =
-            tau_core::AgentStore::open_fixture(sp.join("agents")).expect("agent store");
+        let mut agents = project_agent_fixture(&sp);
         agents
             .append_agent_event(
                 "agent-replay-meta",

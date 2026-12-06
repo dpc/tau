@@ -207,6 +207,7 @@ fn seed(fixture: &DeterministicFixture) -> Result<(), Error> {
         tau_core::SessionStore::open_fixture(fixture.harness_state_dir().join("sessions"))?;
     let mut agents =
         tau_core::AgentStore::open_fixture(fixture.harness_state_dir().join("agents"))?;
+    agents.bind_trace_origin(SESSION.parse()?, &fixture.root().canonicalize()?);
     sessions.record_session_meta(SESSION)?;
     for (agent, role) in [
         (MAIN, "deterministic-main"),

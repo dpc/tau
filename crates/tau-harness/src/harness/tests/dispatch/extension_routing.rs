@@ -1729,8 +1729,7 @@ fn cold_restore_classifies_legacy_extension_worker_without_creator_as_unavailabl
             }),
         )
         .expect("membership");
-    let mut agent_store =
-        tau_core::AgentStore::open_fixture(sp.join("agents")).expect("agent store");
+    let mut agent_store = project_agent_fixture(&sp);
     for event in [
         Event::AgentStarted(tau_proto::AgentStarted {
             agent_id: agent_id.clone(),

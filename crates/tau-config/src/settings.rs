@@ -1158,8 +1158,8 @@ pub struct HarnessSettings {
     /// Session-level bare-message receiver and outbound remote-session access
     /// policy.
     pub inter_session: InterSessionPolicy,
-    /// Additional canonical project roots readable through agent trace export.
-    pub agent_trace_export: AgentTraceExportPolicy,
+    /// Independent policies for full histories and derived trace projections.
+    pub agent_history: AgentHistoryPolicies,
     /// Whether a newly spawned interactive harness greets its initial UI with
     /// the Tau onboarding notice.
     pub show_introduction_notice: bool,
@@ -1237,6 +1237,24 @@ pub struct HarnessSettings {
     pub agent_display_name_template: Option<String>,
 }
 
+/// Receiving-harness authority for two different uses of agent history.
+#[derive(Clone, Debug)]
+pub struct AgentHistoryPolicies {
+    /// Additional writer projects accepted when loading a complete agent.
+    pub load: AgentLoadPolicy,
+    /// Additional writer projects visible to a scoped trace export.
+    pub trace_export: AgentTraceExportPolicy,
+}
+
+/// Grants for loading complete agent histories into the receiving project.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentLoadPolicy {
+    /// Additional canonical writer roots accepted alongside the startup
+    /// project.
+    pub allow_project_roots: Vec<crate::inter_session_policy::ProjectRootGlob>,
+}
+
 /// Additional read authority for the harness-owned trace tool, independent of
 /// messaging.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1273,6 +1291,8 @@ struct HarnessSettingsWire {
     /// Outbound remote-session project-root policy.
     #[serde(default)]
     inter_session: InterSessionPolicy,
+    #[serde(default)]
+    agent_load: AgentLoadPolicy,
     #[serde(default)]
     agent_trace_export: AgentTraceExportPolicy,
     /// Whether to show Tau's onboarding notice to the initial UI.
@@ -1406,7 +1426,10 @@ impl<'de> Deserialize<'de> for HarnessSettings {
             blob_retention: wire.blob_retention,
             blob_limits: wire.blob_limits,
             inter_session: wire.inter_session,
-            agent_trace_export: wire.agent_trace_export,
+            agent_history: AgentHistoryPolicies {
+                load: wire.agent_load,
+                trace_export: wire.agent_trace_export,
+            },
             show_introduction_notice: wire.show_introduction_notice,
             wait_timeout_bounds,
             agent_watch_retry_notification_threshold: AgentWatchRetryNotificationPolicy::from_raw(

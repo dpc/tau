@@ -951,7 +951,8 @@ fn interrupted_compaction_replay_repair_is_owed_across_publication_failures() {
         h.agent_runtime.agent_registry.agents.clear();
         h.agent_runtime.agent_registry.agent_routes.clear();
         h.agent_runtime.agent_registry.session_loaded.clear();
-        h.rehydrate_agents_from_session();
+        h.rehydrate_agents_from_session()
+            .expect("rehydrate authorized history");
         let restored_cid = h
             .runtime_agent_id_for_target_agent(Some(agent_id.as_str()))
             .expect("restored agent");

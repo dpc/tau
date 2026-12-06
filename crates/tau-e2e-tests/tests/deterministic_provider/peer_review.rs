@@ -114,6 +114,7 @@ fn seed_review(
     sessions.record_session_meta(session.as_str())?;
     let mut agents =
         tau_core::AgentStore::open_fixture(fixture.harness_state_dir().join("agents"))?;
+    agents.bind_trace_origin(session.clone(), &std::env::current_dir()?.canonicalize()?);
     for (agent, role) in [
         (main, "deterministic-main"),
         (worker, "deterministic-worker"),

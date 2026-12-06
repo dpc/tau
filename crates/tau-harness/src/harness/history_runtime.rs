@@ -23,6 +23,7 @@ fn expected_history_authority_failure(error: &PersistenceAdmissionError) -> bool
         | PersistenceAdmissionError::StaleLease
         | PersistenceAdmissionError::NotPrepared
         | PersistenceAdmissionError::Poisoned
+        | PersistenceAdmissionError::PermissionDenied(_)
         | PersistenceAdmissionError::CreationFailed => true,
         PersistenceAdmissionError::StreamNotFound | PersistenceAdmissionError::Lifecycle(_) => {
             false

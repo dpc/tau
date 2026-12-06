@@ -6,6 +6,7 @@
 
 mod agent_history_prefix;
 mod agent_io_guard;
+mod agent_load;
 mod backend;
 mod capacity;
 pub(crate) mod fold_memory;

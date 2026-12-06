@@ -1574,6 +1574,21 @@ fn loaded_agent_events(h: &Harness, session_id: &str) -> Vec<Event> {
         .collect()
 }
 
+/// Seed ordinary durable test history with the same immutable writer identity
+/// as this fixture's harness. Legacy fixtures deliberately use the raw store.
+fn project_agent_fixture(state: impl AsRef<Path>) -> tau_core::AgentStore {
+    let state = state.as_ref();
+    let root = state.join("test-project");
+    std::fs::create_dir_all(&root).expect("fixture project");
+    let mut store =
+        tau_core::AgentStore::open_fixture(state.join("agents")).expect("fixture store");
+    store.bind_trace_origin(
+        "s1".parse().expect("session"),
+        &root.canonicalize().expect("fixture project root"),
+    );
+    store
+}
+
 fn persisted_agent_branch(state_dir: &Path, session_id: &str) -> Vec<AgentEntry> {
     persisted_agent_branches(state_dir, session_id)
         .into_iter()

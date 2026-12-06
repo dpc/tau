@@ -158,6 +158,10 @@ fn seed_unloaded_worker(
     }
 
     let mut agents = tau_core::AgentStore::open_fixture(state_root.join("agents"))?;
+    agents.bind_trace_origin(
+        session_id.clone(),
+        &std::env::current_dir()?.canonicalize()?,
+    );
     if agents.agent_id_is_reserved(agent_id.as_str()) {
         return Err("seeded unloaded worker already had a durable journal".into());
     }

@@ -311,8 +311,7 @@ fn resume_installs_internal_handlers_before_restored_activation_dispatch() {
                 }),
             )
             .expect("seed membership");
-        let mut agents =
-            tau_core::AgentStore::open_fixture(state.join("agents")).expect("agent store");
+        let mut agents = project_agent_fixture(&state);
         agents
             .append_agent_event(
                 agent_id.as_str(),
@@ -704,71 +703,308 @@ fn restore_notice_elapsed_format_uses_minutes_hours_and_days() {
     );
 }
 
+/// A fresh agent's committed creation predates membership but is local, for
+/// both the canonical main and independently created side agents.
+#[test]
+fn fresh_main_and_side_agents_do_not_get_changed_session_notice() {
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main start").expect("main");
+    let session = h.session_runtime.current_session_id.clone();
+    let role = h.config.selected_role.clone();
+    let side = h.create_durable_user_agent(session, &role);
+    assert_ne!(main, side);
+    for cid in [main, side] {
+        assert!(
+            h.take_pending_restore_prompts_for_user_prompt(&cid)
+                .is_empty()
+        );
+    }
+    h.shutdown().expect("shutdown");
+}
+
+/// Even a same-session restart must admit every writer project. Moving through
+/// an allowed intermediate project cannot relabel earlier records. A denied
+/// startup never reaches the point at which an early subscriber can attach.
+#[test]
+fn saved_agent_project_scope_precedes_resume_and_subscriber_replay() {
+    use std::os::unix::fs::symlink;
+    let td = TempDir::new().expect("state");
+    let state = td.path().join("state");
+    let project_link = state.join("test-project");
+    std::fs::create_dir(&state).expect("create state directory");
+    let a = td.path().join("original");
+    let b = td.path().join("intermediate");
+    for root in [&a, &b] {
+        std::fs::create_dir(root).expect("create project directory");
+    }
+    symlink(&a, &project_link).expect("select original project");
+    let mut h = quiet_provider_harness(&state).expect("first harness");
+    let cid = ensure_test_user_agent(&mut h);
+    h.shutdown().expect("flush writer");
+    drop(h);
+    let switch = |root: &Path| {
+        std::fs::remove_file(&project_link).expect("remove project alias");
+        symlink(root, &project_link).expect("select new project");
+    };
+    let configure = |setting: &str, source: &Path| {
+        std::fs::create_dir_all(state.join("config")).expect("create config directory");
+        std::fs::write(
+            state.join("config/harness.yaml"),
+            format!(
+                "{setting}:\n  allow_project_roots: [{}]\n",
+                serde_json::to_string(source).expect("serialized project")
+            ),
+        )
+        .expect("write harness settings");
+    };
+    let denied = || {
+        let error = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
+            "s1",
+            &state,
+            tau_proto::SessionStartReason::Resume,
+            crate::HarnessStorageMode::Durable,
+            Some(Box::new(|_| {
+                panic!("denied history reached subscriber startup")
+            })),
+        )
+        .err()
+        .expect("resume denied");
+        assert!(
+            error.to_string().contains("agent_load.allow_project_roots"),
+            "{error}"
+        );
+    };
+    switch(&b);
+    configure("agent_trace_export", &a);
+    denied();
+    configure("agent_load", &a);
+    let mut h =
+        quiet_provider_harness_with_start_reason(&state, tau_proto::SessionStartReason::Resume)
+            .expect("explicitly admitted original project");
+    assert!(h.agent_runtime.agent_registry.agents.contains_key(&cid));
+    h.shutdown().expect("flush writer");
+    drop(h);
+    switch(td.path());
+    configure("agent_load", &b);
+    denied();
+}
+
+/// A single unattributed occurrence in otherwise local history cannot be
+/// grandfathered by the session ID or even the broadest explicit project grant.
+#[test]
+fn unstamped_saved_agent_denies_wildcard_without_modifying_history() {
+    let td = TempDir::new().expect("fixture root");
+    let state = td.path();
+    let mut h = quiet_provider_harness(state).expect("start harness");
+    let agent = ensure_test_user_agent(&mut h);
+    let mut records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(agent.as_str())
+        .expect("read committed agent records")
+        .to_vec();
+    h.shutdown().expect("flush writer");
+    drop(h);
+    records
+        .last_mut()
+        .expect("agent journal has records")
+        .trace_origin = None;
+    interrupted_inference::install_agent_crash_cut(state, agent.as_str(), &records);
+    std::fs::create_dir_all(state.join("config")).expect("create config directory");
+    std::fs::write(
+        state.join("config/harness.yaml"),
+        "agent_load: { allow_project_roots: ['/**'] }\n",
+    )
+    .expect("write wildcard policy");
+    let journal = state
+        .join("agents")
+        .join(agent.as_str())
+        .join("events.cbor");
+    let before = std::fs::read(&journal).expect("read original journal");
+    let error =
+        quiet_provider_harness_with_start_reason(state, tau_proto::SessionStartReason::Resume)
+            .err()
+            .expect("legacy denied");
+    assert!(
+        error
+            .to_string()
+            .contains("lacks a recorded writer project"),
+        "{error}"
+    );
+    assert_eq!(
+        before,
+        std::fs::read(journal).expect("read refused journal")
+    );
+}
+
+/// A local checkpoint cannot authorize an unlocked suffix. Busy retry and
+/// actual project denial are distinguishable and neither admits membership.
+#[test]
+fn busy_saved_agent_requires_stable_project_preflight_even_with_local_checkpoint() {
+    let td = TempDir::new().expect("state");
+    let state = td.path();
+    let mut h = quiet_provider_harness(state).expect("start");
+    let agent = ensure_test_user_agent(&mut h);
+    h.shutdown().expect("flush local journal");
+    drop(h);
+    let dir = state.join("agents").join(agent.as_str());
+    let checkpoint = std::fs::read(dir.join("meta.json")).expect("local checkpoint");
+    let mut store = project_agent_fixture(state);
+    store.bind_trace_origin("writer-b".parse().expect("session"), Path::new("/foreign"));
+    store
+        .append_agent_event(
+            agent.as_str(),
+            None,
+            Event::AgentDisplayNameSet(tau_proto::AgentDisplayNameSet {
+                agent_id: agent.clone(),
+                display_name: "foreign name".into(),
+            }),
+        )
+        .expect("append foreign suffix");
+    drop(store);
+    std::fs::write(dir.join("meta.json"), checkpoint).expect("restore local prefix checkpoint");
+    let lock = path_std_fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join("lock"))
+        .expect("agent lock");
+    lock.try_lock_exclusive().expect("other writer");
+    let denied = || {
+        quiet_provider_harness_with_start_reason(state, tau_proto::SessionStartReason::Resume)
+            .err()
+            .expect("startup must refuse")
+            .to_string()
+    };
+    assert!(denied().contains("retry after its writer releases"));
+    drop(lock);
+    assert!(denied().contains("agent_load.allow_project_roots"));
+}
+
 /// Loading an existing transcript into a different session must warn the agent
 /// once that operational extension state, especially timers, may not follow it.
 #[test]
 fn existing_agent_loaded_into_different_session_gets_session_state_notice() {
-    let td = TempDir::new().expect("tempdir");
-    let mut h = quiet_provider_harness(td.path()).expect("harness");
-    let agent_id = tau_proto::AgentId::parse("existing-agent").expect("agent id");
-    h.append_direct_agent_semantic_event(
-        agent_id.as_str(),
-        tau_core::AgentEventParent::InheritHead,
-        Event::AgentStarted(tau_proto::AgentStarted {
-            creator: Some(tau_proto::AgentCreator::default()),
+    for allow in [false, true] {
+        let td = TempDir::new().expect("tempdir");
+        let mut seeded = project_agent_fixture(td.path());
+        let agent_id = tau_proto::AgentId::parse("existing-agent").expect("agent id");
+        let root = td
+            .path()
+            .join("test-project")
+            .canonicalize()
+            .expect("fixture root");
+        let source = if allow {
+            root.as_path()
+        } else {
+            Path::new("/outside")
+        };
+        seeded.bind_trace_origin("source".parse().expect("source session id"), source);
+        seeded
+            .append_agent_event(
+                agent_id.as_str(),
+                None,
+                Event::AgentStarted(tau_proto::AgentStarted {
+                    creator: Some(tau_proto::AgentCreator::default()),
 
-            parent_agent: None,
-            agent_id: agent_id.clone(),
-            role: "engineer".to_owned(),
-            display_name: None,
-            metadata: Vec::new(),
-            ephemeral: false,
-        }),
-    )
-    .expect("seed existing agent");
+                    parent_agent: None,
+                    agent_id: agent_id.clone(),
+                    role: "engineer".to_owned(),
+                    display_name: None,
+                    metadata: Vec::new(),
+                    ephemeral: false,
+                }),
+            )
+            .expect("seed existing agent");
 
-    let cid = crate::parse_agent_id(agent_id.as_str());
-    let mut agent = Agent::new(
-        cid.clone(),
-        1,
-        h.session_runtime.current_session_id.clone(),
-        tau_proto::PromptOriginator::User,
-        None,
-        None,
-    );
-    agent.identity.role = Some("engineer".to_owned());
-    agent.identity.agent_id = Some(agent_id.clone());
-    h.agent_runtime
-        .agent_registry
-        .agents
-        .insert(cid.clone(), agent);
-    h.ensure_loaded_agent_for_agent(&cid, &agent_id);
+        drop(seeded);
+        let mut h = quiet_provider_harness(td.path()).expect("harness");
+        let cid = crate::parse_agent_id(agent_id.as_str());
+        let mut agent = Agent::new(
+            cid.clone(),
+            1,
+            h.session_runtime.current_session_id.clone(),
+            tau_proto::PromptOriginator::User,
+            None,
+            None,
+        );
+        agent.identity.role = Some("engineer".to_owned());
+        agent.identity.agent_id = Some(agent_id.clone());
+        h.agent_runtime
+            .agent_registry
+            .agents
+            .insert(cid.clone(), agent);
+        let sink = connect_test_tool(&mut h, "load-observer");
+        let selectors = vec![
+            EventSelector::Prefix("agent.".into()),
+            EventSelector::Exact(tau_proto::EventName::SESSION_AGENT_LOADED),
+        ];
+        h.complete_subscription(
+            &crate::test_connection_id("load-observer"),
+            selectors.clone(),
+            selectors,
+        )
+        .expect("subscribe observer");
+        sink.lock().expect("subscriber").clear();
+        h.ensure_loaded_agent_for_agent(&cid, &agent_id);
+        if !allow {
+            assert!(
+                !h.agent_runtime
+                    .agent_registry
+                    .agent_routes
+                    .contains_key(&agent_id)
+            );
+            assert!(
+                !h.session_runtime
+                    .store
+                    .load_session("s1")
+                    .expect("read roster")
+                    .expect("bound session")
+                    .loaded_agents()
+                    .contains(&&agent_id)
+            );
+            assert!(sink.lock().expect("subscriber").iter().all(|r| !matches!(&r.frame, HarnessOutputMessage::Deliver(d) if d.replay || matches!(d.event.as_ref(), Event::SessionAgentLoaded(_)))));
+            assert!(
+                h.session_runtime
+                    .agent_store
+                    .agent_events(agent_id.as_str())
+                    .is_err(),
+                "subscriber fallback must also deny"
+            );
+            h.shutdown().expect("flush writer");
+            continue;
+        }
 
-    assert!(
-        !event_log_contains_any_source(&h, |event| matches!(event, Event::AgentPromptCreated(_))),
-        "loading must not create a standalone notice turn"
-    );
-    h.submit_prompt_to_agent(
-        h.session_runtime.current_session_id.clone(),
-        agent_id.as_str(),
-        "continue in this session".to_owned(),
-    )
-    .expect("submit user prompt");
-    let prompt = read_nth_prompt_created(&h, 0);
-    let context = prompt.context.flatten();
-    let notice = context
-        .iter()
-        .filter_map(text_part)
-        .find(|text| text.contains("loaded into a different session"))
-        .expect("changed-session notice in user turn");
-    assert!(notice.contains("recreate timers"));
-    assert!(
-        h.take_pending_restore_prompts_for_user_prompt(&cid)
-            .is_empty(),
-        "changed-session notice must be one-shot"
-    );
+        assert!(
+            !event_log_contains_any_source(&h, |event| matches!(
+                event,
+                Event::AgentPromptCreated(_)
+            )),
+            "loading must not create a standalone notice turn"
+        );
+        h.submit_prompt_to_agent(
+            h.session_runtime.current_session_id.clone(),
+            agent_id.as_str(),
+            "continue in this session".to_owned(),
+        )
+        .expect("submit user prompt");
+        let prompt = read_nth_prompt_created(&h, 0);
+        let context = prompt.context.flatten();
+        let notice = context
+            .iter()
+            .filter_map(text_part)
+            .find(|text| text.contains("loaded into a different session"))
+            .expect("changed-session notice in user turn");
+        assert!(notice.contains("recreate timers"));
+        assert!(
+            h.take_pending_restore_prompts_for_user_prompt(&cid)
+                .is_empty(),
+            "changed-session notice must be one-shot"
+        );
 
-    h.shutdown().expect("shutdown");
+        h.shutdown().expect("shutdown");
+    }
 }
 
 /// A cleanup-held durable agent lock prevents the existing-agent load path from
@@ -1628,7 +1864,7 @@ fn replay_respects_activation_checkpoint_ranges_and_uncertainty() {
     let state = td.path().join("state");
     seed_main_agent_loaded(&state);
     let agent_id = tau_proto::AgentId::parse("main").expect("agent id");
-    let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("agent store");
+    let mut store = project_agent_fixture(&state);
     for text in ["activation A", "activation B"] {
         append_seed_agent_event(
             &mut store,

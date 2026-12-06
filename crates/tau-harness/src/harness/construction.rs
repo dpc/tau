@@ -109,6 +109,25 @@ impl Harness {
             }
         }
     }
+    /// Bind both managed recovery and subscriber fallback reads to this startup
+    /// project.
+    fn bind_agent_load_policy(
+        owner: Option<&tau_core::SemanticPersistenceOwner>,
+        root: &Path,
+        policy: &tau_config::settings::AgentLoadPolicy,
+    ) {
+        if let Some(owner) = owner {
+            let root = root.to_owned();
+            let policy = policy.clone();
+            owner.bind_agent_load_policy(move |source| {
+                source == root
+                    || policy
+                        .allow_project_roots
+                        .iter()
+                        .any(|glob| glob.matches(source))
+            });
+        }
+    }
     fn from_base_parts(mut parts: HarnessBaseParts) -> Self {
         let initial_session_id = parts.session_runtime.current_session_id.clone();
         parts.session_runtime.agent_store.bind_trace_origin(
@@ -406,6 +425,11 @@ impl Harness {
             &available_roles,
             &selected_role,
         );
+        Self::bind_agent_load_policy(
+            persistence_owner.as_deref(),
+            &project_root,
+            &harness_settings.agent_history.load,
+        );
         let mut store = store;
         let mut launch = launch;
         if storage_mode.is_durable() {
@@ -532,7 +556,7 @@ impl Harness {
             Vec::new()
         };
         if resumed && required_restore_roles.is_empty() {
-            harness.rehydrate_agents_from_session();
+            harness.rehydrate_agents_from_session()?;
         } else if !resumed {
             harness.restore_existing_session_accounting_without_runtime_rehydration();
         }
@@ -561,7 +585,7 @@ impl Harness {
                 .map_err(HarnessError::Participant)?;
         }
         if !required_restore_roles.is_empty() {
-            harness.rehydrate_agents_from_session();
+            harness.rehydrate_agents_from_session()?;
         }
         harness.validate_startup_required_tools()?;
 
@@ -744,7 +768,7 @@ impl Harness {
             Vec::new()
         };
         if resumed && required_restore_roles.is_empty() {
-            harness.rehydrate_agents_from_session();
+            harness.rehydrate_agents_from_session()?;
         } else if !resumed {
             harness.restore_existing_session_accounting_without_runtime_rehydration();
         }
@@ -797,7 +821,7 @@ impl Harness {
             }
         }
         if !required_restore_roles.is_empty() {
-            harness.rehydrate_agents_from_session();
+            harness.rehydrate_agents_from_session()?;
         }
         if let Err(error) = harness.validate_startup_required_tools() {
             harness.send_startup_disconnect_to_initial_client(initial_client_id.as_ref(), &error);
@@ -1141,6 +1165,11 @@ impl Harness {
     }
 
     fn assemble_startup_harness(mut parts: StartupHarnessParts) -> Result<Self, HarnessError> {
+        Self::bind_agent_load_policy(
+            parts.persistence_owner.as_deref(),
+            &parts.project_root,
+            &parts.harness_settings.agent_history.load,
+        );
         if parts.launch.storage_mode.is_durable() {
             let status = Self::prepare_selected_session(
                 &mut parts.store,

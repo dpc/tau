@@ -3411,7 +3411,7 @@ fn manual_self_compaction_background_terminal_prefix_checkpoints_once() {
     };
 
     seed_agent_loaded(&state, "s1", agent_id.as_str());
-    let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("agent store");
+    let mut store = project_agent_fixture(&state);
     store
         .append_agent_event_at(
             agent_id.as_str(),
@@ -4226,7 +4226,7 @@ fn manual_cross_compaction_started_prefix_is_interrupted_once_without_redispatch
 
     seed_agent_loaded(&state, "s1", caller_id.as_str());
     seed_agent_loaded(&state, "s1", target_id.as_str());
-    let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("agent store");
+    let mut store = project_agent_fixture(&state);
     store
         .append_agent_event_at(
             caller_id.as_str(),
@@ -7404,7 +7404,7 @@ fn reactive_context_overflow_replay_claims_and_dispatches_once() {
             ephemeral: false,
         }),
     );
-    let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("agent store");
+    let mut store = project_agent_fixture(&state);
     append_seed_agent_event(
         &mut store,
         Event::AgentStarted(tau_proto::AgentStarted {
@@ -7494,7 +7494,8 @@ fn reactive_context_overflow_replay_claims_and_dispatches_once() {
         .clone();
     capable.id = "provider-b/model".into();
     let provider_owner = h.provider_runtime.model_routes[&"test/model".into()].to_string();
-    h.rehydrate_agents_from_session();
+    h.rehydrate_agents_from_session()
+        .expect("rehydrate authorized history");
     let restored_cid = h.agent_runtime.agent_registry.agent_routes["main"].clone();
     h.agent_runtime
         .agent_registry
@@ -7580,7 +7581,7 @@ fn reactive_context_overflow_replay_drift_allows_manual_compact() {
     let state = td.path().join("state");
     seed_main_agent_loaded(&state);
     let agent_id = tau_proto::AgentId::parse("main").expect("agent id");
-    let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("agent store");
+    let mut store = project_agent_fixture(&state);
     append_seed_agent_event(
         &mut store,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
@@ -9631,7 +9632,7 @@ fn reactive_context_overflow_compact_success_resumes_one_checkpoint() {
     let state = td.path().join("state");
     seed_main_agent_loaded(&state);
     let agent_id = tau_proto::AgentId::parse("main").expect("agent id");
-    let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("agent store");
+    let mut store = project_agent_fixture(&state);
     append_seed_agent_event(
         &mut store,
         Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {

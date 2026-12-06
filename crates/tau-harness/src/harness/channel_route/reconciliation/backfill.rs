@@ -159,7 +159,7 @@ impl Drop for Permit {
 
 enum Input {
     Managed(tau_core::AgentHistoryPrefix),
-    Inactive,
+    Inactive(std::sync::Arc<tau_core::SemanticPersistenceOwner>),
     Session,
 }
 struct Read {
@@ -239,7 +239,12 @@ impl Harness {
                     };
                     Input::Managed(prefix)
                 }
-                Journal::Agent(_, Some(_)) if !agents.is_memory_only() => Input::Inactive,
+                Journal::Agent(_, Some(_)) if !agents.is_memory_only() => {
+                    let Some(owner) = self.session_runtime.persistence_owner.clone() else {
+                        return;
+                    };
+                    Input::Inactive(owner)
+                }
                 Journal::Session if self.session_runtime.storage_mode.is_durable() => {
                     Input::Session
                 }
@@ -324,7 +329,7 @@ impl Verify<'_> {
                 }
                 Some(bytes)
             }
-            Input::Inactive => {
+            Input::Inactive(owner) => {
                 let Journal::Agent(agent, _) = self.journal else {
                     return None;
                 };
@@ -333,7 +338,11 @@ impl Verify<'_> {
                         .ok()?;
                 let mut records = snapshot.records(agent).ok()?;
                 for r in records.by_ref() {
-                    self.agent_record(&r.ok()?)?;
+                    let record = r.ok()?;
+                    owner
+                        .authorize_agent_records(agent, std::slice::from_ref(&record))
+                        .ok()?;
+                    self.agent_record(&record)?;
                 }
                 Some(records.consumed_bytes())
             }

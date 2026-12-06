@@ -884,6 +884,7 @@ fn seed(
     sessions.record_session_meta(session)?;
     let mut agents =
         tau_core::AgentStore::open_fixture(fixture.harness_state_dir().join("agents"))?;
+    agents.bind_trace_origin(session.parse()?, &fixture.root().canonicalize()?);
     for agent in std::iter::once(main).chain(workers.iter().copied()) {
         let role = if agent == main {
             "deterministic-main"

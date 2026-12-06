@@ -13,6 +13,9 @@ diagnostic_retention: 30d
 # Other sessions are readable only for occurrences written under a matching project root.
 agent_trace_export:
   allow_project_roots: []
+# Saved agents may be loaded from the same startup project by default.
+agent_load:
+  allow_project_roots: []
 inter_session:
   outgoing_notice: null
   incoming_notice: null

@@ -2555,8 +2555,7 @@ fn resume_wakes_once_after_v1_response_or_durable_terminal_fallback() {
                 "ap-v1-stale-before-restart"
             }
         });
-        let mut store =
-            tau_core::AgentStore::open_fixture(state.join("agents")).expect("agent store");
+        let mut store = project_agent_fixture(&state);
         append_seed_agent_event(
             &mut store,
             Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
@@ -3268,7 +3267,8 @@ fn role_model_updates_reconcile_loaded_agent_context_usage() {
             .context_percent_used,
         None
     );
-    h.rehydrate_agents_from_session();
+    h.rehydrate_agents_from_session()
+        .expect("rehydrate authorized history");
     assert_eq!(
         h.agent_runtime.agent_registry.agents[&cid]
             .execution

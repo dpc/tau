@@ -910,6 +910,8 @@ fn publish_released(
 fn preparation_error(error: io::Error) -> PersistenceAdmissionError {
     if error.kind() == io::ErrorKind::NotFound {
         PersistenceAdmissionError::StreamNotFound
+    } else if error.kind() == io::ErrorKind::PermissionDenied {
+        PersistenceAdmissionError::PermissionDenied(error.to_string())
     } else {
         PersistenceAdmissionError::Lifecycle(error.to_string())
     }
@@ -955,6 +957,7 @@ fn prepare_agent(
             &journal,
             TornTailPolicy::Repair,
             |events| {
+                shared.agent_load.check_records(agent_id, events)?;
                 if let Some(expected) = expected_creation && !events.first().is_some_and(|record| {
                     record.seq == crate::PersistedAgentEventSeq::new(0)
                         && record.observation_id == expected
@@ -1220,10 +1223,40 @@ fn preflight_startup_agents(
         let directory = policy.agents_dir.join(agent_id.as_str());
         let lock = match lock_startup_agent(shared, &directory) {
             Ok(lock) => lock,
-            // Ordinary resume historically reports unavailable members one at
-            // a time and still restores healthy members. Reset opt-in is
-            // strict.
-            Err(_) if !policy.reset_incompatible => continue,
+            // A missing journal has no content to admit. A busy writer can
+            // append after any checkpoint; only its lock pins the checked
+            // history.
+            Err(_) if !policy.reset_incompatible && !shared.agent_load.is_bound() => continue,
+            Err(error)
+                if !policy.reset_incompatible
+                    && error.kind() == io::ErrorKind::NotFound
+                    && shared
+                        .backend
+                        .existing_path_kind(&directory.join("events.cbor"))
+                        .is_err_and(|err| err.kind() == io::ErrorKind::NotFound) =>
+            {
+                continue;
+            }
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock && shared.agent_load.is_bound() =>
+            {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "cannot verify busy agent `{agent_id}`; retry after its writer releases the journal"
+                    ),
+                ));
+            }
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound && shared.agent_load.is_bound() =>
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "cannot verify current agent `{agent_id}`: missing journal lock or stream"
+                    ),
+                ));
+            }
             Err(error) => return Err(error),
         };
         let provenance = JournalProvenance::read(shared.backend.as_ref(), &directory)?;
@@ -1231,6 +1264,12 @@ fn preflight_startup_agents(
             reset.get_or_insert(provenance);
         } else {
             provenance.admit_reader()?;
+            if shared.agent_load.is_bound() {
+                let journal = shared
+                    .backend
+                    .open_existing_regular_file_read_no_follow(&directory.join("events.cbor"))?;
+                shared.agent_load.check_preflight(agent_id, journal)?;
+            }
         }
         locks.insert(agent_id.clone(), lock);
     }

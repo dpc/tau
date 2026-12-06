@@ -62,7 +62,8 @@ fn trace_export_scopes_moved_journal_before_blob_publication() {
         if let Some(glob) = glob {
             h.config
                 .accepted_harness_settings
-                .agent_trace_export
+                .agent_history
+                .trace_export
                 .allow_project_roots = vec![
                 tau_config::inter_session_policy::ProjectRootGlob::new(glob.into())
                     .expect("absolute root glob"),

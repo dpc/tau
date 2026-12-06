@@ -230,6 +230,10 @@ fn assert_restored_cross_compaction_request_id_collision(pre_start_failure: bool
         .iter()
         .filter(|record| matches!(record.event, Event::AgentStandaloneCompactionStarted(_)))
         .count();
+    h.session_runtime
+        .agent_store
+        .release_managed_agents(Duration::from_secs(3))
+        .expect("release both agent writers before restart");
     drop(h);
     wait_for_session_unlock(&state, "s1");
 

@@ -51,6 +51,35 @@ combine `--harness-config-file` with `--profile`. CLI settings, portable provide
 configuration, and state still use their selected roots. The environment
 variable applies only to commands that load harness settings.
 
+## Saved agents and project workdirs
+
+By default, Tau loads a saved agent only if every occurrence in its journal
+records the receiving harness's canonical startup project workdir. This applies
+across sessions and when resuming the same session from a different directory.
+Changing the shell workdir does not change the startup project workdir. To allow
+other writer projects, configure the receiving harness:
+
+```yaml
+agent_load:
+  allow_project_roots: ["/srv/projects/team-*", "/home/me/research/**"]
+```
+
+Use absolute globs with the same separator-aware syntax as trace export.
+Trace-export grants do not authorize agent loads. Each occurrence must belong
+to the startup project or match a configured glob, including older occurrences
+written before the agent moved to an allowed project. Tau denies journals with
+unstamped occurrences even if a wildcard is configured. If legacy history
+blocks resume, start a fresh session.
+
+A denied load leaves the journal in place. If the denied agent is a current
+member, Tau stops resume before subscriber replay. Past membership alone does
+not require Tau to load an unloaded agent.
+
+Tau stops resume if another writer holds a current member's journal lock:
+it cannot verify the full history. Retry once the writer releases the lock;
+changing the allowlist does not resolve lock contention. If the journal is
+missing, the member remains unavailable.
+
 ## Generated session IDs
 
 Plain `tau` and `tau serve --create` without `--session` render the
@@ -167,10 +196,11 @@ format version.
 
 Startup refuses newer-major markers, malformed or unknown markers, missing
 canonical artifacts, and busy ownership. Corruption with a compatible marker
-remains an error, not permission to wipe. Without the flag, unmarked legacy journals
-retain ordinary replay, but marked incompatible journals refuse before body
-decoding. Explicit import of an incompatible marked agent also refuses; it
-never resets a live session.
+remains an error, not permission to wipe. Without the flag, unmarked legacy
+journals remain eligible at the protocol-marker check. That eligibility does
+not exempt agent journals from the project workdir check. Tau rejects marked
+incompatible journals before decoding their bodies. Explicit import of an
+incompatible marked agent also fails without resetting a live session.
 
 Reset holds runtime and durable ownership, renames only the selected session
 directory into the existing detached-cleanup area, synchronizes that boundary,

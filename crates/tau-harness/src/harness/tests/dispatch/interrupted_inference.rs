@@ -532,7 +532,7 @@ fn completed_tool_round_respects_finish_and_selected_branch() {
                 head: tau_proto::AgentHead::Root,
             })
         };
-        let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("store");
+        let mut store = project_agent_fixture(&state);
         store
             .append_agent_event_at(
                 source.agent_id.as_str(),
@@ -816,8 +816,7 @@ fn closed_tool_successor_retries_admission_and_respects_cancellation() {
                 .expect("closed head"),
         );
         let sibling = {
-            let mut store = tau_core::AgentStore::open_fixture(state.join("agents"))
-                .expect("open stopped agent store");
+            let mut store = project_agent_fixture(&state);
             store
                 .append_agent_event_at(
                     source.agent_id.as_str(),
@@ -1132,7 +1131,7 @@ fn interrupted_post_tool_fixture_with_compaction(
     compacted: bool,
 ) -> (tau_proto::AgentPromptId, Vec<tau_core::PersistedAgentEvent>) {
     seed_main_agent_loaded(state);
-    let mut store = tau_core::AgentStore::open_fixture(state.join("agents")).expect("store");
+    let mut store = project_agent_fixture(state);
     if compacted {
         let transaction_id = tau_proto::CompactionTransactionId::parse("ct-interrupted")
             .expect("valid interrupted-compaction transaction id");

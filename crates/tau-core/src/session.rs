@@ -8822,7 +8822,8 @@ impl AgentJournalFoldSemantics {
     }
 }
 
-/// Immutable writer identity for authorizing derived trace projections only.
+/// Immutable writer identity for authorizing agent loads and derived trace
+/// projections.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentTraceOrigin {
     /// Session whose harness appended the occurrence.
@@ -8841,8 +8842,8 @@ pub struct AgentTraceOrigin {
 /// `UiNavigateTree` head-bouncing dance.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PersistedAgentEvent {
-    /// Writer attribution; absent on pre-attribution journals. Never used by
-    /// replay.
+    /// Writer attribution for admission; absent on pre-attribution journals.
+    /// The semantic replay fold does not depend on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace_origin: Option<AgentTraceOrigin>,
     /// Opaque random identity used only for explicit observation references.

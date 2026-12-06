@@ -980,12 +980,8 @@ impl AgentStore {
         if self.default_persistence.is_ephemeral() {
             return false;
         }
-        let path = self.agent_dir(agent_id.as_str()).join("events.cbor");
-        let Ok(events) = load_agent_events(&path) else {
-            return false;
-        };
-        records_begin_with_creation(agent_id, &events)
-            && AgentTree::try_from_events(agent_id.clone(), &events).is_ok()
+        self.agent_events(agent_id.as_str())
+            .is_ok_and(|events| records_begin_with_creation(agent_id, &events))
     }
 
     /// Marks an agent id as memory-only before its first transcript write.
@@ -1261,6 +1257,30 @@ impl AgentStore {
                 });
             }
         };
+        if let Some(owner) = &self.persistence_owner
+            && owner.agent_load_policy_bound()
+        {
+            if owner
+                .authorize_agent_records(agent_id, std::slice::from_ref(&record))
+                .is_err()
+            {
+                return Ok(AgentCreationFacts::Unreadable {
+                    bytes_read: record_length,
+                });
+            }
+            // An inactive checkpoint can name a later writer from another
+            // project.
+            let name = match &record.event {
+                Event::AgentStarted(started) => started.display_name.clone(),
+                _ => None,
+            };
+            return Ok(agent_creation_facts_from_record(
+                agent_id,
+                &record,
+                name,
+                record_length,
+            ));
+        }
         let in_memory_display_name = self.agents.get(agent_id).and_then(AgentTree::display_name);
         let checkpoint_path = self.agent_dir(agent_id.as_str()).join("meta.json");
         let display_projection_bytes = if let Some(display_name) = &in_memory_display_name {
@@ -1818,6 +1838,11 @@ impl AgentStore {
         }
         let path = self.agent_dir(parsed_agent_id.as_str()).join("events.cbor");
         let events = load_agent_events(&path)?;
+        if let Some(owner) = &self.persistence_owner {
+            owner
+                .authorize_agent_records(&parsed_agent_id, &events)
+                .map_err(|source| AgentStoreError::Read { path, source })?;
+        }
         AgentTree::try_from_events(parsed_agent_id, &events)
             .map_err(|source| AgentStoreError::InvalidEvent { source })?;
         Ok(events)

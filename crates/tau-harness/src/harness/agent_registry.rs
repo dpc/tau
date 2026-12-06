@@ -2520,22 +2520,11 @@ impl Harness {
         {
             return false;
         }
-        if let Some(count) = self
-            .session_runtime
+        self.session_runtime
             .agent_store
-            .loaded_agent_record_count(agent_id)
-        {
-            return count != 0;
-        }
-        match self.session_runtime.agent_store.agent_events(agent_id) {
-            Ok(events) => !events.is_empty(),
-            Err(error) => {
-                self.emit_harness_failure(&format!(
-                    "failed to inspect agent `{agent_id}` history before loading: {error}"
-                ));
-                false
-            }
-        }
+            .loaded_agent_creation_record(agent_id)
+            .and_then(|record| record.trace_origin.as_ref())
+            .is_some_and(|origin| origin.session_id != self.session_runtime.current_session_id)
     }
 
     pub(super) fn ensure_loaded_agent_for_agent_with_metadata(
@@ -2579,6 +2568,18 @@ impl Harness {
         initial_metadata: Vec<tau_proto::AgentInitialMetadata>,
         start_operation_id: Option<tau_proto::StartOperationId>,
     ) {
+        let store = &mut self.session_runtime.agent_store;
+        if !store.is_memory_only()
+            && store.agent_persistence(agent_id.as_str()).is_durable()
+            && !store.has_managed_persistence_lease(agent_id)
+            && store.agent_id_is_reserved(agent_id.as_str())
+            && let Err(error) = store.prepare_existing_agent(agent_id.as_str())
+        {
+            self.emit_harness_failure(&format!(
+                "failed to acquire durable agent `{agent_id}` before session membership: {error}"
+            ));
+            return;
+        }
         let has_creation = self
             .session_runtime
             .agent_store
@@ -2643,18 +2644,6 @@ impl Harness {
                 }),
             );
         } else {
-            if persistence.is_durable()
-                && !self.session_runtime.storage_mode.is_memory_only()
-                && let Err(error) = self
-                    .session_runtime
-                    .agent_store
-                    .prepare_existing_agent(agent_id.as_str())
-            {
-                self.emit_harness_failure(&format!(
-                    "failed to acquire durable agent `{agent_id}` before session membership: {error}"
-                ));
-                return;
-            }
             // Existing identities can become loaded after cold rehydration.
             // Fold their already-validated immutable creation fact
             // now, rather than losing creator cost propagation
