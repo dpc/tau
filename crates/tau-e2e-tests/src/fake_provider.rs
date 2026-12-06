@@ -34,6 +34,7 @@ use crate::scenario::{
 
 const MAX_TURNS: usize = 8;
 const MAX_SCENARIO_BYTES: usize = 16 * 1024;
+const WATCH_PROMPT_NOTICE: &str = "The user is communicating directly with this agent.";
 const MAX_CHECKPOINT_BYTES: u64 = 64 * 1024;
 const STATUS_REMINDER: &str =
     "Reminder: your status is not working. Update it if you’ve resumed sustained work.";
@@ -181,8 +182,6 @@ struct FakeState {
     child_agents: HashMap<tau_proto::AgentId, Vec<tau_proto::AgentId>>,
     /// Count of exact watch notifications consumed by a staged action.
     watch_progress: HashMap<tau_proto::AgentId, usize>,
-    /// Admitted facts for the current two-chain watch action.
-    watch_chain_progress: HashMap<tau_proto::AgentId, WatchChainProgress>,
     /// Live S6 repair-pair progress for the sole closed dummy call; `None`
     /// means the exact `provider.tool_error` has not arrived.
     repair_progress: Option<DummyRepairProgress>,
@@ -208,69 +207,6 @@ enum DummyRepairPhase {
     Complete,
 }
 
-/// Progress through one two-fact causal chain.
-#[derive(Clone, Copy, Default)]
-enum WatchCausalChain {
-    /// Neither fact has arrived.
-    #[default]
-    Pending,
-    /// The predecessor arrived and the successor is now admissible.
-    PredecessorSeen,
-    /// Both facts arrived in causal order.
-    Complete,
-}
-
-/// One semantic fact in the direct watch content chain.
-enum WatchChainFact {
-    /// Direct user prompt.
-    Prompt,
-    /// Final child response.
-    Response,
-}
-
-/// Admission state for the prompt-before-response watch-notification chain.
-#[derive(Clone, Copy, Default)]
-struct WatchChainProgress {
-    /// Prompt-before-response chain.
-    prompt_response: WatchCausalChain,
-}
-
-impl WatchChainProgress {
-    /// Admits one fact only when its own chain predecessor permits it.
-    fn admit(&mut self, message: &AgentMessageReceived) -> Result<WatchChainFact, &'static str> {
-        match message.kind {
-            tau_proto::AgentMessageKind::WatchPrompt
-                if matches!(self.prompt_response, WatchCausalChain::Pending) =>
-            {
-                self.prompt_response = WatchCausalChain::PredecessorSeen;
-                Ok(WatchChainFact::Prompt)
-            }
-            tau_proto::AgentMessageKind::WatchResponse
-                if matches!(self.prompt_response, WatchCausalChain::PredecessorSeen) =>
-            {
-                self.prompt_response = WatchCausalChain::Complete;
-                Ok(WatchChainFact::Response)
-            }
-            _ => Err("watch prompt/response chain duplicated or inverted"),
-        }
-    }
-
-    /// Returns whether the content chain admitted both facts.
-    fn is_complete(self) -> bool {
-        matches!(self.prompt_response, WatchCausalChain::Complete)
-    }
-}
-
-/// Configured text for one closed content-chain watch action.
-struct WatchChainContents {
-    /// Expected direct user prompt.
-    prompt: String,
-    /// Expected final child response.
-    response: String,
-    /// Main-agent response after both facts.
-    completion: String,
-}
-
 /// Special watch action whose committed effects must precede its terminal.
 struct WatchPromptPlan<T> {
     /// Whether this prompt completes and consumes the current lane action.
@@ -282,14 +218,6 @@ struct WatchPromptPlan<T> {
 impl<T> WatchPromptPlan<T> {
     /// Prepares the effects for one staged or completed watch-batch prompt.
     fn batch(consumes_action: bool, terminal: T) -> Self {
-        Self {
-            consumes_action,
-            terminal,
-        }
-    }
-
-    /// Prepares the effects for one staged or completed watch-chain prompt.
-    fn chain(consumes_action: bool, terminal: T) -> Self {
         Self {
             consumes_action,
             terminal,
@@ -316,14 +244,6 @@ enum WatchPromptEffect<T> {
     TraceStage,
     /// Emit the already prepared provider terminal.
     EmitTerminal(T),
-}
-
-/// Narrow current watch action needed during live notification admission.
-enum WatchExpectation {
-    /// One exact next fact in an ordered S1 batch.
-    Ordered(WatchNotificationV2),
-    /// The S2 independent causal-chain grammar.
-    Chains,
 }
 
 struct PendingHold {
@@ -774,7 +694,7 @@ impl FakeState {
             .map(VecDeque::len)
             .unwrap_or_default();
         let next = progress + queued;
-        let expectation = {
+        let expected_notification = {
             let action = self
                 .v2()?
                 .lanes
@@ -785,15 +705,10 @@ impl FakeState {
                 })?;
             match action {
                 ScenarioActionV2::WatchNotifications { notifications, .. } => {
-                    WatchExpectation::Ordered(notifications.get(next).cloned().ok_or_else(
-                        || {
-                            ClientError::handler(
-                                "watch delivery exceeded the ordered closed action",
-                            )
-                        },
-                    )?)
+                    notifications.get(next).cloned().ok_or_else(|| {
+                        ClientError::handler("watch delivery exceeded the ordered closed action")
+                    })?
                 }
-                ScenarioActionV2::WatchNotificationChains { .. } => WatchExpectation::Chains,
                 _ => {
                     return Err(ClientError::handler(
                         "watch delivery has no current closed action",
@@ -801,48 +716,7 @@ impl FakeState {
                 }
             }
         };
-        let (expected_notification, chain_progress) = match expectation {
-            WatchExpectation::Ordered(expected) => (expected, None),
-            WatchExpectation::Chains => {
-                let mut progress = self
-                    .watch_chain_progress
-                    .get(&message.recipient_id)
-                    .copied()
-                    .unwrap_or_default();
-                let fact = progress
-                    .admit(message)
-                    .map_err(|detail| self.mismatch(cursor, detail))?;
-                let configured_content = match fact {
-                    WatchChainFact::Prompt | WatchChainFact::Response => {
-                        let action = &self.v2()?.lanes[lane_index].actions[cursor];
-                        let ScenarioActionV2::WatchNotificationChains {
-                            prompt, response, ..
-                        } = action
-                        else {
-                            unreachable!("validated current action changed")
-                        };
-                        Some(match fact {
-                            WatchChainFact::Prompt => prompt.clone(),
-                            WatchChainFact::Response => response.clone(),
-                        })
-                    }
-                };
-                let expected = match fact {
-                    WatchChainFact::Prompt => WatchNotificationV2::Prompt {
-                        content: configured_content.expect("prompt content selected"),
-                    },
-                    WatchChainFact::Response => WatchNotificationV2::Response {
-                        content: configured_content.expect("response content selected"),
-                    },
-                };
-                (expected, Some(progress))
-            }
-        };
         self.validate_watch_notification_payload(cursor, message, &expected_notification)?;
-        if let Some(progress) = chain_progress {
-            self.watch_chain_progress
-                .insert(message.recipient_id.clone(), progress);
-        }
         self.watch_notifications
             .entry(message.recipient_id.clone())
             .or_default()
@@ -864,10 +738,10 @@ impl FakeState {
             {
                 Ok(())
             }
-            WatchNotificationV2::Prompt { content }
+            WatchNotificationV2::Prompt
                 if message.kind == tau_proto::AgentMessageKind::WatchPrompt
                     && message.watch_provider_status.is_none()
-                    && message.message.body() == content =>
+                    && message.message.body() == WATCH_PROMPT_NOTICE =>
             {
                 Ok(())
             }
@@ -899,6 +773,11 @@ impl FakeState {
         };
         if queued_len == 0 || expected.len() < next_progress {
             return Err(self.mismatch(cursor, "watch batch stage is empty or over-consumed"));
+        }
+        if matches!(expected.first(), Some(WatchNotificationV2::Prompt))
+            && next_progress != expected.len()
+        {
+            return Err(self.mismatch(cursor, "pull-only watch notice prompted without response"));
         }
         self.validate_watch_notification_messages(
             cursor,
@@ -932,86 +811,6 @@ impl FakeState {
             "watch notification accepted".to_owned()
         };
         Ok(WatchPromptPlan::batch(
-            consumes_action,
-            Event::ProviderResponseFinishedReported(finished(
-                prompt,
-                vec![assistant_message(terminal_response)],
-                ProviderStopReason::EndTurn,
-            )),
-        ))
-    }
-
-    fn handle_watch_chain_prompt(
-        &mut self,
-        lane_index: usize,
-        cursor: usize,
-        prompt: &tau_proto::AgentPromptCreated,
-        contents: WatchChainContents,
-        handle: &tau_client::ClientHandle,
-    ) -> ClientResult<WatchPromptPlan<Event>> {
-        let progress = self
-            .watch_progress
-            .get(&prompt.agent_id)
-            .copied()
-            .unwrap_or_default();
-        let actual = self
-            .watch_notifications
-            .get(&prompt.agent_id)
-            .cloned()
-            .ok_or_else(|| self.mismatch(cursor, "watch chain stage is empty"))?;
-        let Some(next_progress) = progress.checked_add(actual.len()) else {
-            return Err(self.mismatch(cursor, "watch chain progress overflow"));
-        };
-        if actual.is_empty() || 2 < next_progress {
-            return Err(self.mismatch(cursor, "watch chain is over-consumed"));
-        }
-        let expected = actual
-            .iter()
-            .map(|message| match message.kind {
-                tau_proto::AgentMessageKind::WatchPrompt => Ok(WatchNotificationV2::Prompt {
-                    content: contents.prompt.clone(),
-                }),
-                tau_proto::AgentMessageKind::WatchResponse => Ok(WatchNotificationV2::Response {
-                    content: contents.response.clone(),
-                }),
-                _ => Err(self.mismatch(cursor, "watch chain contains an invalid kind")),
-            })
-            .collect::<ClientResult<Vec<_>>>()?;
-        self.validate_watch_notification_messages(cursor, prompt, &expected)?;
-        self.agent_lanes
-            .entry(prompt.agent_id.clone())
-            .or_insert(lane_index);
-        let queued = self
-            .watch_notifications
-            .get_mut(&prompt.agent_id)
-            .expect("validated watch queue exists");
-        queued.drain(..actual.len());
-        if queued.is_empty() {
-            self.watch_notifications.remove(&prompt.agent_id);
-        }
-        handle.emit_transient(Event::ProviderPromptSubmittedReported(
-            ProviderPromptSubmitted {
-                agent_prompt_id: prompt.agent_prompt_id.clone(),
-                originator: prompt.originator.clone(),
-            },
-        ))?;
-        let consumes_action = next_progress == 2;
-        let terminal_response = if consumes_action {
-            let admitted = self
-                .watch_chain_progress
-                .remove(&prompt.agent_id)
-                .unwrap_or_default();
-            if !admitted.is_complete() {
-                return Err(self.mismatch(cursor, "watch chain completed without both facts"));
-            }
-            self.watch_progress.remove(&prompt.agent_id);
-            contents.completion
-        } else {
-            self.watch_progress
-                .insert(prompt.agent_id.clone(), next_progress);
-            "watch notification accepted".to_owned()
-        };
-        Ok(WatchPromptPlan::chain(
             consumes_action,
             Event::ProviderResponseFinishedReported(finished(
                 prompt,
@@ -1072,20 +871,14 @@ impl FakeState {
                         &body,
                     )
                 }
-                WatchNotificationV2::Prompt { content } => {
-                    let body = tau_proto::escape_exact_sentinel_close(
-                        content,
-                        "</prompt>",
-                        "&lt;/prompt&gt;",
-                    );
-                    tau_proto::SemanticEnvelope::AgentUpdate.render_fields(
+                WatchNotificationV2::Prompt => tau_proto::SemanticEnvelope::AgentUpdate
+                    .render_fields(
                         &[
                             ("agent", child_agent_id.to_string()),
                             ("event", "prompt".to_owned()),
                         ],
-                        &body,
-                    )
-                }
+                        WATCH_PROMPT_NOTICE,
+                    ),
             };
             expected_user_text.push(text);
         }
@@ -1667,39 +1460,6 @@ impl FakeState {
                 )?;
                 return Ok(());
             }
-            ScenarioActionV2::WatchNotificationChains {
-                prompt: prompt_content,
-                response,
-                completion,
-            } => {
-                let before = self.lane_cursors[lane_index];
-                self.trace(&format!(
-                    "lane={lane_id} action={cursor} prompt_id={}",
-                    prompt.agent_prompt_id
-                ))?;
-                let plan = self.handle_watch_chain_prompt(
-                    lane_index,
-                    cursor,
-                    prompt,
-                    WatchChainContents {
-                        prompt: prompt_content,
-                        response,
-                        completion,
-                    },
-                    handle,
-                )?;
-                self.commit_watch_prompt_plan(
-                    plan,
-                    &lane_id,
-                    cursor,
-                    action_count,
-                    lane_index,
-                    prompt,
-                    before,
-                    handle,
-                )?;
-                return Ok(());
-            }
             action => action,
         };
         self.validate_and_commit_v2_action(lane_index, cursor, prompt, &action)?;
@@ -2068,10 +1828,6 @@ impl FakeState {
             | ScenarioActionV2::AgentStartResult { response, .. }
             | ScenarioActionV2::AgentWatchResult { response, .. }
             | ScenarioActionV2::WatchNotifications { response, .. }
-            | ScenarioActionV2::WatchNotificationChains {
-                completion: response,
-                ..
-            }
             | ScenarioActionV2::CoreShellCreateResult { response, .. }
             | ScenarioActionV2::CoreShellResumeEditResult { response, .. }
             | ScenarioActionV2::CoreShellParallelResult { response, .. }
@@ -2708,8 +2464,7 @@ impl FakeState {
             | ScenarioActionV2::AgentWatchResult { .. } => {
                 self.validate_v2_agent_action(cursor, prompt, action)
             }
-            ScenarioActionV2::WatchNotifications { .. }
-            | ScenarioActionV2::WatchNotificationChains { .. } => {
+            ScenarioActionV2::WatchNotifications { .. } => {
                 self.validate_v2_watch_action(cursor, prompt, action)
             }
             ScenarioActionV2::CoreShellWorkdirCall { .. }
@@ -3626,12 +3381,8 @@ impl FakeState {
         _prompt: &tau_proto::AgentPromptCreated,
         action: &ScenarioActionV2,
     ) -> ClientResult<()> {
-        match action {
-            ScenarioActionV2::WatchNotifications { .. }
-            | ScenarioActionV2::WatchNotificationChains { .. } => {
-                return Err(self.mismatch(cursor, "watch batch bypassed bounded release"));
-            }
-            _ => {}
+        if matches!(action, ScenarioActionV2::WatchNotifications { .. }) {
+            return Err(self.mismatch(cursor, "watch batch bypassed bounded release"));
         }
         Ok(())
     }
@@ -4606,8 +4357,7 @@ impl ScenarioActionV2 {
             | Self::ProviderContextRawMessageResultOrBarrier { .. }
             | Self::MessageAndRawInboundAfterHeld { .. }
             | Self::MessageAndRawInboundAfterParallelTools { .. }
-            | Self::WatchNotifications { .. }
-            | Self::WatchNotificationChains { .. } => None,
+            | Self::WatchNotifications { .. } => None,
         }
     }
 

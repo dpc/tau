@@ -219,8 +219,8 @@ prompt text:
   `<notice authority="advisory">` nodes around one
   `<message>` body node. Each dynamic value escapes its own exact close before
   the complete peer frame receives its exact-close handling;
-- `WatchResponse` and `WatchPrompt` use `agent_update` with distinct `kind`
-  headers and sender-labelled observed content, not new direct requests;
+- `WatchResponse` and `WatchPrompt` use `agent_update` with distinct `event`
+  attributes identifying an observed response or a direct-input notice;
 - current provider and work-status kinds render wording reconstructed from their
   structured state; current long-wait kinds render their harness-derived
   threshold; and
@@ -343,11 +343,12 @@ Activation classes are:
   provider and work-status projections and typed lifecycle notifications; and
 - no activation for initial or redundant structured watch snapshots.
 
-Ordinary `Message`, `WatchResponse`, and `WatchPrompt` use the agent-message
-policy; noninitial provider/work/long-wait/lifecycle notifications use status;
-canonical external message facts use external-message unless source advice
-replaces it. Pull-only facts never independently become ready. Unclassified and
-control sources retain immediate behavior.
+Ordinary `Message` and `WatchResponse` default to the agent-message policy.
+New `WatchPrompt` notices carry pull-only source advice; historical receipts
+keep their original advice. Noninitial provider, work, long-wait, and lifecycle
+notifications use status. Canonical external message facts use external-message
+unless source advice replaces it. Pull-only facts never independently become
+ready. Unclassified and control sources retain immediate behavior.
 
 Explicit message intake never becomes watch-prompt fanout. Isolated current
 provider/work-status watch turns retain cascade suppression.

@@ -3449,16 +3449,12 @@ impl Harness {
             .is_some_and(|sync| sync.notify_watchers)
         {
             match &event {
-                Event::AgentPromptSubmitted(submitted) => {
-                    self.notify_agent_watchers_about_user_prompt(
-                        submitted.agent_id.as_str(),
-                        &submitted.text,
-                    );
+                Event::AgentPromptSubmitted(submitted) if let Some(outcome) = &append_outcome => {
+                    self.watch_direct_input_committed(&submitted.agent_id, outcome.seq, false);
                 }
-                Event::AgentPromptSteered(steered) => self.notify_agent_watchers_about_user_prompt(
-                    steered.agent_id.as_str(),
-                    &steered.text,
-                ),
+                Event::AgentPromptSteered(steered) if let Some(outcome) = &append_outcome => {
+                    self.watch_direct_input_committed(&steered.agent_id, outcome.seq, true)
+                }
                 Event::ProviderResponseFinished(response)
                     if let Some(message) =
                         assistant_text_from_output_items(&response.output_items) =>

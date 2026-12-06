@@ -288,20 +288,22 @@ matches typed dummy results and exact reminder text; it cannot generalize to
 other status values, tools, or call sequences.
 
 S1 also adds one bounded `WatchNotifications` action containing one to four
-typed `Response` or `Prompt` records. Each provider prompt consumes and validates
-the complete already-delivered queue prefix for the current closed action; an
-incomplete prefix returns fixed text without advancing the lane action. The action
-requires the retained child identity, exact sender/recipient, kind, and content.
+typed `Response` records. At each provider prompt, the fixture validates and
+consumes the delivered queue prefix if it is complete. If the prefix is
+incomplete, the fixture returns fixed text and leaves the action pending.
+S2 and S5 require one content-free `Prompt` notice, then its `Response`,
+both in the provider prompt triggered by the response. The action checks the
+retained child identity, exact sender and recipient, kind, and payload.
 It also checks the exact ordered, escaped model-visible prompt projection. Only
 records for the current closed action enter the queue; unrelated, reordered, and
 excess live traffic fails before admission. Replayed deliveries cannot populate
-this live queue. Response and Prompt records validate exact content.
+this live queue.
 
-S2's closed `WatchNotificationChains` action requires the explicit watch to
-create exactly one non-model initial Unreported work-status snapshot with a new
-nonempty subscription ID distinct from Boot A. Its one fresh direct worker turn
-then yields exactly one prompt notification and one final-response notification
-in that order. The initial snapshot consumes no provider action.
+In S2, the explicit watch must create exactly one non-model initial Unreported
+work-status snapshot with a new nonempty subscription ID distinct from Boot A.
+Its one fresh direct worker turn then yields exactly one prompt notification
+and one final-response notification in that order. The initial snapshot consumes
+no provider action.
 
 A barrier is normally the lane's sole action, appears once per distinct
 participant lane, and has one consistent bounded participant count, preventing
@@ -357,10 +359,11 @@ On Boot B, S5 requires a canonical output-free interrupted Error for the held
 request, followed by one successful recovery with a fresh identity, the captured
 model, and the original outer turn. The main then recreates a fresh watch with an
 initial work-status snapshot and no stale dispatch-uncertain provider status. A
-separate explicit worker prompt still exercises the two live watch notifications.
+separate explicit worker prompt yields the prompt notice and final-response
+notification in a single main provider request.
 Boot C supplies no input and consumes no provider work; the harness does not repeat
 completed recovery.
-The closed scenario has action counts `[6, 3]` and 1,752 compact JSON bytes.
+The closed scenario has action counts `[5, 3]` and 1,282 compact JSON bytes.
 
 S6 uses the closed hold boundary from
 [ARCH-tau-ext-test-dummy](../../tau-ext-test-dummy/specs/ARCH-tau-ext-test-dummy.md).
@@ -467,7 +470,7 @@ reports both delegated workers as `active_auto`, proving the accepted prompts'
 implicit navigation writes are not restored from durable history.
 S5 consumes two main actions and one held worker action before the crash.
 Boot B consumes one recovery action, two explicit-watch actions, then one fresh
-worker action and two watch notifications. Boot C consumes none. Exact old and
+worker action and one watch batch. Boot C consumes none. Exact old and
 new prompt identities, canonical terminals, retained outer-turn identity, and
 fake cursor bindings prove recovery without replaying the old request.
 

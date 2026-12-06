@@ -134,11 +134,11 @@ fn core_shell_cold_resume_continuations_reject_reordered_successors() {
     }
 }
 
-/// Proves both special watch handlers commit cursor, flushed trace, and
+/// Proves the watch batch commits cursor, flushed trace, and
 /// terminal in causal order rather than exposing the terminal before trace
 /// publication.
 #[test]
-fn completed_special_watch_plans_order_cursor_trace_and_terminal() {
+fn completed_watch_batch_orders_cursor_trace_and_terminal() {
     #[derive(Debug, PartialEq, Eq)]
     enum Effect {
         CursorPersisted,
@@ -146,34 +146,24 @@ fn completed_special_watch_plans_order_cursor_trace_and_terminal() {
         Terminal(&'static str),
     }
 
-    for (plan, terminal) in [
-        (
-            WatchPromptPlan::batch(true, "watch-batch-terminal"),
-            "watch-batch-terminal",
-        ),
-        (
-            WatchPromptPlan::chain(true, "watch-chain-terminal"),
-            "watch-chain-terminal",
-        ),
-    ] {
-        let effects = plan
-            .into_effects()
-            .into_iter()
-            .map(|effect| match effect {
-                WatchPromptEffect::PersistCursor => Effect::CursorPersisted,
-                WatchPromptEffect::TraceStage => Effect::TraceMatchedFlushed,
-                WatchPromptEffect::EmitTerminal(terminal) => Effect::Terminal(terminal),
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            effects,
-            [
-                Effect::CursorPersisted,
-                Effect::TraceMatchedFlushed,
-                Effect::Terminal(terminal),
-            ]
-        );
-    }
+    let terminal = "watch-batch-terminal";
+    let effects = WatchPromptPlan::batch(true, terminal)
+        .into_effects()
+        .into_iter()
+        .map(|effect| match effect {
+            WatchPromptEffect::PersistCursor => Effect::CursorPersisted,
+            WatchPromptEffect::TraceStage => Effect::TraceMatchedFlushed,
+            WatchPromptEffect::EmitTerminal(terminal) => Effect::Terminal(terminal),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        effects,
+        [
+            Effect::CursorPersisted,
+            Effect::TraceMatchedFlushed,
+            Effect::Terminal(terminal),
+        ]
+    );
 }
 
 /// Proves the generic model metadata can express Anthropic's documented
@@ -1513,9 +1503,13 @@ fn v2_watch_notification_actions_are_closed_and_bounded() {
         vec![WatchNotificationV2::Response {
             content: String::new(),
         }],
-        vec![WatchNotificationV2::Prompt {
-            content: "x".repeat(4 * 1024 + 1),
-        }],
+        vec![WatchNotificationV2::Prompt],
+        vec![
+            WatchNotificationV2::Response {
+                content: "done".to_owned(),
+            },
+            WatchNotificationV2::Prompt,
+        ],
     ] {
         assert!(
             FakeConfig {
@@ -1526,47 +1520,35 @@ fn v2_watch_notification_actions_are_closed_and_bounded() {
         );
     }
 
-    let chains = |prompt, response| {
-        v2_action(ScenarioActionV2::WatchNotificationChains {
-            prompt,
-            response,
-            completion: "complete".to_owned(),
-        })
-    };
     assert!(
         FakeConfig {
-            scenario: ScenarioConfig::V2(chains("prompt".to_owned(), "response".to_owned()))
+            scenario: ScenarioConfig::V2(v2_action(action(vec![
+                WatchNotificationV2::Prompt,
+                WatchNotificationV2::Response {
+                    content: "done".to_owned(),
+                },
+            ])))
         }
         .validate()
         .is_ok()
     );
-    for scenario in [
-        chains(String::new(), "response".to_owned()),
-        chains("x".repeat(4 * 1024 + 1), "response".to_owned()),
-        chains("prompt".to_owned(), String::new()),
-        chains("prompt".to_owned(), "x".repeat(4 * 1024 + 1)),
-    ] {
-        assert!(
-            FakeConfig {
-                scenario: ScenarioConfig::V2(scenario)
-            }
-            .validate()
-            .is_err()
-        );
-    }
 }
 
 /// Accepts the prompt-before-response chain and rejects response-first or
 /// duplicate-prompt admission.
 #[test]
-fn v2_watch_notification_chains_enforce_prompt_before_response() {
+fn v2_watch_notification_batch_enforces_notice_before_response() {
     let parent = tau_proto::AgentId::parse("parent").expect("parent id");
     let child = tau_proto::AgentId::parse("child").expect("child id");
     let scenario = || {
-        v2_action(ScenarioActionV2::WatchNotificationChains {
-            prompt: "work".to_owned(),
-            response: "done".to_owned(),
-            completion: "complete".to_owned(),
+        v2_action(ScenarioActionV2::WatchNotifications {
+            notifications: vec![
+                WatchNotificationV2::Prompt,
+                WatchNotificationV2::Response {
+                    content: "done".to_owned(),
+                },
+            ],
+            response: "complete".to_owned(),
         })
     };
     let state = || {
@@ -1580,12 +1562,12 @@ fn v2_watch_notification_chains_enforce_prompt_before_response() {
 
     let mut ordered = state();
     for message in [
-        watch_prompt(&parent, &child, "work"),
+        watch_prompt(&parent, &child, WATCH_PROMPT_NOTICE),
         watch_response(&parent, &child, "done"),
     ] {
         ordered
             .record_watch_notification(&message)
-            .expect("valid content-chain order");
+            .expect("valid notification order");
     }
     assert_eq!(ordered.watch_notifications[&parent].len(), 2);
 
@@ -1599,14 +1581,22 @@ fn v2_watch_notification_chains_enforce_prompt_before_response() {
 
     let mut duplicate_prompt = state();
     duplicate_prompt
-        .record_watch_notification(&watch_prompt(&parent, &child, "work"))
-        .expect("first prompt");
+        .record_watch_notification(&watch_prompt(&parent, &child, WATCH_PROMPT_NOTICE))
+        .expect("first notice");
     assert!(
         duplicate_prompt
-            .record_watch_notification(&watch_prompt(&parent, &child, "work"))
+            .record_watch_notification(&watch_prompt(&parent, &child, WATCH_PROMPT_NOTICE))
             .is_err()
     );
     assert_eq!(duplicate_prompt.watch_notifications[&parent].len(), 1);
+
+    let mut forwarded_prompt = state();
+    assert!(
+        forwarded_prompt
+            .record_watch_notification(&watch_prompt(&parent, &child, "private input"))
+            .is_err()
+    );
+    assert!(forwarded_prompt.watch_notifications.is_empty());
 }
 
 /// Rejects unrelated, malformed, and excess live watch records

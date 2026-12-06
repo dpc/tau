@@ -4,13 +4,8 @@
 
 use super::*;
 
-#[cfg(test)]
-thread_local! {
-    /// Number of prompt-text copies made for watch fanout on this test thread.
-    static WATCH_PROMPT_TEXT_CLONE_COUNT: std::cell::Cell<usize> = const {
-        std::cell::Cell::new(0)
-    };
-}
+/// Content of a new prompt notice. The watched input never enters fanout.
+pub(super) const DIRECT_USER_NOTICE: &str = "The user is communicating directly with this agent.";
 
 /// Watch topology, delivery deduplication, and endpoint-retirement state.
 #[derive(Default)]
@@ -102,63 +97,134 @@ pub(super) fn watch_category_for_retry(
 }
 
 impl Harness {
-    /// Reports whether the runtime reverse index currently has a prompt
-    /// watcher.
-    ///
-    /// This is only an allocation-avoidance probe. Delivery still takes its
-    /// ordinary post-commit watcher snapshot, so it retains the established
-    /// publication ordering and topology semantics.
-    pub(super) fn has_watchers_for_agent(&self, agent_id: &str) -> bool {
-        self.agent_runtime
+    /// Remember the watchers at direct-input commit. An initial submission
+    /// precedes the checkpoint that names its turn; a steer can already name
+    /// it.
+    pub(super) fn watch_direct_input_committed(
+        &mut self,
+        agent_id: &AgentId,
+        seq: tau_core::PersistedAgentEventSeq,
+        steer: bool,
+    ) {
+        let watchers = self.watchers_for_agent(agent_id.as_str());
+        if watchers.is_empty() {
+            return;
+        }
+        let Some(cid) = self.runtime_agent_id_for_target_agent(Some(agent_id.as_str())) else {
+            return;
+        };
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) else {
+            return;
+        };
+        if steer && let Some(turn) = agent.turn.outer_turn.active_id().cloned() {
+            self.deliver_direct_input_notices(&cid, agent_id, &turn, watchers);
+        } else {
+            agent.turn.pending_prompt_watchers.push((seq, watchers));
+        }
+    }
+
+    /// An input accepted before inference belongs only to a request that
+    /// actually includes its transcript occurrence, not to the next branch
+    /// the user happens to select.
+    pub(super) fn materialize_direct_input_notices(
+        &mut self,
+        start: &tau_proto::AgentPromptStarted,
+        turn: &tau_proto::AgentOuterTurnId,
+    ) {
+        let agent_id = &start.agent_id;
+        let Some(cid) = self.runtime_agent_id_for_target_agent(Some(agent_id.as_str())) else {
+            return;
+        };
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid) else {
+            return;
+        };
+        if agent.turn.pending_prompt_watchers.is_empty() {
+            return;
+        }
+        let Some(tree) = self.session_runtime.agent_store.agent(agent_id.as_str()) else {
+            return;
+        };
+        let Some(through) = tree.unresolved_inference_through(&start.agent_prompt_id) else {
+            return;
+        };
+        let mut watchers = BTreeSet::new();
+        agent
+            .turn
+            .pending_prompt_watchers
+            .retain_mut(|(seq, recipients)| {
+                let Some(node) = tree.node_for_durable_event_seq(*seq) else {
+                    return true;
+                };
+                let node = tau_proto::AgentHead::Node(node);
+                if tree.is_ancestor_head(node, through) {
+                    watchers.extend(recipients.drain(..));
+                    return false;
+                }
+                // A committed input can follow an already-frozen checkpoint.
+                // Keep that descendant for its own request, drop sibling
+                // branches.
+                tree.is_ancestor_head(through, node)
+            });
+        self.deliver_direct_input_notices(&cid, agent_id, turn, watchers);
+    }
+
+    /// Publish pull-only context once per watcher of the actual outer turn.
+    /// Stable receive identity also recognizes a prior receipt when a watcher
+    /// resubscribes after the watched turn resumes in another runtime.
+    fn deliver_direct_input_notices(
+        &mut self,
+        cid: &AgentId,
+        agent_id: &AgentId,
+        turn: &tau_proto::AgentOuterTurnId,
+        pending: impl IntoIterator<Item = String>,
+    ) {
+        let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(cid) else {
+            return;
+        };
+        let cache = &mut agent.turn.prompt_watch_deliveries;
+        if cache.as_ref().is_none_or(|state| &state.id != turn) {
+            *cache = Some(path_crate_agent::PromptWatchTurn {
+                id: turn.clone(),
+                resumed: true,
+                offered: BTreeSet::new(),
+            });
+        }
+        let state = cache.as_mut().expect("installed turn");
+        let resumed = state.resumed;
+        let subscribers = self
+            .agent_runtime
             .agent_watch
             .reverse
-            .get(agent_id)
-            .is_some_and(|watchers| !watchers.is_empty())
-    }
-
-    /// Copies prompt text only when the reverse watch index can fan it out.
-    pub(super) fn clone_prompt_text_for_watch_notification(&self, text: &str) -> String {
-        #[cfg(test)]
-        WATCH_PROMPT_TEXT_CLONE_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-
-        text.to_owned()
-    }
-
-    /// Resets the test-thread counter for prompt-text copies made by watch
-    /// fanout.
-    #[cfg(test)]
-    pub(super) fn reset_watch_prompt_text_clone_count_for_test(&self) {
-        WATCH_PROMPT_TEXT_CLONE_COUNT.with(|count| count.set(0));
-    }
-
-    /// Returns prompt-text copies made by watch fanout on the current test
-    /// thread.
-    #[cfg(test)]
-    pub(super) fn watch_prompt_text_clone_count_for_test(&self) -> usize {
-        WATCH_PROMPT_TEXT_CLONE_COUNT.with(|count| count.get())
-    }
-
-    pub(super) fn notify_agent_watchers_about_user_prompt(&mut self, agent_id: &str, text: &str) {
-        for watcher_id in self.watchers_for_agent(agent_id) {
-            let Some(sender_cid) = self
-                .agent_runtime
-                .agent_registry
-                .agent_routes
-                .get(agent_id)
-                .cloned()
-            else {
-                return;
-            };
+            .get(agent_id.as_str());
+        let recipients: Vec<_> = pending
+            .into_iter()
+            .filter(|id| {
+                subscribers.is_some_and(|set| set.contains(id)) && state.offered.insert(id.clone())
+            })
+            .collect();
+        for watcher in recipients {
+            let id = direct_input_message_id(agent_id, turn, &watcher);
+            if resumed
+                && self
+                    .session_runtime
+                    .agent_store
+                    .agent(&watcher)
+                    .is_some_and(|tree| tree.has_watch_prompt_receipt(agent_id, &id))
+            {
+                continue;
+            }
             if self
-                .publish_agent_delivery_from_agent(
-                    &sender_cid,
-                    watcher_id.clone(),
-                    text.into(),
+                .publish_agent_delivery_with_identity(
+                    cid,
+                    watcher.clone(),
+                    DIRECT_USER_NOTICE.into(),
                     tau_proto::AgentMessageKind::WatchPrompt,
+                    Some(Duration::MAX),
+                    Some(id),
                 )
                 .is_err()
             {
-                self.prune_agent_watch(&watcher_id, agent_id);
+                self.prune_agent_watch(&watcher, agent_id.as_str());
             }
         }
     }
@@ -184,4 +250,16 @@ impl Harness {
             }
         }
     }
+}
+
+/// Make the receiver's existing durable message id the replay evidence.
+fn direct_input_message_id(
+    agent: &AgentId,
+    turn: &tau_proto::AgentOuterTurnId,
+    watcher: &str,
+) -> tau_proto::AgentMessageId {
+    let mut hash = blake3::Hasher::new();
+    ciborium::into_writer(&(agent, turn, watcher), &mut hash).expect("typed ids encode");
+    tau_proto::AgentMessageId::parse(format!("watch-prompt-{}", hash.finalize().to_hex()))
+        .expect("valid watch message id")
 }

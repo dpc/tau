@@ -2422,6 +2422,26 @@ impl AgentTree {
         self.nodes.iter().map(|node| &node.entry)
     }
 
+    /// Recognize an accepted direct-input notice when a watched turn resumes,
+    /// including a receipt whose provider placement is still deferred.
+    pub fn has_watch_prompt_receipt(&self, watched: &AgentId, id: &AgentMessageId) -> bool {
+        self.pending_inference_inputs
+            .iter()
+            .map(|input| input.entry.as_ref())
+            .chain(
+                self.pending_context_inputs
+                    .iter()
+                    .filter_map(|input| input.entry.context()),
+            )
+            .chain(self.nodes.iter().rev().map(|node| &node.entry))
+            .any(|entry| {
+                matches!(entry, AgentEntry::AgentMessage {
+                kind: AgentMessageKind::WatchPrompt, direction: AgentMessageDirection::Inbound,
+                sender_id, message_id, ..
+            } if sender_id == watched && message_id == id)
+            })
+    }
+
     /// Returns the entries along the branch ending at `head` (root to
     /// `head`). When `head` is `None` or unknown, returns an empty
     /// slice. Use this to assemble a prompt for a *specific*

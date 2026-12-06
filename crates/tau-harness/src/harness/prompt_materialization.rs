@@ -489,6 +489,11 @@ impl Harness {
                 }
                 let durable_agent_id = agent.identity.agent_id.clone()?;
                 let outer_turn_id = tau_proto::AgentOuterTurnId::for_prompt(&prompt_id);
+                agent.turn.prompt_watch_deliveries = Some(path_crate_agent::PromptWatchTurn {
+                    id: outer_turn_id.clone(),
+                    resumed: false,
+                    offered: Default::default(),
+                });
                 agent.turn.outer_turn =
                     path_crate_agent::OuterTurnRuntimeState::Active(outer_turn_id.clone());
                 agent.turn.tool_free_outer_turn = Some(outer_turn_id.clone());

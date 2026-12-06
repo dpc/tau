@@ -16,7 +16,7 @@ use super::{
 };
 
 /// Exact compact JSON size of the reviewed S5 scenario grammar.
-const SCENARIO_BYTES: usize = 1_416;
+const SCENARIO_BYTES: usize = 1_282;
 const RECOVERY_MARKER: &str = "interrupted worker automatically recovered";
 /// Existing bounded hold deadline used only to keep the provider prompt in
 /// flight until the synchronized process-group kill.
@@ -181,14 +181,14 @@ fn cold_resume_recovers_interrupted_worker_with_fresh_identity()
     assert_provider_turn_counts(
         &observer_b.events[watch_start..],
         &identities,
-        ProviderTurnCounts { main: 4, worker: 1 },
+        ProviderTurnCounts { main: 3, worker: 1 },
     )?;
-    if matched_action_count(&fixture)? != 9 {
+    if matched_action_count(&fixture)? != 8 {
         return Err(
             "S5 Boot B HumanUI supersession did not consume fresh worker/watch actions".into(),
         );
     }
-    assert_fake_checkpoint(&fixture, &scenario, &identities, [6, 3])?;
+    assert_fake_checkpoint(&fixture, &scenario, &identities, [5, 3])?;
     disconnect_ui(&mut observer_b.peer)?;
     daemon_b.finish()?;
 
@@ -256,10 +256,10 @@ fn cold_resume_recovers_interrupted_worker_with_fresh_identity()
         &identities,
         ProviderTurnCounts { main: 0, worker: 0 },
     )?;
-    if matched_action_count(&fixture)? != 9 {
+    if matched_action_count(&fixture)? != 8 {
         return Err("S5 Boot C automatically consumed provider work".into());
     }
-    assert_fake_checkpoint(&fixture, &scenario, &identities, [6, 3])?;
+    assert_fake_checkpoint(&fixture, &scenario, &identities, [5, 3])?;
     let roster_c = observer_c.roster(&session_id, SessionAgentListScope::Current)?;
     assert_restored_roster(&roster_c, &identities)?;
     disconnect_ui(&mut observer_c.peer)?;
@@ -271,7 +271,7 @@ fn cold_resume_recovers_interrupted_worker_with_fresh_identity()
     Ok(())
 }
 
-/// Builds the closed five-main/one-worker S5 action grammar.
+/// Builds the closed five-main/three-worker S5 action grammar.
 fn dispatch_uncertain_scenario() -> ScenarioV2 {
     ScenarioV2::new(
         "s5-worker-dispatch-uncertain",
@@ -301,15 +301,12 @@ fn dispatch_uncertain_scenario() -> ScenarioV2 {
                         response: "uncertain worker watch recreated".to_owned(),
                     },
                     ScenarioActionV2::WatchNotifications {
-                        notifications: vec![WatchNotificationV2::Prompt {
-                            content: "fresh worker after uncertainty".to_owned(),
-                        }],
-                        response: "fresh worker prompt observed".to_owned(),
-                    },
-                    ScenarioActionV2::WatchNotifications {
-                        notifications: vec![WatchNotificationV2::Response {
-                            content: "fresh worker after uncertainty complete".to_owned(),
-                        }],
+                        notifications: vec![
+                            WatchNotificationV2::Prompt,
+                            WatchNotificationV2::Response {
+                                content: "fresh worker after uncertainty complete".to_owned(),
+                            },
+                        ],
                         response: "fresh worker response observed".to_owned(),
                     },
                 ],
@@ -343,7 +340,7 @@ fn assert_scenario_budget(scenario: &ScenarioV2) -> Result<(), Box<dyn std::erro
         .map(|lane| lane.actions.len())
         .collect::<Vec<_>>();
     let encoded = serde_json::to_vec(scenario)?;
-    if actions != [6, 3] || encoded.len() != SCENARIO_BYTES {
+    if actions != [5, 3] || encoded.len() != SCENARIO_BYTES {
         return Err(format!(
             "S5 scenario budget changed: lanes={}, actions={actions:?}, bytes={}",
             scenario.lanes.len(),

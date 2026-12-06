@@ -659,8 +659,7 @@ fn validate_v2_action(
             agent_start_call_ids,
             agent_watch_call_ids,
         ),
-        ScenarioActionV2::WatchNotifications { .. }
-        | ScenarioActionV2::WatchNotificationChains { .. } => validate_v2_watch_action(action),
+        ScenarioActionV2::WatchNotifications { .. } => validate_v2_watch_action(action),
         ScenarioActionV2::ContextOverflow { .. }
         | ScenarioActionV2::ReactiveOpaqueCompaction { .. }
         | ScenarioActionV2::ReactiveCompactedOpaqueText { .. } => {
@@ -993,30 +992,27 @@ fn validate_v2_agent_action(
 
 /// Validates the watch subset of the closed version-two action grammar.
 fn validate_v2_watch_action(action: &ScenarioActionV2) -> ClientResult<()> {
+    use crate::WatchNotificationV2::{Prompt, Response};
+
     match action {
         ScenarioActionV2::WatchNotifications { notifications, .. }
             if notifications.is_empty()
                 || notifications.len() > 4
                 || notifications.iter().any(|notification| match notification {
-                    crate::WatchNotificationV2::Response { content }
-                    | crate::WatchNotificationV2::Prompt { content } => {
-                        content.is_empty() || content.len() > 4 * 1024
-                    }
+                    Response { content } => content.is_empty() || content.len() > 4 * 1024,
+                    Prompt => false,
                 }) =>
         {
             return Err(ClientError::handler(
                 "watch notification batches require 1..=4 bounded notifications",
             ));
         }
-        ScenarioActionV2::WatchNotificationChains {
-            prompt, response, ..
-        } if prompt.is_empty()
-            || prompt.len() > 4 * 1024
-            || response.is_empty()
-            || response.len() > 4 * 1024 =>
+        ScenarioActionV2::WatchNotifications { notifications, .. }
+            if notifications.contains(&Prompt)
+                && !matches!(notifications.as_slice(), [Prompt, Response { .. }]) =>
         {
             return Err(ClientError::handler(
-                "watch notification chains require bounded prompt and response text",
+                "a pull-only watch notice must directly precede its sole response",
             ));
         }
         _ => {}

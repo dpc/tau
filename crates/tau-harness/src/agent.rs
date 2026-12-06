@@ -19,6 +19,7 @@ mod identity_state;
 mod loop_guard;
 mod prompt_triggers;
 mod turn_runtime_state;
+pub(crate) use turn_runtime_state::PromptWatchTurn;
 mod work_status;
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -944,6 +945,8 @@ impl Agent {
                 turn_state: AgentTurnState::Idle,
                 published_runtime_state: tau_proto::AgentRuntimeState::Idle,
                 turn_generation: tau_proto::AgentOuterTurnGeneration::initial(),
+                pending_prompt_watchers: Default::default(),
+                prompt_watch_deliveries: None,
                 work_status: WorkStatus::default(),
                 tool_free_outer_turn: None,
                 terminal_status_was_available: false,

@@ -3326,6 +3326,11 @@ impl Harness {
         if let Event::AgentDisplayNameSet(name) = event {
             self.project_committed_agent_display_name(name);
         }
+        if let Event::AgentPromptStarted(start) = event
+            && let Some(turn) = &start.outer_turn_id
+        {
+            self.materialize_direct_input_notices(start, turn);
+        }
         if let Event::AgentPromptSubmitted(prompt) = event
             && prompt.submission_source == tau_proto::PromptSubmissionSource::HumanUi
             && !prompt.message_class.is_internal()

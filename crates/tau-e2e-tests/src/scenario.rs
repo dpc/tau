@@ -477,20 +477,10 @@ pub enum ScenarioActionV2 {
     },
     /// Match one complete model-visible batch of automatic watch notifications.
     WatchNotifications {
-        /// Ordered logical batch consumed one notification per provider prompt.
+        /// Ordered logical batch; a pull-only notice rides with its response.
         notifications: Vec<WatchNotificationV2>,
         /// Complete assistant response after consuming the batch.
         response: String,
-    },
-    /// Match the two independent prompt/response and running/idle watch chains
-    /// without imposing a cross-stream total order.
-    WatchNotificationChains {
-        /// Exact direct user prompt reported for the watched child.
-        prompt: String,
-        /// Exact final response reported for the watched child.
-        response: String,
-        /// Complete assistant response after all four notifications.
-        completion: String,
     },
     /// Request the closed Gate 2 relative `workdir("project")` operation.
     CoreShellWorkdirCall {
@@ -684,11 +674,9 @@ pub enum WatchNotificationV2 {
         /// Exact unescaped child response content.
         content: String,
     },
-    /// The watched child accepted a direct user prompt.
-    Prompt {
-        /// Exact unescaped child prompt content.
-        content: String,
-    },
+    /// The watched child accepted direct user input; no input text is
+    /// forwarded.
+    Prompt,
 }
 
 impl ScenarioV2 {

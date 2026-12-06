@@ -199,8 +199,8 @@ provider turns across both boots. S2
 omits S1's fresh main prompt and uses exactly six main lane actions: the Boot A
 start pair and watch action, then the Boot B watch call/result and two-fact
 prompt-before-response watch action. It uses exactly two worker actions. Boot A
-spends three main and one worker provider turn; Boot B spends four main and one
-worker turn, totaling seven main and two worker turns. Add a focused failure if either
+spends three main and one worker provider turn; Boot B spends three main and one
+worker turn, totaling six main and two worker turns. Add a focused failure if either
 setup produces an unexpected extra provider prompt; do not silently add an
 unbounded action.
 
@@ -219,11 +219,12 @@ totaling six main and two turns per worker. Roster queries and replay consume no
 fake-provider action. Boot C receives no input and consumes no provider action
 while proving cold restore recomputes both delegated workers as `active_auto`.
 
-S5 uses two lanes and compact 1,752-byte scenario JSON: exactly six main
-actions (the Boot A start pair, Boot B's explicit watch call/result pair, and
-two resulting watch-notification responses) and three worker actions (the held
-dispatch, automatic recovery, and fresh HumanUI successor), below the 16 KiB
-ceiling. Boot A spends two main and one worker provider turn. Boot B spends four
+S5 uses two lanes and 1,282 bytes of compact scenario JSON, below the 16 KiB
+ceiling. The main lane has five actions: the Boot A start pair, Boot B's explicit
+watch call/result pair, and one action that checks both the prompt notice and the
+watched agent's final response. The worker lane has three actions: the held
+dispatch, automatic recovery, and fresh HumanUI successor.
+Boot A spends two main and one worker provider turn. Boot B spends three
 main turns and two fresh worker turns; Boot C spends zero provider turns. The
 initial work-status watch snapshot, roster queries, replay, and synchronized
 crash cut consume no additional fake-provider action.

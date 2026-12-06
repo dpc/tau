@@ -23,8 +23,8 @@ status. If your role opts in to `request_attention`, use a
 `tau-request-attention: <reason>` trailer when you need the user to act or decide.
 
 `agent_watch({"agent_id":"<agent_id>","enable":true})` subscribes to another
-live same-session agent's responses, direct user prompts, and status changes,
-not private tools/hidden inputs. The initial status snapshot does not prompt
+live same-session agent's final responses and status changes. Direct user input
+produces at most one passive notice per watched outer turn, without the user's text. The initial status snapshot does not prompt
 inference. Disable with `enable:false`. Watches cannot form cycles and do not
 survive shutdown/unload; rewatch after reload.
 

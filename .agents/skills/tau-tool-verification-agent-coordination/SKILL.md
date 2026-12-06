@@ -14,7 +14,7 @@ This skill supplies the focused verification guidance for this tool group.
 `agent_watch` acknowledges with `watching: true` or `watching: false`, retaining
 an available current provider snapshot without repeating the agent argument.
 Observed changes use `agent_update` with typed `agent`, `kind`, and variant
-metadata (`status`/`task` for work status) or observed response/prompt payload.
+metadata (`status`/`task` for work status) or the observed response. A direct-input notice contains fixed text.
 Verify header control escaping and exact `</agent_update>` neutralization.
 Ordinary messages use `agent_message`, peers `peer_message`, and local CLI
 messages `cli_message`; these presentations do not change sender or reply authority.
@@ -269,7 +269,7 @@ Report concise but complete findings:
 
 ### Agent watch tool verification plan
 
-Use this plan when asked to verify the `agent_watch` tool. The goal is to prove that watch subscriptions deliver only the watched agent's final response notifications and received user-prompt notifications, that `agent_start` auto-watches its child, and that disabling a watch stops delivery without hiding errors.
+Use this plan when asked to verify the `agent_watch` tool. The goal is to prove that watch subscriptions distinguish final responses from passive direct-input notices, that `agent_start` auto-watches its child, and that disabling a watch stops delivery without hiding errors.
 
 Enabling a watch also delivers one content-free current model-turn state
 notification, followed by separate started/stopped notifications for whole
@@ -284,7 +284,7 @@ Injected messages use `agent_message` or `peer_message` envelopes with sender me
 
 If the watching agent repeats the same notification text in a commentary/final response, that is the agent echoing the notification, not a second watch delivery. When checking for duplicate delivery, count actual message events/results, not streamed echoes of text the model chose to repeat.
 
-A watch notification that arrives while the watcher is blocked in `wait` may interrupt the wait with `interrupted: <typed-input>` and `cause: <actual-source-id>`. Treat that as expected: it is the same active-wait interruption behavior used for ordinary agent messages.
+A final-response notification that arrives while the watcher is blocked in `wait` may interrupt the wait with `interrupted: <typed-input>` and `cause: <actual-source-id>`. Treat that as expected: it is the same active-wait interruption behavior used for ordinary agent messages.
 
 Calls with exact recipient `user` must fail as unsupported and create no message projection. Use the parent agent ID or a watched response/final answer when proving that the parent observed a notification.
 
@@ -294,7 +294,7 @@ Record all of these observations:
 
 * `agent_start` automatically watches the returned `sub_agent_id` for the starting agent.
 * Watch response notifications remain distinguishable from explicit messages.
-* Watch prompt notifications remain distinguishable from explicit messages.
+* Each watcher receives at most one direct-input notice per watched outer turn; its receipt contains no user text and cannot wake the watcher.
 * The watched agent's final responses arrive as async response notifications from the sub-agent to the watcher until disabled.
 * A completed `agent_start` result from a watched child is reported as the child agent's final response to the watcher.
 * Tool-completion notices and other internal/steering prompts delivered to the watched agent are not forwarded as watch prompt notifications.
@@ -318,7 +318,7 @@ Record all of these observations:
    watch a stopped sub-agent. Unknown, empty, self, and enabling a stopped agent
    should error; disabling the stopped known agent may succeed idempotently.
    Record exact tool results or errors.
-7. Deliver a real user prompt to a watched agent, or inspect event logs from a test that does so, and confirm the watcher receives a distinct watch user-prompt notification.
+7. Use a distinctive user-input nonce and inspect the watcher receipt. Confirm it contains the fixed direct-input notice, omits the nonce, and uses pull-only delivery. Additional direct input in that same watched outer turn must not produce a second notice.
 8. Deliver an internal prompt to a watched agent if you can do so safely, or inspect event logs around a watched agent's background tool completion. Confirm no watch prompt notification is delivered for an internal completion or steering input. If the watched agent later responds after processing that internal prompt, record that later response as a separate final-response notification.
 9. In current watch-based sessions, verify an erroring watched sub-agent reports a useful watch/error notification. If legacy/background `agent_start` cancellation is available, cancel a watched long-running `agent_start` and confirm cancellation still reports a useful error; if watch delivery reached the starter, generic watch-delivered wording is acceptable, otherwise the original `Tool call canceled` must be preserved.
 
@@ -326,8 +326,8 @@ Record all of these observations:
 
 Report concise but complete findings:
 
-* List each tested route and whether it passed: auto-watch, final response wrapper, user-prompt wrapper, internal/tool-completion non-forwarding, disable, re-enable, validation errors, cancellation/error fallback, and no duplicated `agent_start` output.
+* List each tested route and whether it passed: auto-watch, final response wrapper, passive direct-input notice, internal/tool-completion non-forwarding, disable, re-enable, validation errors, cancellation/error fallback, and no duplicated `agent_start` output.
 * Include exact notification text, tool results, and unexpected errors. Call out any watch notification that is formatted like an explicit `message` tool delivery.
 * Mention duplicate notifications, missed notifications, premature mid-turn notifications, duplicate UI/status rows for the same watched agent, or unclear sender/recipient IDs. If a sub-agent was instructed to both message the parent and final-answer with the same text, record those as two expected delivery paths rather than an `agent_watch` duplicate. If the watching agent repeats a received `agent_update` notification in its own commentary/final response, record that as model echo unless event logs show multiple received deliveries. If a watched child produces a later response after an unfinished background tool completes, record it as a later child turn unless the same response event was delivered more than once.
-* Include whether `wait` was interrupted by a watch notification while waiting; this is expected if it reports that new input is queued.
+* Report which notification interrupted `wait`, if any. A direct-input notice alone must leave it waiting.
 * Include whether the delegate bootstrap and `sub_agent_id` made the watcher and watched IDs clear enough.

@@ -165,15 +165,9 @@ impl Harness {
             .initial_prompt_correlation
             .clone()
             .map(|correlation| AgentPublishCompletion::InitialPromptSubmission { correlation });
-        let defers_notification = completion.is_some();
         let start_operation_id = prompt.start_operation_id;
         let user_response_baseline = prompt.user_response_baseline;
         let tool_runtime_reminder = prompt.tool_runtime_reminder_id();
-        let notification_text = (start_operation_id.is_none()
-            && notify_watchers
-            && !defers_notification
-            && self.has_watchers_for_agent(target_agent_id.as_str()))
-        .then(|| self.clone_prompt_text_for_watch_notification(&prompt.text));
         let event = Event::AgentPromptSubmitted(tau_proto::AgentPromptSubmitted {
             internal_content: prompt.internal_content,
             delayed: false,
@@ -205,7 +199,7 @@ impl Harness {
                 event,
                 completion,
                 prompt_acceptance,
-                defers_notification && notify_watchers,
+                notify_watchers,
                 user_response_baseline,
             );
         } else {
@@ -213,13 +207,10 @@ impl Harness {
                 agent_id,
                 event,
                 completion,
-                defers_notification && notify_watchers,
+                notify_watchers,
                 user_response_baseline,
                 tool_runtime_reminder,
             );
-        }
-        if !defers_notification && let Some(text) = notification_text {
-            self.notify_agent_watchers_about_user_prompt(&target_agent_id, &text);
         }
         Ok(())
     }

@@ -1119,7 +1119,8 @@ pub struct NotificationDeliveryPolicies {
     pub user_prompt: NotificationDeliveryPolicy,
     /// Noninitial provider, work, long-wait, and lifecycle watch notifications.
     pub status: NotificationDeliveryPolicy,
-    /// Message, WatchPrompt, and WatchResponse agent messages.
+    /// Ordinary agent messages and watched responses, unless source advice
+    /// overrides it.
     pub agent_message: NotificationDeliveryPolicy,
     /// Accepted live canonical external-message facts.
     pub external_message: NotificationDeliveryPolicy,

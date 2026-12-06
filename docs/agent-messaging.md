@@ -424,19 +424,11 @@ Task result text.
 </response></tau_internal>
 ```
 
-If the watched agent receives a direct user prompt while the watch is active,
-watchers also receive a hidden context notification when that prompt becomes
-part of the watched agent's active turn, before the watched agent's later
-response notification for that turn:
-
-```text
-<tau_internal>Watched agent engineer_b received a user prompt
-
-<prompt>
-User follow-up text.
-</prompt></tau_internal>
-```
-
+When the user communicates directly with the watched agent, each watcher gets
+at most one notice per watched outer turn. The notice names the agent, omits
+the user's text, and has no delivery deadline. It rides along when other work
+wakes the watcher. The watched agent's final response follows its usual delivery
+policy.
 Watch notifications are deliberately narrow. They do not forward internal
 steering prompts, background/tool-completion prompts, explicit `message` tool
 deliveries to the watched agent, or other hidden/non-user inputs delivered to the

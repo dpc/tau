@@ -71,13 +71,15 @@ Direct watch lifecycle facts remain scoped to their individual subscription edge
 
 `agent_watch` is a model-visible cross-agent content exposure boundary. A watcher may
 receive hidden typed context projections containing the watched agent's final response
-text or the text of a user prompt accepted by the watched agent. These notifications must be
-clearly labeled as watch notifications, not as explicit `message` tool deliveries:
+text or a fixed notice that the user is communicating directly with the watched
+agent. Label both as watch notifications, distinct from explicit `message` tool
+deliveries.
 
 The registered `agent_update` family carries an `agent` attribute and the useful
 status, task, provider category or lifecycle reason attributes. Observed response,
 prompt and long-wait events retain an `event` attribute because their meanings
-differ. Observed response/prompt text is payload, not a direct user request.
+differ. Treat observed response text and the direct-input notice as observations,
+not direct user requests.
 Metadata uses registered attributes before exact-close framing, not tool headers.
 See [SPEC-tau-proto-provider-data](../crates/tau-proto/specs/SPEC-tau-proto-provider-data.md)
 and [SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md#registered-injected-context-envelopes).
@@ -225,10 +227,11 @@ bounded response text `agent operation failed`, optionally followed only by an
 existing safe structured category. It never forwards raw failure prose or implies
 that the agent endpoint stopped or became unavailable.
 
-User-prompt watch fanout occurs only after the corresponding durable steer
-commits. It uses the exact post-interception sanctioned steer text. A rejected
-publication emits no WatchPrompt occurrence; eventual successful retry emits
-exactly one occurrence after commit.
+Each watcher receives at most one `WatchPrompt` per watched outer turn, after
+direct user input commits to that turn. Queued input counts on admission;
+further steers and provider continuations share the same turn.
+The notice contains no user text and has no delivery deadline. Older receipts
+retain their stored content and timing.
 
 ## Provider-work projection
 
@@ -258,7 +261,8 @@ content never cross this boundary.
 Every accepted watch-derived `AgentMessageReceived` is the sole canonical
 payload projection for its occurrence and follows the sequence-aware placement
 in [SPEC-agent-message-delivery](SPEC-agent-message-delivery.md).
-`WatchResponse` and `WatchPrompt` use ordinary live activation. Noninitial
+`WatchResponse` uses ordinary live activation. New `WatchPrompt` receipts
+accompany independently authorized work without waking the watcher. Noninitial
 model-visible provider and work-status transitions use
 isolated activation. Initial and
 redundant structured snapshots have no wake and no provider block. Replay

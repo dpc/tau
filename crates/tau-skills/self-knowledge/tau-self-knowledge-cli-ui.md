@@ -127,7 +127,7 @@ Compact view hides thinking, turn stats, completed tools/results, and running
 tool payloads. Running tool status lines disappear at completion. User/agent
 messages, direct responses, alerts, critical notices, input, navigation, and
 watched activity remain. `Message` / `WatchResponse` retain headers only;
-typed watched-agent status rows disappear; `WatchPrompt` retains content.
+typed watched-agent status rows disappear; `WatchPrompt` retains its recorded body (a fixed notice for new receipts).
 
 Switching back restores the transcript and prior settings. The mode is local
 to this attachment, does not persist in `cli.json`, and changes no model context

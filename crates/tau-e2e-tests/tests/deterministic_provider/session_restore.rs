@@ -1407,10 +1407,14 @@ fn cold_resume_recreates_explicit_worker_watch() -> Result<(), Box<dyn std::erro
                             expectation: AgentWatchResultExpectationV2::Enabled,
                             response: "worker watch recreated".to_owned(),
                         },
-                        ScenarioActionV2::WatchNotificationChains {
-                            prompt: "fresh watched worker work".to_owned(),
-                            response: "fresh watched worker complete".to_owned(),
-                            completion: "fresh watched worker observed".to_owned(),
+                        ScenarioActionV2::WatchNotifications {
+                            notifications: vec![
+                                WatchNotificationV2::Prompt,
+                                WatchNotificationV2::Response {
+                                    content: "fresh watched worker complete".to_owned(),
+                                },
+                            ],
+                            response: "fresh watched worker observed".to_owned(),
                         },
                     ],
                 },
@@ -1528,7 +1532,7 @@ fn cold_resume_recreates_explicit_worker_watch() -> Result<(), Box<dyn std::erro
     assert_provider_turn_counts(
         &observer_b.events,
         &identities,
-        ProviderTurnCounts { main: 4, worker: 1 },
+        ProviderTurnCounts { main: 3, worker: 1 },
     )?;
     disconnect_ui(&mut observer_b.peer)?;
     daemon_b.finish()?;
@@ -1820,7 +1824,7 @@ fn assert_watch_prompt_response(
         sole_watch_message(messages, AgentMessageKind::WatchPrompt)?;
     let (response_index, response_message) =
         sole_watch_message(messages, AgentMessageKind::WatchResponse)?;
-    if prompt_message.message.body() != "fresh watched worker work"
+    if prompt_message.message.body() != "The user is communicating directly with this agent."
         || response_message.message.body() != "fresh watched worker complete"
         || response_index <= prompt_index
     {

@@ -1,8 +1,19 @@
 //! Active outer-turn state and terminal-processing obligations.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{AgentTurnState, OuterTurnRuntimeState, OutputLengthContinuationState, WorkStatus};
+
+/// Runtime fanout guard for one watched outer turn.
+#[derive(Debug)]
+pub(crate) struct PromptWatchTurn {
+    /// Actual turn identity, shared across provider continuations.
+    pub(crate) id: tau_proto::AgentOuterTurnId,
+    /// A resumed turn may already have durable receipts from the prior runtime.
+    pub(crate) resumed: bool,
+    /// Watchers already offered this notice, including intercepted deliveries.
+    pub(crate) offered: BTreeSet<String>,
+}
 
 /// Exclusive runtime phase of one eager automatic-compaction transaction.
 #[derive(Debug, Default)]
@@ -72,6 +83,10 @@ impl AutomaticCompactionRuntimeState {
 /// Runtime state owned by the active outer turn and its terminal processing.
 #[derive(Debug)]
 pub(crate) struct AgentTurnRuntimeState {
+    /// Watchers of committed direct input awaiting its ordinary turn start.
+    pub(crate) pending_prompt_watchers: Vec<(tau_core::PersistedAgentEventSeq, Vec<String>)>,
+    /// Recipients already offered a notice for this exact outer turn.
+    pub(crate) prompt_watch_deliveries: Option<PromptWatchTurn>,
     /// Internal provider/tool phase for the active turn.
     pub(crate) turn_state: AgentTurnState,
     /// Last externally published runtime state, independent of internal

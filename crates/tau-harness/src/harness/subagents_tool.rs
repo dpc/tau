@@ -2543,6 +2543,26 @@ impl Harness {
         kind: tau_proto::AgentMessageKind,
         delivery_delay: Option<Duration>,
     ) -> Result<tau_proto::AgentMessageId, String> {
+        self.publish_agent_delivery_with_identity(
+            agent_id,
+            recipient_id,
+            message,
+            kind,
+            delivery_delay,
+            None,
+        )
+    }
+
+    /// Publish a local delivery, optionally with a stable logical identity.
+    pub(super) fn publish_agent_delivery_with_identity(
+        &mut self,
+        agent_id: &AgentId,
+        recipient_id: String,
+        message: tau_proto::ContextMessage,
+        kind: tau_proto::AgentMessageKind,
+        delivery_delay: Option<Duration>,
+        message_id: Option<tau_proto::AgentMessageId>,
+    ) -> Result<tau_proto::AgentMessageId, String> {
         let received_at = Instant::now();
         self.validate_agent_message_delivery_delay(delivery_delay, received_at)?;
         let sender_id = self
@@ -2567,7 +2587,7 @@ impl Harness {
             }
         }
         let recipient_id = crate::parse_agent_id(&recipient_id);
-        let message_id = next_agent_message_id(&sender_id);
+        let message_id = message_id.unwrap_or_else(|| next_agent_message_id(&sender_id));
         if kind == tau_proto::AgentMessageKind::Message {
             self.publish_for_agent_from(
                 agent_id,

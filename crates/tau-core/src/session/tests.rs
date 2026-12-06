@@ -4920,16 +4920,17 @@ fn inference_deferred_input_v1_matches_live_append_and_cold_replay() {
         recipient_notice: None,
         message: "Q".to_owned().into(),
     });
+    let watch_id = tau_proto::AgentMessageId::parse("v1-input-two").expect("test message id");
     let second_input = Event::AgentMessageReceived(AgentMessageReceived {
-        delivery_delay: None,
+        delivery_delay: Some(Duration::MAX),
         route_request: None,
         peer_review: None,
-        message_id: tau_proto::AgentMessageId::parse("v1-input-two").expect("test message id"),
+        message_id: watch_id.clone(),
         sender_id: other_agent_id(),
         sender_session_id: None,
         cli_origin: None,
         recipient_id: agent_id.clone(),
-        kind: AgentMessageKind::Message,
+        kind: AgentMessageKind::WatchPrompt,
         watch_provider_status: None,
         watch_work_status: None,
         watch_long_wait: None,
@@ -5006,6 +5007,12 @@ fn inference_deferred_input_v1_matches_live_append_and_cold_replay() {
     };
     for record in &records {
         live.apply_persisted_record(record).expect("live V1 fold");
+        if record.seq.get() == 3 {
+            assert!(live.node_for_durable_event_seq(record.seq).is_none());
+            let cold = AgentTree::try_from_events(agent_id.clone(), &records[..4])
+                .expect("deferred watch receipt");
+            assert!(cold.has_watch_prompt_receipt(&other_agent_id(), &watch_id));
+        }
         if record.seq.get() == 2 {
             assert!(live.node_for_durable_event_seq(record.seq).is_none());
             let cold = AgentTree::try_from_events(agent_id.clone(), &records[..3])

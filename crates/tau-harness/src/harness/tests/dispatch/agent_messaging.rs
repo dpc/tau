@@ -3143,10 +3143,9 @@ fn agent_watch_response_uses_distinct_canonical_projection() {
     h.shutdown().expect("shutdown");
 }
 
-/// An eligible user prompt without watchers must move its text into the durable
-/// submission without allocating a second copy for a fanout that cannot occur.
+/// A direct user prompt without watchers produces no watch projection.
 #[test]
-fn user_prompt_without_watchers_does_not_clone_text_for_watch_fanout() {
+fn user_prompt_without_watchers_has_no_fanout() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("start");
@@ -3158,7 +3157,6 @@ fn user_prompt_without_watchers_does_not_clone_text_for_watch_fanout() {
         .clone()
         .expect("watched agent id");
 
-    h.reset_watch_prompt_text_clone_count_for_test();
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
@@ -3174,11 +3172,6 @@ fn user_prompt_without_watchers_does_not_clone_text_for_watch_fanout() {
     )
     .expect("prompt submitted");
 
-    assert_eq!(
-        h.watch_prompt_text_clone_count_for_test(),
-        0,
-        "the empty reverse index must avoid the fanout-text allocation"
-    );
     assert!(
         !session_agent_message_received_events(&h)
             .iter()
@@ -3247,7 +3240,6 @@ fn user_prompt_to_watched_agent_notifies_watchers_with_prompt_markup() {
         .expect("observer subscription");
     observer.lock().expect("observer frames").clear();
 
-    h.reset_watch_prompt_text_clone_count_for_test();
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
@@ -3263,11 +3255,6 @@ fn user_prompt_to_watched_agent_notifies_watchers_with_prompt_markup() {
     )
     .expect("prompt submitted");
 
-    assert_eq!(
-        h.watch_prompt_text_clone_count_for_test(),
-        1,
-        "a nonempty reverse index copies the prompt exactly once before fanout"
-    );
     assert!(session_agent_message_sent_events(&h).is_empty());
     let received: Vec<_> = session_agent_message_received_events(&h)
         .into_iter()
@@ -3326,7 +3313,14 @@ fn user_prompt_to_watched_agent_notifies_watchers_with_prompt_markup() {
     assert_eq!(
         watcher.dispatch.pending_message_wakes.len(),
         1,
-        "only user-prompt content activates after turn-state producer removal"
+        "one notice is available to accompany another activation"
+    );
+    assert!(
+        watcher.dispatch.pending_message_wakes[0]
+            .delivery_schedule
+            .as_ref()
+            .expect("live notice schedule")
+            .is_pull_only()
     );
     let context = crate::prompt::assemble_prompt_context_from(
         h.session_runtime
@@ -3345,17 +3339,96 @@ fn user_prompt_to_watched_agent_notifies_watchers_with_prompt_markup() {
     assert!(without_context_time(text).contains(&format!(
         "<agent_update agent=\"{watched_id}\" event=\"prompt\""
     )));
-    assert!(text.contains(">\nplease continue <now>&</now> >\n</agent_update>"));
+    assert!(text.contains("The user is communicating directly with this agent."));
+    assert!(!text.contains("please continue"));
     assert!(!text.contains("finished its turn"));
     assert!(!text.contains("<response>"));
+
+    // Cold startup prepares complete recipient history before rebuilding wakes.
+    let store = &mut h.session_runtime.agent_store;
+    if store.agent_history_is_evicted(&watcher_id) {
+        let prefix = store
+            .agent_history_prefix(&watcher_id)
+            .expect("recipient history")
+            .expect("evicted prefix");
+        store
+            .install_agent_history_prefix(prefix.prefetch().expect("read prefix"))
+            .expect("install prefix");
+    }
+    let replay_wakes = h.derive_replay_message_wakes(watcher_id.as_str());
+    assert_eq!(replay_wakes.len(), 1);
+    assert!(
+        replay_wakes[0]
+            .delivery_schedule
+            .as_ref()
+            .expect("replay notice schedule")
+            .is_pull_only()
+    );
+
+    // Recreate the volatile watch on a still-open turn. Its durable receipt
+    // must suppress another live notice even with a cold delivery cache.
+    h.set_agent_watch(
+        &watcher_id,
+        watched_id.as_str(),
+        false,
+        tau_proto::AgentWatchUpdateCause::AgentWatchDisable,
+    );
+    h.agent_runtime
+        .agent_registry
+        .agents
+        .get_mut(&watched_cid)
+        .expect("watched agent")
+        .turn
+        .prompt_watch_deliveries = None;
+    h.set_agent_watch(
+        &watcher_id,
+        watched_id.as_str(),
+        true,
+        tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
+    );
+    let records = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(watched_id.as_str())
+        .expect("watched history");
+    let input = records.iter().find(|record| matches!(&record.event, Event::AgentPromptSubmitted(prompt) if prompt.text.starts_with("please continue"))).expect("committed input");
+    let seq = input.seq;
+    h.watch_direct_input_committed(&watched_id, seq, true);
+    let notices = |h: &Harness| {
+        session_agent_message_received_events(h)
+            .into_iter()
+            .filter(|msg| msg.kind == tau_proto::AgentMessageKind::WatchPrompt)
+            .count()
+    };
+    assert_eq!(notices(&h), 1);
+
+    let first = h.agent_runtime.agent_registry.agents[&watched_cid]
+        .dispatch
+        .in_flight_prompt
+        .clone()
+        .expect("first prompt");
+    h.handle_provider_response_finished(provider_text_response(
+        &first,
+        watched_id.clone(),
+        "completed",
+    ))
+    .expect("finish first turn");
+    submit_authenticated_ui_prompt(
+        &mut h,
+        watched_id.clone(),
+        "new turn",
+        tau_proto::PromptMessageClass::User,
+    )
+    .expect("next turn");
+    assert_eq!(notices(&h), 2, "a new outer turn gets a fresh notice");
 
     h.shutdown().expect("shutdown");
 }
 
-/// Prompt fanout must retain sorted watcher order, exact payload identity, and
+/// Prompt fanout must retain sorted watcher order, fixed notice content, and
 /// error cleanup when a stale reverse-index entry shares a delivery batch.
 #[test]
-fn user_prompt_watch_fanout_orders_exact_payloads_and_prunes_failed_delivery() {
+fn user_prompt_watch_fanout_orders_notices_and_prunes_failed_delivery() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     let mut h = echo_harness(&sp).expect("start");
@@ -3398,7 +3471,6 @@ fn user_prompt_watch_fanout_orders_exact_payloads_and_prunes_failed_delivery() {
     );
 
     let prompt_text = "exact <watch>& prompt".to_owned();
-    h.reset_watch_prompt_text_clone_count_for_test();
     h.handle_authenticated_ui_prompt_submitted(
         crate::harness::harness_connection_id(),
         UiPromptSubmitted {
@@ -3414,7 +3486,6 @@ fn user_prompt_watch_fanout_orders_exact_payloads_and_prunes_failed_delivery() {
     )
     .expect("prompt submitted");
 
-    assert_eq!(h.watch_prompt_text_clone_count_for_test(), 1);
     let received: Vec<_> = session_agent_message_received_events(&h)
         .into_iter()
         .filter(|message| message.kind == tau_proto::AgentMessageKind::WatchPrompt)
@@ -3434,7 +3505,11 @@ fn user_prompt_watch_fanout_orders_exact_payloads_and_prunes_failed_delivery() {
     );
     for message in &received {
         assert_eq!(message.sender_id, crate::parse_agent_id(&watched_id));
-        assert_eq!(message.message.body(), prompt_text);
+        assert_eq!(
+            message.message.body(),
+            "The user is communicating directly with this agent."
+        );
+        assert_eq!(message.delivery_delay, Some(Duration::MAX));
     }
     assert!(
         !h.watchers_for_agent(&watched_id)
@@ -3445,6 +3520,60 @@ fn user_prompt_watch_fanout_orders_exact_payloads_and_prunes_failed_delivery() {
     assert_eq!(
         h.watchers_for_agent(watched_id.as_str()),
         expected_recipients
+    );
+    h.shutdown().expect("shutdown");
+}
+
+/// A committed prompt on an abandoned branch must not spend a later turn's
+/// notice.
+#[test]
+fn watch_prompt_staging_follows_the_materialized_branch() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(tmp.path()).expect("harness");
+    let cid = ensure_test_user_agent(&mut h);
+    let agent = durable_agent_id_for_conversation(&h, &cid);
+    let watcher = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    let watcher = durable_agent_id_for_conversation(&h, &watcher);
+    h.set_agent_watch(
+        watcher.as_str(),
+        agent.as_str(),
+        true,
+        tau_proto::AgentWatchUpdateCause::AgentWatchEnable,
+    );
+    let parent = h.agent_runtime.agent_registry.agents[&cid].identity.head;
+    h.publish_pending_prompt_for_agent(
+        &cid,
+        PendingPrompt::human_ui_watch_notified("abandoned branch".into()),
+    )
+    .expect("commit input");
+    assert!(
+        !h.agent_runtime.agent_registry.agents[&cid]
+            .turn
+            .pending_prompt_watchers
+            .is_empty()
+    );
+    h.publish_for_agent(
+        &cid,
+        Event::AgentHeadMoved(tau_proto::AgentHeadMoved {
+            agent_id: agent.clone(),
+            head: parent.map_or(tau_proto::AgentHead::Root, tau_proto::AgentHead::Node),
+        }),
+    );
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("independent work".into()))
+        .expect("dispatch sibling");
+    assert!(
+        h.agent_runtime.agent_registry.agents[&cid]
+            .dispatch
+            .in_flight_prompt
+            .is_some()
+    );
+    assert!(
+        !session_agent_message_received_events(&h)
+            .iter()
+            .any(|msg| msg.kind == tau_proto::AgentMessageKind::WatchPrompt)
     );
     h.shutdown().expect("shutdown");
 }
@@ -3617,7 +3746,10 @@ fn queued_user_prompt_notifies_watchers_when_dispatched_not_when_queued() {
         .collect();
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].kind, tau_proto::AgentMessageKind::WatchPrompt);
-    assert_eq!(received[0].message.body(), "queued follow-up");
+    assert_eq!(
+        received[0].message.body(),
+        "The user is communicating directly with this agent."
+    );
     assert_eq!(
         h.agent_runtime
             .agent_registry

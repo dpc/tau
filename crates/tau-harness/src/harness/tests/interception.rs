@@ -3198,7 +3198,7 @@ fn ordinary_queued_steers_retry_after_capacity_recovery() {
         .count();
     let first = PendingPrompt::human_ui_watch_notified("retained first steer".to_owned())
         .with_ctx_id(Some("first-ctx".to_owned()));
-    let second = PendingPrompt::human_ui("retained second steer".to_owned())
+    let second = PendingPrompt::human_ui_watch_notified("retained second steer".to_owned())
         .with_ctx_id(Some("second-ctx".to_owned()));
 
     reject_next_semantic_admission(&h);
@@ -3310,7 +3310,7 @@ fn ordinary_queued_steers_retry_after_capacity_recovery() {
             .last()
             .expect("one new watcher prompt")
             .message,
-        "retained first steer".into()
+        "The user is communicating directly with this agent.".into()
     );
 }
 
@@ -3849,7 +3849,20 @@ fn rejected_compaction_completion_steer_retries_after_recovery() {
             .pending_publish_completions
             .contains_key(&cid)
     );
-    assert_eq!(prompt_created_count(&h), 2);
+    assert_eq!(
+        prompt_created_count(&h),
+        1,
+        "only the watched agent dispatches"
+    );
+    assert_eq!(
+        session_agent_message_received_events(&h)
+            .iter()
+            .filter(|msg| msg.recipient_id == watcher_id
+                && msg.kind == tau_proto::AgentMessageKind::WatchPrompt
+                && msg.delivery_delay == Some(Duration::MAX))
+            .count(),
+        watcher_messages_before + 1
+    );
 }
 
 fn session_agent_message_received_events(h: &Harness) -> Vec<tau_proto::AgentMessageReceived> {

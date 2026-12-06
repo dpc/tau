@@ -1988,11 +1988,9 @@ fn ui_prompt_acceptance_trace_resolves_intercepted_and_rejected_terminals() {
     );
 }
 
-/// Prompt-acceptance timing must not suppress the existing watcher
-/// notification: interception queues it until the parked UI prompt's semantic
-/// admission rejects.
+/// Rejected direct input cannot consume the turn's watcher notice.
 #[test]
-fn parked_ui_prompt_preserves_pre_admission_watcher_notification() {
+fn parked_ui_prompt_rejection_does_not_notify_watchers() {
     let temp = TempDir::new().expect("tempdir");
     let mut harness = echo_harness(temp.path().join("state")).expect("harness");
     harness.config.selected_model = Some("test/model".into());
@@ -2069,8 +2067,8 @@ fn parked_ui_prompt_preserves_pre_admission_watcher_notification() {
             .into_iter()
             .filter(|message| message.kind == tau_proto::AgentMessageKind::WatchPrompt)
             .count(),
-        1,
-        "the rejected publication must not suppress or duplicate the existing watcher notification"
+        0,
+        "a rejected publication did not communicate with the watched agent"
     );
     let terminal_classes = capture
         .events
