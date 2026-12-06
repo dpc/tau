@@ -83,6 +83,14 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Source SDK 0.54.0 and skills 0.11.0 (protocol 29.11, unpublished)
+
+Use `PromptFragment::with_section` to choose where a fragment appears in the
+stock system prompt. Existing constructors keep the default for the fragment's
+source. To keep that default in a Rust struct literal, add `section: None`.
+Older harnesses ignore the field. See [agent roles](agent-roles.md) for ordering
+and migration.
+
 ### Source SDK 0.53.0 and skills 0.10.0 (protocol 29.10, unpublished)
 
 Before emitting `MessageMovedReported`, check the harness's Configure version

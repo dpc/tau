@@ -4,10 +4,23 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-/// System-prompt fragment priority. Lower numeric values render first.
-///
-/// The built-in system template places designated harness sections before
-/// configured fragments. Use high priorities for epilogue-style context.
+/// Placement in the stock system prompt. This is presentation, not authority.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptSection {
+    /// Instructions about the harness itself.
+    Harness,
+    /// Tool and capability guidance.
+    Tools,
+    /// Agent role, persona, and workflow instructions.
+    Role,
+    /// Instructions about using skills.
+    Skill,
+    /// Deliberately late content outside the stock reusable prefix.
+    Epilogue,
+}
+
+/// Lower numeric values render first within a section.
 #[derive(
     Clone, Copy, Debug, Default, Eq, PartialEq, Hash, PartialOrd, Ord, Serialize, Deserialize,
 )]
@@ -93,8 +106,10 @@ pub type PromptFragments = BTreeSet<(PromptPriority, String, PromptContent)>;
 pub struct PromptFragment {
     /// Stable fragment name, preferably namespaced by producer.
     pub name: String,
-    /// Priority controlling coarse placement among fragments. Lower values
-    /// render first.
+    /// Optional placement override; the harness supplies the source's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<PromptSection>,
+    /// Priority within the section. Lower values render first.
     pub priority: PromptPriority,
     /// Handlebars template rendered into prompt text.
     pub template: PromptContent,
@@ -109,9 +124,17 @@ impl PromptFragment {
         template: impl Into<PromptContent>,
     ) -> Self {
         Self {
+            section: None,
             name: name.into(),
             priority,
             template: template.into(),
         }
+    }
+
+    /// Place this fragment in an explicit section regardless of its source.
+    #[must_use]
+    pub fn with_section(mut self, section: PromptSection) -> Self {
+        self.section = Some(section);
+        self
     }
 }

@@ -621,11 +621,12 @@ fn print_system_prompt_places_harness_guidance_before_configured_fragments() {
 agents:
   prompt_fragments:
     - name: preview.custom
-      priority: 0
+      priority: 999
       text: |-
         # Configured prompt
     - name: preview.epilogue
-      priority: 999
+      section: epilogue
+      priority: 0
       text: Configured epilogue
   role_groups:
     engineer:
@@ -661,14 +662,14 @@ agents:
         "\n\n## Built-in documentation\n\n",
         "\n\n## Blob references\n\n",
         "\n\n## Tool calling\n\n",
+        "\n\n`tau-status: <state> - <description>`\n\n",
         "\n\n### `papercut` instructions\n\n",
         "\n\n### `timer` instructions\n\n",
-        "\n\n## Skills and skill system",
         "\n\n## Web tools",
         "\n\n## Available agent roles for `agent_start`",
         "\n\n### Shell workdirs",
-        "\n\n`tau-status: <state> - <description>`\n\n",
         "\n\n# Configured prompt",
+        "\n\n## Skills and skill system",
         "\n\nConfigured epilogue",
     ];
     let mut remaining = prompt.as_str();

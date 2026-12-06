@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.11 adds an optional `section` field to prompt fragments. Older peers
+ignore the field. When it is absent, a newer harness chooses a default based on
+the fragment's source. The field changes layout without changing authority.
+Source SDK 0.54.0 adds the Rust field and leaves existing constructor calls
+valid.
+
 Protocol 29.10 adds `message.moved_reported` and durable `message.moved`. Bridges
 check the live Configure version before emitting the report. The harness skips
 both variants for subscribers and interceptors that cannot decode them.

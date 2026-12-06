@@ -392,6 +392,7 @@ impl TauExtension for ContextStartupExtension {
             .register_context_provider()
             .register_session_context_provider()
             .publish_prompt_fragment(PromptFragment {
+                section: None,
                 name: "shell.cwd".to_owned(),
                 priority: PromptPriority::new(900),
                 template: "cwd: {{agent_context.cwd}}".to_owned().into(),

@@ -462,8 +462,9 @@ fn custom_prompt_fragment_follows_effective_model_switches() {
         .expect("selected role")
         .prompt_fragments
         .push(tau_config::settings::RolePromptFragment {
+            section: None,
             name: "example.model-context".to_owned(),
-            priority: tau_proto::PromptPriority::new(90),
+            priority: tau_proto::PromptPriority::new(900),
             text: r#"{{#if (array_contains model.tags "example:backend")~}}
 {{#if (regex_match model.name "^example-model(-[0-9]+)?$")~}}
 Example model context.
@@ -472,6 +473,17 @@ Example model context.
                 .into(),
         });
 
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("selected role")
+        .prompt_fragments
+        .push(tau_config::settings::RolePromptFragment {
+            name: "example.tail".into(),
+            section: Some(tau_proto::PromptSection::Epilogue),
+            priority: tau_proto::PromptPriority::new(0),
+            text: "Provider suffix.".into(),
+        });
     let cases = [
         (
             "first-account/example-model-12",
@@ -525,6 +537,12 @@ Example model context.
             .expect("dispatch");
         let prompt = read_nth_prompt_created(&h, index);
         assert_eq!(prompt.model, model);
+        let (prefix, tail) = prompt
+            .system_prompt
+            .split_at(prompt.reusable_system_prompt_bytes.expect("stock boundary"));
+        assert!(tail.contains("Provider suffix."));
+        assert!(!prefix.contains("Provider suffix."));
+        assert_eq!(prefix.contains("Example model context."), expected);
         assert_eq!(
             prompt
                 .system_prompt

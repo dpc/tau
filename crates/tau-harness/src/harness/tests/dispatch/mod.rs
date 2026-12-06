@@ -2929,6 +2929,7 @@ fn seed_render_prompt_role(h: &mut Harness) {
         "debug-role".to_owned(),
         tau_config::settings::AgentRole {
             prompt_fragments: vec![tau_config::settings::RolePromptFragment {
+                section: None,
                 name: "debug.instructions".to_owned(),
                 priority: tau_proto::PromptPriority::new(100),
                 text: tau_proto::PromptContent::new("DEBUG ROLE PROMPT"),

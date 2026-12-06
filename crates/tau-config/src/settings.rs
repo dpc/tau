@@ -3901,10 +3901,11 @@ fn apply_tool_selector_patch<T: Clone + PartialEq>(effective: &mut Vec<T>, patch
 pub struct RolePromptFragment {
     /// Stable fragment name, preferably namespaced by role or purpose.
     pub name: String,
-    /// Priority controlling placement among all prompt fragments. Lower values
-    /// render earlier. Values below 100 are intended for role/persona
-    /// instructions that should precede generated context; high values are for
-    /// epilogue-style context such as the current working directory.
+    /// Placement in the stock template; omitted agent-config sections default
+    /// to role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<tau_proto::PromptSection>,
+    /// Priority within the section. Lower values render first.
     pub priority: PromptPriority,
     /// Handlebars template text rendered into the system prompt.
     pub text: PromptContent,

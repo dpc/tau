@@ -11,7 +11,7 @@ use std::{
 
 use handlebars::Renderable as _;
 use tau_core::AgentEntry;
-use tau_proto::{ContextItem, ModelId, ModelTag, PromptFragment, ToolName};
+use tau_proto::{ContextItem, ModelId, ModelTag, PromptFragment, PromptSection, ToolName};
 
 mod incoming_notices;
 mod provider_context_projection;
@@ -576,28 +576,14 @@ pub(crate) fn try_build_system_prompt_and_additional_templates_with_engine(
                 .map(|rendered| (!rendered.trim().is_empty()).then_some(rendered))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let rendered_fragments = rendered_prompt_fragment_template_parts(
+    add_fragment_template_data(
         engine,
         template_generation,
         prompt_fragments,
-        &data,
-    )?;
-    let rendered_tool_fragments = rendered_tool_prompt_fragment_template_parts(
-        engine,
-        template_generation,
         tool_prompt_fragments,
-        &data,
+        payload_envelope_provenance_notice,
+        &mut data,
     )?;
-    let object = data
-        .as_object_mut()
-        .expect("system prompt template data is an object");
-    object.insert("prompt_fragments".to_owned(), rendered_fragments);
-    object.insert("tool_prompt_fragments".to_owned(), rendered_tool_fragments);
-    object.insert(
-        "payload_envelope_provenance_notice".to_owned(),
-        serde_json::to_value(payload_envelope_provenance_notice)
-            .expect("optional payload-envelope provenance notice serializes"),
-    );
     let (system_prompt, reusable_system_prompt_bytes) =
         if system_template == BUILT_IN_SYSTEM_PROMPT_TEMPLATE {
             // Never infer this split by matching headings or fragment text in
@@ -668,107 +654,102 @@ fn system_prompt_template_data(
 ) -> Result<serde_json::Value, handlebars::RenderError> {
     let payload_envelope_provenance_notice = context.payload_envelope_provenance_notice;
     let mut data = prompt_template_data(context, skills, agent_context, capabilities);
-    let rendered_fragments = rendered_prompt_fragment_template_parts(
+    add_fragment_template_data(
         engine,
         template_generation,
         prompt_fragments,
-        &data,
-    )?;
-    let rendered_tool_fragments = rendered_tool_prompt_fragment_template_parts(
-        engine,
-        template_generation,
         tool_prompt_fragments,
-        &data,
+        payload_envelope_provenance_notice,
+        &mut data,
     )?;
-    let object = data
-        .as_object_mut()
-        .expect("system prompt template data is an object");
-    object.insert("prompt_fragments".to_owned(), rendered_fragments);
-    object.insert("tool_prompt_fragments".to_owned(), rendered_tool_fragments);
-    object.insert(
-        "payload_envelope_provenance_notice".to_owned(),
-        serde_json::to_value(payload_envelope_provenance_notice)
-            .expect("optional payload-envelope provenance notice serializes"),
-    );
     Ok(data)
 }
 
-fn rendered_prompt_fragment_template_parts(
+/// Keep the two source-specific custom-template lists and provide one merged,
+/// section-ordered view for the stock layout. Render each fragment only once.
+fn add_fragment_template_data(
     engine: &PromptTemplateEngine,
-    template_generation: u64,
+    generation: u64,
     fragments: &[PromptFragment],
-    data: &serde_json::Value,
-) -> Result<serde_json::Value, handlebars::RenderError> {
-    Ok(serde_json::Value::Array(
-        fragments
+    tool_fragments: &[ToolPromptFragment],
+    notice: Option<&str>,
+    data: &mut serde_json::Value,
+) -> Result<(), handlebars::RenderError> {
+    let mut ordinary = Vec::new();
+    let mut tools = Vec::new();
+    let mut sections = path_std_collections::BTreeMap::from([
+        (PromptSection::Harness, Vec::new()),
+        (PromptSection::Tools, Vec::new()),
+        (PromptSection::Role, Vec::new()),
+        (PromptSection::Skill, Vec::new()),
+        (PromptSection::Epilogue, Vec::new()),
+    ]);
+    for (fragment, tool) in fragments.iter().map(|f| (f, None)).chain(
+        tool_fragments
             .iter()
-            .filter_map(|fragment| {
-                if fragment.template.is_empty() {
-                    return None;
-                }
-                let content =
-                    match engine.render(template_generation, fragment.template.as_str(), data) {
-                        Ok(content) => content,
-                        Err(error) => return Some(Err(error)),
-                    };
-                if content.trim().is_empty() {
-                    return None;
-                }
-                // The stock layout reserves these named sections for harness
-                // guidance. Their producers still own the text and visibility.
-                let harness = matches!(
-                    fragment.name.as_str(),
-                    "agent.web-tools" | "agent.available-roles" | "shell.workdir"
-                );
-                Some(Ok(serde_json::json!({
-                    "name": fragment.name,
-                    "priority": fragment.priority.get(),
-                    "content": content,
-                    "early": fragment.priority.get() < 100,
-                    "harness": harness,
-                })))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    ))
+            .map(|f| (&f.fragment, Some(&f.tool_name))),
+    ) {
+        if fragment.template.is_empty() {
+            continue;
+        }
+        let rendered = engine.render(generation, fragment.template.as_str(), data)?;
+        if rendered.trim().is_empty() {
+            continue;
+        }
+        let section = fragment.section.unwrap_or(if tool.is_some() {
+            PromptSection::Tools
+        } else {
+            PromptSection::Epilogue
+        });
+        let mut item = serde_json::json!({
+            "name": fragment.name, "section": section, "priority": fragment.priority,
+            "early": fragment.priority.get() < 100,
+            "content": if tool.is_some() { rendered.trim() } else { &rendered },
+        });
+        if let Some(tool) = tool {
+            item["tool_name"] = serde_json::json!(tool);
+            tools.push(item.clone());
+        } else {
+            // Legacy custom-template metadata, independent of stock placement.
+            item["harness"] = serde_json::json!(matches!(
+                fragment.name.as_str(),
+                "agent.web-tools" | "agent.available-roles" | "shell.workdir"
+            ));
+            ordinary.push(item.clone());
+        }
+        sections
+            .entry(section)
+            .or_default()
+            .push((fragment.priority, item));
+    }
+    let sections = sections
+        .into_iter()
+        .map(|(section, mut entries)| {
+            // Stable ties retain source/name order in each input, ordinary
+            // before tool.
+            entries.sort_by_key(|(priority, _)| *priority);
+            (
+                section,
+                entries
+                    .into_iter()
+                    .map(|(_, item)| item)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    data["prompt_sections"] = serde_json::json!(sections);
+    data["prompt_fragments"] = ordinary.into();
+    data["tool_prompt_fragments"] = tools.into();
+    data["payload_envelope_provenance_notice"] = serde_json::json!(notice);
+    Ok(())
 }
 
-fn rendered_tool_prompt_fragment_template_parts(
-    engine: &PromptTemplateEngine,
-    template_generation: u64,
-    fragments: &[ToolPromptFragment],
-    data: &serde_json::Value,
-) -> Result<serde_json::Value, handlebars::RenderError> {
-    Ok(serde_json::Value::Array(
-        fragments
-            .iter()
-            .filter_map(|item| {
-                let fragment = &item.fragment;
-                if fragment.template.is_empty() {
-                    return None;
-                }
-                let rendered =
-                    match engine.render(template_generation, fragment.template.as_str(), data) {
-                        Ok(rendered) => rendered,
-                        Err(error) => return Some(Err(error)),
-                    };
-                let rendered = rendered.trim();
-                if rendered.is_empty() {
-                    return None;
-                }
-                Some(Ok(serde_json::json!({
-                    "name": fragment.name,
-                    "priority": fragment.priority.get(),
-                    "tool_name": item.tool_name,
-                    "content": rendered,
-                    "early": fragment.priority.get() < 100,
-                })))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-    ))
-}
 fn prompt_template_renderer() -> handlebars::Handlebars<'static> {
     let mut handlebars = handlebars::Handlebars::new();
     handlebars.set_strict_mode(true);
+    handlebars
+        .register_partial("tau_fragment", include_str!("../prompts/fragment.hbs"))
+        .expect("valid stock fragment partial");
     handlebars.register_escape_fn(handlebars::no_escape);
     handlebars.register_helper("sort", Box::new(SortHelper));
     handlebars.register_helper("eq", Box::new(EqHelper));

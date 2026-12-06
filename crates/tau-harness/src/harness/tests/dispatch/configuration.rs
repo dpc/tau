@@ -109,6 +109,7 @@ fn configured_role_group_reaches_fragment_and_system_template_contexts() {
     role.prompt_override = Some("role-group-test".to_owned());
     role.prompt_fragments
         .push(tau_config::settings::RolePromptFragment {
+            section: None,
             name: "role-group-fragment".to_owned(),
             priority: tau_proto::PromptPriority::new(100),
             text: tau_proto::PromptContent::new("FRAGMENT {{role.group}}/{{role.name}}"),

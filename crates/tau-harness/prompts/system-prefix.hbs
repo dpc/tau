@@ -22,7 +22,7 @@ Tau comes with a set of `self-knowledge` skills describing it. Search for them a
 
 ## Blob references
 
-Write blob references as `<tau-blob:KEY>` in Markdown. Pass the bare 24-digit lowercase hex key to tools.
+Write blob references as `<tau-blob:KEY>` in Markdown. Pass the bare 24-digit lowercase hex key to tools.{{#each prompt_sections.harness}}{{> tau_fragment}}{{/each}}
 
 ## Tool calling
 
@@ -34,21 +34,10 @@ Tools may send updates while running. Use them to track progress and decide whet
 Batch independent tool calls in the same response by default; Tau executes them in parallel. Group needed calls whose inputs are already known, including independent reads and messages.
 {{~else}}
 This provider route permits at most one tool call per model response. Do not emit multiple tool calls in the same response.
-{{~/if~}}
-
-{{#each tool_prompt_fragments}}
-
-
-### `{{tool_name}}` instructions
-
-{{trim content}}{{/each}}
+{{~/if}}{{#each prompt_sections.tools}}{{> tau_fragment}}{{/each}}{{#each prompt_sections.role}}{{> tau_fragment}}{{/each}}
 
 ## Skills and skill system
 
 Skills provide specialized instructions for specific tasks.
 
-Advertised skills and AGENTS.md instructions arrive in discovery-context user messages, including after workdir changes. More skills may be available. Use the `skill` tool to search by keywords or load a skill by name. A single early search including the project's language, task, and relevant tools is usually useful.{{#each prompt_fragments}}{{#if harness}}
-
-{{trim content}}{{/if}}{{/each}}{{#each prompt_fragments}}{{#unless harness}}{{#if early}}
-
-{{trim content}}{{/if}}{{/unless}}{{/each~}}
+Advertised skills and AGENTS.md instructions arrive in discovery-context user messages, including after workdir changes. More skills may be available. Use the `skill` tool to search by keywords or load a skill by name. A single early search including the project's language, task, and relevant tools is usually useful.{{#each prompt_sections.skill}}{{> tau_fragment}}{{/each~}}

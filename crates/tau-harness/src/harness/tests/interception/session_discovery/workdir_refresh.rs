@@ -1182,6 +1182,7 @@ fn workdir_refresh_resumes_exact_undelivered_prompt_in_both_phases() {
             .expect("role")
             .prompt_fragments
             .push(tau_config::settings::RolePromptFragment {
+                section: None,
                 name: "test.route-update".to_owned(),
                 priority: tau_proto::PromptPriority::new(90),
                 text: tau_proto::PromptContent::new(format!(

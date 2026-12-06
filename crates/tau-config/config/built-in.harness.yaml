@@ -91,6 +91,7 @@ agents:
   display_name_template: "{{#if task_name_present}}{{task_name}}{{/if}}"
   prompt_fragments:
     - name: agent.web-tools
+      section: tools
       priority: 790
       text: |-
         {{#if (tool_available capabilities.tools "web_search")~}}
@@ -101,6 +102,7 @@ agents:
         {{/if~}}
         {{/if~}}
     - name: agent.available-roles
+      section: tools
       priority: 800
       text: |-
         {{#if (tool_available capabilities.tools "agent_start")~}}

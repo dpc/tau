@@ -2872,6 +2872,7 @@ fn shell_workdir_prompt_fragment(shell: &config::ShellConfig) -> PromptFragment 
         PromptPriority::new(900),
         PromptContent::new(template),
     )
+    .with_section(tau_proto::PromptSection::Tools)
 }
 
 fn push_skill_diagnostic_requests(

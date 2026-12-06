@@ -1,3 +1,2 @@
-{{#each prompt_fragments}}{{#unless harness}}{{#unless early}}
-
-{{trim content}}{{/unless}}{{/unless}}{{/each}}
+{{#each prompt_sections.epilogue}}{{> tau_fragment}}{{#if @last}}
+{{/if}}{{/each~}}

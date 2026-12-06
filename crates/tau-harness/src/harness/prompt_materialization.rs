@@ -2767,20 +2767,19 @@ impl Harness {
             }
         });
         if let Some(role) = self.config.available_roles.get(role_name) {
-            fragments.extend(
-                role.prompt_fragments
-                    .iter()
-                    .map(|fragment| SourcedPromptFragment {
-                        source: PromptFragmentSource::RoleConfig {
-                            role_name: role_name.to_owned(),
-                        },
-                        fragment: PromptFragment::new(
-                            fragment.name.clone(),
-                            fragment.priority,
-                            fragment.text.clone(),
-                        ),
-                    }),
-            );
+            fragments.extend(role.prompt_fragments.iter().map(|fragment| {
+                SourcedPromptFragment {
+                    source: PromptFragmentSource::RoleConfig {
+                        role_name: role_name.to_owned(),
+                    },
+                    fragment: PromptFragment::new(
+                        fragment.name.clone(),
+                        fragment.priority,
+                        fragment.text.clone(),
+                    )
+                    .with_section(fragment.section.unwrap_or(tau_proto::PromptSection::Role)),
+                }
+            }));
         }
         let enabled_group_keys = providers
             .iter()
@@ -2805,7 +2804,9 @@ impl Harness {
                         source: PromptFragmentSource::Tool {
                             connection_id: provider.connection_id.clone(),
                         },
-                        fragment: fragment.clone(),
+                        fragment: fragment.clone().with_section(
+                            fragment.section.unwrap_or(tau_proto::PromptSection::Tools),
+                        ),
                     });
                 }
                 continue;

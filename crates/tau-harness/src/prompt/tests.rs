@@ -1735,11 +1735,10 @@ fn built_in_reusable_section_excludes_turn_guidance() {
             &engine,
             template,
             &Default::default(),
-            &[tau_proto::PromptFragment::new(
-                "role",
-                tau_proto::PromptPriority::new(10),
-                early,
-            )],
+            &[
+                tau_proto::PromptFragment::new("role", tau_proto::PromptPriority::new(10), early)
+                    .with_section(PromptSection::Role),
+            ],
             &[],
             serde_json::json!({}),
             RolePromptTemplateContext::for_role("engineer")
@@ -2001,99 +2000,64 @@ fn failed_prompt_fragment_is_an_explicit_error() {
     assert!(result.is_err());
 }
 
-/// Prompt priorities are split into coarse bands by the system template:
-/// configured fragments follow the harness sections and retain their priority
-/// order. A high-priority-number fragment can still serve as the epilogue.
+/// Stock ordering spans both source lists; priority is local to each section,
+/// including when a tool explicitly moves beyond the reusable boundary.
 #[test]
-fn build_system_prompt_composes_role_and_prompt_fragments_in_order() {
-    let skills = path_std_collections::HashMap::from([(
-        tau_proto::SkillName::from("test-skill"),
-        discovered_skill("test skill", true),
-    )]);
-    let fragments = vec![
-        tau_proto::PromptFragment::new(
-            "manager.instructions",
-            tau_proto::PromptPriority::new(5),
-            "ROLE PROMPT",
+fn stock_sections_order_sources_and_split_before_epilogue() {
+    use tau_proto::PromptPriority as P;
+    let fragments = [
+        PromptFragment::new("high", P::new(999), "HARNESS-Ω").with_section(PromptSection::Harness),
+        PromptFragment::new("middle", P::new(22), "TOOLS-22").with_section(PromptSection::Tools),
+        PromptFragment::new("role", P::new(0), "ROLE-0").with_section(PromptSection::Role),
+        PromptFragment::new("skill", P::new(255), "SKILL-255").with_section(PromptSection::Skill),
+        PromptFragment::new("standalone", P::new(0), "EXT-0"),
+    ];
+    let tools = [
+        ToolPromptFragment::new(
+            ToolName::new("first"),
+            PromptFragment::new("one", P::new(20), "TOOLS-20"),
         ),
-        tau_proto::PromptFragment::new(
-            "manager.extra",
-            tau_proto::PromptPriority::new(6),
-            "ROLE EXTRA",
+        ToolPromptFragment::new(
+            ToolName::new("last"),
+            PromptFragment::new("two", P::new(24), "TOOLS-24"),
         ),
-        cwd_prompt_fragment(),
-        tau_proto::PromptFragment::new(
-            "tool.early",
-            tau_proto::PromptPriority::new(120),
-            "TOOL EARLY",
-        ),
-        tau_proto::PromptFragment::new(
-            "tool.late",
-            tau_proto::PromptPriority::new(130),
-            "TOOL LATE",
+        ToolPromptFragment::new(
+            ToolName::new("moved"),
+            PromptFragment::new("three", P::new(1), "MOVED-1")
+                .with_section(PromptSection::Epilogue),
         ),
     ];
-
-    let prompt = build_system_prompt_with_template_context(
+    let render = try_build_system_prompt_and_additional_templates_with_engine(
+        &PromptTemplateEngine::default(),
         BUILT_IN_SYSTEM_PROMPT_TEMPLATE,
-        &skills,
+        &Default::default(),
         &fragments,
-        serde_json::json!({
-            "cwd": [
-                { "extension_name": "tau-ext-shell", "value": "/tmp/work" }
-            ]
-        }),
+        &tools,
+        serde_json::json!({}),
         RolePromptTemplateContext::for_role("engineer"),
-    );
-    assert_single_unwrapped_tau_harness_section(&prompt);
-
-    let skills = prompt
-        .find("## Skills and skill system")
-        .expect("skills section should render");
-    let base = prompt
-        .find("Current working directory: /tmp/work")
-        .expect("base Tau system prompt should render cwd");
-    let role = prompt
-        .find("ROLE PROMPT")
-        .expect("role prompt should be rendered");
-    let extra = prompt
-        .find("ROLE EXTRA")
-        .expect("role extra prompt should be rendered");
-    let harness = prompt.find("# Tau harness").expect("Tau harness section");
-    let blobs = prompt
-        .find("## Blob references")
-        .expect("blob reference section");
-    assert!(harness < blobs);
-    let tool_calling = prompt
-        .find("## Tool calling")
-        .expect("tool calling section");
-    let early = prompt
-        .find("TOOL EARLY")
-        .expect("earlier-priority tool prompt should be rendered");
-    let late = prompt
-        .find("TOOL LATE")
-        .expect("later-priority tool prompt should be rendered");
-    for fragment_content in [
-        "ROLE PROMPT",
-        "ROLE EXTRA",
-        "TOOL EARLY",
-        "TOOL LATE",
-        "Current working directory: /tmp/work",
-    ] {
-        assert_eq!(prompt.matches(fragment_content).count(), 1);
-    }
-    assert!(role < extra);
-    assert!(blobs < tool_calling);
-    assert!(tool_calling < skills);
-    assert!(skills < role);
-    assert!(extra < early);
-    assert!(early < late);
-    assert!(late < base);
+        PromptCapabilities::default(),
+        &[],
+    )
+    .expect("stock render");
+    let (prefix, tail) = render
+        .system_prompt
+        .split_at(render.reusable_system_prompt_bytes.expect("stock boundary"));
+    let markers = [
+        "HARNESS-Ω",
+        "## Tool calling",
+        "TOOLS-20",
+        "TOOLS-22",
+        "TOOLS-24",
+        "ROLE-0",
+        "## Skills and skill system",
+        "SKILL-255",
+    ];
     assert!(
-        prompt
-            .trim_end()
-            .ends_with("Current working directory: /tmp/work")
+        markers
+            .map(|marker| prefix.find(marker).expect(marker))
+            .is_sorted()
     );
+    assert_eq!(tail.trim(), "EXT-0\n\n### `moved` instructions\n\nMOVED-1");
 }
 
 /// Prompt fragments can come from YAML block scalars and Handlebars

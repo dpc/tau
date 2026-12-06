@@ -61,9 +61,16 @@ secrets in it.
 
 `agents.prompt_fragments` apply globally, including one-shot config overrides;
 group/role fragments apply at that scope. New groups should define `roles:`;
-group fragments without roles mainly override built-ins. In the default system
-prompt, Tau renders built-in guidance before ordinary configured fragments.
-Among configured fragments, lower numeric `priority` values come first.
+group fragments without roles mainly override built-ins.
+
+The stock template renders sections in this order: `harness`, `tools`, `role`,
+`skill`, then `epilogue`. Within each section, lower `priority` values come
+first. Set `section` to change placement without changing visibility or
+permissions. Global, group, and role config fragments default to `role`,
+including those from built-in config. Tool and tool-group fragments default to
+`tools`; standalone extension fragments default to `epilogue`. If you used a
+`priority` of 100 or more to keep a config fragment outside the reusable prefix,
+set `section: epilogue` to keep it there.
 
 Tau includes its role catalog only when `agent_start` is available.
 Whitespace-only fragments are omitted from `prompt_fragments`.
@@ -97,14 +104,19 @@ Prompt fragments can use:
 - `skills` — prompt-visible skills, with `name`, `description`, and `baseDir`.
 - `agent_context` — extension-published per-agent context, keyed by context name. Each key is an array of contributions with `extension_name` and `value`.
 
-Full templates also receive `agent_id` for a concrete agent, plus rendered
-`prompt_fragments` and `tool_prompt_fragments` with `name`, `priority`, `content`,
-and `early` (true when `priority` is below 100). Only `prompt_fragments` entries
-have the additional `harness` boolean. The default template uses it to place the
-named web tools, delegate roles, and shell workdirs sections with built-in
-guidance. Custom templates can choose their own layout. The built-in template
-omits `agent_id`; agents can use `self_info({})`.
-Tool fragment content includes ``### `<tool>` instructions``.
+Full templates receive `agent_id` for a concrete agent and `prompt_sections`
+keyed by section. Each entry contains `name`, `section`, `priority`, and
+rendered `content`. Tool entries also contain `tool_name`, which the stock
+template uses in tool instruction headings.
+
+The original `prompt_fragments` and `tool_prompt_fragments` lists remain
+available in priority order. For custom layouts, `early` still means priority
+below 100, and `harness` in `prompt_fragments` still depends on the fragment
+name.
+
+The stock template's reusable prefix ends before `epilogue`. Custom templates
+control their layout and have no stock breakpoint. The built-in template omits
+`agent_id`; agents can use `self_info({})`.
 The built-in template includes one compact envelope rule in its reusable prefix.
 Custom templates can render the detailed guidance through
 `payload_envelope_provenance_notice` when it is present.
@@ -206,6 +218,7 @@ Skill listing fragment:
 agents:
   prompt_fragments:
     - name: debug.skills
+      section: skill
       priority: 110
       text: |-
         Available prompt skills:
