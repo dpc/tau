@@ -162,7 +162,11 @@ the previous viewport are treated as existing scrollback, missing new rows still
 matter when old on-screen rows disappeared, and downward movement must continue
 to scroll naturally at the bottom edge. Add regression tests for any newly found
 terminal edge case instead of relaxing cargo-crap thresholds or accepting
-snapshot-only coverage.
+ snapshot-only coverage.
+
+For compact heading regressions, use a realistic narrow terminal width with long
+supported metadata that remains unchanged and verify that every required
+diagnostic is visible together.
 
 ## Manual Tau terminal E2E checks
 
