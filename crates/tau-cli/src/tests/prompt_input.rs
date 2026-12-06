@@ -628,7 +628,8 @@ fn extension_prompt_steered_uses_message_marker() {
 
 #[test]
 fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
-    let (_term, handle, vt) = setup(100, 24);
+    let width = 120;
+    let (_term, handle, vt) = setup(width, 24);
     let mut renderer = marker_test_renderer(handle.clone());
     let id = "0123456789abcdef0123456789abcdef";
     let send = |renderer: &mut crate::event_renderer::EventRenderer,
@@ -646,7 +647,7 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
             timer_fired: false,
             name: tau_proto::ExtensionName::parse("voice-room").expect("valid extension name"),
         };
-        if body == "WAV body" {
+        if body == "Single body" {
             renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
                 internal_content,
                 delayed: false,
@@ -684,18 +685,20 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
             ("utterance_id", id),
             ("recording_status", "ready"),
             ("recording_key", "0123456789abcdef01234567"),
+            ("voice", "not a transcript"),
         ],
     );
-    send(
-        &mut renderer,
-        "Single body",
-        &[
-            ("utterance_id", id),
-            ("type", "utterance"),
-            ("speaker_verification", "unverified"),
-            ("speaker_status", "pending"),
-        ],
-    );
+    let utterance = [
+        ("utterance_id", id),
+        ("type", "utterance"),
+        ("speaker_status", "unknown"),
+        ("recording_status", "unavailable"),
+        ("voice", "A?"),
+        ("pitch_p10_hz", "94"),
+        ("pitch_p50_hz", "125"),
+        ("pitch_p90_hz", "170"),
+    ];
+    send(&mut renderer, "Single body", &utterance);
     send(
         &mut renderer,
         "Final body",
@@ -713,6 +716,8 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
             ("utterance_id", id),
             ("type", "fast-preview"),
             ("speaker_verification", "unverified"),
+            ("voice", "B\n"),
+            ("pitch_p50_hz", "132"),
             ("private_fixture", "never show this attribute"),
         ],
     );
@@ -730,7 +735,11 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
             ("recording_key", "not-a-blob-key"),
         ],
     );
-    send(&mut renderer, "Unrelated body", &[("utterance_id", id)]);
+    send(
+        &mut renderer,
+        "Unrelated body",
+        &[("utterance_id", id), ("voice", "not Avatar")],
+    );
     send(
         &mut renderer,
         "Local microphone transcription (unverified speaker): Legacy body",
@@ -755,23 +764,41 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
         ],
     );
 
+    let full_metadata = "voice=A? p10=94Hz p50=125Hz p90=170Hz";
+    let partial_metadata = "voice=B\\u{000A} p50=132Hz";
+    let transcript_heading = |verbose, kind, metadata| {
+        if verbose {
+            format!("{kind} [{id}] {metadata}")
+        } else {
+            format!("{kind} {metadata} [{id}]")
+        }
+    };
     for verbose in [true, false] {
         sync(&handle);
-        let transcript = visible_lines(&vt, 100).join("\n");
-        let labels = [
-            "recording ready",
-            "transcript",
-            "slow transcript",
-            "fast transcript",
-            "recording unavailable",
+        let lines = visible_lines(&vt, width);
+        let transcript = lines
+            .iter()
+            .map(|line| line.trim_end())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let headings = [
+            format!("recording ready [{id}]"),
+            transcript_heading(verbose, "transcript", full_metadata),
+            format!("slow transcript [{id}]"),
+            transcript_heading(verbose, "fast transcript", partial_metadata),
+            format!("recording unavailable [{id}]"),
         ];
-        let positions = labels.map(|label| {
-            transcript
-                .find(&format!("External `voice-room` {label} [{id}]"))
-                .unwrap_or_else(|| panic!("missing {label} in {transcript}"))
-        });
+        let positions = headings
+            .iter()
+            .map(|heading| {
+                let end = if verbose { ":" } else { "\n" };
+                transcript
+                    .find(&format!("External `voice-room` {heading}{end}"))
+                    .unwrap_or_else(|| panic!("missing {heading} in {transcript}"))
+            })
+            .collect::<Vec<_>>();
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_eq!(transcript.matches(id).count(), labels.len());
+        assert_eq!(transcript.matches(id).count(), headings.len());
         assert_eq!(
             transcript.matches("External `voice-room` message").count(),
             5
@@ -791,9 +818,21 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
             assert_eq!(transcript.contains(&format!("{body} body")), verbose);
         }
         assert!(!transcript.contains("never show this attribute"));
+        assert!(!transcript.contains("not Avatar"));
         assert!(!transcript.contains("model framing"));
         renderer.toggle_verbose_mode();
     }
+
+    let (_term, handle, vt) = setup(80, 24);
+    let mut renderer = marker_test_renderer(handle.clone());
+    renderer.toggle_verbose_mode();
+    send(&mut renderer, "Single body", &utterance);
+    sync(&handle);
+    assert!(vt.screen_contains(
+        80,
+        &format!("External `voice-room` transcript {full_metadata}")
+    ));
+    assert!(!vt.screen_contains(80, "Single body"));
 }
 
 /// Internal prompt facts use authenticated source rather than payload class:

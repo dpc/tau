@@ -17,6 +17,8 @@ pub(super) struct ExternalMessageBlockEntry {
     pub(super) compact: String,
     /// Original verbose projection, including the body.
     pub(super) verbose: String,
+    /// Lower-priority metadata that yields to the compact heading.
+    pub(super) compact_detail: Option<String>,
 }
 
 impl EventRenderer {
@@ -45,7 +47,7 @@ impl EventRenderer {
             }
             MessageFactTarget::Invalid => None,
         });
-        self.print_external_message("message-fact", compact, verbose, queue_owner);
+        self.print_external_message("message-fact", compact, verbose, None, queue_owner);
         true
     }
 
@@ -55,11 +57,17 @@ impl EventRenderer {
         label: &str,
         compact: String,
         verbose: String,
+        compact_detail: Option<String>,
         queue_owner: Option<(tau_proto::AgentId, tau_proto::QueuedContextItem)>,
     ) {
         let block_id = self.resources.handle.print_output(
             label,
-            self.external_message_block(&compact, &verbose, queue_owner.as_ref()),
+            self.external_message_block_with_detail(
+                &compact,
+                &verbose,
+                compact_detail.as_deref(),
+                queue_owner.as_ref(),
+            ),
         );
         self.transcript
             .history
@@ -69,6 +77,7 @@ impl EventRenderer {
                 block_id,
                 compact,
                 verbose,
+                compact_detail,
             });
     }
 
@@ -79,6 +88,19 @@ impl EventRenderer {
         verbose: &str,
         queue_owner: Option<&(tau_proto::AgentId, tau_proto::QueuedContextItem)>,
     ) -> tau_cli_term::StyledBlock {
+        self.external_message_block_with_detail(compact, verbose, None, queue_owner)
+    }
+
+    /// Lays out optional compact metadata after the heading with lower
+    /// priority.
+    pub(super) fn external_message_block_with_detail(
+        &self,
+        compact: &str,
+        verbose: &str,
+        compact_detail: Option<&str>,
+        queue_owner: Option<&(tau_proto::AgentId, tau_proto::QueuedContextItem)>,
+    ) -> tau_cli_term::StyledBlock {
+        use tau_cli_term::resolve::themed_block;
         use tau_cli_term::{
             PriorityLine, PriorityLineAlignment, PriorityLinePriority, PriorityLineTruncation,
         };
@@ -102,6 +124,19 @@ impl EventRenderer {
             block.content.clone(),
             PriorityLineTruncation::new(1, usize::MAX),
         );
+        if let Some(detail) = compact_detail {
+            let detail = themed_block(
+                &self.resources.theme,
+                tau_themes::names::SYSTEM_INFO,
+                detail,
+            );
+            line.push_truncated(
+                PriorityLinePriority::new(2),
+                PriorityLineAlignment::Left,
+                detail.content,
+                PriorityLineTruncation::new(1, usize::MAX),
+            );
+        }
         if queued {
             let marker = queued_marker(&self.resources.theme, self.presentation.osc8_links);
             append_queued_marker(&mut block.content, marker.clone());
@@ -180,9 +215,10 @@ impl EventRenderer {
             .map(|entry| {
                 (
                     entry.block_id,
-                    self.external_message_block(
+                    self.external_message_block_with_detail(
                         &entry.compact,
                         &entry.verbose,
+                        entry.compact_detail.as_deref(),
                         entry.queue_owner.as_ref(),
                     ),
                 )

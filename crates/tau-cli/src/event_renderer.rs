@@ -3244,9 +3244,10 @@ impl EventRenderer {
         for entry in &self.transcript.history.external_message_history {
             self.resources.handle.set_block(
                 entry.block_id,
-                self.external_message_block(
+                self.external_message_block_with_detail(
                     &entry.compact,
                     &entry.verbose,
+                    entry.compact_detail.as_deref(),
                     entry.queue_owner.as_ref(),
                 ),
             );
@@ -6895,9 +6896,16 @@ impl EventRenderer {
                     .filter(|_| message_class.is_internal())
                     .map(|content| content.ui_body().as_str())
                     .unwrap_or(text);
-                let compact = avatar_utterance::extension_header(name, content);
-                let verbose = format!("{compact}:\n{text}");
-                self.print_external_message("extension-prompt", compact, verbose, None);
+                let (compact, heading, compact_detail) =
+                    avatar_utterance::extension_headers(name, content);
+                let verbose = format!("{heading}:\n{text}");
+                self.print_external_message(
+                    "extension-prompt",
+                    compact,
+                    verbose,
+                    compact_detail,
+                    None,
+                );
                 true
             }
             tau_proto::PromptSubmissionSource::HarnessInternal
