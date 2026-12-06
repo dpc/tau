@@ -40,10 +40,11 @@ or broad distro/kernel qualification.
 
 ## Runtime boundaries
 
-Shared content-addressed blobs expose original bytes by known 96-bit BLAKE3 identity
-only through configured Blob RPC peers. Hash possession does not grant
-listing, mutation, deletion, model-role, or remote-recipient authority. Originals
-are independent of session deletion and may be explicitly persisted from ephemeral
+Treat a shared blob's 96-bit BLAKE3 key as confidential. If you share the key
+with someone who can use an authorized reader for the same store, they can read
+that one original. The key grants no listing, mutation, deletion, model-role,
+or remote-recipient authority. Originals are independent of session deletion
+and may be explicitly persisted from ephemeral
 sessions; memory-only harnesses cannot access or clean them. Transfer bytes are
 directed and omitted from semantic journals and debug JSONL. Cancellation or a
 lost result may leave a committed shared original. See
@@ -52,9 +53,11 @@ This fixed-width identity targets mostly trusted local development and makes no
 stronger security guarantee for adversarial content. Deprecated full-digest
 references retain full verification.
 
-Authenticated UIs can upload and read shared originals, and enumerate a bounded
-recent page of the whole selected store for user-requested clipboard export.
-This is UI authority, not an extension enumeration grant. Requests use the UI's existing exact-session
+Authenticated UIs can upload and read shared originals. For user-requested
+clipboard export, they can list a bounded page of recent blobs from across the
+selected store. Ordinary agent tools and configured extensions cannot list
+blobs through Tau's interfaces.
+Requests use the UI's existing exact-session
 connection and captured session generation, including the initial owned stdio
 UI's ordinary socket-class admission. Paste originals remain outside prompt
 drafts, histories, semantic journals, raw-input tracing, and event broadcasts.

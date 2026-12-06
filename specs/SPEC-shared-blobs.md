@@ -13,8 +13,6 @@ cross-session namespace. Identical bytes and metadata share one original and
 age; different metadata produces a different identity rather than overwriting
 first- or last-writer hints. Metadata remains a declaration, not media validation.
 There is no public overwrite, delete, reference-pin, or implicit remote-fetch API.
-Whole-store discovery is restricted to authenticated UIs; configured extensions
-retain known-key read authority without enumeration.
 Model-facing text names a blob with the canonical Markdown autolink
 `<tau-blob:0123456789abcdef01234567>`: exactly 24 lowercase hexadecimal
 digits, the first 96 bits of BLAKE3, with no algorithm label. For tool arguments,
@@ -45,10 +43,18 @@ history and upload receipts do not decode; ordinary textual history is unchanged
 
 The 96-bit identity targets mostly trusted local development. It makes no new
 adversarial-content security claim and adds no algorithm-negotiation mechanism.
-Knowing a digest permits lookup through configured Blob RPC peers; it does
-not grant model-role, tool, or remote-recipient authority. Configured local
-extensions and cooperative peers remain the existing trust boundary, not
-untrusted Internet ingress.
+Treat a blob key as confidential. If you share it with someone who can use an
+authorized reader for the same store, they can read that one original while it
+is available. The key does not authorize a tool call, expand the recipient's
+role, or grant access to a remote store.
+
+Ordinary agent tools and the Blob RPC for configured extensions require a known
+key to read a blob and provide no way to list or iterate over the store.
+Discovery requires separate privileges, such as access to the authenticated
+UI's bounded listing of recent blobs. These limits apply to Tau interfaces;
+they do not isolate the store from code with direct filesystem access.
+Configured local extensions and cooperative peers remain within the existing
+trust boundary, distinct from untrusted Internet ingress.
 
 New uploads use `MetadataV2`: BLAKE3 over ASCII `tau.artifact`, bytes `00 02`,
 a deterministic CBOR map, then the raw payload. The map contains text keys
