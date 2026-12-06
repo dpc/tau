@@ -6893,12 +6893,12 @@ impl EventRenderer {
         match submission_source {
             tau_proto::PromptSubmissionSource::Extension { name, .. } => {
                 let mut row = |message: Option<&tau_proto::ContextMessage>, text: &str| {
-                    let (compact, heading, compact_detail) =
-                        avatar_utterance::extension_headers(name, message);
+                    let (compact, verbose, compact_detail) =
+                        avatar_utterance::extension_message(name, message, text);
                     self.print_external_message(
                         "extension-prompt",
                         compact,
-                        format!("{heading}:\n{text}"),
+                        verbose,
                         compact_detail,
                         None,
                     );

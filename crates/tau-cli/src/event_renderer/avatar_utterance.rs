@@ -2,32 +2,58 @@ use std::fmt::Write as _;
 
 use tau_proto::{BlobKey, ContextMessage, ExtensionName};
 
-/// Render compact and verbose headings, with the compact correlation ID
-/// separate when the heading carries diagnostics.
-pub(super) fn extension_headers(
+/// Render an extension prompt, with the compact correlation ID separate when
+/// the heading carries diagnostics.
+pub(super) fn extension_message(
     name: &ExtensionName,
     message: Option<&ContextMessage>,
+    text: &str,
 ) -> (String, String, Option<String>) {
     let name = tau_proto::visible_escape_metadata(name.as_str());
-    let Some((kind, id, metadata)) = message.and_then(observation) else {
+    let Some(observation) = message.and_then(observation) else {
         let heading = format!("External `{name}` message");
-        return (heading.clone(), heading, None);
+        return (heading.clone(), format!("{heading}:\n{text}"), None);
     };
-    let verbose = format!("External `{name}` {kind} [{id}]{metadata}");
-    if metadata.is_empty() {
-        (verbose.clone(), verbose, None)
+    let Observation {
+        kind,
+        id,
+        metadata,
+        recording,
+    } = observation;
+    let heading = format!("External `{name}` {kind} [{id}]{metadata}");
+    let (mut compact, detail) = if metadata.is_empty() {
+        (heading.clone(), None)
     } else {
         (
             format!("External `{name}` {kind}{metadata}"),
-            verbose,
             Some(format!("[{id}]")),
         )
+    };
+    let mut verbose = format!("{heading}:\n");
+    if let Some(key) = recording {
+        // Keep the copyable token out of the width-adaptive heading.
+        let reference = tau_proto::blob_reference(&key);
+        let _ = write!(compact, "\n{reference}");
+        let _ = writeln!(verbose, "{reference}");
     }
+    verbose.push_str(text);
+    (compact, verbose, detail)
+}
+
+struct Observation<'a> {
+    /// Transcript variant or recording update.
+    kind: &'static str,
+    /// Correlation ID provided by Avatar.
+    id: &'a str,
+    /// Formatted voice and pitch diagnostics.
+    metadata: String,
+    /// Validated key supplied by this observation.
+    recording: Option<BlobKey>,
 }
 
 /// Recognize Avatar's attributed observations independently of its configured
-/// extension alias. Use only a validated correlation ID and known diagnostics.
-fn observation(message: &ContextMessage) -> Option<(&'static str, &str, String)> {
+/// extension alias. Use only validated IDs and keys, and known diagnostics.
+fn observation(message: &ContextMessage) -> Option<Observation<'_>> {
     let attr = |key| {
         message
             .custom_attributes()
@@ -44,24 +70,37 @@ fn observation(message: &ContextMessage) -> Option<(&'static str, &str, String)>
         Some("fast-preview") => "fast transcript",
         Some("slow-accurate") => "slow transcript",
         None => {
-            let kind = match attr("recording_status")? {
-                "ready" if BlobKey::parse(attr("recording_key")?).is_ok() => "recording ready",
-                "unavailable" => "recording unavailable",
+            let (kind, recording) = match attr("recording_status")? {
+                "ready" => (
+                    "recording ready",
+                    Some(BlobKey::parse(attr("recording_key")?).ok()?),
+                ),
+                "unavailable" => ("recording unavailable", None),
                 _ => return None,
             };
-            return Some((kind, id, String::new()));
+            return Some(Observation {
+                kind,
+                id,
+                metadata: String::new(),
+                recording,
+            });
         }
         _ => return None,
     };
     let metadata = transcript_metadata(message);
+    let recording = attr("recording").and_then(|value| BlobKey::parse(value).ok());
     match attr("speaker_verification") {
         Some("unverified") => {}
-        // Current Avatar omits the legacy marker. Only change the heading when
-        // it supplies new voice or pitch diagnostics.
-        None if !metadata.is_empty() => {}
+        // Current Avatar omits the legacy marker.
+        None if !metadata.is_empty() || recording.is_some() => {}
         _ => return None,
     }
-    Some((kind, id, metadata))
+    Some(Observation {
+        kind,
+        id,
+        metadata,
+        recording,
+    })
 }
 
 /// Format each supplied diagnostic independently on the existing header row.

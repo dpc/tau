@@ -13,7 +13,7 @@ pub(super) struct ExternalMessageBlockEntry {
     pub(super) queue_owner: Option<(tau_proto::AgentId, tau_proto::QueuedContextItem)>,
     /// Position-stable block in its owning transcript.
     pub(super) block_id: tau_cli_term::BlockId,
-    /// Escaped metadata only; never includes message payload.
+    /// Escaped heading with optional copyable metadata, never message payload.
     pub(super) compact: String,
     /// Original verbose projection, including the body.
     pub(super) verbose: String,
@@ -81,7 +81,8 @@ impl EventRenderer {
             });
     }
 
-    /// Keeps compact messages on one adaptive row and verbose bodies unchanged.
+    /// Keeps ordinary compact messages on one adaptive row and verbose bodies
+    /// unchanged.
     pub(super) fn external_message_block(
         &self,
         compact: &str,
@@ -91,8 +92,8 @@ impl EventRenderer {
         self.external_message_block_with_detail(compact, verbose, None, queue_owner)
     }
 
-    /// Lays out optional compact metadata after the heading with lower
-    /// priority.
+    /// Lays out inline detail with lower priority and copyable metadata below
+    /// the adaptive compact heading.
     pub(super) fn external_message_block_with_detail(
         &self,
         compact: &str,
@@ -109,11 +110,12 @@ impl EventRenderer {
 
         let queued =
             queue_owner.is_some_and(|(agent, item)| self.context_item_is_queued(agent, item));
+        let (compact_heading, compact_body) = compact.split_once('\n').unwrap_or((compact, ""));
         let mut block = self.submitted_message_fact_block(
             if self.presentation.verbose_mode {
                 verbose
             } else {
-                compact
+                compact_heading
             }
             .to_owned(),
         );
@@ -149,7 +151,16 @@ impl EventRenderer {
         if self.presentation.verbose_mode {
             block
         } else {
-            block.priority_line(line)
+            let block = block.priority_line(line);
+            if compact_body.is_empty() {
+                return block;
+            }
+            let body = themed_block(
+                &self.resources.theme,
+                tau_themes::names::SYSTEM_NOTIFICATION_PAYLOAD,
+                compact_body,
+            );
+            block.priority_line_body(body.content)
         }
     }
 

@@ -65,12 +65,13 @@ entries as headers without bodies and omits retained `WatchWorkStatus`
 transcript entries; the underlying event and hidden transcript state remain
 intact for verbose reprojection.
 
-In compact mode, external-message facts and extension-origin prompts retain one
-metadata row, with no body or reaction payload. Prefer readable participant and
-conversation labels over opaque IDs. Compact labels may be abbreviated for
-display, but are never used as routing identities. Verbose mode restores the
-full existing projection. Live delivery, replay, and hidden transcripts use the
-same rule without changing provider context.
+In compact mode, external-message facts and extension-origin prompts retain a
+metadata heading, with no body or reaction payload. A validated Avatar recording
+reference appears on its own copyable line in both modes. Prefer readable
+participant and conversation labels over opaque IDs. Compact labels may be
+abbreviated for display, but are never used as routing identities. Verbose mode
+restores the full existing projection. Live delivery, replay, and hidden
+transcripts use the same rule without changing provider context.
 
 The CLI appends `(queued)` to the first logical header line of incoming external
 base messages and received inter-agent messages while the complete harness

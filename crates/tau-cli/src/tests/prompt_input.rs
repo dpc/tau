@@ -626,6 +626,56 @@ fn extension_prompt_steered_uses_message_marker() {
     assert!(!vt.screen_contains(100, "⬤ extension-steered prompt"));
 }
 
+fn send_avatar_observation(
+    renderer: &mut crate::event_renderer::EventRenderer,
+    body: &str,
+    attrs: &[(&str, &str)],
+    submitted: bool,
+) {
+    let data = attrs.iter().fold(
+        tau_proto::ContextMessage::builder(body),
+        |msg, &(key, value)| {
+            msg.custom_attribute(key, value)
+                .expect("valid observation attribute")
+        },
+    );
+    let internal_content = Some(tau_proto::InternalPromptContent::Data(data));
+    let submission_source = tau_proto::PromptSubmissionSource::Extension {
+        timer_fired: false,
+        name: tau_proto::ExtensionName::parse("voice-room").expect("valid extension name"),
+    };
+    if submitted {
+        renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
+            internal_content,
+            delayed: false,
+            inference_activation: false,
+            submission_source,
+            agent_id: agent_id("engineer_abc12345"),
+            text: "model framing".to_owned(),
+            trusted_internal_spans: Vec::new(),
+            message_class: tau_proto::PromptMessageClass::Internal,
+            internal_kind: None,
+            originator: tau_proto::PromptOriginator::User,
+            display_name: None,
+            ctx_id: None,
+        }));
+    } else {
+        renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
+            internal_content,
+            delayed: false,
+            self_compaction_terminal: None,
+            inference_activation: false,
+            submission_source,
+            agent_id: agent_id("engineer_abc12345"),
+            text: "model framing".to_owned(),
+            trusted_internal_spans: Vec::new(),
+            message_class: tau_proto::PromptMessageClass::Internal,
+            internal_kind: None,
+            ctx_id: None,
+        }));
+    }
+}
+
 #[test]
 fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
     let width = 120;
@@ -635,48 +685,7 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
     let send = |renderer: &mut crate::event_renderer::EventRenderer,
                 body: &str,
                 attrs: &[(&str, &str)]| {
-        let data = attrs.iter().fold(
-            tau_proto::ContextMessage::builder(body),
-            |msg, &(key, value)| {
-                msg.custom_attribute(key, value)
-                    .expect("valid observation attribute")
-            },
-        );
-        let internal_content = Some(tau_proto::InternalPromptContent::Data(data));
-        let submission_source = tau_proto::PromptSubmissionSource::Extension {
-            timer_fired: false,
-            name: tau_proto::ExtensionName::parse("voice-room").expect("valid extension name"),
-        };
-        if body == "Single body" {
-            renderer.handle(&Event::AgentPromptSubmitted(AgentPromptSubmitted {
-                internal_content,
-                delayed: false,
-                inference_activation: false,
-                submission_source,
-                agent_id: agent_id("engineer_abc12345"),
-                text: "model framing".to_owned(),
-                trusted_internal_spans: Vec::new(),
-                message_class: tau_proto::PromptMessageClass::Internal,
-                internal_kind: None,
-                originator: tau_proto::PromptOriginator::User,
-                display_name: None,
-                ctx_id: None,
-            }));
-        } else {
-            renderer.handle(&Event::AgentPromptSteered(AgentPromptSteered {
-                internal_content,
-                delayed: false,
-                self_compaction_terminal: None,
-                inference_activation: false,
-                submission_source,
-                agent_id: agent_id("engineer_abc12345"),
-                text: "model framing".to_owned(),
-                trusted_internal_spans: Vec::new(),
-                message_class: tau_proto::PromptMessageClass::Internal,
-                internal_kind: None,
-                ctx_id: None,
-            }));
-        }
+        send_avatar_observation(renderer, body, attrs, body == "Single body");
     };
     send(
         &mut renderer,
@@ -833,6 +842,110 @@ fn avatar_utterance_rows_correlate_in_delivery_order_in_both_modes() {
         &format!("External `voice-room` transcript {full_metadata}")
     ));
     assert!(!vt.screen_contains(80, "Single body"));
+}
+
+/// Provisional inline recordings and later-ready updates each retain their
+/// own copyable reference outside the width-adaptive heading.
+#[test]
+fn avatar_recordings_are_copyable_in_narrow_transcripts() {
+    let id = "0123456789abcdef0123456789abcdef";
+    let inline = "0123456789abcdef01234567";
+    let later = "89abcdef0123456701234567";
+    let wrong_field = "ffffffffffffffffffffffff";
+    for width in [64, 80] {
+        let (_term, handle, vt) = setup(width, 24);
+        let mut renderer = marker_test_renderer(handle.clone());
+        send_avatar_observation(
+            &mut renderer,
+            "Inline transcript text",
+            &[
+                ("utterance_id", id),
+                ("type", "utterance"),
+                ("voice", "D"),
+                ("pitch_p10_hz", "94"),
+                ("pitch_p50_hz", "170"),
+                ("pitch_p90_hz", "205"),
+                ("recording_status", "pending"),
+                ("recording", inline),
+                ("recording_key", wrong_field),
+            ],
+            true,
+        );
+        send_avatar_observation(
+            &mut renderer,
+            "Later status text",
+            &[
+                ("utterance_id", id),
+                ("recording_status", "ready"),
+                ("recording_key", later),
+                ("recording", wrong_field),
+            ],
+            false,
+        );
+        for (body, attrs) in [
+            (
+                "Malformed inline",
+                [
+                    ("utterance_id", id),
+                    ("type", "utterance"),
+                    ("recording", "<tau-blob:ffffffffffffffffffffffff>"),
+                ],
+            ),
+            (
+                "Unavailable with stray key",
+                [
+                    ("utterance_id", id),
+                    ("recording_status", "unavailable"),
+                    ("recording_key", wrong_field),
+                ],
+            ),
+            (
+                "Unrelated attributes",
+                [
+                    ("utterance_id", id),
+                    ("type", "message"),
+                    ("recording", wrong_field),
+                ],
+            ),
+        ] {
+            send_avatar_observation(&mut renderer, body, &attrs, false);
+        }
+
+        // Check new verbose output, compact reprojection, and restoration.
+        for verbose in [true, false, true] {
+            sync(&handle);
+            let lines = visible_lines(&vt, width);
+            let lines: Vec<_> = lines.iter().map(|line| line.trim()).collect();
+            let refs: Vec<_> = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| line.contains("tau-blob:"))
+                .map(|(i, line)| {
+                    let heading = lines[..i]
+                        .iter()
+                        .rev()
+                        .find(|line| line.starts_with("■ External"))
+                        .expect("recording belongs to an external message");
+                    (*line, *heading)
+                })
+                .collect();
+            assert_eq!(refs.len(), 2, "{width} columns: {lines:?}");
+            assert_eq!(refs[0].0, format!("<tau-blob:{inline}>"));
+            assert!(
+                refs[0].1.contains("`voice-room` transcr"),
+                "{width} columns, verbose={verbose}: {lines:?}"
+            );
+            assert_eq!(refs[1].0, format!("<tau-blob:{later}>"));
+            assert!(refs[1].1.contains("`voice-room` recordin"));
+            assert_eq!(lines.contains(&"Inline transcript text"), verbose);
+            assert_eq!(lines.contains(&"Later status text"), verbose);
+            assert!(
+                lines.iter().any(|line| line.contains("p50=170Hz")),
+                "{width} columns: {lines:?}"
+            );
+            renderer.toggle_verbose_mode();
+        }
+    }
 }
 
 /// Internal prompt facts use authenticated source rather than payload class:
