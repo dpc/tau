@@ -9,6 +9,7 @@ members = [
   "crates/tau-cli-term",
   "crates/tau-cli-term-raw",
   "crates/tau-client",
+  "crates/tau-codemode-worker",
   "crates/tau-config",
   "crates/tau-core",
   "crates/tau-delivery-memory",

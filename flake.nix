@@ -361,7 +361,7 @@
                 CARGO_TERM_QUIET = "true";
               };
             };
-            workspaceBuildCommand = "cargo build --profile $CARGO_PROFILE --locked --workspace --all-targets";
+            workspaceBuildCommand = "cargo build --profile $CARGO_PROFILE --locked --workspace --all-targets --features dpc-tau-codemode-worker/monty-worker";
             workspaceCheckCommand = "cargo check --profile $CARGO_PROFILE --locked --workspace";
             workspaceDocsCommand = "cargo doc --profile $CARGO_PROFILE --workspace --locked --no-deps";
           in
@@ -406,7 +406,7 @@
 
             tests = craneLib.cargoNextest {
               cargoArtifacts = workspace;
-              cargoNextestExtraArgs = "--workspace ${nextestReporterArgs}";
+              cargoNextestExtraArgs = "--workspace --features dpc-tau-codemode-worker/monty-worker ${nextestReporterArgs}";
               # PTY E2E fixtures execute the candidate universal binary for
               # their UI and component subprocesses. Nextest does not require
               # that executable, so fail if the workspace artifact omitted it
