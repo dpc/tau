@@ -146,7 +146,12 @@ or external pins match them.
    Where useful, qualify exact-source amd64/arm64 native builds through the
    **manual** `native-candidates.yml` workflow before the tag: check for an
    existing in-flight or successful exact-source run first. Its artifacts are
-   test candidates, never promoted to release assets. The `v0.1.1` path used
+   test candidates, never promoted to release assets.
+   For each architecture, use the small `tau-complete-evidence-…` artifact to
+   match the complete candidate's artifact ID and SHA-256 digest against
+   GitHub's metadata for the same run and attempt. Check the source and tooling
+   SHAs and review the manifests and recorded package checksums without
+   downloading the full archive. The `v0.1.1` path used
    a direct tagged build after source gates instead of requiring a redundant
    extra candidate run; document which route was actually qualified.
 4. Draft a **commit-derived, harness-user-facing changelog**, not generic

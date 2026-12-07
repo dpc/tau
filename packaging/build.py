@@ -27,6 +27,7 @@ TOOL_FILES = (
     "packaging/release_assets.py",
     "packaging/publish.py",
     "packaging/finish_project.py",
+    "packaging/candidate_evidence.py",
     ".github/workflows/native-candidates.yml", ".github/workflows/release.yml",
 )
 

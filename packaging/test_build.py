@@ -147,7 +147,10 @@ class PolicyTests(unittest.TestCase):
             self.assertNotIn(forbidden, workflow)
         uses = [line.split("uses: ", 1)[1].split()[0]
                 for line in workflow.splitlines() if "uses: " in line]
-        self.assertEqual(len(uses), 3)
+        self.assertCountEqual([action.split("@")[0] for action in uses], [
+            "actions/checkout", "actions/checkout",
+            "actions/upload-artifact", "actions/upload-artifact",
+        ])
         for action in uses:
             self.assertRegex(action, r"^actions/[a-z-]+@[0-9a-f]{40}$")
 

@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import candidate_evidence
 import complete
 import distribution
 import native
@@ -193,6 +194,48 @@ class AssemblyTests(SourceFixture, unittest.TestCase):
                               builds / "tau/target/release/tau", "amd64",
                               self.repo / "output", "fixture", False)
         self.assertFalse((self.repo / "output").exists())
+
+
+class CandidateEvidenceTests(unittest.TestCase):
+    def test_copy_checked_metadata_and_link_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "bundle"
+            output = Path(tmp) / "evidence"
+            bundle.mkdir()
+            identity = dict(source_sha="a" * 40, workflow_sha="b" * 40, arch="arm64",
+                            run_id="123", run_attempt="2")
+            metadata = ("source-manifest.json", "toolchain.json")
+            for name in metadata:
+                (bundle / name).write_text("{}\n")
+            native.write_json(bundle / "build-manifest.json", {
+                **identity, "purpose": "manual-non-release-complete-candidate", "release_tag": None,
+                "metadata_sha256": {name: native.sha256((bundle / name).read_bytes())
+                                    for name in metadata},
+            })
+            (bundle / "large-package.tar.gz").write_bytes(b"not exported")
+            checksums = "".join(f"{native.sha256(p.read_bytes())}  {p.name}\n"
+                                for p in sorted(bundle.iterdir()))
+            (bundle / "SHA256SUMS").write_text(checksums)
+            link = dict(artifact_id="456", artifact_digest="c" * 64)
+            with self.assertRaisesRegex(ValueError, "build identity"):
+                candidate_evidence.stage(bundle, output, **(identity | {"run_attempt": "3"}), **link)
+            (bundle / "SHA256SUMS").write_text(checksums + checksums.splitlines()[0] + "\n")
+            with self.assertRaisesRegex(ValueError, "duplicate candidate checksum"):
+                candidate_evidence.stage(bundle, output, **identity, **link)
+            self.assertFalse(output.exists())
+            (bundle / "SHA256SUMS").write_text(checksums)
+            candidate_evidence.stage(bundle, output, **identity, **link)
+            self.assertEqual({p.name for p in output.iterdir()}, {
+                *candidate_evidence.FILES, "artifact-link.json",
+            })
+            for name in candidate_evidence.FILES:
+                self.assertEqual((bundle / name).read_bytes(), (output / name).read_bytes())
+            self.assertEqual(json.loads((output / "artifact-link.json").read_text()), {
+                "schema": 1, **identity, "artifact": {
+                    "name": "tau-complete-test-" + "a" * 40 + "-arm64-123-2",
+                    "id": "456", "digest": "sha256:" + "c" * 64,
+                },
+            })
 
 
 class PublicationTests(SourceFixture, unittest.TestCase):

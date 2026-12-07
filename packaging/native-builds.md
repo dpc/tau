@@ -107,6 +107,15 @@ It grants only `contents: read`, has no release/signing/OIDC lane or secret, and
 uploads architecture/source/run-specific test artifacts for 14 days.
 The configured native runners are `ubuntu-24.04` and `ubuntu-24.04-arm`.
 
+For each architecture, the workflow also uploads a small
+`tau-complete-evidence-…` artifact with byte-for-byte copies of the complete
+candidate's build, source and toolchain manifests and `SHA256SUMS`.
+Its `artifact-link.json` records the complete artifact's name, GitHub ID and
+SHA-256 digest, along with the source, workflow, architecture, run and attempt.
+Match those fields against the successful run and GitHub artifact metadata,
+then inspect the manifests and recorded checksums without downloading the
+complete artifact. The sidecar is not a signature, release input, or runtime test.
+
 Successful candidates contain all 33 package/archive files, source/build/toolchain
 manifests, build/notice/assembly logs, and `SHA256SUMS`.
 The build manifest records source/workflow identities, pins, image IDs, per-asset

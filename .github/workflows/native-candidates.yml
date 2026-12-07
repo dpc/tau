@@ -68,7 +68,8 @@ jobs:
             --arch "$PACKAGE_ARCH" --output "$RUNNER_TEMP/native-candidates" \
             --maintainer 'Tau manual candidate builder <noreply@example.invalid>' \
             --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT"
-      - name: Upload expiring manual artifacts only
+      - name: Upload the complete manual candidate
+        id: bundle
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: tau-complete-test-${{ inputs.source_sha }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -76,4 +77,25 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+          overwrite: false
+      - name: Link compact evidence to the uploaded candidate
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.bundle.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.bundle.outputs.artifact-digest }}
+        run: |
+          python3 tooling/packaging/candidate_evidence.py \
+            --bundle "$RUNNER_TEMP/native-candidates" --output "$RUNNER_TEMP/native-evidence" \
+            --source-sha "$SOURCE_SHA" --workflow-sha "$WORKFLOW_SHA" --arch "$PACKAGE_ARCH" \
+            --run-id "$RUN_ID" --run-attempt "$RUN_ATTEMPT" \
+            --artifact-id "$ARTIFACT_ID" --artifact-digest "$ARTIFACT_DIGEST"
+          cd "$RUNNER_TEMP/native-evidence"
+          sha256sum -- artifact-link.json build-manifest.json source-manifest.json toolchain.json SHA256SUMS
+      - name: Upload compact provenance evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tau-complete-evidence-${{ inputs.source_sha }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-evidence/
+          if-no-files-found: error
+          retention-days: 14
           overwrite: false
