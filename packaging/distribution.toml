@@ -15,6 +15,7 @@ license = "MPL-2.0"
 manifest = "Cargo.toml"
 name = "tau-ext-pim"
 package = "dpc-tau-ext-pim"
+stamp_build_identity = ["tau-ext-pim"]
 version = "0.1.0"
 
 [[projects]]
@@ -23,6 +24,7 @@ license = "MPL-2.0"
 manifest = "Cargo.toml"
 name = "tau-ext-rhai"
 package = "dpc-tau-ext-rhai"
+stamp_build_identity = ["tau-ext-rhai"]
 version = "0.3.0"
 
 [[projects]]
@@ -31,6 +33,7 @@ license = "MPL-2.0"
 manifest = "Cargo.toml"
 name = "tau-ext-rostra"
 package = "dpc-tau-ext-rostra"
+stamp_build_identity = ["tau-ext-rostra"]
 version = "0.1.0"
 
 [[projects]]
@@ -39,6 +42,7 @@ license = "MPL-2.0"
 manifest = "Cargo.toml"
 name = "tau-ext-slack"
 package = "dpc-tau-ext-slack"
+stamp_build_identity = ["tau-ext-slack"]
 version = "0.9.0"
 
 [[projects]]
@@ -47,6 +51,7 @@ license = "MPL-2.0"
 manifest = "Cargo.toml"
 name = "tau-ext-swarm"
 package = "dpc-tau-ext-swarm"
+stamp_build_identity = ["tau-ext-swarm"]
 version = "0.1.0"
 
 [[projects]]
@@ -55,6 +60,7 @@ license = "MPL-2.0"
 manifest = "Cargo.toml"
 name = "tau-ext-telegram"
 package = "dpc-tau-ext-telegram"
+stamp_build_identity = ["tau-ext-telegram", "tau-telegram-gateway"]
 version = "0.1.0"
 
 [[projects]]
@@ -63,6 +69,7 @@ license = "MPL-2.0"
 manifest = "Cargo.toml"
 name = "tau-ext-xmpp"
 package = "dpc-tau-ext-xmpp"
+stamp_build_identity = ["tau-ext-xmpp"]
 version = "0.1.0"
 
 [[projects]]
@@ -71,4 +78,5 @@ license = "MPL-2.0"
 manifest = "Cargo.toml"
 name = "tau-ext-zulip"
 package = "dpc-tau-ext-zulip"
+stamp_build_identity = ["tau-ext-zulip"]
 version = "0.1.0"

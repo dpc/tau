@@ -128,25 +128,37 @@ def assemble(manifest, sources, builds, staged_tau, arch, output, maintainer, ta
             base = distribution.basename(component, release, arch, tagged)
             payload = stage / name
             payload.mkdir()
+            source = {"source_sha": manifest["source_sha"]} if project == "tau" else external[project]
             binary = staged_tau if name == "tau" else builds / project / "target/release" / name
             notice = builds / project / "THIRD_PARTY_NOTICES.html"
             if not notice.is_file() or notice.stat().st_size < 100:
                 raise ValueError(f"missing third-party license closure: {project}")
+            executable = payload / f"bin/{name}"
+            executable.parent.mkdir()
+            if name in projects[project].get("stamp_build_identity", []):
+                try:
+                    executable.write_bytes(native.stamp_build_identity(
+                        binary.read_bytes(), source["source_sha"]
+                    ))
+                except ValueError as error:
+                    raise ValueError(f"{name}: {error}") from error
+            else:
+                shutil.copyfile(binary, executable)
+            executable.chmod(0o755)
             for src, dst in [
-                (binary, payload / f"bin/{name}"),
                 (sources / project / "LICENSE", payload / f"share/licenses/{name}/LICENSE"),
                 (notice, payload / f"share/doc/{name}/THIRD_PARTY_NOTICES.html"),
             ]:
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(src, dst)
-                dst.chmod(0o755 if dst.parent.name == "bin" else 0o644)
+                dst.chmod(0o644)
             version, revision = package_version(component, release, manifest["source_sha"], tagged)
             report = {
                 **component, **metadata[project],
                 "tau_release_set": release, "package_version": version,
                 "package_revision": revision,
-                "source": external.get(project, {"source_sha": manifest["source_sha"]}),
-                "elf": native.audit(payload / f"bin/{name}", arch),
+                "source": source,
+                "elf": native.audit(executable, arch),
                 "third_party_notices_sha256": native.sha256(notice.read_bytes()),
             }
             source_manifest = payload / f"share/doc/{name}/source-manifest.json"

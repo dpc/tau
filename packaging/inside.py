@@ -2,7 +2,6 @@
 """Trusted package assembly in a fresh, network-disabled native container."""
 
 import argparse
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 
@@ -10,31 +9,14 @@ import native
 import complete
 
 
-def stamp(data, source_sha, epoch):
-    """Fill existing packaging metadata slots only; never relocate ELF linkage."""
-    native.require_sha(source_sha)
-    replacements = {
-        b"__TAU_BUILD_GIT_REVISION_PLACEHOLDER____": source_sha.encode(),
-        b"__TAU_BUILD_DIRTY": b"clean____________",
-        b"__TAU_BUILD_DATE": datetime.fromtimestamp(epoch, timezone.utc).strftime(
-            "%Y-%m-%d %H:%M"
-        ).encode(),
-    }
-    for old, new in replacements.items():
-        if len(old) != len(new) or data.count(old) != 1:
-            raise ValueError(f"missing, duplicate or incompatible build identity slot: {old!r}")
-        data = data.replace(old, new)
-    return data
-
-
 def assemble(source_sha, arch, maintainer, release_tag=None):
     manifest = native.inventory(Path("/sources/tau"), source_sha)
     staged = Path("/work/tau")
     # /build is read-only in this fresh container. Even hostile symlinks resolve
     # only within this container's non-secret filesystem, not the host.
-    staged.write_bytes(stamp(
+    staged.write_bytes(native.stamp_build_identity(
         Path("/builds/tau/target/release/tau").read_bytes(),
-        source_sha, manifest["source_date_epoch"],
+        source_sha, epoch=manifest["source_date_epoch"],
     ))
     staged.chmod(0o755)
     if release_tag:

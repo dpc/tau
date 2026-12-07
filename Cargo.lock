@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "dpc-tau-cli",
  "dpc-tau-core",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "dpc-tau-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "blake3",
  "built",

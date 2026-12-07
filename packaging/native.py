@@ -2,6 +2,7 @@
 """Linux packaging tools. See README.md for release and trust boundaries."""
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -22,6 +23,9 @@ ARCHES = {
     "arm64": ("AArch64", "/lib/ld-linux-aarch64.so.1"),
 }
 NFPM_VERSION = "2.46.3"
+REVISION_SLOT = b"__TAU_BUILD_GIT_REVISION_PLACEHOLDER____"
+STATE_SLOT = b"__TAU_BUILD_DIRTY"
+DATE_SLOT = b"__TAU_BUILD_DATE"
 
 
 def run(*args):
@@ -159,6 +163,22 @@ def inspect_elf(header, program, dynamic, versions, arch):
     }
 
 
+def stamp_build_identity(data, source_sha, *, epoch=None):
+    """Fill reviewed fixed-size slots; only Tau itself carries the date slot."""
+    require_sha(source_sha)
+    replacements = {REVISION_SLOT: source_sha.encode(), STATE_SLOT: b"clean____________"}
+    if epoch is not None:
+        replacements[DATE_SLOT] = datetime.fromtimestamp(epoch, timezone.utc).strftime(
+            "%Y-%m-%d %H:%M"
+        ).encode()
+    for old, new in replacements.items():
+        if len(old) != len(new) or data.count(old) != 1:
+            raise ValueError(f"missing, duplicate or incompatible build identity slot: {old!r}")
+    for old, new in replacements.items():
+        data = data.replace(old, new)
+    return data
+
+
 def audit(binary, arch):
     # Do not use ldd: this command inspects, and never executes, candidate code.
     result = inspect_elf(
@@ -169,7 +189,7 @@ def audit(binary, arch):
         arch,
     )
     data = binary.read_bytes()
-    if b"__TAU_BUILD_GIT_REVISION_PLACEHOLDER" in data or b"__TAU_BUILD_DATE" in data:
+    if any(slot in data for slot in (REVISION_SLOT.rstrip(b"_"), STATE_SLOT, DATE_SLOT)):
         raise ValueError("unresolved Tau build identity placeholder")
     result["binary_sha256"] = sha256(data)
     return result

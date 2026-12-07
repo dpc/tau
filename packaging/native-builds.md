@@ -61,11 +61,13 @@ linking; dev-only dependencies are excluded. The resulting notice is installed
 and its digest recorded for every binary package (shared by the two Telegram
 binaries from the same source).
 
-A fresh offline assembly container stamps only Tau's existing fixed-size
-revision/clean/date placeholders. Each slot must exist exactly once and retain
-its length. All ten ELF payloads are audited and packaged with project licenses,
-notices, and source manifests. The release-set package revision preserves the
-external Cargo version; [README.md](README.md) specifies the payload/asset layout.
+A fresh offline assembly container stamps Tau's existing fixed-size
+revision/clean/date placeholders and the revision/clean placeholders of external
+binaries that opt in through `distribution.toml`. Each expected slot must exist
+exactly once and retain its length. Assembly audits all ten ELF payloads and
+packages them with project licenses, notices, and source manifests. The
+release-set package revision preserves the external Cargo version;
+[README.md](README.md) specifies the payload/asset layout.
 
 ## Build isolation and static packaging integrity
 
@@ -78,8 +80,13 @@ home, authorization file, or Actions token is mounted.
 Cargo fetching is network-enabled. Notice generation and assembly are
 network-disabled. Assembly reads back every archive to compare its exact contents,
 inventory, modes and ownership against the staged payload. It does not execute
-the delivered binaries. Core build identity is stamped into fixed-size slots;
-source manifests, static ELF inspection and checksums describe the resulting packages.
+the delivered binaries. Assembly stamps Tau's tagged Git revision and build date
+into fixed-size slots. For external binaries that opt in through
+`distribution.toml`, assembly stamps each binary's own locked Git revision and
+clean state because hosted bare Cargo builds skip the upstream Nix post-install
+stamp. Packaging fails if an expected slot is missing or duplicated, or if any
+slot remains unresolved. Source manifests, ELF inspection, and checksums describe
+the staged binaries.
 
 The release build does not repeat application tests or perform help, Hello,
 supervisor, service, or distro install/remove qualification. It needs no nested

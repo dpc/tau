@@ -4,6 +4,7 @@
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -105,12 +106,33 @@ class AssemblyTests(SourceFixture, unittest.TestCase):
             (build / "target/release").mkdir(parents=True)
             (build / "THIRD_PARTY_NOTICES.html").write_text("full license fixture " * 10)
             for binary in project["binaries"]:
-                (build / "target/release" / binary).write_text(f"inert {binary}")
+                data = f"inert {binary}".encode()
+                if binary in project.get("stamp_build_identity", []):
+                    data += b"\0" + native.REVISION_SLOT + b"\0" + native.STATE_SLOT
+                (build / "target/release" / binary).write_bytes(data)
         return sources, builds
 
     def test_complete_payload_dependencies_notices_and_no_duplicate_ownership(self):
         sources, builds = self.prepare()
         manifest = native.inventory(self.repo, self.sha)
+        fixture = self.repo / "bare-cargo"
+        (fixture / "src").mkdir(parents=True)
+        (fixture / "Cargo.toml").write_text(
+            '[package]\nname="bare-cargo"\nversion="0.1.0"\nedition="2024"\n[workspace]\n'
+        )
+        (fixture / "src/main.rs").write_text(
+            'fn main() {\n'
+            '    let identity = std::hint::black_box('
+            'b"__TAU_BUILD_GIT_REVISION_PLACEHOLDER____ __TAU_BUILD_DIRTY");\n'
+            '    println!("{}", std::str::from_utf8(identity).unwrap());\n'
+            '}\n'
+        )
+        subprocess.run(["cargo", "build", "--release", "--offline",
+                        "--target-dir", str(fixture / "target")],
+                       cwd=fixture, check=True)
+        pim = builds / "tau-ext-pim/target/release/tau-ext-pim"
+        raw_pim = (fixture / "target/release/bare-cargo").read_bytes()
+        pim.write_bytes(raw_pim)
         output = self.repo / "output"
         configs = []
 
@@ -140,6 +162,17 @@ class AssemblyTests(SourceFixture, unittest.TestCase):
         with tarfile.open(output / "tau-full-1.2.3-amd64.tar.gz") as archive:
             self.assertEqual(len(archive.getmembers()), 40)
             self.assertTrue(all(m.isfile() and m.uid == m.gid == 0 for m in archive.getmembers()))
+            prefix = "tau-full-1.2.3-amd64/bin/"
+            for name in ("tau-ext-pim", "tau-ext-telegram", "tau-telegram-gateway"):
+                project = "tau-ext-telegram" if name.startswith("tau-telegram") else name
+                sha = next(p["source_sha"] for p in manifest["external"] if p["input"] == project)
+                payload = archive.extractfile(prefix + name).read()
+                self.assertNotEqual(sha, self.sha)
+                self.assertIn(sha.encode(), payload)
+                self.assertIn(b"clean____________", payload)
+                self.assertNotIn(native.REVISION_SLOT, payload)
+                self.assertNotIn(native.STATE_SLOT, payload)
+        self.assertEqual(pim.read_bytes(), raw_pim)
         reports = json.loads((output / "source-manifest.json").read_text())["components"]
         self.assertEqual(len(reports), 10)
         self.assertTrue(all(len(p["third_party_notices_sha256"]) == 64 for p in reports))

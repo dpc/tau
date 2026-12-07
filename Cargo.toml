@@ -75,7 +75,7 @@ winapi-util = "0.1.11"
 # Internal crates
 tau-actions = { package = "dpc-tau-actions", path = "crates/tau-actions", version = "=0.1.0" }
 tau-blocking-notify-channel = { package = "dpc-tau-blocking-notify-channel", path = "crates/tau-blocking-notify-channel", version = "=0.1.0" }
-tau-cli = { package = "dpc-tau-cli", path = "crates/tau-cli", version = "=0.4.0" }
+tau-cli = { package = "dpc-tau-cli", path = "crates/tau-cli", version = "=0.4.1" }
 tau-cli-picker = { package = "dpc-tau-cli-picker", path = "crates/tau-cli-picker", version = "=0.4.0" }
 tau-cli-term = { package = "dpc-tau-cli-term", path = "crates/tau-cli-term", version = "=0.4.0" }
 tau-cli-term-raw = { package = "dpc-tau-cli-term-raw", path = "crates/tau-cli-term-raw", version = "=0.4.0" }

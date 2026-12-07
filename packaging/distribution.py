@@ -26,6 +26,11 @@ def projects():
         if project["name"] != "tau" and not re.fullmatch(
                 r"\d+\.\d+\.\d+", project["version"]):
             raise ValueError("external version must be stable SemVer")
+        stamp = project.get("stamp_build_identity", [])
+        if (not isinstance(stamp, list) or any(not isinstance(b, str) for b in stamp)
+                or len(set(stamp)) != len(stamp) or set(stamp) - set(project["binaries"])
+                or (project["name"] == "tau" and stamp)):
+            raise ValueError("invalid external build identity inventory")
     return result
 
 

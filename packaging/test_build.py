@@ -12,7 +12,6 @@ import unittest
 from unittest.mock import patch
 
 import build
-import inside
 import native
 from test_native import SourceFixture
 
@@ -21,20 +20,20 @@ class IdentityTests(unittest.TestCase):
     def test_metadata_stamping_preserves_layout(self):
         raw = (b"ELF-prefix\0__TAU_BUILD_GIT_REVISION_PLACEHOLDER____\0"
                b"__TAU_BUILD_DIRTY\0__TAU_BUILD_DATE\0ELF-suffix")
-        stamped = inside.stamp(raw, "a" * 40, 0)
+        stamped = native.stamp_build_identity(raw, "a" * 40, epoch=0)
         self.assertEqual(len(raw), len(stamped))
         self.assertEqual(stamped, b"ELF-prefix\0" + b"a" * 40 +
                          b"\0clean____________\0001970-01-01 00:00\0ELF-suffix")
         with self.assertRaisesRegex(ValueError, "identity slot"):
-            inside.stamp(b"no placeholders", "a" * 40, 0)
+            native.stamp_build_identity(b"no placeholders", "a" * 40, epoch=0)
         for slot in (
             b"__TAU_BUILD_GIT_REVISION_PLACEHOLDER____",
             b"__TAU_BUILD_DIRTY", b"__TAU_BUILD_DATE",
         ):
             with self.subTest(slot=slot), self.assertRaisesRegex(ValueError, "duplicate"):
-                inside.stamp(raw + b"\0" + slot, "a" * 40, 0)
+                native.stamp_build_identity(raw + b"\0" + slot, "a" * 40, epoch=0)
         with self.assertRaisesRegex(ValueError, "source_sha"):
-            inside.stamp(raw, "HEAD", 0)
+            native.stamp_build_identity(raw, "HEAD", epoch=0)
 
 
 class SnapshotTests(SourceFixture, unittest.TestCase):
