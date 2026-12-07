@@ -14,6 +14,19 @@ import complete
 
 METADATA = ("build-manifest", "source-manifest", "toolchain")
 
+# Exact proto and client versions in the tagged core and locked native sources.
+SDK_LOCK_VERSIONS = {
+    "tau": "0.54.0",
+    "tau-ext-pim": "0.47.0",
+    "tau-ext-rhai": "0.47.0",
+    "tau-ext-rostra": "0.51.0",
+    "tau-ext-slack": "0.51.0",
+    "tau-ext-swarm": "0.47.0",
+    "tau-ext-telegram": "0.47.0",
+    "tau-ext-xmpp": "0.51.0",
+    "tau-ext-zulip": "0.51.0",
+}
+
 
 def digest(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
@@ -30,16 +43,8 @@ def component_valid(component, product, expected_source, arch):
     interpreter = native.ARCHES[arch][1]
     allowed = {"libc.so.6", "libm.so.6", "libgcc_s.so.1", "libpthread.so.0",
                "libdl.so.2", Path(interpreter).name}
-    sdk_version = ("0.29.1" if product["project"] in
-                   ("tau", "tau-ext-slack", "tau-ext-zulip") else "0.29.0")
-    if product["project"] == "tau-ext-rhai":
-        sdk_version = "0.42.0"
+    sdk_version = SDK_LOCK_VERSIONS[product["project"]]
     sdk_versions = {name: [sdk_version] for name in ("dpc-tau-client", "dpc-tau-proto")}
-    # These two locked sources retain a 0.16 protocol validator only in their
-    # dev dependencies. Runtime and build dependencies use registry SDK 0.29.
-    # Keep the whole-lock inventory exact, rather than accepting arbitrary skew.
-    if product["project"] in ("tau-ext-slack", "tau-ext-telegram"):
-        sdk_versions["dpc-tau-proto"] = ["0.16.0", sdk_version]
     return all([
         component["source"] == source,
         set(hashes) == expected_files, all(digest(v) for v in hashes.values()),

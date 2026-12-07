@@ -180,10 +180,17 @@ class PublicationTests(SourceFixture, unittest.TestCase):
             for product in products:
                 version, revision = complete.package_version(product, "1.2.3", self.sha, True)
                 core = product["name"] == "tau"
-                sdk = ("0.29.1" if product["project"] in
-                       ("tau", "tau-ext-slack", "tau-ext-zulip") else "0.29.0")
-                if product["project"] == "tau-ext-rhai":
-                    sdk = "0.42.0"
+                sdk = {
+                    "tau": "0.54.0",
+                    "tau-ext-pim": "0.47.0",
+                    "tau-ext-rhai": "0.47.0",
+                    "tau-ext-rostra": "0.51.0",
+                    "tau-ext-slack": "0.51.0",
+                    "tau-ext-swarm": "0.47.0",
+                    "tau-ext-telegram": "0.47.0",
+                    "tau-ext-xmpp": "0.51.0",
+                    "tau-ext-zulip": "0.51.0",
+                }[product["project"]]
                 source = ({"source_sha": self.sha} if core else next(
                     p for p in manifest["external"] if p["input"] == product["project"]))
                 files = {"Cargo.toml", "Cargo.lock", "LICENSE"}
@@ -198,8 +205,7 @@ class PublicationTests(SourceFixture, unittest.TestCase):
                     "third_party_notices_sha256": "b" * 64,
                     "sdk_lock_versions": {
                         "dpc-tau-client": [sdk],
-                        "dpc-tau-proto": (["0.16.0", sdk] if product["project"] in (
-                            "tau-ext-slack", "tau-ext-telegram") else [sdk]),
+                         "dpc-tau-proto": [sdk],
                     },
                                    "package_version": version, "package_revision": revision})
             prefix = f"tau-1.2.3-{arch}"
@@ -262,28 +268,20 @@ class PublicationTests(SourceFixture, unittest.TestCase):
         buildfile = output / "tau-1.2.3-amd64-build-manifest.json"
         original = sourcefile.read_bytes()
         build = json.loads(buildfile.read_text())
-        for component, dependency, versions in (
-            (0, "dpc-tau-proto", ["0.28.0"]),
-            (0, "dpc-tau-proto", ["0.29.0"]),
-            (0, "dpc-tau-client", ["0.29.0"]),
-            (1, "dpc-tau-proto", ["0.16.0"]),
-            (1, "dpc-tau-proto", ["0.28.0", "0.29.0"]),
-            (1, "dpc-tau-proto", ["0.29.1"]),
-            (1, "dpc-tau-client", ["0.29.1"]),
-            (2, "dpc-tau-proto", ["0.29.0"]),
-            (2, "dpc-tau-client", ["0.42.1"]),
-            (4, "dpc-tau-proto", ["0.16.0"]),
-            (4, "dpc-tau-proto", ["0.16.0", "0.29.0"]),
-            (4, "dpc-tau-proto", ["0.16.0", "0.28.0", "0.29.0"]),
-            (4, "dpc-tau-client", ["0.16.0", "0.29.0"]),
-            (4, "dpc-tau-client", ["0.29.0"]),
-            (6, "dpc-tau-proto", ["0.16.0", "0.29.1"]),
-            (9, "dpc-tau-proto", ["0.29.0"]),
-            (9, "dpc-tau-client", ["0.29.0"]),
+        for name, dependency, versions in (
+            ("tau", "dpc-tau-proto", ["0.53.0"]),
+            ("tau", "dpc-tau-client", ["0.53.0"]),
+            ("tau-ext-pim", "dpc-tau-proto", ["0.51.0"]),
+            ("tau-ext-rhai", "dpc-tau-client", ["0.42.0"]),
+            ("tau-ext-slack", "dpc-tau-proto", ["0.16.0", "0.51.0"]),
+            ("tau-ext-slack", "dpc-tau-client", ["0.47.0"]),
+            ("tau-telegram-gateway", "dpc-tau-proto", ["0.16.0", "0.47.0"]),
+            ("tau-ext-zulip", "dpc-tau-client", ["0.54.0"]),
         ):
-            with self.subTest(component=component, dependency=dependency, versions=versions):
+            with self.subTest(component=name, dependency=dependency, versions=versions):
                 source = json.loads(original)
-                source["components"][component]["sdk_lock_versions"][dependency] = versions
+                component = next(c for c in source["components"] if c["name"] == name)
+                component["sdk_lock_versions"][dependency] = versions
                 native.write_json(sourcefile, source)
                 build["metadata_sha256"]["source-manifest.json"] = native.sha256(sourcefile.read_bytes())
                 native.write_json(buildfile, build)

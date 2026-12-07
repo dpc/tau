@@ -13,10 +13,10 @@ custom_prompts:
     Run GitHub notification and PR grooming. Print links that require my attention.
 
 # Remove old session and agent state after these retention periods.
-session_retention: 60d
+session_retention: 30d
 # Shut down a session process after 48 hours of inactivity.
 session_idle_shutdown: 48h
-agent_retention: 60d
+agent_retention: 30d
 
 # Send ordinary remote worker messages to canonical main for review.
 inter_session:
@@ -170,6 +170,8 @@ agents:
       when:
         at: before_inference
 
+  # Agent-configured fragments default to the role section. Set
+  # section: epilogue to place them after skills and outside the reusable prefix.
   prompt_fragments:
     # The way I want agents to talk.
     - name: user.communication-style
