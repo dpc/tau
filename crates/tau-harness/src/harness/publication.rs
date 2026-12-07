@@ -5,6 +5,7 @@
 
 use tau_proto::{ToolResultPresentation, ToolResultStatus};
 
+use super::codemode_routing::ExecPublication;
 use super::prompt_acceptance_timing::{PromptAcceptanceTerminal, PromptAcceptanceTiming};
 use super::prompt_materialization_timing::MaterializationStage;
 use super::prompt_runtime_state::{
@@ -2455,6 +2456,9 @@ impl Harness {
         sync_head_for: Option<ConversationHeadSync>,
         owners: interception::PublicationOutcomeOwners,
     ) {
+        if !self.admit_exec_start_publication(peer_context, &event) {
+            return;
+        }
         if let Some(pending) = peer_context.message_acceptance.as_deref() {
             let accepted_event = pending.original.as_ref();
             if !self.admit_message_acceptance(pending, accepted_event) {
@@ -3427,6 +3431,7 @@ impl Harness {
         } else {
             None
         };
+        self.runtime_io.codemode.observe(&event);
         if let Err(error) = self.dispatch_internal_tool_event(&event) {
             self.emit_harness_failure(&format!("internal tool event handler failed: {error}"));
         }
@@ -3443,6 +3448,9 @@ impl Harness {
             commit_timing.post_commit = post_commit_started.elapsed();
             commit_timing.result = CommitEventTimingResult::Ok;
             return;
+        }
+        if let Some(ExecPublication::Request(intent)) = peer_context.exec.as_deref() {
+            self.route_committed_exec_request(intent, &event);
         }
         self.process_committed_peer_event(source, peer_context, &event);
         self.replay_committed_agent_load(&event, persist);

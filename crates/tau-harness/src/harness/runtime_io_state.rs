@@ -6,6 +6,8 @@ use super::*;
 pub(crate) struct RuntimeIoState {
     /// Lazy, live-only operator alert fanout for a registered session.
     pub(crate) ui_alerts: Option<crate::ui_alert::UiAlertPublisher>,
+    /// Ephemeral agent-scoped exec workers.
+    pub(crate) codemode: crate::codemode::Runtime,
     /// Lazy bounded worker for the independent shared blob storage domain.
     pub(crate) blobs: Option<crate::blob_worker::BlobWorker>,
     /// Sender side of the central harness event channel.

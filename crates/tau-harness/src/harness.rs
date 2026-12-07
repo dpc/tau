@@ -1709,6 +1709,7 @@ mod blob_requests;
 mod bridge_receiver;
 mod channel_route;
 mod cli_messaging;
+mod codemode_routing;
 mod compaction_effectiveness;
 mod compaction_image_admission;
 mod compaction_recall;
@@ -2992,6 +2993,7 @@ impl Harness {
                 .session_runtime
                 .current_session_generation
                 .saturating_next();
+            self.runtime_io.codemode.clear();
             self.cancel_ui_prompt_publications_for_shutdown();
         }
         // First preserve and settle every already prepared fact. Two bounded

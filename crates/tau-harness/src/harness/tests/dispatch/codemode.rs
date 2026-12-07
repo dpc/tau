@@ -1,0 +1,586 @@
+//! Model-owned outer calls through the real optional worker binary.
+
+use super::*;
+
+fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) {
+    let mut h = quiet_provider_harness(dir).expect("harness");
+    h.config.accepted_harness_settings.startup.codemode = true;
+    h.install_internal_tool_handlers(Vec::new());
+    let path = std::env::current_exe()
+        .expect("test executable")
+        .ancestors()
+        .map(|dir| dir.join("tau-codemode-worker"))
+        .find(|p| p.is_file())
+        .expect("candidate worker binary in target profile");
+    h.runtime_io.codemode.worker = Some(path);
+    connect_ready_configured_extension(
+        &mut h,
+        "nested-owner",
+        "nested-owner",
+        tau_proto::ClientKind::Tool,
+    );
+    for name in ["structured", "hidden"] {
+        let mut spec = shared_test_tool_spec(name);
+        spec.enabled_by_default = name == "structured";
+        h.tool_routing
+            .registry
+            .register(&crate::test_connection_id("nested-owner"), spec);
+    }
+    if enabled {
+        h.config
+            .available_roles
+            .get_mut(&h.config.selected_role)
+            .expect("configured role")
+            .enable_tools
+            .push(ToolName::new("exec"));
+    }
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("run a snippet".into()))
+        .expect("dispatch fixture");
+    let prompt = read_nth_prompt_created(&h, 0);
+    assert_eq!(
+        h.resolve_enabled_tool_spec_for_prompt(&ToolName::new("exec"), &prompt.agent_prompt_id)
+            .is_some(),
+        enabled
+    );
+    (h, prompt)
+}
+
+fn batch(h: &mut Harness, prompt: &AgentPromptCreated, items: &[(&str, &str, &str)]) {
+    let mut calls = items.iter().map(|(id, vm, code)| {
+        provider_tool_response(
+            prompt,
+            id,
+            "exec",
+            tau_proto::json_to_cbor(&serde_json::json!({"vm_id": vm, "code": code})),
+        )
+    });
+    let mut response = calls.next().expect("nonempty response");
+    response
+        .output_items
+        .extend(calls.flat_map(|c| c.output_items));
+    h.handle_provider_response_finished(response)
+        .expect("dispatch tool calls");
+}
+
+fn drive(h: &mut Harness, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut completed = 0;
+    while completed < count {
+        let event = h
+            .runtime_io
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("exec completion");
+        if let HarnessEvent::Command(cmd) = event {
+            completed += usize::from(matches!(
+                cmd,
+                crate::event::HarnessCommand::ExecCompleted(_)
+            ));
+            h.handle_harness_command(cmd).expect("command");
+        }
+    }
+}
+
+#[test]
+fn named_exec_dispatches_real_worker_retains_globals_and_isolates_other_names() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[
+            ("one", "main", "state = 40\nprint('ready')\nstate"),
+            ("two", "main", "state + 2"),
+            ("other", "separate", "state"),
+        ],
+    );
+    drive(&mut h, 3);
+    for (id, expected) in [("one", "ready\n40"), ("two", "42")] {
+        assert!(event_log_contains_any_source(
+            &h,
+            |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == id && r.result == CborValue::Text(expected.into()))
+        ));
+    }
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ProviderToolError(r) if r.call_id.as_str() == "other" && r.message.contains("state"))
+    ));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn exec_requires_an_explicit_tool_grant() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), false);
+    batch(&mut h, &prompt, &[("one", "main", "print(123)")]);
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ProviderToolError(r) if r.call_id.as_str() == "one")
+    ));
+    assert!(!event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ToolStarted(r) if r.call_id.as_str() == "one")
+    ));
+    h.shutdown().expect("shutdown");
+}
+
+fn callback(h: &mut Harness) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let evt = h
+            .runtime_io
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("worker callback");
+        if let HarnessEvent::Command(cmd) = evt {
+            let found = matches!(cmd, crate::event::HarnessCommand::ExecCallback(_));
+            assert!(
+                !matches!(cmd, crate::event::HarnessCommand::ExecCompleted(_)),
+                "worker returned before expected callback"
+            );
+            h.handle_harness_command(cmd).expect("command");
+            if found {
+                return;
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_calls_route_to_owner_and_project_only_explicitly_selected_machine_data() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "outer",
+            "main",
+            "tool=import_tool('functions','structured')\na=tool()\nb=tool()\nselect([b])[1]['result']['answer']",
+        )],
+    );
+    for _ in 0..4 {
+        callback(&mut h);
+    }
+    let calls = event_log_events(&h)
+        .into_iter()
+        .filter_map(|e| match e {
+            Event::ToolStarted(s) if s.tool_name.as_str() == "structured" => Some(s.call_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls.len(), 2);
+    for (id, answer) in calls.iter().zip(["unselected secret", "chosen value"]) {
+        let mut result = final_tool_result(id.as_str(), "structured", "");
+        result.result = tau_proto::ToolOutput::new()
+            .body("inner native text")
+            .data(tau_proto::json_to_cbor(
+                &serde_json::json!({"answer":answer}),
+            ))
+            .into_cbor()
+            .expect("valid tool result");
+        h.handle_extension_event_inner(
+            &crate::test_connection_id("nested-owner"),
+            Event::ToolResultReported(result),
+        )
+        .expect("dispatch fixture");
+    }
+    drive(&mut h, 1);
+    let history = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(prompt.agent_id.as_str())
+        .expect("agent history");
+    let text = serde_json::to_string(&history).expect("serialize history");
+    assert!(text.contains("chosen value"), "{text}");
+    assert!(!text.contains("unselected secret"));
+    assert!(!text.contains("inner native text"));
+    for id in &calls {
+        assert!(!text.contains(id.as_str()));
+    }
+    let assert_restore = |h: &Harness| {
+        let events = h
+            .session_runtime
+            .store
+            .session_restore_events(h.session_runtime.current_session_id.as_str())
+            .expect("session restore stream");
+        for record in events {
+            let event = serde_json::to_string(&record.event).expect("restore event");
+            for id in &calls {
+                assert!(
+                    !event.contains(id.as_str()),
+                    "inner call in restore history: {event}"
+                );
+            }
+        }
+    };
+    assert_restore(&h);
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut resumed =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("cold resume");
+    assert_restore(&resumed);
+    resumed.shutdown().expect("shutdown");
+}
+
+#[test]
+fn unloading_vm_keeps_started_extension_charged_until_its_late_result() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[("outer", "main", "import_tool('functions','structured')()")],
+    );
+    drive(&mut h, 1);
+    let id = h
+        .tool_routing
+        .tool_runtime
+        .exec_inner_calls
+        .iter()
+        .next()
+        .expect("started nested call")
+        .clone();
+    h.remove_agent_after_prompt_closure(&prompt.agent_id);
+    assert!(h.runtime_io.codemode.is_empty());
+    assert!(h.tool_routing.tool_runtime.exec_inner_calls.contains(&id));
+    let result = final_tool_result(id.as_str(), "structured", "late");
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("nested-owner"),
+        Event::ToolResultReported(result),
+    )
+    .expect("settle orphaned nested call");
+    assert!(!h.tool_routing.tool_runtime.exec_inner_calls.contains(&id));
+    assert!(
+        !h.tool_routing
+            .tool_runtime
+            .pending_tool_providers
+            .contains_key(&id)
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn nested_import_rejects_disabled_and_recursive_tools_without_starting_them() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[
+            ("denied", "main", "import_tool('functions','hidden')"),
+            ("recursion", "main", "import_tool('functions','exec')"),
+        ],
+    );
+    drive(&mut h, 2);
+    for id in ["denied", "recursion"] {
+        assert!(event_log_contains_any_source(
+            &h,
+            |e| matches!(e,Event::ProviderToolError(r) if r.call_id.as_str()==id)
+        ));
+    }
+    assert!(!event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ToolStarted(r) if r.call_id.as_str().starts_with("exec-"))
+    ));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn cancel_queued_and_selecting_calls_preserves_python_cleanup_and_outstanding_tool() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[
+            (
+                "active",
+                "main",
+                "tool=import_tool('functions','structured')\na=tool()\nmarker=0\ntry:\n select([a])\nfinally:\n marker=41",
+            ),
+            ("queued", "main", "marker=0"),
+            ("successor", "main", "marker+1"),
+        ],
+    );
+    for _ in 0..3 {
+        callback(&mut h);
+    }
+    let cid = ensure_test_user_agent(&mut h);
+    for id in ["queued", "active"] {
+        h.publish_tool_cancel_request_for(&cid, None, id.into())
+            .expect("dispatch fixture");
+        h.process_tool_cancellation_deadlines(Instant::now());
+    }
+    drive(&mut h, 2);
+    for id in ["queued", "active"] {
+        assert!(event_log_contains_any_source(
+            &h,
+            |e| matches!(e,Event::ToolCancelled(r) if r.call_id.as_str()==id)
+        ));
+    }
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ProviderToolResult(r) if r.call_id.as_str()=="successor" && r.result==CborValue::Text("42".into()))
+    ));
+    assert_eq!(h.tool_routing.tool_runtime.exec_inner_calls.len(), 1);
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn exec_vm_limit_and_teardown_follow_the_agent_lifetime() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[
+            ("first", "a", "x=7"),
+            ("second", "b", "1"),
+            ("third", "c", "1"),
+            ("fourth", "d", "1"),
+            ("limit", "e", "1"),
+        ],
+    );
+    drive(&mut h, 4);
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ProviderToolError(r) if r.call_id.as_str()=="limit" && r.message.contains("limit"))
+    ));
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut restored =
+        quiet_provider_harness_with_start_reason(td.path(), tau_proto::SessionStartReason::Resume)
+            .expect("dispatch fixture");
+    assert!(restored.runtime_io.codemode.is_empty());
+    assert!(!event_log_contains_any_source(
+        &restored,
+        |e| matches!(e,Event::ToolStarted(r) if r.tool_name.as_str()=="exec")
+    ));
+    restored.shutdown().expect("shutdown");
+}
+
+fn record_worker_pid(h: &mut Harness, td: &TempDir) -> std::path::PathBuf {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+    let path = td.path().join("launch-worker");
+    let pidfile = td.path().join("pid");
+    let real = h.runtime_io.codemode.worker.take().expect("worker");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\necho $$ > '{}'\nexec '{}'\n",
+            pidfile.display(),
+            real.display()
+        ),
+    )
+    .expect("launcher");
+    std::fs::set_permissions(&path, Permissions::from_mode(0o700)).expect("executable");
+    h.runtime_io.codemode.worker = Some(path);
+    pidfile
+}
+
+fn kill_worker(pidfile: std::path::PathBuf) {
+    let pid = std::fs::read_to_string(pidfile)
+        .expect("child pid")
+        .trim()
+        .parse::<libc::pid_t>()
+        .expect("pid");
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .expect("terminate test worker")
+            .success()
+    );
+}
+
+#[test]
+fn worker_exit_while_idle_releases_vm_without_another_feed() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let pidfile = record_worker_pid(&mut h, &td);
+    batch(&mut h, &prompt, &[("outer", "main", "42")]);
+    drive(&mut h, 1);
+    kill_worker(pidfile);
+    drive(&mut h, 1);
+    assert!(h.runtime_io.codemode.is_empty());
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn queued_handoff_after_idle_worker_loss_settles_original_calls() {
+    use crate::event::HarnessCommand;
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let pidfile = record_worker_pid(&mut h, &td);
+    batch(
+        &mut h,
+        &prompt,
+        &[("first", "main", "1"), ("second", "main", "2")],
+    );
+    let next_completion = || loop {
+        if let HarnessEvent::Command(cmd @ HarnessCommand::ExecCompleted(_)) = h
+            .runtime_io
+            .rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker completion")
+        {
+            break cmd;
+        }
+    };
+    let success = next_completion();
+    kill_worker(pidfile);
+    let retirement = next_completion();
+    h.handle_harness_command(success)
+        .expect("handoff to exiting supervisor");
+    h.handle_harness_command(retirement)
+        .expect("worker retirement");
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ProviderToolResult(r) if r.call_id.as_str()=="first")
+    ));
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ProviderToolError(r) if r.call_id.as_str()=="second")
+    ));
+    assert!(h.runtime_io.codemode.is_empty());
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn retiring_agent_cannot_reuse_slots_held_by_supervisors() {
+    use crate::codemode::Runtime;
+    let mut runtime = Runtime::default();
+    let agent = AgentId::parse("retiring").expect("valid slot fixture");
+    let other = AgentId::parse("new").expect("valid slot fixture");
+    let slots: Vec<_> = (0..4)
+        .map(|_| runtime.acquire_slots(&agent).expect("valid slot fixture"))
+        .collect();
+    runtime.retire_agent(&agent);
+    assert!(runtime.acquire_slots(&agent).is_err());
+    let extra: Vec<_> = (0..12)
+        .map(|i| {
+            runtime
+                .acquire_slots(&AgentId::parse(format!("other-{i}")).expect("valid slot fixture"))
+                .expect("valid slot fixture")
+        })
+        .collect();
+    runtime.clear();
+    assert!(runtime.acquire_slots(&other).is_err());
+    drop(slots);
+    assert!(runtime.acquire_slots(&agent).is_ok());
+    drop(extra);
+}
+
+#[test]
+fn worker_exit_during_select_retires_vm_and_fails_queued_call_without_replay() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let pidfile = record_worker_pid(&mut h, &td);
+    batch(
+        &mut h,
+        &prompt,
+        &[
+            (
+                "active",
+                "main",
+                "h=import_tool('functions','structured')()\nselect([h])",
+            ),
+            ("queued", "main", "1"),
+        ],
+    );
+    for _ in 0..3 {
+        callback(&mut h);
+    }
+    kill_worker(pidfile);
+    drive(&mut h, 1);
+    assert!(h.runtime_io.codemode.is_empty());
+    for id in ["active", "queued"] {
+        assert!(event_log_contains_any_source(
+            &h,
+            |e| matches!(e,Event::ProviderToolError(r) if r.call_id.as_str()==id)
+        ));
+    }
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn background_exec_retains_nested_authority_and_returns_cancelled_cleanup_output() {
+    let td = TempDir::new().expect("directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "background",
+            "main",
+            "tool=import_tool('functions','structured')\nh=tool()\ntry:\n select([h])\nfinally:\n print('cleanup ran')",
+        )],
+    );
+    h.process_background_deadlines_at(Instant::now() + Duration::from_secs(120));
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ProviderToolResult(r) if r.call_id.as_str()=="background" && r.kind==tau_proto::ToolResultKind::BackgroundPlaceholder)
+    ));
+    for _ in 0..3 {
+        callback(&mut h);
+    }
+    let cid = ensure_test_user_agent(&mut h);
+    h.publish_tool_cancel_request_for(&cid, None, "background".into())
+        .expect("cancel background");
+    h.process_tool_cancellation_deadlines(Instant::now());
+    drive(&mut h, 1);
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ToolBackgroundError(r) if r.call_id.as_str()=="background" && r.outcome == tau_proto::ToolBackgroundErrorOutcome::Cancelled && r.captured_output.as_ref().is_some_and(|o| o.text.contains("cleanup ran")))
+    ));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn intercepted_inner_start_fails_its_handle_and_releases_the_route() {
+    let td = TempDir::new().expect("directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "outer",
+            "main",
+            "tool=import_tool('functions','structured')\nh=tool()\nprint(select([h])[1]['error'])",
+        )],
+    );
+    callback(&mut h);
+    connect_test_tool(&mut h, "start-interceptor");
+    h.handle_extension_event(
+        "start-interceptor",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(tau_proto::EventName::TOOL_STARTED)],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept starts");
+    callback(&mut h);
+    assert!(h.runtime_io.publication.pending_intercept.is_some());
+    h.handle_extension_event(
+        "start-interceptor",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Drop,
+        })),
+    )
+    .expect("reject start");
+    drive(&mut h, 1);
+    assert!(h.tool_routing.tool_runtime.exec_inner_calls.is_empty());
+    assert!(!event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ToolStarted(s) if s.tool_name.as_str()=="structured")
+    ));
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e,Event::ProviderToolResult(r) if r.call_id.as_str()=="outer" && matches!(&r.result,CborValue::Text(text) if text.contains("start was rejected")))
+    ));
+    h.shutdown().expect("shutdown");
+}

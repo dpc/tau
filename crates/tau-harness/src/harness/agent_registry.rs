@@ -1780,6 +1780,7 @@ impl Harness {
 
     /// Tear down runtime state only after any marked prompt closure committed.
     pub(super) fn remove_agent_after_prompt_closure(&mut self, cid: &AgentId) {
+        self.runtime_io.codemode.retire_agent(cid);
         self.release_provider_attempt_for_agent(cid);
         if let Some(retry) = self
             .prompt_coordination
@@ -1802,12 +1803,16 @@ impl Harness {
             .publication
             .idle_dispatches
             .retain(|dispatch| &dispatch.cid != cid);
-        let mut peer_internal_calls = self
-            .tool_routing
-            .tool_runtime
+        // Nested extension work outlives its VM: retain the exact route and
+        // capacity charge until the producer settles or disconnects.
+        let runtime = &self.tool_routing.tool_runtime;
+        let mut peer_internal_calls = runtime
             .peer_internal_tool_agents
             .iter()
-            .filter_map(|(call_id, owner)| (owner == cid).then_some(call_id.clone()))
+            .filter_map(|(call_id, owner)| {
+                (owner == cid && !runtime.exec_inner_calls.contains(call_id))
+                    .then_some(call_id.clone())
+            })
             .collect::<Vec<_>>();
         peer_internal_calls.sort();
         for call_id in peer_internal_calls {

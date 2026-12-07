@@ -2180,7 +2180,7 @@ fn run_fixed_session_component_with_internal_tools(
         RuntimeHarnessLaunch {
             extra_agents_dirs,
             ready_json,
-            create_main_on_serve: config.harness_settings.create_main_on_serve,
+            create_main_on_serve: config.harness_settings.startup.create_main_on_serve,
             initial_client: None,
             initial_client_error_stream: None,
             introduction_notice_eligible: false,

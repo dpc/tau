@@ -1,7 +1,8 @@
 //! One ephemeral Monty REPL per process. Only the parent speaks on stdio;
 //! Python output goes into the response, never into the framing stream.
-//! Each request is UTF-8 source prefixed by a big-endian u32 byte count. Each
-//! reply is length-prefixed JSON. An ordinary exception retains the mutated
+//! Each feed is UTF-8 source prefixed by a big-endian u32 byte count. Its
+//! outcome is length-prefixed JSON, as are any host exchanges while it runs.
+//! An ordinary exception retains the mutated
 //! REPL. Child exit retires it; a supervisor must reap the child, discard any
 //! incomplete frame, and never replay a snippet to reconstruct its globals.
 //! The allocator bounds live allocations, not RSS. The feed watchdog covers
@@ -9,16 +10,19 @@
 
 use std::fmt::{self, Write as FmtWrite};
 use std::io::{self, Read, Write};
-use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
 
-use monty::MontyRepl;
+use monty::{MontyRepl, ReplProgress};
 use monty_types::{
-    CompileOptions, DateTimeSource, OsPolicy, PrintWriter, RandomStart, ResourceLimits,
-    ResourceTracker, SleepMode,
+    CompileOptions, DateTimeSource, ExcType, MontyException, OsFunctionCall, OsPolicy, PrintWriter,
+    RandomStart, ResourceLimits, ResourceTracker, SleepMode,
 };
 use serde::Serialize;
+
+use crate::watchdog::Watchdog;
+
+mod host_bridge;
+mod watchdog;
 
 #[global_allocator]
 static ALLOCATOR: monty_alloc::LimitedAllocator = monty_alloc::LimitedAllocator;
@@ -60,46 +64,94 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
     // Compilation and final-value conversion run outside interpreter
     // checkpoints. A hard expiry retires this worker and its REPL instead of
     // hanging the host.
-    let (watch, feeds) = mpsc::sync_channel::<mpsc::Receiver<()>>(0);
-    thread::spawn(move || {
-        for feed in feeds {
-            if feed.recv_timeout(timeout).is_err() {
-                std::process::exit(124);
-            }
-        }
-    });
-    loop {
-        let mut header = [0; 4];
-        if input.read(&mut header[..1])? == 0 {
-            return Ok(());
-        }
-        input.read_exact(&mut header[1..])?;
-        let size = u32::from_be_bytes(header) as usize;
-        if MAX_CODE < size {
-            return Err(io::Error::other("exec code exceeds 32 KiB"));
-        }
-        let mut code = vec![0; size];
-        input.read_exact(&mut code)?;
+    let watchdog = Watchdog::new(timeout);
+    while let Some(code) = read_frame(&mut input, MAX_CODE, "exec code exceeds 32 KiB")? {
         let code = str::from_utf8(&code).map_err(io::Error::other)?;
-        let (done, deadline) = mpsc::sync_channel(1);
-        watch
-            .send(deadline)
-            .map_err(|_| io::Error::other("exec watchdog exited"))?;
+        let mut budget = watchdog.feed();
+        budget.resume()?;
         let mut printed = String::new();
-        let result = match repl.feed_run(
-            code,
-            vec![],
-            PrintWriter::CollectString(&mut printed, Some(MAX_OUTPUT)),
-        ) {
-            Ok(value) => render(&value),
-            Err(error) => Err(render(&error).unwrap_or_else(|e| e)),
+        let mut progress = repl.feed_start(code, vec![], capture(&mut printed));
+        let result = loop {
+            progress = match progress {
+                Ok(ReplProgress::Complete {
+                    repl: next_repl,
+                    value,
+                }) => {
+                    repl = next_repl;
+                    break render(&value);
+                }
+                Err(error) => {
+                    repl = error.repl;
+                    break Err(render(&error.error).unwrap_or_else(|e| e));
+                }
+                Ok(ReplProgress::NameLookup(lookup)) => {
+                    let result = host_bridge::lookup(&lookup);
+                    lookup.resume(result, capture(&mut printed))
+                }
+                Ok(ReplProgress::FunctionCall(call)) => {
+                    let result =
+                        host_bridge::dispatch(&call, &mut input, &mut output, &mut budget)?;
+                    call.resume_in_turn(result, capture(&mut printed))
+                }
+                Ok(ReplProgress::OsCall(call)) => match &call.function_call {
+                    OsFunctionCall::Import(_) | OsFunctionCall::GetTypeHints(_) => {
+                        call.resume_with(capture(&mut printed), |call| call.no_handler_result())
+                    }
+                    function => {
+                        let error = MontyException::new(
+                            ExcType::NotImplementedError,
+                            Some(format!(
+                                "OS function '{}' not implemented with standard execution",
+                                function.name()
+                            )),
+                        );
+                        call.abort(error, capture(&mut printed))
+                    }
+                },
+                Ok(ReplProgress::ResolveFutures(futures)) => futures.abort(
+                    MontyException::new(
+                        ExcType::NotImplementedError,
+                        Some("async futures not supported by standard execution.".to_owned()),
+                    ),
+                    capture(&mut printed),
+                ),
+            };
         };
         let frame = serde_json::to_vec(&Outcome { printed, result })?;
-        done.send(()).map_err(io::Error::other)?;
-        output.write_all(&(frame.len() as u32).to_be_bytes())?;
-        output.write_all(&frame)?;
-        output.flush()?;
+        budget.pause()?;
+        write_frame(&mut output, &frame)?;
     }
+    Ok(())
+}
+
+fn capture(printed: &mut String) -> PrintWriter<'_> {
+    PrintWriter::CollectString(printed, Some(MAX_OUTPUT))
+}
+
+fn read_frame(
+    input: &mut impl Read,
+    limit: usize,
+    oversize: &'static str,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut header = [0; 4];
+    if input.read(&mut header[..1])? == 0 {
+        return Ok(None);
+    }
+    input.read_exact(&mut header[1..])?;
+    let size = u32::from_be_bytes(header) as usize;
+    if limit < size {
+        return Err(io::Error::other(oversize));
+    }
+    let mut body = vec![0; size];
+    input.read_exact(&mut body)?;
+    Ok(Some(body))
+}
+
+fn write_frame(output: &mut impl Write, body: &[u8]) -> io::Result<()> {
+    let size = u32::try_from(body.len()).map_err(io::Error::other)?;
+    output.write_all(&size.to_be_bytes())?;
+    output.write_all(body)?;
+    output.flush()
 }
 
 fn render(value: &dyn fmt::Display) -> Result<String, String> {

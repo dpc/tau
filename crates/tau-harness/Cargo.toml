@@ -18,6 +18,8 @@ name = "tau_harness"
 workspace = true
 
 [features]
+# Exercise the optional installed worker through real harness tool dispatch.
+codemode-integration-tests = []
 # Exposes echo-provider test harness helpers (`run_daemon_with_echo`,
 # `run_embedded_message_with_echo`). Enabled by tau-test-support and
 # by this crate's own dev-dependencies for the internal test suite.

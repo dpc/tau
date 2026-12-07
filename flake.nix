@@ -406,7 +406,7 @@
 
             tests = craneLib.cargoNextest {
               cargoArtifacts = workspace;
-              cargoNextestExtraArgs = "--workspace --features dpc-tau-codemode-worker/monty-worker ${nextestReporterArgs}";
+              cargoNextestExtraArgs = "--workspace --features dpc-tau-codemode-worker/monty-worker,dpc-tau-harness/codemode-integration-tests ${nextestReporterArgs}";
               # PTY E2E fixtures execute the candidate universal binary for
               # their UI and component subprocesses. Nextest does not require
               # that executable, so fail if the workspace artifact omitted it

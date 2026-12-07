@@ -39,6 +39,7 @@ mod blob_worker;
 mod client_writer_lifecycle;
 #[cfg(test)]
 mod client_writer_lifecycle_tests;
+mod codemode;
 mod compaction_recall;
 mod daemon;
 mod debug_log;

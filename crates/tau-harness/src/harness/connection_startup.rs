@@ -591,6 +591,8 @@ impl Harness {
         match command {
             HarnessCommand::AdoptUserDiscovery => self.adopt_ready_user_checkpoints(),
             HarnessCommand::UserDiscoveryScanned(scan) => self.complete_user_scan(*scan),
+            HarnessCommand::ExecCallback(cb) => self.exec_callback(*cb),
+            HarnessCommand::ExecCompleted(done) => self.complete_exec(*done),
             HarnessCommand::TraceCompleted(completed) => {
                 let owner = &completed.owner;
                 let cid = owner.conversation_id();

@@ -1,0 +1,333 @@
+use std::io::{self, Read, Write};
+
+use monty::{ReplFunctionCall, ReplNameLookup};
+use monty_types::unstable::{self, MontyNode};
+use monty_types::{
+    CallArgs, ExcType, ExtFunctionResult, MontyException, MontyObject, NameLookupResult, ObjectRef,
+};
+use serde::ser::{Error as _, SerializeMap, SerializeSeq};
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::Value;
+
+use crate::watchdog::FeedBudget;
+use crate::{read_frame, write_frame};
+
+const MAX_HOST_FRAME: usize = 200 * 1024;
+const MAX_ARG_DEPTH: usize = 64;
+// Not a Python identifier. Only a successful host import mints this callable.
+const TOOL_PREFIX: &str = "$tau-tool:";
+
+#[derive(Serialize)]
+struct HostFrame<'a> {
+    /// The operation requested from the parent.
+    host: Request<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Request<'a> {
+    Import {
+        namespace: &'a str,
+        name: &'a str,
+    },
+    Call {
+        namespace: &'a str,
+        name: &'a str,
+        arguments: Arguments<'a>,
+    },
+    Select {
+        handles: Handles<'a>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reply {
+    Ok(Value),
+    Error(String),
+    Interrupt(bool),
+}
+
+/// Resolves the only two names Python may discover on the host.
+pub(super) fn lookup(lookup: &ReplNameLookup) -> NameLookupResult {
+    if lookup.object_id().is_none() && matches!(lookup.name.as_str(), "import_tool" | "select") {
+        MontyObject::function(lookup.name.clone(), None).into()
+    } else {
+        NameLookupResult::Undefined
+    }
+}
+
+/// Serves an authorized bridge operation or raises a Python exception in place.
+pub(super) fn dispatch(
+    call: &ReplFunctionCall,
+    input: &mut impl Read,
+    output: &mut impl Write,
+    budget: &mut FeedBudget<'_>,
+) -> io::Result<ExtFunctionResult> {
+    if call.object_id.is_some() || call.is_async {
+        return Ok(ExtFunctionResult::NotFound(call.function_name.clone()));
+    }
+    let tool;
+    let request = match call.function_name.as_str() {
+        "import_tool" => {
+            let Some([namespace, name]) = parameters(&call.args, ["namespace", "name"])
+                .and_then(|[namespace, name]| Some([namespace.as_str()?, name.as_str()?]))
+            else {
+                return Ok(type_error("import_tool expects namespace and name strings"));
+            };
+            Request::Import { namespace, name }
+        }
+        "select" => {
+            let Some([handles]) = parameters(&call.args, ["handles"]) else {
+                return Ok(type_error(
+                    "select expects one list of positive integer handles",
+                ));
+            };
+            Request::Select {
+                handles: Handles(handles),
+            }
+        }
+        name => {
+            let Some(binding) = name.strip_prefix(TOOL_PREFIX) else {
+                return Ok(ExtFunctionResult::NotFound(name.to_owned()));
+            };
+            // Bound in the name instead of a separate table, so unused bindings
+            // live and die with their Monty values.
+            tool = serde_json::from_str::<(String, String)>(binding).map_err(io::Error::other)?;
+            if call.args.args().len() != 0 {
+                return Ok(type_error("tools accept keyword arguments only"));
+            }
+            Request::Call {
+                namespace: &tool.0,
+                name: &tool.1,
+                arguments: Arguments(&call.args),
+            }
+        }
+    };
+
+    exchange(request, input, output, budget)
+}
+
+/// Exchange one bounded frame. Only the host wait suspends the feed budget.
+fn exchange(
+    request: Request<'_>,
+    input: &mut impl Read,
+    output: &mut impl Write,
+    budget: &mut FeedBudget<'_>,
+) -> io::Result<ExtFunctionResult> {
+    let frame = HostFrame { host: request };
+    let mut bytes = FrameBuffer(Vec::new());
+    if let Err(error) = serde_json::to_writer(&mut bytes, &frame) {
+        return Ok(type_error(error.to_string()));
+    }
+    budget.pause()?;
+    write_frame(output, &bytes.0)?;
+    let reply = read_frame(input, MAX_HOST_FRAME, "host reply exceeds 200 KiB")?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "expected a host reply"))?;
+    budget.resume()?;
+    let result = match serde_json::from_slice(&reply)? {
+        Reply::Error(message) => MontyException::new(ExcType::RuntimeError, Some(message)).into(),
+        Reply::Interrupt(true) => MontyException::new(ExcType::KeyboardInterrupt, None).into(),
+        Reply::Interrupt(false) => return Err(io::Error::other("invalid host interrupt reply")),
+        Reply::Ok(value) => frame.host.answer(value)?.into(),
+    };
+    Ok(result)
+}
+
+impl Request<'_> {
+    fn answer(self, value: Value) -> io::Result<MontyObject> {
+        match self {
+            Self::Import { namespace, name } => {
+                let binding = serde_json::to_string(&(namespace, name))?;
+                Ok(MontyObject::function(
+                    format!("{TOOL_PREFIX}{binding}"),
+                    None,
+                ))
+            }
+            Self::Call { .. } => Ok(unsigned_int(reply_handle(&value)?)),
+            Self::Select { .. } => match value {
+                Value::Null => Ok(MontyObject::none()),
+                Value::Array(items) => {
+                    let [handle, event] = <[_; 2]>::try_from(items)
+                        .map_err(|_| io::Error::other("expected a host select reply pair"))?;
+                    Ok(MontyObject::tuple([
+                        unsigned_int(reply_handle(&handle)?),
+                        python(event),
+                    ]))
+                }
+                _ => Err(io::Error::other(
+                    "expected a host select reply pair or null",
+                )),
+            },
+        }
+    }
+}
+
+fn reply_handle(value: &Value) -> io::Result<u64> {
+    value
+        .as_u64()
+        .filter(|handle| *handle > 0)
+        .ok_or_else(|| io::Error::other("expected a positive host handle"))
+}
+
+fn unsigned_int(value: u64) -> MontyObject {
+    i64::try_from(value).map_or_else(|_| MontyObject::bigint(value.into()), MontyObject::int)
+}
+
+fn python(value: Value) -> MontyObject {
+    match value {
+        Value::Null => MontyObject::none(),
+        Value::Bool(value) => MontyObject::bool(value),
+        Value::Number(value) => {
+            if let Some(value) = value.as_i64() {
+                MontyObject::int(value)
+            } else if let Some(value) = value.as_u64() {
+                unsigned_int(value)
+            } else {
+                MontyObject::float(value.as_f64().expect("JSON float"))
+            }
+        }
+        Value::String(value) => MontyObject::string(value),
+        Value::Array(values) => MontyObject::list(values.into_iter().map(python)),
+        Value::Object(values) => MontyObject::dict(
+            values
+                .into_iter()
+                .map(|(key, value)| (MontyObject::string(key), python(value))),
+        ),
+    }
+}
+
+fn parameters<'a, const N: usize>(
+    args: &'a CallArgs,
+    names: [&str; N],
+) -> Option<[ObjectRef<'a>; N]> {
+    let mut bound = [None; N];
+    for (index, value) in args.args().enumerate() {
+        *bound.get_mut(index)? = Some(value);
+    }
+    for (name, value) in args.kwargs() {
+        let name = name.as_str()?;
+        let slot = &mut bound[names.iter().position(|param| *param == name)?];
+        if slot.replace(value).is_some() {
+            return None;
+        }
+    }
+    if bound.iter().all(Option::is_some) {
+        Some(bound.map(|arg| arg.expect("all parameters are bound")))
+    } else {
+        None
+    }
+}
+
+fn type_error(message: impl Into<String>) -> ExtFunctionResult {
+    MontyException::new(ExcType::TypeError, Some(message.into())).into()
+}
+
+/// A writer that enforces the frame bound before buffering the JSON.
+struct FrameBuffer(Vec<u8>);
+
+impl Write for FrameBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if MAX_HOST_FRAME - self.0.len() < bytes.len() {
+            return Err(io::Error::other("host request exceeds 200 KiB"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The validated keyword object for a tool call.
+struct Arguments<'a>(&'a CallArgs);
+
+impl Serialize for Arguments<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut object = serializer.serialize_map(None)?;
+        for (key, value) in self.0.kwargs() {
+            let key = key
+                .as_str()
+                .ok_or_else(|| S::Error::custom("expected a keyword string"))?;
+            object.serialize_entry(key, &JsonArgument { value, depth: 0 })?;
+        }
+        object.end()
+    }
+}
+
+/// The validated list of handles a select can wait for.
+struct Handles<'a>(ObjectRef<'a>);
+
+impl Serialize for Handles<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let MontyNode::List(ids) = unstable::node(self.0) else {
+            return Err(S::Error::custom("select expects a list of handles"));
+        };
+        let mut list = serializer.serialize_seq(Some(ids.len()))?;
+        for id in ids {
+            let handle = match unstable::node(unstable::child(self.0, *id)) {
+                MontyNode::Int(value) => u64::try_from(*value).ok(),
+                MontyNode::BigInt(value) => u64::try_from(value).ok(),
+                _ => None,
+            }
+            .filter(|handle| *handle > 0)
+            .ok_or_else(|| S::Error::custom("select expects positive integer handles"))?;
+            list.serialize_element(&handle)?;
+        }
+        list.end()
+    }
+}
+
+/// Streams a strict JSON subset of Monty values without expanding shared nodes
+/// into a second tree before the output limit can be checked.
+struct JsonArgument<'a> {
+    /// The value being visited in the argument arena.
+    value: ObjectRef<'a>,
+    /// The number of surrounding containers, also bounding traversal of cycles.
+    depth: usize,
+}
+
+impl Serialize for JsonArgument<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.depth >= MAX_ARG_DEPTH {
+            return Err(S::Error::custom(
+                "tool arguments are cyclic or too deeply nested",
+            ));
+        }
+        let value = self.value;
+        let child = |id| Self {
+            value: unstable::child(value, id),
+            depth: self.depth + 1,
+        };
+        match unstable::node(value) {
+            MontyNode::None => serializer.serialize_none(),
+            MontyNode::Bool(value) => serializer.serialize_bool(*value),
+            MontyNode::Int(value) => serializer.serialize_i64(*value),
+            MontyNode::BigInt(value) => serializer.serialize_u64(
+                u64::try_from(value)
+                    .map_err(|_| S::Error::custom("tool integer is outside JSON range"))?,
+            ),
+            MontyNode::Float(value) if value.is_finite() => serializer.serialize_f64(*value),
+            MontyNode::String(value) => serializer.serialize_str(value),
+            MontyNode::List(ids) => {
+                let mut list = serializer.serialize_seq(Some(ids.len()))?;
+                for id in ids {
+                    list.serialize_element(&child(*id))?;
+                }
+                list.end()
+            }
+            MontyNode::Dict(pairs) => {
+                let mut object = serializer.serialize_map(Some(pairs.len()))?;
+                for (key, value) in pairs {
+                    let key = child(*key).value.as_str().ok_or_else(|| {
+                        S::Error::custom("tool argument dict keys must be strings")
+                    })?;
+                    object.serialize_entry(key, &child(*value))?;
+                }
+                object.end()
+            }
+            _ => Err(S::Error::custom("tool arguments must be JSON values")),
+        }
+    }
+}

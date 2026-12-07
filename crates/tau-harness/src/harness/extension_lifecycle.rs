@@ -1285,6 +1285,10 @@ impl Harness {
         {
             self.tool_routing.tool_runtime.agent_shutdown_call = None;
         }
+        self.tool_routing
+            .tool_runtime
+            .exec_inner_calls
+            .remove(call_id);
         self.clear_tool_cancellation(call_id);
         self.clear_tool_runtime_reminders(call_id);
         self.tool_routing.tool_runtime.output_lanes.remove(call_id);

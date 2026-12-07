@@ -336,6 +336,8 @@ pub(crate) enum ActivationDeclarationFamily {
 /// Source and timing metadata carried beside one generic peer publish.
 #[derive(Clone, Default)]
 pub(crate) struct PeerPublicationContext {
+    /// Private nested-tool authority carried by only this original request.
+    pub(super) exec: Option<Arc<super::codemode_routing::ExecPublication>>,
     /// Exact explicit membership handoff; absence conveys no writer authority.
     pub(super) reload: Option<Arc<super::retired_agent_storage::ReloadTicket>>,
     /// Exact expiry-origin publication; never inherited by derived events.
@@ -382,6 +384,8 @@ impl PeerPublicationContext {
 /// Inputs that survive setup until the generic publish dispatcher takes
 /// ownership.
 struct EnqueuePublishOptions {
+    /// Original VM callback; never derived from event payload fields.
+    exec: Option<Arc<super::codemode_routing::ExecPublication>>,
     /// Explicit reload ticket retained through ordinary interception.
     reload: Option<Arc<super::retired_agent_storage::ReloadTicket>>,
     /// One visible UI input awaiting this interaction's commit.
@@ -2569,6 +2573,7 @@ impl Harness {
             must_pass: _,
             sync_head_for,
         } = deferred;
+        self.reject_dropped_exec_publication(&source.peer_context);
         self.fail_passive_context_append(&event, reason);
         if let Some(pending) = source.peer_context.message_acceptance.as_deref() {
             self.finish_message_acceptance(
@@ -3304,6 +3309,30 @@ impl Harness {
         )
     }
 
+    /// Retain exact live VM intent until this independent request commits.
+    pub(super) fn enqueue_exec_publication(
+        &mut self,
+        event: Event,
+        intent: super::codemode_routing::ExecPublication,
+    ) {
+        self.enqueue_publish_inner(
+            Some(super::harness_connection_id()),
+            event,
+            EnqueuePublishOptions {
+                exec: Some(Arc::new(intent)),
+                reload: None,
+                ui_interaction: None,
+                persist: false,
+                must_pass: false,
+                sync_head_for: None,
+                admission: None,
+                prompt_acceptance: None,
+                debug_sensitivity: DebugEventSensitivity::Ordinary,
+                start_owner: None,
+            },
+        );
+    }
+
     /// Entry point for any publish call. Defers if interception is
     /// in flight; otherwise drives the publish through the
     /// interception chain and into the bus.
@@ -3319,6 +3348,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                exec: None,
                 reload: None,
                 ui_interaction: None,
                 persist,
@@ -3342,6 +3372,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             Event::SessionAgentLoaded(reload.loaded.clone()),
             EnqueuePublishOptions {
+                exec: None,
                 reload: Some(reload),
                 ui_interaction: None,
                 persist: true,
@@ -3372,6 +3403,7 @@ impl Harness {
             Some(crate::harness::harness_connection_id()),
             event,
             EnqueuePublishOptions {
+                exec: None,
                 reload: None,
                 ui_interaction: None,
                 persist,
@@ -3399,6 +3431,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                exec: None,
                 reload: None,
                 ui_interaction: None,
                 persist,
@@ -3426,6 +3459,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                exec: None,
                 reload: None,
                 ui_interaction: None,
                 persist,
@@ -3468,6 +3502,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                exec: None,
                 reload: None,
                 ui_interaction: None,
                 persist,
@@ -3495,6 +3530,7 @@ impl Harness {
             source,
             event,
             EnqueuePublishOptions {
+                exec: None,
                 reload: None,
                 ui_interaction: None,
                 persist,
@@ -3522,6 +3558,7 @@ impl Harness {
             None,
             event,
             EnqueuePublishOptions {
+                exec: None,
                 reload: None,
                 ui_interaction: Some(Box::new(owner)),
                 persist: true,
@@ -3558,6 +3595,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             event,
             EnqueuePublishOptions {
+                exec: None,
                 reload: None,
                 ui_interaction: None,
                 persist,
@@ -3594,6 +3632,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             Event::AgentMessageReceived(message),
             EnqueuePublishOptions {
+                exec: None,
                 reload: None,
                 ui_interaction: None,
                 persist: true,
@@ -3620,6 +3659,7 @@ impl Harness {
             Some(super::harness_connection_id()),
             event,
             EnqueuePublishOptions {
+                exec: None,
                 reload: None,
                 ui_interaction: None,
                 persist: true,
@@ -3648,6 +3688,7 @@ impl Harness {
         tool_cancellation_expiry: bool,
     ) {
         let EnqueuePublishOptions {
+            exec,
             reload,
             ui_interaction,
             persist,
@@ -3717,6 +3758,7 @@ impl Harness {
             PublicationReceipt::Recovered => None,
         };
         let peer_context = PeerPublicationContext {
+            exec,
             reload,
             tool_cancellation_expiry,
             received_at,
@@ -4315,6 +4357,7 @@ impl Harness {
         };
 
         let Some(event) = next_event else {
+            self.reject_dropped_exec_publication(&source.peer_context);
             if let Some(pending) = source.peer_context.message_acceptance.as_deref() {
                 self.finish_message_acceptance(
                     pending,

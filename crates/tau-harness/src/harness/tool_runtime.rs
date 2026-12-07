@@ -197,6 +197,9 @@ pub(crate) struct ToolRuntimeState {
     pub(super) pending_cancellation_observations: HashMap<ToolCallId, tau_proto::ObservationId>,
     /// Ownerless calls admitted from committed configured-peer requests.
     pub(super) peer_tool_requests: HashSet<ToolCallId>,
+    /// Ownerless extension calls whose scheduling and output belong only to
+    /// Python.
+    pub(super) exec_inner_calls: HashSet<ToolCallId>,
     /// Loaded-agent correlation for peer requests routed to internal tools.
     ///
     /// These requests do not own transcript branches, so they must remain

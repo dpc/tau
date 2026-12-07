@@ -351,6 +351,17 @@ impl Harness {
         cid: &AgentId,
         call_id: &ToolCallId,
     ) {
+        self.publish_internal_tool_cancellation_output(cid, call_id, None);
+    }
+
+    /// Settle a cooperative cancellation through the call's selected foreground
+    /// or background lane.
+    pub(crate) fn publish_internal_tool_cancellation_output(
+        &mut self,
+        cid: &AgentId,
+        call_id: &ToolCallId,
+        output: Option<String>,
+    ) {
         let tool = self
             .tool_routing
             .tool_runtime
@@ -358,7 +369,7 @@ impl Harness {
             .get(call_id)
             .expect("current call");
         let cancelled = ToolCancelled {
-            output: None,
+            output,
             captured_output: None,
             presentation: Default::default(),
             call_id: call_id.clone(),
@@ -366,6 +377,15 @@ impl Harness {
             tool_type: tool.tool_type,
             display: None,
         };
+        if self
+            .tool_routing
+            .tool_runtime
+            .tool_turn
+            .background_selected(call_id)
+        {
+            self.handle_background_tool_cancelled(harness_connection_id(), cancelled);
+            return;
+        }
         let cause = self
             .tool_routing
             .tool_runtime

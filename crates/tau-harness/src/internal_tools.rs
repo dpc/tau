@@ -1151,6 +1151,16 @@ impl<'a> InternalToolHost<'a> {
             .apply_attention_control(owner.conversation_id(), reason)
     }
 
+    /// Queue a live agent-owned snippet on its isolated VM.
+    pub(crate) fn submit_exec(
+        &mut self,
+        owner: AgentOwnedInternalToolCall,
+        args: crate::codemode::Arguments,
+    ) -> Result<(), &'static str> {
+        let io = &mut self.harness.runtime_io;
+        io.codemode.submit(io.tx.clone(), owner, args)
+    }
+
     /// Admit a trace read using only this harness's immutable session identity
     /// and policy.
     pub(crate) fn submit_trace_export(
@@ -1686,12 +1696,19 @@ impl Harness {
     /// supplied handler that claims any reserved name is excluded completely,
     /// so it cannot register other specs or observe committed events.
     pub fn install_internal_tool_handlers(&mut self, mut handlers: InternalToolHandlers) {
-        let reserved_names = [
+        let mut reserved_names = vec![
             ToolName::new(crate::trace_export::NAME),
             ToolName::new(crate::self_info_tool::SELF_INFO_TOOL_NAME),
             ToolName::new(crate::shutdown_tool::SHUTDOWN_TOOL_NAME),
         ];
+        let codemode = self.config.accepted_harness_settings.startup.codemode;
+        if codemode {
+            reserved_names.push(ToolName::new(crate::codemode::NAME));
+        }
         handlers.retain(|handler| !reserved_names.iter().any(|name| handler.handles(name)));
+        if codemode {
+            handlers.insert(0, crate::codemode::handler());
+        }
         handlers.insert(0, crate::trace_export::handler());
         handlers.insert(0, crate::shutdown_tool::handler());
         handlers.insert(0, crate::self_info_tool::handler());

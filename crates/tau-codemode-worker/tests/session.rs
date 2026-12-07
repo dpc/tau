@@ -1,5 +1,7 @@
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::io::{Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -57,4 +59,221 @@ fn print_and_result_limits_preserve_framing() {
     assert!(replies[0]["result"]["Err"].is_string());
     assert!(replies[1]["result"]["Err"].is_string());
     assert_eq!(replies[2]["result"], json!({"Ok":"17"}));
+}
+
+/// Drives a production child one frame at a time.
+struct Session {
+    /// Worker to reap even if an assertion fails.
+    child: Child,
+    /// Parent-to-worker feed and callback reply frames.
+    input: ChildStdin,
+    /// Worker-to-parent callback and outcome frames.
+    output: ChildStdout,
+}
+
+impl Session {
+    fn start() -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tau-codemode-worker"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start worker");
+        let input = child.stdin.take().expect("input pipe");
+        let output = child.stdout.take().expect("output pipe");
+        Self {
+            child,
+            input,
+            output,
+        }
+    }
+
+    fn send(&mut self, frame: &str) {
+        self.input
+            .write_all(&(frame.len() as u32).to_be_bytes())
+            .expect("frame header");
+        self.input.write_all(frame.as_bytes()).expect("frame body");
+    }
+
+    fn recv(&mut self) -> Value {
+        let mut header = [0; 4];
+        self.output.read_exact(&mut header).expect("frame header");
+        let mut body = vec![0; u32::from_be_bytes(header) as usize];
+        self.output.read_exact(&mut body).expect("frame body");
+        serde_json::from_slice(&body).expect("JSON frame")
+    }
+
+    fn exchange(&mut self, expected: Value, reply: Value) {
+        assert_eq!(self.recv(), json!({"host": expected}));
+        self.send(&reply.to_string());
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn imported_callable_and_selected_values_survive_feeds() {
+    let mut worker = Session::start();
+    worker.send("tool = import_tool('example', 'echo')");
+    worker.exchange(
+        json!({"op":"import","namespace":"example","name":"echo"}),
+        json!({"ok":null}),
+    );
+    assert!(worker.recv()["result"]["Ok"].is_string());
+
+    worker.send(
+        "handle = tool(message={'items':['hi', True, None], 'amount':1.25})\n\
+         event = select([handle])\n\
+         (event == (handle, {'text':'hello','items':[True, None]}), select([]) is None)",
+    );
+    let handle = u64::MAX;
+    worker.exchange(
+        json!({"op":"call","namespace":"example","name":"echo","arguments":{
+            "message":{"items":["hi",true,null],"amount":1.25}
+        }}),
+        json!({"ok":handle}),
+    );
+    worker.exchange(
+        json!({"op":"select","handles":[handle]}),
+        json!({"ok":[handle,{"text":"hello","items":[true,null]}]}),
+    );
+    worker.exchange(json!({"op":"select","handles":[]}), json!({"ok":null}));
+    assert_eq!(worker.recv()["result"], json!({"Ok":"(True, True)"}));
+}
+
+#[test]
+fn interrupt_resumes_python_and_host_wait_does_not_use_compute_budget() {
+    let mut worker = Session::start();
+    worker.send(
+        r#"print('before')
+try:
+    select([1])
+except KeyboardInterrupt:
+    print('caught')
+finally:
+    cleaned = True
+    print('finally')
+cleaned"#,
+    );
+    assert_eq!(worker.recv(), json!({"host":{"op":"select","handles":[1]}}));
+    // Longer than both Monty's execution limit and the outer watchdog.
+    thread::sleep(Duration::from_millis(3200));
+    worker.send(r#"{"interrupt":true}"#);
+    assert_eq!(
+        worker.recv(),
+        json!({"printed":"before\ncaught\nfinally\n","result":{"Ok":"True"}})
+    );
+    worker.send("cleaned");
+    assert_eq!(worker.recv()["result"], json!({"Ok":"True"}));
+}
+
+#[test]
+fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
+    let mut worker = Session::start();
+    worker.send("tool = import_tool('example','echo')");
+    worker.exchange(
+        json!({"op":"import","namespace":"example","name":"echo"}),
+        json!({"ok":true}),
+    );
+    worker.recv();
+    for source in [
+        "tool(1)",
+        "tool(payload={1: 'not a string key'})",
+        "tool(payload=float('nan'))",
+        "tool(payload=(1, 2))",
+        "tool(payload=b'bytes')",
+        "tool(payload='x' * 204800)",
+        "x = []\nx.append(x)\ntool(payload=x)",
+        "select([True])",
+        "unknown_tool()",
+        "open('/etc/passwd')",
+    ] {
+        worker.send(source);
+        let frame = worker.recv();
+        assert!(frame["result"]["Err"].is_string(), "{source}: {frame}");
+    }
+    worker.send("print('x' * 10000)\nselect([])\nprint('y' * 10000)");
+    worker.exchange(json!({"op":"select","handles":[]}), json!({"ok":null}));
+    let frame = worker.recv();
+    assert!(frame["result"]["Err"].is_string(), "{frame}");
+    assert_eq!(frame["printed"].as_str().expect("printed").len(), 10001);
+
+    worker.send("tool()");
+    worker.exchange(
+        json!({"op":"call","namespace":"example","name":"echo","arguments":{}}),
+        json!({"error":"admission denied"}),
+    );
+    let frame = worker.recv();
+    assert!(
+        frame["result"]["Err"]
+            .as_str()
+            .expect("error")
+            .contains("admission denied")
+    );
+    worker.send("7");
+    assert_eq!(worker.recv()["result"], json!({"Ok":"7"}));
+}
+
+#[test]
+fn repeated_resumes_share_one_feed_compute_budget() {
+    let mut worker = Session::start();
+    worker.send(
+        r#"select([])
+for step in range(100):
+    total = 0
+    for n in range(50000):
+        total += n
+    select([])
+"#,
+    );
+    worker.exchange(json!({"op":"select","handles":[]}), json!({"ok":null}));
+    loop {
+        let frame = worker.recv();
+        if frame["host"].is_null() {
+            assert!(
+                frame["result"]["Err"]
+                    .as_str()
+                    .is_some_and(|error| error.contains("feed time limit exceeded")),
+                "{frame}"
+            );
+            break;
+        }
+        assert_eq!(frame, json!({"host":{"op":"select","handles":[]}}));
+        worker.send(r#"{"ok":null}"#);
+    }
+    worker.send("17");
+    assert_eq!(worker.recv()["result"], json!({"Ok":"17"}));
+}
+
+#[test]
+fn oversize_host_reply_retires_worker_without_waiting_for_body() {
+    let mut worker = Session::start();
+    worker.send("select([1])");
+    assert_eq!(worker.recv(), json!({"host":{"op":"select","handles":[1]}}));
+    worker
+        .input
+        .write_all(&(200 * 1024 + 1_u32).to_be_bytes())
+        .expect("reply header");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = worker.child.try_wait().expect("wait for worker") {
+            assert!(!status.success());
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "worker waited for the oversize body"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut leftover = Vec::new();
+    worker
+        .output
+        .read_to_end(&mut leftover)
+        .expect("read stdout");
+    assert!(leftover.is_empty());
 }

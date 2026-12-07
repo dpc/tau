@@ -2745,6 +2745,11 @@ impl Harness {
         if let Event::ProviderToolResult(result) = event {
             self.apply_committed_agent_shutdown(result);
         }
+        let vm_owned = self
+            .tool_routing
+            .tool_runtime
+            .exec_inner_calls
+            .contains(call_id);
         let runtime_only_cid = self.take_post_commit_runtime_only_tool_cid(call_id);
         self.retire_skill_tool(call_id);
         if append_outcome.is_some() {
@@ -2824,6 +2829,16 @@ impl Harness {
                 return;
             }
             _ => {}
+        }
+        if vm_owned {
+            // Runtime-only reports retain normal terminal and UI facts, but
+            // never become a wait receipt, loop signature, or model
+            // continuation.
+            if self.is_running_tool_call(call_id) {
+                self.finish_harness_owned_tool_tracking(call_id);
+            }
+            self.release_disconnect_terminal_batch_after_commit(call_id, None);
+            return;
         }
         let Some(append_outcome) = append_outcome else {
             let disconnect_batch_pending = self
@@ -3317,6 +3332,9 @@ impl Harness {
             self.commit_tool_cancellation_schedule(schedule);
         }
         if let Event::ToolCancelRequest(cancel) = event {
+            if let Some(owner) = self.runtime_io.codemode.cancel(&cancel.target_call_id) {
+                self.settle_exec(owner, Ok(String::new()), true);
+            }
             if !tool_cancellation_expiry {
                 self.cancel_tool_image_admission(&cancel.target_call_id);
             }

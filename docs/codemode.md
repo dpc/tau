@@ -1,0 +1,31 @@
+# Restricted Python tool (`exec`)
+
+To register the built-in `exec` tool, set `codemode: true` in the harness settings before startup. The default leaves the `exec` name available to extensions. Enable `exec` for a role with `enable_tools: [exec]`. With Rust 1.98 or newer, run `cargo build --release -p dpc-tau-codemode-worker --features monty-worker` and install `tau-codemode-worker` next to the harness executable. In production, the harness uses that sibling. It does not take a command from Python or search the agent workdir or `PATH`.
+
+`exec(code, vm_id="main")` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
+
+Globals, handles and queued snippets exist only in live runtime state. Replay reconstructs neither VMs nor side effects. If a worker fails hard, the harness retires its VM and fails the snippets queued for it. A later call can create a fresh VM.
+
+```python
+lookup = import_tool('functions', 'lookup')  # public name of an enabled extension function
+h = lookup(query='item')
+while True:
+    pair = select([h])
+    if pair is None:
+        break
+    _, event = pair
+    if 'result' in event:
+        print(event['result'])
+```
+
+The harness checks the running snippet's prompt permissions when it imports a tool and again when it calls one. This initial version supports ordinary extension function tools with structured progress and a final JSON-compatible value. It does not support harness-internal tools (including `exec`), custom tools, provider-native tools, image results or ordered text streams. External-message registration and forwarding are not yet available.
+
+The harness applies its usual invocation policy to each extension function call, and the function reports against its own exact route. For explicit tool output, `result` contains the producer's machine data, or its body text if there is no machine data. The 64 KiB limit applies to the entire producer envelope in compact JSON, before projection. It applies even if `result` takes only a small machine-data field from the envelope. Ordinary results retain their JSON shape. Other events carry `update`, `error` (with optional `details`), or `cancelled`. The harness and authorized observers can see inner reports. Those reports produce no model tool responses or wait receipts.
+
+Calling a tool returns a VM-local handle. Only `select` waits for progress: it consumes the oldest pending event among the listed handles, waits if there is no pending event and any selected source is still live, or returns `None` when all are drained. If you leave a handle out of `select`, the VM drops that source's unread events and any that arrive during the wait. The tool keeps running, and events can buffer again while Python computes.
+
+When a snippet finishes, the VM keeps pending events if another snippet is already queued on that VM, so the next snippet can select them. With no queued successor, the VM drops all unread events and keeps only globals and live handles. Future snippets can still receive future output.
+
+Cancel skips a queued snippet or raises `KeyboardInterrupt` at every `select` in the active snippet. Pure computation runs within its limits rather than stopping as soon as you cancel. A canceled snippet can run cleanup in `finally`.
+
+Limits are 4 VMs per agent, 16 per session, 8 queued snippets per VM, and 32 KiB per snippet. Each VM retains up to 16 sources, 128 event entries and 64 KiB of compact JSON event payloads including reserved overflow markers. The session permits at most 256 outstanding nested calls. Exceeding a source or VM admission limit fails that call. Event overflow drops only the offending source's pending output, provides one selectable `{"error":"event buffer overflow"}`, then exhausts the handle; the tool keeps running. The worker has a 32 MiB interpreter memory target, a 36 MiB hard allocator limit, 250 ms of interpreter execution time per feed, and a three-second watchdog covering active feed work outside checkpoints. A host wait does not consume this compute budget. Captured output and the rendered outcome are each limited to 16 KiB.

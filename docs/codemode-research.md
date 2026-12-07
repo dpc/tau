@@ -1,6 +1,6 @@
 # Codemode research: persistent Python VMs and explicit event selection
 
-**Status: proposal, not implemented.** An optional outer `exec` tool lets an
+**Status: design specification.** See [the opt-in pilot](codemode.md) for the implemented subset and resource limits. An optional outer `exec` tool lets an
 agent run restricted Python in Monty. Python can start authorized Tau tools,
 process their structured output, and decide what the model needs to see.
 
