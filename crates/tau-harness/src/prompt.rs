@@ -1512,6 +1512,7 @@ pub(crate) fn active_prompt_context_contains_payload_envelope_provenance_project
                     && matches!(
                         kind,
                         tau_proto::AgentMessageKind::Message
+                            | tau_proto::AgentMessageKind::RouteAssignment(_)
                             | tau_proto::AgentMessageKind::WatchResponse
                             | tau_proto::AgentMessageKind::WatchPrompt
                     );
@@ -1583,6 +1584,7 @@ pub(crate) fn agent_message_is_provider_visible(entry: &AgentEntry) -> bool {
     }
     match kind {
         tau_proto::AgentMessageKind::Message
+        | tau_proto::AgentMessageKind::RouteAssignment(_)
         | tau_proto::AgentMessageKind::WatchResponse
         | tau_proto::AgentMessageKind::WatchPrompt => true,
         tau_proto::AgentMessageKind::WatchProviderStatus => watch_provider_status
@@ -1904,7 +1906,8 @@ fn assemble_prompt_context_window(
                 delivery_delay: _,
                 received_at: _,
             } => match kind {
-                tau_proto::AgentMessageKind::Message => {
+                tau_proto::AgentMessageKind::Message
+                | tau_proto::AgentMessageKind::RouteAssignment(_) => {
                     if *direction == tau_core::AgentMessageDirection::Outbound {
                         // The original tool call/result already records the
                         // sender turn. Replaying this

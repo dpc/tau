@@ -333,6 +333,7 @@ impl Transcript<'_> {
             let label = match kind {
                 tau_proto::AgentMessageKind::Message if cli_origin.is_some() => "cli-message",
                 tau_proto::AgentMessageKind::Message => "message",
+                tau_proto::AgentMessageKind::RouteAssignment(_) => "route-assignment",
                 tau_proto::AgentMessageKind::WatchResponse => "watch-response",
                 tau_proto::AgentMessageKind::WatchPrompt => "watch-prompt",
                 tau_proto::AgentMessageKind::WatchProviderStatus => "provider-status",

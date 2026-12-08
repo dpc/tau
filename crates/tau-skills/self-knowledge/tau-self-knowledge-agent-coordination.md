@@ -40,7 +40,10 @@ survive shutdown/unload; rewatch after reload.
   your authenticated session and agent. It defaults to B's loaded main, and the choice must be
   within your local capability. Use `&B/@bob` to require that B's choice match
   bob. The `&` and `@` are independently optional in this form.
-- On A, `route {"operation":"assign","source":"&B/@bob","target":"alice"}` delegates the main's capability on the B/bob lane to A/alice. B's main chooses B's recipient. Each session's worker review remains independent.
+- On A, `route {"operation":"assign","source":"&B/@bob","target":"alice","purpose":"Discuss the build failure with Bob"}` delegates the main's capability on the B/bob lane to A/alice. B's main chooses B's recipient. Each session's worker review remains independent.
+  Supply a `purpose` for every assignment. The worker receives the source and
+  purpose in a pull-only notice. If delivery fails, use `route notify` with the
+  assignment generation to retry only the notice.
 
 - A plain agent ID addresses an agent in the current session.
 

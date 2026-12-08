@@ -15,7 +15,7 @@ pub(super) struct Slot {
     /// Last adapter-confirmed revision.
     revision: u64,
     /// Current acknowledged delegation.
-    pub(super) binding: Option<HandoffBinding>,
+    pub(super) binding: Option<(HandoffBinding, RoutePurpose)>,
 }
 impl Slot {
     pub(super) fn involves(&self, id: &AgentId) -> bool {
@@ -23,11 +23,13 @@ impl Slot {
             || self
                 .binding
                 .as_ref()
-                .is_some_and(|b| &b.target.member.agent == id)
+                .is_some_and(|(b, _)| &b.target.member.agent == id)
     }
 }
 
 pub(super) struct Pending {
+    /// Local explanation kept off the native control wire.
+    purpose: Option<RoutePurpose>,
     /// Maximum time to wait for a local compare-and-transfer confirmation.
     deadline: Instant,
     /// Authenticated provider required for completion.
@@ -79,7 +81,7 @@ impl Harness {
             .flat_map(move |(source, cat)| {
                 let endpoint = endpoint.clone();
                 cat.handoffs.values().filter_map(move |s| {
-                    let b = s.binding.as_ref()?;
+                    let (b, _) = s.binding.as_ref()?;
                     (Some(&b.target) == endpoint.as_ref()
                         && self.handoff_authorized(source, &b.slot, &b.issuer)
                         && self.tool_identity_is_authorized(
@@ -284,6 +286,7 @@ impl Harness {
         source: Option<&str>,
         target: Option<&str>,
         generation: Option<&str>,
+        purpose: Option<&RoutePurpose>,
     ) -> Option<Result<(), &'static str>> {
         let (conn, slot) =
             self.extensions
@@ -298,7 +301,7 @@ impl Harness {
                         ("clear", None, None, Some(g)) => cat.handoffs.values().find(|s| {
                             s.binding
                                 .as_ref()
-                                .is_some_and(|b| b.generation.to_string() == g)
+                                .is_some_and(|(b, _)| b.generation.to_string() == g)
                         }),
                         _ => None,
                     }?;
@@ -328,7 +331,7 @@ impl Harness {
                         generation: ObservationId::random(),
                     }
                 }
-                (None, Some(b)) => b.clone(),
+                (None, Some((b, _))) => b.clone(),
                 _ => return Err("native slot already assigned"),
             };
             let invoke = HandoffInvoke {
@@ -352,6 +355,7 @@ impl Harness {
             self.extensions.channel_routes.transfers.insert(
                 invoke.attempt,
                 Pending {
+                    purpose: purpose.cloned(),
                     deadline: Instant::now() + Duration::from_secs(30),
                     source: conn,
                     invoke,
@@ -407,14 +411,16 @@ impl Harness {
                     .checked_add(1)
                     .expect("adapter confirmed a revision increment");
                 b.revision = s.revision;
-                s.binding = (!p.invoke.reclaim).then(|| b.clone());
-                Ok(if p.invoke.reclaim {
-                    CborValue::Text("cleared".into())
-                } else {
-                    tau_proto::json_to_cbor(
-                        &serde_json::json!({"source":b.slot.resource.locator.as_str(),"target":b.target.member.agent,"generation":b.generation,"worker":b.selector()}),
-                    )
-                })
+                s.binding = p.purpose.map(|purpose| (b.clone(), purpose));
+                if let Some((b, purpose)) = &s.binding {
+                    let forwarding = Forwarding::native(b, purpose);
+                    self.notify_route_worker(
+                        forwarding,
+                        (p.call, p.visible, tau_proto::ToolType::Function),
+                    );
+                    return Ok(());
+                }
+                Ok(CborValue::Text("cleared".into()))
             }
             (None, _) => {
                 Err("native control no longer current; inspect slot, do not replay".into())

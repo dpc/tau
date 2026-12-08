@@ -11,7 +11,7 @@ mod outbound;
 mod reconcile;
 mod rpc;
 mod scope;
-pub use assignment::{RouteAssignment, RouteMember, SessionChannelRouteChanged};
+pub use assignment::{RouteAssignment, RouteMember, RoutePurpose, SessionChannelRouteChanged};
 pub use fact::*;
 pub use handoff::*;
 pub use locator::{RouteLocator, RouteSegment};

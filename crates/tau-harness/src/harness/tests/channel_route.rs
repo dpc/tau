@@ -43,7 +43,7 @@ fn rpc(
         })
         .expect("correlated private outcome")
 }
-fn control(h: &mut Harness, caller: &AgentId, args: serde_json::Value) -> ToolCallId {
+pub(super) fn control(h: &mut Harness, caller: &AgentId, args: serde_json::Value) -> ToolCallId {
     let call = AgentToolCall {
         call_ref: None,
         id: tau_proto::ObservationId::random().to_string().into(),
@@ -175,6 +175,137 @@ fn publish_receipt(
         .expect("acceptance response")
 }
 
+pub(super) fn assert_worker_receipt(
+    h: &Harness,
+    worker: &AgentId,
+    main: &AgentId,
+    generation: tau_proto::ObservationId,
+    source: &str,
+) {
+    let tree = h
+        .session_runtime
+        .agent_store
+        .agent(worker.as_str())
+        .expect("loaded worker");
+    assert!(tree.has_route_notice(generation));
+    let history = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(worker.as_str())
+        .expect("worker records");
+    let receipts = history
+        .iter()
+        .filter_map(|r| match &r.event {
+            Event::AgentMessageReceived(m)
+                if m.kind == tau_proto::AgentMessageKind::RouteAssignment(generation) =>
+            {
+                Some(m)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(receipts.len(), 1);
+    let m = receipts[0];
+    assert_eq!((&m.sender_id, &m.recipient_id), (main, worker));
+    assert_eq!(m.delivery_delay, Some(Duration::MAX));
+    assert!(m.message.body().contains(source));
+    assert!(m.message.body().contains("Triage incoming reports"));
+}
+
+/// Retrying a dropped notice preserves the committed assignment generation.
+#[test]
+fn retry_worker_notice_after_assignment_and_restart() {
+    let dir = TempDir::new().expect("state directory");
+    let mut h = quiet_provider_harness(dir.path()).expect("launch");
+    configure_main_role(&mut h, "engineer");
+    let main = h
+        .ensure_main_agent()
+        .expect("main creation")
+        .expect("available main");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let sink = connect(&mut h);
+    let channel = resource(&main, &["infra"], RouteLifetime::Stable);
+    assert_eq!(
+        rpc(
+            &mut h,
+            &sink,
+            ChannelRouteOperation::Advertise {
+                resource: channel.clone()
+            }
+        ),
+        ChannelRouteOutcome::Updated
+    );
+    let observer = connect_ready_configured_extension(
+        &mut h,
+        "route-observer",
+        "route-observer",
+        tau_proto::ClientKind::Tool,
+    );
+    h.handle_extension_event(
+        "route-observer",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_MESSAGE_RECEIVED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("interceptor operation");
+    let call = control(
+        &mut h,
+        &main,
+        serde_json::json!({"operation":"assign","source":channel.locator,"target":worker,"purpose":"Triage incoming reports"}),
+    );
+    assert!(matches!(
+        intercepted_payload(&observer).0,
+        Event::AgentMessageReceived(_)
+    ));
+    h.handle_extension_event(
+        "route-observer",
+        TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply {
+            action: InterceptAction::Drop,
+        })),
+    )
+    .expect("interceptor operation");
+    let ChannelRouteOutcome::Assigned { generation, .. } = rpc(
+        &mut h,
+        &sink,
+        ChannelRouteOperation::SelectFresh {
+            resource: channel.clone(),
+        },
+    ) else {
+        panic!("assignment survived receipt drop")
+    };
+    assert!(
+        !h.session_runtime
+            .agent_store
+            .agent(worker.as_str())
+            .expect("loaded worker")
+            .has_route_notice(generation)
+    );
+    assert!(
+        !h.tool_routing
+            .tool_runtime
+            .pending_tools
+            .contains_key(&call)
+    );
+    h.shutdown().expect("shutdown");
+    drop(h);
+    let mut h =
+        quiet_provider_harness_with_start_reason(dir.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume session");
+    for _ in 0..2 {
+        control(
+            &mut h,
+            &main,
+            serde_json::json!({"operation":"notify","generation":generation}),
+        );
+    }
+    assert_worker_receipt(&h, &worker, &main, generation, channel.locator.as_str());
+    h.shutdown().expect("shutdown");
+}
+
 #[test]
 fn channel_route_assign_select_restart_and_clear_do_not_replay_effects() {
     let dir = TempDir::new().expect("dir");
@@ -197,7 +328,7 @@ fn channel_route_assign_select_restart_and_clear_do_not_replay_effects() {
         control(
             h,
             actor,
-            serde_json::json!({"operation":"assign","source":r.locator,"target":worker}),
+            serde_json::json!({"operation":"assign","purpose":"Triage incoming reports","source":r.locator,"target":worker}),
         )
     };
     let select = |h: &mut Harness, sink: &_, r: &RouteResource| {
@@ -225,12 +356,33 @@ fn channel_route_assign_select_restart_and_clear_do_not_replay_effects() {
             select(&mut h, &sink, r),
             ChannelRouteOutcome::Ordinary { .. }
         ));
+        for purpose in [None, Some("   ")] {
+            let mut args =
+                serde_json::json!({"operation":"assign", "target":worker,"source":r.locator});
+            if let Some(text) = purpose {
+                args["purpose"] = text.into();
+            }
+            control(&mut h, &main, args);
+            assert!(matches!(
+                select(&mut h, &sink, r),
+                ChannelRouteOutcome::Ordinary { .. }
+            ));
+        }
         assign(&mut h, r, &main);
         let out = select(&mut h, &sink, r);
         assert!(
             matches!(&out,ChannelRouteOutcome::Assigned{issuer,target,..} if issuer.member.agent == main && target.member.agent == worker),
             "{out:?}"
         );
+        let ChannelRouteOutcome::Assigned { generation, .. } = out else {
+            unreachable!()
+        };
+        control(
+            &mut h,
+            &main,
+            serde_json::json!({"operation":"notify", "generation":generation}),
+        );
+        assert_worker_receipt(&h, &worker, &main, generation, r.locator.as_str());
     }
     let ChannelRouteOutcome::Assigned {
         generation,

@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io as path_std_io;
 use std::num::NonZeroU64;
+use std::time::Duration;
 
 #[cfg(test)]
 thread_local! {
@@ -3037,6 +3038,16 @@ impl AgentTree {
         })
     }
 
+    /// Whether the worker has received this assignment, including inputs not
+    /// yet materialized on a provider branch. A retry never repeats the
+    /// assignment.
+    pub fn has_route_notice(&self, generation: tau_proto::ObservationId) -> bool {
+        self.all_entries()
+            .chain(self.pending_context_inputs.iter().filter_map(|p| p.entry.context()))
+            .chain(self.pending_inference_inputs.iter().map(|p| p.entry.as_ref()))
+            .any(|e| matches!(e, AgentEntry::AgentMessage { kind: AgentMessageKind::RouteAssignment(g), direction: AgentMessageDirection::Inbound, .. } if *g == generation))
+    }
+
     /// Whether a retained linked worker receipt already records this release.
     #[must_use]
     pub fn has_peer_review_receipt(&self, source: &tau_proto::PeerMessageReviewReference) -> bool {
@@ -5574,13 +5585,18 @@ impl AgentTree {
                         && matches!(&message.recipient,
                             AgentMessageRecipient::ExternalAgent { agent_id, .. } if agent_id != worker)
                 });
-                Some(if notice_valid && review_valid {
-                    Ok(())
-                } else {
-                    Err(AgentEventValidationError::new(
-                        "sender notice requires an ordinary external agent message",
-                    ))
-                })
+                Some(
+                    if notice_valid
+                        && review_valid
+                        && !matches!(message.kind, AgentMessageKind::RouteAssignment(_))
+                    {
+                        Ok(())
+                    } else {
+                        Err(AgentEventValidationError::new(
+                            "sender notice requires an ordinary external agent message",
+                        ))
+                    },
+                )
             }
             Event::AgentMessageReceived(message)
                 if self
@@ -5635,34 +5651,44 @@ impl AgentTree {
                             }
                         }
                 });
-                Some(if !review_valid {
-                    Err(AgentEventValidationError::new(
-                        "peer review requires a distinct main/worker ordinary peer message and a new receipt",
-                    ))
-                } else if !payload_matches_kind {
-                    Err(AgentEventValidationError::new(
-                        "watch payload must be present exactly for its matching watch message kind",
-                    ))
-                } else if message.cli_origin.is_some()
-                    && (message.kind != AgentMessageKind::Message
-                        || message.sender_session_id.is_some()
-                        || message.sender_notice.is_some()
-                        || message.recipient_notice.is_some())
-                {
-                    Err(AgentEventValidationError::new(
-                        "CLI origin requires an ordinary local message without peer notices",
-                    ))
-                } else if !lifecycle_body_valid {
-                    Err(AgentEventValidationError::new(
-                        "watch lifecycle messages must be content-free",
-                    ))
-                } else if !notices_valid {
-                    Err(AgentEventValidationError::new(
-                        "inter-session notices require an ordinary external message",
-                    ))
-                } else {
-                    Ok(())
-                })
+                Some(
+                    if matches!(message.kind, AgentMessageKind::RouteAssignment(_))
+                        && (message.sender_session_id.is_some()
+                            || message.delivery_delay != Some(Duration::MAX)
+                            || message.sender_id == message.recipient_id)
+                    {
+                        Err(AgentEventValidationError::new(
+                            "assignment receipt must be local and pull-only",
+                        ))
+                    } else if !review_valid {
+                        Err(AgentEventValidationError::new(
+                            "peer review requires a distinct main/worker ordinary peer message and a new receipt",
+                        ))
+                    } else if !payload_matches_kind {
+                        Err(AgentEventValidationError::new(
+                            "watch payload must be present exactly for its matching watch message kind",
+                        ))
+                    } else if message.cli_origin.is_some()
+                        && (message.kind != AgentMessageKind::Message
+                            || message.sender_session_id.is_some()
+                            || message.sender_notice.is_some()
+                            || message.recipient_notice.is_some())
+                    {
+                        Err(AgentEventValidationError::new(
+                            "CLI origin requires an ordinary local message without peer notices",
+                        ))
+                    } else if !lifecycle_body_valid {
+                        Err(AgentEventValidationError::new(
+                            "watch lifecycle messages must be content-free",
+                        ))
+                    } else if !notices_valid {
+                        Err(AgentEventValidationError::new(
+                            "inter-session notices require an ordinary external message",
+                        ))
+                    } else {
+                        Ok(())
+                    },
+                )
             }
             _ => None,
         }

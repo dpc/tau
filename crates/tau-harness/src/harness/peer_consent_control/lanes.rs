@@ -1,10 +1,11 @@
 //! The local main assigns an authenticated remote sender. It has no tool for
 //! changing the other side's recipient.
 
-use tau_proto::channel_route::RouteAssignment;
+use tau_proto::channel_route::{RouteAssignment, RoutePurpose};
 use tau_proto::peer_lane::PeerLane;
 
 use super::*;
+use crate::harness::channel_route::Forwarding;
 
 impl Harness {
     /// Handle only explicit peer sources and previously issued lane
@@ -14,6 +15,7 @@ impl Harness {
         caller: &AgentId,
         call: &AgentToolCall,
         name: &ToolName,
+        purpose: Option<&RoutePurpose>,
     ) -> Option<Result<Option<CborValue>, &'static str>> {
         let args = &call.arguments;
         let operation = tau_proto::cbor_text_field(args, "operation")?;
@@ -61,7 +63,12 @@ impl Harness {
                     let (target, load) = self.peer_member(&target).ok_or("worker unavailable")?;
                     self.query_peer_control(
                         controller(peer),
-                        Operation::Assign(actor, target, load),
+                        Operation::Assign(
+                            actor,
+                            target,
+                            load,
+                            purpose.expect("validated assign").clone(),
+                        ),
                     )?;
                 }
                 ("clear", None, None, Some(_), Some(lane)) => {
@@ -77,14 +84,6 @@ impl Harness {
         })())
     }
 
-    /// Add peer rules to the existing route catalog without exposing a send
-    /// capability.
-    pub(in crate::harness) fn peer_lane_rows(
-        &self,
-    ) -> impl Iterator<Item = serde_json::Value> + '_ {
-        self.peer_lanes().iter().map(row)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_peer_lane(
         &self,
@@ -95,6 +94,7 @@ impl Harness {
         source: AgentId,
         target: RouteMember,
         load: u64,
+        purpose: RoutePurpose,
     ) -> Result<LookupOutcome, &'static str> {
         let (local, remote) = local
             .zip(remote)
@@ -113,6 +113,7 @@ impl Harness {
             remote_grant: remote.local.generation,
             source,
             assignment: RouteAssignment {
+                purpose: Some(purpose),
                 issuer: p.owner.member.clone(),
                 target,
                 generation: tau_proto::ObservationId::random(),
@@ -169,7 +170,8 @@ impl Harness {
         };
         let result = match change {
             SessionPeerLaneChanged::Assign(l) if admitted && self.peer_lanes().contains(l) => {
-                Ok(tau_proto::json_to_cbor(&row(l)))
+                self.notify_route_worker(Forwarding::peer(l), p.call);
+                return;
             }
             SessionPeerLaneChanged::Clear(l) if admitted && !self.peer_lanes().contains(l) => {
                 Ok(CborValue::Text("cleared".into()))
@@ -178,8 +180,4 @@ impl Harness {
         };
         self.resolve_peer_control(p, result);
     }
-}
-
-fn row(l: &PeerLane) -> serde_json::Value {
-    serde_json::json!({"source":format!("&{}/@{}",l.peer,l.source.agent),"target":l.assignment.target.agent,"generation":l.assignment.generation})
 }

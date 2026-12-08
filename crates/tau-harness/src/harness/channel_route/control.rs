@@ -23,19 +23,14 @@ pub(super) struct PendingMutation {
 impl Harness {
     fn list_channel_routes(&self) -> CborValue {
         let mut resources = Vec::new();
-        let mut assignments = self
-            .stable_routes()
-            .iter()
-            .filter_map(|r| Some(rule_row(&r.locator, r.assignment.as_ref()?)))
-            .collect::<Vec<_>>();
-        assignments.extend(self.peer_lane_rows());
+        let mut assignments = self.forwardings().map(|f| f.row()).collect::<Vec<_>>();
         for cat in self.extensions.channel_routes.catalogs.values() {
-            resources.extend(cat.handoffs.keys().map(|r| r.as_str()));
-            assignments.extend(cat.handoffs.values().filter_map(|s| s.binding.as_ref().map(|b|
-                serde_json::json!({"source":b.slot.resource.locator.as_str(),"target":b.target.member.agent,"generation":b.generation,"worker":b.selector()})
-            )));
-            resources.extend(cat.resources.keys().map(|r| r.as_str()));
-            assignments.extend(cat.live.values().map(|(loc, a)| rule_row(loc, a)));
+            resources.extend(
+                cat.handoffs
+                    .keys()
+                    .chain(cat.resources.keys())
+                    .map(RouteLocator::as_str),
+            );
         }
         resources.sort_unstable();
         assignments.sort_by_key(|r| r.to_string());
@@ -79,9 +74,14 @@ impl Harness {
         call: &AgentToolCall,
         visible: ToolName,
     ) -> Result<Option<CborValue>, &'static str> {
-        if let Some(result) = self.peer_route_control(caller, call, &visible) {
-            return result;
-        }
+        let args = &call.arguments;
+        let op = tau_proto::cbor_text_field(args, "operation").ok_or("operation required")?;
+        let purpose = match (op.as_str(), tau_proto::cbor_field(args, "purpose")) {
+            ("assign", Some(CborValue::Text(text))) => Some(RoutePurpose::try_from(text.clone())?),
+            ("assign", _) => return Err("route assignment requires a purpose"),
+            (_, Some(_)) => return Err("only route assignment takes a purpose"),
+            (_, None) => None,
+        };
         self.extensions
             .channel_routes
             .bind(self.session_runtime.current_session_generation);
@@ -94,13 +94,30 @@ impl Harness {
             return Err("only the current canonical main can manage routes");
         }
         let owner = self.route_endpoint(caller).ok_or("caller is unavailable")?;
-        let args = &call.arguments;
-        let op = tau_proto::cbor_text_field(args, "operation").ok_or("operation required")?;
         let source = tau_proto::cbor_text_field(args, "source");
         let target = tau_proto::cbor_text_field(args, "target");
         let generation = tau_proto::cbor_text_field(args, "generation");
+        if op == "notify" && source.is_none() && target.is_none() {
+            let id = generation
+                .as_deref()
+                .ok_or("assignment generation required")?;
+            let f = self
+                .forwardings()
+                .find(|f| {
+                    f.assignment.generation.to_string() == id && f.assignment.issuer == owner.member
+                })
+                .ok_or("original assignment unavailable")?;
+            if f.assignment.purpose.is_none() {
+                return Err("this assignment has no recorded purpose or pending notice");
+            }
+            self.notify_route_worker(f, (call.id.clone(), visible, call.tool_type));
+            return Ok(None);
+        }
         if op == "list" && source.is_none() && target.is_none() && generation.is_none() {
             return Ok(Some(self.list_channel_routes()));
+        }
+        if let Some(result) = self.peer_route_control(caller, call, &visible, purpose.as_ref()) {
+            return result;
         }
         if let Some(result) = self.try_handoff_control(
             &owner,
@@ -110,6 +127,7 @@ impl Harness {
             source.as_deref(),
             target.as_deref(),
             generation.as_deref(),
+            purpose.as_ref(),
         ) {
             return result.map(|()| None);
         }
@@ -139,6 +157,7 @@ impl Harness {
                     .filter(|e| e.member != owner.member)
                     .ok_or("exact worker is unavailable")?;
                 let assignment = RouteAssignment {
+                    purpose: Some(purpose.expect("validated assign")),
                     issuer: owner.member.clone(),
                     target: endpoint.member.clone(),
                     generation: tau_proto::ObservationId::random(),
@@ -154,10 +173,11 @@ impl Harness {
                         resource.scope.clone(),
                         (locator.clone(), assignment.clone()),
                     );
-                    return Ok(Some(tau_proto::json_to_cbor(&rule_row(
-                        &locator,
-                        &assignment,
-                    ))));
+                    self.notify_route_worker(
+                        Forwarding::new(&locator, &assignment),
+                        (call.id.clone(), visible, call.tool_type),
+                    );
+                    return Ok(None);
                 }
                 let change = SessionChannelRouteChanged {
                     session_id: self.session_runtime.current_session_id.clone(),
@@ -196,7 +216,11 @@ impl Harness {
                 change.assignment = None;
                 (change, None, None)
             }
-            _ => return Err("use list, assign(source,target), or clear(generation)"),
+            _ => {
+                return Err(
+                    "use list, assign(source,target,purpose), clear(generation), or notify(generation)",
+                );
+            }
         };
         self.extensions.channel_routes.pending = Some(PendingMutation {
             generation: self.session_runtime.current_session_generation,
@@ -273,12 +297,11 @@ impl Harness {
             .and_then(|r| r.assignment.as_ref());
         let (call, visible, ty) = pending.call;
         if admitted && actual == change.assignment.as_ref() {
-            let value = change
-                .assignment
-                .as_ref()
-                .map_or(CborValue::Text("cleared".into()), |a| {
-                    tau_proto::json_to_cbor(&rule_row(&change.locator, a))
-                });
+            if let Some(a) = &change.assignment {
+                self.notify_route_worker(Forwarding::new(&change.locator, a), (call, visible, ty));
+                return;
+            }
+            let value = CborValue::Text("cleared".into());
             self.finish_harness_owned_tool_with_cbor_result(
                 &pending.owner.member.agent,
                 call,
@@ -298,8 +321,4 @@ impl Harness {
             );
         }
     }
-}
-
-fn rule_row(locator: &RouteLocator, a: &RouteAssignment) -> serde_json::Value {
-    serde_json::json!({"source":locator.as_str(),"target":a.target.agent,"generation":a.generation})
 }

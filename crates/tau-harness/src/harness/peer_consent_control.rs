@@ -54,7 +54,12 @@ pub(super) enum Operation {
     Accept,
     Inspect,
     /// Resolve one remote sender before authorizing a specific local worker.
-    Assign(AgentId, RouteMember, u64),
+    Assign(
+        AgentId,
+        RouteMember,
+        u64,
+        tau_proto::channel_route::RoutePurpose,
+    ),
 }
 
 enum LookupOutcome {
@@ -298,7 +303,7 @@ impl Harness {
         let remote_consent = snapshot
             .consent
             .filter(|c| c.local.owner == remote && c.local.peer == owner);
-        if let Operation::Assign(source, target, load) = operation {
+        if let Operation::Assign(source, target, load, purpose) = operation {
             return self.plan_peer_lane(
                 p,
                 previous,
@@ -307,6 +312,7 @@ impl Harness {
                 source,
                 target,
                 load,
+                purpose,
             );
         }
         if operation == Operation::Inspect {

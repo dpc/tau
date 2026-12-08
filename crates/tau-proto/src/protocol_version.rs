@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether a subscriber understands pull-only worker assignment receipts.
+    pub const fn supports_route_notices(self) -> bool {
+        self.major == 29 && self.minor >= 21
+    }
+
     /// Whether admitted peers can submit a bare message between their live
     /// mains.
     pub const fn supports_direct_peer_messages(self) -> bool {

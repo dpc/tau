@@ -2054,6 +2054,7 @@ fn representative_events() -> Vec<Event> {
                     creation: ObservationId::from_bytes([3; 16]),
                 },
                 assignment: crate::channel_route::RouteAssignment {
+                    purpose: None,
                     issuer: crate::channel_route::RouteMember {
                         agent: agent_id("main"),
                         creation: ObservationId::from_bytes([4; 16]),

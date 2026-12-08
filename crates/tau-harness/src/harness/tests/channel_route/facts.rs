@@ -69,7 +69,7 @@ fn directed_edits_follow_the_committed_base_until_retirement() {
     control(
         &mut h,
         &main,
-        serde_json::json!({"operation":"assign","source":resource.locator,"target":worker}),
+        serde_json::json!({"operation":"assign","purpose":"Triage incoming reports","source":resource.locator,"target":worker}),
     );
     let ChannelRouteOutcome::Reconciled {
         endpoint,
@@ -249,7 +249,7 @@ fn directed_edits_recheck_original_runtimes_after_interception() {
         control(
             &mut h,
             &main,
-            serde_json::json!({"operation":"assign","source":resource.locator,"target":worker}),
+            serde_json::json!({"operation":"assign","purpose":"Triage incoming reports","source":resource.locator,"target":worker}),
         );
         let id = tau_proto::MessageFactId::new("observed");
         let ChannelRouteOutcome::Reconciled {

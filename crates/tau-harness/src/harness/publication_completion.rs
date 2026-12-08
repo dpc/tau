@@ -2276,6 +2276,7 @@ impl Harness {
             return true;
         };
         let completion_live = match &pending.completion {
+            PendingPeerReceiveCompletion::RouteNotice(n) => n.recipient_is_current(self),
             PendingPeerReceiveCompletion::ReviewNotice { source, call_id } => {
                 self.review_continuation_is_live(source)
                     && self.review_tool_matches(source, call_id)
@@ -2455,6 +2456,9 @@ impl Harness {
             return;
         }
         match pending.completion {
+            PendingPeerReceiveCompletion::RouteNotice(n) => {
+                self.finish_route_notice(*n, Some(error));
+            }
             PendingPeerReceiveCompletion::ReviewNotice { source, call_id } => {
                 if self.review_tool_matches(&source, &call_id)
                     && self.review_notice_matches(&source, &pending.expected_receive.message_id)
@@ -2555,6 +2559,9 @@ impl Harness {
             return;
         };
         match pending.completion {
+            PendingPeerReceiveCompletion::RouteNotice(n) => {
+                self.finish_route_notice(*n, None);
+            }
             PendingPeerReceiveCompletion::ReviewNotice { source, call_id } => {
                 if self.review_tool_matches(&source, &call_id)
                     && self.review_notice_matches(&source, &pending.expected_receive.message_id)

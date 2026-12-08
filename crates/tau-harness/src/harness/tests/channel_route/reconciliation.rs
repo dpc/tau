@@ -45,7 +45,7 @@ fn reconciled_create_keeps_owner_through_clear_and_cold_retry() {
     control(
         &mut h,
         &main,
-        serde_json::json!({"operation":"assign","source":resource.locator,"target":worker}),
+        serde_json::json!({"operation":"assign","purpose":"Triage incoming reports","source":resource.locator,"target":worker}),
     );
     let Out::Assigned { generation, .. } = rpc(
         &mut h,

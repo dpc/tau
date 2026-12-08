@@ -83,6 +83,7 @@ fn seed_test_peer(
                     remote_grant,
                     source: target.clone(),
                     assignment: RouteAssignment {
+                        purpose: None,
                         issuer: local.main,
                         target: actor.clone(),
                         generation: tau_proto::ObservationId::random(),
@@ -99,6 +100,92 @@ fn seed_test_peer(
         assignment: remote_worker.then(tau_proto::ObservationId::random),
     };
     (consent, selection, actor)
+}
+
+/// A failed peer receipt can be recovered through common route control, even
+/// without a live remote. Reading an older purpose-less lane assigns nothing.
+#[test]
+fn peer_lane_notice_retry_only_delivers_the_recorded_explanation() {
+    use super::channel_route::{assert_worker_receipt, control};
+    let dir = TempDir::new().expect("dir");
+    let mut h = quiet_provider_harness(dir.path()).expect("launch");
+    configure_main_role(&mut h, "engineer");
+    let main = h
+        .ensure_main_agent()
+        .expect("main")
+        .expect("available main");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let peer = "offline-peer".parse().expect("session id");
+    seed_test_peer(&mut h, &peer, Some(&worker), true);
+    let mut lane = h.peer_lanes()[0].clone();
+    let retry = |h: &mut Harness, generation| {
+        control(
+            h,
+            &main,
+            serde_json::json!({"operation":"notify","generation":generation}),
+        )
+    };
+    retry(&mut h, lane.assignment.generation);
+    assert!(
+        !h.session_runtime
+            .agent_store
+            .agent(worker.as_str())
+            .expect("worker")
+            .has_route_notice(lane.assignment.generation)
+    );
+    lane.assignment.generation = tau_proto::ObservationId::random();
+    lane.assignment.purpose = Some(
+        "Triage incoming reports"
+            .to_owned()
+            .try_into()
+            .expect("purpose"),
+    );
+    h.session_runtime
+        .store
+        .append_session_event(
+            lane.session.as_str(),
+            None,
+            Event::SessionPeerLaneChanged(Box::new(SessionPeerLaneChanged::Assign(lane.clone()))),
+        )
+        .expect("commit peer assignment");
+    let observer = connect_ready_configured_extension(
+        &mut h,
+        "notice-observer",
+        "notice-observer",
+        tau_proto::ClientKind::Tool,
+    );
+    h.handle_extension_event(
+        "notice-observer",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::AGENT_MESSAGE_RECEIVED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept notice");
+    for action in [InterceptAction::Drop, InterceptAction::Pass(None)] {
+        retry(&mut h, lane.assignment.generation);
+        assert!(matches!(
+            intercepted_payload(&observer).0,
+            Event::AgentMessageReceived(_)
+        ));
+        h.handle_extension_event(
+            "notice-observer",
+            TestProtocolItem::Message(TestMessage::InterceptReply(InterceptReply { action })),
+        )
+        .expect("resolve notice interception");
+    }
+    retry(&mut h, lane.assignment.generation);
+    assert_worker_receipt(
+        &h,
+        &worker,
+        &main,
+        lane.assignment.generation,
+        &format!("&{peer}/@{}", lane.source.agent),
+    );
+    h.shutdown().expect("shutdown");
 }
 
 /// Read the exact-session hello and advertise one fixture protocol revision.

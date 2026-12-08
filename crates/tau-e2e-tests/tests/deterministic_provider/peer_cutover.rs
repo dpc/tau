@@ -111,7 +111,7 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
         &mut bob,
         "route",
         "route",
-        json!({"operation":"assign","source":address(SESSION_A,MAIN_A),"target":WORKER_B}),
+        json!({"operation":"assign","purpose":"Triage incoming reports","source":address(SESSION_A,MAIN_A),"target":WORKER_B}),
         false,
     );
     release(&mut bob, "release-followup", None, false);
@@ -741,7 +741,7 @@ fn scenarios_a() -> Result<ScenarioV2, Error> {
         &mut main,
         "assign-local-worker",
         "route",
-        json!({"operation":"assign","source":bob,"target":WORKER_A}),
+        json!({"operation":"assign","purpose":"Triage incoming reports","source":bob,"target":WORKER_A}),
         false,
     );
     peer(
@@ -820,7 +820,7 @@ fn scenarios_b() -> Result<ScenarioV2, Error> {
         &mut main,
         "assign-local-worker",
         "route",
-        json!({"operation":"assign","source":address(SESSION_A, WORKER_A),"target":WORKER_B}),
+        json!({"operation":"assign","purpose":"Triage incoming reports","source":address(SESSION_A, WORKER_A),"target":WORKER_B}),
         false,
     );
     release(&mut main, "approve-inbound", None, false);

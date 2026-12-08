@@ -26,7 +26,8 @@ pub(super) fn tool_spec() -> ToolSpec {
     let parameters = serde_json::json!({
         "type": "object",
         "properties": {
-            "operation": {"type":"string", "enum":["list", "assign", "clear"]},
+            "operation": {"type":"string", "enum":["list", "assign", "clear", "notify"]},
+            "purpose": {"type":"string", "description":"Required for assign only. Tell the worker why the main is forwarding this source (up to 4096 bytes)."},
             "source": {"type":"string"},
             "target": {"type":"string"},
             "generation": {"type":"string"}
@@ -37,7 +38,7 @@ pub(super) fn tool_spec() -> ToolSpec {
     ToolSpec {
         name: ToolName::new("route"),
         model_visible_name: None,
-        description: Some("List routes, assign the main's whole capability on one bridge resource or connected peer lane to a loaded local worker, or clear an assignment generation. A peer source &B/@bob means messages authenticated as B/bob; each main chooses only its own local recipient.".into()),
+        description: Some("List routes, assign the main's whole capability on one bridge resource or connected peer lane to a loaded local worker, clear an assignment generation, or retry its worker notice with notify. A peer source &B/@bob means messages authenticated as B/bob; each main chooses only its own local recipient.".into()),
         tool_type: ToolType::Function,
         parameters: Some(parameters),
         format: None,

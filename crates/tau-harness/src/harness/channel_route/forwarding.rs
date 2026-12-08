@@ -1,0 +1,80 @@
+//! The local assignment view shared by list, assignment results, and receipt
+//! recovery.
+use super::*;
+
+pub(in crate::harness) struct Forwarding {
+    /// Operator-facing source, never a dispatch capability.
+    pub source: String,
+    /// Locally authorized delegate and explanation.
+    pub assignment: RouteAssignment,
+    /// Active native selector for a provider-owned handoff, when applicable.
+    worker: Option<String>,
+}
+
+impl Forwarding {
+    pub(in crate::harness) fn new(source: impl ToString, assignment: &RouteAssignment) -> Self {
+        Self {
+            source: source.to_string(),
+            assignment: assignment.clone(),
+            worker: None,
+        }
+    }
+
+    pub(in crate::harness) fn peer(l: &tau_proto::peer_lane::PeerLane) -> Self {
+        Self::new(format!("&{}/@{}", l.peer, l.source.agent), &l.assignment)
+    }
+
+    pub(super) fn native(b: &HandoffBinding, purpose: &RoutePurpose) -> Self {
+        Self {
+            source: b.slot.resource.locator.to_string(),
+            assignment: RouteAssignment {
+                generation: b.generation,
+                issuer: b.issuer.member.clone(),
+                target: b.target.member.clone(),
+                purpose: Some(purpose.clone()),
+            },
+            worker: Some(b.selector()),
+        }
+    }
+
+    /// Name the exact worker selector when the native provider exposes one.
+    pub(super) fn notice_source(&self) -> String {
+        match &self.worker {
+            Some(w) => format!("{} (worker selector: {w})", self.source),
+            None => self.source.clone(),
+        }
+    }
+
+    pub(in crate::harness) fn row(&self) -> serde_json::Value {
+        let a = &self.assignment;
+        let mut row = serde_json::json!({"source":self.source,"target":a.target.agent,"generation":a.generation,"purpose":a.purpose});
+        if let Some(w) = &self.worker {
+            row["worker"] = w.clone().into();
+        }
+        row
+    }
+}
+
+impl Harness {
+    pub(super) fn forwardings(&self) -> impl Iterator<Item = Forwarding> + '_ {
+        let stable = self
+            .stable_routes()
+            .iter()
+            .filter_map(|r| Some(Forwarding::new(&r.locator, r.assignment.as_ref()?)));
+        let peers = self.peer_lanes().iter().map(Forwarding::peer);
+        let native = self
+            .extensions
+            .channel_routes
+            .catalogs
+            .values()
+            .flat_map(|c| {
+                let live = c.live.values().map(|(loc, a)| Forwarding::new(loc, a));
+                live.chain(
+                    c.handoffs
+                        .values()
+                        .filter_map(|s| s.binding.as_ref().map(|(b, p)| Forwarding::native(b, p))),
+                )
+            });
+        stable.chain(peers).chain(native)
+    }
+}

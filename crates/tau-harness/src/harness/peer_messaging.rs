@@ -117,6 +117,9 @@ pub(crate) struct PendingExternalReceiveAck {
 
 /// Live-only completion waiting for one exact peer receive commit.
 pub(crate) enum PendingPeerReceiveCompletion {
+    /// Local assignment is already committed; only its worker receipt is
+    /// pending.
+    RouteNotice(Box<super::channel_route::NoticeCompletion>),
     /// Separate guidance must commit before the reviewed message is released.
     ReviewNotice {
         /// Owning retained review and live decision continuation.
@@ -195,6 +198,7 @@ pub(crate) fn agent_message_activation_class(
     };
     match message.kind {
         tau_proto::AgentMessageKind::Message
+        | tau_proto::AgentMessageKind::RouteAssignment(_)
         | tau_proto::AgentMessageKind::WatchResponse
         | tau_proto::AgentMessageKind::WatchPrompt => Some(OrdinaryAgentInput),
         tau_proto::AgentMessageKind::WatchProviderStatus => message

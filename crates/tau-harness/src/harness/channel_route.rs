@@ -8,6 +8,10 @@ use tau_proto::channel_route::*;
 use super::*;
 
 mod control;
+mod forwarding;
+pub(super) use forwarding::Forwarding;
+mod notice;
+pub(super) use notice::NoticeCompletion;
 mod facts;
 mod handoff;
 pub(super) use facts::DirectedBasis;

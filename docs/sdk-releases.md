@@ -1,5 +1,13 @@
 # Extension SDK releases
 
+Protocol 29.21 requires a purpose for each new route assignment and adds a
+pull-only receipt for the worker. An older assignment with no recorded purpose
+remains valid: `RouteAssignment::purpose` is `None`, and no receipt is required
+for that assignment. Construct a `RoutePurpose` with `TryFrom<String>`.
+Exhaustive `AgentMessageKind` matches must handle
+`RouteAssignment(generation)`. This change is source-only: proto and client
+0.65.0, and skills 0.22.0.
+
 Protocol 29.20 support is in the source SDK: client and proto 0.64.0 and
 skills 0.21.0.
 Exhaustive `HarnessInputMessage` matches must handle `DirectPeerMessage` and

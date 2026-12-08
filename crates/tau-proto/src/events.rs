@@ -2234,6 +2234,8 @@ pub enum AgentMessageKind {
     /// An explicit `message` tool invocation.
     #[default]
     Message,
+    /// A pull-only receipt for the local main’s exact assignment generation.
+    RouteAssignment(crate::ObservationId),
     /// An automatic `agent_watch` response notification.
     WatchResponse,
     /// An automatic `agent_watch` user-prompt notification.

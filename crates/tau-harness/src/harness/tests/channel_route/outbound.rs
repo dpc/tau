@@ -114,7 +114,7 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
     control(
         &mut h,
         &main,
-        json!({"operation":"assign","source":channel.locator,"target":worker}),
+        json!({"operation":"assign","purpose":"Triage incoming reports","source":channel.locator,"target":worker}),
     );
     assert!(invoke(&mut h, &sink, &worker, "message", msg(&other)).is_none());
     for (field, value) in [
@@ -239,7 +239,7 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
     control(
         &mut h,
         &main,
-        json!({"operation":"assign","source":channel.locator,"target":worker}),
+        json!({"operation":"assign","purpose":"Triage incoming reports","source":channel.locator,"target":worker}),
     );
     assert!(matches!(
         out(&mut h, &sink, check()),

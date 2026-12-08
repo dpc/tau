@@ -80,6 +80,13 @@ pub(crate) struct ConnectionEntry {
 impl ConnectionEntry {
     fn can_decode(&self, event: &tau_proto::Event) -> bool {
         let needs_current_major = match event {
+            tau_proto::Event::AgentMessageReceived(r)
+                if matches!(r.kind, tau_proto::AgentMessageKind::RouteAssignment(_)) =>
+            {
+                return self
+                    .protocol_version
+                    .is_some_and(|v| v.supports_route_notices());
+            }
             tau_proto::Event::AgentMessageReceived(received)
                 if matches!(
                     &received.peer_review,

@@ -57,7 +57,7 @@ fn native_handoff_confirms_exact_slot_before_exposing_a_worker_tool() {
         request(&mut h, HandoffRequest::Advertise { slot: slot.clone() }),
         ChannelRouteOutcome::Updated
     );
-    let assign = json!({"operation":"assign","source":r.locator,"target":worker});
+    let assign = json!({"operation":"assign","purpose":"Triage incoming reports","source":r.locator,"target":worker});
     let transfer = |h: &mut Harness, args| {
         control(h, &main, args);
         sink.lock()
@@ -90,6 +90,13 @@ fn native_handoff_confirms_exact_slot_before_exposing_a_worker_tool() {
         ChannelRouteOutcome::Updated
     );
     assert!(surface(&h).is_empty());
+    assert!(
+        !h.session_runtime
+            .agent_store
+            .agent(worker.as_str())
+            .expect("loaded worker")
+            .has_route_notice(first.binding.generation)
+    );
     let second = transfer(&mut h, assign.clone());
     assert_eq!(second.binding.revision, 0);
     assert_eq!(finish(&mut h, &second, None), ChannelRouteOutcome::Updated);
@@ -97,6 +104,17 @@ fn native_handoff_confirms_exact_slot_before_exposing_a_worker_tool() {
         finish(&mut h, &first, None),
         ChannelRouteOutcome::Rejected { .. }
     ));
+    assert_worker_receipt(
+        &h,
+        &worker,
+        &main,
+        second.binding.generation,
+        &format!(
+            "{} (worker selector: {})",
+            r.locator,
+            second.binding.selector()
+        ),
+    );
     let selector = second.binding.selector();
     assert_eq!(
         surface(&h)[0].parameters.as_ref().expect("worker schema")["properties"]["worker"]["enum"],

@@ -11,8 +11,9 @@ conversation that the configured tool provider advertises.
 
 Start a conversation with the main's `acp_prompt` tool. Once the adapter
 advertises the conversation, call `route` with `operation: "list"` to get its
-`source`. Use `assign` with that source and a loaded local `target`. On success,
-the adapter transfers the existing idle transport. A busy response leaves the
+`source`. Use `assign` with that source, a loaded local `target`, and a
+`purpose` that tells the worker why you're assigning the route. On success, the
+adapter transfers the existing idle transport. A busy response leaves the
 current owner, prompt, result, and cancellation unchanged.
 
 The worker gets `acp_conversation` with a `worker` selector for that assignment.
@@ -58,7 +59,7 @@ B's main assigned to A's authenticated sending session and agent. For example,
 on A's main:
 
 ```json
-{"operation":"assign","source":"&B/@bob","target":"alice"}
+{"operation":"assign","source":"&B/@bob","target":"alice","purpose":"Discuss the build failure with Bob"}
 ```
 
 This `route` call delegates A's capability on the B/bob lane to local worker
@@ -88,9 +89,14 @@ A Ready message bridge calls `ChannelRouteClient::start` with the current
 Configure version. It uses `Advertise` to report a verified native scope, its
 printable locator, and its ordinary recipient. The canonical main must be the
 ordinary recipient for a resource to qualify for assignment. `route` with
-`operation: list` shows resources and policy. `assign` takes `source` and
-`target`; `clear` takes the assignment's `generation`. Only the current main
-can manage routes.
+`operation: list` shows resources and policy. Only the current main can manage
+routes. For every `assign`, supply a `source`, a `target`, and a nonblank
+`purpose` of at most 4096 UTF-8 bytes. Use the assignment's `generation` to
+`clear` it.
+
+Once the assignment takes effect, the worker receives the source and the
+main's purpose as pull-only local input. If notice delivery fails after
+assignment, call `notify` with the same `generation` to retry only the notice.
 
 For a new native occurrence, the bridge revalidates its resource and
 calls `SelectFresh`. The most specific matching native scope wins. `Ordinary`
