@@ -1943,6 +1943,7 @@ fn no_agent_overview_deduplicates_agent_message_projections() {
     renderer.handle(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("msg-sender-agent-recipient-agent")
                 .expect("test message id must satisfy its grammar"),

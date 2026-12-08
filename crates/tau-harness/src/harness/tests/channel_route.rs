@@ -8,6 +8,7 @@ mod facts;
 mod handoff;
 mod outbound;
 mod reconciliation;
+mod requests;
 
 fn connect(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
     let sink =

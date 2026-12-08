@@ -5,6 +5,12 @@ reply-bound destinations. To let workers address a proactive `message` offer
 by its exact locator, set `requestable: true`. Existing offers on the wire
 default to private.
 
+Set `route_request: None` on ordinary `AgentMessageReceived` literals and
+`request: None` on independent `RouteAssignment` literals. Tau records the
+typed request or decision only on the local agent receipt and ties a
+request-scoped assignment to the request ID. Existing saved records need
+neither field.
+
 Protocol 29.22 adds support for independent routes to exact workers in this
 source SDK.
 Set `worker: None` on ordinary `PeerConsentProbe` and `DirectPeerPin` literals.

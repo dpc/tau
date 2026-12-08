@@ -119,9 +119,37 @@ impl Harness {
             .iter()
             .find(|a| a.name == args.operation)
             .ok_or("unsupported native operation")?;
-        let grant = self
-            .outbound_grant(source, actor, offer, action)
-            .ok_or("no current native authority")?;
+        let grant = self.outbound_grant(source, actor, offer, action);
+        if grant.is_none() {
+            let (owner, worker) = self
+                .native_request_parties(source, actor, offer, action)
+                .ok_or("no current native authority")?;
+            arguments::validate(action, &args)?;
+            let request = RouteRequest {
+                id: ObservationId::random(),
+                owner,
+                worker,
+                destination: RouteRequestDestination::Native {
+                    resource: offer.destination.resource.clone(),
+                    offer: *handle,
+                },
+            };
+            let mut body = args.message.unwrap_or_default();
+            for a in args.attachments {
+                body.push('\n');
+                body.push_str(&tau_proto::blob_reference(a.blob.key()));
+            }
+            if args.options != serde_json::json!({}) {
+                body.push_str(&format!("\nOptions: {}", args.options));
+            }
+            self.begin_route_request(
+                request,
+                body,
+                (call.id.clone(), visible.clone(), call.tool_type),
+            )?;
+            return Ok(None);
+        }
+        let grant = grant.expect("checked above");
         arguments::validate(action, &args)?;
         if self
             .extensions

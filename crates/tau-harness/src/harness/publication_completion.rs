@@ -2268,14 +2268,24 @@ impl Harness {
         let Some(message_id) = Self::pending_external_receive_message_id(event) else {
             return true;
         };
+        let request_live = match event {
+            Event::AgentMessageReceived(m) => self.route_receipt_is_current(m),
+            _ => true,
+        };
         let Some(pending) = self
             .peer_messaging
             .pending_external_receive_acks
             .get(message_id)
         else {
-            return true;
+            return matches!(event, Event::AgentMessageReceived(m) if m.route_request.is_none());
         };
         let completion_live = match &pending.completion {
+            PendingPeerReceiveCompletion::RouteRequest(n) => {
+                self.tool_routing.tool_runtime.tool_agents.get(&n.call.0) == Some(&n.caller)
+                    && n.parties
+                        .iter()
+                        .all(|p| self.peer_member(&p.0.agent).as_ref() == Some(p))
+            }
             PendingPeerReceiveCompletion::RouteNotice(n) => n.recipient_is_current(self),
             PendingPeerReceiveCompletion::ReviewNotice { source, call_id } => {
                 self.review_continuation_is_live(source)
@@ -2380,6 +2390,7 @@ impl Harness {
         };
         let valid = pending.session_generation == self.session_runtime.current_session_generation
             && !pending.canceled
+            && request_live
             && completion_live
             && route_valid
             && matches!(
@@ -2456,6 +2467,9 @@ impl Harness {
             return;
         }
         match pending.completion {
+            PendingPeerReceiveCompletion::RouteRequest(n) => {
+                self.finish_request_receipt(*n, Some(error))
+            }
             PendingPeerReceiveCompletion::RouteNotice(n) => {
                 self.finish_route_notice(*n, Some(error));
             }
@@ -2559,6 +2573,7 @@ impl Harness {
             return;
         };
         match pending.completion {
+            PendingPeerReceiveCompletion::RouteRequest(n) => self.finish_request_receipt(*n, None),
             PendingPeerReceiveCompletion::RouteNotice(n) => {
                 self.finish_route_notice(*n, None);
             }

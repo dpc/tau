@@ -1,7 +1,7 @@
 use super::super::dispatch::{shared_test_tool_spec, tool_error};
 use super::*;
 
-fn out(
+pub(super) fn out(
     h: &mut Harness,
     sink: &Arc<Mutex<Vec<RoutedFrame>>>,
     request: OutboundRequest,
@@ -9,7 +9,7 @@ fn out(
     rpc(h, sink, ChannelRouteOperation::Outbound { request })
 }
 
-fn invoke(
+pub(super) fn invoke(
     h: &mut Harness,
     sink: &Arc<Mutex<Vec<RoutedFrame>>>,
     actor: &AgentId,

@@ -258,6 +258,7 @@ impl Transcript<'_> {
 
     fn agent_message(&mut self, entry: &AgentEntry) -> Result<(), BlobError> {
         let AgentEntry::AgentMessage {
+            route_request: _,
             durable_event_seq: _,
             message_id: _,
             direction,

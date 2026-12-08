@@ -1887,6 +1887,7 @@ fn assemble_prompt_context_window(
                 ));
             }
             AgentEntry::AgentMessage {
+                route_request: _,
                 durable_event_seq,
                 message_id: _,
                 direction,

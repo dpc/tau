@@ -66,12 +66,16 @@ impl Harness {
             self.finish_route_notice(n, Some("worker receipt queue busy"));
             return;
         }
-        let body = format!(
+        let mut body = format!(
             "I assigned {source} to you. Purpose: {}",
             a.purpose
                 .expect("notice requires recorded purpose")
                 .as_str()
         );
+        let decision=a.request.map(|request| {
+            body.push_str(". Your route request was granted. The original message was not delivered; you can retry now.");
+            Box::new(RouteRequestReceipt::Decided{request,owner:a.issuer.clone(),worker:a.target.clone(),granted:Some(a.generation)})
+        });
         let received = tau_proto::AgentMessageReceived {
             kind,
             message: body.into(),
@@ -87,6 +91,7 @@ impl Harness {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
+            route_request: decision,
             peer_review: None,
         };
         let rate_admitted_at = match self.admit_peer_input(

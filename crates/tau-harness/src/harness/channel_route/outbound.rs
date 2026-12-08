@@ -6,6 +6,7 @@ use super::*;
 
 mod arguments;
 mod invoke;
+mod request;
 
 #[derive(Clone)]
 pub(super) struct Offer {

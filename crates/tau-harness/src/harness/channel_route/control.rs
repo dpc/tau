@@ -94,9 +94,40 @@ impl Harness {
             return Err("only the current canonical main can manage routes");
         }
         let owner = self.route_endpoint(caller).ok_or("caller is unavailable")?;
-        let source = tau_proto::cbor_text_field(args, "source");
-        let target = tau_proto::cbor_text_field(args, "target");
+        let mut source = tau_proto::cbor_text_field(args, "source");
+        let mut target = tau_proto::cbor_text_field(args, "target");
         let generation = tau_proto::cbor_text_field(args, "generation");
+        let request = if let Some(value) = tau_proto::cbor_field(args, "request") {
+            if source.is_some()
+                || target.is_some()
+                || generation.is_some()
+                || !matches!(op.as_str(), "assign" | "reject")
+            {
+                return Err("use assign(request,purpose) or reject(request)");
+            }
+            let id = value
+                .deserialized()
+                .map_err(|_| "invalid route request id")?;
+            let r = self.request_for_control(&owner.member, true, id)?;
+            if op == "reject" {
+                if self.forwardings().any(|f| f.assignment.request == Some(id)) {
+                    return Err("route was already granted; retry its assignment notice");
+                }
+                self.publish_request_receipt(&r,true,format!("I rejected your route request {}. The message was not delivered. You can retry with a new request.",r.id),caller,(call.id.clone(),visible,call.tool_type)).map_err(|_|"route decision receipt unavailable")?;
+                return Ok(None);
+            }
+            if !self.native_request_is_current(&r) {
+                return Err("original request is no longer assignable");
+            }
+            let RouteRequestDestination::Native { resource, .. } = &r.destination;
+            source = Some(resource.locator.to_string());
+            target = Some(r.worker.agent.to_string());
+            Some(r)
+        } else if op == "assign" {
+            self.pending_request_for_assignment(&owner.member, source.as_deref(), target.as_deref())
+        } else {
+            None
+        };
         if op == "notify" && source.is_none() && target.is_none() {
             let id = generation
                 .as_deref()
@@ -119,16 +150,18 @@ impl Harness {
         if let Some(result) = self.peer_route_control(caller, call, &visible, purpose.as_ref()) {
             return result;
         }
-        if let Some(result) = self.try_handoff_control(
-            &owner,
-            call,
-            &visible,
-            &op,
-            source.as_deref(),
-            target.as_deref(),
-            generation.as_deref(),
-            purpose.as_ref(),
-        ) {
+        if request.is_none()
+            && let Some(result) = self.try_handoff_control(
+                &owner,
+                call,
+                &visible,
+                &op,
+                source.as_deref(),
+                target.as_deref(),
+                generation.as_deref(),
+                purpose.as_ref(),
+            )
+        {
             return result.map(|()| None);
         }
         if self.extensions.channel_routes.pending.is_some() {
@@ -148,6 +181,22 @@ impl Harness {
                             .map(|r| (connection.clone(), r.clone()))
                     })
                     .ok_or("resource is not advertised")?;
+                if let Some(r) = &request {
+                    let RouteRequestDestination::Native {
+                        resource: expected,
+                        offer,
+                    } = &r.destination;
+                    if &resource != expected
+                        || !self
+                            .extensions
+                            .channel_routes
+                            .catalogs
+                            .get(&connection)
+                            .is_some_and(|c| c.outbound.contains_key(offer))
+                    {
+                        return Err("original offer replaced");
+                    }
+                }
                 if resource.ordinary != *caller {
                     return Err("main is not the ordinary receiver");
                 }
@@ -157,6 +206,7 @@ impl Harness {
                     .filter(|e| e.member != owner.member)
                     .ok_or("exact worker is unavailable")?;
                 let assignment = RouteAssignment {
+                    request: request.as_ref().map(|r| r.id),
                     purpose: Some(purpose.expect("validated assign")),
                     issuer: owner.member.clone(),
                     target: endpoint.member.clone(),
@@ -241,34 +291,44 @@ impl Harness {
         &mut self,
         change: &SessionChannelRouteChanged,
     ) -> bool {
-        let valid = self
-            .extensions
-            .channel_routes
-            .pending
+        let request_live = change
+            .assignment
             .as_ref()
-            .is_some_and(|p| {
-                &p.change == change
-                    && p.generation == self.session_runtime.current_session_generation
-                    && !self.ui_runtime.shutdown_requested
-                    && !self.session_runtime.shutdown_published
-                    && self.main_agent_id() == Some(&p.owner.member.agent)
-                    && self.main_agent_is_eligible(&p.owner.member.agent)
-                    && self.agent_runtime.agent_registry.roster_valid
-                    && self.route_endpoint(&p.owner.member.agent).as_ref() == Some(&p.owner)
-                    && self.tool_routing.tool_runtime.tool_agents.get(&p.call.0)
-                        == Some(&p.owner.member.agent)
-                    && p.target
-                        .as_ref()
-                        .is_none_or(|t| self.route_endpoint(&t.member.agent).as_ref() == Some(t))
-                    && p.resource.as_ref().is_none_or(|(source, r)| {
-                        self.extensions
-                            .channel_routes
-                            .catalogs
-                            .get(source)
-                            .and_then(|cat| cat.resources.get(&r.locator))
-                            == Some(r)
-                    })
+            .and_then(|a| a.request.map(|id| (&a.issuer.agent, id)))
+            .is_none_or(|(owner, id)| {
+                self.asked_route(owner, id).is_some_and(|r| {
+                    !self.request_decided(&r) && self.native_request_is_current(&r)
+                })
             });
+        let valid = request_live
+            && self
+                .extensions
+                .channel_routes
+                .pending
+                .as_ref()
+                .is_some_and(|p| {
+                    &p.change == change
+                        && p.generation == self.session_runtime.current_session_generation
+                        && !self.ui_runtime.shutdown_requested
+                        && !self.session_runtime.shutdown_published
+                        && self.main_agent_id() == Some(&p.owner.member.agent)
+                        && self.main_agent_is_eligible(&p.owner.member.agent)
+                        && self.agent_runtime.agent_registry.roster_valid
+                        && self.route_endpoint(&p.owner.member.agent).as_ref() == Some(&p.owner)
+                        && self.tool_routing.tool_runtime.tool_agents.get(&p.call.0)
+                            == Some(&p.owner.member.agent)
+                        && p.target.as_ref().is_none_or(|t| {
+                            self.route_endpoint(&t.member.agent).as_ref() == Some(t)
+                        })
+                        && p.resource.as_ref().is_none_or(|(source, r)| {
+                            self.extensions
+                                .channel_routes
+                                .catalogs
+                                .get(source)
+                                .and_then(|cat| cat.resources.get(&r.locator))
+                                == Some(r)
+                        })
+                });
         if !valid
             && self
                 .extensions

@@ -3902,6 +3902,7 @@ fn eager_initial_prompt_waits_for_agent_context_before_strict_render() {
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("context-race-message")
                 .expect("message id"),
@@ -3923,6 +3924,7 @@ fn eager_initial_prompt_waits_for_agent_context_before_strict_render() {
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("context-race-message-two")
                 .expect("message id"),

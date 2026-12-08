@@ -147,6 +147,7 @@ fn seed_review(
         main.as_str(),
         None,
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+            route_request: None,
             delivery_delay: None,
             message_id: "original-peer-message".parse()?,
             sender_id: "external-sender".parse()?,

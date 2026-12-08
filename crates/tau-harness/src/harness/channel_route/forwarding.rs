@@ -28,6 +28,7 @@ impl Forwarding {
         Self {
             source: b.slot.resource.locator.to_string(),
             assignment: RouteAssignment {
+                request: None,
                 generation: b.generation,
                 issuer: b.issuer.member.clone(),
                 target: b.target.member.clone(),

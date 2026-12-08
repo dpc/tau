@@ -38,6 +38,7 @@ fn queued_context_headers_follow_scheduler_snapshots() {
             } else {
                 Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
                     delivery_delay: Some(Duration::MAX),
+                    route_request: None,
                     peer_review: None,
                     message_id: "queued-message".parse().expect("message id"),
                     sender_id: agent_id("sender"),
@@ -1451,6 +1452,7 @@ fn agent_messages_render_all_recipients_as_history() {
 fn compact_mode_reprojects_agent_activity_without_content_leaks() {
     let status = Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("compact-status").expect("test message id"),
         sender_id: agent_id("researcher-iDAo"),
@@ -1478,6 +1480,7 @@ fn compact_mode_reprojects_agent_activity_without_content_leaks() {
     });
     let message = Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("compact-message").expect("test message id"),
         sender_id: agent_id("researcher-iDAo"),
@@ -1626,6 +1629,7 @@ fn external_agent_messages_render_session_agent_labels() {
     renderer.handle(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("msg-inbound-external")
                 .expect("test identifier must satisfy its grammar"),

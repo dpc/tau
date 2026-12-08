@@ -824,6 +824,7 @@ fn seeded_review(
     review: PeerMessageReview,
 ) -> Result<AgentMessageReceived, Error> {
     Ok(AgentMessageReceived {
+        route_request: None,
         delivery_delay: Some(PULL_ONLY),
         message_id: format!("old-review-{sender}").parse()?,
         sender_id: sender.parse()?,

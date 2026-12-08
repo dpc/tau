@@ -127,6 +127,7 @@ fn queued_context_snapshot_tracks_received_agent_message() {
             watch_lifecycle: None,
             sender_notice: None,
             recipient_notice: None,
+            route_request: None,
             peer_review: None,
             message: "passive inter-agent input".to_owned().into(),
         }),

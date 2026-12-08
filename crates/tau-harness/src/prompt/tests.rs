@@ -3304,6 +3304,7 @@ fn assemble_conversation_omits_sent_messages_and_frames_received_messages() {
     tree.apply_event(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("msg-agent")
                 .expect("test identifier must satisfy its grammar"),
@@ -3358,6 +3359,7 @@ fn agent_message_prompt_projection_is_identical_after_cold_replay() {
     });
     let received = Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("msg-received")
             .expect("test identifier must satisfy its grammar"),
@@ -3443,6 +3445,7 @@ fn assemble_conversation_escapes_authenticated_peer_message_envelope() {
     tree.apply_event(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("peer-message")
                 .expect("test identifier must satisfy its grammar"),
@@ -3571,6 +3574,7 @@ fn agent_message_escapes_its_semantic_delimiters() {
     tree.apply_event(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("message-internal-delimiter")
                 .expect("agent message id"),
@@ -3621,6 +3625,7 @@ fn assemble_conversation_replays_watch_response_as_notification_only() {
     watcher_tree.apply_event(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("msg-watch")
                 .expect("test identifier must satisfy its grammar"),
@@ -3676,6 +3681,7 @@ fn assemble_conversation_replays_watch_response_as_notification_only() {
     prompt_watcher.apply_event(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("msg-watch-prompt")
                 .expect("test identifier must satisfy its grammar"),
@@ -3833,6 +3839,7 @@ fn semantic_watch_payloads_replay_with_activation_boundaries() {
     let session_id: tau_proto::SessionId = "session-1".parse().expect("valid session id");
     let status = |initial, message_id| tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse(message_id).expect("valid message id"),
         sender_id: watched.clone(),
@@ -3860,6 +3867,7 @@ fn semantic_watch_payloads_replay_with_activation_boundaries() {
     };
     let wait = tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("msg-wait").expect("valid message id"),
         sender_id: watched.clone(),
@@ -3882,6 +3890,7 @@ fn semantic_watch_payloads_replay_with_activation_boundaries() {
     };
     let lifecycle = tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("msg-lifecycle").expect("valid message id"),
         sender_id: watched.clone(),

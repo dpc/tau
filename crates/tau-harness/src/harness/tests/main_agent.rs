@@ -87,6 +87,7 @@ fn seed_test_peer(
                     },
                     source: target.clone(),
                     assignment: RouteAssignment {
+                        request: None,
                         purpose: None,
                         issuer: local.main,
                         target: actor.clone(),

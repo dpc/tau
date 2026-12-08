@@ -260,6 +260,10 @@ pub enum AgentEntry {
         /// Original peer review or immutable approval metadata.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peer_review: Option<tau_proto::PeerMessageReview>,
+        /// Exact locally accepted route request or decision, independent of
+        /// body.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route_request: Option<Box<tau_proto::channel_route::RouteRequestReceipt>>,
         /// Message body.
         message: tau_proto::ContextMessage,
     },
@@ -3018,6 +3022,7 @@ impl AgentTree {
             return None;
         };
         Some(AgentMessageReceived {
+            route_request: None,
             delivery_delay: *delivery_delay,
             message_id: message_id.clone(),
             sender_id: sender_id.clone(),
@@ -5236,6 +5241,7 @@ impl AgentTree {
             watch_lifecycle: None,
             sender_notice: message.sender_notice.clone(),
             recipient_notice: None,
+            route_request: None,
             peer_review: None,
             message: message.message.clone(),
         })
@@ -5265,6 +5271,7 @@ impl AgentTree {
             watch_lifecycle: message.watch_lifecycle.clone().map(Box::new),
             sender_notice: message.sender_notice.clone(),
             recipient_notice: message.recipient_notice.clone(),
+            route_request: message.route_request.clone(),
             peer_review: message.peer_review.clone(),
             message: message.message.clone(),
         })
@@ -5603,6 +5610,11 @@ impl AgentTree {
                     .agent_message_entry_from_received(message, self.next_event_seq)
                     .is_some() =>
             {
+                if !self.valid_route_request_receipt(message) {
+                    return Some(Err(AgentEventValidationError::new(
+                        "invalid route request receipt",
+                    )));
+                }
                 let payload_matches_kind = ((message.kind
                     == AgentMessageKind::WatchProviderStatus)
                     == message.watch_provider_status.is_some())
@@ -8905,6 +8917,7 @@ mod fold_allocation;
 mod message_acceptance;
 mod provider_retry;
 mod response_continuation;
+mod route_request;
 #[cfg(test)]
 mod tests;
 mod tool_output;

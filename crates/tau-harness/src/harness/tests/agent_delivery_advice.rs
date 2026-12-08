@@ -102,6 +102,7 @@ fn peer_delivery_advice_host_routes_preserve_source_duration() {
 fn receive(target: &AgentId, body: &str, delay: Duration) -> AgentMessageReceived {
     AgentMessageReceived {
         delivery_delay: Some(delay),
+        route_request: None,
         peer_review: None,
         message_id: body.parse().expect("message id"),
         sender_id: "sender".parse().expect("sender"),

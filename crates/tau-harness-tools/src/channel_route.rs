@@ -26,10 +26,11 @@ pub(super) fn tool_spec() -> ToolSpec {
     let parameters = serde_json::json!({
         "type": "object",
         "properties": {
-            "operation": {"type":"string", "enum":["list", "assign", "clear", "notify"]},
+            "operation": {"type":"string", "enum":["list", "assign", "clear", "notify", "reject"]},
             "purpose": {"type":"string", "description":"Required for assign only. Tell the worker why the main is forwarding this source (up to 4096 bytes)."},
             "source": {"type":"string"},
             "target": {"type":"string"},
+            "request": {"type":"string","description":"Use assign(request,purpose) or reject(request) for one request delivered to your main."},
             "generation": {"type":"string"}
         },
         "required": ["operation"],

@@ -1966,6 +1966,7 @@ fn representative_events() -> Vec<Event> {
         }),
         Event::AgentMessageReceived(AgentMessageReceived {
             delivery_delay: None,
+            route_request: None,
             peer_review: None,
             message_id: AgentMessageId::parse("msg-2")
                 .expect("test identifier must satisfy its grammar"),
@@ -2056,6 +2057,7 @@ fn representative_events() -> Vec<Event> {
                     creation: ObservationId::from_bytes([3; 16]),
                 },
                 assignment: crate::channel_route::RouteAssignment {
+                    request: None,
                     purpose: None,
                     issuer: crate::channel_route::RouteMember {
                         agent: agent_id("main"),
@@ -3879,6 +3881,7 @@ fn agent_message_events_have_names_and_persistence_defaults() {
 
     let received = Event::AgentMessageReceived(AgentMessageReceived {
         delivery_delay: None,
+        route_request: None,
         peer_review: None,
         message_id: AgentMessageId::parse("msg-2")
             .expect("test identifier must satisfy its grammar"),
@@ -3932,6 +3935,7 @@ fn agent_message_kind_defaults_and_serializes_only_when_non_default() {
 
     let explicit_message = AgentMessageReceived {
         delivery_delay: None,
+        route_request: None,
         peer_review: None,
         message_id: AgentMessageId::parse("msg-message")
             .expect("test identifier must satisfy its grammar"),

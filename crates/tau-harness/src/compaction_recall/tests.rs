@@ -604,6 +604,7 @@ fn delivery(agent: &AgentId, id: &str) -> tau_proto::AgentMessageReceived {
         watch_lifecycle: None,
         sender_notice: None,
         recipient_notice: None,
+        route_request: None,
         peer_review: None,
         message: String::new().into(),
     }

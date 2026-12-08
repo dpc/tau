@@ -9,6 +9,8 @@ mod handoff;
 mod locator;
 mod outbound;
 mod reconcile;
+mod request;
+pub use request::*;
 mod rpc;
 mod scope;
 pub use assignment::{RouteAssignment, RouteMember, RoutePurpose, SessionChannelRouteChanged};

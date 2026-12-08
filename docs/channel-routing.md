@@ -256,3 +256,23 @@ that cannot distinguish a retry from a new occurrence. Live GCCP and ACP
 resources require incarnation-specific identities. ACP handoff must keep an
 idle conversation's context and leave in-flight results with the original
 caller. Peer lanes require bilateral consent and independent review gates.
+
+### When a worker lacks a native route
+
+For a requestable proactive message offer, the bridge must also advertise the
+exact resource for assignment under the worker's main. If the worker names
+that resource without an assignment, Tau sends the worker's main an approval
+request with the attempted message text. Tau returns an error telling the
+worker that it did not deliver the message, that it notified the main, and
+that the worker must retry after approval. Tau issues no send to the bridge.
+Private destinations, invalid arguments, and conflicting assignments
+do not prompt the main.
+
+The main can call `route` with `operation: "assign"`, the `request` ID and a
+`purpose`, or with `operation: "reject"` and the `request` ID. Assigning the
+same exact source to the requester also grants the pending request. Tau
+notifies the worker of the decision. After approval, the worker must call
+`message` again with the content it wants to send; Tau does not replay the
+first attempt. If the bridge retires or
+replaces the offer, the main cannot use the old request to grant a route to a
+replacement. The main can still reject the original request to close it.

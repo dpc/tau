@@ -117,6 +117,7 @@ impl Harness {
             authority,
             source,
             assignment: RouteAssignment {
+                request: None,
                 purpose: Some(purpose),
                 issuer: p.owner.member.clone(),
                 target,

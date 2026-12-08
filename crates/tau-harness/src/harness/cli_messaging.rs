@@ -119,6 +119,7 @@ impl Harness {
         );
         let received = tau_proto::AgentMessageReceived {
             delivery_delay: request.delivery_delay,
+            route_request: None,
             peer_review: None,
             message_id: message_id.clone(),
             sender_id,

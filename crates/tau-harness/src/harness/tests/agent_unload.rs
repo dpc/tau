@@ -15,6 +15,7 @@ pub(super) fn request(agent_id: tau_proto::AgentId) -> tau_proto::UnloadSessionA
 fn received_event(recipient_id: tau_proto::AgentId) -> Event {
     Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("unload-race-message").expect("message id"),
         sender_id: crate::parse_agent_id("sender"),

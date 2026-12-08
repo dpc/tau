@@ -41,6 +41,9 @@ pub struct RouteAssignment {
     /// Explanation recorded by the issuer, absent when none was recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub purpose: Option<RoutePurpose>,
+    /// Original request for a decision-scoped assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<ObservationId>,
     /// Immutable identity of the ordinary owner authorizing this assignment.
     pub issuer: RouteMember,
     /// Exact delegate; never a role, display name or alias.
