@@ -7,6 +7,9 @@ use tau_proto::{MessageAcceptanceMode, MessageFactId, MessagePublisherId, Observ
 
 use super::*;
 
+mod backfill;
+use backfill::{HistoricalCut, Journal};
+
 type Key = (MessagePublisherId, MessageFactId);
 
 /// One surviving base with corroborated provenance, or a legacy/ambiguous
@@ -33,7 +36,7 @@ struct Selection {
 pub(super) struct Evidence {
     /// Census only: older deliveries for this not-yet-enrolled publisher were
     /// not indexed. Never manufacture a complete historical negative from that.
-    omitted_legacy: HashSet<MessagePublisherId>,
+    omitted_legacy: HashMap<MessagePublisherId, HistoricalCut>,
     /// Only an explicit reconciled canonical or a live Reconcile enrolls a
     /// publisher.
     publishers: HashMap<MessagePublisherId, Domain>,
@@ -94,7 +97,7 @@ impl Harness {
         &mut self,
         agent: &AgentId,
         creation: Option<ObservationId>,
-        observation: ObservationId,
+        record: (u64, ObservationId),
         event: &Event,
     ) {
         if matches!(event, Event::MessageDelivered(_)) {
@@ -104,7 +107,7 @@ impl Harness {
                 &self.session_runtime.current_session_id,
                 agent,
                 creation,
-                observation,
+                record,
                 event,
             );
         }
@@ -132,18 +135,9 @@ impl Harness {
             .agent_store
             .loaded_agent_creation_record(agent)
             .map(|r| r.observation_id);
-        for record in records {
-            routes.evidence.enroll(session, &record.event);
-        }
-        for record in records {
-            routes.evidence.observe(
-                session,
-                agent,
-                creation,
-                record.observation_id,
-                &record.event,
-            );
-        }
+        routes
+            .evidence
+            .observe_import(session, agent, creation, records);
     }
 
     /// Session-only fallback preserves a collision, never acceptance.
@@ -155,7 +149,9 @@ impl Harness {
             } else {
                 store
                     .omitted_legacy
-                    .insert(m.publisher_extension_id.clone());
+                    .entry(m.publisher_extension_id.clone())
+                    .or_default()
+                    .omit(Journal::Session, None, &m.message_id);
             }
         }
     }
@@ -176,11 +172,13 @@ impl Harness {
         }
         let publisher = MessagePublisherId::from_extension_name(instance);
         let key = occurrence.message_id.clone();
-        let store = self.native_evidence();
-        if !store.restored || store.omitted_legacy.contains(&publisher) {
+        if !self.native_evidence().restored || !self.backfill_ready(&publisher) {
             return Out::Unknown;
         }
-        store.publishers.entry(publisher.clone()).or_default();
+        self.native_evidence()
+            .publishers
+            .entry(publisher.clone())
+            .or_default();
         let evidence = &self.extensions.channel_routes.evidence.publishers[&publisher];
         let installation = installation_digest(&resource.scope);
         if let Some(candidate) = evidence.retained.get(&key) {
@@ -296,7 +294,7 @@ impl Harness {
         member: &RouteMember,
     ) -> Option<ObservationId> {
         let evidence = &self.extensions.channel_routes.evidence;
-        if !evidence.restored || evidence.omitted_legacy.contains(publisher) {
+        if !evidence.restored || evidence.omitted_legacy.contains_key(publisher) {
             return None;
         }
         let Candidate::Bound(obs, b) = evidence.publishers.get(publisher)?.retained.get(id)? else {
@@ -318,7 +316,7 @@ impl Harness {
         let store = &self.extensions.channel_routes.evidence;
         let evidence = store.publishers.get(&key.0)?;
         if !store.restored
-            || store.omitted_legacy.contains(&key.0)
+            || store.omitted_legacy.contains_key(&key.0)
             || self.route_endpoint(&endpoint.member.agent).as_ref() != Some(endpoint)
         {
             return None;
@@ -356,7 +354,7 @@ impl Harness {
             return false;
         };
         store.restored
-            && !store.omitted_legacy.contains(&m.publisher_extension_id)
+            && !store.omitted_legacy.contains_key(&m.publisher_extension_id)
             && match e.retained.get(key) {
                 Some(Candidate::Bound(_, existing)) => existing == b,
                 Some(Candidate::Unverifiable) => false,
@@ -463,24 +461,24 @@ impl Evidence {
         session: &tau_proto::SessionId,
         agent: &AgentId,
         creation: Option<ObservationId>,
-        observation: ObservationId,
+        record: (u64, ObservationId),
         event: &Event,
     ) {
         let Event::MessageDelivered(m) = event else {
             return;
         };
-        if m.idempotent_acceptance
-            && m.native_binding.as_ref().is_some_and(|b| {
-                &b.session != session
-                    && &b.member.agent == agent
-                    && Some(b.member.creation) == creation
-                    && m.agent_id.as_str() == agent.as_str()
-            })
-        {
+        if foreign_delivery(m, session, agent, creation) {
             return;
         }
         let Some(evidence) = self.publishers.get_mut(&m.publisher_extension_id) else {
-            self.omitted_legacy.insert(m.publisher_extension_id.clone());
+            self.omitted_legacy
+                .entry(m.publisher_extension_id.clone())
+                .or_default()
+                .omit(
+                    Journal::Agent(agent.clone(), creation),
+                    Some(record),
+                    &m.message_id,
+                );
             return;
         };
         let key = m.message_id.clone();
@@ -495,7 +493,7 @@ impl Evidence {
                     && Some(b.member.creation) == creation
             })
             .map_or(Candidate::Unverifiable, |b| {
-                Candidate::Bound(observation, b.clone())
+                Candidate::Bound(record.1, b.clone())
             });
         evidence.observe(key, candidate);
     }
@@ -510,4 +508,21 @@ impl Evidence {
             d.retire_where(|s| &s.endpoint.member.agent == agent);
         }
     }
+}
+
+/// A marked occurrence proven to belong to another session is not a local
+/// collision.
+fn foreign_delivery(
+    m: &tau_proto::MessageDelivered,
+    session: &tau_proto::SessionId,
+    agent: &AgentId,
+    creation: Option<ObservationId>,
+) -> bool {
+    m.idempotent_acceptance
+        && m.native_binding.as_ref().is_some_and(|b| {
+            &b.session != session
+                && &b.member.agent == agent
+                && Some(b.member.creation) == creation
+                && m.agent_id.as_str() == agent.as_str()
+        })
 }

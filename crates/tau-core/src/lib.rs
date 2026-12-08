@@ -74,6 +74,7 @@ pub use session_store::{
     AppendOutcome, PersistedSessionEvent, PersistedSessionEventSeq, SessionMembership,
     SessionPersistenceMode, SessionRetentionReferences, SessionStore, SessionStoreError,
     list_session_metas, read_session_ever_loaded_agents, session_is_locked,
+    visit_bounded_session_history,
 };
 pub use tau_proto::{
     ToolArgumentRepair, ToolArgumentValidationError, repair_tool_arguments, tool_example_hint,

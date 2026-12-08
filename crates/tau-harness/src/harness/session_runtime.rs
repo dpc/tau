@@ -3516,7 +3516,12 @@ impl Harness {
                     .then_some(r.observation_id)
             });
             for record in &events {
-                self.observe_native_base(&agent_id, creation, record.observation_id, &record.event);
+                self.observe_native_base(
+                    &agent_id,
+                    creation,
+                    (record.seq.get(), record.observation_id),
+                    &record.event,
+                );
             }
             if let Some(Event::AgentStarted(started)) = events.first().map(|entry| &entry.event)
                 && started.agent_id == agent_id

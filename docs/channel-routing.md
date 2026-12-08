@@ -131,11 +131,16 @@ IDs across realms, `NativeOccurrence::scoped` derives a stable public reference
 from a verified namespace and local ID. Keep existing mappings unchanged on
 retry.
 
-During restore, Tau indexes bound canonical creates and legacy collisions for
-their publishers. For other publishers, Tau records only whether legacy
-deliveries exist. For those publishers, reconciliation returns `Unknown` until
-the omitted history can be verified. Protocol 29.15 does not backfill that
-history on demand.
+Tau indexes canonical creates for enrolled publishers. When a bridge first
+calls `Reconcile` after ordinary deliveries from its configured publisher,
+Tau starts one bounded read of the omitted history off the main loop.
+Requests return `Unknown` until Tau verifies the history against the accepted
+journal cut. Tau merges verified collision IDs with deliveries it observed
+during the read. A legacy unmarked ID blocks selection across the publisher’s
+namespaces without confirming acceptance. A miss still requires independent
+`ProvenFirst` evidence. Unavailable, incomplete, memory-only, or over-budget
+history can leave the publisher indeterminate for the session generation.
+Retries do not start another scan.
 
 Committed evidence grows with accepted journal facts and has no cap. Each
 publisher can hold up to 1,024 live pins across up to 1,024

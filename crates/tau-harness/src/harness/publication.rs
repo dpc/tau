@@ -1876,7 +1876,12 @@ impl Harness {
                 .agent_store
                 .loaded_agent_creation_record(&agent_id)
                 .map(|r| r.observation_id);
-            self.observe_native_base(&agent_id, creation, outcome.observation_id, event);
+            self.observe_native_base(
+                &agent_id,
+                creation,
+                (outcome.seq.get(), outcome.observation_id),
+                event,
+            );
             self.check_history_pin_budget();
             return Ok(Some((agent_id, outcome)));
         } else {

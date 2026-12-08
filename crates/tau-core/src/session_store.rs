@@ -1723,33 +1723,7 @@ pub fn read_session_ever_loaded_agents(
     session_dir: &Path,
     session_id: &SessionId,
 ) -> Result<std::collections::HashSet<tau_proto::AgentId>, SessionStoreError> {
-    let path = session_dir.join("events.cbor");
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let mut file = options
-        .open(&path)
-        .map_err(|source| SessionStoreError::Open {
-            path: path.clone(),
-            source,
-        })?;
-    let metadata = file.metadata().map_err(|source| SessionStoreError::Read {
-        path: path.clone(),
-        source,
-    })?;
-    if !metadata.is_file() {
-        return Err(SessionStoreError::Open {
-            path: path.clone(),
-            source: io::Error::new(
-                io::ErrorKind::InvalidData,
-                "session journal is not a real regular file",
-            ),
-        });
-    }
+    let (path, mut file, metadata) = open_session_journal(session_dir)?;
     let mut loaded = HashSet::new();
     let mut expected_seq = PersistedSessionEventSeq::new(0);
     read_cbor_records_from_file(&mut file, &path, |record: PersistedSessionEvent| {
@@ -1782,6 +1756,79 @@ pub fn read_session_ever_loaded_agents(
         });
     }
     Ok(loaded)
+}
+
+fn open_session_journal(
+    session_dir: &Path,
+) -> Result<(PathBuf, File, fs::Metadata), SessionStoreError> {
+    let path = session_dir.join("events.cbor");
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(&path)
+        .map_err(|source| SessionStoreError::Open {
+            path: path.clone(),
+            source,
+        })?;
+    let metadata = file.metadata().map_err(|source| SessionStoreError::Read {
+        path: path.clone(),
+        source,
+    })?;
+    if !metadata.is_file() {
+        return Err(SessionStoreError::Open {
+            path: path.clone(),
+            source: io::Error::new(
+                io::ErrorKind::InvalidData,
+                "session journal is not a real regular file",
+            ),
+        });
+    }
+    Ok((path, file, metadata))
+}
+
+/// Visit a finite ordinary session journal off-loop. The caller must verify
+/// that its accepted cut is represented; filesystem EOF alone cannot prove it.
+pub fn visit_bounded_session_history(
+    session_dir: &Path,
+    session: &SessionId,
+    max_bytes: u64,
+    mut visit: impl FnMut(PersistedSessionEvent),
+) -> Result<u64, SessionStoreError> {
+    let (path, file, metadata) = open_session_journal(session_dir)?;
+    let len = metadata.len();
+    if max_bytes < len {
+        return Err(SessionStoreError::Read {
+            path,
+            source: io::Error::other("session history exceeds read budget"),
+        });
+    }
+    let mut expected = PersistedSessionEventSeq::new(0);
+    let mut reader = file.take(len);
+    read_cbor_records_from_file(&mut reader, &path, |r: PersistedSessionEvent| {
+        if r.seq != expected {
+            return Err(SessionStoreError::InvalidSequence {
+                path: path.clone(),
+                expected,
+                actual: r.seq,
+            });
+        }
+        expected = expected.next();
+        validate_session_event(session.as_str(), &r.event)?;
+        visit(r);
+        Ok(())
+    })?;
+    if reader.limit() != 0 {
+        return Err(SessionStoreError::Read {
+            path,
+            source: io::Error::other("short session history"),
+        });
+    }
+    Ok(len)
 }
 
 /// Best-effort check whether a session lock is currently held.
@@ -1978,7 +2025,7 @@ fn managed_session_append_charge(
 }
 
 fn read_cbor_records_from_file<T, F>(
-    file: &mut File,
+    file: &mut impl Read,
     path: &Path,
     mut handle: F,
 ) -> Result<(), SessionStoreError>

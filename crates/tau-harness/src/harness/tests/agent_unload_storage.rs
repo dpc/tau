@@ -57,11 +57,11 @@ fn lock_file(agent_dir: &Path) -> File {
         .expect("open separate lock description")
 }
 
-fn await_cold_storage(h: &mut Harness, agent: &AgentId) {
+pub(super) fn await_cold_storage(h: &mut Harness, agent: &AgentId) {
     drive_storage_until(h, |h| h.retired_agent_storage_is_cold(agent));
 }
 
-fn drive_storage_until(h: &mut Harness, done: impl Fn(&Harness) -> bool) {
+pub(super) fn drive_storage_until(h: &mut Harness, done: impl Fn(&Harness) -> bool) {
     let deadline = Instant::now() + WAIT_FOR_STORAGE;
     let mut served_clients = 0;
     h.observe_retired_storage();
@@ -84,7 +84,7 @@ fn await_durability(h: &Harness) {
     );
 }
 
-fn request_unload(h: &mut Harness, request: &UnloadSessionAgent) {
+pub(super) fn request_unload(h: &mut Harness, request: &UnloadSessionAgent) {
     h.handle_client_message(
         &crate::test_connection_id("operator"),
         HarnessInputMessage::UnloadSessionAgent(request.clone()),
@@ -115,7 +115,7 @@ fn reply(h: &mut Harness, replacement: Option<Event>) {
     .expect("resolve interception");
 }
 
-fn connect_operator(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
+pub(super) fn connect_operator(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
     connect_test_client_with_origin(
         h,
         "operator",

@@ -309,62 +309,7 @@ fn installation_local_ids_remain_distinct_and_resource_bound() {
     }
 }
 
-/// A legacy publisher that never opted in cannot prove first use by inspecting
-/// a different recipient. This also covers a session-only fallback with no
-/// member.
-#[test]
-fn legacy_only_history_blocks_first_selection_live_and_cold() {
-    for session_only in [false, true] {
-        let dir = TempDir::new().expect("state directory");
-        let mut h = quiet_provider_harness(dir.path()).expect("launch harness");
-        configure_main_role(&mut h, "engineer");
-        let main = h.ensure_main_agent().expect("load main").expect("main");
-        let sink = connect(&mut h);
-        let lane = resource(&main, &["chat"], RouteLifetime::Stable);
-        let mut m = tau_proto::MessageDelivered::new(
-            tau_proto::RawMessagePublisherId::new("bridge"),
-            tau_proto::MessageAgentTarget::new(if session_only {
-                "absent"
-            } else {
-                main.as_str()
-            }),
-            tau_proto::MessageFactId::new("legacy"),
-            tau_proto::MessageParty {
-                stable_id: "native".into(),
-                display_name: None,
-                sender_auth: None,
-                sender_trust: None,
-            },
-            None,
-            "older fact",
-        );
-        m.delivery_delay = Some(Duration::MAX);
-        h.handle_extension_event_inner(
-            &crate::test_connection_id("bridge"),
-            Event::MessageDeliveredReported(m),
-        )
-        .expect("fixture");
-        let op = ChannelRouteOperation::Reconcile {
-            resource: lane,
-            occurrence: NativeOccurrence {
-                message_id: tau_proto::MessageFactId::new("legacy"),
-                namespace: [2; 32],
-                content: [1; 32],
-            },
-            intent: ReconciliationIntent::ProvenFirst,
-        };
-        assert_eq!(rpc(&mut h, &sink, op.clone()), ChannelRouteOutcome::Unknown);
-        h.shutdown().expect("flush and stop");
-        drop(h);
-        let mut h = quiet_provider_harness_with_start_reason(
-            dir.path(),
-            tau_proto::SessionStartReason::Resume,
-        )
-        .expect("fixture");
-        let sink = connect(&mut h);
-        assert_eq!(rpc(&mut h, &sink, op), ChannelRouteOutcome::Unknown);
-    }
-}
+mod migration;
 
 /// A known positive remains verifiable when the per-publisher evidence budget
 /// fills. Vacating the original live connection frees slots without making its
