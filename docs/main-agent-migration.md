@@ -61,25 +61,31 @@ Tau uses new priorities to select canonical main only for an unbound session;
 it preserves an existing canonical main binding on restart. For ordinary startup,
 Tau uses the current effective priorities even when canonical main is already bound.
 
-Remote exact-worker messages now default to main review. Set
-`inter_session.review_direct_messages = false;` to retain direct delivery.
-Bare-session and exact-main input goes to canonical main. Mainless sessions with
-review enabled reject remote exact-worker input; their journals remain valid.
+Ordinary inter-session messages require eligible, loaded mains that have both
+consented to the connection. The receiving main's local policy determines
+which worker, if any, may receive a message from the authenticated sender.
+Each side applies its own worker review policy. Turning off review leaves
+the connection and main requirements in place.
+
 External adapter receiver registration, permissions, watches, human CLI exact
 messages, and local exact messages are separate and unchanged.
 
 ## SDK consumers
 
-The shared protocol is **16.0**. Both registry packages are published and have
-passed registry-only consumer acceptance on Rust 1.91:
+Connected peer messages in this source stage require protocol 29.18 on both
+sides. This stage does not release the application. The original main-agent
+migration used shared protocol **16.0**. The following historical package
+versions were published and passed registry-only consumer
+acceptance on Rust 1.91:
 
 ```toml
 tau-proto = { package = "dpc-tau-proto", version = "=0.16.0" }
 tau-client = { package = "dpc-tau-client", version = "=0.16.0" }
 ```
 
-Update external consumers' manifest and lockfile pins and any Nix package source
-and dependency hashes. Rebuild every deployed extension/client using the shared
+For the original 16.0 migration, update external consumers' manifest and
+lockfile pins and any Nix package source and dependency hashes. Rebuild every
+deployed extension/client using the shared
 SDK, including those in separately maintained bridge repositories. This document
 is a handoff; SDK publication does not modify external repositories or personal
 configuration, deploy, or restart live sessions. See the

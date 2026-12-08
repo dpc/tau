@@ -18,7 +18,36 @@ pub(super) fn query(
     policy: &tau_config::inter_session_policy::InterSessionPolicy,
     canceled: &Arc<AtomicBool>,
 ) -> Result<PeerConsentSnapshot, &'static str> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    observe(target, probe, policy, canceled).map(|(snapshot, _)| snapshot)
+}
+
+/// Original exact peer socket, held only for the lifetime of one send attempt.
+pub(crate) struct AdmittedSocket {
+    pub(super) peer: tau_socket::SocketPeer,
+    pub(super) target: crate::runtime_dir::PermittedMessageTarget,
+    pub(super) deadline: Instant,
+}
+
+/// Keep the selected socket open until the caller approves or discards this one
+/// send.
+pub(super) fn observe(
+    target: &SessionId,
+    probe: PeerConsentProbe,
+    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    canceled: &Arc<AtomicBool>,
+) -> Result<(PeerConsentSnapshot, AdmittedSocket), &'static str> {
+    let is_send = probe.lane.as_ref().is_some_and(|q| {
+        matches!(
+            q.operation,
+            tau_proto::peer_lane::PeerLaneOperation::Select(_)
+        )
+    });
+    let deadline = Instant::now()
+        + if is_send {
+            super::subagents_tool::EXTERNAL_AGENT_MESSAGE_RESULT_TIMEOUT
+        } else {
+            Duration::from_secs(5)
+        };
     let remaining = || {
         deadline
             .checked_duration_since(Instant::now())
@@ -50,7 +79,9 @@ pub(super) fn query(
     .map_err(|_| "peer unavailable")?;
     let revision = await_exact_session_acceptance(&mut peer, target, deadline, canceled)
         .map_err(|_| "peer admission failed")?;
-    if !revision.is_some_and(tau_proto::ProtocolVersion::supports_peer_consent) {
+    if !revision.is_some_and(|v| {
+        v.supports_peer_consent() && (probe.lane.is_none() || v.supports_connected_messages())
+    }) {
         return Err("peer does not support connected lanes");
     }
     if !message_target_still_permitted(&binding, policy, deadline, canceled) {
@@ -75,7 +106,14 @@ pub(super) fn query(
                     .as_ref()
                     .is_some_and(|e| &e.session == target) =>
             {
-                return Ok(*snapshot);
+                return Ok((
+                    *snapshot,
+                    AdmittedSocket {
+                        peer,
+                        target: binding,
+                        deadline,
+                    },
+                ));
             }
             _ => return Err("peer did not confirm its identity"),
         }

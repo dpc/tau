@@ -1739,6 +1739,10 @@ mod oversized_delivery;
 mod passive_context;
 mod peer_consent_control;
 mod peer_consent_io;
+mod peer_lane_probe;
+mod peer_lane_selection;
+mod peer_send;
+pub(crate) use peer_send::ObservedPeer;
 mod peer_messaging;
 mod peer_reports;
 mod peer_review;
@@ -2954,10 +2958,20 @@ impl Harness {
         self.cancel_ui_interactions_for_shutdown();
         self.peer_messaging.cli_replies.clear();
         self.peer_messaging.cli_connections.clear();
+        use std::sync::atomic::Ordering;
+        for handle in self
+            .peer_messaging
+            .peer_io_cancellations
+            .drain(..)
+            .filter_map(|h| h.upgrade())
+        {
+            handle.store(true, Ordering::Release);
+        }
+        self.peer_messaging.selecting.clear();
+        self.peer_messaging.pending_external_message_auth.clear();
         if let Some(peer_consent_control::Pending::Lookup(_, _, _, cancel)) =
             &self.peer_messaging.consent_control
         {
-            use std::sync::atomic::Ordering;
             cancel.store(true, Ordering::Release);
         }
         if !self.session_runtime.shutdown_published {
@@ -3380,6 +3394,8 @@ impl Harness {
                 &message,
                 HarnessInputMessage::ExternalAgentMessage(_)
                     | HarnessInputMessage::ExternalAgentMessageAuth(_)
+                    | HarnessInputMessage::ConnectedPeerAuth(_)
+                    | HarnessInputMessage::ConnectedPeerMessage(_)
                     | HarnessInputMessage::PeerSessionProbe(_)
                     | HarnessInputMessage::PeerConsentProbe(_)
                     | HarnessInputMessage::Disconnect(_)
@@ -3616,17 +3632,49 @@ impl Harness {
                 self.handle_ui_retry_extension_request(client_id, request);
                 Ok(ClientMessageDisposition::Continue)
             }
-            HarnessInputMessage::ExternalAgentMessage(request) => {
-                if !self
+            HarnessInputMessage::ConnectedPeerMessage(request) => {
+                if self
                     .peer_messaging
                     .external_message_peers
-                    .contains(&client_id.clone())
+                    .contains(client_id)
                 {
-                    return Ok(ClientMessageDisposition::Continue);
+                    let result =
+                        self.start_connected_peer_auth(client_id.clone(), *request, received_at);
+                    if let Some(result) = result {
+                        let _ = self.runtime_io.bus.send_to(
+                            client_id,
+                            None,
+                            HarnessOutputMessage::ExternalAgentMessageResult(result),
+                        );
+                    }
                 }
-                if let Some(result) =
-                    self.start_external_agent_message_auth(client_id.clone(), request, received_at)
+                Ok(ClientMessageDisposition::Continue)
+            }
+            HarnessInputMessage::ConnectedPeerAuth(request) => {
+                if self
+                    .peer_messaging
+                    .external_message_peers
+                    .contains(client_id)
                 {
+                    let result = self.connected_peer_callback(client_id, *request);
+                    let _ = self.runtime_io.bus.send_to(
+                        client_id,
+                        None,
+                        HarnessOutputMessage::ExternalAgentMessageAuthResult(result),
+                    );
+                }
+                Ok(ClientMessageDisposition::Continue)
+            }
+            HarnessInputMessage::ExternalAgentMessage(request) => {
+                if self
+                    .peer_messaging
+                    .external_message_peers
+                    .contains(client_id)
+                {
+                    let result = subagents_tool::external_agent_message_failure_result(
+                        request.request_id,
+                        tau_proto::ExternalAgentMessageFailure::Rejected,
+                    );
                     let _ = self.runtime_io.bus.send_to(
                         client_id,
                         None,
@@ -3636,16 +3684,18 @@ impl Harness {
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::ExternalAgentMessageAuth(request) => {
-                let Some(peer_protocol_version) = self
+                if !self
                     .peer_messaging
-                    .external_message_peer_versions
-                    .get(client_id)
-                    .copied()
-                else {
+                    .external_message_peers
+                    .contains(client_id)
+                {
                     return Ok(ClientMessageDisposition::Continue);
+                }
+                let result = tau_proto::ExternalAgentMessageAuthResult {
+                    request_id: request.request_id,
+                    authorized: false,
+                    error: Some("connected peer callback required".into()),
                 };
-                let result =
-                    self.handle_external_agent_message_auth_request(request, peer_protocol_version);
                 let _ = self.runtime_io.bus.send_to(
                     client_id,
                     None,
@@ -3662,7 +3712,10 @@ impl Harness {
                         .peer_messaging
                         .external_message_peer_versions
                         .get(client_id)
-                        .is_some_and(|v| v.supports_peer_consent())
+                        .is_some_and(|v| {
+                            v.supports_peer_consent()
+                                && (probe.lane.is_none() || v.supports_connected_messages())
+                        })
                 {
                     let snapshot = self.peer_consent_snapshot(&probe);
                     let _ = self.runtime_io.bus.send_to(

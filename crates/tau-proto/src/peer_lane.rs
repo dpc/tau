@@ -1,0 +1,138 @@
+//! Peer-lane policy and read-only selection evidence. No value in this
+//! module can deliver a message without the original transport callback.
+
+use serde::{Deserialize, Serialize};
+
+use crate::channel_route::{RouteAssignment, RouteMember};
+use crate::peer_consent::PeerConsent;
+use crate::{AgentId, ObservationId, SessionId};
+
+/// A negotiated connected operation. Older peers cannot silently discard the
+/// pin by decoding this as their ordinary raw-address RPC.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ConnectedPeerRequest<T> {
+    /// Selection and grants being exercised by this exact operation.
+    pub pin: PeerMessagePin,
+    /// Existing immutable message or callback data.
+    pub request: T,
+}
+
+/// One assignment on the authenticated source `&session/@actor`. The sender
+/// and delegate are durable creation identities. Replacing either main's
+/// consent or either worker does not transfer the assignment.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PeerLane {
+    /// Local session that controls the assignment.
+    pub session: SessionId,
+    /// Session whose authenticated sender selects this lane.
+    pub peer: SessionId,
+    /// Local main's affirmative intent generation.
+    pub local_grant: ObservationId,
+    /// Independent remote intent generation verified at assignment.
+    pub remote_grant: ObservationId,
+    /// Exact remote actor bound by peer authentication.
+    pub source: RouteMember,
+    /// Local owner, delegate and generation.
+    pub assignment: RouteAssignment,
+}
+
+/// Change at most one exact source lane; clear names its previous assignment
+/// so a delayed clear cannot remove a replacement.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum SessionPeerLaneChanged {
+    /// Move future selections on this source to the named worker.
+    Assign(PeerLane),
+    /// Remove exactly this prior assignment.
+    Clear(PeerLane),
+}
+
+impl SessionPeerLaneChanged {
+    /// Return the lane used for identity, lookup and session ownership.
+    pub fn lane(&self) -> &PeerLane {
+        match self {
+            Self::Assign(lane) | Self::Clear(lane) => lane,
+        }
+    }
+}
+
+/// Content-free query on a mutually consenting pair. A query's caller data
+/// is a selector, not an authenticated send or authority to modify policy.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PeerLaneQuery {
+    /// Current affirmative intent of the initiating session.
+    pub grant: PeerConsent,
+    /// Which exact identity to resolve.
+    pub operation: PeerLaneOperation,
+}
+
+/// Each query resolves either a remote actor for a main's assignment or
+/// the receiver's independently chosen destination for the claimed sender.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(tag = "operation", content = "actor", rename_all = "snake_case")]
+pub enum PeerLaneOperation {
+    /// Look up one exact remote member for a source lane.
+    Member(AgentId),
+    /// Select under receiver-local policy. Callback must still prove this
+    /// sender, and both ends must recheck all live authorization.
+    Select(RouteMember),
+}
+
+/// Receiver-owned selection pinned before any message bytes leave the
+/// sender. Ordinary main selection has no local assignment generation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PeerLaneSelection {
+    /// Live load of the canonical main authorizing this receiver's route.
+    pub owner_incarnation: u64,
+    /// Local endpoint selected by the receiving harness.
+    pub target: RouteMember,
+    /// Process-local loaded generation of the selected agent.
+    pub incarnation: u64,
+    /// Fresh run binding, so equal incarnation counters cannot cross restart.
+    pub binding: ObservationId,
+    /// Receiver-local assignment, absent only on ordinary main selection.
+    pub assignment: Option<ObservationId>,
+}
+
+/// Evidence compared against the exact pending outbound operation by the
+/// sender's live callback and revalidated at local receive commit.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PeerMessagePin {
+    /// Live load of the main whose authority the sender is exercising.
+    pub owner_incarnation: u64,
+    /// Sender's committed local consent at admission.
+    pub origin: PeerConsent,
+    /// Receiver's independently sourced consent at selection.
+    pub destination: PeerConsent,
+    /// Actual author, including durable creation identity.
+    pub actor: RouteMember,
+    /// Sender-side live load generation, rechecked at callback.
+    pub incarnation: u64,
+    /// Sender's scoped grant; absent only for the canonical main.
+    pub delegation: Option<ObservationId>,
+    /// Independent receiver-local selection and its live endpoint.
+    pub selected: PeerLaneSelection,
+}
+
+/// Durable identity retained alongside a newly held outbound review. A later
+/// explicit release can use a fresh connection only to the same participants.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HeldPeerTarget {
+    /// Worker who authored this exact occurrence.
+    pub sender: RouteMember,
+    /// Original remote main and session identity.
+    pub destination: crate::peer_consent::PeerEndpoint,
+    /// Exact independently selected recipient before retention.
+    pub selected: RouteMember,
+}
+
+impl PeerMessagePin {
+    /// Drop all live admission evidence before journaling a held review.
+    pub fn held_target(&self) -> HeldPeerTarget {
+        HeldPeerTarget {
+            sender: self.actor.clone(),
+            destination: self.destination.local.owner.clone(),
+            selected: self.selected.target.clone(),
+        }
+    }
+}

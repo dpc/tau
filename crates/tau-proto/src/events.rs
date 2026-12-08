@@ -2277,6 +2277,10 @@ pub enum PeerMessageReview {
     },
     /// A local worker's outbound message retained by its own main before I/O.
     Outbound {
+        /// Immutable participant identities for an occurrence held on a
+        /// connected lane.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned: Option<Box<crate::peer_lane::HeldPeerTarget>>,
         /// Remote session originally addressed by the worker.
         recipient_session_id: SessionId,
         /// Original remote destination, including an unresolved main alias.
@@ -7964,6 +7968,9 @@ pub enum Event {
     /// One side's content-free decision on a connected peer lane.
     #[serde(rename = "session.peer_consent_changed")]
     SessionPeerConsentChanged(Box<crate::peer_consent::SessionPeerConsentChanged>),
+    /// Exact receiver-local assignment of an authenticated remote sender.
+    #[serde(rename = "session.peer_lane_changed")]
+    SessionPeerLaneChanged(Box<crate::peer_lane::SessionPeerLaneChanged>),
     #[serde(rename = "session.agent_loaded")]
     SessionAgentLoaded(SessionAgentLoaded),
     #[serde(rename = "session.agent_unloaded")]
@@ -8460,6 +8467,7 @@ impl Event {
             Self::SessionShutdown(_) => EventName::SESSION_SHUTDOWN,
             Self::SessionChannelRouteChanged(_) => EventName::SESSION_CHANNEL_ROUTE_CHANGED,
             Self::SessionPeerConsentChanged(_) => EventName::SESSION_PEER_CONSENT_CHANGED,
+            Self::SessionPeerLaneChanged(_) => EventName::SESSION_PEER_LANE_CHANGED,
             Self::SessionAgentLoaded(_) => EventName::SESSION_AGENT_LOADED,
             Self::SessionAgentUnloaded(_) => EventName::SESSION_AGENT_UNLOADED,
             Self::AgentRuntimeUnavailable(_) => EventName::AGENT_RUNTIME_UNAVAILABLE,

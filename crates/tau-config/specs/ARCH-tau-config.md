@@ -280,8 +280,9 @@ array replacement:
 - Role-only `main_priority` merging, selection, diagnostics, session identity, and lazy demand follow
   [SPEC-session-main-agent](../../../specs/SPEC-session-main-agent.md).
 - `inter_session.review_direct_messages` is a startup session policy, defaulting
-  to true. False permits ordinary remote exact-worker delivery without main
-  review. The removed `inter_session.receiver` and `agents.default_role` fields
+  to true. False skips only this session's worker review. Both sessions must
+  still consent to the connection, and the receiving session selects its
+  recipient. The removed `inter_session.receiver` and `agents.default_role` fields
   fail ordinary unknown-field validation.
 - `visible` is ordinary inherited role metadata. Effective `false` suppresses
   only the built-in available-sub-task-role prompt catalog; it neither removes a

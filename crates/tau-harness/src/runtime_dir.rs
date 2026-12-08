@@ -913,6 +913,7 @@ pub(crate) fn find_harness_for_session_until(
 
 /// Resolves one targeted message recipient with a bounded post-connect
 /// handshake.
+#[cfg(test)]
 pub(crate) fn find_harness_for_message_delivery_until(
     session_id: &str,
     deadline: Instant,
@@ -1132,15 +1133,6 @@ fn find_harness_for_session_with_timing(
     probe_timing: ExactProbeTiming,
     policy: Option<&tau_config::inter_session_policy::InterSessionPolicy>,
 ) -> Result<Option<PathBuf>, FindHarnessForSessionError> {
-    #[cfg(test)]
-    if let Some(path) = TEST_SESSION_HARNESSES
-        .lock()
-        .expect("test registry")
-        .get(session_id)
-        .cloned()
-    {
-        return Ok(Some(path));
-    }
     let parsed = tau_proto::SessionId::parse(session_id).map_err(|_| incomplete(session_id))?;
     let path = claim_path(&parsed);
     if cancelled.load(Ordering::Acquire) || Instant::now() >= deadline {
@@ -2015,9 +2007,6 @@ impl Drop for DiscoveryWorkerGuard {
 }
 
 #[cfg(test)]
-static TEST_SESSION_HARNESSES: LazyLock<Mutex<HashMap<String, PathBuf>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-#[cfg(test)]
 static TEST_PERMITTED_SESSION_HARNESSES: LazyLock<Mutex<HashMap<String, (PathBuf, PathBuf)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -2041,25 +2030,6 @@ fn test_permitted_message_target(
         harness_path,
         socket_identity: FileIdentity::from_metadata(&metadata),
     })
-}
-
-/// Registers one exact test-only session socket stem until the guard drops.
-#[cfg(test)]
-pub(crate) fn register_test_session_harness(session_id: &str, path: PathBuf) -> impl Drop + use<> {
-    TEST_SESSION_HARNESSES
-        .lock()
-        .expect("test registry")
-        .insert(session_id.to_owned(), path);
-    struct Guard(String);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            TEST_SESSION_HARNESSES
-                .lock()
-                .expect("test registry")
-                .remove(&self.0);
-        }
-    }
-    Guard(session_id.to_owned())
 }
 
 /// Registers one test-only permitted target with an authoritative project root.

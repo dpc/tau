@@ -2460,6 +2460,16 @@ impl Harness {
             }
             return;
         }
+        if let Event::SessionPeerLaneChanged(change) = &event {
+            if source != Some(super::harness_connection_id()) || !self.admit_peer_lane(change) {
+                self.finish_peer_lane(change, false);
+                return;
+            }
+            let change = change.clone();
+            self.commit_event_inner(source, peer_context, event, persist, sync_head_for, owners);
+            self.finish_peer_lane(&change, true);
+            return;
+        }
         if let Event::SessionPeerConsentChanged(change) = &event {
             if source != Some(super::harness_connection_id()) || !self.admit_peer_consent(change) {
                 self.finish_peer_consent(change, false);

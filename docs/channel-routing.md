@@ -3,8 +3,8 @@
 Protocol 29.13 adds routing for fresh input. Protocol 29.14 adds opt-in
 outbound native operations. With protocol 29.15, bridges can opt in to
 reconcile native creates. Protocol 29.16 adds directed native mutations and
-`Sent` facts for confirmed text-only sends. Peer consent and ACP handoff remain
-separate stages.
+`Sent` facts for confirmed text-only sends. Protocol 29.18 requires a connection
+for ordinary peer messages. ACP handoff is separate.
 
 ## Connecting two known peers
 
@@ -23,8 +23,24 @@ can be offline. `list` reads local decisions. To revoke, pass
 under `local` in the list entry for `&B`. A durable session restores its own
 decision, not a live socket, remote consent, or a previous send.
 
-This private stage records consent. The legacy ordinary-message path does
-not enforce it yet.
+Ordinary peer messages require protocol 29.18 on both sides. Once connected,
+A's main can send to `&B`. B selects its main by default, or the local recipient
+B's main assigned to A's authenticated sending session and agent. For example,
+on A's main:
+
+```json
+{"operation":"assign","source":"&B/@bob","target":"alice"}
+```
+
+This `route` call delegates A's capability on the B/bob lane to local worker
+alice. B's main controls B's routes and can assign `&A/@alice` to bob. Alice
+can then send to `&B/@bob`, which requires B's own selection to match bob.
+Each worker needs the `message` tool. The two sessions apply their worker
+review gates independently of each other and of connection consent. If a
+delegate is missing or has been replaced, delivery fails. Use `route list`
+to see assignments and the exact generation to clear one.
+
+Upgrade both peers before connecting. Raw ordinary sends, including alternate address spellings, cannot bypass consent. Connection control, route selection, and replay do not send a body or start an agent. Local messages, watches, and final-response CLI addresses retain their own authority.
 
 ## Agreed locator conventions
 

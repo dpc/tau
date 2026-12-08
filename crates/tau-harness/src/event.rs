@@ -72,6 +72,8 @@ pub(crate) enum HarnessCommand {
     ExternalMessageToolCompleted(Box<ExternalMessageToolCompletedCommand>),
     /// Complete receiver-side authentication for an inbound external message.
     ExternalMessageAuthCompleted(Box<ExternalMessageAuthCompletedCommand>),
+    /// Off-loop, content-free selection for an ordinary peer send.
+    PeerSendSelected(tau_proto::ObservationId, Box<crate::harness::ObservedPeer>),
     /// A content-free exact-session query completed off the event loop.
     PeerConsentObserved(
         tau_proto::ObservationId,
@@ -204,6 +206,8 @@ impl ExternalMessageDeliveryError {
 
 /// Completion payload for receiver-side external-message authentication.
 pub(crate) struct ExternalMessageAuthCompletedCommand {
+    /// Connected operation bound by the sender's callback.
+    pub(crate) pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
     /// Receiver's decoded-frame cut, retained across callback authentication.
     pub(crate) received_at: Instant,
     /// Global inbound-I/O admission retained until event-loop consumption.

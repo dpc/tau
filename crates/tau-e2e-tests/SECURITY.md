@@ -19,6 +19,12 @@ but none of the private marker. No arbitrary test argument becomes shell code or
 
 The deterministic and VCR fixture families have different trust boundaries.
 
+The connected-peer fixture runs two private same-UID daemons and allows only
+the control, route, message, and review actions it selects. It seeds historical
+review facts offline, uses exact session sockets, and checks its private journals
+to distinguish acceptance from delivery. Pull-only peer input avoids inference
+on receipt and cold replay. The PTY navigation cases use one-way local CLI receipts.
+
 The CLI-message fixture adds two closed fake-provider actions. They accept only
 one exact live, harness-authored CLI receipt for an already seeded lane and reply
 through the production `message` tool to its typed final-response address.
@@ -310,19 +316,14 @@ only bounded stderr/observer/PTY diagnostics, and verifies the socket, lock, and
 process group disappear before reuse. This adds no network, credential, shell,
 arbitrary prompt, production-provider, or manual cold-resume authority.
 
-The peer-navigation PTY cases start with no agent and expose only the synthetic
-`restart_test_dummy` tool to the fixed peer role. Their fixture-owned sender
-record and callback socket live only under the private runtime root, authorize
-one exact typed request, and add no general network or credential authority. A
-bounded fake-provider hold preserves one receiver's live interval long enough to
-exercise the real Ctrl-L binding, then an exact prompt cancellation reaps it. A
-separate closed scenario proves a peer-auto-started endpoint retains extension
-provenance, receives `ToolChoice::Auto`, and dispatches that dummy tool without a
-target UI prompt. These cases prove navigation eligibility and the configured
-handover tool surface, not stronger peer authentication or delivery semantics.
-Callback accept/read/write run synchronously under one absolute deadline with no
-detached worker; negative fixtures cover both an absent callback and a complete
-Hello that stalls before authentication.
+Both navigation PTY cases send one-way local CLI input over exact-session UI
+sockets and check the typed delivery result. The first starts with no agent.
+The lazy UI main receives the input and runs a bounded fake-provider hold.
+The test uses the real Ctrl-L binding to navigate to the main while inference
+is active, then cancels the exact prompt. The second checks automatic dispatch
+of `restart_test_dummy` without a human UI prompt. Separate real-daemon peer
+fixtures cover crossed raw-request denial, connected authentication, restart,
+routing, and review holds.
 
 The headless core-shell resume gate is a controlled production-extension
 exception. It enables only the fake provider and exact universal

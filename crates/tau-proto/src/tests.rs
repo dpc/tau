@@ -2043,6 +2043,29 @@ fn representative_events() -> Vec<Event> {
                 assignment: None,
             },
         )),
+        Event::SessionPeerLaneChanged(Box::new(crate::peer_lane::SessionPeerLaneChanged::Assign(
+            crate::peer_lane::PeerLane {
+                session: test_session_id("s1"),
+                peer: test_session_id("s2"),
+                local_grant: ObservationId::from_bytes([1; 16]),
+                remote_grant: ObservationId::from_bytes([2; 16]),
+                source: crate::channel_route::RouteMember {
+                    agent: agent_id("bob"),
+                    creation: ObservationId::from_bytes([3; 16]),
+                },
+                assignment: crate::channel_route::RouteAssignment {
+                    issuer: crate::channel_route::RouteMember {
+                        agent: agent_id("main"),
+                        creation: ObservationId::from_bytes([4; 16]),
+                    },
+                    target: crate::channel_route::RouteMember {
+                        agent: agent_id("alice"),
+                        creation: ObservationId::from_bytes([5; 16]),
+                    },
+                    generation: ObservationId::from_bytes([6; 16]),
+                },
+            },
+        ))),
         Event::SessionPeerConsentChanged(Box::new(
             crate::peer_consent::SessionPeerConsentChanged {
                 offer: crate::peer_consent::PeerOffer {
@@ -3770,6 +3793,7 @@ fn expected_first_party_event_names() -> std::collections::BTreeSet<String> {
         "session.agent_unloaded",
         "session.channel_route_changed",
         "session.peer_consent_changed",
+        "session.peer_lane_changed",
         "session.replay_complete",
         "session.shutdown",
         "session.started",

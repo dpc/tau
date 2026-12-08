@@ -41,11 +41,17 @@ An authenticated exact-worker message may commit as a pending review in the
 session main's journal. `peer_review` identifies the intended worker; the actual
 recipient remains main. The sender projection and RPC result identify both and
 must describe acceptance for review, not worker delivery or promised approval.
-The same local gate retains a worker's ordinary outbound cross-session request
-before network I/O, including bare-session destinations. Its sender tool reports
-accepted-for-review with `remote_delivery: not_sent`; it never waits for a model
-decision. Incoming bare/exact-main messages and outgoing canonical-main messages
-bypass the worker gate. Local messages, watches, CLI input, and control traffic
+Both sessions must have current matching consent. The sending session applies
+its own worker review gate after content-free selection and before submitting
+the body. A new outbound hold records the original sender and the target
+identities selected by the receiving session. To release an outbound hold,
+the sender needs a current connection and authority to reach those same
+participants. Release of already accepted inbound content is local. For an
+outbound hold, the sender tool reports accepted-for-review with
+`remote_delivery: not_sent` without waiting for a model decision. A message
+sent by a canonical main bypasses outbound worker review. A message selected
+for the remote main bypasses inbound worker review. Local messages, watches,
+CLI input, and control traffic
 retain their own contracts.
 
 A release reference is the main journal identity plus `durable_event_seq`.
@@ -69,11 +75,12 @@ not remote review, transport/project policy, or execution authority. They apply
 to future traffic and the referenced message, not other already-retained reviews.
 There is no grant-management, revocation, or task-lifetime interface.
 
-Exact-agent scopes take effect at decision commit. A bare outbound destination
-remains unchanged for its first approved send; its broader scope remains
-`pending_resolution` until authenticated remote acceptance identifies one exact
-endpoint. A committed outbound receipt pins that identity. Later approved bare
-sends use that exact endpoint, never a session-wide wildcard or replacement main.
+Exact-agent scopes take effect at decision commit. Tau cannot release an
+unpinned legacy bare outbound hold without a recorded remote acceptance because
+it lacks the original remote main's identity. An undecided hold remains
+rejectable. A completed acceptance receipt remains readable without a resend.
+Previously bound bare permissions restrict future messages to the recorded
+exact endpoint and grant no authority to connect.
 
 Optional release guidance and mandatory rejection explanations are separate
 local-main messages to the local worker: the receiver for inbound reviews and

@@ -1,0 +1,56 @@
+//! Stable, bounded receiver-owned rules over one authenticated remote sender.
+
+use tau_proto::peer_lane::{PeerLane, SessionPeerLaneChanged};
+
+use super::{SessionMembership, SessionStoreError};
+
+impl SessionMembership {
+    /// Current narrow peer assignments, independent of branch and compaction.
+    pub fn peer_lanes(&self) -> &[PeerLane] {
+        &self.peer_lanes
+    }
+
+    /// Revalidate the local offer and actor on append and cold replay.
+    pub(super) fn validate_peer_lane(
+        &self,
+        change: &SessionPeerLaneChanged,
+    ) -> Result<(), SessionStoreError> {
+        let lane = change.lane();
+        let old = self
+            .peer_lanes
+            .iter()
+            .find(|l| l.peer == lane.peer && l.source.agent == lane.source.agent);
+        let grant = self
+            .peer_consents
+            .iter()
+            .find(|c| c.local.peer.session == lane.peer);
+        let valid = match change {
+            SessionPeerLaneChanged::Assign(_) => {
+                grant.is_some_and(|c| {
+                    c.local.generation == lane.local_grant
+                        && c.local.owner.main == lane.assignment.issuer
+                        && c.accepted.is_none_or(|id| id == lane.remote_grant)
+                }) && self.main_agent_id.as_ref() == Some(&lane.assignment.issuer.agent)
+                    && lane.assignment.target.agent != lane.assignment.issuer.agent
+                    && (old.is_some() || self.peer_lanes.len() < 256)
+            }
+            SessionPeerLaneChanged::Clear(_) => old == Some(lane),
+        };
+        if !valid || self.session_id != lane.session || lane.peer == lane.session {
+            return Err(SessionStoreError::InvalidEvent {
+                message: "peer lane does not belong to the exact local session grant".into(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Fold one validated change without issuing an external operation.
+    pub(super) fn apply_peer_lane(&mut self, change: &SessionPeerLaneChanged) {
+        let lane = change.lane();
+        self.peer_lanes
+            .retain(|l| l.peer != lane.peer || l.source.agent != lane.source.agent);
+        if matches!(change, SessionPeerLaneChanged::Assign(_)) {
+            self.peer_lanes.push(lane.clone());
+        }
+    }
+}

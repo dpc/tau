@@ -2,6 +2,7 @@
 
 use std::{collections as path_std_collections, io as path_std_io};
 
+mod peer_fixture;
 #[cfg(test)]
 mod tests;
 mod validation;
@@ -714,6 +715,15 @@ impl FakeState {
 
     fn record_watch_notification(&mut self, message: &AgentMessageReceived) -> ClientResult<()> {
         if message.cli_origin.is_some() {
+            if matches!(
+                self.v2()?.name.as_str(),
+                "cli-message-first-agent-navigation" | "cli-message-auto-start-tool"
+            ) && message.cli_origin == Some(tau_proto::CliMessageOrigin::OneWay)
+            {
+                // The PTY cases start an unseeded lane with this receipt; their
+                // first scripted prompt checks its complete user envelope.
+                return Ok(());
+            }
             let lane = self
                 .agent_lanes
                 .get(&message.recipient_id)
@@ -1926,31 +1936,31 @@ impl FakeState {
         action: ScenarioActionV2,
     ) -> ClientResult<()> {
         match action {
+            ScenarioActionV2::PeerTool {
+                call_id,
+                tool,
+                arguments,
+                pull_only,
+                generation_from_offer,
+                ..
+            } => peer_fixture::emit(
+                handle,
+                prompt,
+                call_id,
+                &tool,
+                arguments,
+                pull_only,
+                generation_from_offer.as_ref(),
+            ),
             ScenarioActionV2::PeerReviewRelease {
                 call_id,
                 reference,
+                allow,
                 override_body,
                 ..
-            } => {
-                let mut fields = vec![(
-                    "reference",
-                    cbor_map(vec![
-                        (
-                            "main_agent_id",
-                            CborValue::Text(reference.main_agent_id.to_string()),
-                        ),
-                        (
-                            "durable_event_seq",
-                            CborValue::Integer(reference.durable_event_seq.into()),
-                        ),
-                    ]),
-                )];
-                if override_body {
-                    fields.push(("message", CborValue::Text("forbidden rewrite".to_owned())));
-                }
-                emit_tool_call(handle, prompt, call_id, "message_release", cbor_map(fields))
-            }
-            ScenarioActionV2::PeerReviewReleaseResult { .. }
+            } => peer_fixture::release(handle, prompt, call_id, reference, allow, override_body),
+            ScenarioActionV2::PeerToolResult { .. }
+            | ScenarioActionV2::PeerReviewReleaseResult { .. }
             | ScenarioActionV2::PeerReviewDelivered => {
                 handle.emit_transient(Event::ProviderResponseFinishedReported(finished(
                     prompt,
@@ -2606,21 +2616,6 @@ impl FakeState {
                 &format!("expected one attributed shell result and no user prompt: {data:?}"),
             ));
         }
-        // These closed scenarios begin with peer data, not a UI task. Select
-        // the expected canonical role from fixture identity, never body tags.
-        if matches!(
-            self.v2()?.name.as_str(),
-            "external-message-first-agent-navigation" | "external-message-auto-start-tool"
-        ) {
-            let actual = provider_texts(prompt, &[ContextRole::ToolData]).pop();
-            if actual.as_deref() != Some(expected) {
-                self.trace(&format!(
-                    "last data expected={expected:?} actual={actual:?}"
-                ))?;
-                return Err(self.mismatch(0, "last peer data text mismatch"));
-            }
-            return Ok(());
-        }
         self.require_user_text(0, prompt, expected)
     }
 
@@ -2659,6 +2654,8 @@ impl FakeState {
                 self.validate_v2_dummy_repair_action(cursor, prompt, action)
             }
             ScenarioActionV2::MessageCall { .. }
+            | ScenarioActionV2::PeerTool { .. }
+            | ScenarioActionV2::PeerToolResult { .. }
             | ScenarioActionV2::PeerReviewRelease { .. }
             | ScenarioActionV2::PeerReviewReleaseResult { .. }
             | ScenarioActionV2::PeerReviewDelivered
@@ -2935,7 +2932,8 @@ impl FakeState {
         action: &ScenarioActionV2,
     ) -> ClientResult<()> {
         match action {
-            ScenarioActionV2::PeerReviewReleaseResult { call_id, rejected } => {
+            ScenarioActionV2::PeerToolResult { call_id, rejected }
+            | ScenarioActionV2::PeerReviewReleaseResult { call_id, rejected } => {
                 let result = prompt
                     .context
                     .flatten_iter()
@@ -2945,9 +2943,9 @@ impl FakeState {
                         }
                         _ => None,
                     })
-                    .ok_or_else(|| self.mismatch(cursor, "missing release tool result"))?;
+                    .ok_or_else(|| self.mismatch(cursor, "missing peer tool result"))?;
                 if (result.status == tau_proto::ToolResultStatus::Success) == *rejected {
-                    return Err(self.mismatch(cursor, "release result disposition mismatch"));
+                    return Err(self.mismatch(cursor, "peer tool result disposition mismatch"));
                 }
                 Ok(())
             }
@@ -4559,10 +4557,12 @@ impl ScenarioActionV2 {
             | Self::BarrierText { user_text, .. }
             | Self::BarrierParallelDummyTools { user_text, .. }
             | Self::ProviderContextRawMessageCall { user_text, .. }
+            | Self::PeerTool { user_text, .. }
             | Self::PeerReviewRelease { user_text, .. } => Some(user_text),
             Self::OutputLengthContinuation { .. }
             | Self::CliMessage { .. }
             | Self::CliResponseResult { .. }
+            | Self::PeerToolResult { .. }
             | Self::PeerReviewReleaseResult { .. }
             | Self::PeerReviewDelivered
             | Self::StandaloneCompaction { narrative: _ }

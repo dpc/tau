@@ -120,7 +120,11 @@ impl DebugEventLog {
                     | tau_proto::HarnessInputMessage::SkillReadReply(_) => return Ok(()),
                     // Recipient selection has not happened yet. The canonical
                     // receive fact owns content logging and ephemeral policy.
-                    tau_proto::HarnessInputMessage::CliMessage(_) => return Ok(()),
+                    tau_proto::HarnessInputMessage::CliMessage(_)
+                    | tau_proto::HarnessInputMessage::ConnectedPeerMessage(_)
+                    | tau_proto::HarnessInputMessage::ConnectedPeerAuth(_)
+                    | tau_proto::HarnessInputMessage::ExternalAgentMessage(_)
+                    | tau_proto::HarnessInputMessage::ExternalAgentMessageAuth(_) => return Ok(()),
                     tau_proto::HarnessInputMessage::MessageAcceptanceRequest(_) => return Ok(()),
                     _ => "<message>".to_owned(),
                 };
@@ -708,6 +712,12 @@ fn debug_harness_input_json(message: &tau_proto::HarnessInputMessage) -> serde_j
         _ => {}
     }
     match message {
+        tau_proto::HarnessInputMessage::ConnectedPeerMessage(_)
+        | tau_proto::HarnessInputMessage::ConnectedPeerAuth(_)
+        | tau_proto::HarnessInputMessage::ExternalAgentMessage(_)
+        | tau_proto::HarnessInputMessage::ExternalAgentMessageAuth(_) => {
+            return serde_json::json!({"message": "peer_message_transport", "payload": "<omitted>"});
+        }
         tau_proto::HarnessInputMessage::CliMessage(_) => {
             return serde_json::json!({"message": "cli_message", "payload": "<omitted>"});
         }

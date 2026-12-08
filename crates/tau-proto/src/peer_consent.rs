@@ -83,6 +83,9 @@ pub struct PeerConsentProbe {
     pub request: ObservationId,
     /// Only return a local grant that names this exact counterparty.
     pub counterparty: PeerEndpoint,
+    /// Opt-in 29.18 member lookup or receiver-owned selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<Box<crate::peer_lane::PeerLaneQuery>>,
 }
 
 /// Current affirmative intent of the probed session, if any. A missing
@@ -95,4 +98,10 @@ pub struct PeerConsentSnapshot {
     pub endpoint: Option<PeerEndpoint>,
     /// Single local grant matching the endpoint and queried counterparty.
     pub consent: Option<PeerConsent>,
+    /// One exact member from a negotiated lookup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<RouteMember>,
+    /// Independent recipient selection under the live negotiated grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<crate::peer_lane::PeerLaneSelection>,
 }

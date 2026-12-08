@@ -1,8 +1,309 @@
 use std::collections::HashSet;
+use std::io::{BufReader, BufWriter, ErrorKind};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::thread::JoinHandle;
+
+use tau_proto::channel_route::{RouteAssignment, RouteMember};
+use tau_proto::peer_consent::{
+    PeerConsent, PeerConsentSnapshot, PeerDecision, PeerEndpoint, PeerOffer,
+    SessionPeerConsentChanged,
+};
+use tau_proto::peer_lane::{PeerLane, PeerLaneSelection, SessionPeerLaneChanged};
 
 use super::*;
 use crate::event::HarnessCommand;
 use crate::harness::subagents_tool::ExternalMessageToolCompletion;
+
+/// Seed local authority without starting or contacting a remote endpoint.
+fn seed_test_peer(
+    h: &mut Harness,
+    session: &tau_proto::SessionId,
+    delegate: Option<&AgentId>,
+    remote_worker: bool,
+) -> (PeerConsent, PeerLaneSelection, RouteMember) {
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let local = PeerEndpoint {
+        session: h.session_runtime.current_session_id.clone(),
+        main: h.peer_member(&main).expect("live main").0,
+    };
+    let remote = PeerEndpoint {
+        session: session.clone(),
+        main: RouteMember {
+            agent: "remote-main".parse().expect("agent"),
+            creation: tau_proto::ObservationId::random(),
+        },
+    };
+    let local_grant = tau_proto::ObservationId::random();
+    let remote_grant = tau_proto::ObservationId::random();
+    let consent = PeerConsent {
+        local: PeerOffer {
+            owner: remote.clone(),
+            peer: local.clone(),
+            generation: remote_grant,
+        },
+        accepted: Some(local_grant),
+    };
+    let target = if remote_worker {
+        RouteMember {
+            agent: "remote-agent".parse().expect("agent"),
+            creation: tau_proto::ObservationId::random(),
+        }
+    } else {
+        remote.main.clone()
+    };
+    let actor = delegate
+        .map(|id| h.peer_member(id).expect("live worker").0)
+        .unwrap_or_else(|| local.main.clone());
+    h.session_runtime
+        .store
+        .append_session_event(
+            local.session.as_str(),
+            None,
+            Event::SessionPeerConsentChanged(Box::new(SessionPeerConsentChanged {
+                offer: PeerOffer {
+                    owner: local.clone(),
+                    peer: remote.clone(),
+                    generation: local_grant,
+                },
+                decision: PeerDecision::Accept(remote_grant),
+            })),
+        )
+        .expect("seed committed local consent");
+    if delegate.is_some() {
+        h.session_runtime
+            .store
+            .append_session_event(
+                local.session.as_str(),
+                None,
+                Event::SessionPeerLaneChanged(Box::new(SessionPeerLaneChanged::Assign(PeerLane {
+                    session: local.session.clone(),
+                    peer: session.clone(),
+                    local_grant,
+                    remote_grant,
+                    source: target.clone(),
+                    assignment: RouteAssignment {
+                        issuer: local.main,
+                        target: actor.clone(),
+                        generation: tau_proto::ObservationId::random(),
+                    },
+                }))),
+            )
+            .expect("seed committed local delegation");
+    }
+    let selection = PeerLaneSelection {
+        owner_incarnation: 1,
+        target,
+        incarnation: 1,
+        binding: tau_proto::ObservationId::random(),
+        assignment: remote_worker.then(tau_proto::ObservationId::random),
+    };
+    (consent, selection, actor)
+}
+
+/// Read the exact-session hello and advertise one fixture protocol revision.
+fn admit_test_peer(
+    listener: &UnixListener,
+    session: &tau_proto::SessionId,
+    version: tau_proto::ProtocolVersion,
+) -> (
+    tau_proto::HarnessInputReader<BufReader<UnixStream>>,
+    tau_proto::HarnessOutputWriter<BufWriter<UnixStream>>,
+) {
+    listener
+        .set_nonblocking(true)
+        .expect("nonblocking listener");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("waiting for fixture peer connection: {error}"),
+        }
+    };
+    stream.set_nonblocking(false).expect("blocking stream");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("peer read timeout");
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .expect("peer write timeout");
+    let mut reader =
+        tau_proto::HarnessInputReader::new(BufReader::new(stream.try_clone().expect("clone")));
+    let mut writer = tau_proto::HarnessOutputWriter::new(BufWriter::new(stream));
+    assert!(matches!(
+        reader.read_message().expect("hello"),
+        Some(tau_proto::HarnessInputMessage::Hello(hello))
+            if hello.expected_session_id.as_ref() == Some(session)
+    ));
+    writer
+        .write_message(&tau_proto::HarnessOutputMessage::SessionAccepted(
+            tau_proto::SessionAccepted {
+                session_id: session.clone(),
+                harness_protocol_version: Some(version),
+            },
+        ))
+        .expect("admission");
+    writer.flush().expect("flush admission");
+    (reader, writer)
+}
+
+/// Supply independent consent and selection on an exact-session socket, then
+/// record submissions and close without acknowledging them.
+pub(super) fn observe_test_peer(
+    h: &mut Harness,
+    root: &Path,
+    session: &tau_proto::SessionId,
+    delegate: Option<&AgentId>,
+    remote_worker: bool,
+    attempts: usize,
+) -> (
+    impl Drop + use<>,
+    JoinHandle<Vec<tau_proto::ExternalAgentMessageRequest>>,
+) {
+    let (consent, selection, actor) = seed_test_peer(h, session, delegate, remote_worker);
+    let remote = consent.local.owner.clone();
+    let stem = root.join("fixture-peer");
+    let listener =
+        UnixListener::bind(crate::runtime_dir::socket_path(&stem)).expect("fixture peer socket");
+    let registration = crate::runtime_dir::register_test_permitted_session_harness(
+        session.as_str(),
+        stem,
+        root.to_owned(),
+    );
+    let server = std::thread::spawn(move || {
+        let mut messages = Vec::new();
+        let mut sockets = Vec::new();
+        for _ in 0..attempts {
+            let (mut reader, mut writer) =
+                admit_test_peer(&listener, &remote.session, tau_proto::PROTOCOL_VERSION);
+            let Some(tau_proto::HarnessInputMessage::PeerConsentProbe(probe)) =
+                reader.read_message().expect("consent probe")
+            else {
+                panic!("expected consent probe");
+            };
+            writer
+                .write_message(&tau_proto::HarnessOutputMessage::PeerConsentSnapshot(
+                    Box::new(PeerConsentSnapshot {
+                        request: probe.request,
+                        endpoint: Some(remote.clone()),
+                        consent: Some(consent.clone()),
+                        member: None,
+                        selection: Some(selection.clone()),
+                    }),
+                ))
+                .expect("selection");
+            writer.flush().expect("flush selection");
+            let Some(tau_proto::HarnessInputMessage::ConnectedPeerMessage(message)) =
+                reader.read_message().expect("connected submission")
+            else {
+                panic!("expected connected submission");
+            };
+            assert_eq!(message.pin.actor, actor);
+            assert_eq!(message.pin.selected, selection);
+            messages.push(message.request);
+            sockets.push(writer);
+        }
+        messages
+    });
+    (registration, server)
+}
+
+/// Deliver one network selection to the harness without applying its send
+/// result.
+pub(super) fn finish_test_peer_selection(h: &mut Harness) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = h
+            .runtime_io
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("peer selection command");
+        match event {
+            HarnessEvent::Command(command @ HarnessCommand::PeerSendSelected(..)) => {
+                h.handle_harness_command(command).expect("select peer");
+                return;
+            }
+            HarnessEvent::Command(command) => h.handle_harness_command(command).expect("command"),
+            other => h.log_event(&other),
+        }
+    }
+}
+
+/// Admission of a 29.17 peer must stop before any consent probe or message.
+#[test]
+fn connected_send_refuses_peer_revision_29_17_without_fallback() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let session: tau_proto::SessionId = "consent-only-peer".parse().expect("session");
+    let (consent, _, _) = seed_test_peer(&mut h, &session, None, false);
+    let main_cid =
+        h.agent_runtime.agent_registry.agent_routes[h.main_agent_id().expect("main")].clone();
+    let stem = td.path().join("consent-only-peer");
+    let listener = UnixListener::bind(crate::runtime_dir::socket_path(&stem)).expect("peer socket");
+    let _registration = crate::runtime_dir::register_test_permitted_session_harness(
+        session.as_str(),
+        stem,
+        td.path().to_owned(),
+    );
+    let server = std::thread::spawn(move || {
+        let (mut reader, _writer) = admit_test_peer(
+            &listener,
+            &consent.local.owner.session,
+            tau_proto::ProtocolVersion::new(29, 17),
+        );
+        assert!(
+            reader
+                .read_message()
+                .expect("peer closes connection")
+                .is_none(),
+            "legacy peer must receive nothing after hello"
+        );
+        listener
+    });
+    let call_id: ToolCallId = "refuse-old-peer".into();
+    h.tool_routing
+        .tool_runtime
+        .tool_agents
+        .insert(call_id.clone(), main_cid.clone());
+    crate::InternalToolHost::new(&mut h)
+        .publish_external_agent_message(
+            &main_cid,
+            session,
+            tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
+            "private message".to_owned(),
+            call_id.clone(),
+            ToolName::new("message"),
+            tau_proto::ToolType::Function,
+            tau_proto::CborValue::Null,
+            None,
+        )
+        .expect("start connected send");
+    finish_test_peer_selection(&mut h);
+    let listener = server.join().expect("legacy peer");
+    assert!(matches!(
+        listener.accept(),
+        Err(error) if error.kind() == ErrorKind::WouldBlock
+    ));
+    assert!(h.peer_messaging.selecting.is_empty());
+    assert!(h.peer_messaging.pending_external_message_auth.is_empty());
+    let events = event_log_events(&h);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::ToolError(error)
+        if error.call_id == call_id && error.message.contains("does not support connected lanes")))
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::AgentMessageSent(_)))
+    );
+    h.shutdown().expect("shutdown");
+}
 
 /// Finds the main-owned occurrence rather than relying on a logical message ID.
 fn retained_review(
@@ -294,8 +595,8 @@ fn peer_review_scoped_decisions_deliver_notice_before_original_and_reject_locall
     }
 }
 
-/// A worker's send completes at its local review gate without network I/O.
-/// Rejection is communicated to that worker, never to the remote destination.
+/// Rejecting a legacy retained send tells its worker without contacting the
+/// peer.
 #[test]
 fn peer_review_outbound_hold_and_rejection_do_not_send_remote_message() {
     let td = TempDir::new().expect("tempdir");
@@ -308,21 +609,24 @@ fn peer_review_outbound_hold_and_rejection_do_not_send_remote_message() {
         .tool_runtime
         .tool_agents
         .insert(call_id.clone(), worker_cid.clone());
-    h.publish_external_agent_message_from_agent(
-        &worker_cid,
+    h.retain_outbound_review(
+        worker.clone(),
         "remote-session".parse().expect("session"),
         tau_proto::ExternalAgentMessageRecipient::Exact("remote-agent".parse().expect("agent")),
+        None,
+        "legacy-outbound-hold".parse().expect("message"),
+        None,
         "Original outbound body.".to_owned().into(),
-        tau_proto::AgentMessageKind::Message,
-        Some(ExternalMessageToolCompletion {
+        ExternalMessageToolCompletion {
             conversation_id: worker_cid.clone(),
             session_generation: h.session_runtime.current_session_generation,
             call_id: call_id.clone(),
             tool_name: ToolName::new("message"),
             tool_type: tau_proto::ToolType::Function,
             details: tau_proto::CborValue::Null,
-        }),
+        },
         None,
+        Instant::now(),
     )
     .expect("held send");
     assert!(
@@ -421,19 +725,19 @@ fn peer_review_outbound_hold_and_rejection_do_not_send_remote_message() {
     h.shutdown().expect("shutdown");
 }
 
-/// Outbound approval authenticates as the original worker, completes at remote
-/// acceptance rather than remote approval, and binds bare scopes only once.
-/// Stale generations, reused tool IDs, old capabilities, and mismatched
-/// retained payloads must not consume the current attempt or bind its alias.
+/// Legacy bare holds have no original main creation identity. Only the exact
+/// hold can be released, and mismatched completions cannot consume its attempt.
 #[test]
-fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
+fn peer_review_legacy_outbound_requires_exact_target_and_matching_completion() {
     for bare in [false, true] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
         let worker_cid = ensure_test_user_agent(&mut h);
         let worker = h.ensure_agent_id_for_agent(&worker_cid).expect("worker");
         configure_main_role(&mut h, "engineer");
-        let remote: AgentId = "remote-agent".parse().expect("agent");
+        let remote: AgentId = if bare { "remote-main" } else { "remote-agent" }
+            .parse()
+            .expect("agent");
         let session: tau_proto::SessionId = "absent-peer-session".parse().expect("session");
         let recipient = if bare {
             tau_proto::ExternalAgentMessageRecipient::BareEntrypoint
@@ -461,6 +765,7 @@ fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
             worker.clone(),
             session.clone(),
             recipient.clone(),
+            None,
             message_id.clone(),
             original_notice.clone(),
             original_message.clone(),
@@ -481,7 +786,52 @@ fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
             allow: tau_proto::PeerMessageReviewAllow::Conversation,
             notice: None,
         };
+        if bare {
+            seed_test_peer(&mut h, &session, Some(&worker), false);
+            assert!(h.peer_sender(&worker, &session, &recipient).is_some());
+            let error = decide_review(&mut h, &source, "release-legacy-bare", action)
+                .expect_err("bare release requires the original remote main");
+            assert!(error.contains("original remote main identity"), "{error}");
+            assert!(h.peer_messaging.selecting.is_empty());
+            assert!(h.peer_messaging.pending_external_message_auth.is_empty());
+            assert!(
+                !event_log_events(&h)
+                    .iter()
+                    .any(|event| matches!(event, Event::AgentMessageSent(_)))
+            );
+            assert_eq!(retained_review(&h, &message_id), source);
+            let main_tree = h
+                .session_runtime
+                .agent_store
+                .agent(source.main_agent_id.as_str())
+                .expect("main");
+            assert!(matches!(
+                main_tree.peer_review_entry(&source),
+                Some(tau_core::AgentEntry::AgentMessage {
+                    delivery_delay: Some(Duration::MAX),
+                    sender_notice,
+                    message,
+                    ..
+                }) if sender_notice == &original_notice && message == &original_message
+            ));
+            assert!(main_tree.peer_review_decision(&source).is_none());
+            assert!(main_tree.peer_review_sent(&source).is_none());
+            assert!(
+                main_tree
+                    .peer_review_bound_main(&worker, &session)
+                    .is_none()
+            );
+            h.shutdown().expect("shutdown");
+            continue;
+        }
+        let (_registration, peer) =
+            observe_test_peer(&mut h, td.path(), &session, Some(&worker), true, 1);
         decide_review(&mut h, &source, "release-outbound", action.clone()).expect("release");
+        finish_test_peer_selection(&mut h);
+        let submitted = peer.join().expect("peer submission");
+        assert_eq!(submitted[0].message, original_message);
+        assert_eq!(submitted[0].sender_notice, original_notice);
+        assert_eq!(submitted[0].delivery_delay, Some(Duration::MAX));
         let auth = h.peer_messaging.pending_external_message_auth[&message_id].clone();
         assert_eq!(auth.delivery_delay, Some(Duration::MAX));
         assert_eq!(auth.sender_id, worker);
@@ -489,10 +839,7 @@ fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
         assert_eq!(auth.message.body(), "Original retained body.");
         assert_eq!(auth.message, original_message);
         assert_eq!(auth.sender_notice, original_notice);
-        assert_eq!(
-            h.peer_review_permits(&worker, &session, &remote, true),
-            !bare
-        );
+        assert!(h.peer_review_permits(&worker, &session, &remote, true));
         let main_cid = h.agent_runtime.agent_registry.agent_routes[&source.main_agent_id].clone();
         // Deterministically supply the worker thread's authenticated RPC result
         // through its ordinary command boundary; no model or remote main
@@ -507,12 +854,8 @@ fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
             tool_name: ToolName::new("message_release"),
             tool_type: tau_proto::ToolType::Function,
             result: Ok(crate::event::ExternalMessageAcceptance {
-                recipient_id: if bare {
-                    remote.clone()
-                } else {
-                    "remote-main".parse().expect("main")
-                },
-                review_recipient: (!bare).then(|| remote.clone()),
+                recipient_id: "remote-main".parse().expect("main"),
+                review_recipient: Some(remote.clone()),
             }),
             protocol_warning: None,
             details: tau_proto::CborValue::Null,
@@ -597,9 +940,10 @@ fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
         assert_eq!(main_tree.peer_review_sent(&source), Some(&remote));
         assert!(h.peer_review_permits(&worker, &session, &remote, true));
         assert!(h.peer_review_permits(&worker, &session, &remote, false));
-        assert_eq!(
-            main_tree.peer_review_bound_main(&worker, &session),
-            bare.then_some(&remote)
+        assert!(
+            main_tree
+                .peer_review_bound_main(&worker, &session)
+                .is_none()
         );
         let sent_before = event_log_events(&h)
             .iter()
@@ -623,14 +967,7 @@ fn peer_review_outbound_acceptance_preserves_worker_and_pins_bare_scope() {
                 _ => None,
             })
             .expect("completed main tool");
-        assert!(
-            result.contains(if bare {
-                "delivered"
-            } else {
-                "accepted_for_remote_review"
-            }),
-            "{result}"
-        );
+        assert!(result.contains("accepted_for_remote_review"), "{result}");
         h.shutdown().expect("shutdown");
     }
 }

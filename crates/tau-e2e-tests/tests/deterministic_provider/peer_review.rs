@@ -18,7 +18,8 @@ fn deterministic_peer_review_release_enforces_schema_authority_and_receipt()
             ScenarioActionV2::PeerReviewRelease {
                 user_text: name.to_owned(),
                 call_id: name.into(),
-                reference: source.clone(),
+                reference: Some(source.clone()),
+                allow: None,
                 override_body,
             },
             ScenarioActionV2::PeerReviewReleaseResult {

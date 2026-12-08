@@ -168,11 +168,12 @@ under the PTY. It selects both restored transcripts only by stable ID, submits
 one targeted worker follow-up, and combines the narrow VT evidence with directed
 rosters, replay metadata, exact fake-provider consumption, typed multi-agent
 store prefixes/suffixes, and bounded process/socket cleanup.
-An independent PTY case keeps a fresh target session agentless until one
-authenticated bare inter-session message auto-starts the configured receiver role. It
-requires the new recipient's live `active/running` snapshot and the correlated hold-ready
-notice rendered later by the target PTY, uses the ordinary Ctrl-L binding once
-to select the exact recipient, then explicitly cancels the provider hold.
+A PTY test sends a one-way CLI message to the UI-created main. It checks the
+live active/running state and hold-ready notice, selects the main with Ctrl-L,
+and cancels the hold. A companion test checks tool dispatch without a human
+prompt. A deterministic test with two daemons covers bilateral grants, routing
+by authenticated sender, worker review, revocation, and cold restart.
+
 The separate headless `core_shell_resume` gate runs that universal binary as the
 bundled `component ext-shell`, exposes only `workdir` and `edit`, and proves a
 canonical per-agent workdir plus a relative context-checked edit survive full

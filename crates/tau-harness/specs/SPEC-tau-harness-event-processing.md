@@ -416,9 +416,8 @@ cancellation retains its no-active-turn rejection. Agent teardown and session
 shutdown reject associated pending inputs, never execute them during draining.
 After interaction commit, prompt processing retains its separate ordinary
 lifecycle. Replay cannot execute the runtime-only admission owner.
-After durable creation and current-session membership setup, the internal
-authenticated bare peer-entrypoint auto-start path likewise writes `active` and
-publishes complete stats for only its newly created endpoint.
+For ordinary messages on a peer connection, the receiving harness selects an
+eligible, loaded recipient and leaves its navigation mode unchanged.
 
 Rejected, internal, extension-originated, stale, unloaded, unavailable, or
 terminating targets do not mutate navigation. Later prompt queue dispatch,

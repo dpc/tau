@@ -57,15 +57,12 @@ enum WatchRetirementDeliveryOutcome {
 }
 
 use crate::error::HarnessError;
-use crate::event::{
-    ExternalMessageDeliveryError, ExternalMessageToolCompletedCommand, HarnessCommand, HarnessEvent,
-};
+use crate::event::{HarnessCommand, HarnessEvent};
 use crate::harness::interception::{
     ConversationHeadSync, PostCommitContinuation, WatchRetirementCompletion,
 };
 use crate::harness::{
     AgentMessageRecipientStatus, AgentToolCall, BackgroundCompletionPromptMode, Harness,
-    PendingExternalAgentMessageAuth,
 };
 
 /// Maximum overdue long-wait occurrences published in one scheduler cycle.
@@ -305,7 +302,7 @@ impl PeerEntrypointResolutionError {
 }
 
 /// Build a content-free external-message rejection response.
-fn external_agent_message_failure_result(
+pub(super) fn external_agent_message_failure_result(
     request_id: String,
     failure: tau_proto::ExternalAgentMessageFailure,
 ) -> tau_proto::ExternalAgentMessageResult {
@@ -1533,6 +1530,7 @@ impl Harness {
                 started,
                 rate_admitted_at,
                 completion: path_crate_harness::PendingPeerReceiveCompletion::Local {
+                    outbound_pin: None,
                     conversation_id: conversation_id.clone(),
                     call_id,
                     tool_name,
@@ -2644,6 +2642,7 @@ impl Harness {
         message_id: tau_proto::AgentMessageId,
         sender_notice: Option<tau_proto::InterSessionNotice>,
         delivery_delay: Option<Duration>,
+        pinned: Option<Box<tau_proto::peer_lane::HeldPeerTarget>>,
     ) -> Result<(), String> {
         self.publish_external_agent_message_inner(
             conversation_id,
@@ -2652,7 +2651,7 @@ impl Harness {
             message,
             tau_proto::AgentMessageKind::Message,
             completion,
-            Some((message_id, sender_notice)),
+            Some((message_id, sender_notice, pinned)),
             delivery_delay,
         )
     }
@@ -2669,6 +2668,7 @@ impl Harness {
         retained: Option<(
             tau_proto::AgentMessageId,
             Option<tau_proto::InterSessionNotice>,
+            Option<Box<tau_proto::peer_lane::HeldPeerTarget>>,
         )>,
         delivery_delay: Option<Duration>,
     ) -> Result<(), String> {
@@ -2695,7 +2695,7 @@ impl Harness {
         };
         let message_id = retained
             .as_ref()
-            .map(|(id, _)| id.clone())
+            .map(|(id, ..)| id.clone())
             .unwrap_or_else(|| next_agent_message_id(&sender_id));
         let request_id = format!("external-{message_id}");
         let capability =
@@ -2703,7 +2703,7 @@ impl Harness {
         let publish_sent = kind == tau_proto::AgentMessageKind::Message;
         let sender_notice = retained
             .as_ref()
-            .map(|(_, notice)| notice.clone())
+            .map(|(_, notice, _)| notice.clone())
             .unwrap_or_else(|| {
                 publish_sent
                     .then(|| {
@@ -2715,50 +2715,6 @@ impl Harness {
                     })
                     .flatten()
             });
-        let allowed = match &recipient {
-            tau_proto::ExternalAgentMessageRecipient::Exact(remote) => {
-                self.peer_review_permits(&sender_id, &recipient_session_id, remote, true)
-            }
-            tau_proto::ExternalAgentMessageRecipient::BareEntrypoint => false,
-        };
-        if retained.is_none()
-            && publish_sent
-            && self
-                .config
-                .accepted_harness_settings
-                .inter_session
-                .review_direct_messages
-            && self.main_agent_id() != Some(&sender_id)
-            && !allowed
-        {
-            let completion = completion
-                .ok_or_else(|| "outbound review requires a live message tool".to_owned())?;
-            return self.retain_outbound_review(
-                sender_id,
-                recipient_session_id,
-                recipient,
-                message_id,
-                sender_notice,
-                message,
-                completion,
-                delivery_delay,
-                received_at,
-            );
-        }
-        self.peer_messaging.pending_external_message_auth.insert(
-            message_id.clone(),
-            PendingExternalAgentMessageAuth {
-                delivery_delay,
-                capability: capability.clone(),
-                sender_session_id: self.session_runtime.current_session_id.clone(),
-                sender_id: sender_id.clone(),
-                recipient_session_id: recipient_session_id.clone(),
-                recipient: recipient.clone(),
-                kind,
-                sender_notice: sender_notice.clone(),
-                message: message.clone(),
-            },
-        );
         let request = tau_proto::ExternalAgentMessageRequest {
             delivery_delay,
             request_id,
@@ -2772,55 +2728,18 @@ impl Harness {
             sender_notice,
             message,
         };
-        let tx = self.runtime_io.tx.clone();
-        let inter_session_policy = self.config.accepted_harness_settings.inter_session.clone();
-        let cancellation = Arc::new(path_std_sync_atomic::AtomicBool::new(false));
-        self.peer_messaging
-            .peer_io_cancellations
-            .retain(|pending| pending.strong_count() > 0);
-        self.peer_messaging
-            .peer_io_cancellations
-            .push(Arc::downgrade(&cancellation));
-        thread::spawn(move || {
-            let _permit = permit;
-            let auth_message_id = request.message_id.clone();
-            let (result, protocol_warning) = send_external_agent_message_request(
-                request.clone(),
-                &cancellation,
-                &inter_session_policy,
-            );
-            if let Some(completion) = completion {
-                let _ = tx.send(HarnessEvent::Command(
-                    HarnessCommand::ExternalMessageToolCompleted(Box::new(
-                        ExternalMessageToolCompletedCommand {
-                            delivery_delay: request.delivery_delay,
-                            _permit: Some(_permit),
-                            conversation_id: completion.conversation_id,
-                            session_generation: completion.session_generation,
-                            call_id: completion.call_id,
-                            tool_name: completion.tool_name,
-                            tool_type: completion.tool_type,
-                            result,
-                            protocol_warning,
-                            details: completion.details,
-                            auth_message_id,
-                            auth_capability: request.capability.clone(),
-                            publish_sent,
-                            sender_id: request.sender_id.clone(),
-                            recipient_session_id: request.recipient_session_id.clone(),
-                            kind: request.kind,
-                            sender_notice: request.sender_notice.clone(),
-                            message: request.message.clone(),
-                        },
-                    )),
-                ));
-            }
-        });
-        Ok(())
+        self.begin_connected_send(
+            request,
+            completion.ok_or("peer messages require a live tool")?,
+            retained.map(|(_, _, pinned)| pinned),
+            received_at,
+            permit,
+        )
     }
 
     /// Authenticate a target-harness callback for a pending outbound external
     /// message.
+    #[cfg(test)]
     pub(crate) fn handle_external_agent_message_auth_request(
         &mut self,
         request: tau_proto::ExternalAgentMessageAuthRequest,
@@ -2870,14 +2789,101 @@ impl Harness {
         Ok(())
     }
 
-    /// Handle an external agent message RPC accepted from a socket client.
-    pub(crate) fn start_external_agent_message_auth(
+    /// Authenticate an exact connected callback against its live sending tool.
+    pub(super) fn connected_peer_callback(
+        &self,
+        client: &tau_proto::ConnectionId,
+        connected: tau_proto::peer_lane::ConnectedPeerRequest<
+            tau_proto::ExternalAgentMessageAuthRequest,
+        >,
+    ) -> tau_proto::ExternalAgentMessageAuthResult {
+        let request = connected.request;
+        let id = request.request_id.clone();
+        let pin = connected.pin;
+        let authorized = self
+            .peer_messaging
+            .external_message_peer_versions
+            .get(client)
+            .is_some_and(|v| v.supports_connected_messages())
+            && self
+                .peer_messaging
+                .pending_external_message_auth
+                .get(&request.message_id)
+                .and_then(|pending| pending.pin.as_deref())
+                .is_some_and(|attempt| {
+                    attempt.selection == pin
+                        && attempt.generation == self.session_runtime.current_session_generation
+                        && self
+                            .tool_routing
+                            .tool_runtime
+                            .tool_agents
+                            .get(&attempt.call)
+                            == Some(&attempt.conversation)
+                        && attempt.release.as_ref().is_none_or(|source| {
+                            self.review_continuation_is_live(source)
+                                && self.review_tool_matches(source, &attempt.call)
+                        })
+                })
+            && self
+                .peer_sender(
+                    &request.sender_id,
+                    &request.recipient_session_id,
+                    &request.recipient,
+                )
+                .is_some_and(|s| {
+                    s.grant == pin.origin
+                        && s.actor == pin.actor
+                        && s.incarnation == pin.incarnation
+                        && s.pin(
+                            pin.destination.clone(),
+                            pin.selected.clone(),
+                            &request.recipient,
+                        )
+                        .as_ref()
+                            == Some(&pin)
+                })
+            && self
+                .authorize_external_agent_message(request, tau_proto::PROTOCOL_VERSION)
+                .is_ok();
+        tau_proto::ExternalAgentMessageAuthResult {
+            request_id: id,
+            authorized,
+            error: (!authorized).then(|| "peer grant or operation changed".into()),
+        }
+    }
+
+    /// Handle only a negotiated connected message. Check the receiver's own
+    /// routing choice before calling back with any body.
+    pub(super) fn start_connected_peer_auth(
         &mut self,
         client_id: tau_proto::ConnectionId,
-        request: tau_proto::ExternalAgentMessageRequest,
+        connected: tau_proto::peer_lane::ConnectedPeerRequest<
+            tau_proto::ExternalAgentMessageRequest,
+        >,
         received_at: Instant,
     ) -> Option<tau_proto::ExternalAgentMessageResult> {
+        let request = connected.request;
+        let pin = connected.pin;
         let request_id = request.request_id.clone();
+        if request.kind != tau_proto::AgentMessageKind::Message
+            || !self
+                .peer_messaging
+                .external_message_peer_versions
+                .get(&client_id)
+                .is_some_and(|v| v.supports_connected_messages())
+            || !self.accepts_peer_pin(
+                &pin,
+                &request.sender_session_id,
+                &request.sender_id,
+                &request.recipient_session_id,
+                &request.recipient,
+            )
+        {
+            return Some(external_agent_message_failure_result(
+                request_id,
+                tau_proto::ExternalAgentMessageFailure::Rejected,
+            ));
+        }
         if let Err(failure) = self.validate_external_agent_message_syntax(&request) {
             return Some(external_agent_message_failure_result(request_id, failure));
         }
@@ -2906,12 +2912,15 @@ impl Harness {
             .or_default();
         cancellations.retain(|pending| pending.strong_count() > 0);
         cancellations.push(Arc::downgrade(&cancellation));
+        let policy = self.config.accepted_harness_settings.inter_session.clone();
         thread::spawn(move || {
-            let result = authenticate_external_agent_message_sender(&request, &cancellation)
-                .map_err(|_| "external message authentication failed".to_owned());
+            let result =
+                authenticate_external_agent_message_sender(&request, &pin, &policy, &cancellation)
+                    .map_err(|_| "external message authentication failed".to_owned());
             let _ = tx.send(HarnessEvent::Command(
                 HarnessCommand::ExternalMessageAuthCompleted(Box::new(
                     crate::event::ExternalMessageAuthCompletedCommand {
+                        pin: Some(Box::new(pin)),
                         received_at,
                         _permit: Some(permit),
                         client_id,
@@ -2925,11 +2934,74 @@ impl Harness {
         None
     }
 
+    pub(super) fn finish_connected_peer_auth(
+        &mut self,
+        client_id: tau_proto::ConnectionId,
+        session_generation: SessionGeneration,
+        mut request: tau_proto::ExternalAgentMessageRequest,
+        pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
+        result: Result<(), String>,
+        received_at: Instant,
+    ) -> Option<tau_proto::ExternalAgentMessageResult> {
+        let valid = pin.as_ref().is_some_and(|p| {
+            self.accepts_peer_pin(
+                p,
+                &request.sender_session_id,
+                &request.sender_id,
+                &request.recipient_session_id,
+                &request.recipient,
+            )
+        });
+        if !valid || result.is_err() {
+            return Some(external_agent_message_failure_result(
+                request.request_id,
+                tau_proto::ExternalAgentMessageFailure::Rejected,
+            ));
+        }
+        request.recipient = tau_proto::ExternalAgentMessageRecipient::Exact(
+            pin.as_ref()
+                .expect("verified pin")
+                .selected
+                .target
+                .agent
+                .clone(),
+        );
+        self.complete_authenticated_receive(
+            client_id,
+            session_generation,
+            request,
+            pin,
+            result,
+            received_at,
+        )
+    }
+
+    /// Test seam for post-authentication admission and wake ordering.
+    #[cfg(test)]
     pub(crate) fn complete_external_agent_message_auth(
         &mut self,
         client_id: tau_proto::ConnectionId,
         session_generation: SessionGeneration,
         request: tau_proto::ExternalAgentMessageRequest,
+        result: Result<(), String>,
+        received_at: Instant,
+    ) -> Option<tau_proto::ExternalAgentMessageResult> {
+        self.complete_authenticated_receive(
+            client_id,
+            session_generation,
+            request,
+            None,
+            result,
+            received_at,
+        )
+    }
+
+    fn complete_authenticated_receive(
+        &mut self,
+        client_id: tau_proto::ConnectionId,
+        session_generation: SessionGeneration,
+        request: tau_proto::ExternalAgentMessageRequest,
+        pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
         result: Result<(), String>,
         received_at: Instant,
     ) -> Option<tau_proto::ExternalAgentMessageResult> {
@@ -2944,6 +3016,7 @@ impl Harness {
             client_id,
             session_generation,
             request,
+            pin,
             received_at,
         ) {
             Ok(()) => None,
@@ -2956,6 +3029,7 @@ impl Harness {
         client_id: tau_proto::ConnectionId,
         session_generation: SessionGeneration,
         request: tau_proto::ExternalAgentMessageRequest,
+        pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
         received_at: Instant,
     ) -> Result<(), tau_proto::ExternalAgentMessageFailure> {
         self.validate_external_agent_message_target(&request)?;
@@ -3053,6 +3127,7 @@ impl Harness {
                 started,
                 rate_admitted_at,
                 completion: path_crate_harness::PendingPeerReceiveCompletion::Remote {
+                    pin,
                     client_id,
                     request_id: request.request_id,
                 },
@@ -4119,19 +4194,23 @@ fn random_external_message_capability(rng: &mut rand::rngs::StdRng) -> String {
 
 fn authenticate_external_agent_message_sender(
     request: &tau_proto::ExternalAgentMessageRequest,
+    pin: &tau_proto::peer_lane::PeerMessagePin,
+    policy: &tau_config::inter_session_policy::InterSessionPolicy,
     cancelled: &Arc<path_std_sync::atomic::AtomicBool>,
 ) -> Result<(), String> {
     let deadline = Instant::now() + EXTERNAL_AGENT_MESSAGE_AUTH_TIMEOUT;
-    let harness_path =
-        bounded_runtime_lookup(request.sender_session_id.as_str(), deadline, cancelled)
-            .map_err(|err| format!("failed to find sender harness: {err}"))?
-            .ok_or_else(|| {
-                format!(
-                    "no running daemon for sender session `{}`",
-                    request.sender_session_id
-                )
-            })?;
-    let socket = crate::runtime_dir::socket_path(&harness_path);
+    let path_crate_runtime_dir::MessageTargetLookup::Found(binding) =
+        bounded_permitted_message_target(
+            request.sender_session_id.as_str(),
+            deadline,
+            cancelled,
+            policy,
+        )
+        .map_err(|err| format!("failed to find sender harness: {err}"))?
+    else {
+        return Err("sender unavailable".into());
+    };
+    let socket = crate::runtime_dir::socket_path(binding.harness_path());
     check_peer_io_active(deadline, cancelled)?;
     let mut peer = tau_socket::SocketPeer::connect_with_io_timeout(
         &socket,
@@ -4154,25 +4233,36 @@ fn authenticate_external_agent_message_sender(
         capabilities: Default::default(),
     }))
     .map_err(|err| format!("failed to send external auth hello: {err}"))?;
-    await_exact_session_acceptance(&mut peer, &request.sender_session_id, deadline, cancelled)?;
+    let revision =
+        await_exact_session_acceptance(&mut peer, &request.sender_session_id, deadline, cancelled)?;
+    if !revision.is_some_and(tau_proto::ProtocolVersion::supports_connected_messages)
+        || !crate::runtime_dir::message_target_still_permitted(
+            &binding, policy, deadline, cancelled,
+        )
+    {
+        return Err("sender unavailable".into());
+    }
     check_peer_io_active(deadline, cancelled)?;
     peer.set_write_timeout(deadline.saturating_duration_since(Instant::now()))
         .map_err(|err| format!("failed to set external auth deadline: {err}"))?;
     let auth_request_id = format!("auth-{}", request.request_id);
-    peer.send(&tau_proto::HarnessInputMessage::ExternalAgentMessageAuth(
-        tau_proto::ExternalAgentMessageAuthRequest {
-            delivery_delay: request.delivery_delay,
-            request_id: auth_request_id.clone(),
-            message_id: request.message_id.clone(),
-            capability: request.capability.clone(),
-            sender_session_id: request.sender_session_id.clone(),
-            sender_id: request.sender_id.clone(),
-            recipient_session_id: request.recipient_session_id.clone(),
-            recipient: request.recipient.clone(),
-            kind: request.kind,
-            sender_notice: request.sender_notice.clone(),
-            message: request.message.clone(),
-        },
+    peer.send(&tau_proto::HarnessInputMessage::ConnectedPeerAuth(
+        Box::new(tau_proto::peer_lane::ConnectedPeerRequest {
+            pin: pin.clone(),
+            request: tau_proto::ExternalAgentMessageAuthRequest {
+                delivery_delay: request.delivery_delay,
+                request_id: auth_request_id.clone(),
+                message_id: request.message_id.clone(),
+                capability: request.capability.clone(),
+                sender_session_id: request.sender_session_id.clone(),
+                sender_id: request.sender_id.clone(),
+                recipient_session_id: request.recipient_session_id.clone(),
+                recipient: request.recipient.clone(),
+                kind: request.kind,
+                sender_notice: request.sender_notice.clone(),
+                message: request.message.clone(),
+            },
+        }),
     ))
     .map_err(|err| format!("failed to send external auth request: {err}"))?;
     loop {
@@ -4206,301 +4296,6 @@ fn authenticate_external_agent_message_sender(
             }
         }
     }
-}
-
-fn send_external_agent_message_request(
-    request: tau_proto::ExternalAgentMessageRequest,
-    cancelled: &Arc<path_std_sync::atomic::AtomicBool>,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
-) -> (
-    Result<crate::event::ExternalMessageAcceptance, ExternalMessageDeliveryError>,
-    Option<String>,
-) {
-    let result = send_external_agent_message_request_inner(request, cancelled, policy);
-    match result {
-        Ok(success) => (
-            Ok(crate::event::ExternalMessageAcceptance {
-                recipient_id: success.recipient_id,
-                review_recipient: success.review_recipient,
-            }),
-            success.protocol_warning,
-        ),
-        Err(failure) => (Err(failure.error), failure.protocol_warning),
-    }
-}
-
-/// Successful target delivery plus any warning learned during admission.
-struct ExternalMessageDeliverySuccess {
-    /// Canonical recipient returned by the target harness.
-    recipient_id: AgentId,
-    /// Original exact worker when the target committed a main-review
-    /// occurrence.
-    review_recipient: Option<AgentId>,
-    /// Best-effort major-skew warning for the caller.
-    protocol_warning: Option<String>,
-}
-
-/// Failed target delivery plus any warning learned before the failure.
-struct ExternalMessageDeliveryFailure {
-    /// Truthful transport, schema, authentication, or target failure.
-    error: ExternalMessageDeliveryError,
-    /// Best-effort major-skew warning retained for the caller.
-    protocol_warning: Option<String>,
-}
-
-fn external_message_delivery_failure(
-    error: ExternalMessageDeliveryError,
-    protocol_warning: Option<String>,
-) -> ExternalMessageDeliveryFailure {
-    ExternalMessageDeliveryFailure {
-        error,
-        protocol_warning,
-    }
-}
-
-fn send_external_agent_message_request_inner(
-    request: tau_proto::ExternalAgentMessageRequest,
-    cancelled: &Arc<path_std_sync::atomic::AtomicBool>,
-    policy: &tau_config::inter_session_policy::InterSessionPolicy,
-) -> Result<ExternalMessageDeliverySuccess, ExternalMessageDeliveryFailure> {
-    use crate::runtime_dir::MessageTargetLookup;
-
-    let deadline = Instant::now() + EXTERNAL_AGENT_MESSAGE_RESULT_TIMEOUT;
-    let session_id = &request.recipient_session_id;
-    let lookup = bounded_permitted_message_target(session_id.as_str(), deadline, cancelled, policy)
-        .map_err(|err| {
-            external_message_delivery_failure(
-                ExternalMessageDeliveryError::Local(err.to_string()),
-                None,
-            )
-        })?;
-    let lookup_failure = |message| {
-        external_message_delivery_failure(ExternalMessageDeliveryError::Local(message), None)
-    };
-    let harness_target = match lookup {
-        MessageTargetLookup::Found(target) => target,
-        MessageTargetLookup::NotFound => {
-            return Err(lookup_failure(format!("session `{session_id}` not found")));
-        }
-        MessageTargetLookup::Unavailable => {
-            return Err(lookup_failure(format!(
-                "session `{session_id}` is unavailable"
-            )));
-        }
-    };
-    let socket = crate::runtime_dir::socket_path(harness_target.harness_path());
-    check_peer_io_active(deadline, cancelled).map_err(|error| {
-        external_message_delivery_failure(ExternalMessageDeliveryError::Local(error), None)
-    })?;
-    let mut peer = tau_socket::SocketPeer::connect_with_io_timeout(
-        &socket,
-        deadline.saturating_duration_since(Instant::now()),
-    )
-    .map_err(|err| {
-        external_message_delivery_failure(
-            ExternalMessageDeliveryError::Local(format!(
-                "failed to connect to target harness: {err}"
-            )),
-            None,
-        )
-    })?;
-    check_peer_io_active(deadline, cancelled).map_err(|error| {
-        external_message_delivery_failure(ExternalMessageDeliveryError::Local(error), None)
-    })?;
-    peer.set_write_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|err| {
-            external_message_delivery_failure(
-                ExternalMessageDeliveryError::Local(format!(
-                    "failed to set peer send deadline: {err}"
-                )),
-                None,
-            )
-        })?;
-    peer.send(&tau_proto::HarnessInputMessage::Hello(tau_proto::Hello {
-        declaration_inspection: false,
-        build_identity: None,
-        protocol_version: tau_proto::PROTOCOL_VERSION,
-        client_name: tau_proto::ExtensionName::parse(
-            crate::harness::EXTERNAL_AGENT_MESSAGE_CLIENT_NAME,
-        )
-        .map_err(|error| {
-            external_message_delivery_failure(
-                ExternalMessageDeliveryError::Local(format!(
-                    "invalid external-message client name: {error}"
-                )),
-                None,
-            )
-        })?,
-        client_kind: tau_proto::ClientKind::External,
-        expected_session_id: Some(request.recipient_session_id.clone()),
-        capabilities: Default::default(),
-    }))
-    .map_err(|err| {
-        external_message_delivery_failure(
-            ExternalMessageDeliveryError::Local(format!(
-                "failed to send external message hello: {err}"
-            )),
-            None,
-        )
-    })?;
-    let peer_protocol_version = await_exact_session_acceptance(
-        &mut peer,
-        &request.recipient_session_id,
-        deadline,
-        cancelled,
-    )
-    .map_err(|error| {
-        external_message_delivery_failure(ExternalMessageDeliveryError::Local(error), None)
-    })?;
-    let protocol_warning =
-        external_message_protocol_warning(peer_protocol_version, tau_proto::PROTOCOL_VERSION);
-    if !crate::runtime_dir::message_target_still_permitted(
-        &harness_target,
-        policy,
-        deadline,
-        cancelled,
-    ) {
-        return Err(external_message_delivery_failure(
-            ExternalMessageDeliveryError::Local(format!("session `{session_id}` is unavailable")),
-            protocol_warning,
-        ));
-    }
-    check_peer_io_active(deadline, cancelled).map_err(|error| {
-        external_message_delivery_failure(
-            ExternalMessageDeliveryError::Local(error),
-            protocol_warning.clone(),
-        )
-    })?;
-    peer.set_write_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|err| {
-            external_message_delivery_failure(
-                ExternalMessageDeliveryError::Local(format!(
-                    "failed to set peer send deadline: {err}"
-                )),
-                protocol_warning.clone(),
-            )
-        })?;
-    peer.send(&tau_proto::HarnessInputMessage::ExternalAgentMessage(
-        request.clone(),
-    ))
-    .map_err(|err| {
-        external_message_delivery_failure(
-            ExternalMessageDeliveryError::Local(format!(
-                "failed to send external message request: {err}"
-            )),
-            protocol_warning.clone(),
-        )
-    })?;
-    loop {
-        check_peer_io_active(deadline, cancelled).map_err(|error| {
-            external_message_delivery_failure(
-                ExternalMessageDeliveryError::Local(error),
-                protocol_warning.clone(),
-            )
-        })?;
-        let Some(timeout) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(external_message_delivery_failure(
-                ExternalMessageDeliveryError::Local(format!(
-                    "timed out after {}s waiting for external message result",
-                    EXTERNAL_AGENT_MESSAGE_RESULT_TIMEOUT.as_secs()
-                )),
-                protocol_warning,
-            ));
-        };
-        match peer
-            .recv_timeout(timeout.min(Duration::from_millis(100)))
-            .map_err(|err| {
-                external_message_delivery_failure(
-                    ExternalMessageDeliveryError::Local(format!(
-                        "failed to receive external message result: {err}"
-                    )),
-                    protocol_warning.clone(),
-                )
-            })? {
-            tau_socket::SocketReceive::Message {
-                message: tau_proto::HarnessOutputMessage::ExternalAgentMessageResult(result),
-            } if result.request_id == request.request_id => {
-                if let Some(failure) = result.failure {
-                    return Err(external_message_delivery_failure(
-                        ExternalMessageDeliveryError::Target(failure),
-                        protocol_warning,
-                    ));
-                }
-                let route_valid = match (
-                    &request.recipient,
-                    &result.recipient_id,
-                    &result.review_recipient,
-                ) {
-                    (
-                        tau_proto::ExternalAgentMessageRecipient::Exact(expected),
-                        Some(actual),
-                        None,
-                    ) => expected == actual,
-                    (
-                        tau_proto::ExternalAgentMessageRecipient::Exact(expected),
-                        Some(actual),
-                        Some(worker),
-                    ) => {
-                        request.kind == tau_proto::AgentMessageKind::Message
-                            && expected == worker
-                            && actual != worker
-                    }
-                    (tau_proto::ExternalAgentMessageRecipient::BareEntrypoint, Some(_), None) => {
-                        true
-                    }
-                    _ => false,
-                };
-                if !route_valid {
-                    return Err(external_message_delivery_failure(
-                        ExternalMessageDeliveryError::Local(
-                            "target returned an invalid peer delivery disposition".to_owned(),
-                        ),
-                        protocol_warning,
-                    ));
-                }
-                return match result.recipient_id {
-                    Some(recipient_id) => Ok(ExternalMessageDeliverySuccess {
-                        recipient_id,
-                        review_recipient: result.review_recipient,
-                        protocol_warning,
-                    }),
-                    None => Err(external_message_delivery_failure(
-                        ExternalMessageDeliveryError::Local(
-                            "target harness returned success without a resolved recipient"
-                                .to_owned(),
-                        ),
-                        protocol_warning,
-                    )),
-                };
-            }
-            tau_socket::SocketReceive::Message { .. } => continue,
-            tau_socket::SocketReceive::Timeout => {
-                continue;
-            }
-            tau_socket::SocketReceive::Closed => {
-                return Err(external_message_delivery_failure(
-                    ExternalMessageDeliveryError::Local(
-                        "target harness closed before external message result".to_owned(),
-                    ),
-                    protocol_warning,
-                ));
-            }
-        }
-    }
-}
-
-/// Returns the warning header for a target harness on another major revision.
-fn external_message_protocol_warning(
-    peer_version: Option<tau_proto::ProtocolVersion>,
-    local_version: tau_proto::ProtocolVersion,
-) -> Option<String> {
-    peer_version
-        .filter(|peer_version| peer_version.major != local_version.major)
-        .map(|peer_version| {
-            format!(
-                "WARNING: target harness protocol {peer_version} is major-incompatible with local protocol {local_version}; delivery was attempted best-effort"
-            )
-        })
 }
 
 /// Waits for the exact-session admission acknowledgement before peer semantics.
@@ -4537,60 +4332,6 @@ pub(super) fn await_exact_session_acceptance(
             tau_socket::SocketReceive::Timeout => {}
             tau_socket::SocketReceive::Closed => {
                 return Err("harness closed before exact session admission".to_owned());
-            }
-        }
-    }
-}
-
-fn bounded_runtime_lookup(
-    session_id: &str,
-    deadline: Instant,
-    cancelled: &Arc<path_std_sync::atomic::AtomicBool>,
-) -> Result<Option<std::path::PathBuf>, crate::runtime_dir::FindHarnessForSessionError> {
-    let Some(permit) = RuntimeLookupPermit::try_acquire() else {
-        return Err(
-            path_crate_runtime_dir::FindHarnessForSessionError::Incomplete {
-                session_id: session_id.to_owned(),
-            },
-        );
-    };
-    let (tx, rx) = path_std_sync::mpsc::sync_channel(1);
-    let owned_session_id = session_id.to_owned();
-    let worker_session_id = owned_session_id.clone();
-    let worker_cancelled = Arc::clone(cancelled);
-    std::thread::spawn(move || {
-        let _permit = permit;
-        let result = crate::runtime_dir::find_harness_for_message_delivery_until(
-            &worker_session_id,
-            deadline,
-            &worker_cancelled,
-        );
-        let _ = tx.send(result);
-    });
-    loop {
-        if cancelled.load(Ordering::Acquire) {
-            return Err(
-                path_crate_runtime_dir::FindHarnessForSessionError::Incomplete {
-                    session_id: owned_session_id,
-                },
-            );
-        }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(
-                path_crate_runtime_dir::FindHarnessForSessionError::Incomplete {
-                    session_id: owned_session_id,
-                },
-            );
-        };
-        match rx.recv_timeout(remaining.min(Duration::from_millis(100))) {
-            Ok(result) => return result,
-            Err(path_std_sync_mpsc::RecvTimeoutError::Timeout) => {}
-            Err(path_std_sync_mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(
-                    path_crate_runtime_dir::FindHarnessForSessionError::Incomplete {
-                        session_id: owned_session_id,
-                    },
-                );
             }
         }
     }

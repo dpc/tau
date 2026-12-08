@@ -13,6 +13,10 @@ decision to offer, accept, or revoke consent for one exact peer and offer
 generation. The event carries no message and does not confirm current
 remote consent.
 
+`session.peer_lane_changed` records the assignment or removal of a local route
+for one authenticated sending session and agent. Replay restores the route
+policy without delivering a message or restoring a live peer grant.
+
 `session.channel_route_changed` records changes the canonical main makes to
 routing policy for stable native resources. The session projection is
 independent of agent branches. Replay restores assignments without selecting
@@ -1413,11 +1417,8 @@ write. Same-daemon reconnect sees the current classification; cold restore
 recomputes defaults. UIs therefore update navigation only from complete stats,
 never optimistically from outgoing or replayed prompt events.
 
-An authenticated bare inter-session message that creates a peer-entrypoint
-recipient performs the same runtime-only `set_active` classification after
-durable creation and current-session membership setup, and broadcasts complete
-stats. This applies only to the newly created recipient; existing bare or exact
-recipients and other start paths retain their existing navigation behavior.
+Connected peer input selects an already loaded recipient and does not change its navigation classification.
+
 - **`agent.cache_refresh_requested`** — Harness-authored, transient, sensitive
   cache-refresh request sent only to one captured Provider connection.
 - **`agent.cache_refresh_cancel_requested`** — Harness-authored, transient,

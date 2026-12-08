@@ -630,8 +630,8 @@ pub struct PeerSessionProbe {
 pub struct PeerSessionProbeResult {
     /// Correlation id copied from the request.
     pub request_id: String,
-    /// True only when this live harness is on the requested session and accepts
-    /// bare inter-session messages.
+    /// Discovery candidacy on the requested live session, not availability of
+    /// a connected lane or permission to send.
     pub available: bool,
 }
 
@@ -1746,6 +1746,11 @@ pub enum HarnessInputMessage {
     CliMessage(CliMessageRequest),
     ExternalAgentMessage(ExternalAgentMessageRequest),
     ExternalAgentMessageAuth(ExternalAgentMessageAuthRequest),
+    /// Connected-only ordinary message, distinct from obsolete raw addressing.
+    ConnectedPeerMessage(Box<crate::peer_lane::ConnectedPeerRequest<ExternalAgentMessageRequest>>),
+    /// Authenticate the exact request including both grant generations and
+    /// selection.
+    ConnectedPeerAuth(Box<crate::peer_lane::ConnectedPeerRequest<ExternalAgentMessageAuthRequest>>),
     /// Read one content-free, generation-bound peer intent.
     PeerConsentProbe(Box<crate::peer_consent::PeerConsentProbe>),
     PeerSessionProbe(PeerSessionProbe),

@@ -1,0 +1,224 @@
+//! Local decisions over peer lanes. External state enters only as an
+//! independently observed consent, selection, or exact callback.
+
+use tau_proto::channel_route::RouteMember;
+use tau_proto::peer_consent::PeerConsent;
+use tau_proto::peer_lane::{PeerLane, PeerLaneSelection, PeerMessagePin};
+use tau_proto::{AgentId, ExternalAgentMessageRecipient as Recipient, ObservationId, SessionId};
+
+use super::Harness;
+
+/// Frozen sender-local authority used before polling the receiver. The caller
+/// supplies a recipient constraint, never the receiver's routing decision.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PeerSender {
+    /// Current local half of the exact connection.
+    pub grant: PeerConsent,
+    /// Loaded author, independent of who supplied their scoped authority.
+    pub actor: RouteMember,
+    /// Local load fence across the asynchronous query.
+    pub incarnation: u64,
+    /// Load fence for the canonical main delegating its ability to send.
+    owner_incarnation: u64,
+    /// Empty only for a canonical main. A worker freezes the exact scopes
+    /// permitted by its local main before asking the peer which recipient it
+    /// selected.
+    scopes: Vec<(RouteMember, ObservationId, ObservationId)>,
+}
+
+impl Harness {
+    /// Read the local current main's half, without creating a main or a link.
+    pub(super) fn current_peer_consent(&self, remote: &SessionId) -> Option<&PeerConsent> {
+        self.live_peer_grant(remote).map(|(grant, _)| grant)
+    }
+
+    fn live_peer_grant(&self, remote: &SessionId) -> Option<(&PeerConsent, u64)> {
+        let owner = self.live_consent_owner(self.main_agent_id()?)?;
+        let grant = self.peer_intents().iter().find(|c| {
+            c.local.peer.session == *remote
+                && c.local.owner.session == self.session_runtime.current_session_id
+                && c.local.owner.main == owner.member
+        })?;
+        Some((grant, owner.incarnation))
+    }
+
+    /// Return durable identity and live load generation for one eligible actor.
+    pub(super) fn peer_member(&self, id: &AgentId) -> Option<(RouteMember, u64)> {
+        self.bridge_receiver_candidate(id, None)?;
+        let creation = self
+            .session_runtime
+            .agent_store
+            .loaded_agent_creation_record(id)?
+            .observation_id;
+        let incarnation = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(id)?
+            .identity
+            .runtime_incarnation;
+        Some((
+            RouteMember {
+                agent: id.clone(),
+                creation,
+            },
+            incarnation,
+        ))
+    }
+
+    /// Stored assignments stay visible while their exact participants are down.
+    pub(super) fn peer_lanes(&self) -> &[PeerLane] {
+        self.session_runtime
+            .store
+            .session(self.session_runtime.current_session_id.as_str())
+            .map_or(&[], |s| s.peer_lanes())
+    }
+
+    /// Resolve an authenticated actor under this receiver's policy. If a
+    /// matching lane is stale, return inactive rather than falling through to
+    /// main. Remote requests cannot supply their own target.
+    pub(super) fn select_peer_lane(
+        &self,
+        remote: &PeerConsent,
+        actor: &RouteMember,
+    ) -> Option<PeerLaneSelection> {
+        let (local, owner_incarnation) = self.live_peer_grant(&remote.local.owner.session)?;
+        if !local.matches_remote(remote) {
+            return None;
+        }
+        let lane = self.peer_lanes().iter().find(|rule| {
+            rule.peer == remote.local.owner.session && rule.source.agent == actor.agent
+        });
+        let (target, assignment) = match lane {
+            None => (&local.local.owner.main, None),
+            Some(lane)
+                if lane.source == *actor
+                    && lane.local_grant == local.local.generation
+                    && lane.remote_grant == remote.local.generation
+                    && lane.assignment.issuer == local.local.owner.main =>
+            {
+                (&lane.assignment.target, Some(lane.assignment.generation))
+            }
+            Some(_) => return None,
+        };
+        let (member, incarnation) = self.peer_member(&target.agent)?;
+        (member == *target).then(|| PeerLaneSelection {
+            owner_incarnation,
+            target: member,
+            incarnation,
+            binding: *self
+                .peer_messaging
+                .lane_binding
+                .get_or_init(ObservationId::random),
+            assignment,
+        })
+    }
+
+    /// Resolve only the actual local sender's authority on one exact remote
+    /// lane; a saved review approval never supplies that authority.
+    pub(super) fn peer_sender(
+        &self,
+        sender: &AgentId,
+        remote: &SessionId,
+        constraint: &Recipient,
+    ) -> Option<PeerSender> {
+        let (grant, owner_incarnation) = self.live_peer_grant(remote)?;
+        let (actor, incarnation) = self.peer_member(sender)?;
+        let backing = self.tool_routing.registry.resolve_provider("message")?;
+        let message = &backing.tool.name;
+        let exposes_message = |id: &AgentId| {
+            self.tool_identity_is_authorized(message, Some(id))
+                && self
+                    .resolve_enabled_tool_spec_for_agent(
+                        self.tool_model_visible_name(&backing.tool),
+                        id,
+                    )
+                    .is_some_and(|s| &s.name == message)
+        };
+        if !exposes_message(&actor.agent)
+            || actor != grant.local.owner.main && !exposes_message(&grant.local.owner.main.agent)
+        {
+            return None;
+        }
+        let mut scopes = Vec::new();
+        if actor != grant.local.owner.main {
+            for lane in self.peer_lanes().iter().filter(|l| {
+                &l.peer == remote
+                    && l.assignment.target == actor
+                    && l.assignment.issuer == grant.local.owner.main
+                    && l.local_grant == grant.local.generation
+                    && !matches!(constraint, Recipient::Exact(id) if id != &l.source.agent)
+            }) {
+                scopes.push((
+                    lane.source.clone(),
+                    lane.remote_grant,
+                    lane.assignment.generation,
+                ));
+            }
+            if scopes.is_empty() {
+                return None;
+            }
+        }
+        Some(PeerSender {
+            owner_incarnation,
+            grant: grant.clone(),
+            actor,
+            incarnation,
+            scopes,
+        })
+    }
+
+    /// Check immutable callback evidence against current receiver-local state.
+    pub(super) fn accepts_peer_pin(
+        &self,
+        pin: &PeerMessagePin,
+        from: &SessionId,
+        sender: &AgentId,
+        to: &SessionId,
+        constraint: &Recipient,
+    ) -> bool {
+        pin.origin.local.owner.session == *from
+            && pin.destination.local.owner.session == *to
+            && pin.actor.agent == *sender
+            && self.current_peer_consent(from) == Some(&pin.destination)
+            && self.select_peer_lane(&pin.origin, &pin.actor).as_ref() == Some(&pin.selected)
+            && match constraint {
+                Recipient::Exact(id) => id == &pin.selected.target.agent,
+                Recipient::BareEntrypoint => true,
+            }
+    }
+}
+
+impl PeerSender {
+    /// Check the peer's independent choice against the local delegated scope.
+    /// An exact recipient can narrow but never choose a remote target.
+    pub(super) fn pin(
+        &self,
+        remote: PeerConsent,
+        selected: PeerLaneSelection,
+        constraint: &Recipient,
+    ) -> Option<PeerMessagePin> {
+        if !self.grant.matches_remote(&remote)
+            || matches!(constraint, Recipient::Exact(id) if id != &selected.target.agent)
+        {
+            return None;
+        }
+        let delegation = if self.actor == self.grant.local.owner.main {
+            None
+        } else {
+            let (_, _, generation) = self.scopes.iter().find(|(source, grant, _)| {
+                source == &selected.target && *grant == remote.local.generation
+            })?;
+            Some(*generation)
+        };
+        Some(PeerMessagePin {
+            owner_incarnation: self.owner_incarnation,
+            origin: self.grant.clone(),
+            destination: remote,
+            actor: self.actor.clone(),
+            incarnation: self.incarnation,
+            delegation,
+            selected,
+        })
+    }
+}

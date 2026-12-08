@@ -152,11 +152,12 @@ ties warn. An unavailable winner fails without fallback. Tau creates main on
 demand and binds its identity to the session; priority changes and same-role
 workers cannot replace it.
 
-Bare/exact-main peer input reaches main. Remote exact-worker input requires
-review by default; `inter_session.review_direct_messages: false` permits direct
-delivery, including in mainless sessions. Required review fails closed without
-an available main. Remove obsolete `agents.default_role`, `inter_session.receiver`,
-and role `main` keys; they fail validation.
+Ordinary peer messages require eligible, loaded mains that have both consented
+to the connection. The receiving session selects its main by default or a local
+worker assigned to the authenticated sender. Set
+`inter_session.review_direct_messages: false` to skip only that session's worker
+review. Remove obsolete `agents.default_role`, `inter_session.receiver`, and
+role `main` keys; they fail validation.
 
 Ordinary startup and previews default to the effective main role, or
 ordered role fallback without main. `TAU_STARTUP_ROLE` overrides it; CLI `--role`

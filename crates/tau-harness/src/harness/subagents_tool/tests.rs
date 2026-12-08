@@ -38,27 +38,37 @@ fn external_message_admission_bytes_include_both_notice_snapshots() {
     );
 }
 
-/// Only cross-major target admission produces the caller-visible warning
-/// header; compatible and same-major peers retain the existing response.
-#[test]
-fn external_message_protocol_warning_is_major_skew_only() {
-    let local = tau_proto::ProtocolVersion::new(5, 0);
-    assert_eq!(external_message_protocol_warning(None, local), None);
-    assert_eq!(
-        external_message_protocol_warning(Some(tau_proto::ProtocolVersion::new(5, 7)), local),
-        None
-    );
-    assert_eq!(
-        external_message_protocol_warning(Some(tau_proto::ProtocolVersion::new(4, 9)), local)
-            .as_deref(),
-        Some(
-            "WARNING: target harness protocol 4.9 is major-incompatible with local protocol 5.0; delivery was attempted best-effort"
-        )
-    );
+/// Query the production content-free discovery path. Even the probe must not
+/// reach a peer excluded by current policy.
+fn probe_failure(
+    session: &tau_proto::SessionId,
+    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    canceled: bool,
+) -> &'static str {
+    use tau_proto::channel_route::RouteMember;
+    use tau_proto::peer_consent::{PeerConsentProbe, PeerEndpoint};
+
+    use super::super::peer_consent_io;
+    peer_consent_io::query(
+        session,
+        PeerConsentProbe {
+            request: tau_proto::ObservationId::random(),
+            lane: None,
+            counterparty: PeerEndpoint {
+                session: "sender-session".parse().expect("id"),
+                main: RouteMember {
+                    agent: crate::parse_agent_id("main"),
+                    creation: tau_proto::ObservationId::random(),
+                },
+            },
+        },
+        policy,
+        &Arc::new(path_std_sync_atomic::AtomicBool::new(canceled)),
+    )
+    .expect_err("target must be unavailable")
 }
 
-/// Only unrestricted lookups report missing targets explicitly. Under a
-/// restrictive policy, missing and excluded targets have the same error.
+/// Missing and excluded targets have the same content-free outcome.
 #[test]
 fn external_message_missing_and_denied_targets_are_indistinguishable() {
     // The lookup runs on its own worker thread, so isolate the process runtime
@@ -101,33 +111,8 @@ fn external_message_missing_and_denied_targets_are_indistinguishable() {
     .expect("unique session id");
     use tau_config::inter_session_policy::{InterSessionPolicy, ProjectRootGlob};
 
-    let request = || tau_proto::ExternalAgentMessageRequest {
-        delivery_delay: None,
-        request_id: "policy-diagnostic".to_owned(),
-        message_id: tau_proto::AgentMessageId::parse("msg-policy-diagnostic").expect("message id"),
-        capability: "test-capability".to_owned(),
-        sender_session_id: tau_proto::SessionId::parse("sender-session").expect("sender session"),
-        sender_id: crate::parse_agent_id("sender-agent"),
-        recipient_session_id: session_id.clone(),
-        recipient: tau_proto::ExternalAgentMessageRecipient::Exact(crate::parse_agent_id(
-            "recipient-agent",
-        )),
-        kind: tau_proto::AgentMessageKind::Message,
-        sender_notice: None,
-        message: "must not be delivered".to_owned().into(),
-    };
     let failed_message =
-        |policy: &InterSessionPolicy, cancelled| match send_external_agent_message_request_inner(
-            request(),
-            &Arc::new(path_std_sync_atomic::AtomicBool::new(cancelled)),
-            policy,
-        ) {
-            Ok(_) => panic!("unavailable target must not receive the message"),
-            Err(failure) => {
-                assert!(failure.protocol_warning.is_none());
-                failure.error.tool_message()
-            }
-        };
+        |policy: &InterSessionPolicy, canceled| probe_failure(&session_id, policy, canceled);
     let unrestricted = InterSessionPolicy::default();
     for policy in [
         unrestricted.clone(),
@@ -136,10 +121,7 @@ fn external_message_missing_and_denied_targets_are_indistinguishable() {
             ..Default::default()
         },
     ] {
-        assert_eq!(
-            failed_message(&policy, false),
-            format!("session `{session_id}` not found")
-        );
+        assert_eq!(failed_message(&policy, false), "peer unavailable");
     }
     let policies = [
         InterSessionPolicy {
@@ -159,7 +141,7 @@ fn external_message_missing_and_denied_targets_are_indistinguishable() {
             ..Default::default()
         },
     ];
-    let unavailable = format!("session `{session_id}` is unavailable");
+    let unavailable = "peer unavailable";
     for policy in &policies {
         assert_eq!(failed_message(policy, false), unavailable);
     }
@@ -187,12 +169,8 @@ fn external_message_missing_and_denied_targets_are_indistinguishable() {
     // A published claim with no listening socket is an incomplete lookup, as
     // is cancellation, not a confirmed absence or policy denial.
     drop(listener);
-    let incomplete = path_crate_runtime_dir::FindHarnessForSessionError::Incomplete {
-        session_id: session_id.to_string(),
-    }
-    .to_string();
-    assert_eq!(failed_message(&unrestricted, false), incomplete);
-    assert_eq!(failed_message(&unrestricted, true), incomplete);
+    assert_eq!(failed_message(&unrestricted, false), unavailable);
+    assert_eq!(failed_message(&unrestricted, true), unavailable);
 }
 
 /// Ensures a same-session restart under a denied project root is rejected on
@@ -251,36 +229,10 @@ fn external_message_rechecks_live_project_root_after_lookup() {
         ]),
         deny_project_roots: None,
     };
-    let request = tau_proto::ExternalAgentMessageRequest {
-        delivery_delay: None,
-        request_id: "restart-policy".to_owned(),
-        message_id: tau_proto::AgentMessageId::parse("msg-restart-policy").expect("message id"),
-        capability: "restart-capability".to_owned(),
-        sender_session_id: tau_proto::SessionId::parse("sender-session").expect("sender session"),
-        sender_id: crate::parse_agent_id("sender-agent"),
-        recipient_session_id: session_id,
-        recipient: tau_proto::ExternalAgentMessageRecipient::Exact(crate::parse_agent_id(
-            "recipient-agent",
-        )),
-        kind: tau_proto::AgentMessageKind::Message,
-        sender_notice: None,
-        message: "must not be delivered".to_owned().into(),
-    };
-
-    let failure = match send_external_agent_message_request_inner(
-        request,
-        &Arc::new(path_std_sync_atomic::AtomicBool::new(false)),
-        &policy,
-    ) {
-        Ok(_) => panic!("denied restarted target must not receive the message"),
-        Err(failure) => failure,
-    };
-
-    assert!(matches!(
-        failure.error,
-        ExternalMessageDeliveryError::Local(message)
-            if message == "session `restarted-target` is unavailable"
-    ));
+    assert_eq!(
+        probe_failure(&session_id, &policy, false),
+        "peer unavailable"
+    );
     server.join().expect("restarted target server");
 }
 

@@ -71,14 +71,42 @@ pub struct ScenarioLaneV2 {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScenarioActionV2 {
-    /// Invoke the production immutable-review release tool with a fixed source.
+    /// Invoke an allowlisted peer-routing tool through the real provider path.
+    PeerTool {
+        /// Exact user prompt selecting this action.
+        user_text: String,
+        /// Correlation identity for the native call.
+        call_id: ToolCallId,
+        /// Production routing tool (validated against the closed set).
+        tool: String,
+        /// Fixture-authored JSON argument object.
+        arguments: serde_json::Value,
+        /// Set the message delivery advice to pull-only at dispatch.
+        #[serde(default)]
+        pull_only: bool,
+        /// For revocation, read the generation from this exact earlier offer
+        /// result.
+        generation_from_offer: Option<ToolCallId>,
+    },
+    /// Require one correlated native tool terminal.
+    PeerToolResult {
+        /// Correlation identity from the preceding peer tool call.
+        call_id: ToolCallId,
+        /// Whether the tool must reject the operation.
+        rejected: bool,
+    },
+    /// Invoke the production immutable-review release tool.
     PeerReviewRelease {
         /// Exact user prompt selecting this action.
         user_text: String,
         /// Exact call identity.
         call_id: ToolCallId,
-        /// Retained source occurrence, seeded by the test driver.
-        reference: tau_proto::PeerMessageReviewReference,
+        /// Fixed source for seeded reviews; otherwise use the newest review
+        /// reference surfaced to this main by the harness.
+        reference: Option<tau_proto::PeerMessageReviewReference>,
+        /// Optional local communication scope to install with the release.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allow: Option<tau_proto::PeerMessageReviewAllow>,
         /// Deliberately add a forbidden message override for schema coverage.
         override_body: bool,
     },

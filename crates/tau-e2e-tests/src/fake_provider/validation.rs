@@ -569,8 +569,15 @@ fn validate_v2_lane_header(
             "lane ctx_id must be unique and contain 1..=64 bytes",
         ));
     }
-    if lane.actions.is_empty() || lane.actions.len() > MAX_TURNS {
-        return Err(ClientError::handler("lane must contain 1..=8 actions"));
+    let limit = if lane.actions.iter().all(super::peer_fixture::is_peer_action) {
+        20
+    } else {
+        MAX_TURNS
+    };
+    if lane.actions.is_empty() || lane.actions.len() > limit {
+        return Err(ClientError::handler(format!(
+            "lane must contain 1..={limit} actions"
+        )));
     }
     Ok(())
 }
@@ -590,6 +597,9 @@ fn validate_v2_action(
     barriers: &mut HashMap<String, (usize, std::collections::HashSet<String>)>,
 ) -> ClientResult<()> {
     match action {
+        ScenarioActionV2::PeerTool { .. } | ScenarioActionV2::PeerToolResult { .. } => {
+            super::peer_fixture::validate(lane, action_index, action)
+        }
         ScenarioActionV2::CliMessage {
             response, call_id, ..
         } => {

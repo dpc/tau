@@ -85,39 +85,35 @@ exposes its real Tau state tree recursively read-only unless
 `tau_state_access: hidden` is selected explicitly. Hostile
 same-UID, procfs, and ptrace containment remain outside this boundary.
 Harness-owned discovery and messaging retain direct runtime socket access.
-Dedicated external-message connections may send only their cross-harness
-message, authentication, and session-probe RPCs; they cannot fall through to UI
-or Action handlers. They use a dedicated external-message RPC rather than generic event
-`emit`; extensions and ordinary UI clients cannot publish harness-owned
-`agent.message_sent` / `agent.message_received` projections directly. The
-receiving harness performs only bounded syntax and claimed-session checks before
-it authenticates caller-supplied sender identity plus message/watch-response kind
-by calling back to the claimed sender
-harness with a sender-minted per-message capability bound to the message body and
-routing fields. Runtime routing derives one lifetime claim and socket from the
+Dedicated external-message connections admit only narrow peer control and data
+frames. Connected submission and callback are distinct from generic `emit` and
+the retired raw ordinary RPC. With matching consent from both eligible, loaded
+mains, the receiving session selects a local recipient based on the
+authenticated sender. The original sender's live callback confirms identity
+and authority and binds them to the full original message and selected recipient.
+
+Runtime routing derives one lifetime claim and socket from the
 exact immutable session id. PIDs, process generations, and a global catalog are
 not authority. An absent or safely unlocked claim is not running; a contended
 claim must admit the exact expected session or resolution fails incomplete.
 Only the claim owner may reclaim or retire the deterministic socket. Bounded
 listing scans claims, but targeted routing never scans unrelated daemons.
-The binding carries a tagged exact-agent or bare-entrypoint recipient. Bare
-selection and exact-agent inventory validation happen only after callback
-authentication and target-policy/session revalidation; exact known-address
-behavior remains independent of entrypoint advertisement. Runtime lookup,
-connection, callback, and send work is bounded by shared absolute deadlines and
-non-queued process/connection admission. Disconnect or daemon shutdown cancels
-the associated work, and stale-generation completions cannot publish projections.
-Callback correlation precedes peer input admission and any auto-start creation.
-The target event loop owns bounded live single-flight selection, and revalidates
-entrypoint role/provider/skill authority immediately before receive commit.
-An authenticated peer entrypoint keeps peer provenance and treats the message as
+An exact address requires the receiver's selection to match the named agent.
+A bare address leaves the selection open, subject to the sender's local tool
+capability and any delegation. Both sides guard the connection, actual sender,
+and selected recipient. Runtime lookup, connection, and I/O have bounded
+deadlines and admission. Disconnect or shutdown cancels active work. At receive
+commit, the receiver revalidates its live consent and selection. Peer lookups
+and ordinary sends operate on existing agents.
+
+An agent receiving an authenticated peer message keeps peer provenance and treats the message as
 untrusted request content, but receives its locally configured role- and
 policy-filtered ordinary tool surface. This lets a cooperative same-UID peer
 handover perform verification and reporting without a second target-session UI
 prompt; peer payload cannot expand the target's configured tool authority.
 Best-effort at-least-once delivery deliberately has no distributed crash
 transaction; an ambiguous retry may duplicate a receive occurrence, activation,
-agent, model work, or spend.
+model work, or spend.
 Each accepted directional occurrence nevertheless remains its owning
 transcript's sole canonical payload authority. Ordinary outbound `Message`
 occurrences have no sender provider rendering; applicable inbound projections

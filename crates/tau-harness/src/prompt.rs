@@ -1929,6 +1929,7 @@ fn assemble_prompt_context_window(
                         Some(tau_proto::PeerMessageReview::Outbound {
                             recipient_session_id,
                             recipient,
+                            ..
                         }) => {
                             let reference = serde_json::json!({
                                 "main_agent_id": tree.agent_id(),

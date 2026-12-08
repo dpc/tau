@@ -581,6 +581,9 @@ impl EventName {
     /// Exact-generation consent decision on the session control stream.
     pub const SESSION_PEER_CONSENT_CHANGED: Self =
         Self::from_static(EventCategory::Session, "peer_consent_changed");
+    /// One scoped peer lane on the owning local session's control stream.
+    pub const SESSION_PEER_LANE_CHANGED: Self =
+        Self::from_static(EventCategory::Session, "peer_lane_changed");
     pub const SESSION_STARTED: Self = Self::from_static(EventCategory::Session, "started");
     pub const SESSION_SHUTDOWN: Self = Self::from_static(EventCategory::Session, "shutdown");
     pub const SESSION_AGENT_LOADED: Self =

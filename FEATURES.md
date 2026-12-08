@@ -115,11 +115,10 @@ background tool results without blocking the main flow. A delegated agent gets
 its selected role and tool profile but not the parent's transcript, so the
 delegating prompt must include the context it needs.
 
-Messaging works within a session and can use an exact known address across
-cooperating local Tau sessions. Cross-session discovery is separately opt-in.
-Configuring one bare-session receiver role also permits Tau to auto-start it by
-default; `auto_start: false` restricts routing to an already-live instance. Watchers
-can see self-reported semantic work status and sanitized provider retry progress without
+Agents can message within a session or across sessions whose mains have
+connected. A receiving main can route messages from an authenticated peer
+sender to a loaded worker. Cross-session discovery has its own opt-in.
+Watchers can see self-reported semantic work status and sanitized provider retry progress without
 receiving another agent's hidden prompts or raw provider data. The session-local
 watch graph is acyclic; an enable that would close a cycle is rejected without
 changing watch state.
@@ -129,9 +128,7 @@ navigation classification for each loaded agent while keeping their selected
 transcript, drafts, and presentation local. Explicit classifications survive UI
 reconnect while the agent remains loaded in the same daemon session. Successfully
 submitting a visible prompt to an existing target implicitly makes it `active`;
-an authenticated inter-session message that starts a bare peer-entrypoint
-recipient also makes only that new recipient `active`;
-selection alone does not. Unload and daemon exit forget both
+selection or connected peer delivery does not. Unload and daemon exit forget both
 explicit and implicit writes, and cold restore recomputes defaults.
 Running sessions also expose a bounded, pipe-friendly `tau agent list` roster.
 `tau session list` similarly prints one line- and ANSI-control-safe row per

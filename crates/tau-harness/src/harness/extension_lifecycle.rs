@@ -1450,6 +1450,7 @@ impl Harness {
                 | Event::SessionShutdown(_)
                 | Event::SessionChannelRouteChanged(_)
                 | Event::SessionPeerConsentChanged(_)
+                | Event::SessionPeerLaneChanged(_)
                 | Event::SessionAgentLoaded(_)
                 | Event::SessionAgentUnloaded(_)
                 | Event::AgentStatsUpdated(_)

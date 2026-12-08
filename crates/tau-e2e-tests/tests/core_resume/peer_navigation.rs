@@ -9,11 +9,6 @@ use tau_proto::{
     AgentRuntimeState, Event, HarnessInputMessage, HarnessOutputMessage, SessionId, ToolCallId,
 };
 
-#[path = "peer_navigation/fake_external_sender.rs"]
-mod fake_external_sender;
-
-use fake_external_sender::FakeExternalSender;
-
 /// Waits for exact admission before sending any external semantic request.
 fn await_session_acceptance(
     peer: &mut tau_socket::SocketPeer,
@@ -35,24 +30,14 @@ use super::observer::{SideObserver, discover_daemon};
 use super::pty_process::{PtyArtifacts, PtyProcess};
 use super::{DEADLINE, FAKE_PROVIDER};
 
-const REQUEST_ID: &str = "peer-navigation-request";
-const AUTH_REQUEST_ID: &str = "auth-peer-navigation-request";
-const CALLBACK_CLIENT_NAME: &str = "tau-external-agent-message";
-
-/// UI demand creates main without inference; authenticated peer input reuses it
+/// UI demand creates main without inference; a one-way CLI message reuses it
 /// and real terminal navigation keeps that canonical agent selected.
 #[test]
-fn external_message_first_agent_is_immediately_navigable() -> Result<(), Box<dyn std::error::Error>>
-{
-    let sender_session = SessionId::parse(format!("peer-sender-{}", std::process::id()))
-        .expect("known-safe SessionId must be valid");
-    let sender_id = AgentId::parse("peer-sender")?;
+fn cli_message_first_agent_is_immediately_navigable() -> Result<(), Box<dyn std::error::Error>> {
     let message = "peer navigation activation".to_owned();
-    let model_input = format!(
-        "<peer_message sender_session=\"{sender_session}\" sender_agent=\"{sender_id}\">\n{message}\n</peer_message>"
-    );
+    let model_input = format!("<cli_message reply_mode=\"one_way\">\n{message}\n</cli_message>");
     let scenario = ScenarioV2::new(
-        "external-message-first-agent-navigation",
+        "cli-message-first-agent-navigation",
         vec![ScenarioLaneV2 {
             ctx_id: "peer-entrypoint".to_owned(),
             actions: vec![ScenarioActionV2::HoldUntilCancel {
@@ -88,51 +73,7 @@ fn external_message_first_agent_is_immediately_navigable() -> Result<(), Box<dyn
         "main creation alone must not start inference"
     );
 
-    let request = tau_proto::ExternalAgentMessageRequest {
-        delivery_delay: None,
-        request_id: REQUEST_ID.to_owned(),
-        message_id: tau_proto::AgentMessageId::parse("peer-navigation-message")
-            .expect("test identifier must satisfy its grammar"),
-        capability: "peer-navigation-capability".to_owned(),
-        sender_session_id: sender_session.clone(),
-        sender_id: sender_id.clone(),
-        recipient_session_id: target_session.clone(),
-        recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
-        kind: tau_proto::AgentMessageKind::Message,
-        sender_notice: None,
-        message: message.into(),
-    };
-    let mut sender =
-        FakeExternalSender::start(fixture.runtime_home(), &sender_session, request.clone())?;
-    let mut peer = tau_socket::SocketPeer::connect(&target_socket)?;
-    peer.send(&HarnessInputMessage::Hello(tau_proto::Hello {
-        declaration_inspection: false,
-        build_identity: None,
-        protocol_version: tau_proto::PROTOCOL_VERSION,
-        client_name: tau_proto::ExtensionName::parse(CALLBACK_CLIENT_NAME)
-            .expect("callback client name must satisfy the identifier grammar"),
-        client_kind: tau_proto::ClientKind::External,
-        expected_session_id: Some(target_session.clone()),
-        capabilities: Default::default(),
-    }))?;
-    await_session_acceptance(&mut peer, &target_session, deadline)?;
-    peer.send(&HarnessInputMessage::ExternalAgentMessage(request))?;
-    sender.authorize(deadline)?;
-    let result = recv_external_message_result(&mut peer, deadline)?;
-    if result.request_id != REQUEST_ID {
-        return Err(format!(
-            "external message result request id was `{}`, expected `{REQUEST_ID}`",
-            result.request_id
-        )
-        .into());
-    }
-    if let Some(failure) = result.failure {
-        return Err(format!("external message failed: {failure:?}").into());
-    }
-    if result.started {
-        return Err("external message replaced the UI-created main".into());
-    }
-    let agent_id = result.recipient_id.ok_or("missing started recipient")?;
+    let agent_id = send_cli_message(&target_socket, &target_session, message, deadline)?;
 
     let prompt = wait_for_live_hold(&mut observer, &agent_id, deadline)?;
     // The provider emits this marker only after the hold is ready. The harness
@@ -153,29 +94,22 @@ fn external_message_first_agent_is_immediately_navigable() -> Result<(), Box<dyn
         "peer-target-observer.json",
         &serde_json::to_vec_pretty(&observer.events)?,
     )?;
-    drop(peer);
     drop(observer);
-    sender.finish()?;
     target.finish()?;
     fixture.require_boot_gone(target_session.as_str())?;
     fixture.complete();
     Ok(())
 }
 
-/// Proves an authenticated peer handover can execute the target's configured
+/// Proves a local CLI handover can execute the target's configured
 /// tool without any target-session UI prompt.
 #[test]
-fn external_message_auto_start_dispatches_tool_without_ui_prompt()
--> Result<(), Box<dyn std::error::Error>> {
-    let sender_session = SessionId::parse(format!("peer-tool-sender-{}", std::process::id()))?;
-    let sender_id = AgentId::parse("peer-tool-sender")?;
+fn cli_message_dispatches_tool_without_ui_prompt() -> Result<(), Box<dyn std::error::Error>> {
     let message = "run the handover verification tool".to_owned();
-    let model_input = format!(
-        "<peer_message sender_session=\"{sender_session}\" sender_agent=\"{sender_id}\">\n{message}\n</peer_message>"
-    );
+    let model_input = format!("<cli_message reply_mode=\"one_way\">\n{message}\n</cli_message>");
     let call_id = ToolCallId::from(format!("peer-handover-tool-{}", std::process::id()));
     let scenario = ScenarioV2::new(
-        "external-message-auto-start-tool",
+        "cli-message-auto-start-tool",
         vec![ScenarioLaneV2 {
             ctx_id: "peer-tool-entrypoint".to_owned(),
             actions: vec![
@@ -185,7 +119,7 @@ fn external_message_auto_start_dispatches_tool_without_ui_prompt()
                 },
                 ScenarioActionV2::DummyToolResult {
                     user_text: format!(
-                        "<peer_message sender_session=\"{sender_session}\" sender_agent=\"{sender_id}\">\n{message}\n</peer_message>"
+                        "<cli_message reply_mode=\"one_way\">\n{message}\n</cli_message>"
                     ),
                     call_id: call_id.clone(),
                     response: "handover verification complete".to_owned(),
@@ -207,39 +141,7 @@ fn external_message_auto_start_dispatches_tool_without_ui_prompt()
     observer.wait_for_extension("test-dummy", deadline)?;
     target.wait_ready_for("main", deadline)?;
 
-    let request = tau_proto::ExternalAgentMessageRequest {
-        delivery_delay: None,
-        request_id: REQUEST_ID.to_owned(),
-        message_id: tau_proto::AgentMessageId::parse("peer-tool-message")?,
-        capability: "peer-tool-capability".to_owned(),
-        sender_session_id: sender_session.clone(),
-        sender_id,
-        recipient_session_id: target_session.clone(),
-        recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
-        kind: tau_proto::AgentMessageKind::Message,
-        sender_notice: None,
-        message: message.into(),
-    };
-    let mut sender =
-        FakeExternalSender::start(fixture.runtime_home(), &sender_session, request.clone())?;
-    let mut peer = tau_socket::SocketPeer::connect(&target_socket)?;
-    peer.send(&HarnessInputMessage::Hello(tau_proto::Hello {
-        declaration_inspection: false,
-        build_identity: None,
-        protocol_version: tau_proto::PROTOCOL_VERSION,
-        client_name: tau_proto::ExtensionName::parse(CALLBACK_CLIENT_NAME)?,
-        client_kind: tau_proto::ClientKind::External,
-        expected_session_id: Some(target_session.clone()),
-        capabilities: Default::default(),
-    }))?;
-    await_session_acceptance(&mut peer, &target_session, deadline)?;
-    peer.send(&HarnessInputMessage::ExternalAgentMessage(request))?;
-    sender.authorize(deadline)?;
-    let result = recv_external_message_result(&mut peer, deadline)?;
-    if result.failure.is_some() || result.started {
-        return Err(format!("peer handover did not reuse main: {result:?}").into());
-    }
-    let agent_id = result.recipient_id.ok_or("missing peer tool recipient")?;
+    let agent_id = send_cli_message(&target_socket, &target_session, message, deadline)?;
 
     let created = observer.recv_until(deadline, |observed| {
         matches!(
@@ -271,9 +173,7 @@ fn external_message_auto_start_dispatches_tool_without_ui_prompt()
         )
     })?;
 
-    drop(peer);
     drop(observer);
-    sender.finish()?;
     target.finish()?;
     fixture.require_boot_gone(target_session.as_str())?;
     fixture.complete();
@@ -615,27 +515,50 @@ struct CancelAcknowledgement {
     active_before: Vec<tau_proto::AgentPromptId>,
 }
 
-/// Receives the exact external-message RPC result before the shared deadline.
-fn recv_external_message_result(
-    peer: &mut tau_socket::SocketPeer,
+/// Deliver one actual one-way CLI message on a fresh exact-session UI socket.
+fn send_cli_message(
+    socket: &Path,
+    session: &SessionId,
+    message: String,
     deadline: Instant,
-) -> Result<tau_proto::ExternalAgentMessageResult, Box<dyn std::error::Error>> {
+) -> Result<AgentId, Box<dyn std::error::Error>> {
+    let mut peer = tau_socket::SocketPeer::connect(socket)?;
+    peer.send(&HarnessInputMessage::Hello(tau_proto::Hello {
+        declaration_inspection: false,
+        build_identity: None,
+        protocol_version: tau_proto::PROTOCOL_VERSION,
+        client_name: "pty-message-cli".parse()?,
+        client_kind: tau_proto::ClientKind::Ui,
+        expected_session_id: Some(session.clone()),
+        capabilities: Default::default(),
+    }))?;
+    await_session_acceptance(&mut peer, session, deadline)?;
+    peer.send(&HarnessInputMessage::CliMessage(
+        tau_proto::CliMessageRequest {
+            delivery_delay: None,
+            session_id: session.clone(),
+            recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
+            message,
+            wait_response: false,
+        },
+    ))?;
     loop {
-        let timeout = deadline.saturating_duration_since(Instant::now());
-        if timeout.is_zero() {
-            return Err("external message result timed out".into());
-        }
+        let timeout = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("CLI delivery timed out")?;
         match peer.recv_timeout(timeout)? {
             tau_socket::SocketReceive::Message {
-                message: HarnessOutputMessage::ExternalAgentMessageResult(result),
-            } => return Ok(result),
+                message:
+                    HarnessOutputMessage::CliMessageResult(tau_proto::CliMessageResult::Delivered {
+                        recipient_id,
+                        ..
+                    }),
+            } => return Ok(recipient_id),
+            tau_socket::SocketReceive::Message {
+                message: HarnessOutputMessage::CliMessageResult(other),
+            } => return Err(format!("CLI delivery failed: {other:?}").into()),
             tau_socket::SocketReceive::Message { .. } => {}
-            tau_socket::SocketReceive::Timeout => {
-                return Err("external message result timed out".into());
-            }
-            tau_socket::SocketReceive::Closed => {
-                return Err("target closed before external message result".into());
-            }
+            _ => return Err("CLI closed or timed out before committing delivery".into()),
         }
     }
 }

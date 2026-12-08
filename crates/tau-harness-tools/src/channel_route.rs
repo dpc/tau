@@ -37,7 +37,7 @@ pub(super) fn tool_spec() -> ToolSpec {
     ToolSpec {
         name: ToolName::new("route"),
         model_visible_name: None,
-        description: Some("List bridge resources and assignments, assign the main's whole capability on one resource to a loaded worker, or clear an exact assignment generation.".into()),
+        description: Some("List routes, assign the main's whole capability on one bridge resource or connected peer lane to a loaded local worker, or clear an assignment generation. A peer source &B/@bob means messages authenticated as B/bob; each main chooses only its own local recipient.".into()),
         tool_type: ToolType::Function,
         parameters: Some(parameters),
         format: None,

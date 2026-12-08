@@ -15,8 +15,9 @@ in
 
 Every authenticated configured extension entry kind, including configured Core,
 may author `agent.start_request` without a capability. Unconfigured, disconnected,
-and socket peers have no authority. Harness-owned `agent_start` and peer
-auto-start use direct internal methods and do not pass through peer admission.
+and socket peers have no authority. Harness-owned `agent_start` uses direct
+internal methods. A peer connection grants no authority to start an agent by
+addressing it.
 
 Generic Emit captures the stable configured publisher, exact run-local
 `ConnectionId`, instance id, kind, and current harness session before ordinary
@@ -115,8 +116,9 @@ Historical response records lacking it are rejected, not migrated or classified
 using the previous ambiguous heuristic.
 
 A parentless non-tool typed start remains a one-shot side query and unloads
-after its terminal result. Peer auto-start entrypoints retain their separate
-ordinary loaded-agent lifecycle and never enter side-query completion.
+after its terminal result. Replay still accepts historical peer auto-start
+markers. Those agents retain the ordinary loaded-agent lifecycle and never
+enter side-query completion. New peer queries do not create agents.
 
 `tau-ext-std-notifications` explicitly emits transient requests for idle-summary
 side agents and includes a random process-generation nonce in each monotonic

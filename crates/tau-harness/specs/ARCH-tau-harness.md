@@ -618,17 +618,19 @@ current session bypasses that remote policy; inbound peer authentication and
 local-agent messaging remain separate.
 For ordinary cross-session messages, the same startup snapshot supplies the
 optional outgoing sender notice. Sender callback authentication binds it to the
-body and other request fields when returned; omission remains accepted for the
-approved older-target degradation. After authentication, the target snapshots its
+body and other request fields. After authentication, the target snapshots its
 optional incoming recipient notice before durable receive publication. The
 directional facts retain these distinct advisory values for exact replay;
 recipient-local text is never returned to the sender.
-The same event loop owns optional canonical main construction and bounded peer
-admission under
+The same event loop owns lazy canonical main construction for local CLI,
+entrypoint, and UI paths, as well as bounded peer admission under
 [SPEC-session-main-agent](../../../specs/SPEC-session-main-agent.md).
-Bare input uses the bound main rather than a pool of matching-role workers.
+Connected remote input requires eligible loaded mains and defaults to the
+bound main. Each main can assign a
+different recipient in its own session based on the authenticated sending
+session and agent.
 Worker review defaults to enabled. Inbound review runs after original-target
-callback authentication; outbound worker review runs before network I/O. Both
+callback authentication; outbound worker review runs after content-free selection and before body submission. Both
 retain immutable content in the local canonical main's journal and distinguish
 accepted review from remote or worker delivery. Coordinator decisions grant one
 message, an exact pair's direction, or both directions, or reject with a separate
@@ -641,17 +643,14 @@ The committed directional facts, sequence-aware semantic placement, runtime-only
 recipient wake, branch acknowledgement, canonical provider rendering, and
 replay boundary are specified across harness and core by
 [SPEC-agent-message-delivery](../../../specs/SPEC-agent-message-delivery.md).
-The peer-created endpoint purpose itself is ordinary durable lifecycle state: the
-harness embeds a reserved, non-inheritable metadata marker in the immutable
-ordered `AgentStarted` creation fact and restores it before extension-query
-teardown classification. Interception cannot drop or rewrite the protected
-creation fact, and general metadata intake cannot set, unset, or inherit this key.
-The creating peer query retains extension provenance but receives the ordinary
-role- and policy-filtered tool surface so a handover can become operational
-without a second target-session UI prompt. Peer content remains an untrusted
-request rather than user authority. An authenticated attached-UI submission can
-subsequently adopt the reusable endpoint: its durable prompt and live branch
-become user-originated only after semantic commit, independent of payload claims.
+Historical peer-created endpoints carry a reserved, non-inheritable metadata
+marker in the immutable ordered `AgentStarted` creation fact. Replay restores
+that marker before extension-query teardown classification. Interception cannot
+drop or rewrite the protected creation fact, and general metadata intake cannot
+set, unset, or inherit this key. Peer content remains an untrusted request rather
+than user authority. An authenticated attached-UI submission can adopt the
+reusable endpoint: its durable prompt and live branch become user-originated
+only after semantic commit, independent of payload claims.
 
 ## Watch ownership
 
@@ -809,10 +808,8 @@ can run. Interception leaves those dependencies pending; rejected publication
 rejects the UI input. A newer explicit navigation write suppresses the delayed
 implicit write. Complete harness stats are the only UI
 projection authority; CLIs and transcript replay must not infer a mode change.
-The authenticated bare peer-entrypoint auto-start path applies the same
-runtime-only mode/stat flow only to its newly created recipient after durable
-creation and current-session membership setup. Existing recipients and other
-start paths retain their ordinary navigation defaults.
+Connected peer input uses existing recipients and retains their navigation
+defaults.
 
 The wire contract is specified by
 [SPEC-tau-proto-session-events](../../tau-proto/specs/SPEC-tau-proto-session-events.md).

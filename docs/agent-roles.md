@@ -499,11 +499,12 @@ An unavailable winning role fails rather than falling back.
 Ordinary workers may reuse either role without becoming main. No designation
 is required; old mainless sessions remain valid and resumable.
 
-Normal UI create/attach and bare peer input request one prompt-free main on demand.
+Creating or attaching to a session in the UI can request one main without a
+prompt. Peer connections require an eligible, loaded main in each session.
 To request main at headless startup, set `create_main_on_serve: true` at the top
 level of the standard `harness.yaml`. The setting defaults to `false` and applies
 only to `tau serve`. After normal session discovery and restore, `tau serve`
-uses the same prompt-free resolver as UI attach and peer input. The resolver
+uses the same prompt-free resolver as UI attach. The resolver
 honors an existing main binding. Without one, it requires an enabled role with
 `main_priority` and does not fall back to an ordinary role.
 
@@ -518,9 +519,9 @@ ordered role fallback in mainless configurations. These agents remain ordinary
 workers; role selection does not bind canonical main identity. Explicit-role
 stdin keeps its usual behavior.
 
-Bare peer input goes to main. Ordinary remote exact-worker input goes to main
-for review by default; set `inter_session.review_direct_messages: false` for
-direct worker delivery. See [agent messaging](agent-messaging.md).
+The receiving session chooses its main or a delegated local worker based on
+the authenticated sender. Disabling `inter_session.review_direct_messages`
+skips only that session's worker review. See [agent messaging](agent-messaging.md).
 
 #### Configuration migration
 

@@ -28,6 +28,7 @@ impl Harness {
             .iter()
             .filter_map(|r| Some(rule_row(&r.locator, r.assignment.as_ref()?)))
             .collect::<Vec<_>>();
+        assignments.extend(self.peer_lane_rows());
         for cat in self.extensions.channel_routes.catalogs.values() {
             resources.extend(cat.resources.keys().map(|r| r.as_str()));
             assignments.extend(cat.live.values().map(|(loc, a)| rule_row(loc, a)));
@@ -74,6 +75,9 @@ impl Harness {
         call: &AgentToolCall,
         visible: ToolName,
     ) -> Result<Option<CborValue>, &'static str> {
+        if let Some(result) = self.peer_route_control(caller, call, &visible) {
+            return result;
+        }
         self.extensions
             .channel_routes
             .bind(self.session_runtime.current_session_generation);

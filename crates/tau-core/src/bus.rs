@@ -80,6 +80,24 @@ pub(crate) struct ConnectionEntry {
 impl ConnectionEntry {
     fn can_decode(&self, event: &tau_proto::Event) -> bool {
         let needs_current_major = match event {
+            tau_proto::Event::AgentMessageReceived(received)
+                if matches!(
+                    &received.peer_review,
+                    Some(tau_proto::PeerMessageReview::Outbound {
+                        pinned: Some(_),
+                        ..
+                    })
+                ) =>
+            {
+                return self
+                    .protocol_version
+                    .is_some_and(|v| v.supports_connected_messages());
+            }
+            tau_proto::Event::SessionPeerLaneChanged(_) => {
+                return self
+                    .protocol_version
+                    .is_some_and(|v| v.supports_connected_messages());
+            }
             tau_proto::Event::SessionPeerConsentChanged(_) => {
                 return self
                     .protocol_version

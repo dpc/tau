@@ -1,6 +1,10 @@
 # Extension SDK releases
 
-In source, client and proto 0.61.0 and skills 0.18.0 support protocol 29.17,
+In source, client and proto 0.62.0 and skills 0.19.0 support protocol 29.18,
+which adds connected peer messages and authenticated sender lanes. Set
+`pinned: None` in existing Rust outbound review literals for legacy records.
+
+Client and proto 0.61.0 and skills 0.18.0 support protocol 29.17,
 which adds content-free peer consent probes and local session decisions.
 Bridges can use this revision without implementing peer routing.
 

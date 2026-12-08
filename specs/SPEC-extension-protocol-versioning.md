@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.18 adds directed submission and authentication for connected peers.
+Ordinary inter-session delivery requires both processes to support 29.18 in the
+same major. The harness rejects raw message requests. Live subscribers on
+earlier revisions cannot receive the lane policy event or outbound review
+events with pinned identities. Earlier binaries cannot reopen journals
+containing those records.
+
 Protocol 29.17 adds exact-session peer consent probes and local consent
 decisions. To exchange consent snapshots, both peer processes must support
 29.17 in the same major. During live delivery, the harness skips
@@ -661,9 +668,10 @@ configuration:
   declarations, subscriptions, or extension state initialization;
 - UI connections continue across any revision skew and receive a directed visible
   warning after exact-session admission when applicable;
-- dedicated cross-harness message connections continue across major skew. The
-  initiating message tool reports a warning header while preserving the actual
-  delivery success or failure.
+- dedicated cross-harness connections may complete diagnostic Hello admission
+  across major skew. Ordinary peer sends require both peers to support connected
+  messages in protocol 29.18 of the same major; incompatible sends fail before
+  message submission.
 
 The configured-extension diagnostic concisely identifies the peer and both
 revisions. A major-skew diagnostic also says that the peer was rejected;

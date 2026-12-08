@@ -7,7 +7,9 @@ use std::sync::atomic::AtomicBool;
 
 use tau_proto::channel_route::RouteMember;
 use tau_proto::peer_consent::*;
+use tau_proto::peer_lane::{PeerLaneOperation, PeerLaneQuery, SessionPeerLaneChanged};
 
+mod lanes;
 use super::subagents_tool::PeerIoPermit;
 use super::*;
 use crate::event::{HarnessCommand, HarnessEvent};
@@ -23,6 +25,8 @@ pub(super) enum Pending {
     ),
     /// Only this exact protected fact can settle the caller.
     Publication(Controller, SessionPeerConsentChanged),
+    /// Exact candidate assignment or clear and the target load at selection.
+    Lane(Controller, SessionPeerLaneChanged, Option<u64>),
 }
 
 /// One tool continuation, independent of which asynchronous step owns it.
@@ -41,23 +45,26 @@ pub(super) struct Controller {
 #[derive(Eq, PartialEq)]
 pub(super) struct Owner {
     pub(super) member: RouteMember,
-    incarnation: u64,
+    pub(super) incarnation: u64,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub(super) enum Operation {
     Offer,
     Accept,
     Inspect,
+    /// Resolve one remote sender before authorizing a specific local worker.
+    Assign(AgentId, RouteMember, u64),
 }
 
 enum LookupOutcome {
     Publish(SessionPeerConsentChanged),
     Respond(CborValue),
+    Lane(SessionPeerLaneChanged, u64),
 }
 
 impl Harness {
-    fn peer_intents(&self) -> &[PeerConsent] {
+    pub(super) fn peer_intents(&self) -> &[PeerConsent] {
         self.session_runtime
             .store
             .session(self.session_runtime.current_session_id.as_str())
@@ -159,11 +166,6 @@ impl Harness {
         if self.peer_messaging.consent_control.is_some() {
             return Err("another peer consent operation is in progress");
         }
-        let local = PeerEndpoint {
-            session: self.session_runtime.current_session_id.clone(),
-            main: owner.member.clone(),
-        };
-        let request = tau_proto::ObservationId::random();
         let pending = Controller {
             owner,
             generation: self.session_runtime.current_session_generation,
@@ -190,6 +192,31 @@ impl Harness {
             );
             return Ok(None);
         };
+        self.query_peer_control(pending, operation)?;
+        Ok(None)
+    }
+
+    fn query_peer_control(
+        &mut self,
+        pending: Controller,
+        operation: Operation,
+    ) -> Result<(), &'static str> {
+        let peer = pending.peer.clone();
+        let local = PeerEndpoint {
+            session: self.session_runtime.current_session_id.clone(),
+            main: pending.owner.member.clone(),
+        };
+        let lane = match &operation {
+            Operation::Assign(source, ..) => Some(Box::new(PeerLaneQuery {
+                grant: self
+                    .current_peer_consent(&peer)
+                    .ok_or("peer consent required")?
+                    .clone(),
+                operation: PeerLaneOperation::Member(source.clone()),
+            })),
+            _ => None,
+        };
+        let request = tau_proto::ObservationId::random();
         let permit = PeerIoPermit::outbound().ok_or("peer I/O busy")?;
         let tx = self.runtime_io.tx.clone();
         let policy = self.config.accepted_harness_settings.inter_session.clone();
@@ -203,6 +230,7 @@ impl Harness {
                 PeerConsentProbe {
                     request,
                     counterparty: local,
+                    lane,
                 },
                 &policy,
                 &cancel,
@@ -212,7 +240,7 @@ impl Harness {
                 Box::new(result),
             )));
         });
-        Ok(None)
+        Ok(())
     }
 
     fn pending_consent_live(&self, p: &Controller) -> bool {
@@ -243,6 +271,7 @@ impl Harness {
         let outcome = result.and_then(|snapshot| self.plan_peer_consent(&p, operation, snapshot));
         match outcome {
             Ok(LookupOutcome::Publish(change)) => self.publish_peer_consent(p, change),
+            Ok(LookupOutcome::Lane(change, load)) => self.publish_peer_lane(p, change, Some(load)),
             Ok(LookupOutcome::Respond(value)) => self.resolve_peer_control(p, Ok(value)),
             Err(reason) => self.resolve_peer_control(p, Err(reason)),
         }
@@ -269,6 +298,17 @@ impl Harness {
         let remote_consent = snapshot
             .consent
             .filter(|c| c.local.owner == remote && c.local.peer == owner);
+        if let Operation::Assign(source, target, load) = operation {
+            return self.plan_peer_lane(
+                p,
+                previous,
+                remote_consent.as_ref(),
+                snapshot.member,
+                source,
+                target,
+                load,
+            );
+        }
         if operation == Operation::Inspect {
             return Ok(LookupOutcome::Respond(tau_proto::json_to_cbor(
                 &serde_json::json!({

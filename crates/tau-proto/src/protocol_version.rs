@@ -16,6 +16,12 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether ordinary peer messages require bilateral consent and
+    /// receiver-owned selection.
+    pub const fn supports_connected_messages(self) -> bool {
+        self.major == 29 && self.minor >= 18
+    }
+
     /// Whether this exact major can exchange connected peer consent decisions.
     pub const fn supports_peer_consent(self) -> bool {
         self.major == 29 && self.minor >= 17

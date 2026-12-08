@@ -645,24 +645,16 @@ target that is no longer current.
 Secret request and result debug projections expose lengths and operation metadata,
 never payload bytes.
 
-External agent-message delivery is modeled as a dedicated directional RPC
-(`external_agent_message` / `external_agent_message_result`) rather than as a
-generic `emit`. The payload carries sender and recipient session ids separately
-from slash-free `AgentId`s; do not encode `session/agent` into `AgentId`. Sender
-authentication is a second dedicated RPC (`external_agent_message_auth`) that
-validates a per-message capability before the recipient harness trusts the
-caller-supplied sender identity, message/watch-response kind, or message body.
-The authenticated recipient is a tagged `bare_entrypoint` or exact agent value,
-so route authority cannot be substituted during callback authentication. A
-successful response carries the concrete resolved agent id and started flag.
-An unsuccessful response carries one bounded `ExternalAgentMessageFailure`
-classification instead of target-local diagnostic text. Callers may render
-fixed actionable text from that classification, but cannot relay arbitrary
-target errors across the cooperative peer boundary.
+Ordinary inter-session messages require protocol 29.18 at both ends and matching
+live connection decisions. The dedicated submission and callback carry the
+original message or authentication request and its pin. Sender and recipient
+session IDs stay separate from agent IDs. The receiving session selects its own
+recipient; an exact address requires that selection to match. Tau rejects raw
+ordinary submissions and callbacks. A successful result names the actual local
+recipient and distinguishes worker delivery from main review on the worker's
+behalf. A failure reports a bounded classification.
 
-`peer_session_probe` is a separate narrow RPC that returns only whether the live
-harness is currently bound to a claimed session and accepts bare inter-session
-messages. It does not enumerate agents or expose receiving policy.
+`peer_session_probe` reports discovery candidacy for a session. It does not prove connected-message support, a live grant, or a selected recipient.
 
 `get_current_session` is a local-control, requester-directed RPC that returns the
 harness's in-memory current session id and immutable canonical startup project

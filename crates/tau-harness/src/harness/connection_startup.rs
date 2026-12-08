@@ -668,6 +668,9 @@ impl Harness {
             HarnessCommand::PeerConsentObserved(request, result) => {
                 self.peer_consent_observed(request, *result)
             }
+            HarnessCommand::PeerSendSelected(id, observed) => {
+                self.peer_send_selected(id, *observed)
+            }
             HarnessCommand::ExternalMessageToolCompleted(command) => {
                 let current_attempt = self
                     .peer_messaging
@@ -808,10 +811,11 @@ impl Harness {
                     );
                     return Ok(());
                 }
-                if let Some(result) = self.complete_external_agent_message_auth(
+                if let Some(result) = self.finish_connected_peer_auth(
                     client_id.clone(),
                     command.session_generation,
                     command.request,
+                    command.pin,
                     command.result,
                     command.received_at,
                 ) {

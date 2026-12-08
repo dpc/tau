@@ -22,6 +22,7 @@ fn peer_consent_offline_revoke_checks_caller_generation_and_local_commit() {
         },
     };
     let probe = PeerConsentProbe {
+        lane: None,
         request: tau_proto::ObservationId::random(),
         counterparty: remote.clone(),
     };

@@ -28,6 +28,14 @@ pub(super) struct PendingReview {
 }
 
 impl Harness {
+    /// Find the immutable review that owns a still-live release tool.
+    pub(super) fn peer_review_for_call(&self, call: &ToolCallId) -> Option<Reference> {
+        self.peer_messaging
+            .reviews
+            .iter()
+            .find(|(_, p)| &p.call_id == call)
+            .map(|(source, _)| source.clone())
+    }
     /// Accepts a local worker's original outbound request into main's journal
     /// without sending a network request or retaining a blocking sender tool.
     #[allow(clippy::too_many_arguments)]
@@ -36,6 +44,7 @@ impl Harness {
         sender_id: AgentId,
         recipient_session_id: tau_proto::SessionId,
         recipient: tau_proto::ExternalAgentMessageRecipient,
+        pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
         message_id: tau_proto::AgentMessageId,
         sender_notice: Option<tau_proto::InterSessionNotice>,
         message: tau_proto::ContextMessage,
@@ -75,6 +84,7 @@ impl Harness {
             recipient_notice: None,
             message: message.clone(),
             peer_review: Some(tau_proto::PeerMessageReview::Outbound {
+                pinned: pin.as_deref().map(|p| Box::new(p.held_target())),
                 recipient_session_id,
                 recipient,
             }),
@@ -90,6 +100,7 @@ impl Harness {
                 started,
                 rate_admitted_at,
                 completion: PendingPeerReceiveCompletion::Local {
+                    outbound_pin: pin,
                     conversation_id: completion.conversation_id,
                     call_id: completion.call_id,
                     tool_name: completion.tool_name,
@@ -173,6 +184,24 @@ impl Harness {
             .agent(caller.as_str())
             .expect("retained source");
         let previous = tree.peer_review_decision(&source).cloned();
+        if matches!(action, Action::Approve { .. })
+            && tree.peer_review_sent(&source).is_none()
+            && matches!(
+                tree.peer_review_entry(&source),
+                Some(tau_core::AgentEntry::AgentMessage {
+                    peer_review: Some(tau_proto::PeerMessageReview::Outbound {
+                        pinned: None,
+                        recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
+                        ..
+                    }),
+                    ..
+                })
+            )
+        {
+            return Err(
+                "retained bare destination has no verified original remote main identity".into(),
+            );
+        }
         if previous
             .as_ref()
             .is_some_and(|previous| previous != &action)
@@ -649,6 +678,7 @@ impl Harness {
                 Some(tau_proto::PeerMessageReview::Outbound {
                     recipient_session_id,
                     recipient,
+                    pinned,
                 }),
             ..
         }) = entry
@@ -683,6 +713,7 @@ impl Harness {
             message_id,
             sender_notice,
             delivery_delay,
+            pinned,
         )
     }
 
@@ -759,6 +790,7 @@ impl Harness {
                 Some(tau_proto::PeerMessageReview::Outbound {
                     recipient_session_id,
                     recipient,
+                    ..
                 }),
             ..
         }) = self

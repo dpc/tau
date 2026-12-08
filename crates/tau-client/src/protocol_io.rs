@@ -613,6 +613,8 @@ pub fn harness_input_message_name(message: &HarnessInputMessage) -> &'static str
         HarnessInputMessage::CliMessage(_) => "cli_message",
         HarnessInputMessage::ExternalAgentMessage(_) => "external_agent_message",
         HarnessInputMessage::ExternalAgentMessageAuth(_) => "external_agent_message_auth",
+        HarnessInputMessage::ConnectedPeerMessage(_) => "connected_peer_message",
+        HarnessInputMessage::ConnectedPeerAuth(_) => "connected_peer_auth",
         HarnessInputMessage::PeerSessionProbe(_) => "peer_session_probe",
         HarnessInputMessage::PeerConsentProbe(_) => "peer_consent_probe",
         HarnessInputMessage::UiEnsureMainAgent => "ui_ensure_main_agent",

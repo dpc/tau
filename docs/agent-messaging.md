@@ -177,28 +177,14 @@ Use `&<session-id>` to send a message to another session:
 message({"recipient_id":"&01JZ...","message":"Please compare this with your session."})
 ```
 
-The target session routes to its canonical main agent, creating it lazily from
-the enabled role with the lowest `main_priority` if needed. Creation alone does
-not start inference.
-Main has a stable session identity; Tau does not select an idle same-role worker.
-Sending to a session does not enumerate agents or broadcast. Success returns the
-resolved canonical `session/agent` address and delivery status. Missing or
-unavailable main fails without selecting a replacement. A reached mainless
-session is distinct from an unreachable daemon; target-local diagnostic text
-is not relayed across the inter-session boundary.
-
-Use `&<session-id>/@<agent-id>` or `<session-id>/<agent-id>` to send to a
-specific agent in another session. By default, an ordinary message to a worker
-goes to main for review rather than to that worker. The `&` and `@` markers are
-independently optional: `&<session-id>/<agent-id>` and
-`<session-id>/@<agent-id>` also work.
-
-Use `<session-id>/<agent_id>` as `recipient_id` to address an agent owned by
-another running harness daemon:
-
-```text
-message({"recipient_id":"01JZ.../engineer_b","message":"Please compare this with your session."})
-```
+Use `session_connect` to connect two eligible, loaded session mains running
+protocol 29.18: one offers and the other accepts. See [Connecting two known peers](channel-routing.md#connecting-two-known-peers)
+for examples. Each receiving session uses the authenticated sending session and
+agent to choose its own local recipient, defaulting to its loaded canonical
+main. A bare session address leaves that choice open; an exact address requires
+the selection to match the named agent. In either case, the selected recipient
+must be within the sender's local tool capability and any delegation. The `&`
+and `@` markers are independently optional in the exact form.
 
 If the session id is the daemon's immutable session, the address is treated as a
 local agent id. Otherwise the message tool performs runtime-daemon discovery and
@@ -215,8 +201,7 @@ reports success only after the exact receive projection commits. If the target
 crashes or the connection is lost after that commit but before acknowledgement,
 a retry can deliver a duplicate receive occurrence and activation; Tau does not
 provide distributed exactly-once deduplication across sessions.
-The same crash ambiguity can duplicate an auto-started agent, model work, or
-spend. Before creation, each receiving agent is limited to 32 queued
+The same crash ambiguity can duplicate model work or spend. Before publication, each receiving agent is limited to 32 queued
 inter-session inputs, 256 KiB of queued inter-session message body, 60 accepted
 inputs per rolling minute, and 64 KiB per message.
 
@@ -229,8 +214,9 @@ before sending, including bare-session destinations. Main sees the original
 identities, target, body, notice snapshots and retained occurrence reference.
 The sender gets `accepted_for_review` immediately after retention, without
 waiting for a model decision. An outbound hold adds `remote_delivery: not_sent`.
-Incoming bare-session and exact-main messages and outgoing main messages bypass
-the worker gate. Local messages, human CLI messages, watches and control traffic
+A message from the sending main bypasses outbound worker review. A message
+selected for the receiving main bypasses inbound worker review. Local messages,
+human CLI messages, watches and control traffic
 are unchanged.
 
 Only canonical main can approve delivery:
@@ -247,11 +233,12 @@ both directions. It does not release other already-held messages, bypass the
 remote coordinator or project policy, or authorize execution. There is no separate
 approval-management or revocation interface.
 
-For a bare remote session, the broader allowance remains `pending_resolution`
-until the first successful remote acceptance pins an exact agent. Future sends
-to that approved bare destination use the pinned identity, never a wildcard or
-replacement agent. Exact-agent allowances become `installed` at decision commit.
-Results report this state even if delivery later fails.
+New outbound holds pin the selected remote agent before retention, even for a
+bare session address. Exact-agent allowances become `installed` at decision
+commit; results report this state even if delivery later fails. Tau cannot
+release an unpinned legacy bare hold without a recorded acceptance: it lacks the
+original remote main's identity. You can inspect the hold or reject it if it
+is undecided. You can read a completed acceptance receipt without resending.
 
 `notice` is optional on release and required on rejection. It goes only to our
 local worker: the receiver of an inbound review or sender of an outbound review.
@@ -283,16 +270,16 @@ It does not guarantee global exactly-once delivery, inference, or a reply.
 In particular, losing the local outbound receipt after remote acceptance makes
 an explicit retry indeterminate and may duplicate remote delivery or paid work.
 
-Set `inter_session.review_direct_messages: false` to restore direct worker
-communication in both directions, including in a mainless session. With review enabled,
-missing main fails closed. Older peer protocols that cannot report reviewed
-acceptance fail rather than claim worker delivery.
+Set `inter_session.review_direct_messages: false` to turn off this session's
+worker review in both directions. The connection still requires eligible
+loaded mains on protocol 29.18, and the other session applies its own review
+policy.
 
 Roles that explicitly enable the `session_discovery` tool group can use
-`session_list({query?, limit?})` to find live sessions available for
-inter-session messaging. The snapshot is bounded and racy and contains only
-session id, project basename, and current-session status. It does not enumerate
-remote agents. The independent `agent_discovery` group enables
+`session_list({query?, limit?})` to find live candidates for inter-session
+messaging. The bounded, racy snapshot contains only session ID, project
+basename, and current-session status. A listing confirms neither protocol
+compatibility nor authority to send. The independent `agent_discovery` group enables
 `agent_list({query?, role?, group?, state?, limit?})`, which lists only redacted
 pending, live, restored-unavailable, and stopped agents in the caller's current
 session.

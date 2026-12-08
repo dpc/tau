@@ -3186,6 +3186,7 @@ impl AgentTree {
                     Some(tau_proto::PeerMessageReview::Outbound {
                         recipient_session_id,
                         recipient: tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
+                        ..
                     }),
                 ..
             }) = self.peer_review_entry(source)
@@ -3258,6 +3259,7 @@ impl AgentTree {
             Some(tau_proto::PeerMessageReview::Outbound {
                 recipient_session_id,
                 recipient,
+                ..
             }) => {
                 let remote = match recipient {
                     tau_proto::ExternalAgentMessageRecipient::Exact(remote) => remote,

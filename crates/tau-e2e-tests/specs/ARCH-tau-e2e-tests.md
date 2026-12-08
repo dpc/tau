@@ -203,16 +203,12 @@ exact fake-provider consumption remain independent authorities. This does not
 extend terminal rendering, production-provider, crash-exact, watch-restoration,
 or recovery claims.
 
-A third core-resume topology starts the exact universal Tau under a PTY with no
-agent and no tools. One private same-process sender record and callback socket
-authorize an exact bare external message, which auto-starts the first agent.
-Socket stats are authoritative for the newly created recipient's `active/running`
-state; the
-correlated hold-ready notice is broadcast afterward, so its target-PTY
-projection proves that UI consumed the update before one real Ctrl-L selects
-the exact recipient. The provider hold is explicitly canceled and reaped after
-selection. This topology does not broaden peer trust, delivery, provider,
-crash, or terminal-rendering claims.
+A separate PTY fixture sends a one-way local CLI message to the UI-created main
+over the exact-session UI socket. It waits for the correlated hold-ready notice
+and socket stats, sends one Ctrl-L keystroke to select the main, and cancels the hold. The
+tool-dispatch companion exercises a CLI-activated turn without a human UI prompt.
+The connected-peer fixture runs two isolated daemons and uses private journals
+to verify independent selection and review, cold persistence, refusal, and delivery.
 
 The complementary core-shell resume gate is headless so failures localize to the
 production extension boundary already packaged by the same universal binary.

@@ -20,6 +20,13 @@ use super::*;
 /// coordinator, and this state has no independent drop side effects.
 #[derive(Default)]
 pub(super) struct PeerMessagingState {
+    /// Throttle process-local operator notices when selected assignments are
+    /// inactive.
+    pub(super) last_inactive_notice: Option<std::time::Instant>,
+    /// Fresh per-process endpoint binding, absent until first peer selection.
+    pub(super) lane_binding: std::sync::OnceLock<tau_proto::ObservationId>,
+    /// Body and authority stay local until a content-free selection succeeds.
+    pub(super) selecting: HashMap<tau_proto::ObservationId, super::peer_send::Selection>,
     /// One canonical-main intent operation, bound to its exact live tool call.
     pub(super) consent_control: Option<super::peer_consent_control::Pending>,
     /// Live tool continuations for committed review decisions; never replayed.
@@ -53,8 +60,20 @@ pub(super) struct PeerMessagingState {
 
 pub(crate) const EXTERNAL_AGENT_MESSAGE_CLIENT_NAME: &str = "tau-external-agent-message";
 
+/// The live tool attempt whose authority a connected sender confirms.
+#[derive(Clone, Debug)]
+pub(crate) struct ActivePeerSend {
+    pub(super) selection: tau_proto::peer_lane::PeerMessagePin,
+    pub(super) conversation: AgentId,
+    pub(super) call: ToolCallId,
+    pub(super) generation: SessionGeneration,
+    pub(super) release: Option<tau_proto::PeerMessageReviewReference>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PendingExternalAgentMessageAuth {
+    /// Exact connected selection bound to the callback on wire operations.
+    pub(crate) pin: Option<Box<ActivePeerSend>>,
     /// Exact source advice bound to this outbound capability.
     pub(crate) delivery_delay: Option<Duration>,
     /// Sender-minted bearer capability authorizing one outbound message.
@@ -126,9 +145,15 @@ pub(crate) enum PendingPeerReceiveCompletion {
         client_id: tau_proto::ConnectionId,
         /// RPC request id echoed in the result.
         request_id: String,
+        /// Exact bilateral selection; present on real connected wire
+        /// submissions.
+        pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
     },
     /// Current-session sender projection and tool completion.
     Local {
+        /// Original local authorization for a connected send awaiting review
+        /// retention.
+        outbound_pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
         /// Conversation owning the message tool call.
         conversation_id: AgentId,
         /// Tool call to complete after receive commit.
@@ -196,7 +221,7 @@ impl Harness {
     /// Return only the local half for these exact endpoints. This read neither
     /// creates an agent nor grants authority to the probing socket.
     pub(super) fn peer_consent_snapshot(
-        &self,
+        &mut self,
         probe: &tau_proto::peer_consent::PeerConsentProbe,
     ) -> tau_proto::peer_consent::PeerConsentSnapshot {
         use tau_proto::peer_consent::{PeerConsentSnapshot, PeerEndpoint};
@@ -216,11 +241,17 @@ impl Harness {
                 .find(|c| c.local.owner == *local && c.local.peer == probe.counterparty)
                 .cloned()
         });
-        PeerConsentSnapshot {
+        let mut snapshot = PeerConsentSnapshot {
             request: probe.request,
             endpoint,
             consent,
+            member: None,
+            selection: None,
+        };
+        if let Some(query) = &probe.lane {
+            self.answer_lane_query(&mut snapshot, query);
         }
+        snapshot
     }
 
     /// Classify whether a message recipient can receive a hidden

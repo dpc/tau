@@ -2,24 +2,27 @@
 
 ## Record justification
 
-Peer delivery spans runtime discovery, typed socket RPC and callback authentication, target admission and auto-start, durable receive/sender projections, post-commit acknowledgement, and crash cleanup, so no single owning module can state the complete best-effort routing contract coherently.
+Peer delivery spans runtime discovery, typed socket RPC and callback
+authentication, target admission, durable receive and sender projections,
+post-commit acknowledgement, and crash cleanup. This spec describes the
+best-effort contract across those components. Connected peer input requires
+eligible loaded mains and does not trigger agent creation.
 
 The harness-owned `message` tool accepts bare `&<session-id>` and the exact-agent
 form `[&]<session-id>/[@]<agent-id>`, where `&` and `@` are independently optional.
-A plain agent id remains local; a session-only address requires `&`. A bare address
-sends to the session's optional canonical main. Bare and exact authority are
-distinct protocol values. Main is bound by session membership, not inferred from
-an agent's role, name, or lifecycle marker. On demand, the harness may create main
-without a prompt from the enabled role with the lowest effective `main_priority`;
-no matching-role worker substitutes for it. Missing or unavailable main fails
-closed without replacement.
-The identity and attachment contract is specified by
+A plain agent id remains local. Cross-session input requires two matching
+affirmative decisions bound to both canonical main creation identities and
+grant generations. Session discovery and review approval are separate from
+connection consent. Both peers must support protocol 29.18. The harness rejects
+raw ordinary requests even if they name a valid session.
+
+Each receiver uses the authenticated sending session and agent to choose its
+own local target, defaulting to its loaded canonical main. An exact address
+requires the selected target to match. A canonical main may delegate its entire
+messaging capability for one exact remote actor lane to one loaded local worker.
+The harness rejects delivery if the target is missing or has changed.
+Content-free selection and authentication use existing agents only. See
 [SPEC-session-main-agent](../../../specs/SPEC-session-main-agent.md).
-Target rejections report only a fixed `ExternalAgentMessageFailure`
-classification. A reached bare target with no available canonical main reports
-a distinct condition from an unreachable target. The sender renders a compact
-fixed diagnostic that directs the caller to configure a main role and never
-exposes arbitrary target-local errors.
 
 Remote routing uses cooperative same-UID Tau IPC. Callback correlation proves
 that the claimed sender harness owns a matching live pending request and binds
@@ -50,40 +53,10 @@ hide the caller behind unrelated failed peers. Cancellation is rechecked after
 claim reads and before socket I/O. Exact identity probes are quarantined
 diagnostic clients and do not count as completed UIs.
 
-The target admits input before creation or receive publication. Each endpoint
-accepts at most 32 queued peer inputs and 256 KiB of queued peer body, including
-parked precommit receives, and at most 60 accepted inputs per rolling minute.
-Auto-start uses ordinary role/model/required-skill/tool-policy construction and
-inherits no remote ancestry, watch, cwd, or transcript. The created live endpoint
-is immediately eligible, so concurrent sends coalesce; no second endpoint is
-created merely because the first is busy.
-After creating main on demand and establishing current-session membership, the
-harness assigns it the daemon-lifetime `active` navigation classification and
-publishes its complete `agent.stats_updated` projection. This receiving lifecycle
-applies whether UI or peer demand triggered creation. Existing recipients and
-starts outside that lifecycle retain their navigation behavior. Cold restore
-recomputes the normal default.
-Peer-created lifecycle purpose is embedded as reserved, non-inheritable metadata
-in the immutable harness-owned `AgentStarted` creation fact. The ordinary ordered
-creation path commits it before the receive can succeed, and interception cannot
-drop or rewrite that protected fact. Clients, extensions, and caller-supplied
-initial metadata cannot use the reserved key. Restore loads it before one-shot
-extension-query lifecycle classification.
-The durable session binding, rather than the lifecycle marker, establishes main
-authority. An orphan creation before binding does not become main.
+The target admits input before receive publication. Each endpoint accepts at most 32 queued inputs, 256 KiB of queued peer body including parked receives, and 60 inputs per rolling minute. Live source, target, connection and selection are fenced through confirmation. Revocation blocks future submissions; replay restores local policy without contacting the other side.
 
-Ordinary remote exact-worker input is reviewed by default. Callback authentication
-first binds the original exact worker request, including its body and sender
-notice. Only then may target-local `inter_session.review_direct_messages`
-redirect the receive to main, retaining the intended worker in typed metadata.
-Incoming bare and exact-main messages, local exact messages, CLI input, watches,
-and control traffic do not take this path. Local workers' outgoing ordinary
-cross-session messages are retained by their own main before network submission;
-outgoing main messages bypass this gate. Disabling review restores direct
-communication in both directions. Mainless sessions remain valid, but worker
-traffic requiring review fails closed there.
-Reviewed delivery requires a sender protocol capable of representing the review
-disposition (major 16 or later); older peers fail before main creation/publication.
+Default local review retains outgoing worker messages after content-free selection and retains incoming worker messages after callback authentication. A receiver may hold the message at its own main pending release to the selected worker. Disabling a review gate changes only that local gate. Main-selected incoming traffic, local messages, CLI input, watches, and connection control do not require worker review.
+
 Typed message and release receipts use optional headers and an optional payload,
 following the shared text contract in
 [SPEC-context-output-formatting](SPEC-context-output-formatting.md#canonical-tool-text);
@@ -107,9 +80,7 @@ gates remain independent, and neither waits for the other's model decision. See
 
 After validation and endpoint selection, the target enqueues the exact
 `AgentMessageReceived` projection but does not acknowledge it. A bounded
-sender notice, when returned, is authenticated by the existing callback
-together with the body and routing fields. Omission remains accepted for
-older-target optional-field degradation; altered supplied text is rejected.
+sender notice, when present, is authenticated by the connected callback together with the body and routing fields.
 The target then snapshots its own configured incoming
 notice into the receive projection. Each notice is limited to 64 KiB, and body
 plus both notices consume the existing queued-byte admission budget.

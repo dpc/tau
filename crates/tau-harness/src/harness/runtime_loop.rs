@@ -636,7 +636,7 @@ impl Harness {
                         | Event::ExtInternalPromptSubmitRequest(_)
                         | Event::StartAgentRequest(_)
                 ),
-                HarnessInputMessage::ExternalAgentMessage(_)
+                HarnessInputMessage::ConnectedPeerMessage(_)
                 | HarnessInputMessage::UnloadSessionAgent(_) => true,
                 _ => false,
             },

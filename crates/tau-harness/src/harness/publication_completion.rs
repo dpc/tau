@@ -2293,17 +2293,54 @@ impl Harness {
                 self.peer_messaging.cli_connections.get(client_id)
                     == Some(&self.session_runtime.current_session_generation)
             }
-            PendingPeerReceiveCompletion::Remote { client_id, .. } => self
-                .peer_messaging
-                .external_message_peers
-                .contains(client_id),
+            PendingPeerReceiveCompletion::Remote { client_id, pin, .. } => {
+                self.peer_messaging
+                    .external_message_peers
+                    .contains(client_id)
+                    && pin.as_deref().is_none_or(|p| {
+                        self.accepts_peer_pin(
+                            p,
+                            &p.origin.local.owner.session,
+                            &pending.expected_receive.sender_id,
+                            &self.session_runtime.current_session_id,
+                            &pending.recipient,
+                        )
+                    })
+            }
             PendingPeerReceiveCompletion::Local {
-                conversation_id, ..
-            } => self
-                .agent_runtime
-                .agent_registry
-                .agents
-                .contains_key(conversation_id),
+                conversation_id,
+                call_id,
+                outbound_pin,
+                ..
+            } => {
+                self.agent_runtime
+                    .agent_registry
+                    .agents
+                    .contains_key(conversation_id)
+                    && outbound_pin.as_deref().is_none_or(|pin| {
+                        self.tool_routing.tool_runtime.tool_agents.get(call_id)
+                            == Some(conversation_id)
+                            && self
+                                .peer_sender(
+                                    conversation_id,
+                                    &pin.destination.local.owner.session,
+                                    &tau_proto::ExternalAgentMessageRecipient::Exact(
+                                        pin.selected.target.agent.clone(),
+                                    ),
+                                )
+                                .and_then(|s| {
+                                    s.pin(
+                                        pin.destination.clone(),
+                                        pin.selected.clone(),
+                                        &tau_proto::ExternalAgentMessageRecipient::Exact(
+                                            pin.selected.target.agent.clone(),
+                                        ),
+                                    )
+                                })
+                                .as_ref()
+                                == Some(pin)
+                    })
+            }
         };
         let route_valid = match &pending.recipient {
             tau_proto::ExternalAgentMessageRecipient::Exact(agent_id) => {
@@ -2461,6 +2498,7 @@ impl Harness {
             PendingPeerReceiveCompletion::Remote {
                 client_id,
                 request_id,
+                ..
             } => {
                 let _ = self.runtime_io.bus.send_to(
                     &client_id,
@@ -2559,6 +2597,7 @@ impl Harness {
             PendingPeerReceiveCompletion::Remote {
                 client_id,
                 request_id,
+                ..
             } => {
                 let _ = self.runtime_io.bus.send_to(
                     &client_id,
@@ -2587,6 +2626,7 @@ impl Harness {
                 sender_id,
                 message,
                 display,
+                ..
             } => {
                 if matches!(
                     pending.expected_receive.peer_review,
@@ -5461,6 +5501,15 @@ impl Harness {
             }
             self.session_runtime.store.append_session_restore_event_at(
                 self.session_runtime.current_session_id.as_str(),
+                source,
+                event.clone(),
+                recorded_at,
+            )?;
+            return Ok(None);
+        }
+        if let Event::SessionPeerLaneChanged(change) = event {
+            self.session_runtime.store.append_session_event_at(
+                change.lane().session.as_str(),
                 source,
                 event.clone(),
                 recorded_at,

@@ -508,28 +508,27 @@ form the harness side of the boundary that hides state and runtime sockets from
 agent-controlled configured components; Tau does not claim procfs, ptrace, or
 hostile same-UID containment. Harness-owned cross-session messaging retains
 runtime socket discovery. A dedicated external-message connection is admitted
-only to its message, callback-authentication, and session-probe RPCs and cannot
-reach UI or Action handlers. Callback correlation prevents accidental sender/route
-confusion before bounded admission or model-spending auto-start, while peer text
-remains model input rather than a harness instruction. An authenticated bare-peer
-auto-start immediately receives the target's configured role- and policy-filtered
-tool surface so cooperative handovers can operate without a second UI prompt;
-peer payload cannot select or expand that authority and retains extension
-provenance. The hot dispatch and cold marker behavior are governed by
-[SPEC-tau-harness-prompt-dispatch](crates/tau-harness/specs/SPEC-tau-harness-prompt-dispatch.md).
+only to its peer control and versioned data RPCs, not UI or Action handlers.
+Ordinary inter-session messages require protocol 29.18 on both sides and
+matching grants on eligible, loaded canonical mains. The receiving session
+chooses its local recipient based on the authenticated sender. The sending
+session checks that choice against the sender's live tool capability and any
+delegation. A callback binds the original content to the live sender and
+selected recipient. The receiver revalidates the selection at commit. Peer
+messages remain untrusted input to an already eligible agent and grant no
+authority to start agents or expand tool policy.
+
 Configured inter-session notices remain model-visible advisory content, not
 authorization. The sender notice is distinct sender-session content and the
 recipient notice is distinct recipient-local guidance. Callback authentication
-requires an exact sender-notice match from protocol 7.1 and newer peers; only a
-negotiated pre-7.1 callback may omit the additive field for best-effort
-degradation, and supplied altered text is always rejected. The recipient
-snapshots its notice after sender authentication and target admission, persists
+requires the exact sender-notice snapshot. After authenticating the sender and
+admitting the target, the recipient snapshots its own notice, persists
 both notice provenances with the received fact, and never relays its local text
 back. Replay uses those persisted snapshots rather than current configuration.
 Each notice is validated to at most 64 KiB UTF-8, and body plus both notices
 consume the existing 256 KiB per-agent queued peer-input budget.
 Delivery is best-effort at-least-once: an ambiguous crash or retry can duplicate
-receive occurrences, agents, model work, and spend. Each accepted directional
+receive occurrences, model work, and spend. Each accepted directional
 occurrence is its owning journal's sole canonical payload projection. Local
 inbound provider context exact-close-frames peer text inside a sender-labelled
 wrapper; live activation uses a payload-free sequence wake, and replay restores
@@ -1447,14 +1446,10 @@ covers explicit navigation requests and the implicit `active` write after a
 visible human prompt is durably admitted for an existing target. Payload
 `originator`, submission provenance, durable prompt replay, and later queue/steer
 processing are not authentication and cannot independently cause the write.
-The authenticated cooperative bare peer-entrypoint auto-start has one
-harness-internal exception: after durable identity and current-session membership
-setup, the harness writes `active` only for its newly created recipient and
-publishes complete stats. The peer never chooses a mode, and exact/existing
-recipients and all other start paths cannot acquire this write. The runtime-only
-classification is forgotten on unload or process exit; cold
-restore recomputes the extension-origin `active_auto` default. Receive-commit ACK
-authority remains independent of this UI-only state.
+Ordinary messages on a peer connection require a loaded recipient and leave
+navigation unchanged. The harness acknowledges receipt after commit regardless
+of UI state.
+
 Modes do not authorize loading, routing, prompt delivery, watches, execution, or
 model access and are intentionally not durable.
 

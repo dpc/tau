@@ -79,7 +79,10 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 16));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 18));
+    assert!(decoded.supports_connected_messages());
+    assert!(tau_proto::ProtocolVersion::new(29, 17).supports_peer_consent());
+    assert!(!tau_proto::ProtocolVersion::new(29, 17).supports_connected_messages());
     assert!(decoded.supports_directed_message_facts());
     assert!(!tau_proto::ProtocolVersion::new(29, 15).supports_directed_message_facts());
     assert!(decoded.supports_native_reconciliation());

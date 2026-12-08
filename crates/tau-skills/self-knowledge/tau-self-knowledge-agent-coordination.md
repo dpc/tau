@@ -30,22 +30,20 @@ survive shutdown/unload; rewatch after reload.
 
 ## Address another session
 
-- `message({"recipient_id":"&<session-id>","message":"..."})` addresses that
-  session's optional canonical main, lazily created from the enabled role with
-  the lowest `main_priority`.
-  It is not a broadcast or a pool of same-role workers.
-- `message({"recipient_id":"&<session-id>/@<agent-id>","message":"..."})`
-  targets a known agent. By default, ordinary cross-session messages involving
-  local workers go through local main review in both directions. Setting
-  `inter_session.review_direct_messages: false` permits direct communication.
-  The `&` and `@` markers are independently optional in exact session/agent
-  addresses: `&session/agent`, `session/@agent`, and `session/agent` also work.
+- Connect two eligible mains first: `session_connect {"operation":"offer","peer":"&B"}` on A and `session_connect {"operation":"accept","peer":"&A"}` on B. A session address or review approval is not a connection.
+- When you send to `&B`, B chooses a local recipient based on your authenticated
+  session and agent. It defaults to B's loaded main, and the choice must be
+  within your local capability. Use `&B/@bob` to require that B's choice match
+  bob. The `&` and `@` are independently optional in this form.
+- On A, `route {"operation":"assign","source":"&B/@bob","target":"alice"}` delegates the main's capability on the B/bob lane to A/alice. B's main chooses B's recipient. Each session's worker review remains independent.
+
 - A plain agent ID addresses an agent in the current session.
 
 Cross-session delivery is best-effort at-least-once: a crash between receive
 commit and acknowledgement can duplicate messages or work. `session_list`
-is a bounded, racy list of permitted live sessions, not remote agents;
-`agent_list` lists local agents. Both require opt-in.
+is a bounded, racy list of live session candidates, not proof of protocol
+compatibility or permission to send. `agent_list` lists local agents. Both
+require opt-in.
 Enable the `session_discovery` or `agent_discovery` tool group on the role as
 needed. Outbound `inter_session.allow_project_roots` /
 `deny_project_roots` policies filter both session discovery and exact
@@ -63,8 +61,9 @@ Optional `notice` is a separate coordinator message to our local worker, before
 release. `message_reject({reference, notice})` rejects with a required explanation
 to that same local worker, not the remote side.
 An outbound hold reports `remote_delivery: not_sent`; outbound release may finish
-with `accepted_for_remote_review`. Broad bare-destination approval stays
-`pending_resolution` until successful acceptance pins one exact agent.
+with `accepted_for_remote_review`. An unpinned legacy bare hold without a recorded
+acceptance lacks the original remote main's identity, so Tau cannot release it.
+You can reject it if undecided or read a completed receipt without resending.
 Retry with identical arguments to resume missing phases; decisions cannot change.
 Retained receipts prevent repeat local delivery after restart, not globally
 exactly-once remote delivery. Restart does not automatically send or release.

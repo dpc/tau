@@ -1912,6 +1912,8 @@ impl Harness {
             | HarnessInputMessage::UiEnsureMainAgent
             | HarnessInputMessage::ExternalAgentMessage(_)
             | HarnessInputMessage::ExternalAgentMessageAuth(_)
+            | HarnessInputMessage::ConnectedPeerAuth(_)
+            | HarnessInputMessage::ConnectedPeerMessage(_)
             | HarnessInputMessage::PeerConsentProbe(_)
             | HarnessInputMessage::PeerSessionProbe(_) => {}
         }

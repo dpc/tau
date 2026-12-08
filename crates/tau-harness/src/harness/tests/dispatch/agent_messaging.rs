@@ -3,6 +3,7 @@
 use tau_config::settings::{AgentWatchRetryNotificationPolicy, HarnessSettings};
 
 use super::*;
+use crate::harness::tests::main_agent::{finish_test_peer_selection, observe_test_peer};
 
 /// Invalid arguments are rejected before dispatch, but the canonical and UI
 /// errors still identify a supplied recipient.
@@ -393,6 +394,7 @@ fn external_agent_message_auth_binds_sender_identity_and_kind() {
     h.peer_messaging.pending_external_message_auth.insert(
         message_id.clone(),
         crate::harness::PendingExternalAgentMessageAuth {
+            pin: None,
             delivery_delay: None,
             sender_notice: Some(
                 tau_proto::InterSessionNotice::new("sender guidance".to_owned())
@@ -792,12 +794,10 @@ fn external_agent_message_rpc_rejects_unauthenticated_socket_sender() {
     sender.shutdown().expect("shutdown sender");
 }
 
-/// Two real harness event loops complete callback correlation and delegated
-/// auto-start over separate Unix sockets, promote the newly started endpoint
-/// to canonical `active` navigation, and acknowledge only after the receive
-/// projection commits.
+/// Raw peer traffic cannot start a main or commit a receive, even with a
+/// matching legacy callback capability on the sender.
 #[test]
-fn external_agent_message_two_harness_live_success_commits_before_ack() {
+fn external_agent_message_raw_socket_cannot_use_legacy_auth_or_start_main() {
     let td = TempDir::new().expect("tempdir");
     let mut sender = echo_harness(td.path().join("sender-state")).expect("start sender");
     let mut target = echo_harness(td.path().join("target-state")).expect("start target");
@@ -808,19 +808,6 @@ fn external_agent_message_two_harness_live_success_commits_before_ack() {
             .expect("sender id"),
     );
     configure_main_role(&mut target, "engineer");
-    let ui_frames =
-        connect_test_client(&mut target, "peer-auto-start-ui", tau_proto::ClientKind::Ui);
-    target
-        .runtime_io
-        .bus
-        .set_subscriptions(
-            &crate::test_connection_id("peer-auto-start-ui"),
-            Vec::new(),
-            vec![EventSelector::Exact(
-                tau_proto::EventName::AGENT_STATS_UPDATED,
-            )],
-        )
-        .expect("subscribe UI to agent stats");
     let message_id: tau_proto::AgentMessageId =
         tau_proto::AgentMessageId::parse("two-harness-message")
             .expect("test identifier must satisfy its grammar");
@@ -838,8 +825,9 @@ fn external_agent_message_two_harness_live_success_commits_before_ack() {
         message: "hello between harnesses".to_owned().into(),
     };
     sender.peer_messaging.pending_external_message_auth.insert(
-        message_id,
+        message_id.clone(),
         crate::harness::PendingExternalAgentMessageAuth {
+            pin: None,
             delivery_delay: request.delivery_delay,
             sender_notice: None,
             capability: request.capability.clone(),
@@ -856,16 +844,11 @@ fn external_agent_message_two_harness_live_success_commits_before_ack() {
     let sender_listener =
         path_std_os_unix_net::UnixListener::bind(crate::runtime_dir::socket_path(&sender_path))
             .expect("bind sender");
-    let sender_tx = sender.runtime_io.tx.clone();
-    let accept_sender = std::thread::spawn(move || {
-        let (stream, _) = sender_listener.accept().expect("accept callback");
-        sender_tx
-            .send(HarnessEvent::NewClient(stream))
-            .expect("forward callback");
-    });
-    let _sender_registration = crate::runtime_dir::register_test_session_harness(
+    sender_listener.set_nonblocking(true).expect("nonblocking");
+    let _sender_registration = crate::runtime_dir::register_test_permitted_session_harness(
         sender.session_runtime.current_session_id.as_str(),
         sender_path,
+        td.path().to_owned(),
     );
 
     let target_socket = td.path().join("target.sock");
@@ -893,34 +876,24 @@ fn external_agent_message_two_harness_live_success_commits_before_ack() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let result = loop {
-        for harness in [&mut target, &mut sender] {
-            let received = harness
-                .runtime_io
-                .rx
-                .recv_timeout(Duration::from_millis(10));
-            match received.map(|event| harness.expand_component_ingress_wake(event)) {
-                Ok(HarnessEvent::FromConnection {
-                    connection_id,
-                    message,
-                    ..
-                }) => {
-                    harness
-                        .handle_client_message(&connection_id, *message)
-                        .expect("handle peer frame");
-                }
-                Ok(HarnessEvent::NewClient(stream)) => {
-                    harness
-                        .accept_client(stream)
-                        .expect("accept callback client");
-                }
-                Ok(HarnessEvent::Command(command)) => harness
-                    .handle_harness_command(command)
-                    .expect("handle peer command"),
-                Ok(other) => harness.log_event(&other),
-                Err(path_std_sync_mpsc::RecvTimeoutError::Timeout) => {}
-                Err(path_std_sync_mpsc::RecvTimeoutError::Disconnected) => {
-                    panic!("harness event loop disconnected")
-                }
+        let received = target.runtime_io.rx.recv_timeout(Duration::from_millis(10));
+        match received.map(|event| target.expand_component_ingress_wake(event)) {
+            Ok(HarnessEvent::FromConnection {
+                connection_id,
+                message,
+                ..
+            }) => {
+                target
+                    .handle_client_message(&connection_id, *message)
+                    .expect("handle peer frame");
+            }
+            Ok(HarnessEvent::Command(command)) => target
+                .handle_harness_command(command)
+                .expect("handle peer command"),
+            Ok(other) => target.log_event(&other),
+            Err(path_std_sync_mpsc::RecvTimeoutError::Timeout) => {}
+            Err(path_std_sync_mpsc::RecvTimeoutError::Disconnected) => {
+                panic!("harness event loop disconnected")
             }
         }
         match peer
@@ -938,55 +911,25 @@ fn external_agent_message_two_harness_live_success_commits_before_ack() {
         }
     };
 
-    assert_eq!(result.failure, None);
-    let recipient_id = result.recipient_id.expect("resolved auto-start recipient");
-    assert!(result.started);
-    assert!(
-        target
-            .agent_runtime
-            .agent_registry
-            .agent_routes
-            .contains_key(recipient_id.as_str())
-    );
-    assert_eq!(target.agent_runtime.agent_registry.agents.len(), 1);
+    assert_eq!(result.request_id, "two-harness-request");
     assert_eq!(
-        target
-            .agent_runtime
-            .agent_registry
-            .navigation_modes
-            .get(&recipient_id),
-        Some(&tau_proto::AgentNavigationMode::Active)
+        result.failure,
+        Some(tau_proto::ExternalAgentMessageFailure::Rejected)
     );
-    let recipient_cid = target
-        .agent_runtime
-        .agent_registry
-        .agent_routes
-        .get(recipient_id.as_str())
-        .expect("auto-started recipient route");
-    let stats = target
-        .agent_stats_snapshot(recipient_cid)
-        .expect("auto-started recipient stats");
-    assert_eq!(
-        stats.navigation_mode,
-        tau_proto::AgentNavigationMode::Active
-    );
-    assert_eq!(stats.runtime_state, tau_proto::AgentRuntimeState::Running);
+    assert_eq!(result.recipient_id, None);
+    assert!(!result.started);
+    assert!(target.main_agent_id().is_none());
+    assert!(durable_agent_message_received_events(&target).is_empty());
     assert!(
-        ui_frames
-            .lock()
-            .expect("UI frame mutex")
-            .iter()
-            .any(|frame| {
-                matches!(
-                    peel_inner_event(&frame.frame),
-                    Some(Event::AgentStatsUpdated(stats))
-                        if stats.agent_id == recipient_id
-                            && stats.navigation_mode == tau_proto::AgentNavigationMode::Active
-                )
-            })
+        sender
+            .peer_messaging
+            .pending_external_message_auth
+            .contains_key(&message_id)
     );
-    assert_eq!(durable_agent_message_received_events(&target).len(), 1);
-    accept_sender.join().expect("sender accept thread");
+    assert!(matches!(
+        sender_listener.accept(),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
     target.shutdown().expect("shutdown target");
     sender.shutdown().expect("shutdown sender");
 }
@@ -1077,7 +1020,10 @@ fn external_message_send_failure_does_not_publish_sent_projection() {
         .accepted_harness_settings
         .inter_session
         .review_direct_messages = false;
-    let cid = ensure_test_user_agent(&mut h);
+    configure_main_role(&mut h, "engineer");
+    let session = test_session_id("failure-peer");
+    let (_registration, peer) = observe_test_peer(&mut h, td.path(), &session, None, false, 1);
+    let cid = h.agent_runtime.agent_registry.agent_routes[h.main_agent_id().expect("main")].clone();
     let call_id: tau_proto::ToolCallId = "external-message-call".into();
     h.tool_routing
         .tool_runtime
@@ -1086,8 +1032,8 @@ fn external_message_send_failure_does_not_publish_sent_projection() {
 
     h.publish_external_agent_message_from_agent(
         &cid,
-        test_session_id("missing-session"),
-        tau_proto::ExternalAgentMessageRecipient::Exact(crate::parse_agent_id("recipient_agent")),
+        session,
+        tau_proto::ExternalAgentMessageRecipient::Exact(crate::parse_agent_id("remote-main")),
         "héllo\n世界\n".to_owned().into(),
         tau_proto::AgentMessageKind::Message,
         Some(
@@ -1099,7 +1045,7 @@ fn external_message_send_failure_does_not_publish_sent_projection() {
                 tool_type: tau_proto::ToolType::Function,
                 details: message_tool_call(
                     "external-message-call",
-                    "&missing-session/@recipient_agent",
+                    "&failure-peer/@remote-main",
                     "héllo\n世界\n",
                 )
                 .arguments,
@@ -1108,8 +1054,11 @@ fn external_message_send_failure_does_not_publish_sent_projection() {
         None,
     )
     .expect("start external send");
+    finish_test_peer_selection(&mut h);
     assert!(session_agent_message_sent_events(&h).is_empty());
     assert_eq!(h.peer_messaging.pending_external_message_auth.len(), 1);
+    let submitted = peer.join().expect("peer submission");
+    assert_eq!(submitted[0].message.body(), "héllo\n世界\n");
 
     let deadline = Instant::now() + path_std_time::Duration::from_secs(5);
     while !h.peer_messaging.pending_external_message_auth.is_empty() {
@@ -1135,7 +1084,7 @@ fn external_message_send_failure_does_not_publish_sent_projection() {
             _ => None,
         })
         .expect("worker completion display");
-    assert_eq!(display.args, "&missing-session/@recipient_agent");
+    assert_eq!(display.args, "&failure-peer/@remote-main");
     assert_eq!(display.stats.lines, Some(2));
     assert_eq!(display.stats.bytes, Some(14));
     assert_eq!(display.payload, None);
@@ -1153,7 +1102,15 @@ fn external_send_snapshots_configured_outgoing_notice_for_authentication() {
         .accepted_harness_settings
         .inter_session
         .review_direct_messages = false;
-    let cid = ensure_test_user_agent(&mut h);
+    configure_main_role(&mut h, "engineer");
+    let session = test_session_id("notice-peer");
+    let (_registration, peer) = observe_test_peer(&mut h, td.path(), &session, None, false, 1);
+    let cid = h.agent_runtime.agent_registry.agent_routes[h.main_agent_id().expect("main")].clone();
+    let call_id: tau_proto::ToolCallId = "external-notice".into();
+    h.tool_routing
+        .tool_runtime
+        .tool_agents
+        .insert(call_id.clone(), cid.clone());
     h.config
         .accepted_harness_settings
         .inter_session
@@ -1163,14 +1120,33 @@ fn external_send_snapshots_configured_outgoing_notice_for_authentication() {
 
     h.publish_external_agent_message_from_agent(
         &cid,
-        test_session_id("missing-session"),
-        tau_proto::ExternalAgentMessageRecipient::Exact(crate::parse_agent_id("recipient")),
+        session,
+        tau_proto::ExternalAgentMessageRecipient::Exact(crate::parse_agent_id("remote-main")),
         "body".to_owned().into(),
         tau_proto::AgentMessageKind::Message,
-        None,
+        Some(
+            path_crate_harness::subagents_tool::ExternalMessageToolCompletion {
+                conversation_id: cid.clone(),
+                session_generation: h.session_runtime.current_session_generation,
+                call_id,
+                tool_name: ToolName::new(path_crate_harness::subagents_tool::MESSAGE_TOOL_NAME),
+                tool_type: tau_proto::ToolType::Function,
+                details: CborValue::Null,
+            },
+        ),
         None,
     )
     .expect("queue external delivery");
+    h.config
+        .accepted_harness_settings
+        .inter_session
+        .outgoing_notice = None;
+    finish_test_peer_selection(&mut h);
+    let submitted = peer.join().expect("peer submission");
+    assert_eq!(
+        submitted[0].sender_notice.as_deref(),
+        Some("sender guidance")
+    );
 
     let pending = h
         .peer_messaging
@@ -2083,6 +2059,7 @@ fn external_message_auth_rejects_bare_exact_capability_substitution() {
     h.peer_messaging.pending_external_message_auth.insert(
         message_id.clone(),
         crate::harness::PendingExternalAgentMessageAuth {
+            pin: None,
             delivery_delay: None,
             sender_notice: None,
             capability: "typed-capability".to_owned(),
@@ -4981,76 +4958,6 @@ fn external_agent_message_request_rejects_empty_message() {
 /// before starting sender authentication. Returning `Some(result)` from
 /// `start_external_agent_message_auth` is the immediate-rejection path; `None`
 /// means a background sender-auth helper was started.
-#[test]
-fn external_agent_message_auth_start_rejects_invalid_target_before_callback() {
-    let td = TempDir::new().expect("tempdir");
-    let sp = td.path().join("state");
-    let mut h = echo_harness(&sp).expect("start");
-    let cid = ensure_test_user_agent(&mut h);
-    let recipient_id = h.ensure_agent_id_for_agent(&cid).expect("agent id");
-    let client_id: tau_proto::ConnectionId = crate::test_connection_id("external");
-
-    let base = tau_proto::ExternalAgentMessageRequest {
-        delivery_delay: None,
-        request_id: "external-preauth".to_owned(),
-        message_id: tau_proto::AgentMessageId::parse("msg-external-preauth")
-            .expect("test identifier must satisfy its grammar"),
-        capability: "cap-preauth".to_owned(),
-        sender_session_id: test_session_id("other-session"),
-        sender_id: crate::parse_agent_id("sender_agent"),
-        recipient_session_id: h.session_runtime.current_session_id.clone(),
-        recipient: tau_proto::ExternalAgentMessageRecipient::Exact(crate::parse_agent_id(
-            &recipient_id,
-        )),
-        kind: tau_proto::AgentMessageKind::Message,
-        sender_notice: None,
-        message: "hello".to_owned().into(),
-    };
-
-    let cases = [
-        (
-            tau_proto::ExternalAgentMessageRequest {
-                request_id: "external-preauth-wrong-session".to_owned(),
-                recipient_session_id: test_session_id("wrong-session"),
-                ..base.clone()
-            },
-            tau_proto::ExternalAgentMessageFailure::TargetSessionChanged,
-        ),
-        (
-            tau_proto::ExternalAgentMessageRequest {
-                request_id: "external-preauth-empty".to_owned(),
-                sender_notice: None,
-                message: " \n\t ".to_owned().into(),
-                ..base.clone()
-            },
-            tau_proto::ExternalAgentMessageFailure::Rejected,
-        ),
-    ];
-
-    for (request, expected_failure) in cases {
-        let request_id = request.request_id.clone();
-        let result = h
-            .start_external_agent_message_auth(client_id.clone(), request, Instant::now())
-            .expect("invalid target request should be rejected immediately");
-        assert_eq!(result.request_id, request_id);
-        assert_eq!(result.failure, Some(expected_failure));
-    }
-    let unknown = tau_proto::ExternalAgentMessageRequest {
-        request_id: "external-preauth-unknown".to_owned(),
-        recipient: tau_proto::ExternalAgentMessageRecipient::Exact(crate::parse_agent_id(
-            "missing_agent",
-        )),
-        ..base
-    };
-    assert!(
-        h.start_external_agent_message_auth(client_id, unknown, Instant::now())
-            .is_none(),
-        "exact inventory must not be consulted before sender authentication"
-    );
-    assert!(session_agent_message_received_events(&h).is_empty());
-
-    h.shutdown().expect("shutdown");
-}
 /// A selected sibling message wake may dispatch while a readiness-deferred
 /// activation stays dormant on another branch; neither ownership token consumes
 /// the other.

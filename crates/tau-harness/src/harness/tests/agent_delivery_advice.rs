@@ -3,6 +3,7 @@
 use tau_proto::{AgentMessageKind, AgentMessageReceived};
 
 use super::dispatch::{event_log_count, provider_text_response, provider_tool_response};
+use super::main_agent::{finish_test_peer_selection, observe_test_peer};
 use super::*;
 
 /// The model-visible host boundary forwards advice on exact local, local
@@ -33,24 +34,47 @@ fn peer_delivery_advice_host_routes_preserve_source_duration() {
             delay,
         )
         .expect("entrypoint");
-    for recipient in [
-        tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
-        tau_proto::ExternalAgentMessageRecipient::Exact("remote-worker".parse().expect("agent")),
+    let session = "advice-peer".parse().expect("session");
+    let (_registration, peer) = observe_test_peer(&mut h, td.path(), &session, None, false, 2);
+    let main_cid =
+        h.agent_runtime.agent_registry.agent_routes[h.main_agent_id().expect("main")].clone();
+    for (call, recipient) in [
+        (
+            "remote-bare",
+            tau_proto::ExternalAgentMessageRecipient::BareEntrypoint,
+        ),
+        (
+            "remote-exact",
+            tau_proto::ExternalAgentMessageRecipient::Exact("remote-main".parse().expect("agent")),
+        ),
     ] {
+        let call_id: ToolCallId = call.into();
+        h.tool_routing
+            .tool_runtime
+            .tool_agents
+            .insert(call_id.clone(), main_cid.clone());
         crate::InternalToolHost::new(&mut h)
             .publish_external_agent_message(
-                &cid,
-                "missing-remote".parse().expect("session"),
+                &main_cid,
+                session.clone(),
                 recipient,
                 "remote-body".into(),
-                "remote-call".into(),
+                call_id,
                 ToolName::new("message"),
                 tau_proto::ToolType::Function,
                 tau_proto::CborValue::Null,
                 delay,
             )
             .expect("remote send");
+        finish_test_peer_selection(&mut h);
     }
+    let submitted = peer.join().expect("peer submissions");
+    assert_eq!(submitted.len(), 2);
+    assert!(
+        submitted
+            .iter()
+            .all(|request| request.delivery_delay == delay)
+    );
     assert_eq!(h.peer_messaging.pending_external_message_auth.len(), 2);
     assert!(
         h.peer_messaging

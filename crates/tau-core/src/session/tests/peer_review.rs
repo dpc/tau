@@ -19,6 +19,7 @@ fn review_source(
             other_agent_id(),
             None,
             tau_proto::PeerMessageReview::Outbound {
+                pinned: None,
                 recipient_session_id: "remote-session".parse().expect("session"),
                 recipient,
             },

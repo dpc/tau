@@ -22,7 +22,7 @@ identity. Runtime unavailability of the winning role fails explicitly without
 falling back to another priority. Priorities select a role only for an unbound
 session; they do not change an existing canonical binding.
 
-UI create/attach, bare peer input, opt-in `tau serve` startup, and explicit serve
+UI create/attach, local entrypoint demand, opt-in `tau serve` startup, and explicit serve
 bootstrap share the main resolver when they request canonical main. The resolver
 uses ordinary agent construction without a prompt. Creating a session or
 designating a role must not start inference. Creation and session binding are
@@ -69,7 +69,7 @@ does not fall back to an ordinary role. The ready record keeps its existing
 meaning and may appear before the asynchronous main membership commit.
 
 Serve bootstrap targets canonical main when one is bound or configured, sharing
-the same lazy resolver as UI and peer demand. A conflicting explicit startup role
+the same lazy resolver as UI and local entrypoint demand. A conflicting explicit startup role
 fails rather than creating an ordinary sibling. Without main, bootstrap retains
 ordinary creation. The harness skips previously admitted bootstrap IDs before
 reading the source or validating the role; it never promotes or migrates existing
@@ -87,9 +87,12 @@ Creation without an admission marker does not suppress a later bootstrap attempt
 
 ## Peer input
 
-Bare-session and exact-main input address canonical main. Reviewed exact-worker
-input uses the same identity after authenticating original exact-worker
-authority. Fail-closed availability, immutable release, and retained receipt
+Connected inter-session input requires an eligible canonical main and defaults
+to that main. The receiving session can assign a local worker based on the
+authenticated sending session and agent. Peer queries do not create an agent.
+The receiving session authenticates the original worker-bound submission before
+routing it to the canonical main for review. Fail-closed availability,
+immutable release, and retained receipt
 semantics are specified by
 [SPEC-agent-message-delivery](SPEC-agent-message-delivery.md) and
 [SPEC-tau-harness-peer-routing](../crates/tau-harness/specs/SPEC-tau-harness-peer-routing.md).
