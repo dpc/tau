@@ -20,6 +20,9 @@ use super::*;
 /// coordinator, and this state has no independent drop side effects.
 #[derive(Default)]
 pub(super) struct PeerMessagingState {
+    /// Live metadata-only exchange correlations; no pending send body.
+    pub(super) route_exchanges:
+        HashMap<tau_proto::ObservationId, super::route_exchange::PendingExchange>,
     /// Throttle process-local operator notices when selected assignments are
     /// inactive.
     pub(super) last_inactive_notice: Option<std::time::Instant>,
@@ -117,6 +120,8 @@ pub(crate) struct PendingExternalReceiveAck {
 
 /// Live-only completion waiting for one exact peer receive commit.
 pub(crate) enum PendingPeerReceiveCompletion {
+    /// Independently authenticated callback or outcome.
+    PeerRouteControl(Box<super::route_exchange::ControlReceipt>),
     /// One local request/decision receipt; never resumes a send.
     RouteRequest(Box<super::channel_route::RequestCompletion>),
     /// Local assignment is already committed; only its worker receipt is
@@ -261,6 +266,21 @@ impl Harness {
             && snapshot.endpoint.is_some()
         {
             match op {
+                PeerLaneOperation::RequestMember { target, author } => {
+                    if self.local_route_endpoint().is_some()
+                        && self.main_agent_id() != Some(target)
+                        && self.exposes_peer_message(target)
+                        && !self.peer_lanes().iter().any(|l| {
+                            l.peer == probe.counterparty.session
+                                && l.source.agent == author.agent
+                                && self
+                                    .worker_landing(&probe.counterparty, author)
+                                    .is_none_or(|s| s.target.agent != *target)
+                        })
+                    {
+                        snapshot.member = self.peer_member(target).map(|p| p.0);
+                    }
+                }
                 PeerLaneOperation::Member(id) => {
                     snapshot.member = self.peer_member(id).map(|(m, _)| m)
                 }

@@ -48,6 +48,17 @@ survive shutdown/unload; rewatch after reload.
   purpose in a pull-only notice. If delivery fails, use `route notify` with the
   assignment generation to retry only the notice.
 
+- On protocol 29.24, a worker can address an exact peer worker. If the route is
+  missing, the tool names the main that received your request and attempted
+  text. The other session sees only the requested worker pair. Once both mains
+  grant the route, make a fresh `message` call. For an eligible advertised
+  native `message` locator, request the route from your local main and make a
+  fresh call after that main approves.
+- As main, use `route {"operation":"assign","request":"<id>","purpose":"…"}`
+  or `route {"operation":"reject","request":"<id>"}`. If you lose peer
+  confirmation, use `route {"operation":"notify","request":"<id>"}` to check
+  again without resending the original message.
+
 - A plain agent ID addresses an agent in the current session.
 
 Cross-session delivery is best-effort at-least-once: a crash between receive

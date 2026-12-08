@@ -668,6 +668,9 @@ impl Harness {
             HarnessCommand::PeerConsentObserved(request, result) => {
                 self.peer_consent_observed(request, *result)
             }
+            HarnessCommand::PeerRouteObserved(id, observed) => {
+                self.peer_route_observed(id, observed);
+            }
             HarnessCommand::PeerSendSelected(id, observed) => {
                 self.peer_send_selected(id, *observed)
             }

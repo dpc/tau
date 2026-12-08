@@ -130,6 +130,11 @@ pub struct PeerLaneQuery {
 pub enum PeerLaneOperation {
     /// Look up one exact remote member for a source lane.
     Member(AgentId),
+    /// Exact request eligibility, before the caller discloses any message.
+    RequestMember {
+        target: AgentId,
+        author: RouteMember,
+    },
     /// Select under receiver-local policy. Callback must still prove this
     /// sender, and both ends must recheck all live authorization.
     Select(RouteMember),

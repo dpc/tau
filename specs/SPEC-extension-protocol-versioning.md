@@ -8,6 +8,14 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.24 adds the `RequestMember` selector and peer route query and
+response frames. The initiator checks the negotiated revision before writing
+the selector or either frame. The receiver requires peer-client admission and
+a compatible 29.x revision with minor version 24 or later. Subscribers on
+older revisions skip receipts that contain the new peer request or decision
+variants. Older peers can still use ordinary routes but cannot negotiate
+missing worker routes.
+
 Protocol 29.23 lets configured bridges opt proactive message offers into exact
 locator addressing. Missing opt-in keeps older offers private. Bridges on
 older connections cannot opt in.

@@ -101,26 +101,67 @@ impl Harness {
             if source.is_some()
                 || target.is_some()
                 || generation.is_some()
-                || !matches!(op.as_str(), "assign" | "reject")
+                || !matches!(op.as_str(), "assign" | "reject" | "notify")
             {
                 return Err("use assign(request,purpose) or reject(request)");
             }
             let id = value
                 .deserialized()
                 .map_err(|_| "invalid route request id")?;
+            if op == "notify" {
+                let r = self
+                    .asked_route(caller, id)
+                    .filter(|r| r.owner == owner.member)
+                    .ok_or("unknown original request")?;
+                if matches!(
+                    r.destination,
+                    RouteRequestDestination::Peer { parent: None, .. }
+                ) && self.request_decided(&r)
+                {
+                    return Ok(Some(CborValue::Text("requester already notified".into())));
+                }
+                self.reconcile_peer_route(&r)?;
+                return Ok(Some(CborValue::Text("checking peer decision".into())));
+            }
             let r = self.request_for_control(&owner.member, true, id)?;
             if op == "reject" {
-                if self.forwardings().any(|f| f.assignment.request == Some(id)) {
+                if self.peer_request_was_assigned(r.id)
+                    || self.origin_key(&r).is_some()
+                    || self.forwardings().any(|f| f.assignment.request == Some(id))
+                {
                     return Err("route was already granted; retry its assignment notice");
                 }
-                self.publish_request_receipt(&r,true,format!("I rejected your route request {}. The message was not delivered. You can retry with a new request.",r.id),caller,(call.id.clone(),visible,call.tool_type)).map_err(|_|"route decision receipt unavailable")?;
+                let body = if matches!(
+                    r.destination,
+                    RouteRequestDestination::Peer {
+                        parent: Some(_),
+                        ..
+                    }
+                ) {
+                    format!(
+                        "I rejected reciprocal route request {}. The remote worker's message was not delivered.",
+                        r.id
+                    )
+                } else {
+                    format!(
+                        "I rejected your route request {}. The message was not delivered. You can retry with a new request.",
+                        r.id
+                    )
+                };
+                self.publish_request_receipt(
+                    &r,
+                    true,
+                    body,
+                    caller,
+                    (call.id.clone(), visible, call.tool_type),
+                )
+                .map_err(|_| "route decision receipt unavailable")?;
                 return Ok(None);
             }
-            if !self.native_request_is_current(&r) {
+            if !self.request_admissible(&r) {
                 return Err("original request is no longer assignable");
             }
-            let RouteRequestDestination::Native { resource, .. } = &r.destination;
-            source = Some(resource.locator.to_string());
+            source = Some(r.destination.display_source());
             target = Some(r.worker.agent.to_string());
             Some(r)
         } else if op == "assign" {
@@ -147,7 +188,9 @@ impl Harness {
         if op == "list" && source.is_none() && target.is_none() && generation.is_none() {
             return Ok(Some(self.list_channel_routes()));
         }
-        if let Some(result) = self.peer_route_control(caller, call, &visible, purpose.as_ref()) {
+        if let Some(result) =
+            self.peer_route_control(caller, call, &visible, purpose.as_ref(), request.as_ref())
+        {
             return result;
         }
         if request.is_none()
@@ -185,7 +228,10 @@ impl Harness {
                     let RouteRequestDestination::Native {
                         resource: expected,
                         offer,
-                    } = &r.destination;
+                    } = &r.destination
+                    else {
+                        return Err("expected native request");
+                    };
                     if &resource != expected
                         || !self
                             .extensions

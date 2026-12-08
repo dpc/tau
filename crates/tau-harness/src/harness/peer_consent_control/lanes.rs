@@ -16,11 +16,16 @@ impl Harness {
         call: &AgentToolCall,
         name: &ToolName,
         purpose: Option<&RoutePurpose>,
+        request: Option<&tau_proto::channel_route::RouteRequest>,
     ) -> Option<Result<Option<CborValue>, &'static str>> {
         let args = &call.arguments;
         let operation = tau_proto::cbor_text_field(args, "operation")?;
-        let source = tau_proto::cbor_text_field(args, "source");
-        let target = tau_proto::cbor_text_field(args, "target");
+        let source = request
+            .map(|r| r.destination.display_source())
+            .or_else(|| tau_proto::cbor_text_field(args, "source"));
+        let target = request
+            .map(|r| r.worker.agent.to_string())
+            .or_else(|| tau_proto::cbor_text_field(args, "target"));
         let generation = tau_proto::cbor_text_field(args, "generation");
         let old = generation
             .as_ref()
@@ -68,6 +73,7 @@ impl Harness {
                             target,
                             load,
                             purpose.expect("validated assign").clone(),
+                            request.cloned().map(Box::new),
                         ),
                     )?;
                 }
@@ -96,10 +102,19 @@ impl Harness {
         target: RouteMember,
         load: u64,
         purpose: RoutePurpose,
+        request: Option<Box<tau_proto::channel_route::RouteRequest>>,
     ) -> Result<LookupOutcome, &'static str> {
         let source = member
             .filter(|m| m.agent == source)
             .ok_or("exact remote sender unavailable")?;
+        if let Some(r) = &request
+            && (!self.peer_request_admissible(r)
+                || self.request_decided(r)
+                || !matches!(&r.destination,tau_proto::channel_route::RouteRequestDestination::Peer{peer,target:actor,..} if peer.main==remote_main && peer.session==p.peer && *actor==source)
+                || r.worker != target)
+        {
+            return Err("peer request participants or grant changed");
+        }
         let authority = match local.zip(remote).filter(|(l, r)| l.matches_remote(r)) {
             _ if source != remote_main => PeerLaneAuthority::Workers { remote_main },
             Some((l, r)) => PeerLaneAuthority::Connected {
@@ -117,7 +132,7 @@ impl Harness {
             authority,
             source,
             assignment: RouteAssignment {
-                request: None,
+                request: request.map(|r| r.id),
                 purpose: Some(purpose),
                 issuer: p.owner.member.clone(),
                 target,
@@ -152,7 +167,12 @@ impl Harness {
             && match change {
                 SessionPeerLaneChanged::Clear(l) => self.peer_lanes().contains(l),
                 SessionPeerLaneChanged::Assign(l) => {
-                    l.authority.connection().is_none_or(|(id, _)| {
+                    l.assignment.request.is_none_or(|id| {
+                        self.asked_route(&l.assignment.issuer.agent, id)
+                            .is_some_and(|r| {
+                                !self.request_decided(&r) && self.peer_request_admissible(&r)
+                            })
+                    }) && l.authority.connection().is_none_or(|(id, _)| {
                         self.current_peer_consent(&p.peer)
                             .is_some_and(|c| c.local.generation == id)
                     }) && self

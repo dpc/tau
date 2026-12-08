@@ -2280,6 +2280,7 @@ impl Harness {
             return matches!(event, Event::AgentMessageReceived(m) if m.route_request.is_none());
         };
         let completion_live = match &pending.completion {
+            PendingPeerReceiveCompletion::PeerRouteControl(c) => c.live(self),
             PendingPeerReceiveCompletion::RouteRequest(n) => {
                 self.tool_routing.tool_runtime.tool_agents.get(&n.call.0) == Some(&n.caller)
                     && n.parties
@@ -2467,6 +2468,9 @@ impl Harness {
             return;
         }
         match pending.completion {
+            PendingPeerReceiveCompletion::PeerRouteControl(c) => {
+                self.finish_control_receipt(*c, false)
+            }
             PendingPeerReceiveCompletion::RouteRequest(n) => {
                 self.finish_request_receipt(*n, Some(error))
             }
@@ -2573,6 +2577,9 @@ impl Harness {
             return;
         };
         match pending.completion {
+            PendingPeerReceiveCompletion::PeerRouteControl(c) => {
+                self.finish_control_receipt(*c, true)
+            }
             PendingPeerReceiveCompletion::RouteRequest(n) => self.finish_request_receipt(*n, None),
             PendingPeerReceiveCompletion::RouteNotice(n) => {
                 self.finish_route_notice(*n, None);

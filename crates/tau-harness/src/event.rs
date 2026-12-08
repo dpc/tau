@@ -74,6 +74,11 @@ pub(crate) enum HarnessCommand {
     ExternalMessageAuthCompleted(Box<ExternalMessageAuthCompletedCommand>),
     /// Off-loop, content-free selection for an ordinary peer send.
     PeerSendSelected(tau_proto::ObservationId, Box<crate::harness::ObservedPeer>),
+    /// Result of one bounded metadata-only control exchange.
+    PeerRouteObserved(
+        tau_proto::ObservationId,
+        Result<tau_proto::peer_route::RouteDisposition, &'static str>,
+    ),
     /// A content-free exact-session query completed off the event loop.
     PeerConsentObserved(
         tau_proto::ObservationId,

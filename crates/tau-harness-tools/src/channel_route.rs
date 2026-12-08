@@ -30,7 +30,7 @@ pub(super) fn tool_spec() -> ToolSpec {
             "purpose": {"type":"string", "description":"Required for assign only. Tell the worker why the main is forwarding this source (up to 4096 bytes)."},
             "source": {"type":"string"},
             "target": {"type":"string"},
-            "request": {"type":"string","description":"Use assign(request,purpose) or reject(request) for one request delivered to your main."},
+            "request": {"type":"string","description":"Assign or reject a request delivered to your main. Use notify(request) to retry a peer decision notification without resending the message."},
             "generation": {"type":"string"}
         },
         "required": ["operation"],

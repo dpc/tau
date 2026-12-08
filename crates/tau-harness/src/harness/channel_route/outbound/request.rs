@@ -5,7 +5,9 @@ use super::*;
 
 impl Harness {
     pub(in crate::harness) fn native_request_is_current(&mut self, request: &RouteRequest) -> bool {
-        let RouteRequestDestination::Native { resource, offer } = &request.destination;
+        let RouteRequestDestination::Native { resource, offer } = &request.destination else {
+            return false;
+        };
         let candidate = self
             .extensions
             .channel_routes

@@ -27,6 +27,7 @@ pub(crate) type ObservedPeer = Result<(PeerConsentSnapshot, AdmittedSocket), &'s
 
 #[derive(Eq, PartialEq)]
 enum Author {
+    Request(Box<super::route_exchange::RequestAuthor>),
     Main(PeerEndpoint, u64),
     Workers(Box<super::worker_route::WorkerAuthor>, Option<PeerSender>),
     Connected(PeerSender),
@@ -42,6 +43,7 @@ impl Author {
             .selection
             .ok_or("peer connection or sender lane is inactive");
         match self {
+            Self::Request(_) => Err("no eligible remote worker for this request"),
             Self::Main(origin, _) => {
                 let target = target?;
                 let destination = snapshot.endpoint.ok_or("peer main unavailable")?;
@@ -89,6 +91,8 @@ pub(super) struct Selection {
     request: ExternalAgentMessageRequest,
     /// Exact local author and authority that requested the lookup.
     sender: Author,
+    /// Eligible requester pinned before either content-free lookup.
+    requester: Option<super::route_exchange::RequestAuthor>,
     /// Tool waiting for either local retention or remote disposition.
     call: ExternalMessageToolCompletion,
     /// Actual release reference for a retained occurrence, absent for new
@@ -122,6 +126,15 @@ impl Harness {
         }
         if let Some(sender) = connected {
             return Some(Author::Connected(sender));
+        }
+        if !retained
+            && let Some(a) = self.request_author(
+                &request.sender_id,
+                &request.recipient_session_id,
+                &request.recipient,
+            )
+        {
+            return Some(Author::Request(Box::new(a)));
         }
         if retained || request.recipient != Recipient::BareEntrypoint {
             return None;
@@ -161,7 +174,24 @@ impl Harness {
         self.peer_messaging
             .peer_io_cancellations
             .push(Arc::downgrade(&canceled));
+        let requester = if matches!(sender, Author::Request(_) | Author::Workers(..)) {
+            self.request_author(
+                &request.sender_id,
+                &request.recipient_session_id,
+                &request.recipient,
+            )
+        } else {
+            None
+        };
+        let eligibility = match (&request.recipient, &requester) {
+            (Recipient::Exact(target), Some(a)) => Some(PeerLaneOperation::RequestMember {
+                target: target.clone(),
+                author: a.worker.0.clone(),
+            }),
+            _ => None,
+        };
         let (counterparty, lane) = match &sender {
+            Author::Request(a) => (a.owner.0.clone(), None),
             Author::Main(endpoint, _) => (endpoint.clone(), None),
             Author::Workers(w, None) => (w.origin.clone(), None),
             Author::Workers(_, Some(s)) | Author::Connected(s) => (
@@ -174,6 +204,7 @@ impl Harness {
         };
         let probe = PeerConsentProbe {
             worker: match &sender {
+                Author::Request(_) => eligibility.clone(),
                 Author::Workers(w, _) => Some(PeerLaneOperation::Select(w.worker.target.clone())),
                 _ => None,
             },
@@ -181,11 +212,28 @@ impl Harness {
             counterparty,
             lane,
         };
+        let fallback = if let Author::Workers(_, connected) = &sender {
+            eligibility.map(|op| {
+                (
+                    connected.clone(),
+                    request.recipient.clone(),
+                    PeerConsentProbe {
+                        request: ObservationId::random(),
+                        counterparty: probe.counterparty.clone(),
+                        worker: Some(op),
+                        lane: None,
+                    },
+                )
+            })
+        } else {
+            None
+        };
         let peer = request.recipient_session_id.clone();
         self.peer_messaging.selecting.insert(
             id,
             Selection {
                 request,
+                requester,
                 sender,
                 call,
                 release,
@@ -198,7 +246,33 @@ impl Harness {
         let tx = self.runtime_io.tx.clone();
         let policy = self.config.accepted_harness_settings.inter_session.clone();
         std::thread::spawn(move || {
-            let result = observe(&peer, probe, &policy, &canceled);
+            let result = observe(&peer, probe, &policy, &canceled).and_then(|original| {
+                if original.0.worker_selection.is_none()
+                    && let Some((connected, recipient, fallback)) = fallback
+                    && !connected.is_some_and(|sender| {
+                        let snapshot = &original.0;
+                        snapshot
+                            .consent
+                            .as_ref()
+                            .zip(snapshot.selection.as_ref())
+                            .is_some_and(|(grant, target)| {
+                                snapshot.endpoint.as_ref() == Some(&grant.local.owner)
+                                    && sender
+                                        .pin(grant.clone(), target.clone(), &recipient)
+                                        .is_some()
+                            })
+                    })
+                    && original
+                        .1
+                        .revision
+                        .is_some_and(|v| v.supports_route_requests())
+                {
+                    drop(original);
+                    observe(&peer, fallback, &policy, &canceled)
+                } else {
+                    Ok(original)
+                }
+            });
             let _ = tx.send(HarnessEvent::Command(HarnessCommand::PeerSendSelected(
                 id,
                 Box::new(result),
@@ -219,6 +293,30 @@ impl Harness {
                 .get(&s.call.call_id)
                 != Some(&s.call.conversation_id)
         {
+            return;
+        }
+        if let Ok((snapshot, _)) = &observed
+            && snapshot.member.is_some()
+            && let Some(a) = &s.requester
+            && matches!(s.sender, Author::Request(_) | Author::Workers(..))
+        {
+            let call = (
+                s.call.call_id.clone(),
+                s.call.tool_name.clone(),
+                s.call.tool_type,
+            );
+            if let Err(err) =
+                self.materialize_peer_route_request(a, &s.request, snapshot.clone(), call)
+            {
+                self.finish_harness_owned_tool_with_error(
+                    &s.call.conversation_id,
+                    s.call.call_id,
+                    s.call.tool_name,
+                    s.call.tool_type,
+                    err,
+                    None,
+                );
+            }
             return;
         }
         let outcome = observed.and_then(|(snapshot, socket)| {
@@ -298,6 +396,7 @@ impl Harness {
             PendingExternalAgentMessageAuth {
                 pin: Some(Box::new(super::peer_messaging::ActivePeerSend {
                     sender_incarnation: match &s.sender {
+                        Author::Request(_) => unreachable!("request cannot submit"),
                         Author::Main(_, load) => *load,
                         Author::Workers(w, _) => w.worker.incarnation,
                         Author::Connected(sender) => sender.incarnation,

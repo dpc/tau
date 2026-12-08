@@ -1916,6 +1916,7 @@ impl Harness {
             | HarnessInputMessage::DirectPeerAuth(_)
             | HarnessInputMessage::DirectPeerMessage(_)
             | HarnessInputMessage::ConnectedPeerMessage(_)
+            | HarnessInputMessage::PeerRouteQuery(_)
             | HarnessInputMessage::PeerConsentProbe(_)
             | HarnessInputMessage::PeerSessionProbe(_) => {}
         }

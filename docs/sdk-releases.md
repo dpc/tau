@@ -1,5 +1,15 @@
 # Extension SDK releases
 
+Protocol 29.24 lets a worker request a missing route to an exact peer worker
+without sending the attempted message to the peer. Both harnesses must support
+29.24. Control frames carry only route identifiers, participants, and disposition.
+
+In exhaustive Rust matches, handle `PeerLaneOperation::RequestMember`,
+`HarnessInputMessage::PeerRouteQuery`, `HarnessOutputMessage::PeerRouteResponse`,
+`RouteRequestDestination::Peer`, and `RouteRequestReceipt::PeerDecision`.
+Existing saved receipts and independent grants remain readable. This change
+covers proto and client 0.65.0 and skills 0.22.0.
+
 In `OutboundDestination` literals, set `requestable: false` for private or
 reply-bound destinations. To let workers address a proactive `message` offer
 by its exact locator, set `requestable: true`. Existing offers on the wire

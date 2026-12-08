@@ -1,5 +1,7 @@
 //! One protected local receipt per request or decision. Completion consumes
 //! only the foreground tool; no continuation can dispatch the attempted send.
+use std::time::Duration;
+
 use super::*;
 use crate::harness::subagents_tool;
 
@@ -11,6 +13,7 @@ pub(crate) struct RequestCompletion {
     /// Return the request-specific send refusal after publication.
     pub refused: Option<String>,
     /// Actual main/worker creations and runtime loads at publication start.
+    pub request: RouteRequest,
     pub parties: [(RouteMember, u64); 2],
 }
 
@@ -42,10 +45,19 @@ impl Harness {
                 RouteRequestReceipt::Requested {
                     request: request.clone(),
                 },
-                Some(format!(
-                    "Message not delivered. @{} was notified to approve or reject the route request. You’ll be informed when it’s granted or rejected, and you can retry then.",
-                    request.owner.agent
-                )),
+                Some(
+                    if matches!(
+                        request.destination,
+                        RouteRequestDestination::Peer { prior: Some(_), .. }
+                    ) {
+                        "Message not delivered. Your local route is already granted. You’ll be informed when the reciprocal route is granted or rejected, and you can retry then.".into()
+                    } else {
+                        format!(
+                            "Message not delivered. @{} was notified to approve or reject the route request. You’ll be informed when it’s granted or rejected, and you can retry then.",
+                            request.owner.agent
+                        )
+                    },
+                ),
             )
         };
         let main = self
@@ -57,7 +69,14 @@ impl Harness {
             .filter(|p| p.0 == request.worker)
             .ok_or("original worker unavailable")?;
         let received = tau_proto::AgentMessageReceived {
-            delivery_delay: None,
+            // The local main already made its decision; this copy documents the
+            // worker's attempt. Only the reciprocal main needs to act.
+            delivery_delay: (!rejected
+                && matches!(
+                    request.destination,
+                    RouteRequestDestination::Peer { prior: Some(_), .. }
+                ))
+            .then_some(Duration::MAX),
             message_id: subagents_tool::next_agent_message_id(&sender.agent),
             sender_id: sender.agent.clone(),
             sender_session_id: None,
@@ -84,7 +103,8 @@ impl Harness {
                             && r.worker == request.worker
                             && r.destination == request.destination
                     }
-                    Some(RouteRequestReceipt::Decided { request: id, .. }) => *id == request.id,
+                    Some(RouteRequestReceipt::PeerDecision { request: id, .. })
+                    | Some(RouteRequestReceipt::Decided { request: id, .. }) => *id == request.id,
                     None => false,
                 })
         {
@@ -109,6 +129,7 @@ impl Harness {
                         caller: caller.clone(),
                         call,
                         refused,
+                        request: request.clone(),
                         parties: [main, worker],
                     },
                 )),
@@ -122,6 +143,21 @@ impl Harness {
         n: RequestCompletion,
         error: Option<&str>,
     ) {
+        if error.is_none()
+            && matches!(
+                n.request.destination,
+                RouteRequestDestination::Peer {
+                    parent: Some(_),
+                    ..
+                } | RouteRequestDestination::Peer { prior: Some(_), .. }
+            )
+            && let Err(reason) = self.reconcile_peer_route(&n.request)
+        {
+            self.emit_info_important(&format!(
+                "Peer decision notification pending ({reason}). Retry route notify(request={}).",
+                n.request.id
+            ));
+        }
         if self.tool_routing.tool_runtime.tool_agents.get(&n.call.0) != Some(&n.caller) {
             return;
         }
@@ -137,7 +173,20 @@ impl Harness {
                 call,
                 name,
                 ty,
-                CborValue::Text("rejected; requester notified".into()),
+                CborValue::Text(
+                    if matches!(
+                        n.request.destination,
+                        RouteRequestDestination::Peer {
+                            parent: Some(_),
+                            ..
+                        }
+                    ) {
+                        "rejected locally; remote notification pending"
+                    } else {
+                        "rejected; requester notified"
+                    }
+                    .into(),
+                ),
                 None,
             );
         }

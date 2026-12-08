@@ -27,6 +27,18 @@ selection, callback, and receiver commit. If the assignments do not match,
 delivery fails rather than redirecting to another worker or a main. Clearing
 or replacing a local assignment invalidates its old pins.
 
+On protocol 29.24, an eligible worker can request a missing exact route. Tau
+commits the undelivered text to the worker’s own main and returns an error.
+The request creates no send fact, attachment grant, or retained delivery.
+The worker must make a fresh call after approval.
+
+Only a confirmed local assignment can trigger a metadata-only request to the
+remote main. Each harness confirms the other side’s current request or decision
+through a separate exact-session callback. A current reciprocal assignment
+satisfies its side of the exchange without another approval. The requesting
+worker gets the bilateral result or rejection. If the exchange is lost, a
+main can retry it with `route notify(request)`, even after a restart.
+
 Connected cross-session input requires two matching
 affirmative decisions bound to both canonical main creation identities and
 grant generations. Session discovery and review approval are separate from

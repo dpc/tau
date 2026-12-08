@@ -301,6 +301,8 @@ pub struct SessionMembership {
     peer_consents: Vec<tau_proto::peer_consent::PeerConsent>,
     /// Exact remote source assignments made under a bilateral connection.
     peer_lanes: Vec<tau_proto::peer_lane::PeerLane>,
+    /// Spent request ids; clearing an assignment must not reopen its request.
+    assigned_peer_requests: HashSet<tau_proto::ObservationId>,
     next_event_seq: PersistedSessionEventSeq,
 }
 
@@ -328,6 +330,7 @@ impl SessionMembership {
             channel_routes: Vec::new(),
             peer_consents: Vec::new(),
             peer_lanes: Vec::new(),
+            assigned_peer_requests: HashSet::new(),
             next_event_seq: PersistedSessionEventSeq::new(0),
         };
         for record in events {
@@ -826,6 +829,7 @@ impl SessionStore {
                 channel_routes: Vec::new(),
                 peer_consents: Vec::new(),
                 peer_lanes: Vec::new(),
+                assigned_peer_requests: HashSet::new(),
                 next_event_seq: PersistedSessionEventSeq::new(prepared.events.len() as u64),
             }
         } else {

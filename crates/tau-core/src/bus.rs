@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use tau_proto::channel_route::{RouteRequestDestination, RouteRequestReceipt};
 use tau_proto::{ClientKind, ConnectionId, EventSelector, HarnessOutputMessage};
 
 use crate::connection::{
@@ -80,6 +81,19 @@ pub(crate) struct ConnectionEntry {
 impl ConnectionEntry {
     fn can_decode(&self, event: &tau_proto::Event) -> bool {
         let needs_current_major = match event {
+            tau_proto::Event::AgentMessageReceived(received)
+                if received.route_request.as_deref().is_some_and(|r| match r {
+                    RouteRequestReceipt::PeerDecision { .. } => true,
+                    RouteRequestReceipt::Requested { request } => {
+                        matches!(request.destination, RouteRequestDestination::Peer { .. })
+                    }
+                    RouteRequestReceipt::Decided { .. } => false,
+                }) =>
+            {
+                return self
+                    .protocol_version
+                    .is_some_and(|v| v.supports_route_requests());
+            }
             tau_proto::Event::AgentMessageReceived(r)
                 if matches!(r.kind, tau_proto::AgentMessageKind::RouteAssignment(_)) =>
             {

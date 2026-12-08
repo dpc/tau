@@ -22,6 +22,18 @@ pub struct RouteRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RouteRequestDestination {
+    /// Authenticated remote worker and canonical main, independent of any
+    /// message.
+    Peer {
+        /// Main in the other session selected during lookup.
+        peer: crate::peer_consent::PeerEndpoint,
+        /// Exact remote worker creation.
+        target: RouteMember,
+        /// Existing local grant when the requester already owns its half.
+        prior: Option<ObservationId>,
+        /// On B only, the original exact request and A-side grant.
+        parent: Option<Box<crate::peer_route::PeerRouteKey>>,
+    },
     /// An exact proactive offer and its separately advertised local resource.
     Native {
         /// Ordinary owner, scope and display locator from the configured
@@ -32,10 +44,33 @@ pub enum RouteRequestDestination {
     },
 }
 
+impl RouteRequestDestination {
+    /// Operator-facing selection, not authority to grant the resource.
+    pub fn display_source(&self) -> String {
+        match self {
+            Self::Native { resource, .. } => resource.locator.to_string(),
+            Self::Peer { peer, target, .. } => format!("&{}/@{}", peer.session, target.agent),
+        }
+    }
+}
+
 /// Local receive metadata separate from the participant's message body.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RouteRequestReceipt {
+    /// A's worker received the independently confirmed B-side result.
+    PeerDecision {
+        /// Original A main receipt.
+        request: ObservationId,
+        /// A's actual main and worker creations.
+        owner: RouteMember,
+        /// Exact original requester.
+        worker: RouteMember,
+        /// A's current assignment generation.
+        grant: ObservationId,
+        /// B's confirmed generation, or an explicit rejection.
+        remote_grant: Option<ObservationId>,
+    },
     /// Actionable receipt in the deciding main's journal.
     Requested { request: RouteRequest },
     /// The worker received the actual decision for its exact request.

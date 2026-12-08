@@ -1757,6 +1757,8 @@ pub enum HarnessInputMessage {
     DirectPeerAuth(Box<crate::peer_lane::DirectPeerRequest<ExternalAgentMessageAuthRequest>>),
     /// Read one content-free, generation-bound peer intent.
     PeerConsentProbe(Box<crate::peer_consent::PeerConsentProbe>),
+    /// Read or notify an independently authenticated worker route decision.
+    PeerRouteQuery(Box<crate::peer_route::PeerRouteQuery>),
     PeerSessionProbe(PeerSessionProbe),
 }
 
@@ -1831,6 +1833,8 @@ pub enum HarnessOutputMessage {
     ExternalAgentMessageAuthResult(ExternalAgentMessageAuthResult),
     /// Answer to a content-free peer intent probe.
     PeerConsentSnapshot(Box<crate::peer_consent::PeerConsentSnapshot>),
+    /// Disposition for an exact content-free route request.
+    PeerRouteResponse(Box<crate::peer_route::PeerRouteResponse>),
     PeerSessionProbeResult(PeerSessionProbeResult),
 }
 

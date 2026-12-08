@@ -79,7 +79,9 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 18));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 24));
+    assert!(decoded.supports_route_requests());
+    assert!(!tau_proto::ProtocolVersion::new(29, 23).supports_route_requests());
     assert!(decoded.supports_connected_messages());
     assert!(tau_proto::ProtocolVersion::new(29, 17).supports_peer_consent());
     assert!(!tau_proto::ProtocolVersion::new(29, 17).supports_connected_messages());
@@ -901,6 +903,7 @@ fn packaged_sdk_preserves_peer_review_routing() {
             sender_notice: None,
             recipient_notice: None,
             peer_review: Some(review),
+            route_request: None,
             message: "review me".into(),
         });
         let bytes = encode_message_to_vec(&received).expect("encode receive");

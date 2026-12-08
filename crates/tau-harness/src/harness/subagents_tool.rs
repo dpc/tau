@@ -368,7 +368,7 @@ impl PeerIoPermit {
         })
     }
 
-    fn inbound(connection_id: tau_proto::ConnectionId) -> Option<Self> {
+    pub(super) fn inbound(connection_id: tau_proto::ConnectionId) -> Option<Self> {
         let mut admission = PEER_IO_ADMISSION
             .lock()
             .expect("peer I/O admission poisoned");

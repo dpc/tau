@@ -24,6 +24,7 @@ impl Harness {
             return;
         }
         match &query.operation {
+            PeerLaneOperation::RequestMember { .. } => {}
             PeerLaneOperation::Member(id) => {
                 snapshot.member = self.peer_member(id).map(|(m, _)| m);
             }

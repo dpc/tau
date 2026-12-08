@@ -96,6 +96,7 @@ enum TestMessage {
     ExternalAgentMessageAuthResult(tau_proto::ExternalAgentMessageAuthResult),
     PeerSessionProbeResult(tau_proto::PeerSessionProbeResult),
     PeerConsentSnapshot(Box<tau_proto::peer_consent::PeerConsentSnapshot>),
+    PeerRouteResponse(Box<tau_proto::peer_route::PeerRouteResponse>),
     UiQuitResult(tau_proto::UiQuitResult),
 }
 
@@ -239,6 +240,9 @@ impl TestProtocolItem {
             HarnessOutputMessage::PeerSessionProbeResult(message) => {
                 Self::Message(TestMessage::PeerSessionProbeResult(message))
             }
+            HarnessOutputMessage::PeerRouteResponse(m) => {
+                Self::Message(TestMessage::PeerRouteResponse(m))
+            }
             HarnessOutputMessage::PeerConsentSnapshot(message) => {
                 Self::Message(TestMessage::PeerConsentSnapshot(message))
             }
@@ -310,6 +314,7 @@ impl TestMessage {
             | Self::BlobResult(_)
             | Self::ExternalAgentMessageResult(_)
             | Self::ExternalAgentMessageAuthResult(_)
+            | Self::PeerRouteResponse(_)
             | Self::PeerConsentSnapshot(_)
             | Self::UiQuitResult(_)
             | Self::PeerSessionProbeResult(_) => {

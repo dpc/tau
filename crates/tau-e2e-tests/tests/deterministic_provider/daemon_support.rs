@@ -507,6 +507,20 @@ pub(super) fn connect_session_ui(
     extra: &[EventName],
     expected_session_id: Option<tau_proto::SessionId>,
 ) -> Result<SocketPeer, Box<dyn std::error::Error>> {
+    connect_versioned_session_ui(
+        socket,
+        extra,
+        expected_session_id,
+        tau_proto::PROTOCOL_VERSION,
+    )
+}
+
+pub(super) fn connect_versioned_session_ui(
+    socket: &Path,
+    extra: &[EventName],
+    expected_session_id: Option<tau_proto::SessionId>,
+    protocol_version: tau_proto::ProtocolVersion,
+) -> Result<SocketPeer, Box<dyn std::error::Error>> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut peer = loop {
         match SocketPeer::connect(socket) {
@@ -521,7 +535,7 @@ pub(super) fn connect_session_ui(
     peer.send(&HarnessInputMessage::Hello(Hello {
         declaration_inspection: false,
         build_identity: None,
-        protocol_version: tau_proto::PROTOCOL_VERSION,
+        protocol_version,
         client_name: tau_proto::ExtensionName::parse("tau-e2e-daemon")
             .expect("test extension name must satisfy the identifier grammar"),
         client_kind: ClientKind::Ui,

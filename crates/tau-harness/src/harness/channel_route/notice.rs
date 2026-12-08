@@ -15,6 +15,8 @@ pub(crate) struct NoticeCompletion {
     call: (ToolCallId, ToolName, tau_proto::ToolType),
     /// Immutable identity for notice-only retry.
     generation: tau_proto::ObservationId,
+    /// Route whose peer may need a content-free decision notification.
+    request: Option<tau_proto::ObservationId>,
     /// Assignment result, including native selectors when applicable.
     result: CborValue,
 }
@@ -43,6 +45,7 @@ impl Harness {
             owner: a.issuer.agent.clone(),
             call,
             generation: a.generation,
+            request: a.request,
             result,
         };
         if !n.recipient_is_current(self) {
@@ -72,9 +75,19 @@ impl Harness {
                 .expect("notice requires recorded purpose")
                 .as_str()
         );
-        let decision=a.request.map(|request| {
-            body.push_str(". Your route request was granted. The original message was not delivered; you can retry now.");
-            Box::new(RouteRequestReceipt::Decided{request,owner:a.issuer.clone(),worker:a.target.clone(),granted:Some(a.generation)})
+        let decision = a.request.and_then(|request| {
+            let r = self.asked_route(&a.issuer.agent, request)?;
+            match &r.destination {
+                RouteRequestDestination::Peer { parent: None, .. } => {
+                    body.push_str(". This is only the local grant. I’m checking the reciprocal route; wait for the decision before retrying.");
+                    return None;
+                }
+                RouteRequestDestination::Peer { parent: Some(_), .. } => body.push_str(". The reciprocal route is granted; the requester will be notified."),
+                RouteRequestDestination::Native { .. } => body.push_str(". Your route request was granted. The original message was not delivered; you can retry now."),
+            }
+            Some(Box::new(RouteRequestReceipt::Decided {
+                request, owner: a.issuer.clone(), worker: a.target.clone(), granted: Some(a.generation)
+            }))
         });
         let received = tau_proto::AgentMessageReceived {
             kind,
@@ -126,6 +139,16 @@ impl Harness {
         n: NoticeCompletion,
         error: Option<&str>,
     ) {
+        if error.is_none()
+            && let Some(r) = n.request.and_then(|id| self.asked_route(&n.owner, id))
+            && matches!(r.destination, RouteRequestDestination::Peer { .. })
+            && let Err(reason) = self.reconcile_peer_route(&r)
+        {
+            self.emit_info_important(&format!(
+                "Peer decision notification pending ({reason}). Retry route notify(request={}).",
+                r.id
+            ));
+        }
         let (call, name, ty) = n.call;
         if self.tool_routing.tool_runtime.tool_agents.get(&call) != Some(&n.owner) {
             return;

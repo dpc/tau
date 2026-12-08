@@ -10,6 +10,11 @@ impl SessionMembership {
         &self.peer_lanes
     }
 
+    /// Whether a peer assignment ever committed against this request.
+    pub fn assigned_peer_request(&self, id: tau_proto::ObservationId) -> bool {
+        self.assigned_peer_requests.contains(&id)
+    }
+
     /// Revalidate the local offer and actor on append and cold replay.
     pub(super) fn validate_peer_lane(
         &self,
@@ -60,6 +65,7 @@ impl SessionMembership {
         self.peer_lanes
             .retain(|l| l.peer != lane.peer || l.source.agent != lane.source.agent);
         if matches!(change, SessionPeerLaneChanged::Assign(_)) {
+            self.assigned_peer_requests.extend(lane.assignment.request);
             self.peer_lanes.push(lane.clone());
         }
     }

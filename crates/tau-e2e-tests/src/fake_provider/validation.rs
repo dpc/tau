@@ -569,7 +569,10 @@ fn validate_v2_lane_header(
             "lane ctx_id must be unique and contain 1..=64 bytes",
         ));
     }
-    let limit = if lane.actions.iter().all(super::peer_fixture::is_peer_action) {
+    let limit = if lane.actions.iter().any(super::peer_fixture::is_peer_action)
+        && lane.actions.iter().all(|a| {
+            super::peer_fixture::is_peer_action(a) || matches!(a, ScenarioActionV2::Text { .. })
+        }) {
         20
     } else {
         MAX_TURNS

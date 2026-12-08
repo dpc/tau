@@ -1746,6 +1746,7 @@ pub(crate) use peer_direct::Submission;
 mod peer_lane_probe;
 mod peer_lane_selection;
 mod peer_send;
+mod route_exchange;
 pub(crate) use peer_send::ObservedPeer;
 mod peer_messaging;
 mod peer_reports;
@@ -2972,6 +2973,7 @@ impl Harness {
             handle.store(true, Ordering::Release);
         }
         self.peer_messaging.selecting.clear();
+        self.peer_messaging.route_exchanges.clear();
         self.peer_messaging.pending_external_message_auth.clear();
         if let Some(peer_consent_control::Pending::Lookup(_, _, _, cancel)) =
             &self.peer_messaging.consent_control
@@ -3403,6 +3405,7 @@ impl Harness {
                     | HarnessInputMessage::DirectPeerMessage(_)
                     | HarnessInputMessage::ConnectedPeerMessage(_)
                     | HarnessInputMessage::PeerSessionProbe(_)
+                    | HarnessInputMessage::PeerRouteQuery(_)
                     | HarnessInputMessage::PeerConsentProbe(_)
                     | HarnessInputMessage::Disconnect(_)
             )
@@ -3744,6 +3747,10 @@ impl Harness {
                 }
                 Ok(ClientMessageDisposition::Continue)
             }
+            HarnessInputMessage::PeerRouteQuery(query) => {
+                self.handle_peer_route_query(client_id, *query);
+                Ok(ClientMessageDisposition::Continue)
+            }
             HarnessInputMessage::PeerConsentProbe(probe) => {
                 if self
                     .peer_messaging
@@ -3755,6 +3762,7 @@ impl Harness {
                         .get(client_id)
                         .is_some_and(|v| {
                             v.supports_peer_consent()
+                                && (!matches!(probe.worker,Some(tau_proto::peer_lane::PeerLaneOperation::RequestMember{..})) || v.supports_route_requests())
                                 && (probe.lane.is_none() || v.supports_connected_messages())
                                 && (probe.worker.is_none()
                                     || (v.supports_worker_routes()
