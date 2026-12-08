@@ -157,15 +157,15 @@ stdout write failure can leave a written prefix because arbitrary output streams
 cannot be rolled back. The command only inspects runtime candidates and does not
 create or clean up state.
 
-There is also a narrow temporary action-input redaction exception:
-content-enabled prompt drafts represent a recognizable `:email auth google
-finish ...` buffer as exactly `:email auth google finish <redacted>` during
-composition. After submission, every history/editor presentation uses that same
-fixed line. The pasted Gmail loopback URL contains a one-time OAuth authorization
-code and the action schema does not yet provide sensitive-argument metadata.
-Only the active editor, immediate routing stack, and exact owning action
-extension retain the raw line; this UI special case should be replaced with
-schema/protocol metadata when available.
+Upgrade to a CLI with GCCP connect redaction before pasting an invite. The CLI
+uses `:gccp connect <redacted>` in prompt drafts, histories, command echo, and
+editor context. It keeps the raw invite out of model prompts, even if the
+extension or action schema is missing or the arguments fail to parse. The same
+protection applies to the Gmail OAuth callback in `:email auth google finish`.
+On successful routing, the private action request carries the original
+arguments to the selected extension. For `:gccp connect`, only the UI that
+issued the command receives the private reply, matched to that invocation.
+Public reports contain no secrets.
 
 ## Threading and shutdown direction
 

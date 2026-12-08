@@ -1695,6 +1695,10 @@ impl fmt::Debug for ProviderDebugCapture {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "message", content = "payload", rename_all = "snake_case")]
 pub enum HarnessInputMessage {
+    /// Completes a pending UI action directly, without publishing a peer
+    /// report. Send only to a harness advertising support for private action
+    /// results.
+    PrivateActionResult(crate::ActionResult),
     /// Private reply from the connection that owns a discovery catalog.
     SkillReadReply(Box<crate::skill_catalog::SkillReadReply>),
     Hello(Hello),

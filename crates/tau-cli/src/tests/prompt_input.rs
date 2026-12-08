@@ -348,6 +348,32 @@ fn ordinary_prompt_presentation_and_history_views_borrow_submitted_bytes() {
 }
 
 /// Content-enabled draft publication must preserve ordinary text while
+/// rendering direct and literal GCCP connects safely without extension
+/// discovery.
+#[test]
+fn gccp_connect_draft_and_history_do_not_require_a_valid_action() {
+    let handle = (
+        Mutex::new(DraftSlot {
+            send_content: true,
+            ..Default::default()
+        }),
+        path_std_sync::Condvar::new(),
+    );
+    for prefix in [":gccp", "::gccp"] {
+        let line = format!("  {prefix}\tconnect  secret-ticket extra ");
+        queue_prompt_draft_snapshot(&handle, test_session_id("s1"), None, line.clone());
+        let guard = super::super::locked(&handle.0);
+        let draft = &guard.pending.as_ref().expect("draft").1;
+        assert_eq!(draft.text.as_deref(), Some(":gccp connect <redacted>"));
+        let canonical = tau_cli_term::canonical_literal_colon_prompt(line.trim());
+        assert_eq!(
+            redacted_prompt_history_line(&line, canonical.as_deref().unwrap_or(line.trim())),
+            ":gccp connect <redacted>"
+        );
+    }
+}
+
+/// Content-enabled draft publication must preserve ordinary text while
 /// replacing every recognizable Gmail OAuth finish buffer before serialization.
 #[test]
 fn contentful_prompt_drafts_redact_gmail_oauth_finish_buffers() {

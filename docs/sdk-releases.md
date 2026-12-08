@@ -83,6 +83,15 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Source SDK 0.55.0 and skills 0.12.0 (protocol 29.12, unpublished)
+
+If the live Configure version passes
+`ProtocolVersion::supports_private_action_results`, a configured action owner
+can complete the original invocation without a public report by sending
+`HarnessInputMessage::PrivateActionResult` with an `ActionResult`. Withhold
+private output on older hosts. Before pasting an invite, upgrade to a CLI with
+GCCP connect redaction.
+
 ### Source SDK 0.54.0 and skills 0.11.0 (protocol 29.11, unpublished)
 
 Use `PromptFragment::with_section` to choose where a fragment appears in the

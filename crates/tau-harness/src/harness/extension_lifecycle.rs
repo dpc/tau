@@ -959,10 +959,11 @@ impl Harness {
 
     pub(super) fn handle_action_result(
         &mut self,
-        publisher: &interception::AuthenticatedExtensionPublication,
+        source_id: &ConnectionId,
+        owner_name: &ExtensionName,
+        owner_instance_id: tau_proto::ExtensionInstanceId,
         result: ActionResult,
     ) {
-        let source_id = &publisher.source;
         let Some(pending) = self
             .ui_runtime
             .pending_action_invocations
@@ -972,8 +973,8 @@ impl Harness {
             return;
         };
         if pending.provider_connection_id != *source_id
-            || pending.owner_name != publisher.publisher
-            || pending.owner_instance_id != publisher.instance_id
+            || pending.owner_name != *owner_name
+            || pending.owner_instance_id != owner_instance_id
             || pending.session_id != self.session_runtime.current_session_id
             || pending.action_id != result.action_id
         {
@@ -983,7 +984,6 @@ impl Harness {
                 source_id = %source_id,
                 expected_provider = %pending.provider_connection_id,
                 expected_action = %pending.action_id,
-                action_id = %result.action_id,
                 "discarding action result from non-owning or mismatched source"
             );
             return;

@@ -578,6 +578,7 @@ pub fn output_message_key(message: &HarnessOutputMessage) -> String {
 #[must_use]
 pub fn harness_input_message_name(message: &HarnessInputMessage) -> &'static str {
     match message {
+        HarnessInputMessage::PrivateActionResult(_) => "private_action_result",
         HarnessInputMessage::Hello(_) => "hello",
         HarnessInputMessage::InspectionComplete(_) => "inspection_complete",
         HarnessInputMessage::Subscribe(_) => "subscribe",

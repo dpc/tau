@@ -94,14 +94,17 @@ acknowledgement omits that signal, so the CLI shows a local upgrade diagnostic.
 Interactive and headless send clients use the same grammar and display the
 harness's transient result to the requester.
 
-The CLI has one narrow action-specific redaction exception: after submission,
-`:email auth google finish ...` is represented as exactly `:email auth google
-finish <redacted>` in command echo, in-process navigation and search history,
-persistent prompt history, external-editor context, and content-enabled prompt
-draft events. The pasted loopback URL contains a one-time OAuth authorization
-code. The active editor and immediate parse/routing stack retain the raw line,
-and the single successful raw `ActionInvoke` still goes to the exact owning
-extension so the action can complete.
+The CLI recognizes `:email auth google finish` and `:gccp connect` before
+schema lookup or validation. During composition, it replaces the arguments in
+content-enabled drafts with `<redacted>`. It uses the same redacted form in
+command echo, navigation and search history, persistent history, external editor
+context, and parse diagnostics. Only the active editor, immediate routing stack,
+and selected action owner receive the raw arguments.
+A missing provider or schema, a malformed schema, or a parse failure does not
+bypass redaction or turn either command into a model prompt.
+
+Each `:gccp connect` private reply corresponds to one invocation and goes only
+to the UI that requested it. Public reports contain no secrets.
 
 `:model <provider>/<model>` has two CLI-owned paths: with a selected agent it
 emits a targeted `ui.agent_model_select`; with no selected agent, whether in
@@ -145,9 +148,9 @@ tokens later in a line.
 text `:text`. Tau removes exactly one colon before in-process and persistent
 history, external-editor context, routing, durable prompt events, skill
 processing, or provider projection; the escape prefix is never stored or sent.
-The Gmail OAuth finish redaction exception applies after this canonicalization:
+Both sensitive command exceptions apply after this canonicalization:
 an escaped sensitive action becomes the fixed redacted literal rather than
-exposing its code and state as a model prompt.
+exposing its credential as a model prompt.
 The CLI carries typed literal provenance beside that canonical text in its UI
 request so downstream command processors bypass it rather than interpreting the
 canonical leading colon again. The harness preserves the canonical text and

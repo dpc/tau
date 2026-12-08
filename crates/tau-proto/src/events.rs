@@ -1153,7 +1153,7 @@ pub struct ActionSchemaPublished {
 }
 
 /// UI request to invoke an extension-provided action.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActionInvoke {
     /// Client-minted id used to route the matching result/error.
     pub invocation_id: ActionInvocationId,
@@ -1174,8 +1174,17 @@ pub struct ActionInvoke {
     pub arguments: CborValue,
 }
 
+impl fmt::Debug for ActionInvoke {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ActionInvoke")
+            .field("invocation_id", &self.invocation_id)
+            .field("action_id", &self.action_id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// UI-visible successful action output.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActionResult {
     /// Invocation id copied from [`ActionInvoke`].
     pub invocation_id: ActionInvocationId,
@@ -1183,6 +1192,16 @@ pub struct ActionResult {
     pub action_id: String,
     /// Output the UI should render.
     pub output: ActionOutput,
+}
+
+// A private result can contain an operator credential. Transport diagnostics
+// may format either direction, including malformed/out-of-order traffic.
+impl fmt::Debug for ActionResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ActionResult")
+            .field("invocation_id", &self.invocation_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// UI-visible action failure.

@@ -448,6 +448,44 @@ fn action_invoke_routes_to_owner_and_result_returns_only_to_requester() {
     )));
 }
 
+/// Even an all-action subscriber sees no private report. A wrong owner
+/// cannot consume the real invocation, and duplicate replies have no effect.
+#[test]
+fn private_action_result_consumes_only_the_requesters_matching_invocation() {
+    let temp = TempDir::new().expect("temp dir");
+    let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    let _owner = connect_action_provider(&mut h, "owner");
+    let _other = connect_action_provider(&mut h, "other");
+    let requester = connect_test_client(&mut h, "ui", tau_proto::ClientKind::Ui);
+    let observer = connect_test_client(&mut h, "observer", tau_proto::ClientKind::Ui);
+    subscribe_to_actions(&mut h, "observer");
+    publish_action_schema(&mut h, "owner", "email.list");
+    drain_sink(&observer);
+    drain_sink(&requester);
+    h.handle_client_event_inner(
+        &crate::test_connection_id("ui"),
+        Event::ActionInvoke(action_invoke("private-1", "owner")),
+    )
+    .expect("invoke");
+
+    for (source, text) in [
+        ("other", "wrong owner"),
+        ("owner", "secret-ticket"),
+        ("owner", "duplicate"),
+    ] {
+        let reply = HarnessInputMessage::PrivateActionResult(action_result("private-1", text));
+        assert!(!format!("{reply:?}").contains(text));
+        h.handle_extension_message(&crate::test_connection_id(source), reply)
+            .expect("private result");
+    }
+    let frames = requester.lock().expect("requester");
+    assert_eq!(frames.len(), 1);
+    assert!(
+        matches!(peel_inner_event(&frames[0].frame), Some(Event::ActionResult(result)) if result == &action_result("private-1", "secret-ticket"))
+    );
+    assert!(observer.lock().expect("observer").is_empty());
+}
+
 /// A dedicated cross-harness peer has a positive RPC allowlist, so generic
 /// emission cannot fall through to either UI state changes or Action routing.
 #[test]

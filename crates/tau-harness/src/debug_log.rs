@@ -116,6 +116,7 @@ impl DebugEventLog {
                     tau_proto::HarnessInputMessage::UiDebugEventStatsRequest(_) => return Ok(()),
                     tau_proto::HarnessInputMessage::ProviderDebugCapture(_) => return Ok(()),
                     tau_proto::HarnessInputMessage::BlobRequest(_)
+                    | tau_proto::HarnessInputMessage::PrivateActionResult(_)
                     | tau_proto::HarnessInputMessage::SkillReadReply(_) => return Ok(()),
                     // Recipient selection has not happened yet. The canonical
                     // receive fact owns content logging and ephemeral policy.
@@ -716,6 +717,9 @@ fn debug_harness_input_json(message: &tau_proto::HarnessInputMessage) -> serde_j
         tau_proto::HarnessInputMessage::BlobRequest(_) => {
             return serde_json::json!({"message": "blob_request", "payload": "<omitted>"});
         }
+        tau_proto::HarnessInputMessage::PrivateActionResult(_) => {
+            return serde_json::json!({"message": "private_action_result", "payload": "<omitted>"});
+        }
         tau_proto::HarnessInputMessage::SkillReadReply(_) => {
             return serde_json::json!({"message": "skill_read_reply", "payload": "<omitted>"});
         }
@@ -938,6 +942,22 @@ fn redact_harness_input_message_binary_content(message: &mut tau_proto::HarnessI
 }
 
 fn debug_event_json(event: &Event) -> serde_json::Value {
+    match event {
+        Event::ActionResult(_) => {
+            return serde_json::json!({"event": event.name(), "payload": "<omitted>"});
+        }
+        Event::ActionInvoke(invoke)
+            if invoke.action_id == "gccp.connect"
+                || invoke
+                    .raw_line
+                    .split_whitespace()
+                    .take(2)
+                    .eq([":gccp", "connect"]) =>
+        {
+            return serde_json::json!({"event": event.name(), "payload": "<omitted>"});
+        }
+        _ => {}
+    }
     if let Some(summary) = finite_attempt_debug_summary(event) {
         return summary;
     }

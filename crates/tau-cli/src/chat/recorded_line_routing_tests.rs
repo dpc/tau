@@ -53,6 +53,40 @@ fn action_state_with_email_list() -> ActionCommandState {
     state
 }
 
+/// A GCCP connect stays out of model input without a provider, and a stale
+/// schema that rejects its argument never reflects the pasted ticket.
+#[test]
+fn gccp_connect_fails_closed_with_absent_or_stale_schema() {
+    let raw = ":gccp connect secret-ticket extra";
+    let mut handlers =
+        SensitiveSubmissionHandlers::new(SensitiveDynamicOutcome::StaleSchema, false);
+    handle_submitted_line_with_handlers(raw, tau_cli_term::PromptSubmission::Submit, &mut handlers)
+        .expect("submit without provider");
+    assert_eq!(handlers.persistent_history, [":gccp connect <redacted>"]);
+    assert_eq!(handlers.presentation, ["unknown command `:gccp`"]);
+    assert!(handlers.invokes.is_empty());
+
+    let state = ActionCommandState::new(std::iter::empty::<&str>());
+    let mut schema = action_schema(":gccp", "gccp.connect");
+    let leaf = &mut schema.roots[0].children[0];
+    leaf.name = "connect".into();
+    leaf.args.clear();
+    state.apply_schema_published(&tau_proto::ActionSchemaPublished {
+        extension_name: "gccp".parse().expect("name"),
+        instance_id: 1.into(),
+        schema,
+    });
+    let err = prepare_dynamic_action_invocation(
+        &state,
+        &routing_state_with_selected_agent(None),
+        &"s1".parse().expect("session"),
+        raw,
+    )
+    .err()
+    .expect("stale schema rejects arguments");
+    assert_eq!(err, "invalid arguments: :gccp connect <redacted>");
+}
+
 fn routing_state_with_selected_agent(selected: Option<&str>) -> InputRoutingState {
     let mut intent = SelectionIntent::default();
     if let Some(selected) = selected {
@@ -170,6 +204,8 @@ fn route_line(line: &str, dynamic_consumes: bool) -> Vec<String> {
 /// Simulated dynamic-action outcome for submitted-line confidentiality tests.
 #[derive(Clone, Copy)]
 enum SensitiveDynamicOutcome {
+    /// Admission restored the pending line to the live editor.
+    Blocked,
     /// One exact owner receives the raw invocation.
     Invoke,
     /// Local parsing rejects the line without dispatch.
@@ -221,6 +257,7 @@ impl RecordedLineHandlers for SensitiveSubmissionHandlers {
 
     fn handle_dynamic_action(&mut self, text: &str) -> CommandOutcome {
         match self.outcome {
+            SensitiveDynamicOutcome::Blocked => panic!("blocked submission cannot dispatch"),
             SensitiveDynamicOutcome::Invoke => {
                 self.invokes.push(text.to_owned());
                 CommandOutcome::Continue
@@ -249,6 +286,14 @@ impl RecordedLineHandlers for SensitiveSubmissionHandlers {
 }
 
 impl SubmittedLineHandlers for SensitiveSubmissionHandlers {
+    fn restore_input_if_subscription_blocked(&mut self, line: &str) -> bool {
+        if matches!(self.outcome, SensitiveDynamicOutcome::Blocked) {
+            assert_eq!(self.replacements, [":gccp connect <redacted>"]);
+            assert!(line.ends_with("secret-ticket"));
+            return true;
+        }
+        false
+    }
     fn replace_last_submitted_prompt(&mut self, text: String) {
         self.replacements.push(text);
     }
@@ -361,7 +406,9 @@ fn sensitive_submission_orchestration_separates_action_authority_from_presentati
         }
         match outcome {
             SensitiveDynamicOutcome::Invoke => assert_eq!(handlers.invokes, [raw.as_str()]),
-            SensitiveDynamicOutcome::ParseError | SensitiveDynamicOutcome::StaleSchema => {
+            SensitiveDynamicOutcome::Blocked
+            | SensitiveDynamicOutcome::ParseError
+            | SensitiveDynamicOutcome::StaleSchema => {
                 assert!(handlers.invokes.is_empty());
             }
         }
@@ -389,6 +436,25 @@ fn sensitive_submission_orchestration_separates_action_authority_from_presentati
     assert!(escaped.invokes.is_empty());
     assert_eq!(escaped.editor_context.as_deref(), Some(REDACTED));
     assert_eq!(escaped.presentation, [format!("literal:{REDACTED}")]);
+}
+
+/// Admission failure restores the raw ticket only to the editor and leaves
+/// the already-recorded terminal history safe, even for a literal escape.
+#[test]
+fn gccp_connect_blocked_submission_finalizes_only_safe_history() {
+    for root in [":gccp", "::gccp"] {
+        let mut handlers =
+            SensitiveSubmissionHandlers::new(SensitiveDynamicOutcome::Blocked, false);
+        handle_submitted_line_with_handlers(
+            &format!("{root} connect secret-ticket"),
+            tau_cli_term::PromptSubmission::Submit,
+            &mut handlers,
+        )
+        .expect("restore editor");
+        assert_eq!(handlers.history_finalizations, 1);
+        assert!(handlers.presentation.is_empty());
+        assert!(handlers.invokes.is_empty());
+    }
 }
 
 /// The core retry command must remain in static completion and only its exact

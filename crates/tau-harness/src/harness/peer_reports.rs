@@ -2488,7 +2488,12 @@ impl Harness {
                 }
             }
             Event::ActionResultReported(result) => {
-                self.handle_action_result(extension, result.clone());
+                self.handle_action_result(
+                    source_id,
+                    &extension.publisher,
+                    extension.instance_id,
+                    result.clone(),
+                );
             }
             Event::ActionErrorReported(error) => {
                 self.handle_action_error(extension, error.clone());

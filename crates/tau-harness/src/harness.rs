@@ -3582,7 +3582,8 @@ impl Harness {
                 self.handle_ui_blob_request(client_id, request);
                 Ok(ClientMessageDisposition::Continue)
             }
-            HarnessInputMessage::SkillReadReply(_)
+            HarnessInputMessage::PrivateActionResult(_)
+            | HarnessInputMessage::SkillReadReply(_)
             | HarnessInputMessage::MessageAcceptanceRequest(_)
             | HarnessInputMessage::MessagePendingRequest(_) => {
                 // Only configured extensions possess MessageBridge authority.

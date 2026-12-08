@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.12 adds a directed private action result. Extensions check the live
+Configure version before sending one and withhold private output on older
+hosts. Existing public action reports and UI result delivery remain unchanged.
+Upgrade the CLI before entering `:gccp connect` credentials: older clients
+cannot redact their own drafts and history. See
+[SPEC-action-declarations-and-outcomes](SPEC-action-declarations-and-outcomes.md).
+
 Protocol 29.11 adds an optional `section` field to prompt fragments. Older peers
 ignore the field. When it is absent, a newer harness chooses a default based on
 the fragment's source. The field changes layout without changing authority.

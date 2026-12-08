@@ -288,6 +288,10 @@ content-free fields at warning level. These diagnostics remain tracing output
 only: they never write recursively to `events.jsonl` or alter queue, append,
 flush, rollback, or failure behavior.
 
+The harness keeps incoming private action results out of debug JSONL. Diagnostic
+event projections omit canonical action output and `:gccp connect` invocation
+payloads.
+
 The debug JSONL mirror also has a narrow temporary redaction exception for
 `action.invoke` events with action id `email.auth.google.finish`: the harness
 redacts raw action arguments because the current action schema cannot mark the

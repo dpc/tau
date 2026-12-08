@@ -243,11 +243,12 @@ fn validate_invoke_against_schema(
     invoke: &ActionInvoke,
     schema: &tau_actions::ActionSchema,
 ) -> Result<(), ActionRouteError> {
-    let parsed = schema.parse_line(&invoke.raw_line).map_err(|error| {
-        ActionRouteError::InvalidInvocation {
-            reason: error.to_string(),
-        }
-    })?;
+    let parsed =
+        schema
+            .parse_line(&invoke.raw_line)
+            .map_err(|_| ActionRouteError::InvalidInvocation {
+                reason: "command no longer matches the published schema".to_owned(),
+            })?;
     if parsed.action_id != invoke.action_id {
         return Err(ActionRouteError::InvalidInvocation {
             reason: format!(

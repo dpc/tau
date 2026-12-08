@@ -16,6 +16,12 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether configured action owners may return an unpublished terminal
+    /// result.
+    pub const fn supports_private_action_results(self) -> bool {
+        self.major == 29 && self.minor >= 12
+    }
+
     /// Whether a peer can exchange typed external message moves.
     pub const fn supports_message_moves(self) -> bool {
         self.major == 29 && self.minor >= 10

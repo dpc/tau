@@ -1543,6 +1543,7 @@ impl Harness {
                         | HarnessInputMessage::ProviderDebugCapture(_)
                         | HarnessInputMessage::BlobRequest(_)
                         | HarnessInputMessage::SkillReadReply(_)
+                        | HarnessInputMessage::PrivateActionResult(_)
                         | HarnessInputMessage::BridgeReceiverRequest(_)
                         | HarnessInputMessage::MessageAcceptanceRequest(_)
                         | HarnessInputMessage::MessagePendingRequest(_)
@@ -1561,6 +1562,10 @@ impl Harness {
                         | (HarnessInputMessage::Disconnect(_), _)
                         | (HarnessInputMessage::Ready(_), ExtensionState::Handshaking)
                         | (HarnessInputMessage::BlobRequest(_), ExtensionState::Ready,)
+                        | (
+                            HarnessInputMessage::PrivateActionResult(_),
+                            ExtensionState::Ready
+                        )
                         | (
                             HarnessInputMessage::SkillReadReply(_),
                             ExtensionState::Ready
@@ -1859,6 +1864,22 @@ impl Harness {
                 self.handle_blob_request(source_id, request, admission);
             }
             HarnessInputMessage::SkillReadReply(reply) => self.finish_skill_read(source_id, *reply),
+            HarnessInputMessage::PrivateActionResult(result) => {
+                if self.extension_frame_admission_is_current(&admission)
+                    && let Some(entry) = self.extensions.entries.get(source_id)
+                    && entry.state == ExtensionState::Ready
+                    && entry
+                        .peer_capabilities
+                        .contains(&tau_proto::PeerCapability::ActionProvider)
+                {
+                    self.handle_action_result(
+                        source_id,
+                        &entry.name.clone(),
+                        entry.instance_id,
+                        result,
+                    );
+                }
+            }
             HarnessInputMessage::ProviderDebugCapture(capture) => {
                 self.handle_provider_debug_capture(source_id, capture);
             }

@@ -3149,6 +3149,9 @@ trait RecordedLineHandlers {
 /// and ephemeral-target routing classification. Presentation and persistence
 /// owners may retain only `presentation_text`.
 trait SubmittedLineHandlers: RecordedLineHandlers {
+    fn restore_input_if_subscription_blocked(&mut self, _line: &str) -> bool {
+        false
+    }
     fn replace_last_submitted_prompt(&mut self, text: String);
     fn finalize_last_submitted_prompt_history(&mut self);
     fn record_prompt_line(&mut self, record: SubmittedLineRecord<'_>);
@@ -3750,16 +3753,6 @@ impl<'a> TerminalInputSession<'a> {
         line: &str,
         submission: tau_cli_term::PromptSubmission,
     ) -> Result<Option<InputLoopExit>, CliError> {
-        // Keep editing, cancellation and explicit exit usable while admission
-        // is pending or failed. Other commands can depend on missing
-        // live results.
-        if !matches!(
-            line.trim(),
-            ":quit" | ":q" | ":quit-force" | ":quit-session" | ":detach" | ":cancel"
-        ) && self.restore_input_if_subscription_blocked(line)
-        {
-            return Ok(None);
-        }
         let started = Instant::now();
         let diagnostic_seq = NEXT_PROMPT_SUBMISSION_DIAGNOSTIC_SEQ.fetch_add(1, Ordering::Relaxed);
         self.prompt_diagnostic_seq = Some(diagnostic_seq);
@@ -5287,6 +5280,10 @@ impl RecordedLineHandlers for TerminalInputSession<'_> {
 }
 
 impl SubmittedLineHandlers for TerminalInputSession<'_> {
+    fn restore_input_if_subscription_blocked(&mut self, line: &str) -> bool {
+        TerminalInputSession::restore_input_if_subscription_blocked(self, line)
+    }
+
     fn replace_last_submitted_prompt(&mut self, text: String) {
         self.term.replace_last_submitted_prompt(text);
     }
@@ -5413,7 +5410,12 @@ fn prepare_dynamic_action_invocation(
     let Some(dispatch) = action_state.parse_line(text) else {
         return Ok(None);
     };
-    let dispatch = dispatch.map_err(|error| error.to_string())?;
+    let dispatch = dispatch.map_err(|error| {
+        redact_sensitive_action_line(text).map_or_else(
+            || error.to_string(),
+            |safe| format!("invalid arguments: {safe}"),
+        )
+    })?;
     let parsed = dispatch.parsed;
     let invocation_id = tau_proto::ActionInvocationId::parse(crate::mint_short_id("action"))
         .expect("Tau-generated action invocation id must be valid");
@@ -5860,6 +5862,9 @@ fn redact_sensitive_action_line(text: &str) -> Option<String> {
     let mut parts = text.split_whitespace();
     let root = parts.next()?;
     let auth = parts.next()?;
+    if root == ":gccp" && auth == "connect" {
+        return Some(":gccp connect <redacted>".to_owned());
+    }
     let provider = parts.next()?;
     let finish = parts.next()?;
     if root == ":email" && auth == "auth" && provider == "google" && finish == "finish" {
@@ -5909,6 +5914,21 @@ fn handle_submitted_line_with_handlers(
     handlers: &mut impl SubmittedLineHandlers,
 ) -> Result<Option<InputLoopExit>, CliError> {
     let text = line.trim();
+    let canonical_line = tau_cli_term::canonical_literal_colon_prompt(line);
+    let redacted = redact_sensitive_action_line(canonical_line.as_deref().unwrap_or(text));
+    if let Some(safe) = &redacted {
+        handlers.replace_last_submitted_prompt(safe.clone());
+    }
+    // The terminal already owns a history entry. Keep its safe presentation
+    // even when admission restores the original line to the active editor.
+    if !matches!(
+        text,
+        ":quit" | ":q" | ":quit-force" | ":quit-session" | ":detach" | ":cancel"
+    ) && handlers.restore_input_if_subscription_blocked(line)
+    {
+        handlers.finalize_last_submitted_prompt_history();
+        return Ok(None);
+    }
     if text.is_empty() {
         let result = if line.is_empty() && submission == tau_cli_term::PromptSubmission::Submit {
             handlers.submit_prompt(line, submission)
@@ -5919,17 +5939,9 @@ fn handle_submitted_line_with_handlers(
         return Ok(result);
     }
 
-    if let Some(redacted) = redact_sensitive_action_line(text) {
-        handlers.replace_last_submitted_prompt(redacted);
-    }
-
-    if let Some(canonical_line) = tau_cli_term::canonical_literal_colon_prompt(line) {
+    if let Some(canonical_line) = canonical_line {
         let canonical_text = canonical_line.trim();
-        let submitted_text = redact_sensitive_action_line(canonical_text)
-            .map_or(Cow::Borrowed(canonical_text), Cow::Owned);
-        if submitted_text != canonical_text {
-            handlers.replace_last_submitted_prompt(submitted_text.clone().into_owned());
-        }
+        let submitted_text = redacted.map_or(Cow::Borrowed(canonical_text), Cow::Owned);
         handlers.record_prompt_line(SubmittedLineRecord {
             history_fallback: &canonical_line,
             presentation_text: &submitted_text,

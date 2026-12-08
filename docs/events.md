@@ -808,7 +808,8 @@ extensions, the harness, and interested UIs.
 - **`action.result_reported`** — The provider reports successful output for
   downstream exact-owner correlation.
 - **`action.result`** — The harness returns validated output only to the
-  requesting UI.
+  requesting UI. To return a credential, the extension sends a
+  `PrivateActionResult` frame instead of publishing `action.result_reported`.
 - **`action.error_reported`** — The provider reports a failure for downstream
   exact-owner correlation.
 - **`action.error`** — The harness returns a validated or synthesized failure

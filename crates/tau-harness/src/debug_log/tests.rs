@@ -10,6 +10,33 @@ use tau_proto::{
 use super::*;
 use crate::event::HarnessEvent;
 
+/// Private action results must never leak an operator ticket into debug JSONL,
+/// even when a malformed result is ignored.
+#[test]
+fn private_action_result_skips_ingress_debug_jsonl() {
+    let result = tau_proto::ActionResult {
+        invocation_id: "private".parse().expect("id"),
+        action_id: "gccp.invite".into(),
+        output: tau_proto::ActionOutput::Text {
+            text: "secret-ticket".into(),
+        },
+    };
+    let message = HarnessInputMessage::PrivateActionResult(result.clone());
+    let temp = tempfile::tempdir().expect("temp");
+    let mut log = DebugEventLog::open(temp.path()).expect("debug log");
+    log.log_harness_event(&HarnessEvent::from_connection_for_test(
+        crate::test_connection_id("owner"),
+        message,
+    ))
+    .expect("log ingress");
+    assert!(std::fs::read(log.path()).expect("log").is_empty());
+    assert!(
+        !debug_event_json(&Event::ActionResult(result))
+            .to_string()
+            .contains("secret-ticket")
+    );
+}
+
 /// Raw CLI requests have no selected recipient yet and must never leak an
 /// ephemeral recipient's content through the generic debug projection.
 #[test]
