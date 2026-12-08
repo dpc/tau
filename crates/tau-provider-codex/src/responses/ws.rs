@@ -1507,18 +1507,38 @@ fn prewarm_compatible(
         && input[..baseline.input_prefix.len()] == baseline.input_prefix
 }
 
+/// Where connection setup returned a failure, not an inferred wire phase.
+#[derive(Debug)]
+enum ConnectStage {
+    Configure,
+    // Reqwest marked establishment as failed, but the peer and subphase can be
+    // hidden.
+    ConnectionEstablishment,
+    // Reqwest send includes local request construction and response parsing.
+    UpgradeRequestExchange,
+    UpgradeResponse,
+    ValidateUpgrade,
+    AcquireUpgradedStream,
+    // The outer deadline does not identify the step still in flight.
+    ConnectWindow,
+}
+
 async fn connect_with_policy(
     request: Request,
     network: &tau_provider::OutboundNetworkPolicy,
-) -> Result<(SharedStream, path_tungstenite_handshake::client::Response), tungstenite::Error> {
+) -> Result<
+    (SharedStream, path_tungstenite_handshake::client::Response),
+    (ConnectStage, tungstenite::Error),
+> {
     let websocket_url = request.uri().to_string();
     let http_url = if let Some(rest) = websocket_url.strip_prefix("wss://") {
         format!("https://{rest}")
     } else if let Some(rest) = websocket_url.strip_prefix("ws://") {
         format!("http://{rest}")
     } else {
-        return Err(tungstenite::Error::Url(
-            path_tungstenite_error::UrlError::UnsupportedUrlScheme,
+        return Err((
+            ConnectStage::Configure,
+            tungstenite::Error::Url(path_tungstenite_error::UrlError::UnsupportedUrlScheme),
         ));
     };
     let key = request
@@ -1526,35 +1546,45 @@ async fn connect_with_policy(
         .get("sec-websocket-key")
         .cloned()
         .ok_or_else(|| {
-            tungstenite::Error::Protocol(
-                path_tungstenite_error::ProtocolError::MissingSecWebSocketKey,
+            (
+                ConnectStage::Configure,
+                tungstenite::Error::Protocol(
+                    path_tungstenite_error::ProtocolError::MissingSecWebSocketKey,
+                ),
             )
         })?;
     let client = network
         .client_for(&websocket_url)
-        .map_err(|error| tungstenite::Error::Io(path_std_io::Error::other(error)))?;
+        .map_err(|error| connect_outbound_error(ConnectStage::Configure, error))?;
     let mut outbound = client.get(&http_url).version(reqwest::Version::HTTP_11);
     for (name, value) in request.headers() {
         outbound = outbound.header(name, value);
     }
     let response = outbound.send().await.map_err(|error| {
-        tungstenite::Error::Io(path_std_io::Error::other(network.reqwest_error(
-            &websocket_url,
-            tau_provider::OutboundPhase::Request,
-            &error,
-        )))
+        let stage = if error.is_connect() {
+            ConnectStage::ConnectionEstablishment
+        } else {
+            ConnectStage::UpgradeRequestExchange
+        };
+        connect_outbound_error(
+            stage,
+            network.reqwest_error(&websocket_url, tau_provider::OutboundPhase::Request, &error),
+        )
     })?;
     let status = response.status();
     if status != reqwest::StatusCode::SWITCHING_PROTOCOLS {
         if let Some(error) = network.proxy_response_error(&websocket_url, status.as_u16()) {
-            return Err(tungstenite::Error::Io(path_std_io::Error::other(error)));
+            return Err(connect_outbound_error(ConnectStage::UpgradeResponse, error));
         }
-        return Err(tungstenite::Error::Http(Box::new(
-            path_tungstenite_http::Response::builder()
-                .status(status)
-                .body(None)
-                .expect("valid provider status"),
-        )));
+        return Err((
+            ConnectStage::UpgradeResponse,
+            tungstenite::Error::Http(Box::new(
+                path_tungstenite_http::Response::builder()
+                    .status(status)
+                    .body(None)
+                    .expect("valid provider status"),
+            )),
+        ));
     }
     let headers = response.headers();
     let upgrade_ok = headers
@@ -1577,15 +1607,19 @@ async fn connect_with_policy(
     let negotiation_absent = !headers.contains_key("sec-websocket-extensions")
         && !headers.contains_key("sec-websocket-protocol");
     if !(upgrade_ok && connection_ok && accept_ok && negotiation_absent) {
-        return Err(tungstenite::Error::Io(path_std_io::Error::other(
+        return Err(connect_outbound_error(
+            ConnectStage::ValidateUpgrade,
             network.protocol_error(&websocket_url, tau_provider::OutboundPhase::Request),
-        )));
+        ));
     }
     let response_headers = response.headers().clone();
-    let upgraded = response.upgrade().await.map_err(|_| {
-        tungstenite::Error::Io(path_std_io::Error::other(
-            network.protocol_error(&websocket_url, tau_provider::OutboundPhase::Request),
-        ))
+    let upgraded = response.upgrade().await.map_err(|error| {
+        connect_outbound_error(
+            ConnectStage::AcquireUpgradedStream,
+            network
+                .protocol_error(&websocket_url, tau_provider::OutboundPhase::Request)
+                .with_reqwest_source(&error),
+        )
     })?;
     let stream = WebSocketStream::from_raw_socket(
         upgraded,
@@ -1600,6 +1634,16 @@ async fn connect_with_policy(
     Ok((stream, handshake.body(None).expect("valid response")))
 }
 
+fn connect_outbound_error(
+    stage: ConnectStage,
+    error: tau_provider::OutboundError,
+) -> (ConnectStage, tungstenite::Error) {
+    (
+        stage,
+        tungstenite::Error::Io(path_std_io::Error::other(error)),
+    )
+}
+
 enum ConnectWaitError<E> {
     Canceled,
     Timeout,
@@ -1607,31 +1651,47 @@ enum ConnectWaitError<E> {
 }
 
 fn map_connect_wait_error(
-    error: ConnectWaitError<tungstenite::Error>,
+    error: ConnectWaitError<(ConnectStage, tungstenite::Error)>,
     network: &tau_provider::OutboundNetworkPolicy,
     target: &str,
 ) -> LlmError {
-    let mapped = match error {
-        ConnectWaitError::Canceled => LlmError::Canceled,
-        ConnectWaitError::Timeout => {
-            LlmError::Outbound(network.deadline_error(target, tau_provider::OutboundPhase::Connect))
-                .observed(
-                    path_crate_attempt_failure::AttemptFailureEvidence::transport(
-                        path_crate_attempt_failure::TransportPhase::PreUpgrade,
-                        false,
-                        path_crate_attempt_failure::TransportFailureKind::Outbound,
-                    ),
-                )
+    let (stage, mapped) = match error {
+        ConnectWaitError::Canceled => return LlmError::Canceled,
+        ConnectWaitError::Timeout => (
+            ConnectStage::ConnectWindow,
+            LlmError::Outbound(
+                network.deadline_error(target, tau_provider::OutboundPhase::Connect),
+            )
+            .observed(
+                path_crate_attempt_failure::AttemptFailureEvidence::transport(
+                    path_crate_attempt_failure::TransportPhase::PreUpgrade,
+                    false,
+                    path_crate_attempt_failure::TransportFailureKind::Outbound,
+                ),
+            ),
+        ),
+        ConnectWaitError::Connect((stage, error)) => {
+            if let tungstenite::Error::Http(response) = &error {
+                tracing::warn!(
+                    target: crate::LOG_TARGET,
+                    event = "codex_ws_connect_failed",
+                    ?stage,
+                    status = response.status().as_u16(),
+                    "WebSocket connection failed",
+                );
+            }
+            (stage, map_ws_connect_error(error))
         }
-        ConnectWaitError::Connect(error) => map_ws_connect_error(error),
     };
     if let LlmError::Outbound(outbound) = mapped.root_error() {
         tracing::warn!(
             target: crate::LOG_TARGET,
+            event = "codex_ws_connect_failed",
             route = ?outbound.route(),
-            phase = ?outbound.phase(),
+            ?stage,
             kind = ?outbound.kind(),
             source_kind = ?outbound.source_kind(),
+            raw_os_error = outbound.raw_os_error(),
             "WebSocket connection failed",
         );
     }

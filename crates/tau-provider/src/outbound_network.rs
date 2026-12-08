@@ -75,6 +75,8 @@ pub struct OutboundError {
     reason: &'static str,
     /// Bounded typed source classification, without retaining library errors.
     source_kind: Option<OutboundFailureSource>,
+    /// OS error number when an I/O source exposed it.
+    raw_os_error: Option<i32>,
 }
 
 impl OutboundError {
@@ -90,6 +92,7 @@ impl OutboundError {
             kind,
             reason,
             source_kind: None,
+            raw_os_error: None,
         }
     }
 
@@ -117,6 +120,21 @@ impl OutboundError {
     #[must_use]
     pub fn source_kind(&self) -> Option<OutboundFailureSource> {
         self.source_kind
+    }
+
+    /// Return the OS error number exposed by a typed I/O source, if any.
+    #[must_use]
+    pub fn raw_os_error(&self) -> Option<i32> {
+        self.raw_os_error
+    }
+
+    /// Attach diagnostic-only facts without retaining the library error.
+    #[must_use]
+    pub fn with_reqwest_source(mut self, error: &reqwest::Error) -> Self {
+        let (kind, raw_os_error) = OutboundFailureSource::classify(error);
+        self.source_kind = Some(kind);
+        self.raw_os_error = raw_os_error;
+        self
     }
 }
 
@@ -425,9 +443,7 @@ impl OutboundNetworkPolicy {
         } else {
             (OutboundErrorKind::Transport, "network request failed")
         };
-        let mut classified = OutboundError::new(route, phase, kind, reason);
-        classified.source_kind = Some(OutboundFailureSource::classify(error));
-        classified
+        OutboundError::new(route, phase, kind, reason).with_reqwest_source(error)
     }
 
     /// Classify an unambiguous status authored by the selected proxy.

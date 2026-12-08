@@ -76,10 +76,10 @@ route is independent of the startup proxy and TLS configuration.
 Transport failures expose closed route, phase, and category facts, with optional
 typed source facts. Classification uses reqwest predicates and examines at most
 eight error sources, including an I/O error's inner `get_ref` source. It retains
-only closed reqwest predicate categories, a TLS marker, or a standard I/O
-error kind, not raw source messages, URLs, headers, or credentials, and uses
-no string heuristics. Classification is diagnostic only and does not change
-routing or retry decisions. Provider
+only closed reqwest predicate categories, a TLS marker, a standard I/O
+error kind, and any OS error number exposed by a typed I/O source. It uses
+no source text or string heuristics. Classification is diagnostic only and does
+not change routing or retry decisions. Provider
 backends retain ownership of HTTP/provider status classification and product
 behavior. See [SECURITY.md](../SECURITY.md) for the threat boundary and
 [the repository gate](../../../specs/GATE-provider-backend-split-and-codex-ws-only.md)

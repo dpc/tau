@@ -60,9 +60,10 @@ configuration. The policy's `Debug`, errors, and status projections contain
 closed route, phase, and category facts, with optional typed source facts.
 Source classification uses reqwest predicates and examines at most eight error
 sources, including an I/O error's inner `get_ref` source. It retains only closed
-reqwest predicate categories, a TLS marker, or a standard I/O error kind, without
-formatting or parsing source messages or using string heuristics. These facts
-are diagnostic only; they do not change routing or retry decisions. Projections contain no target or proxy
+reqwest predicate categories, a TLS marker, or a standard I/O error kind,
+plus the OS error number if exposed by a typed I/O source. It never formats or
+parses source messages or uses string heuristics. These facts are diagnostic
+only; they do not change routing or retry decisions. Projections contain no target or proxy
 URLs, headers, credentials, bearer tokens, account ids, CA paths or material,
 response bodies, or raw library diagnostics.
 
