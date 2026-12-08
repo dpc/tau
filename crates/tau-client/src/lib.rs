@@ -25,7 +25,9 @@ mod blob_media;
 mod blob_upload;
 mod bridge_receiver;
 mod channel_route;
+mod pinned_write;
 pub use channel_route::ChannelRouteClient;
+pub use pinned_write::{PinnedWriteTicket, PinnedWriteUnknown};
 mod captured_turn;
 mod packaged_guides;
 // Exercise the build helper in ordinary test binaries so coverage includes it.

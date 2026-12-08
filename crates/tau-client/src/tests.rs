@@ -5660,3 +5660,5 @@ fn local_input_observation_path_selector_cannot_be_reused() {
 
     assert!(reused.is_err(), "selector gate was reusable");
 }
+
+mod checked_pin;

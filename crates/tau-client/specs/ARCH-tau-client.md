@@ -181,6 +181,16 @@ The client exports this same counting measurement and individual-frame limit so
 effectful producers can budget an actual complete envelope before submitting it;
 payload byte counts are not a substitute for frame admission.
 
+`ChannelRouteClient::try_accept_pinned` admits a typed frame for a negotiated pin
+to the detached FIFO without blocking. It returns a per-frame completion ticket
+on admission and a definite rejection if it does not enqueue the frame. Each
+writer allows up to 64 outstanding tickets, counting queued and in-flight frames
+and unread results. Dropping a ticket leaves its frame in FIFO order. Wait for
+completion on a worker outside the publication fence and off the reader path.
+A successful completion confirms the local write and flush. A lost completion
+or transport error leaves peer receipt unknown. Only the separate canonical
+result can establish remote acceptance.
+
 Effectful stream producers can reserve one of 64 payload-free detached-capacity
 tokens before starting work. Runtime admission and callback arming are atomic
 under the queue lock. When capacity is released or the writer closes, the client

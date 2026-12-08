@@ -16,6 +16,7 @@ pub(crate) fn writer_channel() -> (WriterSender, WriterReceiver) {
     (
         WriterSender {
             commands: sender,
+            tickets: Default::default(),
             detached: Arc::clone(&detached),
         },
         WriterReceiver {
@@ -28,6 +29,8 @@ pub(crate) fn writer_channel() -> (WriterSender, WriterReceiver) {
 /// Sending half of the writer transport and its shared detached FIFO.
 #[derive(Clone)]
 pub(crate) struct WriterSender {
+    /// Completion debt shared by all handles for this writer.
+    tickets: Arc<std::sync::Mutex<usize>>,
     /// One-slot command transport.
     commands: mpsc::SyncSender<WriterCommand>,
     /// Shared detached-output FIFO.
@@ -90,6 +93,25 @@ impl WriterSender {
         self.wake_detached()
     }
 
+    /// Admit first, then wake: a lost wake after enqueue is an unknown write.
+    pub(crate) fn admit_checked_pin(
+        &self,
+        request_id: String,
+        mut frame: QueuedFrame,
+        observation: Option<AdmissionObservation>,
+    ) -> ClientResult<crate::PinnedWriteTicket> {
+        let (ticket, witness) = crate::PinnedWriteTicket::reserve(request_id, &self.tickets)
+            .inspect_err(|_| {
+                if let Some(obs) = &observation {
+                    obs.rejected("detached_overloaded");
+                }
+            })?;
+        frame.completion = Some(witness);
+        self.detached.admit(frame, observation)?;
+        let _ = self.wake_detached();
+        Ok(ticket)
+    }
+
     /// Enables FIFO draining and wakes the writer.
     pub(crate) fn activate_detached(&self) -> ClientResult<()> {
         self.detached.activate()?;
@@ -119,6 +141,12 @@ pub(crate) struct WriterReceiver {
     commands: mpsc::Receiver<WriterCommand>,
     /// Shared detached-output FIFO.
     detached: Arc<DetachedOutput>,
+}
+
+impl Drop for WriterReceiver {
+    fn drop(&mut self) {
+        self.detached.discard_after_writer_exit();
+    }
 }
 
 /// Command sent from [`crate::ClientHandle`] clones to the writer thread.
@@ -192,10 +220,13 @@ where
     W: Write,
 {
     for _ in 0..detached.active_batch_len() {
-        let Some(mut output) = detached.pop() else {
+        let Some(mut frame) = detached.pop() else {
             break;
         };
-        write_output(writer, &mut output)?;
+        write_output(writer, &mut frame.output)?;
+        if let Some(witness) = frame.completion {
+            witness.flushed();
+        }
     }
     Ok(())
 }

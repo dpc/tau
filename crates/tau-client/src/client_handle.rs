@@ -686,6 +686,18 @@ impl ClientHandle {
 
     /// Admits one detached frame to the shared bounded FIFO.
     fn admit_detached(&self, message: tau_proto::HarnessInputMessage) -> ClientResult<()> {
+        let (sender, frame, observation) = self.prepare_detached_admission(message)?;
+        sender.admit_detached(frame, observation)
+    }
+
+    fn prepare_detached_admission(
+        &self,
+        message: tau_proto::HarnessInputMessage,
+    ) -> ClientResult<(
+        WriterSender,
+        QueuedFrame,
+        Option<crate::output_cost::AdmissionObservation>,
+    )> {
         let output = PeerOutput::prepare(message)?;
         let observation = output.begin_admission(OutputLane::Detached);
         let frame = match QueuedFrame::admit(output) {
@@ -698,7 +710,7 @@ impl ClientHandle {
             }
         };
         let sender = self.sender.lock().expect("lock client handle sender");
-        sender
+        let sender = sender
             .as_ref()
             .ok_or_else(|| {
                 if let Some(observation) = &observation {
@@ -706,7 +718,25 @@ impl ClientHandle {
                 }
                 ClientError::WriterClosed
             })?
-            .admit_detached(frame, observation)
+            .clone();
+        Ok((sender, frame, observation))
+    }
+
+    /// Submit a measured pin without waiting for the command lane or transport.
+    pub(crate) fn admit_checked_pin(
+        &self,
+        request: tau_proto::channel_route::PinnedMessageAcceptance,
+    ) -> ClientResult<crate::PinnedWriteTicket> {
+        if request.request.request_id.is_empty() || request.request.request_id.len() > 128 {
+            return Err(ClientError::handler(
+                "pinned request ID must contain 1 through 128 bytes",
+            ));
+        }
+        let request_id = request.request.request_id.clone();
+        let (sender, frame, observation) = self.prepare_detached_admission(
+            tau_proto::HarnessInputMessage::PinnedMessageAcceptance(Box::new(request)),
+        )?;
+        sender.admit_checked_pin(request_id, frame, observation)
     }
 
     /// Emits a durable event through the harness.

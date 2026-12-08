@@ -107,8 +107,10 @@ impl EncodedBytes {
 
 /// One measured frame retained in the detached-output FIFO.
 pub(crate) struct QueuedFrame {
+    /// Optional local flush witness for this exact frame.
+    pub(crate) completion: Option<crate::pinned_write::FlushWitness>,
     /// Protocol frame retained until transport writing drains it.
-    output: PeerOutput,
+    pub(crate) output: PeerOutput,
     /// Encoded size charged to the shared byte budget.
     encoded_bytes: EncodedBytes,
 }
@@ -122,6 +124,7 @@ impl QueuedFrame {
         }
         Ok(Self {
             output,
+            completion: None,
             encoded_bytes,
         })
     }
@@ -129,11 +132,6 @@ impl QueuedFrame {
     /// Returns the measured frame's encoded size.
     fn encoded_bytes(&self) -> EncodedBytes {
         self.encoded_bytes
-    }
-
-    /// Releases the protocol message for transport writing.
-    fn into_output(self) -> PeerOutput {
-        self.output
     }
 }
 
@@ -332,6 +330,15 @@ impl DetachedOutput {
         }
     }
 
+    /// Drop unwritable frames and disconnect their tickets even if handles
+    /// survive.
+    pub(crate) fn discard_after_writer_exit(&self) {
+        self.close();
+        let mut state = self.state.lock().expect("lock detached output");
+        state.queue.clear();
+        state.encoded_bytes = EncodedBytes::default();
+    }
+
     /// Captures the active queue length for one fair writer batch.
     pub(crate) fn active_batch_len(&self) -> usize {
         let state = self.state.lock().expect("lock detached output");
@@ -343,7 +350,7 @@ impl DetachedOutput {
     }
 
     /// Removes the next active frame and releases its queue budget.
-    pub(crate) fn pop(&self) -> Option<PeerOutput> {
+    pub(crate) fn pop(&self) -> Option<QueuedFrame> {
         let mut state = self.state.lock().expect("lock detached output");
         if !state.lifecycle.can_drain() {
             return None;
@@ -355,6 +362,6 @@ impl DetachedOutput {
         for wake in wakes {
             wake.wake();
         }
-        Some(frame.into_output())
+        Some(frame)
     }
 }
