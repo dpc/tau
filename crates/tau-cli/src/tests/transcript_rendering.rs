@@ -1984,7 +1984,9 @@ fn provider_usage_shows_admitted_windows_across_profiles() {
         .parse::<tau_proto::ModelId>()
         .expect("model id")
         .provider;
-    other.windows.remove(0);
+    let mut shared = other.windows.remove(0);
+    shared.used_basis_points = 2_500;
+    shared.remaining_seconds_at_timing_anchor = Some(SignedSeconds::new(45));
     let daily = &mut other.windows[0];
     daily.window_seconds = QuotaWindowSeconds::new(86_400);
     daily.used_basis_points = 10_000;
@@ -2008,7 +2010,7 @@ fn provider_usage_shows_admitted_windows_across_profiles() {
     partial.window_seconds = QuotaWindowSeconds::new(90);
     partial.reset_at_unix_seconds = None;
     partial.usage_observed_at_unix_ms = UnixMillis::new(now.get() - 901_000);
-    other.windows.extend([partial, uncalibrated]);
+    other.windows.extend([partial, shared, uncalibrated]);
 
     renderer.handle(&Event::HarnessProviderQuotaChanged(other));
     renderer.handle(&Event::HarnessProviderQuotaChanged(first.clone()));
@@ -2017,12 +2019,13 @@ fn provider_usage_shows_admitted_windows_across_profiles() {
     let screen = vt.screen_text(110).join("\n");
     let expected = [
         "alpha:",
-        "weekly (codex/secondary): 67.75% left · resets 2023-11-15 22:13 UTC",
-        "5h (codex/primary): 100% left · resets 2023-11-14 23:13 UTC",
+        "  weekly: 67.75% left  resets 2023-11-15T22:13Z (1d)",
+        "  5h: 100% left  resets 2023-11-14T23:13Z (1h)",
         "omega:",
-        "daily (codex/secondary): 0% left · reset passed 2023-11-14 22:12 UTC · last known",
-        "1h (codex/uncalibrated): 0% left · reported reset 2023-11-14 22:12 UTC · last known",
-        "90s (codex/partial): 0% left · reset unknown · last known",
+        "  daily: 0% left  reset passed 2023-11-14T22:12Z  last known",
+        "  5h: 75% left  resets 2023-11-14T22:14Z (<1m)",
+        "  1h: 0% left  reported reset 2023-11-14T22:12Z  last known",
+        "  90s: 0% left  reset unknown  last known",
     ];
     let mut remainder = screen.as_str();
     for line in expected {

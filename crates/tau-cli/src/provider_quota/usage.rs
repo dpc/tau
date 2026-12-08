@@ -11,12 +11,12 @@ use super::{QuotaPacingState, SOFT_STALE, age, is_weekly, trusted_remaining_ms};
 impl QuotaPacingState {
     /// Formats the current snapshots without inferring model applicability.
     pub(crate) fn usage_report(&self, now: UnixMillis) -> String {
-        let mut providers: Vec<_> = self.current.iter().collect();
-        providers.sort_unstable_by_key(|(provider, _)| *provider);
-        if providers.is_empty() {
+        if self.current.is_empty() {
             return "No provider quota observations yet.".into();
         }
 
+        let mut providers: Vec<_> = self.current.iter().collect();
+        providers.sort_unstable_by_key(|(provider, _)| *provider);
         let mut report = String::from("Provider quota observations:");
         for (provider, current) in providers {
             let _ = write!(report, "\n{provider}:");
@@ -42,40 +42,56 @@ fn format_window(report: &mut String, window: &ProviderQuotaWindow, now: UnixMil
     let percent = percent.trim_end_matches('0').trim_end_matches('.');
     let _ = write!(
         report,
-        "\n  {} ({}/{}): {percent}% left",
+        "\n  {}: {percent}% left",
         window_label(window.window_seconds),
-        window.key.limit_id,
-        window.key.window_id,
     );
 
-    let (reset, label, last_known) = match trusted_reset(window, now) {
-        Some((reset, true)) => (Some(reset), "reset passed", true),
-        Some((reset, false)) => (Some(reset), "resets", false),
+    let last_known = match trusted_reset(window, now) {
+        Some((reset, remaining)) => {
+            let utc = reset.strftime("%Y-%m-%dT%H:%MZ");
+            if 0 < remaining {
+                let _ = write!(report, "  resets {utc} ({})", remaining_label(remaining));
+                false
+            } else {
+                let _ = write!(report, "  reset passed {utc}");
+                true
+            }
+        }
         None => {
-            let reset = reported_reset(window);
-            (reset, "reported reset", reset.is_some())
+            if let Some(reset) = reported_reset(window) {
+                let _ = write!(
+                    report,
+                    "  reported reset {}",
+                    reset.strftime("%Y-%m-%dT%H:%MZ")
+                );
+                true
+            } else {
+                report.push_str("  reset unknown");
+                false
+            }
         }
     };
-    match reset {
-        Some(reset) => {
-            let _ = write!(
-                report,
-                " · {label} {}",
-                reset.strftime("%Y-%m-%d %H:%M UTC")
-            );
-        }
-        None => report.push_str(" · reset unknown"),
-    }
     if last_known || age(window.usage_observed_at_unix_ms, now).is_none_or(|age| SOFT_STALE < age) {
-        report.push_str(" · last known");
+        report.push_str("  last known");
     }
 }
 
-/// Projects trustworthy timing onto the UI's UTC clock, with the reset status.
-fn trusted_reset(window: &ProviderQuotaWindow, now: UnixMillis) -> Option<(Timestamp, bool)> {
+/// Projects trustworthy timing onto the UI's UTC clock, with signed time left.
+fn trusted_reset(window: &ProviderQuotaWindow, now: UnixMillis) -> Option<(Timestamp, i128)> {
     let remaining = trusted_remaining_ms(window, now)?;
     let millis = i64::try_from(i128::from(now.get()) + remaining).ok()?;
-    Some((Timestamp::from_millisecond(millis).ok()?, remaining <= 0))
+    Some((Timestamp::from_millisecond(millis).ok()?, remaining))
+}
+
+/// Shows the largest whole unit without rounding the countdown upward.
+fn remaining_label(milliseconds: i128) -> String {
+    let minutes = milliseconds / 60_000;
+    match minutes {
+        1_440.. => format!("{}d", minutes / 1_440),
+        60.. => format!("{}h", minutes / 60),
+        1.. => format!("{minutes}m"),
+        _ => "<1m".into(),
+    }
 }
 
 /// Uses a provider-reported calendar time, or derives one from a relative
