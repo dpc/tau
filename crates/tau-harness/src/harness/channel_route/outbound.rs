@@ -163,8 +163,19 @@ impl Harness {
         instance: &tau_proto::ExtensionName,
         d: &OutboundDestination,
     ) -> Result<ChannelRouteOutcome, &'static str> {
+        if d.requestable
+            && !self
+                .runtime_io
+                .bus
+                .protocol_version(source)
+                .is_some_and(tau_proto::ProtocolVersion::supports_requestable_offers)
+        {
+            return Err("requestable native offers require protocol 29.23");
+        }
         if d.resource.locator.instance() != instance.as_str()
             || !arguments::valid_actions(&d.actions)
+            || (d.requestable
+                && (d.reply.is_some() || !d.actions.iter().any(|a| a.name == "message")))
         {
             return Err("invalid native destination or action descriptors");
         }

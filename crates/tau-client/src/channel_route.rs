@@ -1,7 +1,7 @@
 //! Directed, correlated resource discovery and fresh-input routing.
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use tau_proto::channel_route::{ChannelRouteOperation, ChannelRouteRequest};
+use tau_proto::channel_route::{ChannelRouteOperation, ChannelRouteRequest, OutboundRequest};
 use tau_proto::{HarnessInputMessage, ProtocolVersion, SessionId};
 
 use crate::{ClientError, ClientHandle};
@@ -25,6 +25,13 @@ impl ChannelRouteClient {
         operation: ChannelRouteOperation,
         configured_version: Option<ProtocolVersion>,
     ) -> Result<String, ClientError> {
+        if matches!(&operation, ChannelRouteOperation::Outbound { request: OutboundRequest::Offer { destination } } if destination.requestable)
+            && !configured_version.is_some_and(ProtocolVersion::supports_requestable_offers)
+        {
+            return Err(ClientError::handler(
+                "requestable native offers require protocol 29.23",
+            ));
+        }
         if matches!(operation, ChannelRouteOperation::Handoff { .. })
             && !configured_version.is_some_and(ProtocolVersion::supports_live_handoff)
         {

@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.23 lets configured bridges opt proactive message offers into exact
+locator addressing. Missing opt-in keeps older offers private. Bridges on
+older connections cannot opt in.
+
 Protocol 29.22 adds exact-worker discovery, plus worker-to-worker submission
 and callbacks, to the direct peer transport. Both endpoints check protocol
 support before sending any worker select, submission, or callback. The harness

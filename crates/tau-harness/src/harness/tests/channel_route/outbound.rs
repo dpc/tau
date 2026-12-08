@@ -80,11 +80,12 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
             resource: channel.clone(),
         },
     );
-    let offer = |h: &mut Harness, resource| {
+    let offer = |h: &mut Harness, resource, requestable| {
         let destination = OutboundDestination {
             key: tau_proto::ObservationId::random(),
             resource,
             reply: None,
+            requestable,
             actions: vec![RouteAction {
                 name: "message".into(),
                 backing: backing.clone(),
@@ -93,24 +94,68 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
                 attachments_only: false,
             }],
         };
-        let ChannelRouteOutcome::Offered { address, .. } = out(
+        let outcome = out(
             h,
             &sink,
             OutboundRequest::Offer {
                 destination: Box::new(destination),
             },
-        ) else {
-            panic!("expected offered destination")
-        };
-        address
+        );
+        match outcome {
+            ChannelRouteOutcome::Offered { address, .. } => Ok(address),
+            ChannelRouteOutcome::Rejected { reason } => Err(reason),
+            _ => panic!("unexpected offer result"),
+        }
     };
-    let address = offer(&mut h, topic);
+    let source = crate::test_connection_id("bridge");
+    h.runtime_io
+        .bus
+        .set_protocol_version(&source, tau_proto::ProtocolVersion::new(29, 22));
+    assert_eq!(
+        offer(&mut h, topic.clone(), true).expect_err("older bridge cannot expose the locator"),
+        "requestable native offers require protocol 29.23"
+    );
+    offer(&mut h, topic.clone(), false).expect("legacy private offer");
+    h.runtime_io
+        .bus
+        .set_protocol_version(&source, tau_proto::PROTOCOL_VERSION);
+    for peer in [
+        "bridge/infra",
+        "&bridge/infra",
+        "bridge/@infra",
+        "&bridge/@infra",
+    ] {
+        assert!(!Harness::native_message_address(peer));
+    }
+    assert!(Harness::native_message_address("!route:bridge/infra"));
+    let locator = topic.locator.to_string();
+    let address = offer(&mut h, topic.clone(), true).expect("public offer");
     let other = offer(
         &mut h,
         resource(&main, &["elsewhere"], RouteLifetime::Stable),
-    );
+        false,
+    )
+    .expect("private offer");
     let msg = |address: &str| json!({"recipient_id":address,"message":"body"});
+    let latest_error = |h: &Harness| {
+        event_log_events(h)
+            .into_iter()
+            .rev()
+            .find_map(|e| {
+                if let Event::ToolError(error) = e {
+                    Some(error.message.clone())
+                } else {
+                    None
+                }
+            })
+            .expect("tool error")
+    };
     assert!(invoke(&mut h, &sink, &worker, "message", msg(&address)).is_none());
+    assert!(invoke(&mut h, &sink, &worker, "message", msg(&locator)).is_none());
+    let public_error = latest_error(&h);
+    offer(&mut h, topic.clone(), false).expect("private offer");
+    assert!(invoke(&mut h, &sink, &worker, "message", msg(&locator)).is_none());
+    assert_eq!(latest_error(&h), public_error);
     control(
         &mut h,
         &main,
@@ -128,9 +173,20 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         assert!(invoke(&mut h, &sink, &worker, "message", args).is_none());
     }
     let work =
-        invoke(&mut h, &sink, &worker, "message", msg(&address)).expect("inherited native send");
+        invoke(&mut h, &sink, &worker, "message", msg(&locator)).expect("inherited native send");
     assert_eq!(work.actor.member.agent, worker);
     assert_eq!(work.authority.member.agent, main);
+    // A private offer is outside the addressable namespace. Adding one cannot
+    // change which public offer a worker selects or disclose the private one.
+    let private = resource(&main, &["infra", "private"], RouteLifetime::Stable);
+    let private_locator = private.locator.to_string();
+    offer(&mut h, private, false).expect("private offer");
+    assert!(invoke(&mut h, &sink, &worker, "message", msg(&private_locator)).is_none());
+    let by_handle =
+        invoke(&mut h, &sink, &worker, "message", msg(&address)).expect("original handle");
+    assert_eq!(by_handle.destination, work.destination);
+    offer(&mut h, topic, true).expect("second public offer");
+    assert!(invoke(&mut h, &sink, &worker, "message", msg(&locator)).is_none());
     h.handle_extension_event(
         "bridge",
         TestProtocolItem::Event(Event::ToolErrorReported(tool_error(

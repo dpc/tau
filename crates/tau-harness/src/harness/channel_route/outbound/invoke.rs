@@ -1,6 +1,21 @@
 use super::*;
 
 impl Harness {
+    /// Classify without looking at the catalog: a reconnect or retirement
+    /// must never reinterpret a native send as a peer send, or vice versa.
+    pub(crate) fn native_message_address(address: &str) -> bool {
+        if address.starts_with("!bridge:") || address.starts_with("!route:") {
+            return true;
+        }
+        if let Some((session, agent)) = address.split_once('/')
+            && tau_proto::SessionId::parse(session).is_ok()
+            && AgentId::parse_reference(agent).is_ok()
+        {
+            return false;
+        }
+        address.parse::<RouteLocator>().is_ok()
+    }
+
     pub(crate) fn run_outbound_call(
         &mut self,
         actor: &AgentId,
@@ -32,7 +47,7 @@ impl Harness {
     fn outbound_addresses(
         &self,
         address: &str,
-        describe: bool,
+        operation: &str,
     ) -> Vec<(ConnectionId, ObservationId, Offer)> {
         let lookup = address.strip_prefix("!bridge:");
         self.extensions
@@ -44,9 +59,11 @@ impl Harness {
                     let resource = &offer.destination.resource;
                     let matched = lookup.map_or_else(
                         || {
-                            describe
+                            (operation == "describe"
+                                || (operation == "message" && offer.destination.requestable))
                                 && offer.destination.reply.is_none()
-                                && resource.locator.as_str() == address
+                                && resource.locator.as_str()
+                                    == address.strip_prefix("!route:").unwrap_or(address)
                         },
                         |text| {
                             text.split_once('/').is_some_and(|(instance, id)| {
@@ -68,7 +85,7 @@ impl Harness {
     ) -> Result<Option<CborValue>, String> {
         let (address, args) = arguments::parse(call)?;
         let describe = args.operation == "describe";
-        let candidates = self.outbound_addresses(&address, describe);
+        let candidates = self.outbound_addresses(&address, &args.operation);
         if describe {
             if args.options != serde_json::json!({}) {
                 return Err("describe takes no options".into());

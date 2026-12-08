@@ -1,5 +1,10 @@
 # Extension SDK releases
 
+In `OutboundDestination` literals, set `requestable: false` for private or
+reply-bound destinations. To let workers address a proactive `message` offer
+by its exact locator, set `requestable: true`. Existing offers on the wire
+default to private.
+
 Protocol 29.22 adds support for independent routes to exact workers in this
 source SDK.
 Set `worker: None` on ordinary `PeerConsentProbe` and `DirectPeerPin` literals.

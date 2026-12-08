@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether a bridge may expose proactive message offers by locator.
+    pub const fn supports_requestable_offers(self) -> bool {
+        self.major == 29 && self.minor >= 23
+    }
+
     /// Whether exact workers can communicate using just reciprocal local
     /// assignments.
     pub const fn supports_worker_routes(self) -> bool {

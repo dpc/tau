@@ -35,6 +35,11 @@ pub struct OutboundDestination {
     /// Restrict a native reply to its original recipient and assignment
     /// generation.
     pub reply: Option<ReplyOwner>,
+    /// Let local workers address this proactive message offer by locator and
+    /// request its assignment. Private offers and native replies keep this
+    /// false.
+    #[serde(default)]
+    pub requestable: bool,
     /// Only resource-scoped native actions belong here.
     pub actions: Vec<RouteAction>,
 }

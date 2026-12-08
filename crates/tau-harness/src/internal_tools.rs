@@ -1065,7 +1065,7 @@ impl<'a> InternalToolHost<'a> {
         if internal == Some("channel_action")
             || internal == Some("message")
                 && tau_proto::cbor_text_field(&started.arguments, "recipient_id")
-                    .is_some_and(|s| s.starts_with("!bridge:"))
+                    .is_some_and(|s| crate::Harness::native_message_address(&s))
         {
             if let Some(owner) = self.agent_owned_internal_started_call(started) {
                 self.harness.run_outbound_call(

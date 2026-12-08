@@ -323,3 +323,56 @@ fn checked_pin_preflight_refusals_emit_nothing() {
     runtime.finish().expect("shutdown");
     assert_eq!(capture.bytes(), startup);
 }
+
+#[test]
+fn requestable_offer_refuses_old_configure_before_writing() {
+    use tau_proto::channel_route::*;
+    let capture = SharedWriter::default();
+    let runtime = TauExtensionRunner::new(ReplayExtension)
+        .start_manual_loop(
+            Cursor::new(encode_output_messages(&[])),
+            capture.clone(),
+            Counts::default(),
+        )
+        .expect("startup");
+    let startup = capture.bytes();
+    let destination = OutboundDestination {
+        resource: RouteResource {
+            locator: "bridge/#reports".parse().expect("valid fixture"),
+            scope: NativeScope::new(
+                vec!["team".into()],
+                vec!["reports".into()],
+                RouteLifetime::Stable,
+            )
+            .expect("valid fixture"),
+            ordinary: "main".parse().expect("valid fixture"),
+        },
+        key: ObservationId::random(),
+        reply: None,
+        requestable: true,
+        actions: vec![RouteAction {
+            name: "message".into(),
+            backing: tau_proto::ToolName::new("post"),
+            options: serde_json::json!({"type":"object","additionalProperties":false}),
+            modes: vec![],
+            attachments_only: false,
+        }],
+    };
+    let operation = ChannelRouteOperation::Outbound {
+        request: OutboundRequest::Offer {
+            destination: Box::new(destination),
+        },
+    };
+    let client = ChannelRouteClient::new(runtime.handle());
+    assert!(
+        client
+            .start(
+                "session".parse().expect("valid fixture"),
+                operation,
+                Some(tau_proto::ProtocolVersion::new(29, 22))
+            )
+            .is_err()
+    );
+    runtime.finish().expect("shutdown");
+    assert_eq!(capture.bytes(), startup);
+}

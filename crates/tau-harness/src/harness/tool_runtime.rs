@@ -2340,7 +2340,7 @@ impl Harness {
             let native_egress = internal_tool_name.as_str() == "channel_action"
                 || (internal_tool_name.as_str() == "message"
                     && tau_proto::cbor_text_field(&call.arguments, "recipient_id")
-                        .is_some_and(|id| id.starts_with("!bridge:")));
+                        .is_some_and(|id| Self::native_message_address(&id)));
             if !native_egress
                 && let Some(repair) = repair_tool_arguments(tool_spec, &call.arguments)
                 && validate_tool_arguments(tool_spec, &repair.arguments).is_ok()

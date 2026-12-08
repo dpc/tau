@@ -181,6 +181,13 @@ named native read or control, use `channel_action`. Supply an options object
 that satisfies the selected operation's closed schema. Use upload mode only to
 send original bytes to a destination that advertises it.
 
+To address a proactive `message` offer with `requestable: true`, use its exact
+locator, such as `slack/#infra/builds`. If the locator also spells a peer
+address, use `!route:<locator>`: `chat/infra` addresses agent `infra` in session
+`chat`, while `!route:chat/infra` addresses the bridge resource. A locator must
+resolve to a unique opted-in proactive offer. Opt in only if workers may learn that the
+destination exists. For reply-bound offers, use the opaque address.
+
 A configured bridge offers an ephemeral destination with one action descriptor
 per native operation. Each descriptor names the real registered backing tool.
 Offer only provable scopes, current native capabilities, supported attachment
