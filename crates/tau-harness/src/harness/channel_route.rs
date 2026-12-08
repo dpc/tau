@@ -8,6 +8,8 @@ use tau_proto::channel_route::*;
 use super::*;
 
 mod control;
+mod facts;
+pub(super) use facts::DirectedBasis;
 mod outbound;
 mod reconciliation;
 
@@ -15,6 +17,8 @@ mod reconciliation;
 /// connection.
 #[derive(Default)]
 struct BridgeCatalog {
+    /// Outstanding live receipts, retired with the connection or endpoint.
+    bases: HashMap<tau_proto::ObservationId, facts::LiveBase>,
     /// Ephemeral native address descriptions, retired with their bridge.
     outbound: HashMap<tau_proto::ObservationId, outbound::Offer>,
     /// Current adapter-verified aliases and their exact resources.
@@ -61,6 +65,11 @@ impl ChannelRouting {
     }
     pub(super) fn unload(&mut self, id: &AgentId) {
         self.evidence.unload(id);
+        for catalog in self.catalogs.values_mut() {
+            catalog.bases.retain(|_, base| {
+                &base.witness.endpoint.member.agent != id && &base.authority.member.agent != id
+            });
+        }
     }
     pub(super) fn finish_call(&mut self, call: &str) {
         self.attempts.retain(|_, a| a.call.as_str() != call);
@@ -114,28 +123,51 @@ impl Harness {
         {
             return;
         }
-        let outcome = self.channel_route_operation(source, &req, admission);
+        let outcome = match self.route_request_instance(source, &req, admission) {
+            Err(reason) => ChannelRouteOutcome::Rejected {
+                reason: reason.into(),
+            },
+            Ok(instance) => {
+                self.extensions
+                    .channel_routes
+                    .bind(admission.session_generation);
+                if matches!(
+                    &req.operation,
+                    ChannelRouteOperation::PublishMutation { .. }
+                        | ChannelRouteOperation::PublishSent { .. }
+                        | ChannelRouteOperation::RetireBase { .. }
+                ) {
+                    self.start_directed_fact(source, req, admission, &instance);
+                    return;
+                }
+                self.channel_route_operation(source, &req, instance)
+            }
+        };
+        self.send_route_outcome(source, req.request_id, outcome);
+    }
+
+    pub(in crate::harness) fn send_route_outcome(
+        &mut self,
+        source: &ConnectionId,
+        request_id: String,
+        outcome: ChannelRouteOutcome,
+    ) {
         let _ = self.runtime_io.bus.send_to(
             source,
             None,
             HarnessOutputMessage::ChannelRouteResult(Box::new(ChannelRouteResult {
-                request_id: req.request_id,
+                request_id,
                 outcome,
             })),
         );
     }
 
-    fn channel_route_operation(
-        &mut self,
+    fn route_request_instance(
+        &self,
         source: &ConnectionId,
         req: &ChannelRouteRequest,
         admission: &ExtensionFrameAdmission,
-    ) -> ChannelRouteOutcome {
-        use ChannelRouteOperation as Op;
-        use ChannelRouteOutcome as Out;
-        let rejected = |reason: &str| Out::Rejected {
-            reason: reason.to_owned(),
-        };
+    ) -> Result<tau_proto::ExtensionName, &'static str> {
         if !self.extension_frame_admission_is_current(admission)
             || self.ui_runtime.shutdown_requested
             || self.session_runtime.shutdown_published
@@ -143,20 +175,33 @@ impl Harness {
             || req.request_id.is_empty()
             || 128 < req.request_id.len()
         {
-            return rejected("invalid route request or session");
+            return Err("invalid route request or session");
         }
         let Some(entry) = self.extensions.entries.get(source).filter(|e| {
             e.state == ExtensionState::Ready
                 && e.peer_capabilities
                     .contains(&tau_proto::PeerCapability::MessageBridge)
         }) else {
-            return rejected("configured Ready message bridge required");
+            return Err("configured Ready message bridge required");
         };
-        let instance = entry.name.clone();
-        self.extensions
-            .channel_routes
-            .bind(admission.session_generation);
+        Ok(entry.name.clone())
+    }
+
+    fn channel_route_operation(
+        &mut self,
+        source: &ConnectionId,
+        req: &ChannelRouteRequest,
+        instance: tau_proto::ExtensionName,
+    ) -> ChannelRouteOutcome {
+        use ChannelRouteOperation as Op;
+        use ChannelRouteOutcome as Out;
+        let rejected = |reason: &str| Out::Rejected {
+            reason: reason.into(),
+        };
         let resource = match &req.operation {
+            Op::PublishMutation { .. } | Op::PublishSent { .. } | Op::RetireBase { .. } => {
+                unreachable!("directed publication dispatch")
+            }
             Op::Outbound { request } => {
                 if !self
                     .runtime_io

@@ -25,6 +25,17 @@ impl ChannelRouteClient {
         operation: ChannelRouteOperation,
         configured_version: Option<ProtocolVersion>,
     ) -> Result<String, ClientError> {
+        if matches!(
+            operation,
+            ChannelRouteOperation::PublishMutation { .. }
+                | ChannelRouteOperation::PublishSent { .. }
+                | ChannelRouteOperation::RetireBase { .. }
+        ) && !configured_version.is_some_and(ProtocolVersion::supports_directed_message_facts)
+        {
+            return Err(ClientError::handler(
+                "directed native facts require protocol 29.16",
+            ));
+        }
         if matches!(operation, ChannelRouteOperation::Reconcile { .. })
             && !configured_version.is_some_and(ProtocolVersion::supports_native_reconciliation)
         {

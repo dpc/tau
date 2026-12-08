@@ -18,7 +18,7 @@ pub struct RouteResource {
 
 /// One directed bridge request, admitted under the current session and
 /// connection.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChannelRouteRequest {
     /// Live request correlation, 1 to 128 bytes.
     pub request_id: String,
@@ -29,9 +29,30 @@ pub struct ChannelRouteRequest {
 }
 
 /// Opt-in private operations performed by an authenticated bridge after Ready.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChannelRouteOperation {
+    /// Confirm the actual native message from one admitted text-send attempt,
+    /// before finishing its tool call. Requires a stable native message ID.
+    /// Await the publication disposition or timeout before sending `Finish`.
+    PublishSent {
+        /// Exact original outbound dispatch nonce.
+        attempt: ObservationId,
+        /// Confirmed native message, attributed to the original sending actor.
+        report: Box<crate::MessageSent<crate::RawMessagePublisherId>>,
+    },
+    /// Publish to the base's original recipient after native admission.
+    PublishMutation {
+        /// Live base owned by this connection.
+        base: Box<super::NativeBaseWitness>,
+        /// Exact native observation; the harness stamps the publisher.
+        report: Box<super::NativeMutation>,
+    },
+    /// Release an original receipt when the native adapter retires its base.
+    RetireBase {
+        /// Exact receipt; cannot retire a replacement.
+        base: Box<super::NativeBaseWitness>,
+    },
     /// Resolve or reserve one exact native occurrence under the current
     /// binding.
     Reconcile {
@@ -84,6 +105,14 @@ pub struct RouteEndpoint {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ChannelRouteOutcome {
+    /// Canonical publication succeeded on the original endpoint.
+    Published {
+        /// Newly appended observation, distinct from its base.
+        observation: ObservationId,
+        /// Only a base publication can issue a new live receipt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        witness: Option<Box<super::NativeBaseWitness>>,
+    },
     /// Original owner, subject to native policy and final canonical
     /// verification.
     Reconciled {

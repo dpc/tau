@@ -4,6 +4,7 @@ use tau_proto::channel_route::*;
 
 use super::*;
 
+mod facts;
 mod outbound;
 mod reconciliation;
 
@@ -116,6 +117,18 @@ fn publish_id(
     reconciliation: Option<ReconciliationPin>,
     id: tau_proto::MessageFactId,
 ) -> tau_proto::MessageAcceptanceOutcome {
+    publish_receipt(h, sink, resource, connection, endpoint, reconciliation, id).outcome
+}
+
+fn publish_receipt(
+    h: &mut Harness,
+    sink: &Arc<Mutex<Vec<RoutedFrame>>>,
+    resource: &RouteResource,
+    connection: &tau_proto::ConnectionId,
+    endpoint: &RouteEndpoint,
+    reconciliation: Option<ReconciliationPin>,
+    id: tau_proto::MessageFactId,
+) -> tau_proto::MessageAcceptanceResult {
     let mut report = tau_proto::MessageDelivered::new(
         tau_proto::RawMessagePublisherId::new("ignored"),
         tau_proto::MessageAgentTarget::new(endpoint.member.agent.as_str()),
@@ -155,7 +168,7 @@ fn publish_id(
         .expect("sink")
         .drain(..)
         .find_map(|f| match f.frame {
-            HarnessOutputMessage::MessageAcceptanceResult(result) => Some(result.outcome),
+            HarnessOutputMessage::MessageAcceptanceResult(result) => Some(result),
             _ => None,
         })
         .expect("acceptance response")

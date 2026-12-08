@@ -16,6 +16,10 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether a native bridge can publish facts about an original live base.
+    pub const fn supports_directed_message_facts(self) -> bool {
+        self.major == 29 && self.minor >= 16
+    }
     /// Whether both sides can arbitrate a stable native occurrence.
     pub const fn supports_native_reconciliation(self) -> bool {
         self.major == 29 && self.minor >= 15

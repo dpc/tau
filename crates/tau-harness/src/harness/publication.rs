@@ -1671,17 +1671,8 @@ impl Harness {
         source: Option<&tau_proto::ConnectionId>,
         event: Event,
     ) -> bool {
-        self.commit_message_fact_at(source, event, Instant::now())
-    }
-
-    /// Commit a fact with the receipt cut owned by its publication.
-    pub(crate) fn commit_message_fact_at(
-        &mut self,
-        source: Option<&tau_proto::ConnectionId>,
-        event: Event,
-        received_at: Instant,
-    ) -> bool {
-        self.commit_message_fact_with_recorded_at(source, event, received_at, None)
+        self.commit_message_fact_with_recorded_at(source, event, Instant::now(), None)
+            .is_ok()
     }
 
     fn commit_message_fact_with_recorded_at(
@@ -1690,14 +1681,14 @@ impl Harness {
         event: Event,
         received_at: Instant,
         recorded_at: Option<tau_proto::UnixMicros>,
-    ) -> bool {
+    ) -> Result<Option<tau_core::AgentAppendOutcome>, ()> {
         debug_assert_eq!(event.name().category(), &tau_proto::EventCategory::Message);
         if let Some(delay) = event.delivery_delay()
             && delay != Duration::MAX
             && received_at.checked_add(delay).is_none()
         {
             self.emit_harness_failure("source delivery delay exceeds the monotonic clock range");
-            return false;
+            return Err(());
         }
         let recorded_at = recorded_at.unwrap_or_else(tau_proto::UnixMicros::now);
         let source_id = source.cloned();
@@ -1714,7 +1705,7 @@ impl Harness {
                     "message fact {} failed to persist: {error}",
                     event.name()
                 ));
-                return false;
+                return Err(());
             }
         };
         let skip_debug_log = self.event_targets_ephemeral_agent(&event, None);
@@ -1734,6 +1725,7 @@ impl Harness {
         #[cfg(not(test))]
         let _ = seq;
         let frame = HarnessOutputMessage::deliver_live(recorded_at, event.clone());
+        let observation = persisted_agent.as_ref().map(|(_, outcome)| outcome.clone());
         self.runtime_io
             .bus
             .publish_from_excluding_kinds_without_report(source, frame, &[]);
@@ -1743,7 +1735,7 @@ impl Harness {
         self.with_derived_publish_source(source.cloned(), |harness| {
             harness.react_to_committed_event(source, &event, None, Some(received_at), false);
         });
-        true
+        Ok(observation)
     }
 
     /// Append a direct agent semantic fact after any explicit lifecycle stop.
@@ -2447,12 +2439,17 @@ impl Harness {
         owners: interception::PublicationOutcomeOwners,
     ) {
         if let Some(pending) = peer_context.message_acceptance.as_deref() {
-            if !self.admit_message_acceptance(pending, &event) {
+            let accepted_event = pending.original.as_ref();
+            if !self.admit_message_acceptance(pending, accepted_event) {
                 return;
             }
-            let accepted_event = event.clone();
-            if self.commit_message_fact_at(source, event, pending.admission.received_at) {
-                self.complete_message_acceptance(pending, &accepted_event);
+            if let Ok(Some(append)) = self.commit_message_fact_with_recorded_at(
+                source,
+                accepted_event.clone(),
+                pending.admission.received_at,
+                None,
+            ) {
+                self.complete_message_acceptance(pending, accepted_event, append);
             } else {
                 self.finish_message_acceptance(
                     pending,
@@ -2552,7 +2549,7 @@ impl Harness {
         if event.message_agent_target().is_some() {
             // ast-grep-ignore: debug-assert-expression-must-not-mutate
             debug_assert!(persist, "canonical message facts must be durable");
-            self.commit_message_fact_with_recorded_at(
+            let _ = self.commit_message_fact_with_recorded_at(
                 source,
                 event,
                 peer_context.received_at.unwrap_or_else(Instant::now),

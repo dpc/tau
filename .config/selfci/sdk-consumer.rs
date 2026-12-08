@@ -79,7 +79,9 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 15));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 16));
+    assert!(decoded.supports_directed_message_facts());
+    assert!(!tau_proto::ProtocolVersion::new(29, 15).supports_directed_message_facts());
     assert!(decoded.supports_native_reconciliation());
     assert!(!tau_proto::ProtocolVersion::new(29, 14).supports_native_reconciliation());
     assert!(decoded.supports_private_action_results());
@@ -409,6 +411,7 @@ fn packaged_sdk_exposes_canonical_message_acceptance() {
         },
     ] {
         let result = HarnessOutputMessage::MessageAcceptanceResult(MessageAcceptanceResult {
+            witness: None,
             request_id: "attempt".into(),
             outcome,
         });

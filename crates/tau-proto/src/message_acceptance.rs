@@ -40,6 +40,9 @@ pub enum MessageAcceptanceMode {
 /// Directed reply to the exact requesting connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageAcceptanceResult {
+    /// Original live base, when issued on a negotiated pinned acceptance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness: Option<Box<crate::channel_route::NativeBaseWitness>>,
     /// Original attempt correlation; callers retain the corresponding request.
     pub request_id: String,
     /// Ordinary semantic acceptance, definite refusal, or uncertain completion.

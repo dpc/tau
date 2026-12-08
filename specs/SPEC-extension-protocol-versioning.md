@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.16 adds live base receipts and directed native fact publication.
+Both peers require negotiated support for these operations. Pinned
+acceptance replies on older revisions omit the optional witness. Cold replay
+restores the facts. It does not restore authority to publish a mutation or
+confirm another outbound effect.
+
 Protocol 29.15 adds directed native-create reconciliation and a correlation
 for pinned acceptance. Both sides check the negotiated revision before using
 either. Earlier journals lack the optional canonical source binding. Reading

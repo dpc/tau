@@ -67,6 +67,7 @@ fn message_acceptance_wire_roundtrip_and_legacy_marker_default() {
     ] {
         let result =
             crate::HarnessOutputMessage::MessageAcceptanceResult(MessageAcceptanceResult {
+                witness: None,
                 request_id: "attempt".to_owned(),
                 outcome,
             });

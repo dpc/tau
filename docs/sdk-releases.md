@@ -1,6 +1,11 @@
 # Extension SDK releases
 
-In source, client and proto 0.59.0 and skills 0.16.0 support protocol 29.15.
+In source, client and proto 0.60.0 and skills 0.17.0 support protocol 29.16.
+Set `witness: None` in existing `MessageAcceptanceResult` literals. If your
+bridge supports directed mutations, keep the live receipt with the original
+native registration. See [channel routing](channel-routing.md).
+
+Client and proto 0.59.0 and skills 0.16.0 support protocol 29.15.
 Add `native_binding: None` to `MessageDelivered` literals and
 `reconciliation: None` to existing `PinnedMessageAcceptance` literals. Bridges
 that opt in use `Reconcile` before submitting a pinned report.

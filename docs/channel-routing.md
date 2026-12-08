@@ -2,8 +2,9 @@
 
 Protocol 29.13 adds routing for fresh input. Protocol 29.14 adds opt-in
 outbound native operations. With protocol 29.15, bridges can opt in to
-reconcile native creates.
-Mutation publication, peer consent, and ACP handoff remain separate stages.
+reconcile native creates. Protocol 29.16 adds directed native mutations and
+`Sent` facts for confirmed text-only sends. Peer consent and ACP handoff remain
+separate stages.
 
 ## Agreed locator conventions
 
@@ -122,6 +123,35 @@ uncertainty. Issue ordinary sent facts only when you have native evidence, and
 attribute them to the worker.
 
 ## Adapter rollout boundaries
+
+### Native mutations
+
+Keep the optional `MessageAcceptanceResult.witness` with the native registration
+and frozen conversation that admitted the create. Install the witness only
+while that owner is live. A duplicate result can return the same outstanding
+receipt; a canonical echo or retained lookup cannot create one. When you retire
+native ownership, drop the local receipt and send `RetireBase`. Each connection
+has limited receipt capacity, so a successful base publication can omit the
+witness.
+
+To report an edit, deletion, move, or reaction, first verify the actor, native
+queue generation, source visibility, and conversation. Send `PublishMutation`
+with the original witness. Clearing or reassigning the route leaves the
+recipient unchanged. After interception, the host rechecks the original
+endpoints and base at commit. `Published` identifies the fact the host appended.
+With `Unknown` or a lost reply, you cannot tell whether the host appended the
+fact. Do not reroute the mutation, fall back to an ordinary report, or retry
+blindly.
+
+Once you confirm an admitted text-only native send, you can publish its `Sent`
+fact before `Finish`. Call `PublishSent` with the admitted attempt and the
+native message's stable ID. Interception can delay publication, so wait until
+`PublishSent` returns a result or times out before calling `Finish`. `Finish(Confirmed)` settles the tool call separately.
+If you receive a `Sent` witness, use it only for reactions. A grouped upload
+without a native message ID produces no base. Recovery, reconnection, or
+replacement of either endpoint never reissues live ownership.
+
+### Enabling routes
 
 When the committed canonical main is loaded and eligible, an assignment
 delegates its whole current capability on that resource. The worker needs

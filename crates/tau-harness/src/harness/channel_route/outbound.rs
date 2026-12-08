@@ -22,12 +22,24 @@ struct Grant {
 
 #[derive(Clone)]
 pub(super) struct Attempt {
+    /// Original configured bridge, not just its transport address.
+    instance: tau_proto::ExtensionInstanceId,
+    /// Only an admitted text message can produce one directed sent fact.
+    confirmation: Confirmation,
     pub(super) source: ConnectionId,
     pub(super) call: ToolCallId,
     handle: ObservationId,
     operation: String,
     grant: Grant,
     visible: ToolName,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Confirmation {
+    Unsupported,
+    BeforeAdmission,
+    Admitted,
+    Submitted,
 }
 
 impl Harness {
@@ -189,6 +201,11 @@ impl Harness {
             .get(&id)
             .filter(|a| {
                 &a.source == source
+                    && self
+                        .extensions
+                        .entries
+                        .get(source)
+                        .is_some_and(|entry| entry.instance_id == a.instance)
                     && self.tool_routing.tool_runtime.tool_agents.get(&a.call)
                         == Some(&a.grant.actor.member.agent)
                     && self
@@ -236,7 +253,53 @@ impl Harness {
         {
             return Err("outbound authority changed");
         }
+        if let Some(attempt) = self.extensions.channel_routes.attempts.get_mut(&id)
+            && attempt.confirmation == Confirmation::BeforeAdmission
+        {
+            attempt.confirmation = Confirmation::Admitted;
+        }
         Ok(ChannelRouteOutcome::Updated)
+    }
+
+    /// Consume one admitted confirmation, without authorizing any new effect.
+    pub(super) fn take_sent_basis(
+        &mut self,
+        source: &ConnectionId,
+        id: ObservationId,
+        actor: &tau_proto::MessageAgentTarget,
+    ) -> Option<DirectedBasis> {
+        let attempt = self.tracked_attempt(source, id)?;
+        if attempt.confirmation != Confirmation::Admitted
+            || attempt.grant.actor.member.agent.as_str() != actor.as_str()
+        {
+            return None;
+        }
+        self.extensions
+            .channel_routes
+            .attempts
+            .get_mut(&id)?
+            .confirmation = Confirmation::Submitted;
+        Some(DirectedBasis::Sent {
+            attempt: id,
+            actor: attempt.grant.actor,
+            authority: attempt.grant.authority,
+        })
+    }
+
+    /// Recheck attribution, not today's permission to send another message.
+    pub(super) fn submitted_sent_is_current(
+        &self,
+        source: &ConnectionId,
+        id: ObservationId,
+        actor: &RouteEndpoint,
+        authority: &RouteEndpoint,
+    ) -> bool {
+        self.tracked_attempt(source, id).is_some_and(|a| {
+            a.confirmation == Confirmation::Submitted
+                && &a.grant.actor == actor
+                && &a.grant.authority == authority
+        }) && self.route_endpoint(&actor.member.agent).as_ref() == Some(actor)
+            && self.route_endpoint(&authority.member.agent).as_ref() == Some(authority)
     }
 
     fn finish_outbound(

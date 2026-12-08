@@ -117,6 +117,20 @@ impl Harness {
         }
         let attempt = ObservationId::random();
         let pending = Attempt {
+            instance: self
+                .extensions
+                .entries
+                .get(source)
+                .ok_or("native bridge unavailable")?
+                .instance_id,
+            confirmation: if action.name == "message"
+                && args.attachments.is_empty()
+                && args.message.as_ref().is_some_and(|s| !s.is_empty())
+            {
+                Confirmation::BeforeAdmission
+            } else {
+                Confirmation::Unsupported
+            },
             source: source.clone(),
             call: call.id.clone(),
             handle: *handle,

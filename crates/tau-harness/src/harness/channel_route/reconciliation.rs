@@ -260,6 +260,52 @@ impl Harness {
         result
     }
 
+    /// Freeze the original receiving authority before the live selection is
+    /// consumed.
+    pub(in crate::harness) fn native_selection_authority(
+        &self,
+        key: &Key,
+        pin: &ReconciliationPin,
+    ) -> Option<RouteEndpoint> {
+        let ReconciliationPin::Selected { selection } = pin else {
+            return None;
+        };
+        let original = self
+            .extensions
+            .channel_routes
+            .evidence
+            .publishers
+            .get(&key.0)?
+            .live
+            .get(&key.1)?;
+        (original.selection == *selection).then(|| {
+            original
+                .delegation
+                .as_ref()
+                .map_or(&original.endpoint, |d| &d.issuer)
+                .clone()
+        })
+    }
+
+    /// Verify the exact folded create remains unambiguous at the publication
+    /// cut.
+    pub(super) fn original_delivery(
+        &self,
+        publisher: &MessagePublisherId,
+        id: &MessageFactId,
+        member: &RouteMember,
+    ) -> Option<ObservationId> {
+        let evidence = &self.extensions.channel_routes.evidence;
+        if !evidence.restored || evidence.omitted_legacy.contains(publisher) {
+            return None;
+        }
+        let Candidate::Bound(obs, b) = evidence.publishers.get(publisher)?.retained.get(id)? else {
+            return None;
+        };
+        (&b.member == member && b.session == self.session_runtime.current_session_id)
+            .then_some(*obs)
+    }
+
     /// Resolve the private pin on its original recipient before publication.
     pub(in crate::harness) fn pinned_native_binding(
         &self,

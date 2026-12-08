@@ -148,6 +148,37 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
     let check = || OutboundRequest::Admit {
         attempt: work.attempt,
     };
+    let confirmed =
+        invoke(&mut h, &sink, &worker, "message", msg(&address)).expect("second native send");
+    let sent = |actor: &AgentId| ChannelRouteOperation::PublishSent {
+        attempt: confirmed.attempt,
+        report: Box::new(tau_proto::MessageSent::new(
+            tau_proto::RawMessagePublisherId::new("bridge"),
+            tau_proto::MessageAgentTarget::new(actor.as_str()),
+            tau_proto::MessageFactId::new("native-post"),
+            None,
+            None,
+            "confirmed post",
+        )),
+    };
+    assert_eq!(
+        rpc(&mut h, &sink, sent(&worker)),
+        ChannelRouteOutcome::Unknown
+    );
+    assert_eq!(
+        out(
+            &mut h,
+            &sink,
+            OutboundRequest::Admit {
+                attempt: confirmed.attempt
+            }
+        ),
+        ChannelRouteOutcome::Updated
+    );
+    assert_eq!(
+        rpc(&mut h, &sink, sent(&main)),
+        ChannelRouteOutcome::Unknown
+    );
     assert_eq!(out(&mut h, &sink, check()), ChannelRouteOutcome::Updated);
     let admit_subject = |path: &[&str]| OutboundRequest::AdmitSubject {
         attempt: work.attempt,
@@ -218,6 +249,72 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         attempt: work.attempt,
         receipt: OutboundReceipt::Unknown("native response lost".into()),
     };
+    // Already-admitted native output remains attributable after clear and
+    // reassignment. The fact is separate from the tool terminal.
+    let ChannelRouteOutcome::Published {
+        observation,
+        witness: Some(base),
+    } = rpc(&mut h, &sink, sent(&worker))
+    else {
+        panic!("confirmed sent")
+    };
+    assert_eq!(base.kind, NativeBaseKind::Sent);
+    assert_eq!(base.observation, observation);
+    assert_eq!(base.endpoint, confirmed.actor);
+    assert_eq!(
+        rpc(&mut h, &sink, sent(&worker)),
+        ChannelRouteOutcome::Unknown
+    );
+    assert_eq!(
+        out(
+            &mut h,
+            &sink,
+            OutboundRequest::Finish {
+                attempt: confirmed.attempt,
+                receipt: OutboundReceipt::Confirmed(json!({"id":"native-post"}))
+            }
+        ),
+        ChannelRouteOutcome::Updated
+    );
+    let mut reaction = tau_proto::MessageReactionAdded::new(
+        tau_proto::RawMessagePublisherId::new("bridge"),
+        tau_proto::MessageAgentTarget::new(worker.as_str()),
+        tau_proto::MessageFactRef {
+            publisher_extension_id: tau_proto::RawMessagePublisherId::new("bridge"),
+            message_id: base.message_id.clone(),
+        },
+        None,
+        None,
+        "+1",
+    );
+    reaction.delivery_delay = Some(Duration::MAX);
+    assert!(matches!(
+        rpc(
+            &mut h,
+            &sink,
+            ChannelRouteOperation::PublishMutation {
+                base: base.clone(),
+                report: Box::new(NativeMutation::ReactionAdded(reaction))
+            }
+        ),
+        ChannelRouteOutcome::Published { witness: None, .. }
+    ));
+    assert!(matches!(
+        rpc(&mut h, &sink, super::facts::edit(&base, "not a reaction")),
+        ChannelRouteOutcome::Rejected { .. }
+    ));
+    for (agent, count) in [(&worker, 1), (&main, 0)] {
+        let records = h
+            .session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(agent.as_str())
+            .expect("recipient journal");
+        assert_eq!(records.iter().filter(|r| matches!(&r.event,Event::MessageSent(m) if m.message_id == base.message_id && r.observation_id == observation)).count(),count);
+        assert_eq!(records.iter().filter(|r| matches!(&r.event,Event::MessageReactionAdded(m) if m.target.message_id == base.message_id)).count(),count);
+        assert!(!records.iter().any(
+            |r| matches!(&r.event,Event::MessageDelivered(m) if m.message_id == base.message_id)
+        ));
+    }
     assert_eq!(out(&mut h, &sink, finish()), ChannelRouteOutcome::Updated);
     assert!(matches!(
         out(&mut h, &sink, finish()),
