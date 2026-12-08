@@ -17,6 +17,38 @@ tau agent cache AGENT --view geometry --format jsonl --index ./cache.private-ind
 tau session cache SESSION --format jsonl
 ```
 
+## Investigate a live warning
+
+For a live lookup, copy the exact `cache-miss:SESSION:PROMPT` key from the
+warning and search the source harness log. The warning names the source as
+`&SESSION/@AGENT`. With default logging, the source daemon logs each severe miss
+for durable work, including repeats the UI suppresses. For ephemeral agents and
+sessions, the daemon sends live warnings without writing an incident record.
+
+Search all session logs for `severe_cache_miss`, search one log for the exact
+key, or inspect the prompt with `tau agent cache`:
+
+```sh
+sessions="${XDG_STATE_HOME:-$HOME/.local/state}/tau/sessions"
+rg -F severe_cache_miss "$sessions" -g tau-harness.log
+rg -F 'cache-miss:SESSION:PROMPT' "$sessions/SESSION/logs/tau-harness.log"
+tau agent cache AGENT --prompt PROMPT --format jsonl
+```
+
+Use the file lookups for durable interactive sessions launched from the CLI.
+If you configured a different sessions directory, use that path. A foreground
+`tau serve` writes the same marker to stderr. Search the captured stderr or
+service journal. If the launcher discarded stderr, use `tau agent cache` to
+inspect the durable prompt.
+Check the log for
+previous and current input, estimated reusable input, and actual cache reads.
+Omit `--prompt PROMPT` to compare responses. Treat the estimate from the
+previous chained response as a reference point, not proof of what caused the
+miss.
+Live notifications reach open UIs under the same private runtime root.
+
+## Interpreting offline evidence
+
 This is the first, deliberately limited delivery of cache diagnostics. Summary
 reports canonical response counts and evidence gaps. JSONL exposes response-local
 normalized usage, independently recorded eligible ceilings, historical cost

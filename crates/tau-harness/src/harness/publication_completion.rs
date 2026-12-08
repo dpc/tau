@@ -3272,6 +3272,7 @@ impl Harness {
         received_at: Option<Instant>,
         tool_cancellation_expiry: bool,
     ) {
+        self.observe_live_ui_alert(event);
         if let Event::ProviderResponseFinished(response) = event {
             // Completion reducers may synchronously prepare a continuation
             // before the terminal publisher returns to its normal cleanup.

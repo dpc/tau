@@ -4,6 +4,8 @@ use super::*;
 
 /// Runtime I/O state with deliberate field order for shutdown and drop.
 pub(crate) struct RuntimeIoState {
+    /// Lazy, live-only operator alert fanout for a registered session.
+    pub(crate) ui_alerts: Option<crate::ui_alert::UiAlertPublisher>,
     /// Lazy bounded worker for the independent shared blob storage domain.
     pub(crate) blobs: Option<crate::blob_worker::BlobWorker>,
     /// Sender side of the central harness event channel.

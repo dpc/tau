@@ -468,6 +468,20 @@ pub fn root_runtime_dir() -> PathBuf {
     runtime_root_selection().0
 }
 
+/// Keep UI alert sockets inside the runtime tree masked from extensions
+/// whose runtime socket access is hidden.
+pub(crate) fn ui_alerts_dir() -> PathBuf {
+    harnesses_dir().join("ui-alerts")
+}
+
+/// Validate the shared private namespace before registering a live UI.
+pub(crate) fn prepare_ui_alert_dir() -> io::Result<PathBuf> {
+    prepare_harnesses_dir()?;
+    let directory = ui_alerts_dir();
+    ensure_private_runtime_dir(&directory, false)?;
+    Ok(directory)
+}
+
 /// Returns the runtime root and whether the caller named that directory itself
 /// rather than asking Tau to reserve its usual private child directory.
 fn runtime_root_selection() -> (PathBuf, bool) {

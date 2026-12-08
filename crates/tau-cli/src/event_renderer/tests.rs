@@ -134,6 +134,7 @@ fn response_trailer_waits_for_authoritative_terminal() {
 /// the UI also receives replay history.
 #[test]
 fn request_attention_visible_across_focus_only_on_live_delivery() {
+    use tau_harness::ui_alert::{UiAlert, UiAlertKind};
     let (_term, handle, vt) = crate::tests::setup(80, 24);
     let mut renderer = EventRenderer::new(
         handle.clone(),
@@ -153,8 +154,34 @@ fn request_attention_visible_across_focus_only_on_live_delivery() {
         RendererDeliveryId::new(1),
     );
     renderer.handle(&request);
+    let local = "session".parse().expect("local session");
+    let attention = |session| UiAlert {
+        session,
+        agent: agent_id("worker"),
+        kind: UiAlertKind::Attention,
+    };
+    renderer.show_live_ui_alert(&local, attention(local.clone()));
+    renderer.show_live_ui_alert(&local, attention("other".parse().expect("foreign session")));
+    renderer.show_live_ui_alert(
+        &local,
+        UiAlert {
+            session: "other".parse().expect("foreign session"),
+            agent: agent_id("worker"),
+            kind: UiAlertKind::CacheMiss {
+                prompt: "ap-worker-7".parse().expect("cache prompt"),
+                reusable: 22528,
+                cached: 3968,
+            },
+        },
+    );
     handle.redraw_sync();
     let output = vt.screen_text(80).join("\n");
+    assert!(
+        output.contains("&other/@worker requests your attention."),
+        "{output}"
+    );
+    assert!(!output.contains("&session/@worker"), "{output}");
+    assert!(output.contains("cache-miss:other:ap-worker-7"), "{output}");
     assert_eq!(
         output
             .matches("worker requests your attention: Pick the target.")

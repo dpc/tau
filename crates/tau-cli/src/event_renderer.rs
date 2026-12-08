@@ -9955,6 +9955,7 @@ mod effort_completion;
 mod finished_response_projection;
 mod inner_turns;
 mod interactive_shell;
+mod live_ui_alert;
 mod native_tool_activity;
 mod prepared_renderer_event;
 mod presentation_facts;

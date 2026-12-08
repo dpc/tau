@@ -402,6 +402,162 @@ fn canceled_prompt_still_accepts_owned_cache_diagnostic() {
     );
 }
 
+/// Registered UIs see headless alerts from the same runtime, but repeated
+/// misses remain searchable only in the source log during the agent's cooldown.
+#[test]
+fn severe_cache_miss_reaches_live_uis_and_records_every_incident() {
+    use std::fs::File;
+
+    use crate::ui_alert::{UiAlertKind, UiAlertListener, cache_miss_id};
+
+    let temp = TempDir::new().expect("temp dir");
+    crate::runtime_dir::with_runtime_dir(Some(temp.path()), || {
+        let listeners = [
+            UiAlertListener::bind().expect("first UI"),
+            UiAlertListener::bind().expect("second UI"),
+        ];
+        assert!(crate::runtime_dir::ui_alerts_dir().starts_with(
+            crate::runtime_dir::prepare_harnesses_dir().expect("masked runtime socket root")
+        ));
+        let mut harness = quiet_provider_harness(temp.path()).expect("harness");
+        harness.session_runtime.exact_socket_session_required = true;
+        connect_ready_configured_extension(
+            &mut harness,
+            "provider",
+            "provider",
+            tau_proto::ClientKind::Provider,
+        );
+        let cid = ensure_test_user_agent(&mut harness);
+        let session = harness.session_runtime.current_session_id.clone();
+        let agent = harness.agent_runtime.agent_registry.agents[&cid]
+            .identity
+            .agent_id
+            .clone()
+            .expect("source identity");
+        let log_path = crate::extension::harness_log_path(temp.path(), session.as_str());
+        let ephemeral_cid = harness
+            .try_create_preview_agent(&harness.config.selected_role.clone())
+            .expect("ephemeral agent");
+        let ephemeral_agent = harness.agent_runtime.agent_registry.agents[&ephemeral_cid]
+            .identity
+            .agent_id
+            .clone()
+            .expect("ephemeral identity");
+        std::fs::create_dir_all(log_path.parent().expect("session logs"))
+            .expect("create session logs");
+        let file = File::create(&log_path).expect("create harness log");
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(file)
+            .without_time()
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            for (cid, prompt, reusable, cached) in [
+                (&cid, "small", 8192, 0),
+                (&cid, "healthy", 65536, 35000),
+                (&cid, "first", 22528, 3968),
+                (&cid, "repeat", 100352, 40000),
+                (&ephemeral_cid, "ephemeral", 22528, 3968),
+            ] {
+                let id = tau_proto::AgentPromptId::parse(prompt).expect("prompt id");
+                harness
+                    .prompt_coordination
+                    .prompt_runtime
+                    .agents
+                    .insert(id.clone(), cid.clone());
+                harness
+                    .provider_runtime
+                    .pending_prompts
+                    .insert(id.clone(), crate::test_connection_id("provider"));
+                harness
+                    .handle_extension_event_inner(
+                        &crate::test_connection_id("provider"),
+                        Event::ProviderCacheMissDiagnosticReported(
+                            tau_proto::ProviderCacheMissDiagnostic {
+                                agent_prompt_id: id,
+                                model: "provider/model".into(),
+                                originator: tau_proto::PromptOriginator::User,
+                                tool_choice: Default::default(),
+                                ws_pool_delta: None,
+                                input_tokens: reusable + 512,
+                                cached_tokens: cached,
+                                previous_input_tokens: reusable,
+                                cacheable_input_tokens: reusable,
+                                corrected_cache_efficiency: cached as f32 / reusable as f32,
+                            },
+                        ),
+                    )
+                    .expect("submit report");
+            }
+            harness.publish_event(
+                Some(crate::harness::harness_connection_id()),
+                Event::AgentAttentionRequested(tau_proto::AgentAttentionRequested {
+                    session_id: session.clone(),
+                    agent_id: agent.clone(),
+                    reason: "PRIVATE_REASON".into(),
+                }),
+            );
+        });
+        let log = std::fs::read_to_string(log_path).expect("read harness log");
+        assert_eq!(
+            log.lines()
+                .filter(|line| line.contains("severe_cache_miss"))
+                .count(),
+            2,
+            "{log}"
+        );
+        for listener in listeners {
+            let mut incidents = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(
+                    Instant::now() < deadline,
+                    "missing alert; saw {incidents:?}"
+                );
+                let Some(alert) = listener.try_recv() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                assert_eq!(alert.session, session);
+                assert!(
+                    !serde_json::to_string(&alert)
+                        .expect("encode alert")
+                        .contains("PRIVATE_REASON")
+                );
+                match alert.kind {
+                    UiAlertKind::Attention => {
+                        assert_eq!(alert.agent, agent);
+                        break;
+                    }
+                    UiAlertKind::CacheMiss {
+                        prompt,
+                        reusable,
+                        cached,
+                    } => {
+                        assert_eq!((reusable, cached), (22528, 3968));
+                        let id = cache_miss_id(&session, &prompt);
+                        let ephemeral = prompt.as_str() == "ephemeral";
+                        assert_eq!(
+                            alert.agent,
+                            if ephemeral { &ephemeral_agent } else { &agent }.clone()
+                        );
+                        assert_eq!(
+                            log.lines().any(
+                                |line| line.contains("severe_cache_miss") && line.contains(&id)
+                            ),
+                            !ephemeral,
+                            "{log}"
+                        );
+                        incidents.push(prompt.to_string());
+                    }
+                }
+            }
+            assert_eq!(incidents, ["first", "ephemeral"]);
+        }
+        assert!(log.contains(&format!("cache-miss:{session}:repeat")));
+    });
+}
+
 /// Canceled terminals must be discarded before the aggregate projection clones
 /// or concatenates potentially large provider output.
 #[test]

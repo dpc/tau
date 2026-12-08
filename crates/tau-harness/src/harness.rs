@@ -3,6 +3,7 @@
 //! tools, and clients.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+mod live_ui_alert;
 use std::fs::OpenOptions;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};

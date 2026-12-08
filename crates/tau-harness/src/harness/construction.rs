@@ -450,6 +450,7 @@ impl Harness {
         );
         let mut harness = Self::from_base_parts(HarnessBaseParts {
             runtime_io: RuntimeIoState {
+                ui_alerts: None,
                 blobs: None,
                 tx,
                 rx,
@@ -1178,6 +1179,7 @@ impl Harness {
             .collect();
         Ok(Self::from_base_parts(HarnessBaseParts {
             runtime_io: RuntimeIoState {
+                ui_alerts: None,
                 blobs: None,
                 tx,
                 rx,

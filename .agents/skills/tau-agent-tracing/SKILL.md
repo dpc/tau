@@ -10,6 +10,10 @@ advertise: true
 
 # Trace Tau agent execution
 
+For a severe cache miss warning, search the source harness log for the exact
+`cache-miss:SESSION:PROMPT` ID. Search for `severe_cache_miss` to find all logged
+incidents. See `docs/agent-cache.md` for log locations and durable prompt lookup.
+
 Start content-free and include the workflow when relevant:
 
 ```sh

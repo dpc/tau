@@ -51,6 +51,7 @@ use session_completion::SessionCompletion;
 use tau_cli_term::RendererDeliveryId;
 use tau_config::settings::{CliBindingAction, HarnessConfigSource};
 use tau_harness::SessionLaunchStatus;
+use tau_harness::ui_alert::UiAlertListener;
 use tau_proto::{
     CborValue, Event, HarnessInputMessage, HarnessOutputMessage, PeerInputReader, PeerOutputWriter,
     SessionId, UiFocusChanged, UiPromptDraft, UiPromptSubmitted, UnixMicros,
@@ -111,10 +112,12 @@ impl UiIoTracker {
         self.inner.recv_timeout()
     }
 
-    fn sample_if_due(&mut self, renderer: &mut EventRenderer) {
+    fn sample_if_due(&mut self, renderer: &mut EventRenderer) -> bool {
         if let Some(stats) = self.inner.sample_if_due() {
             handle_ui_io_sample(stats, renderer);
+            return true;
         }
+        false
     }
 
     fn sample_now(&mut self, renderer: &mut EventRenderer) {
@@ -1602,6 +1605,12 @@ fn run_chat_session(
     let renderer_ui_io_meter = ui_io_meter.clone();
     let renderer_thread = spawn_renderer_thread(
         renderer,
+        session_id.clone(),
+        UiAlertListener::bind()
+            .inspect_err(|error| {
+                tracing::warn!(%error, "could not register live cross-session UI warnings");
+            })
+            .ok(),
         completion_data.clone(),
         handle.clone(),
         renderer_ui_io_meter,
@@ -1789,6 +1798,8 @@ where
 #[allow(clippy::too_many_arguments)]
 fn spawn_renderer_thread(
     renderer: EventRenderer,
+    local_session: tau_proto::SessionId,
+    ui_alerts: Option<UiAlertListener>,
     completion_data: tau_cli_term::CompletionData,
     completion_handle: tau_cli_term::TermHandle,
     renderer_ui_io_meter: UiIoMeter,
@@ -1820,7 +1831,7 @@ fn spawn_renderer_thread(
         );
         loop {
             let cmd = scheduler.recv_timeout(ui_io_tracker.recv_timeout());
-            match cmd {
+            let sampled = match cmd {
                 Ok(cmd) => {
                     match cmd {
                         RendererCmd::Remote {
@@ -2052,12 +2063,20 @@ fn spawn_renderer_thread(
                             Err(error) => renderer.show_attach_roster_error(&error),
                         },
                     }
-                    ui_io_tracker.sample_if_due(&mut renderer);
+                    ui_io_tracker.sample_if_due(&mut renderer)
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     ui_io_tracker.sample_now(&mut renderer);
+                    true
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            // Reuse the UI's one-second idle wake; draining a bounded batch
+            // leaves room for input and ordinary transcript rendering.
+            if sampled && let Some(listener) = &ui_alerts {
+                for alert in std::iter::from_fn(|| listener.try_recv()).take(32) {
+                    renderer.show_live_ui_alert(&local_session, alert);
+                }
             }
             // Busy streams must not starve acceptance deadlines.
             for diagnostic in shell_client
