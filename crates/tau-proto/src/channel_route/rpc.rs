@@ -1,0 +1,124 @@
+//! Directed route operations for configured bridges. No operation sends user
+//! content.
+use serde::{Deserialize, Serialize};
+
+use super::{NativeScope, RouteLocator, RouteMember};
+use crate::{AgentId, ObservationId, SessionId};
+
+/// Bridge-authenticated binding used for discovery and fresh native admission.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RouteResource {
+    /// Printable selector; namespace must equal the configured bridge's name.
+    pub locator: RouteLocator,
+    /// Verified installation and native resource, independent of the selector.
+    pub scope: NativeScope,
+    /// Actual ordinary receiver selected under existing native policy.
+    pub ordinary: AgentId,
+}
+
+/// One directed bridge request, admitted under the current session and
+/// connection.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ChannelRouteRequest {
+    /// Live request correlation, 1 to 128 bytes.
+    pub request_id: String,
+    /// Exact attached session.
+    pub session_id: SessionId,
+    /// Requested operation. Replies go only to the requesting connection.
+    pub operation: ChannelRouteOperation,
+}
+
+/// Opt-in private operations performed by an authenticated bridge after Ready.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChannelRouteOperation {
+    /// Advertise a resource currently controlled by the canonical session main.
+    Advertise {
+        /// Verified binding.
+        resource: RouteResource,
+    },
+    /// Remove discovery for this exact binding; never clear durable policy.
+    Withdraw {
+        /// Previously advertised binding; stale withdrawal cannot remove a
+        /// replacement.
+        resource: RouteResource,
+    },
+    /// Select a recipient for newly admitted input; this is not an acceptance
+    /// or retry lookup.
+    SelectFresh {
+        /// Current binding revalidated by the native adapter.
+        resource: RouteResource,
+    },
+}
+
+/// Exact recipient snapshot; the generation belongs to the currently loaded
+/// worker.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RouteEndpoint {
+    /// Unique to one harness session binding; run-local generation numbers
+    /// cannot cross restarts.
+    pub binding: ObservationId,
+    /// Durable agent and journal identity.
+    pub member: RouteMember,
+    /// Current process-local loaded agent generation.
+    pub loaded_generation: u64,
+}
+
+/// A selection has no send authority by itself and must never be replayed.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ChannelRouteOutcome {
+    /// Advertisement or withdrawal completed.
+    Updated,
+    /// No matched assignment: ordinary native semantics apply.
+    Ordinary {
+        /// Current bridge connection fencing a subsequent pinned acceptance.
+        connection: crate::ConnectionId,
+        /// Exact ordinary receiver.
+        endpoint: RouteEndpoint,
+    },
+    /// Most-specific policy selected an exact live target.
+    Assigned {
+        /// Current bridge connection fencing a subsequent pinned acceptance.
+        connection: crate::ConnectionId,
+        /// Main whose native capability is delegated.
+        issuer: RouteEndpoint,
+        /// Exact selected target.
+        target: RouteEndpoint,
+        /// Exact policy generation; not a bearer grant.
+        generation: ObservationId,
+    },
+    /// A matching assignment is inactive. Never fall back to the ordinary
+    /// receiver.
+    Inactive,
+    /// Selection could not establish authoritative state; preserve native retry
+    /// behavior.
+    Unknown,
+    /// Operation was refused without changing policy.
+    Rejected {
+        /// Content-free reason.
+        reason: String,
+    },
+}
+
+/// Directed result for one bridge RPC, not a journal or message fact.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ChannelRouteResult {
+    /// Correlation from the request.
+    pub request_id: String,
+    /// Selected recipient or control outcome.
+    pub outcome: ChannelRouteOutcome,
+}
+
+/// Submit to the recipient selected at native admission, without looking up the
+/// route again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PinnedMessageAcceptance {
+    /// Correlated acceptance under the existing duplicate and publication
+    /// semantics.
+    pub request: crate::MessageAcceptanceRequest,
+    /// Exact loaded recipient from the original selection.
+    pub endpoint: RouteEndpoint,
+    /// Live bridge connection on which the selection was made.
+    pub connection: crate::ConnectionId,
+}

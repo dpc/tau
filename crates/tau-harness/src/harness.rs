@@ -1706,6 +1706,7 @@ mod agent_watch;
 mod agent_watch_provider_deliveries;
 mod blob_requests;
 mod bridge_receiver;
+mod channel_route;
 mod cli_messaging;
 mod compaction_effectiveness;
 mod compaction_image_admission;
@@ -3584,6 +3585,7 @@ impl Harness {
             }
             HarnessInputMessage::PrivateActionResult(_)
             | HarnessInputMessage::SkillReadReply(_)
+            | HarnessInputMessage::PinnedMessageAcceptance(_)
             | HarnessInputMessage::MessageAcceptanceRequest(_)
             | HarnessInputMessage::MessagePendingRequest(_) => {
                 // Only configured extensions possess MessageBridge authority.
@@ -3687,6 +3689,7 @@ impl Harness {
             | HarnessInputMessage::Ready(_)
             | HarnessInputMessage::ProviderDebugCapture(_)
             | HarnessInputMessage::ExtensionDataRequest(_)
+            | HarnessInputMessage::ChannelRouteRequest(_)
             | HarnessInputMessage::BridgeReceiverRequest(_) => {
                 Ok(ClientMessageDisposition::Continue)
             }

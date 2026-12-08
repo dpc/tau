@@ -83,6 +83,15 @@ impl NativeScope {
         })
     }
 
+    /// Compare two native lineages *within the same authenticated bridge*. The
+    /// caller must establish configured instance and, for live resources,
+    /// connection equality.
+    pub fn covers_in_same_bridge(&self, other: &Self) -> bool {
+        self.installation == other.installation
+            && self.lifetime == other.lifetime
+            && other.lineage.starts_with(&self.lineage)
+    }
+
     /// Number of whole resources in the lineage, for most-specific selection.
     pub fn depth(&self) -> usize {
         self.lineage.len()
@@ -132,9 +141,7 @@ impl ScopedResource {
     pub fn covers(&self, resource: &Self) -> bool {
         self.instance == resource.instance
             && self.connection == resource.connection
-            && self.native.installation == resource.native.installation
-            && self.native.lifetime == resource.native.lifetime
-            && resource.native.lineage.starts_with(&self.native.lineage)
+            && self.native.covers_in_same_bridge(&resource.native)
     }
 
     /// Borrow the authenticated native scope and its specificity.

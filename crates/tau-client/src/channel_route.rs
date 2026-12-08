@@ -1,0 +1,63 @@
+//! Directed, correlated resource discovery and fresh-input routing.
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use tau_proto::channel_route::{ChannelRouteOperation, ChannelRouteRequest};
+use tau_proto::{HarnessInputMessage, ProtocolVersion, SessionId};
+
+use crate::{ClientError, ClientHandle};
+
+/// Attach to a configured message bridge's writer; results arrive in its normal
+/// read loop.
+#[derive(Clone)]
+pub struct ChannelRouteClient {
+    handle: ClientHandle,
+}
+impl ChannelRouteClient {
+    /// Construct a client without activating routing or performing I/O.
+    pub fn new(handle: ClientHandle) -> Self {
+        Self { handle }
+    }
+    /// Enqueue a negotiated request. A timeout or `Unknown` is not a fallback
+    /// to ordinary delivery.
+    pub fn start(
+        &self,
+        session_id: SessionId,
+        operation: ChannelRouteOperation,
+        configured_version: Option<ProtocolVersion>,
+    ) -> Result<String, ClientError> {
+        if !configured_version.is_some_and(ProtocolVersion::supports_channel_routes) {
+            return Err(ClientError::handler(
+                "channel routing requires a negotiated capable harness",
+            ));
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let request_id = format!("route-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+        self.handle
+            .send_detached(HarnessInputMessage::ChannelRouteRequest(Box::new(
+                ChannelRouteRequest {
+                    request_id: request_id.clone(),
+                    session_id,
+                    operation,
+                },
+            )))?;
+        Ok(request_id)
+    }
+    /// Publish a frozen report only to its original selected and loaded
+    /// recipient. Read `MessageAcceptanceResult` on the normal loop. Preserve
+    /// its Unknown/duplicate outcomes.
+    pub fn accept_pinned(
+        &self,
+        request: tau_proto::channel_route::PinnedMessageAcceptance,
+        configured_version: Option<ProtocolVersion>,
+    ) -> Result<(), ClientError> {
+        if !configured_version.is_some_and(ProtocolVersion::supports_channel_routes) {
+            return Err(ClientError::handler(
+                "pinned acceptance requires a negotiated capable harness",
+            ));
+        }
+        self.handle
+            .send_detached(HarnessInputMessage::PinnedMessageAcceptance(Box::new(
+                request,
+            )))
+    }
+}

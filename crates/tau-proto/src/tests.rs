@@ -1817,6 +1817,7 @@ fn representative_events() -> Vec<Event> {
             details: None,
         }),
         Event::MessageDelivered(MessageDelivered {
+            source_locator: None,
             delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,
@@ -2026,6 +2027,20 @@ fn representative_events() -> Vec<Event> {
             session_id: test_session_id("s1"),
             reason: SessionStartReason::Initial,
         }),
+        Event::SessionChannelRouteChanged(Box::new(
+            crate::channel_route::SessionChannelRouteChanged {
+                session_id: test_session_id("s1"),
+                instance: ExtensionName::parse("bridge").expect("instance"),
+                scope: crate::channel_route::NativeScope::new(
+                    vec!["tenant".into()],
+                    vec!["channel".into()],
+                    crate::channel_route::RouteLifetime::Stable,
+                )
+                .expect("scope"),
+                locator: "bridge/infra".parse().expect("locator"),
+                assignment: None,
+            },
+        )),
         Event::SessionAgentLoaded(SessionAgentLoaded {
             main: false,
             agent_initialization_id: AgentInitializationId::parse("test-init")
@@ -3729,6 +3744,7 @@ fn expected_first_party_event_names() -> std::collections::BTreeSet<String> {
         "provider.tool_result",
         "session.agent_loaded",
         "session.agent_unloaded",
+        "session.channel_route_changed",
         "session.replay_complete",
         "session.shutdown",
         "session.started",

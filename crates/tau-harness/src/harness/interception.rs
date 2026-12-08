@@ -1181,6 +1181,7 @@ const MUST_PASS_BY_DEFAULT: &[EventName] = &[
     EventName::SESSION_SHUTDOWN,
     // Durable session membership facts anchor resume state. Dropping one leaves
     // live session state inconsistent with persisted membership.
+    EventName::SESSION_CHANNEL_ROUTE_CHANGED,
     EventName::SESSION_AGENT_LOADED,
     EventName::SESSION_AGENT_UNLOADED,
     // Complete current operational snapshots carry shared navigation authority.
@@ -1386,6 +1387,7 @@ pub(super) fn immutable_protected_fact_was_modified(original: &Event, replacemen
             | Event::ActionError(_)
             | Event::SessionStarted(_)
             | Event::SessionShutdown(_)
+            | Event::SessionChannelRouteChanged(_)
             | Event::SessionAgentLoaded(_)
             | Event::SessionAgentUnloaded(_)
             | Event::AgentStatsUpdated(_)

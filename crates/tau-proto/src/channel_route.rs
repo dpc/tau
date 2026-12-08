@@ -3,10 +3,13 @@
 //! A locator names a resource for discovery. Only a bridge can bind it to an
 //! authenticated installation and native scope. Neither value grants access.
 
+mod assignment;
 mod locator;
+mod rpc;
 mod scope;
-
+pub use assignment::{RouteAssignment, RouteMember, SessionChannelRouteChanged};
 pub use locator::{RouteLocator, RouteSegment};
+pub use rpc::*;
 pub use scope::{NativeScope, RouteLifetime, ScopedResource};
 
 #[cfg(test)]

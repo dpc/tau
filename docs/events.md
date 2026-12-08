@@ -8,6 +8,11 @@ debug JSONL, subscriptions, and continuation consumers. Filesystem durability
 then follows asynchronously in one global FIFO; restart observes the longest
 valid durable prefix.
 
+`session.channel_route_changed` records changes the canonical main makes to
+routing policy for stable native resources. The session projection is
+independent of agent branches. Replay restores assignments without selecting
+recipients or delivering messages. Live resources are connection-local.
+
 ## External-message reports and canonical facts
 
 Delivered reports and facts may include a positive integer `connection_id` for

@@ -547,6 +547,7 @@ pub fn output_message_key(message: &HarnessOutputMessage) -> String {
             "message.unload_session_agent_result".to_owned()
         }
         HarnessOutputMessage::ExtensionDataResult(_) => "message.extension_data_result".to_owned(),
+        HarnessOutputMessage::ChannelRouteResult(_) => "message.channel_route_result".to_owned(),
         HarnessOutputMessage::BridgeReceiverResult(_) => {
             "message.bridge_receiver_result".to_owned()
         }
@@ -603,6 +604,7 @@ pub fn harness_input_message_name(message: &HarnessInputMessage) -> &'static str
         HarnessInputMessage::UiRetryExtensionRequest(_) => "ui_retry_extension_request",
         HarnessInputMessage::ProviderDebugCapture(_) => "provider_debug_capture",
         HarnessInputMessage::ExtensionDataRequest(_) => "extension_data_request",
+        HarnessInputMessage::ChannelRouteRequest(_) => "channel_route_request",
         HarnessInputMessage::BridgeReceiverRequest(_) => "bridge_receiver_request",
         HarnessInputMessage::BlobRequest(_) => "blob_request",
         HarnessInputMessage::SkillReadReply(_) => "skill_read_reply",
@@ -611,6 +613,7 @@ pub fn harness_input_message_name(message: &HarnessInputMessage) -> &'static str
         HarnessInputMessage::ExternalAgentMessageAuth(_) => "external_agent_message_auth",
         HarnessInputMessage::PeerSessionProbe(_) => "peer_session_probe",
         HarnessInputMessage::UiEnsureMainAgent => "ui_ensure_main_agent",
+        HarnessInputMessage::PinnedMessageAcceptance(_) => "pinned_message_acceptance",
         HarnessInputMessage::MessageAcceptanceRequest(_) => "message_acceptance_request",
         HarnessInputMessage::MessagePendingRequest(_) => "message_pending_request",
     }

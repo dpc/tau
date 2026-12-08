@@ -2456,6 +2456,15 @@ impl Harness {
             }
             return;
         }
+        if let Event::SessionChannelRouteChanged(change) = &event {
+            if !self.admit_channel_route_change(change) {
+                return;
+            }
+            let change = change.clone();
+            self.commit_event_inner(source, peer_context, event, persist, sync_head_for, owners);
+            self.finish_channel_route_change(&change, true);
+            return;
+        }
         let passive = match &event {
             Event::AgentPassiveContextAppended(appended) => {
                 if !self.admit_passive_context_commit(appended) {

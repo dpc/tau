@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
+mod channel_route;
 mod message_release;
 mod owner_skill_query;
 mod response_trailer;
@@ -216,6 +217,7 @@ impl InternalToolHandler for BuiltinTools {
             wait_tool_spec(),
             cancel_tool_spec(),
             message_tool_spec(),
+            channel_route::tool_spec(),
             message_release::tool_spec(false),
             message_release::tool_spec(true),
             agent_watch_tool_spec(),
@@ -276,6 +278,7 @@ impl InternalToolHandler for BuiltinTools {
                 | WAIT_TOOL_NAME
                 | CANCEL_TOOL_NAME
                 | MESSAGE_TOOL_NAME
+                | "route"
                 | MESSAGE_RELEASE_TOOL_NAME
                 | MESSAGE_REJECT_TOOL_NAME
                 | AGENT_WATCH_TOOL_NAME
@@ -294,6 +297,7 @@ impl InternalToolHandler for BuiltinTools {
         event: &Event,
     ) -> Result<(), HarnessError> {
         match event {
+            Event::ToolStarted(started) if host.try_handle_channel_route(started) => Ok(()),
             Event::ToolStarted(started) if response_trailer::handles(&started.tool_name) => {
                 response_trailer::handle_started(host, started);
                 Ok(())

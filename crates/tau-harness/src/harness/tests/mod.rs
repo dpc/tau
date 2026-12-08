@@ -216,7 +216,8 @@ impl TestProtocolItem {
             HarnessOutputMessage::BridgeReceiverResult(message) => {
                 Self::Message(TestMessage::BridgeReceiverResult(message))
             }
-            HarnessOutputMessage::MessageAcceptanceResult(_)
+            HarnessOutputMessage::ChannelRouteResult(_)
+            | HarnessOutputMessage::MessageAcceptanceResult(_)
             | HarnessOutputMessage::MessagePendingResult(_) => {
                 panic!("message acceptance tests inspect directed frames")
             }
@@ -3034,6 +3035,7 @@ mod agent_watch_wait;
 mod blobs;
 mod bridge_receiver;
 mod canonical_main_capabilities;
+mod channel_route;
 mod cli_messaging;
 mod compaction_recall;
 mod config_error;

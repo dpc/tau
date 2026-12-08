@@ -1272,6 +1272,11 @@ fn message_projection_charge(event: &Event) -> usize {
         charge = charge.saturating_add(new_vec::<u8>(escaped).saturating_mul(6));
     };
     attribute(publisher);
+    if let Event::MessageDelivered(fact) = event
+        && let Some(locator) = &fact.source_locator
+    {
+        attribute(locator.as_str());
+    }
     if let Event::MessageMoved(fact) = event {
         for (_, label) in fact.labels() {
             attribute(label);

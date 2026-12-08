@@ -1544,7 +1544,9 @@ impl Harness {
                         | HarnessInputMessage::BlobRequest(_)
                         | HarnessInputMessage::SkillReadReply(_)
                         | HarnessInputMessage::PrivateActionResult(_)
+                        | HarnessInputMessage::ChannelRouteRequest(_)
                         | HarnessInputMessage::BridgeReceiverRequest(_)
+                        | HarnessInputMessage::PinnedMessageAcceptance(_)
                         | HarnessInputMessage::MessageAcceptanceRequest(_)
                         | HarnessInputMessage::MessagePendingRequest(_)
                         | HarnessInputMessage::ExtensionDataRequest(_)
@@ -1571,11 +1573,13 @@ impl Harness {
                             ExtensionState::Ready
                         )
                         | (
-                            HarnessInputMessage::BridgeReceiverRequest(_),
+                            HarnessInputMessage::BridgeReceiverRequest(_)
+                                | HarnessInputMessage::ChannelRouteRequest(_),
                             ExtensionState::Ready,
                         )
                         | (
-                            HarnessInputMessage::MessageAcceptanceRequest(_),
+                            HarnessInputMessage::MessageAcceptanceRequest(_)
+                                | HarnessInputMessage::PinnedMessageAcceptance(_),
                             ExtensionState::Ready,
                         )
                         | (
@@ -1851,8 +1855,14 @@ impl Harness {
             HarnessInputMessage::ExtensionDataRequest(request) => {
                 self.handle_extension_data_request(source_id, request, admission);
             }
+            HarnessInputMessage::ChannelRouteRequest(request) => {
+                self.handle_channel_route(source_id, *request, &admission)
+            }
             HarnessInputMessage::BridgeReceiverRequest(request) => {
                 self.handle_bridge_receiver_request(source_id, request, admission);
+            }
+            HarnessInputMessage::PinnedMessageAcceptance(pinned) => {
+                self.handle_pinned_acceptance(source_id, *pinned, admission);
             }
             HarnessInputMessage::MessageAcceptanceRequest(request) => {
                 self.handle_message_acceptance_request(source_id, *request, admission);

@@ -255,7 +255,7 @@ impl Harness {
     }
 
     /// Inspect only loaded runtime and retained immutable creation facts.
-    fn bridge_receiver_candidate(
+    pub(super) fn bridge_receiver_candidate(
         &self,
         id: &AgentId,
         role: Option<&str>,

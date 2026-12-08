@@ -1,5 +1,10 @@
 # Extension SDK releases
 
+Client and proto 0.57.0 and skills 0.14.0 support protocol 29.13. Route clients
+check the live Configure version before resource discovery, fresh selection, or
+pinned acceptance. Delivered-message Rust struct literals must initialize the
+optional `source_locator` field. See [channel routing](channel-routing.md).
+
 The Rust SDK packages needed to build standalone extensions are:
 
 | Package | Direct internal package dependencies |

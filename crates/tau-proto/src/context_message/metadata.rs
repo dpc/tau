@@ -5,6 +5,10 @@ use super::*;
 /// Optional participant content, allocated only when a producer supplies it.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct MessageMetadata {
+    /// Display locator; the authenticated publisher checks the instance at
+    /// admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) source_locator: Option<crate::channel_route::RouteLocator>,
     /// External participant, never authenticated core-agent identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) sender: Option<MessageParty>,
@@ -27,7 +31,8 @@ pub(super) struct MessageMetadata {
 
 impl MessageMetadata {
     pub(super) fn is_empty(&self) -> bool {
-        self.sender.is_none()
+        self.source_locator.is_none()
+            && self.sender.is_none()
             && self.conversation.is_none()
             && self.links == MessageLinks::default()
             && self.reply_context.is_none()

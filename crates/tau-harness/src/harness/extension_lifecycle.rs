@@ -107,6 +107,7 @@ impl Harness {
             .remove(connection_id);
         self.extensions.startup_deadlines.remove(connection_id);
         self.extensions.activity_leases.remove(connection_id);
+        self.extensions.channel_routes.disconnect(connection_id);
         self.extensions
             .expired_startup_connects
             .remove(connection_id);
@@ -1445,6 +1446,7 @@ impl Harness {
                 | Event::ExtPassiveContextAppendResult(_)
                 | Event::ExtActivityLeaseResult(_)
                 | Event::SessionShutdown(_)
+                | Event::SessionChannelRouteChanged(_)
                 | Event::SessionAgentLoaded(_)
                 | Event::SessionAgentUnloaded(_)
                 | Event::AgentStatsUpdated(_)

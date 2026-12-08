@@ -47,6 +47,9 @@ impl ContextMessage {
                     .clone(),
             ));
         }
+        if let Some(source) = &metadata.source_locator {
+            attributes.push(("source", source.to_string()));
+        }
         if let Some(mentions) = metadata
             .mentions
             .as_ref()

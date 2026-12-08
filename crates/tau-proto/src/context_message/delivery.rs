@@ -26,6 +26,7 @@ impl ContextMessage {
             self.body,
         );
         report.links = (metadata.links != MessageLinks::default()).then_some(metadata.links);
+        report.source_locator = metadata.source_locator;
         report.reply_context = metadata.reply_context;
         report.mention_evidence = metadata.mentions;
         report.attributes = metadata.attributes;

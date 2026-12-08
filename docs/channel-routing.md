@@ -1,7 +1,8 @@
 # Channel routing and connection handoff
 
-Design note for Clank `xcac`: agreed locator conventions and a routing proposal
-for future work. Extension protocol changes still require approval.
+Protocol 29.13 implements opt-in routing for fresh input from verified native
+resources. Outbound dispatch, retry affinity, peer consent, and ACP handoff
+remain separate rollout stages.
 
 ## Agreed locator conventions
 
@@ -14,66 +15,41 @@ spelling is idiomatic. Match whole segments and choose the most specific
 matching scope. A channel scope includes its topics, but `infra` does not
 match `infrastructure`.
 
-## Proposed local routing
+## Route control and fresh input
 
-Main can assign a connection, channel, or topic whose ordinary receiver is
-that main to one local worker, then reclaim it. The harness owns the
-assignment. The extension still owns the native connection, authenticates
-senders, and sends messages.
-Resolve the recipient at native admission, before publishing the delivery.
-Only that recipient gets the normal message and wakeup. With no assignment,
-use the ordinary receiver. Start with opt-in adapters and exact scopes.
+A Ready message bridge calls `ChannelRouteClient::start` with the current
+Configure version. It uses `Advertise` to report a verified native scope, its
+printable locator, and its ordinary recipient. The canonical main must be the
+ordinary recipient for a resource to qualify for assignment. `route` with
+`operation: list` shows resources and policy. `assign` takes `source` and
+`target`; `clear` takes the assignment's `generation`. Only the current main
+can manage routes.
 
-The **source** identifies the scope for routing future input. The **sender**
-identifies who sent this message. The **reply reference** selects the native
-destination for this delivery, such as its thread or topic. The worker passes
-this reference to `message`, which checks its current send authority.
-The adapter resolves selectors to authenticated, instance-scoped resource
-identities. A copied locator or reply reference is not permission to send.
+For a new native occurrence, the bridge revalidates its resource and
+calls `SelectFresh`. The most specific matching native scope wins. `Ordinary`
+and `Assigned` return an exact endpoint and bridge connection. Freeze them with
+the report and publish it with `accept_pinned`. Assignment changes affect
+future selections only. A missing or replaced endpoint, `Unknown`, `Inactive`,
+or a timeout does not authorize fallback delivery. Unavailable notices carry
+no message content. `Withdraw` removes the exact advertised binding.
 
-An assignment grants only the configured rights for its scope: receive,
-reply, and, if explicitly authorized, initiate messages on that lane. A
-bidirectional assignment can give a worker both directions without handing it
-the extension identity, an unrestricted send tool, or permission to delegate
-again. Existing adapter and operator send restrictions still apply. Clearing
-the assignment revokes its delegated rights for future sends.
+Stable assignments are session facts. Replay restores policy without replaying
+sends or resuming pending operations. Live resources expire with their
+connection, and cold resume invalidates all old endpoint snapshots. A delivered
+`source` is a printable hint; the sender and any native reply reference are
+separate.
 
-Pin the recipient at selection. Under the adapter's existing recipient-pin
-rules, retries, edits, deletions, and reactions follow the original delivery.
-If the assigned worker is unavailable, notify main or the operator without
-including message content. Don't silently redirect to main or to a replacement
-with the same name. Use the adapter's existing refusal or retry behavior rather
-than adding a holding queue.
+## Adapter rollout boundaries
 
-## Peer lanes and ACP handoff
+An assignment delegates the main's full capability on the exact resource to the
+sub-agent, within the main's policy ceilings. Future outbound dispatch must
+attribute the action to the actual worker without requiring a separate grant
+for that worker. The fresh-input protocol provides no outbound operation, and
+selectors do not authorize egress.
 
-Require explicit `session_connect` acceptance by both mains before agents can
-address a peer session. Each side can narrow its inbound route by authenticated
-remote sender and separately authorize replies or proactive sends on a lane.
-Neither side can authorize the other side's sends or recipients. Preserve
-independent review gates and pending reviews; retire raw peer addressing as a
-bypass when connected-only addressing takes effect.
-
-For ACP, transfer ownership of an idle logical conversation so the worker can
-continue the same remote conversation without restarting its context. Leave
-in-flight results with the original caller. Handle asynchronous message routing
-separately from handoff.
-
-## Rollout and open decisions
-
-1. Pilot exact-scope assignments for live GCCP connections, including reply
-   revocation, unavailable workers, retries across reassignment, and unchanged
-   recipient pins.
-2. Add Zulip or Slack to exercise ancestor scopes, native replies, and outbound
-   grant checks before standardizing across adapters.
-3. Add connected peer lanes and idle ACP handoff separately. Neither needs to
-   ship with the local routing pilot.
-
-Before implementation, confirm the source-selection cut, adapter-specific
-failure and retry behavior, and the exact grant and revocation model. Decide
-whether stable assignments survive a session restart; live connections should
-expire with their incarnation. Replay must not resend or readdress accepted
-messages. See [source delivery](source-delivery.md), [agent
-messaging](agent-messaging.md), and the [interface-change approval
-gate](../specs/GATE-persistence-and-extension-interface-change-approval.md)
-for the current contracts and approval requirements.
+Retries, edits, deletions, and reactions must follow the original delivery.
+Adapters must establish retained-owner lookup before enabling routes on paths
+that cannot distinguish a retry from a new occurrence. Live GCCP and ACP
+resources require incarnation-specific identities. ACP handoff must keep an
+idle conversation's context and leave in-flight results with the original
+caller. Peer lanes require bilateral consent and independent review gates.

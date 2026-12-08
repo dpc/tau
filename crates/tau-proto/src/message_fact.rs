@@ -233,6 +233,10 @@ impl MessageAgentTarget {
 /// message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageDelivered<Publisher = MessagePublisherId> {
+    /// Display locator frozen at native admission; never a send grant or
+    /// recipient selector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_locator: Option<crate::channel_route::RouteLocator>,
     /// Receipt-relative delivery advice: absent uses defaults, MAX is
     /// pull-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,6 +313,7 @@ impl<Publisher> MessageDelivered<Publisher> {
         Self {
             attributes: crate::ContextAttributes::default(),
             delivery_delay: None,
+            source_locator: None,
             connection_id: None,
             incoming_notice: None,
             idempotent_acceptance: false,
@@ -343,6 +348,7 @@ impl<Publisher> MessageDelivered<Publisher> {
         publisher_extension_id: Canonical,
     ) -> MessageDelivered<Canonical> {
         MessageDelivered {
+            source_locator: self.source_locator,
             delivery_delay: self.delivery_delay,
             attributes: self.attributes,
             connection_id: self.connection_id,
@@ -833,6 +839,13 @@ pub fn project_message_fact_at(
 ) -> Option<Result<MessageFactProjection, MessageProjectionFailure>> {
     let view = MessageFactView::from_event(event)?;
     if let MessageFactView::Delivered(fact) = &view {
+        if fact
+            .source_locator
+            .as_ref()
+            .is_some_and(|s| s.instance() != fact.publisher_extension_id.as_str())
+        {
+            return Some(Err(MessageProjectionFailure::InvalidAttributes));
+        }
         let duplicate_connection = fact.connection_id.is_some()
             && fact
                 .attributes
@@ -1231,6 +1244,11 @@ fn render_message_fact(
         .and_then(|conversation| conversation.alias.as_deref())
     {
         push_attribute(&mut output, "conversation", alias);
+    }
+    if let MessageFactView::Delivered(fact) = view
+        && let Some(source) = &fact.source_locator
+    {
+        push_attribute(&mut output, "source", source.as_str());
     }
     if let MessageFactView::Moved(fact) = view {
         for (key, label) in fact.labels() {

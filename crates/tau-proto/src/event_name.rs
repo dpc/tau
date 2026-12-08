@@ -575,6 +575,9 @@ impl EventName {
         Self::from_static(EventCategory::Agent, "replay_complete");
     pub const AGENT_RUNTIME_UNAVAILABLE: Self =
         Self::from_static(EventCategory::Agent, "runtime_unavailable");
+    /// Stable native route policy on the session control stream.
+    pub const SESSION_CHANNEL_ROUTE_CHANGED: Self =
+        Self::from_static(EventCategory::Session, "channel_route_changed");
     pub const SESSION_STARTED: Self = Self::from_static(EventCategory::Session, "started");
     pub const SESSION_SHUTDOWN: Self = Self::from_static(EventCategory::Session, "shutdown");
     pub const SESSION_AGENT_LOADED: Self =

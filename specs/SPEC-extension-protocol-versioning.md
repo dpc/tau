@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.13 adds directed channel-route requests and results, pinned
+acceptance, and the durable session route-policy event. New clients check the
+live Configure capability. The harness skips the event for incompatible
+subscribers, and older harnesses cannot read journals that contain it. The
+optional delivered-message source locator grants no authority.
+
 Protocol 29.12 adds a directed private action result. Extensions check the live
 Configure version before sending one and withhold private output on older
 hosts. Existing public action reports and UI result delivery remain unchanged.

@@ -1,0 +1,342 @@
+//! Bridge RPC, main control, and restart against the real session control
+//! journal.
+use tau_proto::channel_route::*;
+
+use super::*;
+
+fn connect(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
+    let sink =
+        connect_ready_configured_extension(h, "bridge", "bridge", tau_proto::ClientKind::Tool);
+    h.extensions
+        .entries
+        .get_mut("bridge")
+        .expect("entry")
+        .peer_capabilities
+        .insert(tau_proto::PeerCapability::MessageBridge);
+    sink
+}
+fn rpc(
+    h: &mut Harness,
+    sink: &Arc<Mutex<Vec<RoutedFrame>>>,
+    operation: ChannelRouteOperation,
+) -> ChannelRouteOutcome {
+    h.handle_extension_message(
+        &crate::test_connection_id("bridge"),
+        HarnessInputMessage::ChannelRouteRequest(Box::new(ChannelRouteRequest {
+            request_id: "resolve".into(),
+            session_id: h.session_runtime.current_session_id.clone(),
+            operation,
+        })),
+    )
+    .expect("dispatch");
+    sink.lock()
+        .expect("sink")
+        .drain(..)
+        .find_map(|f| match f.frame {
+            HarnessOutputMessage::ChannelRouteResult(r) => Some(r.outcome),
+            _ => None,
+        })
+        .expect("correlated private outcome")
+}
+fn control(h: &mut Harness, caller: &AgentId, args: serde_json::Value) -> ToolCallId {
+    let call = AgentToolCall {
+        call_ref: None,
+        id: tau_proto::ObservationId::random().to_string().into(),
+        tool_type: tau_proto::ToolType::Function,
+        name: ToolName::new("route"),
+        arguments: tau_proto::json_to_cbor(&args),
+    };
+    h.ensure_harness_owned_tool_tracking(caller, &call, &call.name);
+    let started = tau_proto::ToolStarted {
+        call_id: call.id.clone(),
+        // The visible name is not the authority for dispatch.
+        tool_name: ToolName::new("visible_route_alias"),
+        arguments: call.arguments.clone(),
+        agent_id: caller.clone(),
+        originator: tau_proto::PromptOriginator::User,
+        invocation_policy: Default::default(),
+    };
+    assert!(crate::InternalToolHost::new(h).try_handle_channel_route(&started));
+    call.id
+}
+fn resource(main: &AgentId, path: &[&str], lifetime: RouteLifetime) -> RouteResource {
+    RouteResource {
+        locator: format!("bridge/{}", path.join("/"))
+            .parse()
+            .expect("locator"),
+        scope: NativeScope::new(
+            vec!["tenant".into()],
+            path.iter().map(|s| s.to_string()).collect(),
+            lifetime,
+        )
+        .expect("scope"),
+        ordinary: main.clone(),
+    }
+}
+/// Publish through the route-aware acceptance path, not the ordinary report
+/// path.
+fn accept(
+    h: &mut Harness,
+    sink: &Arc<Mutex<Vec<RoutedFrame>>>,
+    resource: &RouteResource,
+    connection: &tau_proto::ConnectionId,
+    endpoint: &RouteEndpoint,
+) -> tau_proto::MessageAcceptanceOutcome {
+    let mut report = tau_proto::MessageDelivered::new(
+        tau_proto::RawMessagePublisherId::new("ignored"),
+        tau_proto::MessageAgentTarget::new(endpoint.member.agent.as_str()),
+        tau_proto::MessageFactId::new("native-42"),
+        tau_proto::MessageParty {
+            stable_id: "sender-9".into(),
+            display_name: None,
+            sender_auth: None,
+            sender_trust: None,
+        },
+        None,
+        "payload for the worker only",
+    );
+    report.source_locator = Some(resource.locator.clone());
+    report.delivery_delay = Some(Duration::MAX);
+    let request = tau_proto::MessageAcceptanceRequest {
+        request_id: "pin".into(),
+        session_id: h.session_runtime.current_session_id.clone(),
+        mode: tau_proto::MessageAcceptanceMode::AcceptNew,
+        report,
+    };
+    h.handle_extension_message(
+        &crate::test_connection_id("bridge"),
+        HarnessInputMessage::PinnedMessageAcceptance(Box::new(PinnedMessageAcceptance {
+            request,
+            connection: connection.clone(),
+            endpoint: endpoint.clone(),
+        })),
+    )
+    .expect("publish pinned");
+    sink.lock()
+        .expect("sink")
+        .drain(..)
+        .find_map(|f| match f.frame {
+            HarnessOutputMessage::MessageAcceptanceResult(result) => Some(result.outcome),
+            _ => None,
+        })
+        .expect("acceptance response")
+}
+
+#[test]
+fn channel_route_assign_select_restart_and_clear_do_not_replay_effects() {
+    let dir = TempDir::new().expect("dir");
+    let mut h = quiet_provider_harness(dir.path()).expect("launch");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let sink = connect(&mut h);
+    let channel = resource(&main, &["infra"], RouteLifetime::Stable);
+    let topic = resource(&main, &["infra", "builds"], RouteLifetime::Stable);
+    let live = resource(
+        &main,
+        &["conn-1"],
+        RouteLifetime::Live {
+            incarnation: "nonce".into(),
+        },
+    );
+    let assign = |h: &mut Harness, r: &RouteResource, actor: &AgentId| {
+        control(
+            h,
+            actor,
+            serde_json::json!({"operation":"assign","source":r.locator,"target":worker}),
+        )
+    };
+    let select = |h: &mut Harness, sink: &_, r: &RouteResource| {
+        rpc(
+            h,
+            sink,
+            ChannelRouteOperation::SelectFresh {
+                resource: r.clone(),
+            },
+        )
+    };
+    for r in [&channel, &live] {
+        assert_eq!(
+            rpc(
+                &mut h,
+                &sink,
+                ChannelRouteOperation::Advertise {
+                    resource: r.clone()
+                }
+            ),
+            ChannelRouteOutcome::Updated
+        );
+        assign(&mut h, r, &worker);
+        assert!(matches!(
+            select(&mut h, &sink, r),
+            ChannelRouteOutcome::Ordinary { .. }
+        ));
+        assign(&mut h, r, &main);
+        let out = select(&mut h, &sink, r);
+        assert!(
+            matches!(&out,ChannelRouteOutcome::Assigned{issuer,target,..} if issuer.member.agent == main && target.member.agent == worker),
+            "{out:?}"
+        );
+    }
+    let ChannelRouteOutcome::Assigned {
+        generation,
+        target: before,
+        connection,
+        ..
+    } = select(&mut h, &sink, &topic)
+    else {
+        panic!("topic must inherit channel")
+    };
+    let sibling = resource(&main, &["infrastructure"], RouteLifetime::Stable);
+    assert!(matches!(
+        select(&mut h, &sink, &sibling),
+        ChannelRouteOutcome::Ordinary { .. }
+    ));
+    // A stable clear held in interception must not commit during shutdown
+    // drain.
+    let observer = connect_ready_configured_extension(
+        &mut h,
+        "route-observer",
+        "route-observer",
+        tau_proto::ClientKind::Tool,
+    );
+    h.handle_extension_event(
+        "route-observer",
+        TestProtocolItem::Message(TestMessage::Intercept(Intercept {
+            selectors: vec![EventSelector::Exact(
+                tau_proto::EventName::SESSION_CHANNEL_ROUTE_CHANGED,
+            )],
+            priority: InterceptionPriority::new(0),
+        })),
+    )
+    .expect("intercept route changes");
+    let parked = control(
+        &mut h,
+        &main,
+        serde_json::json!({"operation":"clear","generation":generation}),
+    );
+    assert!(matches!(
+        intercepted_payload(&observer).0,
+        Event::SessionChannelRouteChanged(_)
+    ));
+    assert!(
+        h.tool_routing
+            .tool_runtime
+            .pending_tools
+            .contains_key(&parked)
+    );
+    h.shutdown().expect("shutdown");
+    assert!(
+        !h.tool_routing
+            .tool_runtime
+            .pending_tools
+            .contains_key(&parked)
+    );
+    drop(h);
+    let mut h =
+        quiet_provider_harness_with_start_reason(dir.path(), tau_proto::SessionStartReason::Resume)
+            .expect("resume");
+    let sink = connect(&mut h);
+    assert!(matches!(
+        accept(&mut h, &sink, &topic, &connection, &before),
+        tau_proto::MessageAcceptanceOutcome::Unknown { .. }
+    ));
+    let recovered = select(&mut h, &sink, &topic);
+    assert!(
+        matches!(recovered, ChannelRouteOutcome::Assigned{generation:g,..} if g == generation),
+        "{recovered:?}"
+    );
+    assert!(matches!(
+        select(&mut h, &sink, &live),
+        ChannelRouteOutcome::Ordinary { .. }
+    ));
+    let ChannelRouteOutcome::Assigned {
+        target: pinned,
+        connection,
+        ..
+    } = recovered
+    else {
+        unreachable!()
+    };
+    h.agent_runtime.agent_registry.roster_loaded.remove(&worker);
+    assert_eq!(select(&mut h, &sink, &topic), ChannelRouteOutcome::Inactive);
+    control(
+        &mut h,
+        &main,
+        serde_json::json!({"operation":"clear","generation":generation}),
+    );
+    assert!(matches!(
+        select(&mut h, &sink, &topic),
+        ChannelRouteOutcome::Ordinary { .. }
+    ));
+    // Reclamation governs *new* selections. An already selected, still-loaded
+    // incarnation owns its incoming message even if the rule has since cleared.
+    h.agent_runtime
+        .agent_registry
+        .roster_loaded
+        .insert(worker.clone());
+    for expected in [false, true] {
+        assert_eq!(
+            accept(&mut h, &sink, &topic, &connection, &pinned),
+            tau_proto::MessageAcceptanceOutcome::Accepted {
+                duplicate: expected
+            }
+        );
+    }
+    let deliveries = |h: &mut Harness, id: &AgentId| {
+        h.session_runtime
+            .agent_store
+            .snapshot_agent_events_for_test(id.as_str())
+            .expect("journal")
+            .into_iter()
+            .filter_map(|r| match r.event {
+                Event::MessageDelivered(f) => Some(f),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(deliveries(&mut h, &main).is_empty());
+    let actual = deliveries(&mut h, &worker);
+    assert_eq!(actual.len(), 1);
+    assert_eq!(actual[0].source_locator.as_ref(), Some(&topic.locator));
+    assert_eq!(actual[0].sender.stable_id, "sender-9");
+    assert_eq!(actual[0].text, "payload for the worker only");
+    let event = Event::MessageDelivered(actual.into_iter().next().expect("one"));
+    let rendered = serde_json::to_string(
+        &tau_proto::project_message_fact(&event)
+            .expect("message fact")
+            .expect("projection")
+            .item,
+    )
+    .expect("rendered");
+    assert!(rendered.contains("bridge/infra/builds"));
+    h.shutdown().expect("shutdown");
+}
+
+/// A presentation alias cannot turn a tracked non-route invocation into route
+/// control.
+#[test]
+fn channel_route_dispatch_uses_tracked_internal_name() {
+    let dir = TempDir::new().expect("dir");
+    let mut h = quiet_provider_harness(dir.path()).expect("harness");
+    let caller = ensure_test_user_agent(&mut h);
+    let call = AgentToolCall {
+        call_ref: None,
+        id: "status-alias".into(),
+        tool_type: tau_proto::ToolType::Function,
+        name: ToolName::new("status"),
+        arguments: tau_proto::json_to_cbor(&serde_json::json!({"operation":"list"})),
+    };
+    h.ensure_harness_owned_tool_tracking(&caller, &call, &ToolName::new("route"));
+    let presented = tau_proto::ToolStarted {
+        call_id: call.id,
+        tool_name: ToolName::new("route"),
+        arguments: call.arguments,
+        agent_id: caller,
+        originator: tau_proto::PromptOriginator::User,
+        invocation_policy: Default::default(),
+    };
+    assert!(!crate::InternalToolHost::new(&mut h).try_handle_channel_route(&presented));
+    h.shutdown().expect("shutdown");
+}

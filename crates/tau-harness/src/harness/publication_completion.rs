@@ -5467,6 +5467,15 @@ impl Harness {
             )?;
             return Ok(None);
         }
+        if let Event::SessionChannelRouteChanged(change) = event {
+            self.session_runtime.store.append_session_event_at(
+                change.session_id.as_str(),
+                source,
+                event.clone(),
+                recorded_at,
+            )?;
+            return Ok(None);
+        }
         if let Some(session_id) = semantic_event_router::session_membership_id_for_event(event) {
             let event_persistence = self.session_membership_event_persistence(event);
             self.session_runtime

@@ -7958,6 +7958,9 @@ pub enum Event {
     SessionStarted(SessionStarted),
     #[serde(rename = "session.shutdown")]
     SessionShutdown(SessionShutdown),
+    /// Harness-owned change to a stable bridge assignment.
+    #[serde(rename = "session.channel_route_changed")]
+    SessionChannelRouteChanged(Box<crate::channel_route::SessionChannelRouteChanged>),
     #[serde(rename = "session.agent_loaded")]
     SessionAgentLoaded(SessionAgentLoaded),
     #[serde(rename = "session.agent_unloaded")]
@@ -8452,6 +8455,7 @@ impl Event {
         match self {
             Self::SessionStarted(_) => EventName::SESSION_STARTED,
             Self::SessionShutdown(_) => EventName::SESSION_SHUTDOWN,
+            Self::SessionChannelRouteChanged(_) => EventName::SESSION_CHANNEL_ROUTE_CHANGED,
             Self::SessionAgentLoaded(_) => EventName::SESSION_AGENT_LOADED,
             Self::SessionAgentUnloaded(_) => EventName::SESSION_AGENT_UNLOADED,
             Self::AgentRuntimeUnavailable(_) => EventName::AGENT_RUNTIME_UNAVAILABLE,

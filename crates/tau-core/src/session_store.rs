@@ -294,6 +294,8 @@ pub struct SessionMembership {
     main_agent_id: Option<AgentId>,
     session_id: SessionId,
     loaded_agents: HashSet<AgentId>,
+    /// Latest assigned stable resource records; clearing forgets the exact key.
+    channel_routes: Vec<tau_proto::channel_route::SessionChannelRouteChanged>,
     next_event_seq: PersistedSessionEventSeq,
 }
 
@@ -318,6 +320,7 @@ impl SessionMembership {
             main_agent_id: None,
             session_id: session_id.clone(),
             loaded_agents: HashSet::new(),
+            channel_routes: Vec::new(),
             next_event_seq: PersistedSessionEventSeq::new(0),
         };
         for record in events {
@@ -339,6 +342,12 @@ impl SessionMembership {
     #[must_use]
     pub fn main_agent_id(&self) -> Option<&AgentId> {
         self.main_agent_id.as_ref()
+    }
+
+    /// Latest stable route assignments, folded independently of any agent
+    /// branch.
+    pub fn channel_routes(&self) -> &[tau_proto::channel_route::SessionChannelRouteChanged] {
+        &self.channel_routes
     }
 
     /// Returns true when `agent_id` is currently loaded in this session.
@@ -387,6 +396,30 @@ impl SessionMembership {
     }
 
     fn validate_transition(&self, event: &Event) -> Result<(), SessionStoreError> {
+        if let Event::SessionChannelRouteChanged(change) = event {
+            if self.main_agent_id.is_none()
+                || change.assignment.as_ref().is_some_and(|a| {
+                    self.main_agent_id.as_ref() != Some(&a.issuer.agent)
+                        || a.target.agent == a.issuer.agent
+                })
+            {
+                return Err(SessionStoreError::InvalidEvent {
+                    message: "route requires an exact canonical main and a different delegate"
+                        .into(),
+                });
+            }
+            if change.assignment.is_some()
+                && 256 <= self.channel_routes.len()
+                && !self
+                    .channel_routes
+                    .iter()
+                    .any(|r| r.instance == change.instance && r.scope == change.scope)
+            {
+                return Err(SessionStoreError::InvalidEvent {
+                    message: "session route limit reached".into(),
+                });
+            }
+        }
         let invalid = match event {
             Event::SessionAgentLoaded(loaded) if loaded.main => self
                 .main_agent_id
@@ -407,6 +440,13 @@ impl SessionMembership {
 
     fn apply_event(&mut self, event: &Event) {
         match event {
+            Event::SessionChannelRouteChanged(change) => {
+                self.channel_routes
+                    .retain(|r| r.instance != change.instance || r.scope != change.scope);
+                if change.assignment.is_some() {
+                    self.channel_routes.push((**change).clone());
+                }
+            }
             Event::SessionAgentLoaded(loaded) if loaded.session_id == self.session_id => {
                 if loaded.main {
                     self.main_agent_id = Some(loaded.agent_id.clone());
@@ -718,6 +758,7 @@ impl SessionStore {
                 main_agent_id: None,
                 session_id: session_id.clone(),
                 loaded_agents: HashSet::new(),
+                channel_routes: Vec::new(),
                 next_event_seq: PersistedSessionEventSeq::new(prepared.events.len() as u64),
             }
         } else {
@@ -1481,6 +1522,16 @@ fn invalid_session_id(session_id: &str, message: impl Into<String>) -> SessionSt
 
 fn validate_session_event(session_id: &str, event: &Event) -> Result<(), SessionStoreError> {
     match event {
+        Event::SessionChannelRouteChanged(c)
+            if c.session_id == session_id
+                && c.locator.instance() == c.instance.as_str()
+                && matches!(
+                    c.scope.lifetime(),
+                    tau_proto::channel_route::RouteLifetime::Stable
+                ) =>
+        {
+            Ok(())
+        }
         Event::SessionAgentLoaded(loaded) if loaded.session_id == session_id => Ok(()),
         Event::SessionAgentUnloaded(unloaded) if unloaded.session_id == session_id => Ok(()),
         Event::SessionAgentLoaded(_) | Event::SessionAgentUnloaded(_) => {
@@ -1798,6 +1849,25 @@ fn managed_session_append_charge(
         return vec_growth(&projection.restore_events, 1);
     }
     let membership = match &record.event {
+        Event::SessionChannelRouteChanged(c) if c.assignment.is_some() => {
+            let native_strings = c
+                .scope
+                .installation()
+                .iter()
+                .chain(c.scope.lineage().iter());
+            let scoped_bytes = native_strings
+                .map(|s| size_of::<String>() + s.len())
+                .sum::<usize>();
+            let a = c.assignment.as_ref().expect("assigned");
+            scoped_bytes
+                + c.locator.as_str().len()
+                + c.instance.as_str().len()
+                + c.session_id.as_str().len()
+                + a.issuer.agent.as_str().len()
+                + a.target.agent.as_str().len()
+                + vec_growth(&projection.membership.channel_routes, 1)
+        }
+
         Event::SessionAgentLoaded(loaded) => {
             loaded
                 .agent_id

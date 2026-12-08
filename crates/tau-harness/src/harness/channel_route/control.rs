@@ -1,0 +1,286 @@
+//! Canonical-main control operations. Durable mutation finishes only after
+//! publication.
+use super::*;
+
+/// Authorized mutation held until its protected event reaches the publication
+/// cut.
+pub(super) struct PendingMutation {
+    /// Session admission generation at the time of authorization.
+    generation: SessionGeneration,
+    /// Exact proposed fact, kept off the wire until validated at commit.
+    change: SessionChannelRouteChanged,
+    /// Loaded incarnation of the actual calling canonical main.
+    owner: RouteEndpoint,
+    /// Loaded worker at assign time, absent when clearing an existing rule.
+    target: Option<RouteEndpoint>,
+    /// Exact current catalog binding; only assignment requires it.
+    resource: Option<(ConnectionId, RouteResource)>,
+    /// Original live tool call to settle after the control journal admits the
+    /// change.
+    call: (ToolCallId, ToolName, tau_proto::ToolType),
+}
+
+impl Harness {
+    fn list_channel_routes(&self) -> CborValue {
+        let mut resources = Vec::new();
+        let mut assignments = self
+            .stable_routes()
+            .iter()
+            .filter_map(|r| Some(rule_row(&r.locator, r.assignment.as_ref()?)))
+            .collect::<Vec<_>>();
+        for cat in self.extensions.channel_routes.catalogs.values() {
+            resources.extend(cat.resources.keys().map(|r| r.as_str()));
+            assignments.extend(cat.live.values().map(|(loc, a)| rule_row(loc, a)));
+        }
+        resources.sort_unstable();
+        assignments.sort_by_key(|r| r.to_string());
+        tau_proto::json_to_cbor(
+            &serde_json::json!({"resources":resources,"assignments":assignments}),
+        )
+    }
+
+    /// Dispatch from a validated, model-agent-owned internal tool start.
+    pub(crate) fn channel_route_control(
+        &mut self,
+        caller: &AgentId,
+        call: &AgentToolCall,
+        visible: ToolName,
+    ) {
+        let result = self.start_route_control(caller, call, visible.clone());
+        match result {
+            Ok(Some(value)) => self.finish_harness_owned_tool_with_cbor_result(
+                caller,
+                call.id.clone(),
+                visible,
+                call.tool_type,
+                value,
+                None,
+            ),
+            Ok(None) => {}
+            Err(reason) => self.finish_harness_owned_tool_with_error(
+                caller,
+                call.id.clone(),
+                visible,
+                call.tool_type,
+                reason.to_owned(),
+                None,
+            ),
+        }
+    }
+
+    fn start_route_control(
+        &mut self,
+        caller: &AgentId,
+        call: &AgentToolCall,
+        visible: ToolName,
+    ) -> Result<Option<CborValue>, &'static str> {
+        self.extensions
+            .channel_routes
+            .bind(self.session_runtime.current_session_generation);
+        if self.ui_runtime.shutdown_requested
+            || self.session_runtime.shutdown_published
+            || self.main_agent_id() != Some(caller)
+            || !self.main_agent_is_eligible(caller)
+            || !self.agent_runtime.agent_registry.roster_valid
+        {
+            return Err("only the current canonical main can manage routes");
+        }
+        let owner = self.route_endpoint(caller).ok_or("caller is unavailable")?;
+        let args = &call.arguments;
+        let op = tau_proto::cbor_text_field(args, "operation").ok_or("operation required")?;
+        let source = tau_proto::cbor_text_field(args, "source");
+        let target = tau_proto::cbor_text_field(args, "target");
+        let generation = tau_proto::cbor_text_field(args, "generation");
+        if op == "list" && source.is_none() && target.is_none() && generation.is_none() {
+            return Ok(Some(self.list_channel_routes()));
+        }
+        if self.extensions.channel_routes.pending.is_some() {
+            return Err("another stable route mutation is pending");
+        }
+        let (change, target, resource) = match (op.as_str(), source, target, generation) {
+            ("assign", Some(source), Some(target), None) => {
+                let locator: RouteLocator = source.parse()?;
+                let (connection, resource) = self
+                    .extensions
+                    .channel_routes
+                    .catalogs
+                    .iter()
+                    .find_map(|(connection, cat)| {
+                        cat.resources
+                            .get(&locator)
+                            .map(|r| (connection.clone(), r.clone()))
+                    })
+                    .ok_or("resource is not advertised")?;
+                if resource.ordinary != *caller {
+                    return Err("main is not the ordinary receiver");
+                }
+                let target = AgentId::parse_reference(target).map_err(|_| "invalid worker")?;
+                let endpoint = self
+                    .route_endpoint(&target)
+                    .filter(|e| e.member != owner.member)
+                    .ok_or("exact worker is unavailable")?;
+                let assignment = RouteAssignment {
+                    issuer: owner.member.clone(),
+                    target: endpoint.member.clone(),
+                    generation: tau_proto::ObservationId::random(),
+                };
+                if matches!(resource.scope.lifetime(), RouteLifetime::Live { .. }) {
+                    let cat = self
+                        .extensions
+                        .channel_routes
+                        .catalogs
+                        .get_mut(&connection)
+                        .ok_or("connection unavailable")?;
+                    cat.live.insert(
+                        resource.scope.clone(),
+                        (locator.clone(), assignment.clone()),
+                    );
+                    return Ok(Some(tau_proto::json_to_cbor(&rule_row(
+                        &locator,
+                        &assignment,
+                    ))));
+                }
+                let change = SessionChannelRouteChanged {
+                    session_id: self.session_runtime.current_session_id.clone(),
+                    instance: self
+                        .extensions
+                        .entries
+                        .get(&connection)
+                        .ok_or("bridge unavailable")?
+                        .name
+                        .clone(),
+                    scope: resource.scope.clone(),
+                    locator,
+                    assignment: Some(assignment),
+                };
+                (change, Some(endpoint), Some((connection, resource)))
+            }
+            ("clear", None, None, Some(generation)) => {
+                for cat in self.extensions.channel_routes.catalogs.values_mut() {
+                    let old = cat.live.len();
+                    cat.live
+                        .retain(|_, (_, a)| a.generation.to_string() != generation);
+                    if cat.live.len() != old {
+                        return Ok(Some(CborValue::Text("cleared".into())));
+                    }
+                }
+                let mut change = self
+                    .stable_routes()
+                    .iter()
+                    .find(|r| {
+                        r.assignment
+                            .as_ref()
+                            .is_some_and(|a| a.generation.to_string() == generation)
+                    })
+                    .cloned()
+                    .ok_or("unknown route generation")?;
+                change.assignment = None;
+                (change, None, None)
+            }
+            _ => return Err("use list, assign(source,target), or clear(generation)"),
+        };
+        self.extensions.channel_routes.pending = Some(PendingMutation {
+            generation: self.session_runtime.current_session_generation,
+            change: change.clone(),
+            owner,
+            target,
+            resource,
+            call: (call.id.clone(), visible, call.tool_type),
+        });
+        self.publish_event(
+            Some(super::super::harness_connection_id()),
+            Event::SessionChannelRouteChanged(Box::new(change)),
+        );
+        Ok(None)
+    }
+
+    pub(in crate::harness) fn admit_channel_route_change(
+        &mut self,
+        change: &SessionChannelRouteChanged,
+    ) -> bool {
+        let valid = self
+            .extensions
+            .channel_routes
+            .pending
+            .as_ref()
+            .is_some_and(|p| {
+                &p.change == change
+                    && p.generation == self.session_runtime.current_session_generation
+                    && !self.ui_runtime.shutdown_requested
+                    && !self.session_runtime.shutdown_published
+                    && self.main_agent_id() == Some(&p.owner.member.agent)
+                    && self.main_agent_is_eligible(&p.owner.member.agent)
+                    && self.agent_runtime.agent_registry.roster_valid
+                    && self.route_endpoint(&p.owner.member.agent).as_ref() == Some(&p.owner)
+                    && self.tool_routing.tool_runtime.tool_agents.get(&p.call.0)
+                        == Some(&p.owner.member.agent)
+                    && p.target
+                        .as_ref()
+                        .is_none_or(|t| self.route_endpoint(&t.member.agent).as_ref() == Some(t))
+                    && p.resource.as_ref().is_none_or(|(source, r)| {
+                        self.extensions
+                            .channel_routes
+                            .catalogs
+                            .get(source)
+                            .and_then(|cat| cat.resources.get(&r.locator))
+                            == Some(r)
+                    })
+            });
+        if !valid
+            && self
+                .extensions
+                .channel_routes
+                .pending
+                .as_ref()
+                .is_some_and(|p| &p.change == change)
+        {
+            self.finish_channel_route_change(change, false);
+        }
+        valid
+    }
+
+    pub(in crate::harness) fn finish_channel_route_change(
+        &mut self,
+        change: &SessionChannelRouteChanged,
+        admitted: bool,
+    ) {
+        let Some(pending) = self.extensions.channel_routes.pending.take() else {
+            return;
+        };
+        let actual = self
+            .stable_routes()
+            .iter()
+            .find(|r| r.instance == change.instance && r.scope == change.scope)
+            .and_then(|r| r.assignment.as_ref());
+        let (call, visible, ty) = pending.call;
+        if admitted && actual == change.assignment.as_ref() {
+            let value = change
+                .assignment
+                .as_ref()
+                .map_or(CborValue::Text("cleared".into()), |a| {
+                    tau_proto::json_to_cbor(&rule_row(&change.locator, a))
+                });
+            self.finish_harness_owned_tool_with_cbor_result(
+                &pending.owner.member.agent,
+                call,
+                visible,
+                ty,
+                value,
+                None,
+            );
+        } else {
+            self.finish_harness_owned_tool_with_error(
+                &pending.owner.member.agent,
+                call,
+                visible,
+                ty,
+                "route policy was not committed".into(),
+                None,
+            );
+        }
+    }
+}
+
+fn rule_row(locator: &RouteLocator, a: &RouteAssignment) -> serde_json::Value {
+    serde_json::json!({"source":locator.as_str(),"target":a.target.agent,"generation":a.generation})
+}

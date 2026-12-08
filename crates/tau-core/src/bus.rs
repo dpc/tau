@@ -80,6 +80,11 @@ pub(crate) struct ConnectionEntry {
 impl ConnectionEntry {
     fn can_decode(&self, event: &tau_proto::Event) -> bool {
         let needs_current_major = match event {
+            tau_proto::Event::SessionChannelRouteChanged(_) => {
+                return self
+                    .protocol_version
+                    .is_some_and(|v| v.supports_channel_routes());
+            }
             tau_proto::Event::MessageMoved(_) | tau_proto::Event::MessageMovedReported(_) => {
                 return self
                     .protocol_version

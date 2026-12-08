@@ -16,6 +16,12 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether this peer understands opt-in channel route RPCs and session
+    /// policy facts.
+    pub const fn supports_channel_routes(self) -> bool {
+        self.major == 29 && 13 <= self.minor
+    }
+
     /// Whether configured action owners may return an unpublished terminal
     /// result.
     pub const fn supports_private_action_results(self) -> bool {

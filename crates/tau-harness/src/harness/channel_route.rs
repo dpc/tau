@@ -1,0 +1,255 @@
+//! Admission and loaded-recipient selection for opt-in configured bridges.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::Instant;
+
+use tau_proto::channel_route::*;
+
+use super::*;
+
+mod control;
+
+/// All non-durable policy and resource advertisements for one bridge
+/// connection.
+#[derive(Default)]
+struct BridgeCatalog {
+    /// Current adapter-verified aliases and their exact resources.
+    resources: BTreeMap<RouteLocator, RouteResource>,
+    /// Assignments whose native incarnation expires at disconnect.
+    live: BTreeMap<NativeScope, (RouteLocator, RouteAssignment)>,
+}
+
+/// Run-local state only. Stable policy lives in the session store.
+#[derive(Default)]
+pub(super) struct ChannelRouting {
+    /// Current session binding; a fresh binding forgets every live proof.
+    session: Option<SessionGeneration>,
+    /// Fresh run-local identity fencing selection snapshots across cold resume.
+    binding: Option<tau_proto::ObservationId>,
+    /// Private state bound to actual configured runtime connections.
+    catalogs: HashMap<ConnectionId, BridgeCatalog>,
+    /// Last operator notice, so an unavailable worker cannot amplify external
+    /// traffic.
+    last_warning: Option<Instant>,
+    /// At most one stable mutation awaiting ordinary publication disposition.
+    pending: Option<control::PendingMutation>,
+}
+impl ChannelRouting {
+    /// Expire state from an older session generation before serving requests.
+    fn bind(&mut self, session: SessionGeneration) {
+        if self.session != Some(session) {
+            *self = Self {
+                session: Some(session),
+                binding: Some(tau_proto::ObservationId::random()),
+                ..Self::default()
+            };
+        }
+    }
+    /// Expire every resource and live assignment owned by this connection.
+    pub(super) fn disconnect(&mut self, source: &ConnectionId) {
+        self.catalogs.remove(source);
+    }
+}
+
+impl Harness {
+    pub(super) fn route_endpoint(&self, id: &AgentId) -> Option<RouteEndpoint> {
+        self.bridge_receiver_candidate(id, None)?;
+        let creation = self
+            .session_runtime
+            .agent_store
+            .loaded_agent_creation_record(id)?
+            .observation_id;
+        let loaded_generation = self
+            .agent_runtime
+            .agent_registry
+            .agents
+            .get(id)?
+            .identity
+            .runtime_incarnation;
+        Some(RouteEndpoint {
+            binding: self.extensions.channel_routes.binding?,
+            member: RouteMember {
+                agent: id.clone(),
+                creation,
+            },
+            loaded_generation,
+        })
+    }
+
+    fn stable_routes(&self) -> &[SessionChannelRouteChanged] {
+        self.session_runtime
+            .store
+            .session(self.session_runtime.current_session_id.as_str())
+            .map_or(&[], |s| s.channel_routes())
+    }
+
+    /// Handle a negotiated private request only on its original connection.
+    pub(super) fn handle_channel_route(
+        &mut self,
+        source: &ConnectionId,
+        req: ChannelRouteRequest,
+        admission: &ExtensionFrameAdmission,
+    ) {
+        if !self
+            .runtime_io
+            .bus
+            .protocol_version(source)
+            .is_some_and(|v| v.supports_channel_routes())
+        {
+            return;
+        }
+        let outcome = self.channel_route_operation(source, &req, admission);
+        let _ = self.runtime_io.bus.send_to(
+            source,
+            None,
+            HarnessOutputMessage::ChannelRouteResult(Box::new(ChannelRouteResult {
+                request_id: req.request_id,
+                outcome,
+            })),
+        );
+    }
+
+    fn channel_route_operation(
+        &mut self,
+        source: &ConnectionId,
+        req: &ChannelRouteRequest,
+        admission: &ExtensionFrameAdmission,
+    ) -> ChannelRouteOutcome {
+        use ChannelRouteOperation as Op;
+        use ChannelRouteOutcome as Out;
+        let rejected = |reason: &str| Out::Rejected {
+            reason: reason.to_owned(),
+        };
+        if !self.extension_frame_admission_is_current(admission)
+            || self.ui_runtime.shutdown_requested
+            || self.session_runtime.shutdown_published
+            || self.session_runtime.current_session_id != req.session_id
+            || req.request_id.is_empty()
+            || 128 < req.request_id.len()
+        {
+            return rejected("invalid route request or session");
+        }
+        let Some(entry) = self.extensions.entries.get(source).filter(|e| {
+            e.state == ExtensionState::Ready
+                && e.peer_capabilities
+                    .contains(&tau_proto::PeerCapability::MessageBridge)
+        }) else {
+            return rejected("configured Ready message bridge required");
+        };
+        let instance = entry.name.clone();
+        let resource = match &req.operation {
+            Op::Advertise { resource }
+            | Op::Withdraw { resource }
+            | Op::SelectFresh { resource } => resource,
+        };
+        if resource.locator.instance() != instance.as_str() {
+            return rejected("wrong configured bridge instance");
+        }
+        self.extensions
+            .channel_routes
+            .bind(admission.session_generation);
+        if let Op::Withdraw { resource } = &req.operation {
+            if let Some(cat) = self.extensions.channel_routes.catalogs.get_mut(source)
+                && cat.resources.get(&resource.locator) == Some(resource)
+            {
+                cat.resources.remove(&resource.locator);
+                if !cat.resources.values().any(|r| r.scope == resource.scope) {
+                    cat.live.remove(&resource.scope);
+                }
+            }
+            return Out::Updated;
+        }
+        if !self.session_runtime.turn_state.is_idle()
+            || !self.agent_runtime.agent_registry.roster_valid
+        {
+            return Out::Unknown;
+        }
+        if matches!(req.operation, Op::SelectFresh { .. }) {
+            return self.select_fresh_channel(source, &instance, resource);
+        }
+        if self.main_agent_id() != Some(&resource.ordinary)
+            || self.route_endpoint(&resource.ordinary).is_none()
+        {
+            return rejected("assignment resources require a loaded ordinary canonical main");
+        }
+        let cat = self
+            .extensions
+            .channel_routes
+            .catalogs
+            .entry(source.clone())
+            .or_default();
+        if 256 <= cat.resources.len() && !cat.resources.contains_key(&resource.locator) {
+            return rejected("route catalog limit reached");
+        }
+        if let Some(old) = cat
+            .resources
+            .insert(resource.locator.clone(), resource.clone())
+            && old.scope != resource.scope
+            && !cat.resources.values().any(|r| r.scope == old.scope)
+        {
+            cat.live.remove(&old.scope);
+        }
+        Out::Updated
+    }
+
+    /// The active rule is selected independently of target eligibility. An
+    /// inactive child must never redirect the message to a parent or the
+    /// ordinary receiver.
+    fn select_fresh_channel(
+        &mut self,
+        source: &ConnectionId,
+        instance: &tau_proto::ExtensionName,
+        resource: &RouteResource,
+    ) -> ChannelRouteOutcome {
+        use ChannelRouteOutcome as Out;
+        let stable = self
+            .stable_routes()
+            .iter()
+            .filter(|r| &r.instance == instance)
+            .filter_map(|r| Some((&r.scope, r.assignment.as_ref()?)));
+        let live = self
+            .extensions
+            .channel_routes
+            .catalogs
+            .get(source)
+            .into_iter()
+            .flat_map(|c| c.live.iter().map(|(s, (_, a))| (s, a)));
+        let selected = stable
+            .chain(live)
+            .filter(|(scope, _)| scope.covers_in_same_bridge(&resource.scope))
+            .max_by_key(|(s, _)| s.depth());
+        let ordinary = self.route_endpoint(&resource.ordinary);
+        let Some((_, a)) = selected else {
+            return ordinary.map_or(Out::Unknown, |endpoint| Out::Ordinary {
+                endpoint,
+                connection: source.clone(),
+            });
+        };
+        let generation = a.generation;
+        if self.main_agent_id() == Some(&resource.ordinary)
+            && self.main_agent_is_eligible(&resource.ordinary)
+            && let Some(issuer) = ordinary.filter(|e| e.member == a.issuer)
+            && let Some(target) = self
+                .route_endpoint(&a.target.agent)
+                .filter(|e| e.member == a.target)
+        {
+            return Out::Assigned {
+                connection: source.clone(),
+                issuer,
+                target,
+                generation,
+            };
+        }
+        let now = Instant::now();
+        if self
+            .extensions
+            .channel_routes
+            .last_warning
+            .is_none_or(|t| now.duration_since(t).as_secs() >= 30)
+        {
+            self.extensions.channel_routes.last_warning = Some(now);
+            self.emit_info_important(&format!("Channel route {generation} is inactive: target or ordinary main unavailable. No input was redirected."));
+        }
+        Out::Inactive
+    }
+}

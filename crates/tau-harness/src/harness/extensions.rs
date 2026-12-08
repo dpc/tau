@@ -116,6 +116,8 @@ pub(super) struct ExtensionActivationStage {
 /// Runtime state for extension process lifecycle and pre-`Ready` activation.
 #[derive(Default)]
 pub(crate) struct ExtensionRuntimeState {
+    /// Verified live bridge catalogs and connection-lifetime channel policy.
+    pub(super) channel_routes: super::channel_route::ChannelRouting,
     /// Process-local activity and retired IDs, removed with the owner
     /// connection.
     pub(super) activity_leases:

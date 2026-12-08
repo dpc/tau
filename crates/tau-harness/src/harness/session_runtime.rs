@@ -3688,7 +3688,20 @@ impl Harness {
             })
             // Legacy journals can predate durable prompt submissions. Keep
             // their original first-observed fallback semantics.
-            .or_else(|| initial_originator.clone());
+            .or_else(|| initial_originator.clone())
+            // A never-prompted user agent still has a durable user creation fact.
+            // Treating it as an extension query would strip its ordinary receiving
+            // surface on cold resume, including its exact delegated channel.
+            .or_else(|| {
+                // Main-less legacy sessions derive their default receiver from
+                // actual submitted prompts, never from a side agent's creation.
+                (self.main_agent_id().is_some()
+                    && matches!(
+                        creation.and_then(|s| s.creator.as_ref()),
+                        Some(tau_proto::AgentCreator::User)
+                    ))
+                .then_some(tau_proto::PromptOriginator::User)
+            });
         let historical_originator =
             historical_originator.unwrap_or_else(|| tau_proto::PromptOriginator::Extension {
                 name: harness_extension_name().clone(),

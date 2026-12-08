@@ -1729,8 +1729,12 @@ pub enum HarnessInputMessage {
     UiEnsureMainAgent,
     ProviderDebugCapture(ProviderDebugCapture),
     ExtensionDataRequest(ExtensionDataRequest),
+    /// Opt-in private channel resource discovery and fresh ingress selection.
+    ChannelRouteRequest(Box<crate::channel_route::ChannelRouteRequest>),
     /// Private ordinary receiver selection for configured message bridges.
     BridgeReceiverRequest(crate::BridgeReceiverRequest),
+    /// Route-aware publication to one exact pinned recipient.
+    PinnedMessageAcceptance(Box<crate::channel_route::PinnedMessageAcceptance>),
     /// Opt-in canonical acceptance with retained-history message ID
     /// deduplication.
     MessageAcceptanceRequest(Box<crate::MessageAcceptanceRequest>),
@@ -1800,6 +1804,8 @@ pub enum HarnessOutputMessage {
     ExtensionDataResult(Box<ExtensionDataResult>),
     /// Correlated receiver resolution without external-input assignment.
     BridgeReceiverResult(crate::BridgeReceiverResult),
+    /// Directed result for a channel routing operation.
+    ChannelRouteResult(Box<crate::channel_route::ChannelRouteResult>),
     /// Directed bounded original-byte transfer result.
     BlobResult(Box<crate::BlobResult>),
     /// Local CLI delivery acknowledgement or single final response.

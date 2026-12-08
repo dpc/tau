@@ -36,6 +36,14 @@ impl ContextMessage {
         }
     }
 
+    /// Attach a descriptive source distinct from authenticated sender or native
+    /// reply target.
+    #[must_use]
+    pub fn source_locator(mut self, source: crate::channel_route::RouteLocator) -> Self {
+        self.metadata_mut().source_locator = Some(source);
+        self
+    }
+
     /// Describe the external participant without asserting core-agent identity.
     #[must_use]
     pub fn sender(mut self, sender: MessageParty) -> Self {

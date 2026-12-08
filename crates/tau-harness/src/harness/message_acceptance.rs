@@ -10,6 +10,9 @@ use super::*;
 /// Private attempt authority captured before asynchronous interception.
 #[derive(Clone)]
 pub(crate) struct PendingMessageAcceptance {
+    /// Opt-in exact endpoint fence, never part of message identity or authority
+    /// on replay.
+    endpoint: Option<tau_proto::channel_route::RouteEndpoint>,
     /// Attempt policy, deliberately absent from the canonical fact and digest.
     mode: MessageAcceptanceMode,
     /// Exact requesting connection, never a publisher-wide broadcast address.
@@ -30,6 +33,49 @@ impl Harness {
         source: &tau_proto::ConnectionId,
         request: MessageAcceptanceRequest,
         admission: ExtensionFrameAdmission,
+    ) {
+        self.accept_bridge_message(source, request, admission, None);
+    }
+
+    /// Preserve the original selection through asynchronous publication.
+    /// Changing the rule neither reroutes old input nor makes a replacement
+    /// loaded worker the original target.
+    pub(super) fn handle_pinned_acceptance(
+        &mut self,
+        source: &tau_proto::ConnectionId,
+        pinned: tau_proto::channel_route::PinnedMessageAcceptance,
+        admission: ExtensionFrameAdmission,
+    ) {
+        if !self
+            .runtime_io
+            .bus
+            .protocol_version(source)
+            .is_some_and(|v| v.supports_channel_routes())
+        {
+            return;
+        }
+        if pinned.connection != *source
+            || pinned.request.report.agent_id.as_str() != pinned.endpoint.member.agent.as_str()
+            || pinned.request.report.source_locator.is_none()
+        {
+            self.send_message_acceptance_result(
+                source,
+                pinned.request.request_id,
+                Outcome::Rejected {
+                    reason: "invalid pinned target, source or connection".into(),
+                },
+            );
+            return;
+        }
+        self.accept_bridge_message(source, pinned.request, admission, Some(pinned.endpoint));
+    }
+
+    fn accept_bridge_message(
+        &mut self,
+        source: &tau_proto::ConnectionId,
+        request: MessageAcceptanceRequest,
+        admission: ExtensionFrameAdmission,
+        endpoint: Option<tau_proto::channel_route::RouteEndpoint>,
     ) {
         let refusal = |reason: &str| Outcome::Rejected {
             reason: reason.to_owned(),
@@ -57,6 +103,7 @@ impl Harness {
             return;
         }
         let pending = PendingMessageAcceptance {
+            endpoint,
             mode: request.mode,
             source: source.clone(),
             request_id: request.request_id,
@@ -87,6 +134,17 @@ impl Harness {
         pending: &PendingMessageAcceptance,
         event: &Event,
     ) -> bool {
+        if let Some(endpoint) = &pending.endpoint
+            && self.route_endpoint(&endpoint.member.agent).as_ref() != Some(endpoint)
+        {
+            self.finish_message_acceptance(
+                pending,
+                Outcome::Unknown {
+                    reason: "original route endpoint is no longer current".into(),
+                },
+            );
+            return false;
+        }
         let reason = if !self.extension_frame_admission_is_current(&pending.admission)
             || self.session_runtime.shutdown_published
             || !self
