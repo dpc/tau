@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.15 adds directed native-create reconciliation and a correlation
+for pinned acceptance. Both sides check the negotiated revision before using
+either. Earlier journals lack the optional canonical source binding. Reading
+an old record cannot establish a verified reconciliation receipt.
+
 Protocol 29.14 adds private native dispatch for opted-in bridges. Both sides
 check the negotiated revision before sending outbound requests or invocations.
 Optional reply handles serve as lookup hints and confer no authority on replay.

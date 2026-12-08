@@ -2532,6 +2532,7 @@ impl Harness {
             (Ok(events), Ok(ephemeral_events), Ok(None))
                 if events.is_empty() && ephemeral_events.is_empty() =>
             {
+                self.finish_native_restore();
                 return;
             }
             (history, ephemeral_history, membership) => {
@@ -2555,10 +2556,10 @@ impl Harness {
             })
             .collect::<HashSet<_>>();
         let ever_loaded = events
-            .into_iter()
-            .chain(ephemeral_events)
-            .filter_map(|entry| match entry.event {
-                Event::SessionAgentLoaded(loaded) => Some(loaded.agent_id),
+            .iter()
+            .chain(&ephemeral_events)
+            .filter_map(|entry| match &entry.event {
+                Event::SessionAgentLoaded(loaded) => Some(loaded.agent_id.clone()),
                 _ => None,
             })
             .collect::<HashSet<_>>();
@@ -3413,7 +3414,7 @@ impl Harness {
         for cid in restored_output_length_dormant {
             self.repair_dormant_output_length_lineage(&cid);
         }
-        self.restore_standalone_execution_accounting();
+        self.restore_standalone_execution_accounting(&events);
         if !self.provider_runtime.model_info.is_empty() {
             self.reconcile_agent_context_usage_models();
         }
@@ -3439,7 +3440,10 @@ impl Harness {
     }
 
     /// Rebuild session and agent ledgers from canonical standalone accounting.
-    pub(super) fn restore_standalone_execution_accounting(&mut self) {
+    pub(super) fn restore_standalone_execution_accounting(
+        &mut self,
+        session_events: &[tau_core::PersistedSessionEvent],
+    ) {
         let historical_agents = self
             .agent_runtime
             .agent_registry
@@ -3497,8 +3501,23 @@ impl Harness {
                 journals.push((agent_id, events));
             }
         }
+        for (_, events) in &journals {
+            for record in events {
+                self.enroll_restored_native_publisher(&record.event);
+            }
+        }
+        for record in session_events {
+            self.observe_session_native_blocker(&record.event);
+        }
         let mut facts = Vec::new();
         for (agent_id, events) in journals {
+            let creation = events.first().and_then(|r| {
+                matches!(&r.event, Event::AgentStarted(s) if s.agent_id == agent_id)
+                    .then_some(r.observation_id)
+            });
+            for record in &events {
+                self.observe_native_base(&agent_id, creation, record.observation_id, &record.event);
+            }
             if let Some(Event::AgentStarted(started)) = events.first().map(|entry| &entry.event)
                 && started.agent_id == agent_id
             {
@@ -3506,6 +3525,7 @@ impl Harness {
             }
             facts.extend(events);
         }
+        self.finish_native_restore();
         for record in facts {
             match record.event {
                 Event::ProviderStandaloneExecutionAccounted(accounted)
@@ -3541,19 +3561,22 @@ impl Harness {
             }
         };
         self.agent_runtime.agent_registry.roster_durable_ever_loaded = events
-            .into_iter()
-            .filter_map(|record| match record.event {
-                Event::SessionAgentLoaded(loaded) if !loaded.ephemeral => Some(loaded.agent_id),
+            .iter()
+            .filter_map(|record| match &record.event {
+                Event::SessionAgentLoaded(loaded) if !loaded.ephemeral => {
+                    Some(loaded.agent_id.clone())
+                }
                 _ => None,
             })
             .collect();
-        self.restore_standalone_execution_accounting();
+        self.restore_standalone_execution_accounting(&events);
         self.finalize_restored_standalone_costs();
     }
 
     /// Marks session restore invalid when one durable accounting journal cannot
     /// be read as a complete validated snapshot.
     fn fail_standalone_accounting_restore(&mut self, agent_id: &AgentId, error: &str) {
+        self.native_history_incomplete();
         self.agent_runtime.agent_registry.roster_valid = false;
         self.emit_harness_failure(&format!(
             "failed to restore standalone accounting for `{agent_id}`: {error}"

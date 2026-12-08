@@ -34,7 +34,7 @@ impl Harness {
         request: MessageAcceptanceRequest,
         admission: ExtensionFrameAdmission,
     ) {
-        self.accept_bridge_message(source, request, admission, None);
+        self.accept_bridge_message(source, request, admission, None, None);
     }
 
     /// Preserve the original selection through asynchronous publication.
@@ -67,7 +67,46 @@ impl Harness {
             );
             return;
         }
-        self.accept_bridge_message(source, pinned.request, admission, Some(pinned.endpoint));
+        let binding = if let Some(pin) = &pinned.reconciliation {
+            let binding = self
+                .runtime_io
+                .bus
+                .protocol_version(source)
+                .filter(|v| v.supports_native_reconciliation())
+                .and_then(|_| self.extensions.entries.get(source))
+                .and_then(|entry| {
+                    self.pinned_native_binding(
+                        source,
+                        &(
+                            tau_proto::MessagePublisherId::from_extension_name(&entry.name),
+                            pinned.request.report.message_id.clone(),
+                        ),
+                        &pinned.endpoint,
+                        pin,
+                        pinned.request.mode,
+                    )
+                });
+            if binding.is_none() {
+                self.send_message_acceptance_result(
+                    source,
+                    pinned.request.request_id,
+                    Outcome::Unknown {
+                        reason: "native evidence no longer current".into(),
+                    },
+                );
+                return;
+            }
+            binding
+        } else {
+            None
+        };
+        self.accept_bridge_message(
+            source,
+            pinned.request,
+            admission,
+            Some(pinned.endpoint),
+            binding,
+        );
     }
 
     fn accept_bridge_message(
@@ -76,6 +115,7 @@ impl Harness {
         request: MessageAcceptanceRequest,
         admission: ExtensionFrameAdmission,
         endpoint: Option<tau_proto::channel_route::RouteEndpoint>,
+        binding: Option<tau_proto::channel_route::NativeAcceptanceBinding>,
     ) {
         let refusal = |reason: &str| Outcome::Rejected {
             reason: reason.to_owned(),
@@ -117,6 +157,7 @@ impl Harness {
                     &entry.name,
                 ));
         message.idempotent_acceptance = true;
+        message.native_binding = binding;
         let event = Event::MessageDelivered(message);
         if !matches!(tau_proto::project_message_fact(&event), Some(Ok(_))) {
             self.finish_message_acceptance(
@@ -160,6 +201,15 @@ impl Harness {
                 }) {
             Some("acceptance authority is no longer current")
         } else if let Event::MessageDelivered(message) = event {
+            if !self.native_binding_is_current(message) {
+                self.finish_message_acceptance(
+                    pending,
+                    Outcome::Unknown {
+                        reason: "original native evidence no longer identifies one base".into(),
+                    },
+                );
+                return false;
+            }
             let target = message.agent_id.as_str().parse::<AgentId>().ok();
             if !target.as_ref().is_some_and(|target| {
                 let registry = &self.agent_runtime.agent_registry;
@@ -188,7 +238,23 @@ impl Harness {
                 .and_then(|target| self.session_runtime.agent_store.agent(target))
                 .and_then(|tree| tree.message_acceptance_matches(message))
             {
-                let outcome = if matches {
+                let native_matches = message.native_binding.as_ref().is_none_or(|binding| {
+                    target
+                        .as_ref()
+                        .and_then(|target| self.session_runtime.agent_store.agent(target))
+                        .is_some_and(|tree| {
+                            tree.has_native_acceptance(
+                                &message.publisher_extension_id,
+                                &message.message_id,
+                                binding,
+                            )
+                        })
+                });
+                let outcome = if !native_matches {
+                    Outcome::Unknown {
+                        reason: "retained acceptance lacks the original native binding".into(),
+                    }
+                } else if matches {
                     Outcome::Accepted { duplicate: true }
                 } else {
                     Outcome::Rejected {

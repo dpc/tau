@@ -32,6 +32,17 @@ pub struct ChannelRouteRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChannelRouteOperation {
+    /// Resolve or reserve one exact native occurrence under the current
+    /// binding.
+    Reconcile {
+        /// Resource authorized by the native bridge.
+        resource: RouteResource,
+        /// Identity and immutable content evidence, independent of delivery
+        /// attempt.
+        occurrence: super::NativeOccurrence,
+        /// Independent evidence for selecting a first recipient on a miss.
+        intent: super::ReconciliationIntent,
+    },
     /// Volatile native dispatch operations, gated on protocol 29.14.
     Outbound {
         /// Bridge-owned request, sent only on its configured connection.
@@ -73,6 +84,17 @@ pub struct RouteEndpoint {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ChannelRouteOutcome {
+    /// Original owner, subject to native policy and final canonical
+    /// verification.
+    Reconciled {
+        /// Live recipient required for accounting and confirmation.
+        endpoint: RouteEndpoint,
+        /// Connection to use for the subsequent pinned acceptance.
+        connection: crate::ConnectionId,
+        /// Request-bound selection or retained fact; lookup alone never
+        /// accepts.
+        owner: super::ReconciledOwner,
+    },
     /// Newly minted, run-local address. Native scope and live authority still
     /// apply.
     Offered {
@@ -127,6 +149,9 @@ pub struct ChannelRouteResult {
 /// route again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PinnedMessageAcceptance {
+    /// Required for a reconciliation selection; absent on legacy submissions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconciliation: Option<super::ReconciliationPin>,
     /// Correlated acceptance under the existing duplicate and publication
     /// semantics.
     pub request: crate::MessageAcceptanceRequest,

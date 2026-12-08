@@ -9,6 +9,7 @@ use super::*;
 
 mod control;
 mod outbound;
+mod reconciliation;
 
 /// All non-durable policy and resource advertisements for one bridge
 /// connection.
@@ -25,6 +26,8 @@ struct BridgeCatalog {
 /// Run-local state only. Stable policy lives in the session store.
 #[derive(Default)]
 pub(super) struct ChannelRouting {
+    /// Evidence for native creates in this session generation.
+    evidence: reconciliation::Evidence,
     /// Current directed operations, fenced by exact source and call
     /// incarnation.
     attempts: HashMap<tau_proto::ObservationId, outbound::Attempt>,
@@ -42,7 +45,7 @@ pub(super) struct ChannelRouting {
 }
 impl ChannelRouting {
     /// Expire state from an older session generation before serving requests.
-    fn bind(&mut self, session: SessionGeneration) {
+    pub(super) fn bind(&mut self, session: SessionGeneration) {
         if self.session != Some(session) {
             *self = Self {
                 session: Some(session),
@@ -54,6 +57,10 @@ impl ChannelRouting {
     /// Expire every resource and live assignment owned by this connection.
     pub(super) fn disconnect(&mut self, source: &ConnectionId) {
         self.catalogs.remove(source);
+        self.evidence.disconnect(source);
+    }
+    pub(super) fn unload(&mut self, id: &AgentId) {
+        self.evidence.unload(id);
     }
     pub(super) fn finish_call(&mut self, call: &str) {
         self.attempts.retain(|_, a| a.call.as_str() != call);
@@ -163,6 +170,7 @@ impl Harness {
             }
             Op::Advertise { resource }
             | Op::Withdraw { resource }
+            | Op::Reconcile { resource, .. }
             | Op::SelectFresh { resource } => resource,
         };
         if resource.locator.instance() != instance.as_str() {
@@ -186,6 +194,20 @@ impl Harness {
         }
         if matches!(req.operation, Op::SelectFresh { .. }) {
             return self.select_fresh_channel(source, &instance, resource);
+        }
+        if let Op::Reconcile {
+            occurrence, intent, ..
+        } = &req.operation
+        {
+            if !self
+                .runtime_io
+                .bus
+                .protocol_version(source)
+                .is_some_and(tau_proto::ProtocolVersion::supports_native_reconciliation)
+            {
+                return rejected("native reconciliation requires protocol 29.15");
+            }
+            return self.reconcile_occurrence(source, &instance, resource, occurrence, *intent);
         }
         if self.main_agent_id() != Some(&resource.ordinary)
             || self.route_endpoint(&resource.ordinary).is_none()

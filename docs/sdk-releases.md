@@ -1,5 +1,10 @@
 # Extension SDK releases
 
+In source, client and proto 0.59.0 and skills 0.16.0 support protocol 29.15.
+Add `native_binding: None` to `MessageDelivered` literals and
+`reconciliation: None` to existing `PinnedMessageAcceptance` literals. Bridges
+that opt in use `Reconcile` before submitting a pinned report.
+
 Client and proto 0.58.0 and skills 0.15.0 support protocol 29.14. Native
 outbound dispatch requires a negotiated 29.14 connection and a bridge offer.
 See the [channel routing guide](channel-routing.md) for the admission cut.

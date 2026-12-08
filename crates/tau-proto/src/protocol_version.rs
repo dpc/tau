@@ -16,6 +16,10 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether both sides can arbitrate a stable native occurrence.
+    pub const fn supports_native_reconciliation(self) -> bool {
+        self.major == 29 && self.minor >= 15
+    }
     /// Whether the connection understands private, actor-attributed native
     /// dispatch.
     pub const fn supports_outbound_dispatch(self) -> bool {

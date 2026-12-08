@@ -53,6 +53,16 @@ impl AgentHistoryPrefix {
 }
 
 impl AgentStore {
+    /// Borrow a complete resident journal at a lifecycle handoff, without a
+    /// filesystem read or a clone of message bodies. An evicted or unprepared
+    /// journal cannot establish absence.
+    pub fn resident_agent_records(&self, agent: &AgentId) -> Option<&[PersistedAgentEvent]> {
+        if let Some(projection) = self.managed_projections.get(agent) {
+            return (projection.history.first_resident_seq == 0)
+                .then_some(projection.history.records.as_slice());
+        }
+        self.ephemeral_events.get(agent).map(Vec::as_slice)
+    }
     /// Takes a blocking, non-mutating full accepted-history snapshot for test
     /// assertions, including the accepted-but-unwritten suffix.
     ///

@@ -68,7 +68,8 @@ impl AgentTree {
                 charge = charge
                     .saturating_add(map_growth(&self.indexes.accepted_messages, 1))
                     .saturating_add(owned_value(&message.publisher_extension_id))
-                    .saturating_add(owned_value(&message.message_id));
+                    .saturating_add(owned_value(&message.message_id))
+                    .saturating_add(message.native_binding.as_ref().map_or(0, owned_value));
             }
             charge = charge.saturating_add(message_projection_charge(event));
             charge = charge.saturating_add(self.context_allocation_charge(

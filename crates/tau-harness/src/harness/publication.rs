@@ -1879,6 +1879,12 @@ impl Harness {
                     event.clone(),
                     recorded_at,
                 )?;
+            let creation = self
+                .session_runtime
+                .agent_store
+                .loaded_agent_creation_record(&agent_id)
+                .map(|r| r.observation_id);
+            self.observe_native_base(&agent_id, creation, outcome.observation_id, event);
             self.check_history_pin_budget();
             return Ok(Some((agent_id, outcome)));
         } else {
@@ -1891,6 +1897,7 @@ impl Harness {
                     recorded_at,
                     self.session_runtime.storage_mode.session_persistence(),
                 )?;
+            self.observe_session_native_blocker(event);
         }
         Ok(None)
     }
@@ -2960,6 +2967,7 @@ impl Harness {
             if let Some(reload) = &peer_context.reload {
                 self.adopt_committed_reload(reload);
             }
+            self.observe_imported_native_history(&loaded.agent_id);
             self.agent_runtime
                 .agent_registry
                 .roster_loaded
@@ -2977,6 +2985,7 @@ impl Harness {
         } else if let Event::SessionAgentUnloaded(unloaded) = &event
             && unloaded.session_id == self.session_runtime.current_session_id
         {
+            self.extensions.channel_routes.unload(&unloaded.agent_id);
             self.agent_runtime
                 .agent_registry
                 .roster_loaded

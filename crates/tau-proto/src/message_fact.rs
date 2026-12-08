@@ -263,6 +263,9 @@ pub struct MessageDelivered<Publisher = MessagePublisherId> {
     /// not acquire idempotency by setting this field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idempotent_acceptance: bool,
+    /// Native identity stamped by the harness only on reconciled acceptance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_binding: Option<crate::channel_route::NativeAcceptanceBinding>,
     /// Raw report claim or harness-stamped canonical publisher identity.
     pub publisher_extension_id: Publisher,
     /// Raw claimed Tau transcript target.
@@ -321,6 +324,7 @@ impl<Publisher> MessageDelivered<Publisher> {
             reply_handle: None,
             connection_id: None,
             incoming_notice: None,
+            native_binding: None,
             idempotent_acceptance: false,
             publisher_extension_id,
             agent_id,
@@ -359,6 +363,7 @@ impl<Publisher> MessageDelivered<Publisher> {
             attributes: self.attributes,
             connection_id: self.connection_id,
             incoming_notice: self.incoming_notice,
+            native_binding: None,
             idempotent_acceptance: false,
             publisher_extension_id,
             agent_id: self.agent_id,

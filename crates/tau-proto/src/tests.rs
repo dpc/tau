@@ -1824,6 +1824,7 @@ fn representative_events() -> Vec<Event> {
             connection_id: None,
             display_text: None,
             incoming_notice: None,
+            native_binding: None,
             idempotent_acceptance: false,
             links: None,
             reply_context: None,

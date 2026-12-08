@@ -3126,8 +3126,8 @@ fn standalone_accounting_restore_is_session_scoped_and_idempotent() {
                 ephemeral: false,
             }),
         );
-        h.restore_standalone_execution_accounting();
-        h.restore_standalone_execution_accounting();
+        h.restore_standalone_execution_accounting(&[]);
+        h.restore_standalone_execution_accounting(&[]);
         h.finalize_restored_standalone_costs();
         h.finalize_restored_standalone_costs();
         assert_eq!(

@@ -9,6 +9,8 @@ use crate::PersistedAgentEventSeq;
 /// Compact evidence reconstructed from the canonical message itself.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct AcceptedMessage {
+    /// Canonical native provenance; absent on legacy accepted messages.
+    binding: Option<tau_proto::channel_route::NativeAcceptanceBinding>,
     /// Versioned typed semantic content digest, excluding observation metadata.
     pub(super) digest: blake3::Hash,
     /// Original canonical occurrence, not the current transcript position.
@@ -42,6 +44,21 @@ impl AgentTree {
             })
     }
 
+    /// Verify the native binding of the actual folded acceptance, independent
+    /// of retained history cache residency. Ordinary acceptance keeps v2
+    /// equivalence.
+    pub fn has_native_acceptance(
+        &self,
+        publisher: &MessagePublisherId,
+        id: &MessageFactId,
+        binding: &tau_proto::channel_route::NativeAcceptanceBinding,
+    ) -> bool {
+        self.indexes
+            .accepted_messages
+            .get(&(publisher.clone(), id.clone()))
+            .is_some_and(|accepted| accepted.binding.as_ref() == Some(binding))
+    }
+
     /// Fold evidence only for a successfully projectable marked message.
     pub(super) fn record_message_acceptance(
         &mut self,
@@ -56,6 +73,7 @@ impl AgentTree {
                     message.message_id.clone(),
                 ))
                 .or_insert_with(|| AcceptedMessage {
+                    binding: message.native_binding.clone(),
                     digest: semantic_digest(message),
                     sequence,
                 });

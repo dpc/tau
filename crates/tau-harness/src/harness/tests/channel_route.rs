@@ -5,6 +5,7 @@ use tau_proto::channel_route::*;
 use super::*;
 
 mod outbound;
+mod reconciliation;
 
 fn connect(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
     let sink =
@@ -84,10 +85,41 @@ fn accept(
     connection: &tau_proto::ConnectionId,
     endpoint: &RouteEndpoint,
 ) -> tau_proto::MessageAcceptanceOutcome {
+    publish(h, sink, resource, connection, endpoint, None)
+}
+
+fn publish(
+    h: &mut Harness,
+    sink: &Arc<Mutex<Vec<RoutedFrame>>>,
+    resource: &RouteResource,
+    connection: &tau_proto::ConnectionId,
+    endpoint: &RouteEndpoint,
+    reconciliation: Option<ReconciliationPin>,
+) -> tau_proto::MessageAcceptanceOutcome {
+    publish_id(
+        h,
+        sink,
+        resource,
+        connection,
+        endpoint,
+        reconciliation,
+        tau_proto::MessageFactId::new("native-42"),
+    )
+}
+
+fn publish_id(
+    h: &mut Harness,
+    sink: &Arc<Mutex<Vec<RoutedFrame>>>,
+    resource: &RouteResource,
+    connection: &tau_proto::ConnectionId,
+    endpoint: &RouteEndpoint,
+    reconciliation: Option<ReconciliationPin>,
+    id: tau_proto::MessageFactId,
+) -> tau_proto::MessageAcceptanceOutcome {
     let mut report = tau_proto::MessageDelivered::new(
         tau_proto::RawMessagePublisherId::new("ignored"),
         tau_proto::MessageAgentTarget::new(endpoint.member.agent.as_str()),
-        tau_proto::MessageFactId::new("native-42"),
+        id,
         tau_proto::MessageParty {
             stable_id: "sender-9".into(),
             display_name: None,
@@ -102,12 +134,17 @@ fn accept(
     let request = tau_proto::MessageAcceptanceRequest {
         request_id: "pin".into(),
         session_id: h.session_runtime.current_session_id.clone(),
-        mode: tau_proto::MessageAcceptanceMode::AcceptNew,
+        mode: if matches!(reconciliation, Some(ReconciliationPin::Retained { .. })) {
+            tau_proto::MessageAcceptanceMode::ExistingOnly
+        } else {
+            tau_proto::MessageAcceptanceMode::AcceptNew
+        },
         report,
     };
     h.handle_extension_message(
         &crate::test_connection_id("bridge"),
         HarnessInputMessage::PinnedMessageAcceptance(Box::new(PinnedMessageAcceptance {
+            reconciliation,
             request,
             connection: connection.clone(),
             endpoint: endpoint.clone(),

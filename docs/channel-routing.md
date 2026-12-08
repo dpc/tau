@@ -1,8 +1,9 @@
 # Channel routing and connection handoff
 
 Protocol 29.13 adds routing for fresh input. Protocol 29.14 adds opt-in
-outbound native operations. Retained retry affinity, peer consent, and ACP
-handoff remain separate rollout stages.
+outbound native operations. With protocol 29.15, bridges can opt in to
+reconcile native creates.
+Mutation publication, peer consent, and ACP handoff remain separate stages.
 
 ## Agreed locator conventions
 
@@ -38,6 +39,51 @@ sends or resuming pending operations. Live resources expire with their
 connection, and cold resume invalidates all old endpoint snapshots. A delivered
 `source` is a printable hint; the sender and any native reply reference are
 separate.
+
+## Native create retries
+
+If your bridge can receive the same native input twice, use `Reconcile` instead
+of `SelectFresh`. Freeze the publisher-local base ID and the fingerprints for
+the verified native namespace and immutable content. Compare content using the
+native destination, excluding reconnect handles, route assignment, the printable
+locator, and attempt IDs. Tau supplies the configured instance and session.
+
+`PositivesOnly` finds a surviving, uniquely bound canonical or the same live
+selection. `ProvenFirst` also allows recipient selection if the bridge has
+independent proof that it could not have submitted this native occurrence
+before. A recently opened socket, a cache miss, a cursor that hasn't advanced,
+or a missing journal entry cannot supply that proof. If the bridge loses a
+selection and restarts, it may need to return `Unknown` for that input
+indefinitely.
+
+Only `Reconciled` supplies an endpoint and connection. Recheck native consent,
+charge that endpoint, then submit the frozen report with `accept_pinned` and
+`owner.pin()`. An `Unknown` or lost result never authorizes fallback; a reconnect
+cannot revive a live pin. Verify the host version before opting in.
+
+For a retained observation, use `ExistingOnly`. Only the directed acceptance
+result confirms equivalent canonical content; a lookup does not count as
+acceptance. A legacy base lacking namespace,
+original destination, or session evidence cannot authorize a new selection or a
+duplicate receipt.
+
+Keep existing publisher-wide canonical IDs. For new formats that reuse native
+IDs across realms, `NativeOccurrence::scoped` derives a stable public reference
+from a verified namespace and local ID. Keep existing mappings unchanged on
+retry.
+
+During restore, Tau indexes bound canonical creates and legacy collisions for
+their publishers. For other publishers, Tau records only whether legacy
+deliveries exist. For those publishers, reconciliation returns `Unknown` until
+the omitted history can be verified. Protocol 29.15 does not backfill that
+history on demand.
+
+Committed evidence grows with accepted journal facts and has no cap. Each
+publisher can hold up to 1,024 live pins across up to 1,024
+installation/namespace groups with outstanding or lost selections. A successful
+commit releases its reservation. After a group accumulates more than 1,024 lost
+keys, new selections in that group return `Unknown`, but the bridge can still
+verify retained inputs. Ordinary message reporting is unchanged.
 
 ## Sending and invoking native operations
 
