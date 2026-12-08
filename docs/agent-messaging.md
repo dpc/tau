@@ -177,10 +177,17 @@ Use `&<session-id>` to send a message to another session:
 message({"recipient_id":"&01JZ...","message":"Please compare this with your session."})
 ```
 
-Use `session_connect` to connect two eligible, loaded session mains running
-protocol 29.18: one offers and the other accepts. See [Connecting two known peers](channel-routing.md#connecting-two-known-peers)
-for examples. Each receiving session uses the authenticated sending session and
-agent to choose its own local recipient, defaulting to its loaded canonical
+On protocol 29.20, a loaded main can send to another loaded main at a bare
+session address when both sessions' configured policies allow it and no
+connection policy exists between them. The send needs no offer or acceptance
+and saves no connection consent. Explicitly connected sessions keep using
+their existing peer policy.
+
+For worker lanes or peers that support 29.18 but not 29.20, use
+`session_connect`: one eligible loaded main offers and the other accepts.
+See [Connecting two known peers](channel-routing.md#connecting-two-known-peers)
+for examples. On this connected path, the receiving session uses the
+authenticated sending session and agent to choose its local recipient, defaulting to its loaded canonical
 main. A bare session address leaves that choice open; an exact address requires
 the selection to match the named agent. In either case, the selected recipient
 must be within the sender's local tool capability and any delegation. The `&`

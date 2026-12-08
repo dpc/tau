@@ -1913,6 +1913,8 @@ impl Harness {
             | HarnessInputMessage::ExternalAgentMessage(_)
             | HarnessInputMessage::ExternalAgentMessageAuth(_)
             | HarnessInputMessage::ConnectedPeerAuth(_)
+            | HarnessInputMessage::DirectPeerAuth(_)
+            | HarnessInputMessage::DirectPeerMessage(_)
             | HarnessInputMessage::ConnectedPeerMessage(_)
             | HarnessInputMessage::PeerConsentProbe(_)
             | HarnessInputMessage::PeerSessionProbe(_) => {}

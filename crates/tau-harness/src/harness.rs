@@ -1740,6 +1740,8 @@ mod oversized_delivery;
 mod passive_context;
 mod peer_consent_control;
 mod peer_consent_io;
+mod peer_direct;
+pub(crate) use peer_direct::Submission;
 mod peer_lane_probe;
 mod peer_lane_selection;
 mod peer_send;
@@ -3396,6 +3398,8 @@ impl Harness {
                 HarnessInputMessage::ExternalAgentMessage(_)
                     | HarnessInputMessage::ExternalAgentMessageAuth(_)
                     | HarnessInputMessage::ConnectedPeerAuth(_)
+                    | HarnessInputMessage::DirectPeerAuth(_)
+                    | HarnessInputMessage::DirectPeerMessage(_)
                     | HarnessInputMessage::ConnectedPeerMessage(_)
                     | HarnessInputMessage::PeerSessionProbe(_)
                     | HarnessInputMessage::PeerConsentProbe(_)
@@ -3666,6 +3670,42 @@ impl Harness {
                 }
                 Ok(ClientMessageDisposition::Continue)
             }
+            HarnessInputMessage::DirectPeerMessage(request) => {
+                if self
+                    .peer_messaging
+                    .external_message_peers
+                    .contains(client_id)
+                    && let Some(result) = self.start_peer_auth(
+                        client_id.clone(),
+                        request.request,
+                        Submission::Direct(request.pin),
+                        received_at,
+                    )
+                {
+                    let _ = self.runtime_io.bus.send_to(
+                        client_id,
+                        None,
+                        HarnessOutputMessage::ExternalAgentMessageResult(result),
+                    );
+                }
+                Ok(ClientMessageDisposition::Continue)
+            }
+            HarnessInputMessage::DirectPeerAuth(request) => {
+                if !self
+                    .peer_messaging
+                    .external_message_peers
+                    .contains(client_id)
+                {
+                    return Ok(ClientMessageDisposition::Continue);
+                }
+                let result = self.direct_peer_callback(client_id, *request);
+                let _ = self.runtime_io.bus.send_to(
+                    client_id,
+                    None,
+                    HarnessOutputMessage::ExternalAgentMessageAuthResult(result),
+                );
+                Ok(ClientMessageDisposition::Continue)
+            }
             HarnessInputMessage::ExternalAgentMessage(request) => {
                 if self
                     .peer_messaging
@@ -3685,23 +3725,22 @@ impl Harness {
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::ExternalAgentMessageAuth(request) => {
-                if !self
+                if self
                     .peer_messaging
                     .external_message_peers
                     .contains(client_id)
                 {
-                    return Ok(ClientMessageDisposition::Continue);
+                    let result = tau_proto::ExternalAgentMessageAuthResult {
+                        request_id: request.request_id,
+                        authorized: false,
+                        error: Some("pinned callback required".into()),
+                    };
+                    let _ = self.runtime_io.bus.send_to(
+                        client_id,
+                        None,
+                        HarnessOutputMessage::ExternalAgentMessageAuthResult(result),
+                    );
                 }
-                let result = tau_proto::ExternalAgentMessageAuthResult {
-                    request_id: request.request_id,
-                    authorized: false,
-                    error: Some("connected peer callback required".into()),
-                };
-                let _ = self.runtime_io.bus.send_to(
-                    client_id,
-                    None,
-                    HarnessOutputMessage::ExternalAgentMessageAuthResult(result),
-                );
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::PeerConsentProbe(probe) => {
@@ -3718,7 +3757,17 @@ impl Harness {
                                 && (probe.lane.is_none() || v.supports_connected_messages())
                         })
                 {
-                    let snapshot = self.peer_consent_snapshot(&probe);
+                    let mut snapshot = self.peer_consent_snapshot(&probe);
+                    if probe.lane.is_none()
+                        && self
+                            .peer_messaging
+                            .external_message_peer_versions
+                            .get(client_id)
+                            .is_some_and(|v| v.supports_direct_peer_messages())
+                    {
+                        snapshot.selection =
+                            self.direct_landing(&probe.counterparty).map(|d| d.selected);
+                    }
                     let _ = self.runtime_io.bus.send_to(
                         client_id,
                         None,

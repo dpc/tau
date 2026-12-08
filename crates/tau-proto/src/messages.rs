@@ -1751,6 +1751,10 @@ pub enum HarnessInputMessage {
     /// Authenticate the exact request including both grant generations and
     /// selection.
     ConnectedPeerAuth(Box<crate::peer_lane::ConnectedPeerRequest<ExternalAgentMessageAuthRequest>>),
+    /// Config-permitted delivery between mains, negotiated at protocol 29.20.
+    DirectPeerMessage(Box<crate::peer_lane::DirectPeerRequest<ExternalAgentMessageRequest>>),
+    /// Authenticate a specific direct main-to-main send and landing.
+    DirectPeerAuth(Box<crate::peer_lane::DirectPeerRequest<ExternalAgentMessageAuthRequest>>),
     /// Read one content-free, generation-bound peer intent.
     PeerConsentProbe(Box<crate::peer_consent::PeerConsentProbe>),
     PeerSessionProbe(PeerSessionProbe),

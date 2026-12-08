@@ -17,6 +17,26 @@ pub struct ConnectedPeerRequest<T> {
     pub request: T,
 }
 
+/// One direct main-to-main operation on an admitted exact-session socket.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DirectPeerRequest<T> {
+    /// Live receiver selection bound to the body and the reciprocal callback.
+    pub pin: DirectPeerPin,
+    /// Ordinary message or callback data.
+    pub request: T,
+}
+
+/// Both canonical creation identities and the current destination load.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DirectPeerPin {
+    /// Main requesting delivery through its live message tool.
+    pub origin: crate::peer_consent::PeerEndpoint,
+    /// Main owning the receiver policy.
+    pub destination: crate::peer_consent::PeerEndpoint,
+    /// Independently observed receiver load and process binding.
+    pub selected: PeerLaneSelection,
+}
+
 /// One assignment on the authenticated source `&session/@actor`. The sender
 /// and delegate are durable creation identities. Replacing either main's
 /// consent or either worker does not transfer the assignment.

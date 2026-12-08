@@ -30,6 +30,13 @@ the control.
 
 ## Connecting two known peers
 
+From A's main, send `hello` to `&B` to deliver it to B's main. This works on
+protocol 29.20 when both mains are loaded, both configured peer policies allow
+the send, and no connection policy exists between the sessions. B can reply
+to `&A` under the same conditions. Neither send saves connection consent.
+
+Use an explicit connection for worker lanes or with older peers:
+
 Both sessions need an eligible loaded main. On session A's canonical main,
 call `session_connect` with
 `{"operation":"offer","peer":"&B"}`. On B's canonical main, call it with

@@ -10,7 +10,15 @@ eligible loaded mains and does not trigger agent creation.
 
 The harness-owned `message` tool accepts bare `&<session-id>` and the exact-agent
 form `[&]<session-id>/[@]<agent-id>`, where `&` and `@` are independently optional.
-A plain agent id remains local. Cross-session input requires two matching
+A plain agent id remains local.
+
+Two eligible loaded mains on protocol 29.20 can exchange ordinary messages
+at bare session addresses when they have no existing peer policy for each
+other. For each send, Tau pins both mains, checks both sessions' operator
+policies, and authenticates the original body by callback. Tau saves no
+connection consent and grants no worker authority for these sends.
+
+Connected cross-session input requires two matching
 affirmative decisions bound to both canonical main creation identities and
 grant generations. Session discovery and review approval are separate from
 connection consent. Both peers must support protocol 29.18. The harness rejects
@@ -53,7 +61,7 @@ hide the caller behind unrelated failed peers. Cancellation is rechecked after
 claim reads and before socket I/O. Exact identity probes are quarantined
 diagnostic clients and do not count as completed UIs.
 
-The target admits input before receive publication. Each endpoint accepts at most 32 queued inputs, 256 KiB of queued peer body including parked receives, and 60 inputs per rolling minute. Live source, target, connection and selection are fenced through confirmation. Revocation blocks future submissions; replay restores local policy without contacting the other side.
+The target admits input before receive publication. Each endpoint accepts at most 32 queued inputs, 256 KiB of queued peer body including parked receives, and 60 inputs per rolling minute. Live source, target, connection and selection are fenced through confirmation. Revocation removes connected and delegated worker authority. While either side retains an unmatched decision, delivery fails closed. Once both sides revoke, their mains can again exchange config-permitted bare messages. Replay restores local policy without contacting the other side.
 
 Default local review retains outgoing worker messages after content-free selection and retains incoming worker messages after callback authentication. A receiver may hold the message at its own main pending release to the selected worker. Disabling a review gate changes only that local gate. Main-selected incoming traffic, local messages, CLI input, watches, and connection control do not require worker review.
 

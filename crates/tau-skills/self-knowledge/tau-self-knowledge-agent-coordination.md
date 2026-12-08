@@ -30,9 +30,14 @@ survive shutdown/unload; rewatch after reload.
 
 ## Address another session
 
-- Connect two eligible mains first: `session_connect {"operation":"offer","peer":"&B"}` on A and `session_connect {"operation":"accept","peer":"&A"}` on B. A session address or review approval is not a connection.
-- When you send to `&B`, B chooses a local recipient based on your authenticated
-  session and agent. It defaults to B's loaded main, and the choice must be
+- On protocol 29.20, send from A's main to `&B` to reach B's loaded main if
+  both sessions' configured policies allow the send and no connection policy
+  exists between them. This saves no connection consent.
+- For worker lanes or older peers, use
+  `session_connect {"operation":"offer","peer":"&B"}` on A and
+  `session_connect {"operation":"accept","peer":"&A"}` on B.
+- On an explicit connection, B chooses a local recipient for `&B` based on
+  your authenticated session and agent. It defaults to B's loaded main, and the choice must be
   within your local capability. Use `&B/@bob` to require that B's choice match
   bob. The `&` and `@` are independently optional in this form.
 - On A, `route {"operation":"assign","source":"&B/@bob","target":"alice"}` delegates the main's capability on the B/bob lane to A/alice. B's main chooses B's recipient. Each session's worker review remains independent.

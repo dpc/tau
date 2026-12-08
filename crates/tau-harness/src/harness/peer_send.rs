@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use tau_proto::peer_consent::{PeerConsentProbe, PeerConsentSnapshot};
+use tau_proto::peer_consent::{PeerConsentProbe, PeerConsentSnapshot, PeerEndpoint};
 use tau_proto::peer_lane::{
-    ConnectedPeerRequest, HeldPeerTarget, PeerLaneOperation, PeerLaneQuery, PeerMessagePin,
+    ConnectedPeerRequest, HeldPeerTarget, PeerLaneOperation, PeerLaneQuery,
 };
 use tau_proto::{
     AgentMessageKind, ExternalAgentMessageRecipient as Recipient, ExternalAgentMessageRequest,
@@ -25,13 +25,56 @@ use crate::event::{
 
 pub(crate) type ObservedPeer = Result<(PeerConsentSnapshot, AdmittedSocket), &'static str>;
 
+#[derive(Eq, PartialEq)]
+enum Author {
+    Main(PeerEndpoint, u64),
+    Connected(PeerSender),
+}
+
+impl Author {
+    fn selection(
+        &self,
+        snapshot: PeerConsentSnapshot,
+        recipient: &Recipient,
+    ) -> Result<super::Submission, &'static str> {
+        let target = snapshot
+            .selection
+            .ok_or("peer connection or sender lane is inactive")?;
+        match self {
+            Self::Main(origin, _) => {
+                let destination = snapshot.endpoint.ok_or("peer main unavailable")?;
+                if snapshot.consent.is_some()
+                    || target.target != destination.main
+                    || target.assignment.is_some()
+                {
+                    return Err("peer does not accept direct main messages");
+                }
+                Ok(super::Submission::Direct(
+                    super::peer_direct::DirectLanding {
+                        origin: origin.clone(),
+                        destination,
+                        selected: target,
+                    },
+                ))
+            }
+            Self::Connected(sender) => {
+                let grant = snapshot.consent.ok_or("peer consent required")?;
+                sender
+                    .pin(grant, target, recipient)
+                    .map(super::Submission::Connected)
+                    .ok_or("remote policy did not authorize the selected lane")
+            }
+        }
+    }
+}
+
 /// Local selection continuation. The bounded permit remains held until
 /// refusal, review retention, or actual submission completion.
 pub(super) struct Selection {
     /// Entire original operation, still local during lookup.
     request: ExternalAgentMessageRequest,
     /// Exact local author and authority that requested the lookup.
-    sender: PeerSender,
+    sender: Author,
     /// Tool waiting for either local retention or remote disposition.
     call: ExternalMessageToolCompletion,
     /// Actual release reference for a retained occurrence, absent for new
@@ -48,6 +91,20 @@ pub(super) struct Selection {
 }
 
 impl Harness {
+    fn peer_author(&self, request: &ExternalAgentMessageRequest, retained: bool) -> Option<Author> {
+        if let Some(sender) = self.peer_sender(
+            &request.sender_id,
+            &request.recipient_session_id,
+            &request.recipient,
+        ) {
+            return Some(Author::Connected(sender));
+        }
+        if retained || request.recipient != Recipient::BareEntrypoint {
+            return None;
+        }
+        self.direct_author(&request.sender_id, &request.recipient_session_id)
+            .map(|(endpoint, load)| Author::Main(endpoint, load))
+    }
     pub(super) fn begin_connected_send(
         &mut self,
         request: ExternalAgentMessageRequest,
@@ -63,11 +120,7 @@ impl Harness {
             return Err("peer message must be ordinary, nonempty and at most 64 KiB".into());
         }
         let sender = self
-            .peer_sender(
-                &request.sender_id,
-                &request.recipient_session_id,
-                &request.recipient,
-            )
+            .peer_author(&request, retained.is_some())
             .ok_or("no current peer grant for this sender and destination")?;
         let release = retained
             .as_ref()
@@ -84,13 +137,20 @@ impl Harness {
         self.peer_messaging
             .peer_io_cancellations
             .push(Arc::downgrade(&canceled));
+        let (counterparty, lane) = match &sender {
+            Author::Main(endpoint, _) => (endpoint.clone(), None),
+            Author::Connected(s) => (
+                s.grant.local.owner.clone(),
+                Some(Box::new(PeerLaneQuery {
+                    grant: s.grant.clone(),
+                    operation: PeerLaneOperation::Select(s.actor.clone()),
+                })),
+            ),
+        };
         let probe = PeerConsentProbe {
             request: id,
-            counterparty: sender.grant.local.owner.clone(),
-            lane: Some(Box::new(PeerLaneQuery {
-                grant: sender.grant.clone(),
-                operation: PeerLaneOperation::Select(sender.actor.clone()),
-            })),
+            counterparty,
+            lane,
         };
         let peer = request.recipient_session_id.clone();
         self.peer_messaging.selecting.insert(
@@ -133,29 +193,17 @@ impl Harness {
             return;
         }
         let outcome = observed.and_then(|(snapshot, socket)| {
-            if self
-                .peer_sender(
-                    &s.request.sender_id,
-                    &s.request.recipient_session_id,
-                    &s.request.recipient,
-                )
-                .as_ref()
-                != Some(&s.sender)
+            if self.peer_author(&s.request, s.release.is_some()).as_ref() != Some(&s.sender)
                 || s.release
                     .as_ref()
                     .is_some_and(|r| !self.review_continuation_is_live(r))
             {
                 return Err("peer sender authorization changed");
             }
-            let (grant, target) = snapshot
-                .consent
-                .zip(snapshot.selection)
-                .ok_or("peer connection or sender lane is inactive")?;
-            let pin = s
-                .sender
-                .pin(grant, target, &s.request.recipient)
-                .ok_or("remote policy did not authorize the selected lane")?;
-            if s.held.as_deref().is_some_and(|h| h != &pin.held_target()) {
+            let pin = s.sender.selection(snapshot, &s.request.recipient)?;
+            if let Some(held) = s.held.as_deref()
+                && !matches!(&pin,super::Submission::Connected(p) if p.held_target()==*held)
+            {
                 return Err("retained peer identity changed");
             }
             Ok((pin, socket))
@@ -179,7 +227,8 @@ impl Harness {
             }
         };
         let r = &s.request;
-        if s.release.is_none()
+        if let super::Submission::Connected(ref connected) = pin
+            && s.release.is_none()
             && self
                 .config
                 .accepted_harness_settings
@@ -189,7 +238,7 @@ impl Harness {
             && !self.peer_review_permits(
                 &r.sender_id,
                 &r.recipient_session_id,
-                &pin.selected.target.agent,
+                &connected.selected.target.agent,
                 true,
             )
         {
@@ -201,8 +250,8 @@ impl Harness {
             if let Err(e) = self.retain_outbound_review(
                 r.sender_id,
                 r.recipient_session_id,
-                Recipient::Exact(pin.selected.target.agent.clone()),
-                Some(Box::new(pin)),
+                Recipient::Exact(connected.selected.target.agent.clone()),
+                Some(Box::new(connected.clone())),
                 r.message_id,
                 r.sender_notice,
                 r.message,
@@ -218,6 +267,10 @@ impl Harness {
             r.message_id.clone(),
             PendingExternalAgentMessageAuth {
                 pin: Some(Box::new(super::peer_messaging::ActivePeerSend {
+                    sender_incarnation: match &s.sender {
+                        Author::Main(_, load) => *load,
+                        Author::Connected(sender) => sender.incarnation,
+                    },
                     selection: pin.clone(),
                     conversation: s.call.conversation_id.clone(),
                     call: s.call.call_id.clone(),
@@ -271,7 +324,7 @@ impl Harness {
 fn transmit(
     mut socket: AdmittedSocket,
     request: &ExternalAgentMessageRequest,
-    pin: PeerMessagePin,
+    pin: super::Submission,
     policy: &tau_config::inter_session_policy::InterSessionPolicy,
     canceled: &AtomicBool,
 ) -> Result<ExternalMessageAcceptance, ExternalMessageDeliveryError> {
@@ -301,20 +354,31 @@ fn transmit(
             "selected peer no longer permitted".into(),
         ));
     }
-    let target = pin.selected.target.agent.clone();
-    let main = pin.destination.local.owner.main.agent.clone();
+    let target = pin.selected().target.agent.clone();
+    let main = match &pin {
+        super::Submission::Connected(p) => p.destination.local.owner.main.agent.clone(),
+        super::Submission::Direct(_) => target.clone(),
+    };
     socket
         .peer
         .set_write_timeout(remaining()?)
         .map_err(|_| failure())?;
     socket
         .peer
-        .send(&HarnessInputMessage::ConnectedPeerMessage(Box::new(
-            ConnectedPeerRequest {
-                pin,
-                request: request.clone(),
-            },
-        )))
+        .send(&match pin {
+            super::Submission::Connected(pin) => {
+                HarnessInputMessage::ConnectedPeerMessage(Box::new(ConnectedPeerRequest {
+                    pin,
+                    request: request.clone(),
+                }))
+            }
+            super::Submission::Direct(pin) => HarnessInputMessage::DirectPeerMessage(Box::new(
+                tau_proto::peer_lane::DirectPeerRequest {
+                    pin,
+                    request: request.clone(),
+                },
+            )),
+        })
         .map_err(|_| failure())?;
     loop {
         match socket

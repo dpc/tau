@@ -637,6 +637,7 @@ impl Harness {
                         | Event::StartAgentRequest(_)
                 ),
                 HarnessInputMessage::ConnectedPeerMessage(_)
+                | HarnessInputMessage::DirectPeerMessage(_)
                 | HarnessInputMessage::UnloadSessionAgent(_) => true,
                 _ => false,
             },

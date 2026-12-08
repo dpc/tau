@@ -2789,6 +2789,53 @@ impl Harness {
         Ok(())
     }
 
+    pub(super) fn direct_peer_callback(
+        &self,
+        client: &tau_proto::ConnectionId,
+        direct: tau_proto::peer_lane::DirectPeerRequest<tau_proto::ExternalAgentMessageAuthRequest>,
+    ) -> tau_proto::ExternalAgentMessageAuthResult {
+        let request = direct.request;
+        let request_id = request.request_id.clone();
+        let live = self
+            .peer_messaging
+            .external_message_peer_versions
+            .get(client)
+            .is_some_and(|v| v.supports_direct_peer_messages())
+            && self
+                .peer_messaging
+                .pending_external_message_auth
+                .get(&request.message_id)
+                .and_then(|p| p.pin.as_deref())
+                .is_some_and(|attempt| {
+                    let super::Submission::Direct(pin) = &attempt.selection else {
+                        return false;
+                    };
+                    attempt.release.is_none()
+                        && attempt.generation == self.session_runtime.current_session_generation
+                        && self
+                            .tool_routing
+                            .tool_runtime
+                            .tool_agents
+                            .get(&attempt.call)
+                            == Some(&attempt.conversation)
+                        && direct.pin == *pin
+                        && self
+                            .direct_author(&request.sender_id, &request.recipient_session_id)
+                            .is_some_and(|(origin, load)| {
+                                origin == pin.origin && load == attempt.sender_incarnation
+                            })
+                });
+        let authorized = live
+            && self
+                .authorize_external_agent_message(request, tau_proto::PROTOCOL_VERSION)
+                .is_ok();
+        tau_proto::ExternalAgentMessageAuthResult {
+            request_id,
+            authorized,
+            error: (!authorized).then(|| "direct peer operation changed".into()),
+        }
+    }
+
     /// Authenticate an exact connected callback against its live sending tool.
     pub(super) fn connected_peer_callback(
         &self,
@@ -2811,7 +2858,7 @@ impl Harness {
                 .get(&request.message_id)
                 .and_then(|pending| pending.pin.as_deref())
                 .is_some_and(|attempt| {
-                    attempt.selection == pin
+                    matches!(&attempt.selection, super::Submission::Connected(p) if p == &pin)
                         && attempt.generation == self.session_runtime.current_session_generation
                         && self
                             .tool_routing
@@ -2862,22 +2909,32 @@ impl Harness {
         >,
         received_at: Instant,
     ) -> Option<tau_proto::ExternalAgentMessageResult> {
-        let request = connected.request;
-        let pin = connected.pin;
+        self.start_peer_auth(
+            client_id,
+            connected.request,
+            super::Submission::Connected(connected.pin),
+            received_at,
+        )
+    }
+
+    pub(super) fn start_peer_auth(
+        &mut self,
+        client_id: tau_proto::ConnectionId,
+        request: tau_proto::ExternalAgentMessageRequest,
+        pin: super::Submission,
+        received_at: Instant,
+    ) -> Option<tau_proto::ExternalAgentMessageResult> {
         let request_id = request.request_id.clone();
         if request.kind != tau_proto::AgentMessageKind::Message
             || !self
                 .peer_messaging
                 .external_message_peer_versions
                 .get(&client_id)
-                .is_some_and(|v| v.supports_connected_messages())
-            || !self.accepts_peer_pin(
-                &pin,
-                &request.sender_session_id,
-                &request.sender_id,
-                &request.recipient_session_id,
-                &request.recipient,
-            )
+                .is_some_and(|v| match pin {
+                    super::Submission::Direct(_) => v.supports_direct_peer_messages(),
+                    super::Submission::Connected(_) => v.supports_connected_messages(),
+                })
+            || !self.accepts_submission(&pin, &request)
         {
             return Some(external_agent_message_failure_result(
                 request_id,
@@ -2939,19 +2996,13 @@ impl Harness {
         client_id: tau_proto::ConnectionId,
         session_generation: SessionGeneration,
         mut request: tau_proto::ExternalAgentMessageRequest,
-        pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
+        pin: Option<Box<super::Submission>>,
         result: Result<(), String>,
         received_at: Instant,
     ) -> Option<tau_proto::ExternalAgentMessageResult> {
-        let valid = pin.as_ref().is_some_and(|p| {
-            self.accepts_peer_pin(
-                p,
-                &request.sender_session_id,
-                &request.sender_id,
-                &request.recipient_session_id,
-                &request.recipient,
-            )
-        });
+        let valid = pin
+            .as_ref()
+            .is_some_and(|p| self.accepts_submission(p, &request));
         if !valid || result.is_err() {
             return Some(external_agent_message_failure_result(
                 request.request_id,
@@ -2961,7 +3012,7 @@ impl Harness {
         request.recipient = tau_proto::ExternalAgentMessageRecipient::Exact(
             pin.as_ref()
                 .expect("verified pin")
-                .selected
+                .selected()
                 .target
                 .agent
                 .clone(),
@@ -3001,7 +3052,7 @@ impl Harness {
         client_id: tau_proto::ConnectionId,
         session_generation: SessionGeneration,
         request: tau_proto::ExternalAgentMessageRequest,
-        pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
+        pin: Option<Box<super::Submission>>,
         result: Result<(), String>,
         received_at: Instant,
     ) -> Option<tau_proto::ExternalAgentMessageResult> {
@@ -3029,7 +3080,7 @@ impl Harness {
         client_id: tau_proto::ConnectionId,
         session_generation: SessionGeneration,
         request: tau_proto::ExternalAgentMessageRequest,
-        pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
+        pin: Option<Box<super::Submission>>,
         received_at: Instant,
     ) -> Result<(), tau_proto::ExternalAgentMessageFailure> {
         self.validate_external_agent_message_target(&request)?;
@@ -4194,7 +4245,7 @@ fn random_external_message_capability(rng: &mut rand::rngs::StdRng) -> String {
 
 fn authenticate_external_agent_message_sender(
     request: &tau_proto::ExternalAgentMessageRequest,
-    pin: &tau_proto::peer_lane::PeerMessagePin,
+    pin: &super::Submission,
     policy: &tau_config::inter_session_policy::InterSessionPolicy,
     cancelled: &Arc<path_std_sync::atomic::AtomicBool>,
 ) -> Result<(), String> {
@@ -4246,25 +4297,40 @@ fn authenticate_external_agent_message_sender(
     peer.set_write_timeout(deadline.saturating_duration_since(Instant::now()))
         .map_err(|err| format!("failed to set external auth deadline: {err}"))?;
     let auth_request_id = format!("auth-{}", request.request_id);
-    peer.send(&tau_proto::HarnessInputMessage::ConnectedPeerAuth(
-        Box::new(tau_proto::peer_lane::ConnectedPeerRequest {
-            pin: pin.clone(),
-            request: tau_proto::ExternalAgentMessageAuthRequest {
-                delivery_delay: request.delivery_delay,
-                request_id: auth_request_id.clone(),
-                message_id: request.message_id.clone(),
-                capability: request.capability.clone(),
-                sender_session_id: request.sender_session_id.clone(),
-                sender_id: request.sender_id.clone(),
-                recipient_session_id: request.recipient_session_id.clone(),
-                recipient: request.recipient.clone(),
-                kind: request.kind,
-                sender_notice: request.sender_notice.clone(),
-                message: request.message.clone(),
-            },
-        }),
-    ))
-    .map_err(|err| format!("failed to send external auth request: {err}"))?;
+    let auth = tau_proto::ExternalAgentMessageAuthRequest {
+        delivery_delay: request.delivery_delay,
+        request_id: auth_request_id.clone(),
+        message_id: request.message_id.clone(),
+        capability: request.capability.clone(),
+        sender_session_id: request.sender_session_id.clone(),
+        sender_id: request.sender_id.clone(),
+        recipient_session_id: request.recipient_session_id.clone(),
+        recipient: request.recipient.clone(),
+        kind: request.kind,
+        sender_notice: request.sender_notice.clone(),
+        message: request.message.clone(),
+    };
+    let frame = match pin {
+        super::Submission::Connected(pin) => tau_proto::HarnessInputMessage::ConnectedPeerAuth(
+            Box::new(tau_proto::peer_lane::ConnectedPeerRequest {
+                pin: pin.clone(),
+                request: auth,
+            }),
+        ),
+        super::Submission::Direct(pin) => {
+            if !revision.is_some_and(|v| v.supports_direct_peer_messages()) {
+                return Err("peer does not support direct messages".into());
+            }
+            tau_proto::HarnessInputMessage::DirectPeerAuth(Box::new(
+                tau_proto::peer_lane::DirectPeerRequest {
+                    pin: pin.clone(),
+                    request: auth,
+                },
+            ))
+        }
+    };
+    peer.send(&frame)
+        .map_err(|err| format!("failed to send external auth request: {err}"))?;
     loop {
         check_peer_io_active(deadline, cancelled)?;
         let Some(timeout) = deadline.checked_duration_since(Instant::now()) else {

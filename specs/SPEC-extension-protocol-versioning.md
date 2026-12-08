@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.20 adds submission and callback frames for direct messages
+pinned to the sending and receiving mains. Both processes check the negotiated
+revision before sending either frame.
+Explicitly connected peers still use the 29.18 path.
+
 Protocol 29.19 adds private handoff of idle conversations between a configured
 tool provider and the harness. Both check the negotiated version before using
 the new route requests or directed control. The optional

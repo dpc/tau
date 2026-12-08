@@ -2297,14 +2297,15 @@ impl Harness {
                 self.peer_messaging
                     .external_message_peers
                     .contains(client_id)
-                    && pin.as_deref().is_none_or(|p| {
-                        self.accepts_peer_pin(
+                    && pin.as_deref().is_none_or(|p| match p {
+                        super::Submission::Direct(p) => self.direct_still_live(p),
+                        super::Submission::Connected(p) => self.accepts_peer_pin(
                             p,
                             &p.origin.local.owner.session,
                             &pending.expected_receive.sender_id,
                             &self.session_runtime.current_session_id,
                             &pending.recipient,
-                        )
+                        ),
                     })
             }
             PendingPeerReceiveCompletion::Local {

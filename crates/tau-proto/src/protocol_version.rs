@@ -16,6 +16,12 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether admitted peers can submit a bare message between their live
+    /// mains.
+    pub const fn supports_direct_peer_messages(self) -> bool {
+        self.major == 29 && self.minor >= 20
+    }
+
     /// Whether both sides can transfer an existing native conversation.
     pub const fn supports_live_handoff(self) -> bool {
         self.major == 29 && self.minor >= 19

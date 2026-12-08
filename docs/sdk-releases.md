@@ -1,5 +1,10 @@
 # Extension SDK releases
 
+Protocol 29.20 support is in the source SDK: client and proto 0.64.0 and
+skills 0.21.0.
+Exhaustive `HarnessInputMessage` matches must handle `DirectPeerMessage` and
+`DirectPeerAuth`. Existing connected peers can still use protocol 29.18.
+
 Client and proto 0.63.0 support protocol 29.19 in source. Configured tools can
 opt in to [live conversation handoff](channel-routing.md#handing-off-an-acp-conversation).
 Set `live_handoff: None` in existing `ToolInvocationPolicy` struct literals.

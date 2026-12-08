@@ -122,6 +122,8 @@ impl DebugEventLog {
                     // receive fact owns content logging and ephemeral policy.
                     tau_proto::HarnessInputMessage::CliMessage(_)
                     | tau_proto::HarnessInputMessage::ConnectedPeerMessage(_)
+                    | tau_proto::HarnessInputMessage::DirectPeerMessage(_)
+                    | tau_proto::HarnessInputMessage::DirectPeerAuth(_)
                     | tau_proto::HarnessInputMessage::ConnectedPeerAuth(_)
                     | tau_proto::HarnessInputMessage::ExternalAgentMessage(_)
                     | tau_proto::HarnessInputMessage::ExternalAgentMessageAuth(_) => return Ok(()),
@@ -713,6 +715,8 @@ fn debug_harness_input_json(message: &tau_proto::HarnessInputMessage) -> serde_j
     }
     match message {
         tau_proto::HarnessInputMessage::ConnectedPeerMessage(_)
+        | tau_proto::HarnessInputMessage::DirectPeerMessage(_)
+        | tau_proto::HarnessInputMessage::DirectPeerAuth(_)
         | tau_proto::HarnessInputMessage::ConnectedPeerAuth(_)
         | tau_proto::HarnessInputMessage::ExternalAgentMessage(_)
         | tau_proto::HarnessInputMessage::ExternalAgentMessageAuth(_) => {

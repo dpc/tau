@@ -207,7 +207,7 @@ impl ExternalMessageDeliveryError {
 /// Completion payload for receiver-side external-message authentication.
 pub(crate) struct ExternalMessageAuthCompletedCommand {
     /// Connected operation bound by the sender's callback.
-    pub(crate) pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
+    pub(crate) pin: Option<Box<crate::harness::Submission>>,
     /// Receiver's decoded-frame cut, retained across callback authentication.
     pub(crate) received_at: Instant,
     /// Global inbound-I/O admission retained until event-loop consumption.

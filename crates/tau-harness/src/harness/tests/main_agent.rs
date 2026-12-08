@@ -235,11 +235,24 @@ pub(super) fn finish_test_peer_selection(h: &mut Harness) {
 /// Admission of a 29.17 peer must stop before any consent probe or message.
 #[test]
 fn connected_send_refuses_peer_revision_29_17_without_fallback() {
+    check_send_refuses_older_peer(true, 17, "does not support connected lanes");
+}
+
+/// An already running older daemon sees only hello, never a raw fallback.
+#[test]
+fn direct_send_refuses_peer_revision_29_19_without_fallback() {
+    check_send_refuses_older_peer(false, 19, "requires explicit session_connect");
+}
+
+fn check_send_refuses_older_peer(connected: bool, minor: u32, expected: &str) {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     configure_main_role(&mut h, "engineer");
     let session: tau_proto::SessionId = "consent-only-peer".parse().expect("session");
-    let (consent, _, _) = seed_test_peer(&mut h, &session, None, false);
+    h.ensure_main_agent().expect("main").expect("available");
+    if connected {
+        seed_test_peer(&mut h, &session, None, false);
+    }
     let main_cid =
         h.agent_runtime.agent_registry.agent_routes[h.main_agent_id().expect("main")].clone();
     let stem = td.path().join("consent-only-peer");
@@ -249,11 +262,12 @@ fn connected_send_refuses_peer_revision_29_17_without_fallback() {
         stem,
         td.path().to_owned(),
     );
+    let remote_session = session.clone();
     let server = std::thread::spawn(move || {
         let (mut reader, _writer) = admit_test_peer(
             &listener,
-            &consent.local.owner.session,
-            tau_proto::ProtocolVersion::new(29, 17),
+            &remote_session,
+            tau_proto::ProtocolVersion::new(29, minor),
         );
         assert!(
             reader
@@ -295,7 +309,7 @@ fn connected_send_refuses_peer_revision_29_17_without_fallback() {
         events
             .iter()
             .any(|event| matches!(event, Event::ToolError(error)
-        if error.call_id == call_id && error.message.contains("does not support connected lanes")))
+        if error.call_id == call_id && error.message.contains(expected)))
     );
     assert!(
         !events

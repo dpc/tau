@@ -114,6 +114,20 @@ impl Harness {
         })
     }
 
+    pub(super) fn exposes_peer_message(&self, id: &AgentId) -> bool {
+        let Some(backing) = self.tool_routing.registry.resolve_provider("message") else {
+            return false;
+        };
+        let message = &backing.tool.name;
+        self.tool_identity_is_authorized(message, Some(id))
+            && self
+                .resolve_enabled_tool_spec_for_agent(
+                    self.tool_model_visible_name(&backing.tool),
+                    id,
+                )
+                .is_some_and(|s| &s.name == message)
+    }
+
     /// Resolve only the actual local sender's authority on one exact remote
     /// lane; a saved review approval never supplies that authority.
     pub(super) fn peer_sender(
@@ -124,19 +138,9 @@ impl Harness {
     ) -> Option<PeerSender> {
         let (grant, owner_incarnation) = self.live_peer_grant(remote)?;
         let (actor, incarnation) = self.peer_member(sender)?;
-        let backing = self.tool_routing.registry.resolve_provider("message")?;
-        let message = &backing.tool.name;
-        let exposes_message = |id: &AgentId| {
-            self.tool_identity_is_authorized(message, Some(id))
-                && self
-                    .resolve_enabled_tool_spec_for_agent(
-                        self.tool_model_visible_name(&backing.tool),
-                        id,
-                    )
-                    .is_some_and(|s| &s.name == message)
-        };
-        if !exposes_message(&actor.agent)
-            || actor != grant.local.owner.main && !exposes_message(&grant.local.owner.main.agent)
+        if !self.exposes_peer_message(&actor.agent)
+            || actor != grant.local.owner.main
+                && !self.exposes_peer_message(&grant.local.owner.main.agent)
         {
             return None;
         }

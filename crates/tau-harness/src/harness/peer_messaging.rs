@@ -63,7 +63,8 @@ pub(crate) const EXTERNAL_AGENT_MESSAGE_CLIENT_NAME: &str = "tau-external-agent-
 /// The live tool attempt whose authority a connected sender confirms.
 #[derive(Clone, Debug)]
 pub(crate) struct ActivePeerSend {
-    pub(super) selection: tau_proto::peer_lane::PeerMessagePin,
+    pub(super) sender_incarnation: u64,
+    pub(super) selection: super::Submission,
     pub(super) conversation: AgentId,
     pub(super) call: ToolCallId,
     pub(super) generation: SessionGeneration,
@@ -147,7 +148,7 @@ pub(crate) enum PendingPeerReceiveCompletion {
         request_id: String,
         /// Exact bilateral selection; present on real connected wire
         /// submissions.
-        pin: Option<Box<tau_proto::peer_lane::PeerMessagePin>>,
+        pin: Option<Box<super::Submission>>,
     },
     /// Current-session sender projection and tool completion.
     Local {

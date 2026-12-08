@@ -18,7 +18,7 @@ pub(super) fn query(
     policy: &tau_config::inter_session_policy::InterSessionPolicy,
     canceled: &Arc<AtomicBool>,
 ) -> Result<PeerConsentSnapshot, &'static str> {
-    observe(target, probe, policy, canceled).map(|(snapshot, _)| snapshot)
+    exchange(target, probe, policy, canceled, false).map(|(snapshot, _)| snapshot)
 }
 
 /// Original exact peer socket, held only for the lifetime of one send attempt.
@@ -36,12 +36,16 @@ pub(super) fn observe(
     policy: &tau_config::inter_session_policy::InterSessionPolicy,
     canceled: &Arc<AtomicBool>,
 ) -> Result<(PeerConsentSnapshot, AdmittedSocket), &'static str> {
-    let is_send = probe.lane.as_ref().is_some_and(|q| {
-        matches!(
-            q.operation,
-            tau_proto::peer_lane::PeerLaneOperation::Select(_)
-        )
-    });
+    exchange(target, probe, policy, canceled, true)
+}
+
+fn exchange(
+    target: &SessionId,
+    probe: PeerConsentProbe,
+    policy: &tau_config::inter_session_policy::InterSessionPolicy,
+    canceled: &Arc<AtomicBool>,
+    is_send: bool,
+) -> Result<(PeerConsentSnapshot, AdmittedSocket), &'static str> {
     let deadline = Instant::now()
         + if is_send {
             super::subagents_tool::EXTERNAL_AGENT_MESSAGE_RESULT_TIMEOUT
@@ -84,9 +88,32 @@ pub(super) fn observe(
     }) {
         return Err("peer does not support connected lanes");
     }
+    if is_send
+        && probe.lane.is_none()
+        && !revision.is_some_and(|v| v.supports_direct_peer_messages())
+    {
+        return Err("peer requires explicit session_connect before messaging");
+    }
     if !message_target_still_permitted(&binding, policy, deadline, canceled) {
         return Err("peer unavailable");
     }
+    let snapshot = confirm_peer_identity(&mut peer, target, probe, remaining)?;
+    Ok((
+        snapshot,
+        AdmittedSocket {
+            peer,
+            target: binding,
+            deadline,
+        },
+    ))
+}
+
+fn confirm_peer_identity(
+    peer: &mut tau_socket::SocketPeer,
+    target: &SessionId,
+    probe: PeerConsentProbe,
+    remaining: impl Fn() -> Result<Duration, &'static str>,
+) -> Result<PeerConsentSnapshot, &'static str> {
     let request = probe.request;
     peer.set_write_timeout(remaining()?)
         .map_err(|_| "peer unavailable")?;
@@ -106,14 +133,7 @@ pub(super) fn observe(
                     .as_ref()
                     .is_some_and(|e| &e.session == target) =>
             {
-                return Ok((
-                    *snapshot,
-                    AdmittedSocket {
-                        peer,
-                        target: binding,
-                        deadline,
-                    },
-                ));
+                return Ok(*snapshot);
             }
             _ => return Err("peer did not confirm its identity"),
         }

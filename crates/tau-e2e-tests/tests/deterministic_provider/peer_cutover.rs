@@ -34,6 +34,186 @@ const PULL_ONLY: Duration = Duration::MAX;
 
 type Error = Box<dyn std::error::Error>;
 
+/// A greeting and reply require no connection ceremony or durable grant. Once
+/// the mains explicitly connect, B can select and review a future worker send.
+#[test]
+fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() -> Result<(), Error> {
+    let bare = |session: &str| format!("&{session}");
+    let mut alice = Vec::new();
+    peer(
+        &mut alice,
+        "wrong-target",
+        "message",
+        send_args(address(SESSION_B, WORKER_B), "unassigned worker"),
+        true,
+    );
+    direct_message_turn(
+        &mut alice,
+        "greet",
+        "greet",
+        send_args(bare(SESSION_B), "hello B"),
+        false,
+    );
+    peer(
+        &mut alice,
+        "inspect",
+        "session_connect",
+        json!({"operation":"inspect","peer":bare(SESSION_B)}),
+        false,
+    );
+    peer(
+        &mut alice,
+        "offer",
+        "session_connect",
+        json!({"operation":"offer","peer":bare(SESSION_B)}),
+        false,
+    );
+    peer(
+        &mut alice,
+        "follow-route",
+        "message",
+        send_args(bare(SESSION_B), "routed followup"),
+        false,
+    );
+    let mut bob = Vec::new();
+    append_peer(
+        &mut alice,
+        "revoke",
+        "session_connect",
+        json!({"operation":"revoke","peer":bare(SESSION_B)}),
+        false,
+        Some(ToolCallId::new("offer")),
+    );
+    peer(
+        &mut alice,
+        "fresh-greeting",
+        "message",
+        send_args(bare(SESSION_B), "hello again"),
+        false,
+    );
+    release(&mut bob, "release-local", Some(review_ref(MAIN_B)?), false);
+    // No new UI submission: the preceding human task remains release-local.
+    direct_message_turn(
+        &mut bob,
+        "release-local",
+        "answer",
+        send_args(bare(SESSION_A), "hello A"),
+        true,
+    );
+    peer(
+        &mut bob,
+        "accept",
+        "session_connect",
+        json!({"operation":"accept","peer":bare(SESSION_A)}),
+        false,
+    );
+    peer(
+        &mut bob,
+        "route",
+        "route",
+        json!({"operation":"assign","source":address(SESSION_A,MAIN_A),"target":WORKER_B}),
+        false,
+    );
+    release(&mut bob, "release-followup", None, false);
+    peer(
+        &mut bob,
+        "local-generation",
+        "session_connect",
+        json!({"operation":"offer","peer":bare(SESSION_A)}),
+        false,
+    );
+    append_peer(
+        &mut bob,
+        "revoke",
+        "session_connect",
+        json!({"operation":"revoke","peer":bare(SESSION_A)}),
+        false,
+        Some(ToolCallId::new("local-generation")),
+    );
+    let scenario = |name: &str, actions| {
+        ScenarioV2::new(
+            name,
+            vec![ScenarioLaneV2 {
+                ctx_id: "main".into(),
+                actions,
+            }],
+        )
+    };
+    let a = fixture(SESSION_A, scenario("direct-a", alice))?;
+    let b = fixture(SESSION_B, scenario("direct-b", bob))?;
+    seed(
+        &a,
+        SESSION_A,
+        MAIN_A,
+        &[],
+        legacy_outbound(OTHER_B, OUTBOUND)?,
+    )?;
+    seed(&b, SESSION_B, MAIN_B, &[WORKER_B], legacy_inbound()?)?;
+    let mut first_a = launch(&a, a.runtime_dir(), SESSION_A)?;
+    let mut first_b = launch(&b, a.runtime_dir(), SESSION_B)?;
+    drive(&mut first_b, MAIN_B, "release-local")?;
+    drive(&mut first_a, MAIN_A, "wrong-target")?;
+    drive(&mut first_a, MAIN_A, "greet")?;
+    wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, "hello B")?;
+    drive(&mut first_a, MAIN_A, "inspect")?;
+    drive(&mut first_a, MAIN_A, "offer")?;
+    drive(&mut first_b, MAIN_B, "accept")?;
+    drive(&mut first_b, MAIN_B, "route")?;
+    drive(&mut first_a, MAIN_A, "follow-route")?;
+    drive(&mut first_b, MAIN_B, "release-followup")?;
+    drive(&mut first_b, MAIN_B, "local-generation")?;
+    drive(&mut first_a, MAIN_A, "revoke")?;
+    drive(&mut first_b, MAIN_B, "revoke")?;
+    drive(&mut first_a, MAIN_A, "fresh-greeting")?;
+    first_a.stop()?;
+    first_b.stop()?;
+    let a = snapshot(&a, SESSION_A)?;
+    let b = snapshot(&b, SESSION_B)?;
+    assert_receipts(&b, "hello B", MAIN_A, MAIN_B, None)?;
+    assert_receipts(&b, "hello again", MAIN_A, MAIN_B, None)?;
+    assert_eq!(receives(&b, "hello again").len(), 1);
+    assert!(receives(&b, "unassigned worker").is_empty());
+    assert_receipts(&a, "hello A", MAIN_B, MAIN_A, None)?;
+    assert_eq!(sent_count(&a, "hello B"), 1);
+    assert_eq!(sent_count(&b, "hello A"), 1);
+    for side in ["local", "remote"] {
+        assert_eq!(
+            tau_proto::cbor_field(tool_result(&a, MAIN_A, "inspect")?, side),
+            Some(&CborValue::Null)
+        );
+    }
+    let routed = receives(&b, "routed followup");
+    assert_eq!(routed.len(), 2);
+    assert_eq!(routed[0].message_id, routed[1].message_id);
+    assert!(routed.iter().any(|r| r.recipient_id.as_str() == WORKER_B
+        && matches!(r.peer_review, Some(PeerMessageReview::Released { .. }))));
+    Ok(())
+}
+
+fn direct_message_turn(
+    actions: &mut Vec<ScenarioActionV2>,
+    latest_user: &str,
+    call: &str,
+    arguments: Value,
+    pull_only: bool,
+) {
+    let call_id = ToolCallId::new(call);
+    actions.extend([
+        ScenarioActionV2::PeerTool {
+            user_text: latest_user.into(),
+            call_id: call_id.clone(),
+            tool: "message".into(),
+            arguments,
+            pull_only,
+            generation_from_offer: None,
+        },
+        ScenarioActionV2::PeerToolResult {
+            call_id,
+            rejected: false,
+        },
+    ]);
+}
+
 /// Consent, exact worker authority, cold boot and immutable reviews traverse
 /// the real socket, provider, native tools and journals.
 #[test]
@@ -380,14 +560,27 @@ fn drive(live: &mut Live, agent: &str, label: &str) -> Result<(), Error> {
             ctx_id: Some(ctx.to_owned()),
         },
     )))?;
+    wait_for_turn(ui, id, Some(ctx), label)
+}
+
+fn wait_for_turn(
+    ui: &mut SocketPeer,
+    id: AgentId,
+    ctx: Option<&str>,
+    label: &str,
+) -> Result<(), Error> {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut submitted = false;
     let mut terminal = false;
     loop {
         match recv_observed_before(ui, deadline)?.event {
             Event::AgentPromptCreated(prompt)
-                if prompt.agent_id == id && prompt.ctx_id.as_deref() == Some(ctx) =>
+                if prompt.agent_id == id
+                    && ctx.is_none_or(|c| prompt.ctx_id.as_deref() == Some(c)) =>
             {
+                if ctx.is_none() && !submitted {
+                    assert!(prompt.context.flatten_iter().any(|item| matches!(item,tau_proto::ContextItem::Message(m) if m.content.iter().any(|p|matches!(p,tau_proto::ContentPart::Text{text} if text.contains(label))))));
+                }
                 submitted = true;
             }
             Event::ProviderResponseFinished(result)
