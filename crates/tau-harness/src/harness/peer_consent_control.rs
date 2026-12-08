@@ -1,0 +1,394 @@
+//! Canonical-main control for one bilateral peer relation. A socket response
+//! is an observation; only a successful local journal publication changes
+//! intent.
+
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use tau_proto::channel_route::RouteMember;
+use tau_proto::peer_consent::*;
+
+use super::subagents_tool::PeerIoPermit;
+use super::*;
+use crate::event::{HarnessCommand, HarnessEvent};
+
+/// Live owner of one asynchronous tool call, discarded on restart.
+pub(super) enum Pending {
+    /// Only a content-free response to this exact query can resume the caller.
+    Lookup(
+        Controller,
+        Operation,
+        tau_proto::ObservationId,
+        Arc<AtomicBool>,
+    ),
+    /// Only this exact protected fact can settle the caller.
+    Publication(Controller, SessionPeerConsentChanged),
+}
+
+/// One tool continuation, independent of which asynchronous step owns it.
+pub(super) struct Controller {
+    /// Actual initiating canonical main.
+    owner: Owner,
+    /// Fresh session binding captured before I/O.
+    generation: SessionGeneration,
+    /// Exact remote session selected by the caller.
+    peer: tau_proto::SessionId,
+    /// Original tool continuation.
+    call: (ToolCallId, ToolName, tau_proto::ToolType),
+}
+
+/// Exact committed member and its live load, independent of bridge routing.
+#[derive(Eq, PartialEq)]
+pub(super) struct Owner {
+    pub(super) member: RouteMember,
+    incarnation: u64,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Operation {
+    Offer,
+    Accept,
+    Inspect,
+}
+
+enum LookupOutcome {
+    Publish(SessionPeerConsentChanged),
+    Respond(CborValue),
+}
+
+impl Harness {
+    fn peer_intents(&self) -> &[PeerConsent] {
+        self.session_runtime
+            .store
+            .session(self.session_runtime.current_session_id.as_str())
+            .map_or(&[], |s| s.peer_consents())
+    }
+
+    pub(super) fn live_consent_owner(&self, owner: &AgentId) -> Option<Owner> {
+        if self.ui_runtime.shutdown_requested
+            || self.session_runtime.shutdown_published
+            || !self.agent_runtime.agent_registry.roster_valid
+            || self.main_agent_id() != Some(owner)
+            || !self.main_agent_is_eligible(owner)
+        {
+            return None;
+        }
+        self.bridge_receiver_candidate(owner, None)?;
+        Some(Owner {
+            member: RouteMember {
+                agent: owner.clone(),
+                creation: self
+                    .session_runtime
+                    .agent_store
+                    .loaded_agent_creation_record(owner)?
+                    .observation_id,
+            },
+            incarnation: self
+                .agent_runtime
+                .agent_registry
+                .agents
+                .get(owner)?
+                .identity
+                .runtime_incarnation,
+        })
+    }
+
+    /// Run main-only control. Revoke is local and works when the peer is down.
+    pub(crate) fn session_connect_control(
+        &mut self,
+        caller: &AgentId,
+        call: &AgentToolCall,
+        name: ToolName,
+    ) {
+        let result = self.start_consent_control(caller, call, name.clone());
+        match result {
+            Ok(Some(value)) => self.finish_harness_owned_tool_with_cbor_result(
+                caller,
+                call.id.clone(),
+                name,
+                call.tool_type,
+                value,
+                None,
+            ),
+            Ok(None) => {}
+            Err(reason) => self.finish_harness_owned_tool_with_error(
+                caller,
+                call.id.clone(),
+                name,
+                call.tool_type,
+                reason.into(),
+                None,
+            ),
+        }
+    }
+
+    fn start_consent_control(
+        &mut self,
+        caller: &AgentId,
+        call: &AgentToolCall,
+        name: ToolName,
+    ) -> Result<Option<CborValue>, &'static str> {
+        let owner = self
+            .live_consent_owner(caller)
+            .ok_or("only the available canonical main may manage peer consent")?;
+        let op =
+            tau_proto::cbor_text_field(&call.arguments, "operation").ok_or("operation required")?;
+        let peer = tau_proto::cbor_text_field(&call.arguments, "peer");
+        let generation = tau_proto::cbor_text_field(&call.arguments, "generation");
+        let operation = match (op.as_str(), &peer, &generation) {
+            ("list", None, None) => {
+                return Ok(Some(tau_proto::json_to_cbor(&serde_json::json!(
+                    self.peer_intents()
+                ))));
+            }
+            ("inspect", Some(_), None) => Some(Operation::Inspect),
+            ("offer", Some(_), None) => Some(Operation::Offer),
+            ("accept", Some(_), None) => Some(Operation::Accept),
+            ("revoke", Some(_), Some(_)) => None,
+            _ => return Err("invalid peer consent operation"),
+        };
+        let peer = peer.ok_or("peer required")?;
+        let peer: tau_proto::SessionId = peer
+            .strip_prefix('&')
+            .unwrap_or(&peer)
+            .parse()
+            .map_err(|_| "invalid peer session")?;
+        if peer == self.session_runtime.current_session_id {
+            return Err("a peer must be a different session");
+        }
+        if self.peer_messaging.consent_control.is_some() {
+            return Err("another peer consent operation is in progress");
+        }
+        let local = PeerEndpoint {
+            session: self.session_runtime.current_session_id.clone(),
+            main: owner.member.clone(),
+        };
+        let request = tau_proto::ObservationId::random();
+        let pending = Controller {
+            owner,
+            generation: self.session_runtime.current_session_generation,
+            peer: peer.clone(),
+            call: (call.id.clone(), name, call.tool_type),
+        };
+        let Some(operation) = operation else {
+            let local = self
+                .peer_intents()
+                .iter()
+                .find(|c| {
+                    c.local.peer.session == peer
+                        && Some(c.local.generation.to_string()) == generation
+                })
+                .ok_or("unknown local offer generation")?
+                .local
+                .clone();
+            self.publish_peer_consent(
+                pending,
+                SessionPeerConsentChanged {
+                    offer: local,
+                    decision: PeerDecision::Revoke,
+                },
+            );
+            return Ok(None);
+        };
+        let permit = PeerIoPermit::outbound().ok_or("peer I/O busy")?;
+        let tx = self.runtime_io.tx.clone();
+        let policy = self.config.accepted_harness_settings.inter_session.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.peer_messaging.consent_control =
+            Some(Pending::Lookup(pending, operation, request, cancel.clone()));
+        std::thread::spawn(move || {
+            let _permit = permit;
+            let result = super::peer_consent_io::query(
+                &peer,
+                PeerConsentProbe {
+                    request,
+                    counterparty: local,
+                },
+                &policy,
+                &cancel,
+            );
+            let _ = tx.send(HarnessEvent::Command(HarnessCommand::PeerConsentObserved(
+                request,
+                Box::new(result),
+            )));
+        });
+        Ok(None)
+    }
+
+    fn pending_consent_live(&self, p: &Controller) -> bool {
+        p.generation == self.session_runtime.current_session_generation
+            && self.live_consent_owner(&p.owner.member.agent).as_ref() == Some(&p.owner)
+            && self.tool_routing.tool_runtime.tool_agents.get(&p.call.0)
+                == Some(&p.owner.member.agent)
+    }
+
+    /// Resume a content-free lookup only for its original tool incarnation.
+    pub(super) fn peer_consent_observed(
+        &mut self,
+        id: tau_proto::ObservationId,
+        result: Result<PeerConsentSnapshot, &'static str>,
+    ) {
+        if !matches!(&self.peer_messaging.consent_control, Some(Pending::Lookup(_, _, request, _)) if *request == id)
+        {
+            return;
+        }
+        let Some(Pending::Lookup(p, operation, _, _)) = self.peer_messaging.consent_control.take()
+        else {
+            unreachable!("matching query")
+        };
+        if !self.pending_consent_live(&p) {
+            self.resolve_peer_control(p, Err("caller unavailable"));
+            return;
+        }
+        let outcome = result.and_then(|snapshot| self.plan_peer_consent(&p, operation, snapshot));
+        match outcome {
+            Ok(LookupOutcome::Publish(change)) => self.publish_peer_consent(p, change),
+            Ok(LookupOutcome::Respond(value)) => self.resolve_peer_control(p, Ok(value)),
+            Err(reason) => self.resolve_peer_control(p, Err(reason)),
+        }
+    }
+
+    fn plan_peer_consent(
+        &self,
+        p: &Controller,
+        operation: Operation,
+        snapshot: PeerConsentSnapshot,
+    ) -> Result<LookupOutcome, &'static str> {
+        let remote = snapshot
+            .endpoint
+            .filter(|e| e.session == p.peer)
+            .ok_or("peer is unavailable")?;
+        let owner = PeerEndpoint {
+            session: self.session_runtime.current_session_id.clone(),
+            main: p.owner.member.clone(),
+        };
+        let previous = self
+            .peer_intents()
+            .iter()
+            .find(|c| c.local.peer.session == p.peer);
+        let remote_consent = snapshot
+            .consent
+            .filter(|c| c.local.owner == remote && c.local.peer == owner);
+        if operation == Operation::Inspect {
+            return Ok(LookupOutcome::Respond(tau_proto::json_to_cbor(
+                &serde_json::json!({
+                    "local": previous, "remote": remote_consent, "connected": previous.zip(remote_consent.as_ref()).is_some_and(|(a,b)| a.matches_remote(b))
+                }),
+            )));
+        }
+        if previous.is_some_and(|c| c.local.owner != owner || c.local.peer != remote) {
+            return Err("peer identity changed; revoke the previous offer first");
+        }
+        let offer = previous.map_or_else(
+            || PeerOffer {
+                owner,
+                peer: remote,
+                generation: tau_proto::ObservationId::random(),
+            },
+            |c| c.local.clone(),
+        );
+        let decision = if operation == Operation::Offer {
+            PeerDecision::Offer
+        } else {
+            let remote = remote_consent.ok_or("no matching remote offer")?;
+            if remote.accepted.is_some_and(|id| id != offer.generation) {
+                return Err("remote acceptance names a different local offer");
+            }
+            PeerDecision::Accept(remote.local.generation)
+        };
+        if let Some(previous) = previous {
+            if decision == PeerDecision::Offer
+                || previous
+                    .accepted
+                    .is_some_and(|id| decision == PeerDecision::Accept(id))
+            {
+                return Ok(LookupOutcome::Respond(local_result(Some(previous))));
+            }
+            if previous.accepted.is_some() {
+                return Err("revoke the previous acceptance first");
+            }
+        }
+        Ok(LookupOutcome::Publish(SessionPeerConsentChanged {
+            offer,
+            decision,
+        }))
+    }
+
+    fn publish_peer_consent(&mut self, p: Controller, change: SessionPeerConsentChanged) {
+        self.peer_messaging.consent_control = Some(Pending::Publication(p, change.clone()));
+        self.publish_event(
+            Some(super::harness_connection_id()),
+            Event::SessionPeerConsentChanged(Box::new(change)),
+        );
+    }
+
+    /// Verify the tool continuation again at the ordinary publication cut.
+    pub(super) fn admit_peer_consent(&self, change: &SessionPeerConsentChanged) -> bool {
+        matches!(&self.peer_messaging.consent_control, Some(Pending::Publication(p, expected)) if expected == change && self.pending_consent_live(p))
+    }
+
+    /// Report only an actual local fold; publishing never transmits peer data.
+    pub(super) fn finish_peer_consent(
+        &mut self,
+        change: &SessionPeerConsentChanged,
+        admitted: bool,
+    ) {
+        if !matches!(&self.peer_messaging.consent_control, Some(Pending::Publication(_, expected)) if expected == change)
+        {
+            return;
+        }
+        let Some(Pending::Publication(p, _)) = self.peer_messaging.consent_control.take() else {
+            unreachable!("matching mutation")
+        };
+        let actual = self
+            .peer_intents()
+            .iter()
+            .find(|c| c.local.peer.session == change.offer.peer.session);
+        let committed = admitted
+            && match change.decision {
+                PeerDecision::Revoke => actual.is_none(),
+                PeerDecision::Offer => {
+                    actual.is_some_and(|c| c.local == change.offer && c.accepted.is_none())
+                }
+                PeerDecision::Accept(id) => {
+                    actual.is_some_and(|c| c.local == change.offer && c.accepted == Some(id))
+                }
+            };
+        let result = committed
+            .then(|| local_result(actual))
+            .ok_or("peer consent was not committed");
+        self.resolve_peer_control(p, result);
+    }
+
+    fn resolve_peer_control(&mut self, p: Controller, result: Result<CborValue, &'static str>) {
+        if self.session_runtime.current_session_generation != p.generation
+            || self.tool_routing.tool_runtime.tool_agents.get(&p.call.0)
+                != Some(&p.owner.member.agent)
+        {
+            return;
+        }
+        let (call, name, ty) = p.call;
+        match result {
+            Ok(value) => self.finish_harness_owned_tool_with_cbor_result(
+                &p.owner.member.agent,
+                call,
+                name,
+                ty,
+                value,
+                None,
+            ),
+            Err(reason) => self.finish_harness_owned_tool_with_error(
+                &p.owner.member.agent,
+                call,
+                name,
+                ty,
+                reason.into(),
+                None,
+            ),
+        }
+    }
+}
+
+fn local_result(value: Option<&PeerConsent>) -> CborValue {
+    tau_proto::json_to_cbor(&serde_json::json!({"local":value}))
+}

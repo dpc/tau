@@ -1,4 +1,16 @@
 use tau_proto::{BackgroundSupport, ToolName, ToolSpec, ToolType};
+
+/// Register canonical-main control of one exact peer connection.
+pub(super) fn session_connect_spec() -> ToolSpec {
+    let mut spec = tool_spec();
+    spec.name = ToolName::new("session_connect");
+    spec.description = Some("Manage local consent to a peer session. Offer a connection, accept a peer's offer, inspect both live decisions, list local decisions, or revoke one local generation.".into());
+    spec.parameters = Some(serde_json::json!({"type":"object", "properties":{
+        "operation":{"type":"string","enum":["offer","accept","inspect","list","revoke"]},
+        "peer":{"type":"string"},"generation":{"type":"string"}
+    },"required":["operation"],"additionalProperties":false}));
+    spec
+}
 /// Separate native reads and controls from sending messages.
 pub(super) fn action_spec() -> ToolSpec {
     let mut spec = tool_spec();

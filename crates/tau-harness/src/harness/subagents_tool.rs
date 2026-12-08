@@ -361,7 +361,7 @@ impl Drop for RuntimeLookupPermit {
 }
 
 impl PeerIoPermit {
-    fn outbound() -> Option<Self> {
+    pub(super) fn outbound() -> Option<Self> {
         let mut admission = PEER_IO_ADMISSION
             .lock()
             .expect("peer I/O admission poisoned");
@@ -4504,7 +4504,7 @@ fn external_message_protocol_warning(
 }
 
 /// Waits for the exact-session admission acknowledgement before peer semantics.
-fn await_exact_session_acceptance(
+pub(super) fn await_exact_session_acceptance(
     peer: &mut tau_socket::SocketPeer,
     session_id: &tau_proto::SessionId,
     deadline: Instant,
@@ -4598,7 +4598,7 @@ fn bounded_runtime_lookup(
 
 /// Isolates exact outbound target resolution and returns a claim/root decision
 /// bound to the observed socket pathname identity.
-fn bounded_permitted_message_target(
+pub(super) fn bounded_permitted_message_target(
     session_id: &str,
     deadline: Instant,
     cancelled: &Arc<path_std_sync::atomic::AtomicBool>,

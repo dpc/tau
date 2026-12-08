@@ -72,6 +72,11 @@ pub(crate) enum HarnessCommand {
     ExternalMessageToolCompleted(Box<ExternalMessageToolCompletedCommand>),
     /// Complete receiver-side authentication for an inbound external message.
     ExternalMessageAuthCompleted(Box<ExternalMessageAuthCompletedCommand>),
+    /// A content-free exact-session query completed off the event loop.
+    PeerConsentObserved(
+        tau_proto::ObservationId,
+        Box<Result<tau_proto::peer_consent::PeerConsentSnapshot, &'static str>>,
+    ),
     /// Complete one bounded peer-session discovery tool call.
     SessionDiscoveryCompleted(Box<SessionDiscoveryCompletedCommand>),
 }

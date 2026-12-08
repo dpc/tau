@@ -8,6 +8,11 @@ debug JSONL, subscriptions, and continuation consumers. Filesystem durability
 then follows asynchronously in one global FIFO; restart observes the longest
 valid durable prefix.
 
+`session.peer_consent_changed` records only the local canonical main's
+decision to offer, accept, or revoke consent for one exact peer and offer
+generation. The event carries no message and does not confirm current
+remote consent.
+
 `session.channel_route_changed` records changes the canonical main makes to
 routing policy for stable native resources. The session projection is
 independent of agent branches. Replay restores assignments without selecting

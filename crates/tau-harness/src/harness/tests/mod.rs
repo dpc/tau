@@ -95,6 +95,7 @@ enum TestMessage {
     ExternalAgentMessageResult(tau_proto::ExternalAgentMessageResult),
     ExternalAgentMessageAuthResult(tau_proto::ExternalAgentMessageAuthResult),
     PeerSessionProbeResult(tau_proto::PeerSessionProbeResult),
+    PeerConsentSnapshot(Box<tau_proto::peer_consent::PeerConsentSnapshot>),
     UiQuitResult(tau_proto::UiQuitResult),
 }
 
@@ -237,6 +238,9 @@ impl TestProtocolItem {
             HarnessOutputMessage::PeerSessionProbeResult(message) => {
                 Self::Message(TestMessage::PeerSessionProbeResult(message))
             }
+            HarnessOutputMessage::PeerConsentSnapshot(message) => {
+                Self::Message(TestMessage::PeerConsentSnapshot(message))
+            }
             HarnessOutputMessage::UiQuitResult(disposition) => {
                 Self::Message(TestMessage::UiQuitResult(disposition))
             }
@@ -305,6 +309,7 @@ impl TestMessage {
             | Self::BlobResult(_)
             | Self::ExternalAgentMessageResult(_)
             | Self::ExternalAgentMessageAuthResult(_)
+            | Self::PeerConsentSnapshot(_)
             | Self::UiQuitResult(_)
             | Self::PeerSessionProbeResult(_) => {
                 panic!("test frame shim cannot send harness-output message as input")
@@ -3054,6 +3059,7 @@ mod main_startup;
 mod message_acceptance;
 mod mode;
 mod model;
+mod peer_consent;
 mod prompt_trigger_observer;
 mod protocol_items;
 use prompt_trigger_observer::PromptStartObserver;

@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether this exact major can exchange connected peer consent decisions.
+    pub const fn supports_peer_consent(self) -> bool {
+        self.major == 29 && self.minor >= 17
+    }
+
     /// Whether a native bridge can publish facts about an original live base.
     pub const fn supports_directed_message_facts(self) -> bool {
         self.major == 29 && self.minor >= 16

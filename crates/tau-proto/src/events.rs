@@ -7961,6 +7961,9 @@ pub enum Event {
     /// Harness-owned change to a stable bridge assignment.
     #[serde(rename = "session.channel_route_changed")]
     SessionChannelRouteChanged(Box<crate::channel_route::SessionChannelRouteChanged>),
+    /// One side's content-free decision on a connected peer lane.
+    #[serde(rename = "session.peer_consent_changed")]
+    SessionPeerConsentChanged(Box<crate::peer_consent::SessionPeerConsentChanged>),
     #[serde(rename = "session.agent_loaded")]
     SessionAgentLoaded(SessionAgentLoaded),
     #[serde(rename = "session.agent_unloaded")]
@@ -8456,6 +8459,7 @@ impl Event {
             Self::SessionStarted(_) => EventName::SESSION_STARTED,
             Self::SessionShutdown(_) => EventName::SESSION_SHUTDOWN,
             Self::SessionChannelRouteChanged(_) => EventName::SESSION_CHANNEL_ROUTE_CHANGED,
+            Self::SessionPeerConsentChanged(_) => EventName::SESSION_PEER_CONSENT_CHANGED,
             Self::SessionAgentLoaded(_) => EventName::SESSION_AGENT_LOADED,
             Self::SessionAgentUnloaded(_) => EventName::SESSION_AGENT_UNLOADED,
             Self::AgentRuntimeUnavailable(_) => EventName::AGENT_RUNTIME_UNAVAILABLE,

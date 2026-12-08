@@ -2043,6 +2043,28 @@ fn representative_events() -> Vec<Event> {
                 assignment: None,
             },
         )),
+        Event::SessionPeerConsentChanged(Box::new(
+            crate::peer_consent::SessionPeerConsentChanged {
+                offer: crate::peer_consent::PeerOffer {
+                    owner: crate::peer_consent::PeerEndpoint {
+                        session: test_session_id("s1"),
+                        main: crate::channel_route::RouteMember {
+                            agent: agent_id("main"),
+                            creation: ObservationId::from_bytes([1; 16]),
+                        },
+                    },
+                    peer: crate::peer_consent::PeerEndpoint {
+                        session: test_session_id("s2"),
+                        main: crate::channel_route::RouteMember {
+                            agent: agent_id("other"),
+                            creation: ObservationId::from_bytes([2; 16]),
+                        },
+                    },
+                    generation: ObservationId::from_bytes([3; 16]),
+                },
+                decision: crate::peer_consent::PeerDecision::Offer,
+            },
+        )),
         Event::SessionAgentLoaded(SessionAgentLoaded {
             main: false,
             agent_initialization_id: AgentInitializationId::parse("test-init")
@@ -3747,6 +3769,7 @@ fn expected_first_party_event_names() -> std::collections::BTreeSet<String> {
         "session.agent_loaded",
         "session.agent_unloaded",
         "session.channel_route_changed",
+        "session.peer_consent_changed",
         "session.replay_complete",
         "session.shutdown",
         "session.started",

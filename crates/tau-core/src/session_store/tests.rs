@@ -5,6 +5,97 @@ use tau_proto::{
 
 use super::*;
 
+/// The two journals commit independently: only reciprocal generations join,
+/// including after reopen. Withdrawal invalidates the unchanged remote side.
+#[test]
+fn reciprocal_peer_consent_survives_reopen_without_rebinding() {
+    use tau_proto::ObservationId;
+    use tau_proto::channel_route::RouteMember;
+    use tau_proto::peer_consent::{
+        PeerConsent, PeerDecision, PeerEndpoint, PeerOffer, SessionPeerConsentChanged,
+    };
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let endpoint = |session: &str| PeerEndpoint {
+        session: session.parse().expect("session"),
+        main: RouteMember {
+            agent: AgentId::parse("main").expect("main"),
+            creation: ObservationId::random(),
+        },
+    };
+    let a = endpoint("one");
+    let b = endpoint("two");
+    let offer = |owner: &PeerEndpoint, peer: &PeerEndpoint| PeerOffer {
+        owner: owner.clone(),
+        peer: peer.clone(),
+        generation: ObservationId::random(),
+    };
+    let left = offer(&a, &b);
+    let right = offer(&b, &a);
+    let write = |s: &mut SessionStore, local: &PeerOffer, decision| {
+        s.append_session_event(
+            local.owner.session.as_str(),
+            None,
+            Event::SessionPeerConsentChanged(Box::new(SessionPeerConsentChanged {
+                offer: local.clone(),
+                decision,
+            })),
+        )
+    };
+    let read = |s: &SessionStore, id: &str| -> Option<PeerConsent> {
+        s.session(id)
+            .expect("session")
+            .peer_consents()
+            .first()
+            .cloned()
+    };
+    let active = |s: &SessionStore, id: &str| read(s, id).expect("local offer");
+    {
+        let mut store = SessionStore::open_fixture(temp.path()).expect("store");
+        for e in [&a, &b] {
+            let Event::SessionAgentLoaded(mut loaded) = loaded_event(e.session.as_str(), "main")
+            else {
+                unreachable!()
+            };
+            loaded.main = true;
+            store
+                .append_session_event(e.session.as_str(), None, Event::SessionAgentLoaded(loaded))
+                .expect("load");
+        }
+        write(&mut store, &left, PeerDecision::Offer).expect("offer");
+        write(&mut store, &right, PeerDecision::Offer).expect("counter offer");
+        assert!(!active(&store, "one").matches_remote(&active(&store, "two")));
+        write(&mut store, &right, PeerDecision::Accept(left.generation)).expect("accept left");
+        assert!(active(&store, "one").matches_remote(&active(&store, "two")));
+        write(&mut store, &left, PeerDecision::Accept(right.generation)).expect("accept right");
+    }
+    let mut store = SessionStore::open_fixture(temp.path()).expect("reopen");
+    for e in [&a, &b] {
+        store
+            .lock_and_load_existing_session(e.session.as_str())
+            .expect("reload")
+            .expect("session");
+    }
+    let accepted = active(&store, "two");
+    assert!(active(&store, "one").matches_remote(&accepted));
+    let mut replaced_main = accepted.clone();
+    replaced_main.local.owner.main.creation = ObservationId::random();
+    assert!(!active(&store, "one").matches_remote(&replaced_main));
+    write(&mut store, &left, PeerDecision::Revoke).expect("withdraw");
+    assert!(read(&store, "one").is_none());
+    let replaced = offer(&a, &endpoint("two"));
+    write(&mut store, &replaced, PeerDecision::Offer).expect("new offer");
+    assert!(write(&mut store, &left, PeerDecision::Revoke).is_err());
+    assert!(write(&mut store, &left, PeerDecision::Accept(right.generation)).is_err());
+    write(
+        &mut store,
+        &replaced,
+        PeerDecision::Accept(right.generation),
+    )
+    .expect("local decision");
+    assert!(!active(&store, "one").matches_remote(&accepted));
+}
+
 /// Normal-build inspection state rejects lock/repair mutation without
 /// artifacts.
 #[test]

@@ -442,6 +442,7 @@ pub(crate) fn dispatch_message<State>(
         | tau_proto::HarnessOutputMessage::CliMessageResult(_)
         | tau_proto::HarnessOutputMessage::ExternalAgentMessageResult(_)
         | tau_proto::HarnessOutputMessage::ExternalAgentMessageAuthResult(_)
+        | tau_proto::HarnessOutputMessage::PeerConsentSnapshot(_)
         | tau_proto::HarnessOutputMessage::PeerSessionProbeResult(_) => {
             Ok(DispatchOutcome::Continue)
         }

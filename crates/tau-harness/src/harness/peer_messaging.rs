@@ -20,6 +20,8 @@ use super::*;
 /// coordinator, and this state has no independent drop side effects.
 #[derive(Default)]
 pub(super) struct PeerMessagingState {
+    /// One canonical-main intent operation, bound to its exact live tool call.
+    pub(super) consent_control: Option<super::peer_consent_control::Pending>,
     /// Live tool continuations for committed review decisions; never replayed.
     pub(super) reviews:
         HashMap<tau_proto::PeerMessageReviewReference, super::peer_review::PendingReview>,
@@ -191,6 +193,36 @@ pub(crate) fn agent_message_activation_class(
 }
 
 impl Harness {
+    /// Return only the local half for these exact endpoints. This read neither
+    /// creates an agent nor grants authority to the probing socket.
+    pub(super) fn peer_consent_snapshot(
+        &self,
+        probe: &tau_proto::peer_consent::PeerConsentProbe,
+    ) -> tau_proto::peer_consent::PeerConsentSnapshot {
+        use tau_proto::peer_consent::{PeerConsentSnapshot, PeerEndpoint};
+        let endpoint = self
+            .main_agent_id()
+            .and_then(|main| self.live_consent_owner(main))
+            .map(|e| PeerEndpoint {
+                session: self.session_runtime.current_session_id.clone(),
+                main: e.member,
+            });
+        let consent = endpoint.as_ref().and_then(|local| {
+            self.session_runtime
+                .store
+                .session(local.session.as_str())?
+                .peer_consents()
+                .iter()
+                .find(|c| c.local.owner == *local && c.local.peer == probe.counterparty)
+                .cloned()
+        });
+        PeerConsentSnapshot {
+            request: probe.request,
+            endpoint,
+            consent,
+        }
+    }
+
     /// Classify whether a message recipient can receive a hidden
     /// prompt.
     ///

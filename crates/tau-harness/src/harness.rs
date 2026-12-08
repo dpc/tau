@@ -1737,6 +1737,8 @@ mod operator_agent_unload;
 mod output_length_continuation_reducer;
 mod oversized_delivery;
 mod passive_context;
+mod peer_consent_control;
+mod peer_consent_io;
 mod peer_messaging;
 mod peer_reports;
 mod peer_review;
@@ -2952,6 +2954,12 @@ impl Harness {
         self.cancel_ui_interactions_for_shutdown();
         self.peer_messaging.cli_replies.clear();
         self.peer_messaging.cli_connections.clear();
+        if let Some(peer_consent_control::Pending::Lookup(_, _, _, cancel)) =
+            &self.peer_messaging.consent_control
+        {
+            use std::sync::atomic::Ordering;
+            cancel.store(true, Ordering::Release);
+        }
         if !self.session_runtime.shutdown_published {
             self.fail_start_operations_for_session_shutdown();
             self.fail_all_pending_initial_prompts(
@@ -3373,6 +3381,7 @@ impl Harness {
                 HarnessInputMessage::ExternalAgentMessage(_)
                     | HarnessInputMessage::ExternalAgentMessageAuth(_)
                     | HarnessInputMessage::PeerSessionProbe(_)
+                    | HarnessInputMessage::PeerConsentProbe(_)
                     | HarnessInputMessage::Disconnect(_)
             )
         {
@@ -3642,6 +3651,26 @@ impl Harness {
                     None,
                     HarnessOutputMessage::ExternalAgentMessageAuthResult(result),
                 );
+                Ok(ClientMessageDisposition::Continue)
+            }
+            HarnessInputMessage::PeerConsentProbe(probe) => {
+                if self
+                    .peer_messaging
+                    .external_message_peers
+                    .contains(client_id)
+                    && self
+                        .peer_messaging
+                        .external_message_peer_versions
+                        .get(client_id)
+                        .is_some_and(|v| v.supports_peer_consent())
+                {
+                    let snapshot = self.peer_consent_snapshot(&probe);
+                    let _ = self.runtime_io.bus.send_to(
+                        client_id,
+                        None,
+                        HarnessOutputMessage::PeerConsentSnapshot(Box::new(snapshot)),
+                    );
+                }
                 Ok(ClientMessageDisposition::Continue)
             }
             HarnessInputMessage::PeerSessionProbe(request) => {

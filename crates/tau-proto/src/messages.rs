@@ -1746,6 +1746,8 @@ pub enum HarnessInputMessage {
     CliMessage(CliMessageRequest),
     ExternalAgentMessage(ExternalAgentMessageRequest),
     ExternalAgentMessageAuth(ExternalAgentMessageAuthRequest),
+    /// Read one content-free, generation-bound peer intent.
+    PeerConsentProbe(Box<crate::peer_consent::PeerConsentProbe>),
     PeerSessionProbe(PeerSessionProbe),
 }
 
@@ -1815,6 +1817,8 @@ pub enum HarnessOutputMessage {
     CliMessageResult(CliMessageResult),
     ExternalAgentMessageResult(ExternalAgentMessageResult),
     ExternalAgentMessageAuthResult(ExternalAgentMessageAuthResult),
+    /// Answer to a content-free peer intent probe.
+    PeerConsentSnapshot(Box<crate::peer_consent::PeerConsentSnapshot>),
     PeerSessionProbeResult(PeerSessionProbeResult),
 }
 

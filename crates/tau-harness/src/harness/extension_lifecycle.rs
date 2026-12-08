@@ -1449,6 +1449,7 @@ impl Harness {
                 | Event::ExtActivityLeaseResult(_)
                 | Event::SessionShutdown(_)
                 | Event::SessionChannelRouteChanged(_)
+                | Event::SessionPeerConsentChanged(_)
                 | Event::SessionAgentLoaded(_)
                 | Event::SessionAgentUnloaded(_)
                 | Event::AgentStatsUpdated(_)

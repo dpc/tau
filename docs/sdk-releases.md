@@ -1,6 +1,10 @@
 # Extension SDK releases
 
-In source, client and proto 0.60.0 and skills 0.17.0 support protocol 29.16.
+In source, client and proto 0.61.0 and skills 0.18.0 support protocol 29.17,
+which adds content-free peer consent probes and local session decisions.
+Bridges can use this revision without implementing peer routing.
+
+Client and proto 0.60.0 and skills 0.17.0 support protocol 29.16.
 Set `witness: None` in existing `MessageAcceptanceResult` literals. If your
 bridge supports directed mutations, keep the live receipt with the original
 native registration. See [channel routing](channel-routing.md).

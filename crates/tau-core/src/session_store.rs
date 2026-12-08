@@ -296,6 +296,8 @@ pub struct SessionMembership {
     loaded_agents: HashSet<AgentId>,
     /// Latest assigned stable resource records; clearing forgets the exact key.
     channel_routes: Vec<tau_proto::channel_route::SessionChannelRouteChanged>,
+    /// Outstanding local offers and acceptances, independent of agent branches.
+    peer_consents: Vec<tau_proto::peer_consent::PeerConsent>,
     next_event_seq: PersistedSessionEventSeq,
 }
 
@@ -321,6 +323,7 @@ impl SessionMembership {
             session_id: session_id.clone(),
             loaded_agents: HashSet::new(),
             channel_routes: Vec::new(),
+            peer_consents: Vec::new(),
             next_event_seq: PersistedSessionEventSeq::new(0),
         };
         for record in events {
@@ -348,6 +351,12 @@ impl SessionMembership {
     /// branch.
     pub fn channel_routes(&self) -> &[tau_proto::channel_route::SessionChannelRouteChanged] {
         &self.channel_routes
+    }
+
+    /// Returns local decisions only. Callers must consult the remote owner
+    /// before admitting any operation, including after a cold restart.
+    pub fn peer_consents(&self) -> &[tau_proto::peer_consent::PeerConsent] {
+        &self.peer_consents
     }
 
     /// Returns true when `agent_id` is currently loaded in this session.
@@ -396,6 +405,26 @@ impl SessionMembership {
     }
 
     fn validate_transition(&self, event: &Event) -> Result<(), SessionStoreError> {
+        if let Event::SessionPeerConsentChanged(change) = event {
+            use tau_proto::peer_consent::PeerDecision;
+            let offer = &change.offer;
+            let previous = self
+                .peer_consents
+                .iter()
+                .find(|c| c.local.peer.session == offer.peer.session);
+            let allowed = match change.decision {
+                PeerDecision::Offer => previous.is_none() && self.peer_consents.len() < 256,
+                PeerDecision::Accept(_) => previous.map_or(self.peer_consents.len() < 256, |c| {
+                    c.local == *offer && c.accepted.is_none()
+                }),
+                PeerDecision::Revoke => previous.is_some_and(|c| c.local == *offer),
+            };
+            if !allowed || self.main_agent_id.as_ref() != Some(&offer.owner.main.agent) {
+                return Err(SessionStoreError::InvalidEvent {
+                    message: "invalid local peer consent transition".into(),
+                });
+            }
+        }
         if let Event::SessionChannelRouteChanged(change) = event {
             if self.main_agent_id.is_none()
                 || change.assignment.as_ref().is_some_and(|a| {
@@ -440,6 +469,30 @@ impl SessionMembership {
 
     fn apply_event(&mut self, event: &Event) {
         match event {
+            Event::SessionPeerConsentChanged(change) => {
+                use tau_proto::peer_consent::{PeerConsent, PeerDecision};
+                match change.decision {
+                    PeerDecision::Offer | PeerDecision::Accept(_) => {
+                        let accepted = match change.decision {
+                            PeerDecision::Accept(id) => Some(id),
+                            _ => None,
+                        };
+                        if let Some(c) = self
+                            .peer_consents
+                            .iter_mut()
+                            .find(|c| c.local == change.offer)
+                        {
+                            c.accepted = accepted;
+                        } else {
+                            self.peer_consents.push(PeerConsent {
+                                local: change.offer.clone(),
+                                accepted,
+                            });
+                        }
+                    }
+                    PeerDecision::Revoke => self.peer_consents.retain(|c| c.local != change.offer),
+                }
+            }
             Event::SessionChannelRouteChanged(change) => {
                 self.channel_routes
                     .retain(|r| r.instance != change.instance || r.scope != change.scope);
@@ -759,6 +812,7 @@ impl SessionStore {
                 session_id: session_id.clone(),
                 loaded_agents: HashSet::new(),
                 channel_routes: Vec::new(),
+                peer_consents: Vec::new(),
                 next_event_seq: PersistedSessionEventSeq::new(prepared.events.len() as u64),
             }
         } else {
@@ -1522,6 +1576,12 @@ fn invalid_session_id(session_id: &str, message: impl Into<String>) -> SessionSt
 
 fn validate_session_event(session_id: &str, event: &Event) -> Result<(), SessionStoreError> {
     match event {
+        Event::SessionPeerConsentChanged(c)
+            if c.offer.owner.session == session_id
+                && c.offer.peer.session != c.offer.owner.session =>
+        {
+            Ok(())
+        }
         Event::SessionChannelRouteChanged(c)
             if c.session_id == session_id
                 && c.locator.instance() == c.instance.as_str()
@@ -1844,11 +1904,21 @@ fn managed_session_append_charge(
     record: &PersistedSessionEvent,
     restore: bool,
 ) -> usize {
+    use tau_proto::peer_consent::PeerDecision;
+
     use crate::semantic_persistence::fold_memory::{hash_growth, vec_growth};
     if restore {
         return vec_growth(&projection.restore_events, 1);
     }
     let membership = match &record.event {
+        Event::SessionPeerConsentChanged(c) if c.decision != PeerDecision::Revoke => {
+            let o = &c.offer;
+            o.owner.session.as_str().len()
+                + o.owner.main.agent.as_str().len()
+                + o.peer.session.as_str().len()
+                + o.peer.main.agent.as_str().len()
+                + vec_growth(&projection.membership.peer_consents, 1)
+        }
         Event::SessionChannelRouteChanged(c) if c.assignment.is_some() => {
             let native_strings = c
                 .scope

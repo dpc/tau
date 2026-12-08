@@ -1912,6 +1912,7 @@ impl Harness {
             | HarnessInputMessage::UiEnsureMainAgent
             | HarnessInputMessage::ExternalAgentMessage(_)
             | HarnessInputMessage::ExternalAgentMessageAuth(_)
+            | HarnessInputMessage::PeerConsentProbe(_)
             | HarnessInputMessage::PeerSessionProbe(_) => {}
         }
         Ok(())

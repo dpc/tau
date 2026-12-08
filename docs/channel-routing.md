@@ -6,6 +6,26 @@ reconcile native creates. Protocol 29.16 adds directed native mutations and
 `Sent` facts for confirmed text-only sends. Peer consent and ACP handoff remain
 separate stages.
 
+## Connecting two known peers
+
+Both sessions need an eligible loaded main. On session A's canonical main,
+call `session_connect` with
+`{"operation":"offer","peer":"&B"}`. On B's canonical main, call it with
+`{"operation":"accept","peer":"&A"}` to read A's current offer over A's
+exact-session socket and accept it. B has no invitation inbox and receives
+no model wake for the offer. You can retry an operation on the same offer
+without creating another grant.
+
+Use `inspect` with `peer` to read both decisions and check whether they
+currently match. `list` and `revoke` need only the local session; the peer
+can be offline. `list` reads local decisions. To revoke, pass
+`{"operation":"revoke","peer":"&B","generation":"..."}` with the generation
+under `local` in the list entry for `&B`. A durable session restores its own
+decision, not a live socket, remote consent, or a previous send.
+
+This private stage records consent. The legacy ordinary-message path does
+not enforce it yet.
+
 ## Agreed locator conventions
 
 Every message-like extension should deliver a source locator. Start with the

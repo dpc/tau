@@ -5467,6 +5467,15 @@ impl Harness {
             )?;
             return Ok(None);
         }
+        if let Event::SessionPeerConsentChanged(change) = event {
+            self.session_runtime.store.append_session_event_at(
+                change.offer.owner.session.as_str(),
+                source,
+                event.clone(),
+                recorded_at,
+            )?;
+            return Ok(None);
+        }
         if let Event::SessionChannelRouteChanged(change) = event {
             self.session_runtime.store.append_session_event_at(
                 change.session_id.as_str(),

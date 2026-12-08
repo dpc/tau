@@ -218,6 +218,7 @@ impl InternalToolHandler for BuiltinTools {
             cancel_tool_spec(),
             message_tool_spec(),
             channel_route::tool_spec(),
+            channel_route::session_connect_spec(),
             channel_route::action_spec(),
             message_release::tool_spec(false),
             message_release::tool_spec(true),
@@ -280,6 +281,7 @@ impl InternalToolHandler for BuiltinTools {
                 | CANCEL_TOOL_NAME
                 | MESSAGE_TOOL_NAME
                 | "route"
+                | "session_connect"
                 | "channel_action"
                 | MESSAGE_RELEASE_TOOL_NAME
                 | MESSAGE_REJECT_TOOL_NAME

@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.17 adds exact-session peer consent probes and local consent
+decisions. To exchange consent snapshots, both peer processes must support
+29.17 in the same major. During live delivery, the harness skips
+`session.peer_consent_changed` for incompatible subscribers. Older binaries
+cannot reopen a journal containing that event.
+
 Protocol 29.16 adds live base receipts and directed native fact publication.
 Both peers require negotiated support for these operations. Pinned
 acceptance replies on older revisions omit the optional witness. Cold replay

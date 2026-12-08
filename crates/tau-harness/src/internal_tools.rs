@@ -1085,22 +1085,32 @@ impl<'a> InternalToolHost<'a> {
             }
             return true;
         }
-        if !self
-            .harness
-            .tool_routing
-            .tool_runtime
-            .pending_tools
-            .get(&started.call_id)
-            .is_some_and(|pending| pending.internal_name.as_str() == "route")
+        let session_connect = internal == Some("session_connect");
+        if !session_connect
+            && !self
+                .harness
+                .tool_routing
+                .tool_runtime
+                .pending_tools
+                .get(&started.call_id)
+                .is_some_and(|pending| pending.internal_name.as_str() == "route")
         {
             return false;
         }
         if let Some(owner) = self.agent_owned_internal_started_call(started) {
-            self.harness.channel_route_control(
-                &owner.conversation_id,
-                &owner.call,
-                owner.visible_tool_name,
-            );
+            if session_connect {
+                self.harness.session_connect_control(
+                    &owner.conversation_id,
+                    &owner.call,
+                    owner.visible_tool_name,
+                );
+            } else {
+                self.harness.channel_route_control(
+                    &owner.conversation_id,
+                    &owner.call,
+                    owner.visible_tool_name,
+                );
+            }
         } else if let Some((cid, call, name)) = self.internal_started_call(started) {
             self.finish_tool_with_error(
                 &cid,

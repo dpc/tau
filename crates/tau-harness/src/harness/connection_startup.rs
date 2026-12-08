@@ -665,6 +665,9 @@ impl Harness {
                 self.resume_local_capacity_retreat(&cid, incarnation, &prompt_id);
             }
             HarnessCommand::ConnectExtension(command) => self.connect_extension(*command)?,
+            HarnessCommand::PeerConsentObserved(request, result) => {
+                self.peer_consent_observed(request, *result)
+            }
             HarnessCommand::ExternalMessageToolCompleted(command) => {
                 let current_attempt = self
                     .peer_messaging
