@@ -1806,6 +1806,9 @@ pub enum HarnessOutputMessage {
     BridgeReceiverResult(crate::BridgeReceiverResult),
     /// Directed result for a channel routing operation.
     ChannelRouteResult(Box<crate::channel_route::ChannelRouteResult>),
+    /// Private native work for the destination's opted-in bridge, never
+    /// replayed.
+    OutboundInvoke(Box<crate::channel_route::OutboundInvoke>),
     /// Directed bounded original-byte transfer result.
     BlobResult(Box<crate::BlobResult>),
     /// Local CLI delivery acknowledgement or single final response.

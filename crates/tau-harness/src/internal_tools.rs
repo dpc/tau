@@ -1055,6 +1055,36 @@ impl<'a> InternalToolHost<'a> {
     /// Dispatch a route start by its tracked internal name and authenticated
     /// owner.
     pub fn try_handle_channel_route(&mut self, started: &tau_proto::ToolStarted) -> bool {
+        let internal = self
+            .harness
+            .tool_routing
+            .tool_runtime
+            .pending_tools
+            .get(&started.call_id)
+            .map(|pending| pending.internal_name.as_str());
+        if internal == Some("channel_action")
+            || internal == Some("message")
+                && tau_proto::cbor_text_field(&started.arguments, "recipient_id")
+                    .is_some_and(|s| s.starts_with("!bridge:"))
+        {
+            if let Some(owner) = self.agent_owned_internal_started_call(started) {
+                self.harness.run_outbound_call(
+                    &owner.conversation_id,
+                    &owner.call,
+                    owner.visible_tool_name,
+                );
+            } else if let Some((cid, call, name)) = self.internal_started_call(started) {
+                self.finish_tool_with_error(
+                    &cid,
+                    call.id,
+                    name,
+                    call.tool_type,
+                    "native dispatch requires an agent-owned call".into(),
+                    None,
+                );
+            }
+            return true;
+        }
         if !self
             .harness
             .tool_routing

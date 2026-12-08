@@ -1,0 +1,228 @@
+use super::super::dispatch::{shared_test_tool_spec, tool_error};
+use super::*;
+
+fn out(
+    h: &mut Harness,
+    sink: &Arc<Mutex<Vec<RoutedFrame>>>,
+    request: OutboundRequest,
+) -> ChannelRouteOutcome {
+    rpc(h, sink, ChannelRouteOperation::Outbound { request })
+}
+
+fn invoke(
+    h: &mut Harness,
+    sink: &Arc<Mutex<Vec<RoutedFrame>>>,
+    actor: &AgentId,
+    name: &str,
+    args: serde_json::Value,
+) -> Option<Box<OutboundInvoke>> {
+    let call = AgentToolCall {
+        call_ref: None,
+        id: tau_proto::ObservationId::random().to_string().into(),
+        tool_type: tau_proto::ToolType::Function,
+        name: ToolName::new(name),
+        arguments: tau_proto::json_to_cbor(&args),
+    };
+    h.ensure_harness_owned_tool_tracking(actor, &call, &call.name);
+    let started = tau_proto::ToolStarted {
+        call_id: call.id.clone(),
+        tool_name: call.name.clone(),
+        arguments: call.arguments,
+        agent_id: actor.clone(),
+        originator: tau_proto::PromptOriginator::User,
+        invocation_policy: Default::default(),
+    };
+    assert!(crate::InternalToolHost::new(h).try_handle_channel_route(&started));
+    sink.lock()
+        .expect("sink")
+        .drain(..)
+        .find_map(|f| match f.frame {
+            HarnessOutputMessage::OutboundInvoke(i) => Some(i),
+            _ => None,
+        })
+}
+
+#[test]
+fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect() {
+    use serde_json::json;
+    let dir = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(dir.path()).expect("launch");
+    let backing = ToolName::new("bridge_send");
+    let mut worker_role = h.config.available_roles["engineer"].clone();
+    worker_role.disable_tools = vec![backing.clone()];
+    h.config
+        .available_roles
+        .insert("worker".to_owned(), worker_role);
+    h.config
+        .available_roles
+        .get_mut("engineer")
+        .expect("role")
+        .enable_tools = vec![backing.clone()];
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "worker");
+    let sink = connect(&mut h);
+    h.tool_routing.registry.register(
+        &crate::test_connection_id("bridge"),
+        shared_test_tool_spec(backing.as_str()),
+    );
+    assert!(
+        h.resolve_enabled_tool_spec_for_agent(&backing, &worker)
+            .is_none()
+    );
+    let channel = resource(&main, &["infra"], RouteLifetime::Stable);
+    let topic = resource(&main, &["infra", "builds"], RouteLifetime::Stable);
+    rpc(
+        &mut h,
+        &sink,
+        ChannelRouteOperation::Advertise {
+            resource: channel.clone(),
+        },
+    );
+    let offer = |h: &mut Harness, resource| {
+        let destination = OutboundDestination {
+            key: tau_proto::ObservationId::random(),
+            resource,
+            reply: None,
+            actions: vec![RouteAction {
+                name: "message".into(),
+                backing: backing.clone(),
+                options: json!({"type":"object","properties":{"mention":{"type":"boolean"}},"additionalProperties":false}),
+                modes: vec![],
+                attachments_only: false,
+            }],
+        };
+        let ChannelRouteOutcome::Offered { address, .. } = out(
+            h,
+            &sink,
+            OutboundRequest::Offer {
+                destination: Box::new(destination),
+            },
+        ) else {
+            panic!("expected offered destination")
+        };
+        address
+    };
+    let address = offer(&mut h, topic);
+    let other = offer(
+        &mut h,
+        resource(&main, &["elsewhere"], RouteLifetime::Stable),
+    );
+    let msg = |address: &str| json!({"recipient_id":address,"message":"body"});
+    assert!(invoke(&mut h, &sink, &worker, "message", msg(&address)).is_none());
+    control(
+        &mut h,
+        &main,
+        json!({"operation":"assign","source":channel.locator,"target":worker}),
+    );
+    assert!(invoke(&mut h, &sink, &worker, "message", msg(&other)).is_none());
+    for (field, value) in [
+        ("delivery_delay", json!({"secs":0,"nanos":0})),
+        ("options", json!({"mention":"yes"})),
+        ("options", json!({"destination":"elsewhere"})),
+        ("attachments", json!([{"blob":"0123456789abcdef01234567"}])),
+    ] {
+        let mut args = msg(&address);
+        args[field] = value;
+        assert!(invoke(&mut h, &sink, &worker, "message", args).is_none());
+    }
+    let work =
+        invoke(&mut h, &sink, &worker, "message", msg(&address)).expect("inherited native send");
+    assert_eq!(work.actor.member.agent, worker);
+    assert_eq!(work.authority.member.agent, main);
+    h.handle_extension_event(
+        "bridge",
+        TestProtocolItem::Event(Event::ToolErrorReported(tool_error(
+            work.call_id.as_str(),
+            "message",
+            "legacy terminal",
+        ))),
+    )
+    .expect("intake");
+    assert!(
+        !event_log_events(&h)
+            .iter()
+            .any(|e| matches!(e,Event::ToolError(error) if error.call_id==work.call_id))
+    );
+    let check = || OutboundRequest::Admit {
+        attempt: work.attempt,
+    };
+    assert_eq!(out(&mut h, &sink, check()), ChannelRouteOutcome::Updated);
+    let admit_subject = |path: &[&str]| OutboundRequest::AdmitSubject {
+        attempt: work.attempt,
+        scope: resource(&main, path, RouteLifetime::Stable).scope,
+    };
+    assert_eq!(
+        out(
+            &mut h,
+            &sink,
+            admit_subject(&["infra", "builds", "artifact"])
+        ),
+        ChannelRouteOutcome::Updated
+    );
+    assert!(matches!(
+        out(&mut h, &sink, admit_subject(&["elsewhere"])),
+        ChannelRouteOutcome::Rejected { .. }
+    ));
+    h.config
+        .tool_policy
+        .canonical_main_only
+        .push(backing.clone());
+    assert!(matches!(
+        out(&mut h, &sink, check()),
+        ChannelRouteOutcome::Rejected { .. }
+    ));
+    h.config.tool_policy.canonical_main_only.clear();
+    h.config
+        .available_roles
+        .get_mut("engineer")
+        .expect("role")
+        .enable_tools
+        .clear();
+    h.config
+        .available_roles
+        .get_mut("engineer")
+        .expect("role")
+        .disable_tools
+        .push(backing.clone());
+    assert!(matches!(
+        out(&mut h, &sink, check()),
+        ChannelRouteOutcome::Rejected { .. }
+    ));
+    h.config
+        .available_roles
+        .get_mut("engineer")
+        .expect("role")
+        .enable_tools
+        .push(backing.clone());
+    control(
+        &mut h,
+        &main,
+        json!({"operation":"clear","generation":work.assignment.expect("delegation")}),
+    );
+    assert!(matches!(
+        out(&mut h, &sink, check()),
+        ChannelRouteOutcome::Rejected { .. }
+    ));
+    control(
+        &mut h,
+        &main,
+        json!({"operation":"assign","source":channel.locator,"target":worker}),
+    );
+    assert!(matches!(
+        out(&mut h, &sink, check()),
+        ChannelRouteOutcome::Rejected { .. }
+    ));
+    let finish = || OutboundRequest::Finish {
+        attempt: work.attempt,
+        receipt: OutboundReceipt::Unknown("native response lost".into()),
+    };
+    assert_eq!(out(&mut h, &sink, finish()), ChannelRouteOutcome::Updated);
+    assert!(matches!(
+        out(&mut h, &sink, finish()),
+        ChannelRouteOutcome::Rejected { .. }
+    ));
+    assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(error) if error.call_id==work.call_id && error.message.contains("unknown:"))));
+    h.shutdown().expect("shutdown");
+}

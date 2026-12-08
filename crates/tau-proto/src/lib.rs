@@ -186,13 +186,14 @@ pub use tool_output::*;
 pub use tool_output_content::*;
 pub use tool_validation::{
     ToolArgumentRepair, ToolArgumentValidationError, ToolExampleValidationError,
-    repair_tool_arguments, tool_example_hint, validate_tool_arguments, validate_tool_examples,
+    repair_tool_arguments, tool_example_hint, validate_argument_schema, validate_tool_arguments,
+    validate_tool_examples,
 };
 
 /// Current harness-peer wire and extension-visible event contract revision.
 ///
 /// `SPEC-extension-protocol-versioning` defines bump and admission policy.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 13);
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::new(29, 14);
 
 /// Reporter-owned filename used by the locked papercut history RPC.
 pub const PAPERCUT_FILE_NAME: &str = "papercuts.jsonl";

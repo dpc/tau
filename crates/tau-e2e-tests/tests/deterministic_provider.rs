@@ -425,6 +425,33 @@ fn model_loads_and_content_searches_owned_project_skill() -> Result<(), Box<dyn 
     Ok(())
 }
 
+/// The model's channel action reaches its registered handler and returns a
+/// meaningful terminal even when no native bridge has offered the destination.
+#[test]
+fn model_receives_channel_action_denial_for_unoffered_destination()
+-> Result<(), Box<dyn std::error::Error>> {
+    use tau_e2e_tests::ScenarioTurnV1;
+    let scenario = ScenarioV1 {
+        version: 0,
+        name: "channel-action".into(),
+        turns: vec![
+            ScenarioTurnV1::MissingNativeDestination,
+            ScenarioTurnV1::MissingNativeDestinationResult,
+        ],
+    };
+    let fixture = DeterministicFixture::new("channel-action", &scenario, FAKE_PROVIDER, None)?;
+    let config_path = fixture.config_dir().join("harness.yaml");
+    let mut config: serde_json::Value = serde_json::from_slice(&std::fs::read(&config_path)?)?;
+    config["agents"]["role_groups"]["e2e"]["roles"]["deterministic-e2e"]["tools"] =
+        serde_json::json!(["channel_action"]);
+    std::fs::write(config_path, serde_json::to_vec(&config)?)?;
+    assert_eq!(
+        fixture.run_turn("describe a missing lane")?.response,
+        "no destination"
+    );
+    Ok(())
+}
+
 /// Proves one provider-authored function call crosses the harness's real tool
 /// validation/dispatch path into deterministic `tau-ext-test-dummy`, and that
 /// the exact call/result identity returns in the provider continuation.

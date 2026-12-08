@@ -218,6 +218,7 @@ impl InternalToolHandler for BuiltinTools {
             cancel_tool_spec(),
             message_tool_spec(),
             channel_route::tool_spec(),
+            channel_route::action_spec(),
             message_release::tool_spec(false),
             message_release::tool_spec(true),
             agent_watch_tool_spec(),
@@ -279,6 +280,7 @@ impl InternalToolHandler for BuiltinTools {
                 | CANCEL_TOOL_NAME
                 | MESSAGE_TOOL_NAME
                 | "route"
+                | "channel_action"
                 | MESSAGE_RELEASE_TOOL_NAME
                 | MESSAGE_REJECT_TOOL_NAME
                 | AGENT_WATCH_TOOL_NAME
@@ -2263,9 +2265,9 @@ fn message_tool_spec() -> ToolSpec {
         "properties":{
             "recipient_id":{"type":"string","description":"Recipient local agent id, another session as `&session`, or an agent in another session as `&session/@agent` or `session/agent`; in exact session/agent addresses, `&` and `@` are independently optional. Also accepts an explicitly provided local one-shot CLI reply address."},
             "message":{"type":"string","description":"Supply nonblank text or at least one attachment."},
-            "attachments":{"type":"array","maxItems":10,"description":"Agent destinations accept blob references only. Sharing a key does not copy its bytes. CLI replies accept text only.","items":{"type":"object","properties":{"blob":{"type":"string","pattern":tau_proto::BLOB_ARGUMENT_PATTERN}},"required":["blob"],"additionalProperties":false}},
-            "attachment_mode":{"type":"string","enum":["reference"],"description":"Required for nonempty attachments. Explicitly disclose the keys in the message."},
-            "options":{"type":"object","properties":{},"additionalProperties":false},
+            "attachments":{"type":"array","maxItems":10,"description":"Agent destinations accept blob references only. A !bridge: address supports only its advertised modes and metadata.","items":{"type":"object","properties":{"blob":{"type":"string","pattern":tau_proto::BLOB_ARGUMENT_PATTERN},"filename":{"type":"string","maxLength":255},"content_type":{"type":"string","maxLength":255}},"required":["blob"],"additionalProperties":false}},
+            "attachment_mode":{"type":"string","enum":["reference","upload"],"description":"Required for nonempty attachments. Reference discloses keys; upload sends original bytes."},
+            "options":{"type":"object","description":"Only options advertised for this native destination."},
             "delivery_delay":{
                 "type":["object","null"],
                 "description":"Optional receiver-relative activation advice for agent input (not CLI replies). Omit or null for defaults; zero requests immediate readiness. Input may coalesce earlier with another turn. Exact {secs:18446744073709551615,nanos:999999999} is pull-only and never starts a turn. Advice does not bypass authentication or review.",

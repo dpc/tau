@@ -196,6 +196,15 @@ pub fn validate_tool_arguments(
     validate_json_schema(schema, arguments, "$")
 }
 
+/// Validate one resolved native action's options with the ordinary tool schema
+/// subset, without argument repair.
+pub fn validate_argument_schema(
+    schema: &serde_json::Value,
+    value: &CborValue,
+) -> Result<(), ToolArgumentValidationError> {
+    validate_json_schema(schema, value, "$")
+}
+
 /// Attempts narrow schema-guided repairs for invalid model-produced arguments.
 ///
 /// The conservative repair and mandatory revalidation boundary is recorded in

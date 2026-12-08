@@ -5,10 +5,12 @@
 
 mod assignment;
 mod locator;
+mod outbound;
 mod rpc;
 mod scope;
 pub use assignment::{RouteAssignment, RouteMember, SessionChannelRouteChanged};
 pub use locator::{RouteLocator, RouteSegment};
+pub use outbound::*;
 pub use rpc::*;
 pub use scope::{NativeScope, RouteLifetime, ScopedResource};
 

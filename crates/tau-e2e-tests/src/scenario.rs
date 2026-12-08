@@ -679,6 +679,10 @@ impl ScenarioV2 {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScenarioTurnV1 {
+    /// Ask the real native-action handler about one unoffered destination.
+    MissingNativeDestination,
+    /// Require its exact fail-closed result on the provider continuation.
+    MissingNativeDestinationResult,
     /// Match a user prompt and finish with streamed assistant text.
     Text {
         /// Exact final user-authored text.

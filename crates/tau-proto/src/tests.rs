@@ -1818,6 +1818,7 @@ fn representative_events() -> Vec<Event> {
         }),
         Event::MessageDelivered(MessageDelivered {
             source_locator: None,
+            reply_handle: None,
             delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,

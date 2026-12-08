@@ -239,6 +239,7 @@ impl Harness {
             .pending_retry_prompts
             .retain(|_, pending| &pending.requester_client_id != connection_id);
         let completed_foreground_calls = self.fail_pending_tool_calls_for_connection(connection_id);
+        self.fail_outbound_on_disconnect(connection_id);
         let lost_provider_prompts = self
             .provider_runtime
             .pending_prompts
@@ -1273,6 +1274,7 @@ impl Harness {
     /// terminal-event enrichment and transcript attribution can still read the
     /// runtime metadata.
     pub(crate) fn clear_tool_call_tracking(&mut self, call_id: &str) {
+        self.extensions.channel_routes.finish_call(call_id);
         if self
             .tool_routing
             .tool_runtime

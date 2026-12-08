@@ -217,6 +217,7 @@ impl TestProtocolItem {
                 Self::Message(TestMessage::BridgeReceiverResult(message))
             }
             HarnessOutputMessage::ChannelRouteResult(_)
+            | HarnessOutputMessage::OutboundInvoke(_)
             | HarnessOutputMessage::MessageAcceptanceResult(_)
             | HarnessOutputMessage::MessagePendingResult(_) => {
                 panic!("message acceptance tests inspect directed frames")

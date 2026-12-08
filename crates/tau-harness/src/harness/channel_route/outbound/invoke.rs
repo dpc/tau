@@ -1,0 +1,155 @@
+use super::*;
+
+impl Harness {
+    pub(crate) fn run_outbound_call(
+        &mut self,
+        actor: &AgentId,
+        call: &AgentToolCall,
+        visible: ToolName,
+    ) {
+        let result = self.dispatch_outbound_call(actor, call, &visible);
+        match result {
+            Ok(None) => {}
+            Ok(Some(value)) => self.finish_harness_owned_tool_with_cbor_result(
+                actor,
+                call.id.clone(),
+                visible,
+                call.tool_type,
+                value,
+                None,
+            ),
+            Err(error) => self.finish_harness_owned_tool_with_error(
+                actor,
+                call.id.clone(),
+                visible,
+                call.tool_type,
+                error,
+                None,
+            ),
+        }
+    }
+
+    fn outbound_addresses(
+        &self,
+        address: &str,
+        describe: bool,
+    ) -> Vec<(ConnectionId, ObservationId, Offer)> {
+        let lookup = address.strip_prefix("!bridge:");
+        self.extensions
+            .channel_routes
+            .catalogs
+            .iter()
+            .flat_map(|(source, cat)| {
+                cat.outbound.iter().filter_map(move |(handle, offer)| {
+                    let resource = &offer.destination.resource;
+                    let matched = lookup.map_or_else(
+                        || {
+                            describe
+                                && offer.destination.reply.is_none()
+                                && resource.locator.as_str() == address
+                        },
+                        |text| {
+                            text.split_once('/').is_some_and(|(instance, id)| {
+                                instance == resource.locator.instance() && id == handle.to_string()
+                            })
+                        },
+                    );
+                    matched.then(|| (source.clone(), *handle, offer.clone()))
+                })
+            })
+            .collect()
+    }
+
+    fn dispatch_outbound_call(
+        &mut self,
+        actor: &AgentId,
+        call: &AgentToolCall,
+        visible: &ToolName,
+    ) -> Result<Option<CborValue>, String> {
+        let (address, args) = arguments::parse(call)?;
+        let describe = args.operation == "describe";
+        let candidates = self.outbound_addresses(&address, describe);
+        if describe {
+            if args.options != serde_json::json!({}) {
+                return Err("describe takes no options".into());
+            }
+            let mut rows = Vec::new();
+            for (source, handle, offer) in candidates {
+                let actions = offer
+                    .destination
+                    .actions
+                    .iter()
+                    .filter(|action| {
+                        self.outbound_grant(&source, actor, &offer, action)
+                            .is_some()
+                    })
+                    .collect::<Vec<_>>();
+                if !actions.is_empty() {
+                    rows.push(serde_json::json!({"destination": format!("!bridge:{}/{handle}", offer.destination.resource.locator.instance()),"actions": actions}));
+                }
+            }
+            if rows.is_empty() {
+                return Err("no authorized outbound destination".into());
+            }
+            return Ok(Some(tau_proto::json_to_cbor(&serde_json::json!(rows))));
+        }
+        let [(source, handle, offer)] = candidates.as_slice() else {
+            return Err("unknown or retired outbound address".into());
+        };
+        let action = offer
+            .destination
+            .actions
+            .iter()
+            .find(|a| a.name == args.operation)
+            .ok_or("unsupported native operation")?;
+        let grant = self
+            .outbound_grant(source, actor, offer, action)
+            .ok_or("no current native authority")?;
+        arguments::validate(action, &args)?;
+        if self
+            .extensions
+            .channel_routes
+            .attempts
+            .values()
+            .any(|a| a.call == call.id)
+        {
+            return Err("outbound call already dispatched".into());
+        }
+        let attempt = ObservationId::random();
+        let pending = Attempt {
+            source: source.clone(),
+            call: call.id.clone(),
+            handle: *handle,
+            operation: action.name.clone(),
+            grant: grant.clone(),
+            visible: visible.clone(),
+        };
+        let invoke = OutboundInvoke {
+            session_id: self.session_runtime.current_session_id.clone(),
+            call_id: call.id.clone(),
+            attempt,
+            destination: offer.destination.key,
+            actor: grant.actor,
+            authority: grant.authority,
+            assignment: grant.assignment,
+            arguments: args,
+        };
+        let queued = self
+            .runtime_io
+            .bus
+            .send_to(
+                source,
+                None,
+                HarnessOutputMessage::OutboundInvoke(Box::new(invoke)),
+            )
+            .is_ok_and(|r| r.delivered_to.contains(source));
+        if !queued {
+            return Err("bridge dispatch unavailable".into());
+        }
+        self.extensions
+            .channel_routes
+            .attempts
+            .insert(attempt, pending);
+        Ok(None)
+    }
+}

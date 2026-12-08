@@ -548,6 +548,7 @@ pub fn output_message_key(message: &HarnessOutputMessage) -> String {
         }
         HarnessOutputMessage::ExtensionDataResult(_) => "message.extension_data_result".to_owned(),
         HarnessOutputMessage::ChannelRouteResult(_) => "message.channel_route_result".to_owned(),
+        HarnessOutputMessage::OutboundInvoke(_) => "message.outbound_invoke".to_owned(),
         HarnessOutputMessage::BridgeReceiverResult(_) => {
             "message.bridge_receiver_result".to_owned()
         }

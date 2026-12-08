@@ -2337,7 +2337,12 @@ impl Harness {
         if provider.is_some()
             && let Err(error) = validate_tool_arguments(tool_spec, &call.arguments)
         {
-            if let Some(repair) = repair_tool_arguments(tool_spec, &call.arguments)
+            let native_egress = internal_tool_name.as_str() == "channel_action"
+                || (internal_tool_name.as_str() == "message"
+                    && tau_proto::cbor_text_field(&call.arguments, "recipient_id")
+                        .is_some_and(|id| id.starts_with("!bridge:")));
+            if !native_egress
+                && let Some(repair) = repair_tool_arguments(tool_spec, &call.arguments)
                 && validate_tool_arguments(tool_spec, &repair.arguments).is_ok()
             {
                 let repair_summary = repair.render_summary();

@@ -1985,6 +1985,7 @@ fn telegram_and_xmpp_fit_delivered_schema() {
     for fact in [
         MessageDelivered {
             source_locator: None,
+            reply_handle: None,
             delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,
@@ -2015,6 +2016,7 @@ fn telegram_and_xmpp_fit_delivered_schema() {
         },
         MessageDelivered {
             source_locator: None,
+            reply_handle: None,
             delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,

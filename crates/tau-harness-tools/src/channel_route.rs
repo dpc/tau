@@ -1,4 +1,14 @@
 use tau_proto::{BackgroundSupport, ToolName, ToolSpec, ToolType};
+/// Separate native reads and controls from sending messages.
+pub(super) fn action_spec() -> ToolSpec {
+    let mut spec = tool_spec();
+    spec.name = ToolName::new("channel_action");
+    spec.description = Some("Describe a bridge source locator to obtain your authorized address and native operations. Use that address for a named control or read; send with message.".into());
+    spec.parameters = Some(serde_json::json!({"type":"object", "properties":{
+        "destination":{"type":"string"}, "operation":{"type":"string"}, "options":{"type":"object"}
+    }, "required":["destination","operation"], "additionalProperties":false}));
+    spec
+}
 /// Register main-only control over currently advertised native lanes.
 pub(super) fn tool_spec() -> ToolSpec {
     let parameters = serde_json::json!({

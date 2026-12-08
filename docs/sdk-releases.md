@@ -1,5 +1,11 @@
 # Extension SDK releases
 
+Client and proto 0.58.0 and skills 0.15.0 support protocol 29.14. Native
+outbound dispatch requires a negotiated 29.14 connection and a bridge offer.
+See the [channel routing guide](channel-routing.md) for the admission cut.
+`MessageDelivered` literals now initialize `reply_handle`. This version is
+available in source only.
+
 Client and proto 0.57.0 and skills 0.14.0 support protocol 29.13. Route clients
 check the live Configure version before resource discovery, fresh selection, or
 pinned acceptance. Delivered-message Rust struct literals must initialize the

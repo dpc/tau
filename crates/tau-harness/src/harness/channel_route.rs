@@ -8,11 +8,14 @@ use tau_proto::channel_route::*;
 use super::*;
 
 mod control;
+mod outbound;
 
 /// All non-durable policy and resource advertisements for one bridge
 /// connection.
 #[derive(Default)]
 struct BridgeCatalog {
+    /// Ephemeral native address descriptions, retired with their bridge.
+    outbound: HashMap<tau_proto::ObservationId, outbound::Offer>,
     /// Current adapter-verified aliases and their exact resources.
     resources: BTreeMap<RouteLocator, RouteResource>,
     /// Assignments whose native incarnation expires at disconnect.
@@ -22,6 +25,9 @@ struct BridgeCatalog {
 /// Run-local state only. Stable policy lives in the session store.
 #[derive(Default)]
 pub(super) struct ChannelRouting {
+    /// Current directed operations, fenced by exact source and call
+    /// incarnation.
+    attempts: HashMap<tau_proto::ObservationId, outbound::Attempt>,
     /// Current session binding; a fresh binding forgets every live proof.
     session: Option<SessionGeneration>,
     /// Fresh run-local identity fencing selection snapshots across cold resume.
@@ -48,6 +54,9 @@ impl ChannelRouting {
     /// Expire every resource and live assignment owned by this connection.
     pub(super) fn disconnect(&mut self, source: &ConnectionId) {
         self.catalogs.remove(source);
+    }
+    pub(super) fn finish_call(&mut self, call: &str) {
+        self.attempts.retain(|_, a| a.call.as_str() != call);
     }
 }
 
@@ -137,7 +146,21 @@ impl Harness {
             return rejected("configured Ready message bridge required");
         };
         let instance = entry.name.clone();
+        self.extensions
+            .channel_routes
+            .bind(admission.session_generation);
         let resource = match &req.operation {
+            Op::Outbound { request } => {
+                if !self
+                    .runtime_io
+                    .bus
+                    .protocol_version(source)
+                    .is_some_and(tau_proto::ProtocolVersion::supports_outbound_dispatch)
+                {
+                    return rejected("outbound dispatch requires protocol 29.14");
+                }
+                return self.outbound_request(source, &instance, request);
+            }
             Op::Advertise { resource }
             | Op::Withdraw { resource }
             | Op::SelectFresh { resource } => resource,
@@ -145,9 +168,6 @@ impl Harness {
         if resource.locator.instance() != instance.as_str() {
             return rejected("wrong configured bridge instance");
         }
-        self.extensions
-            .channel_routes
-            .bind(admission.session_generation);
         if let Op::Withdraw { resource } = &req.operation {
             if let Some(cat) = self.extensions.channel_routes.catalogs.get_mut(source)
                 && cat.resources.get(&resource.locator) == Some(resource)

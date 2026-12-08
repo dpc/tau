@@ -108,6 +108,13 @@ impl MessageAcceptanceClient {
         mode: MessageAcceptanceMode,
     ) -> Result<String, ClientError> {
         validate_version(harness_protocol_version)?;
+        if report.reply_handle.is_some()
+            && !harness_protocol_version.is_some_and(ProtocolVersion::supports_outbound_dispatch)
+        {
+            return Err(ClientError::handler(
+                "native reply addresses require protocol 29.14",
+            ));
+        }
         if report.source_locator.is_some()
             && !harness_protocol_version.is_some_and(ProtocolVersion::supports_channel_routes)
         {

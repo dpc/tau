@@ -1455,6 +1455,41 @@ impl FakeState {
                     ProviderStopReason::ToolCalls,
                 ))
             }
+            ScenarioTurnV1::MissingNativeDestination => {
+                self.require_human_ui_user_text(index, prompt, "describe a missing lane")?;
+                if !prompt
+                    .tools
+                    .iter()
+                    .any(|t| t.name.as_str() == "channel_action")
+                {
+                    return Err(self.mismatch(index, "missing channel_action declaration"));
+                }
+                let args =
+                    serde_json::json!({"operation":"describe","destination":"bridge/absent"});
+                Event::ProviderResponseFinishedReported(finished(
+                    prompt,
+                    vec![ContextItem::ToolCall(ToolCallItem {
+                        call_id: "describe-unoffered".into(),
+                        name: ToolName::new("channel_action"),
+                        tool_type: ToolType::Function,
+                        raw_arguments_json: Some(args.to_string()),
+                        arguments: tau_proto::json_to_cbor(&args),
+                        responses_envelope: None,
+                    })],
+                    ProviderStopReason::ToolCalls,
+                ))
+            }
+            ScenarioTurnV1::MissingNativeDestinationResult => {
+                if !prompt.context.flatten_iter().any(|item| matches!(item, ContextItem::ToolResult(result)
+                    if result.call_id.as_str()=="describe-unoffered" && matches!(&result.status,tau_proto::ToolResultStatus::Error {message} if message == "no authorized outbound destination"))) {
+                    return Err(self.mismatch(index,"missing channel_action denial"));
+                }
+                Event::ProviderResponseFinishedReported(finished(
+                    prompt,
+                    vec![assistant_message("no destination".to_owned())],
+                    ProviderStopReason::EndTurn,
+                ))
+            }
             ScenarioTurnV1::ToolCall {
                 user_text,
                 tool_name,

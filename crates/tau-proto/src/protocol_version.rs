@@ -16,6 +16,12 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether the connection understands private, actor-attributed native
+    /// dispatch.
+    pub const fn supports_outbound_dispatch(self) -> bool {
+        self.major == 29 && self.minor >= 14
+    }
+
     /// Whether this peer understands opt-in channel route RPCs and session
     /// policy facts.
     pub const fn supports_channel_routes(self) -> bool {

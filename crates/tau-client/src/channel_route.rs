@@ -25,6 +25,13 @@ impl ChannelRouteClient {
         operation: ChannelRouteOperation,
         configured_version: Option<ProtocolVersion>,
     ) -> Result<String, ClientError> {
+        if matches!(operation, ChannelRouteOperation::Outbound { .. })
+            && !configured_version.is_some_and(ProtocolVersion::supports_outbound_dispatch)
+        {
+            return Err(ClientError::handler(
+                "outbound dispatch requires protocol 29.14",
+            ));
+        }
         if !configured_version.is_some_and(ProtocolVersion::supports_channel_routes) {
             return Err(ClientError::handler(
                 "channel routing requires a negotiated capable harness",
@@ -50,6 +57,13 @@ impl ChannelRouteClient {
         request: tau_proto::channel_route::PinnedMessageAcceptance,
         configured_version: Option<ProtocolVersion>,
     ) -> Result<(), ClientError> {
+        if request.request.report.reply_handle.is_some()
+            && !configured_version.is_some_and(ProtocolVersion::supports_outbound_dispatch)
+        {
+            return Err(ClientError::handler(
+                "native reply addresses require protocol 29.14",
+            ));
+        }
         if !configured_version.is_some_and(ProtocolVersion::supports_channel_routes) {
             return Err(ClientError::handler(
                 "pinned acceptance requires a negotiated capable harness",

@@ -257,7 +257,7 @@ class PublicationTests(SourceFixture, unittest.TestCase):
                 version, revision = complete.package_version(product, "1.2.3", self.sha, True)
                 core = product["name"] == "tau"
                 sdk = {
-                    "tau": "0.57.0",
+                    "tau": "0.58.0",
                     "tau-ext-pim": "0.47.0",
                     "tau-ext-rhai": "0.47.0",
                     "tau-ext-rostra": "0.51.0",

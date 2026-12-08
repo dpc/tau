@@ -4,6 +4,8 @@ use tau_proto::channel_route::*;
 
 use super::*;
 
+mod outbound;
+
 fn connect(h: &mut Harness) -> Arc<Mutex<Vec<RoutedFrame>>> {
     let sink =
         connect_ready_configured_extension(h, "bridge", "bridge", tau_proto::ClientKind::Tool);

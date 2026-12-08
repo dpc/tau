@@ -115,6 +115,9 @@ impl ConnectionEntry {
 
     fn can_decode_message(&self, message: &HarnessOutputMessage) -> bool {
         match message {
+            HarnessOutputMessage::OutboundInvoke(_) => self
+                .protocol_version
+                .is_some_and(tau_proto::ProtocolVersion::supports_outbound_dispatch),
             HarnessOutputMessage::InterceptRequest(request) => self.can_decode(&request.event),
             other => other
                 .delivered_event()

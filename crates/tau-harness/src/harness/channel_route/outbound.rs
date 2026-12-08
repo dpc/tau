@@ -1,0 +1,302 @@
+//! Live native authority. Ordinary role grants and selected delegations are
+//! independent paths; a dispatch pins the chosen path through completion.
+use tau_proto::ObservationId;
+
+use super::*;
+
+mod arguments;
+mod invoke;
+
+#[derive(Clone)]
+pub(super) struct Offer {
+    destination: OutboundDestination,
+    owner: RouteEndpoint,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Grant {
+    actor: RouteEndpoint,
+    authority: RouteEndpoint,
+    assignment: Option<ObservationId>,
+}
+
+#[derive(Clone)]
+pub(super) struct Attempt {
+    pub(super) source: ConnectionId,
+    pub(super) call: ToolCallId,
+    handle: ObservationId,
+    operation: String,
+    grant: Grant,
+    visible: ToolName,
+}
+
+impl Harness {
+    fn native_grant(
+        &self,
+        source: &ConnectionId,
+        authority: &AgentId,
+        action: &RouteAction,
+    ) -> bool {
+        let Some(provider) = self
+            .tool_routing
+            .registry
+            .resolve_provider(action.backing.as_str())
+        else {
+            return false;
+        };
+        &provider.connection_id == source
+            && self.tool_identity_is_authorized(&action.backing, Some(authority))
+            && self
+                .resolve_enabled_tool_spec_for_agent(
+                    self.tool_model_visible_name(&provider.tool),
+                    authority,
+                )
+                .is_some_and(|s| s.name == action.backing)
+    }
+
+    fn outbound_grant(
+        &mut self,
+        source: &ConnectionId,
+        actor: &AgentId,
+        offer: &Offer,
+        action: &RouteAction,
+    ) -> Option<Grant> {
+        let d = &offer.destination;
+        if !self.session_runtime.turn_state.is_idle()
+            || !self.agent_runtime.agent_registry.roster_valid
+            || self.ui_runtime.shutdown_requested
+            || self.session_runtime.shutdown_published
+            || self.route_endpoint(&d.resource.ordinary).as_ref() != Some(&offer.owner)
+        {
+            return None;
+        }
+        let actor = self.route_endpoint(actor)?;
+        if !self.tool_identity_is_authorized(&action.backing, Some(&actor.member.agent)) {
+            return None;
+        }
+        let (authority, assignment) = if actor == offer.owner {
+            (actor.clone(), None)
+        } else {
+            let instance = self.extensions.entries.get(source)?.name.clone();
+            let ChannelRouteOutcome::Assigned {
+                issuer,
+                target,
+                generation,
+                ..
+            } = self.select_fresh_channel(source, &instance, &d.resource)
+            else {
+                return None;
+            };
+            if target != actor || issuer != offer.owner {
+                return None;
+            }
+            (issuer, Some(generation))
+        };
+        if d.reply
+            .as_ref()
+            .is_some_and(|r| r.actor != actor || r.assignment != assignment)
+            || !self.native_grant(source, &authority.member.agent, action)
+        {
+            return None;
+        }
+        Some(Grant {
+            actor,
+            authority,
+            assignment,
+        })
+    }
+
+    fn lookup_offer(&self, source: &ConnectionId, handle: ObservationId) -> Option<Offer> {
+        self.extensions
+            .channel_routes
+            .catalogs
+            .get(source)?
+            .outbound
+            .get(&handle)
+            .cloned()
+    }
+
+    pub(super) fn outbound_request(
+        &mut self,
+        source: &ConnectionId,
+        instance: &tau_proto::ExtensionName,
+        request: &OutboundRequest,
+    ) -> ChannelRouteOutcome {
+        let result = match request {
+            OutboundRequest::Offer { destination } => {
+                self.offer_outbound(source, instance, destination)
+            }
+            OutboundRequest::Retire { destination } => {
+                if let Some(cat) = self.extensions.channel_routes.catalogs.get_mut(source) {
+                    cat.outbound.remove(destination);
+                }
+                Ok(ChannelRouteOutcome::Updated)
+            }
+            OutboundRequest::Admit { attempt } => self.admit_outbound(source, *attempt, None),
+            OutboundRequest::AdmitSubject { attempt, scope } => {
+                self.admit_outbound(source, *attempt, Some(scope))
+            }
+            OutboundRequest::Finish { attempt, receipt } => {
+                self.finish_outbound(source, *attempt, receipt)
+            }
+        };
+        result.unwrap_or_else(|reason| ChannelRouteOutcome::Rejected {
+            reason: reason.to_owned(),
+        })
+    }
+
+    fn offer_outbound(
+        &mut self,
+        source: &ConnectionId,
+        instance: &tau_proto::ExtensionName,
+        d: &OutboundDestination,
+    ) -> Result<ChannelRouteOutcome, &'static str> {
+        if d.resource.locator.instance() != instance.as_str()
+            || !arguments::valid_actions(&d.actions)
+        {
+            return Err("invalid native destination or action descriptors");
+        }
+        let owner = self
+            .route_endpoint(&d.resource.ordinary)
+            .ok_or("ordinary actor unavailable")?;
+        let cat = self
+            .extensions
+            .channel_routes
+            .catalogs
+            .entry(source.clone())
+            .or_default();
+        if cat.outbound.len() >= 1024 || cat.outbound.values().any(|o| o.destination.key == d.key) {
+            return Err("duplicate native destination key or outbound catalog full");
+        }
+        let handle = ObservationId::random();
+        cat.outbound.insert(
+            handle,
+            Offer {
+                destination: d.clone(),
+                owner,
+            },
+        );
+        Ok(ChannelRouteOutcome::Offered {
+            address: format!("!bridge:{instance}/{handle}"),
+            handle,
+        })
+    }
+
+    fn tracked_attempt(&self, source: &ConnectionId, id: ObservationId) -> Option<Attempt> {
+        self.extensions
+            .channel_routes
+            .attempts
+            .get(&id)
+            .filter(|a| {
+                &a.source == source
+                    && self.tool_routing.tool_runtime.tool_agents.get(&a.call)
+                        == Some(&a.grant.actor.member.agent)
+                    && self
+                        .tool_routing
+                        .tool_runtime
+                        .pending_tools
+                        .contains_key(&a.call)
+            })
+            .cloned()
+    }
+
+    fn admit_outbound(
+        &mut self,
+        source: &ConnectionId,
+        id: ObservationId,
+        subject: Option<&NativeScope>,
+    ) -> Result<ChannelRouteOutcome, &'static str> {
+        let a = self
+            .tracked_attempt(source, id)
+            .ok_or("outbound attempt unavailable")?;
+        let mut offer = self
+            .lookup_offer(source, a.handle)
+            .ok_or("outbound address retired")?;
+        if let Some(scope) = subject {
+            if !offer
+                .destination
+                .resource
+                .scope
+                .covers_in_same_bridge(scope)
+            {
+                return Err("native subject outside offered lane");
+            }
+            offer.destination.resource.scope = scope.clone();
+        }
+        let action = offer
+            .destination
+            .actions
+            .iter()
+            .find(|op| op.name == a.operation)
+            .ok_or("operation unavailable")?;
+        if self
+            .outbound_grant(source, &a.grant.actor.member.agent, &offer, action)
+            .as_ref()
+            != Some(&a.grant)
+        {
+            return Err("outbound authority changed");
+        }
+        Ok(ChannelRouteOutcome::Updated)
+    }
+
+    fn finish_outbound(
+        &mut self,
+        source: &ConnectionId,
+        id: ObservationId,
+        receipt: &OutboundReceipt,
+    ) -> Result<ChannelRouteOutcome, &'static str> {
+        let a = self
+            .tracked_attempt(source, id)
+            .ok_or("outbound attempt unavailable")?;
+        self.extensions.channel_routes.attempts.remove(&id);
+        let actor = &a.grant.actor.member.agent;
+        match receipt {
+            OutboundReceipt::Confirmed(value) => self.finish_harness_owned_tool_with_cbor_result(
+                actor,
+                a.call,
+                a.visible,
+                tau_proto::ToolType::Function,
+                tau_proto::json_to_cbor(value),
+                None,
+            ),
+            other => {
+                let message = match other {
+                    OutboundReceipt::Refused(value) => format!("refused: {value}"),
+                    OutboundReceipt::Partial(s) => format!("partial: {s}"),
+                    OutboundReceipt::Unknown(s) => format!("unknown: {s}"),
+                    OutboundReceipt::NotStarted(s) => format!("not_started: {s}"),
+                    OutboundReceipt::Confirmed(_) => unreachable!(),
+                };
+                self.finish_harness_owned_tool_with_error(
+                    actor,
+                    a.call,
+                    a.visible,
+                    tau_proto::ToolType::Function,
+                    message,
+                    None,
+                );
+            }
+        }
+        Ok(ChannelRouteOutcome::Updated)
+    }
+
+    /// Losing a native responder leaves an uncertain outcome. Only its typed
+    /// finish operation can otherwise close this harness-owned call.
+    pub(in crate::harness) fn fail_outbound_on_disconnect(&mut self, source: &ConnectionId) {
+        let ids = self
+            .extensions
+            .channel_routes
+            .attempts
+            .iter()
+            .filter_map(|(id, a)| (&a.source == source).then_some(*id))
+            .collect::<Vec<_>>();
+        for id in ids {
+            let _ = self.finish_outbound(
+                source,
+                id,
+                &OutboundReceipt::Unknown("bridge disconnected".into()),
+            );
+            self.extensions.channel_routes.attempts.remove(&id);
+        }
+    }
+}

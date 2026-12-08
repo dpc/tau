@@ -237,6 +237,10 @@ pub struct MessageDelivered<Publisher = MessagePublisherId> {
     /// recipient selector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_locator: Option<crate::channel_route::RouteLocator>,
+    /// Volatile lookup handle from a bridge's actor-bound reply offer. Delivery
+    /// freezes the hint; use requires a current offer and current authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_handle: Option<crate::ObservationId>,
     /// Receipt-relative delivery advice: absent uses defaults, MAX is
     /// pull-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -314,6 +318,7 @@ impl<Publisher> MessageDelivered<Publisher> {
             attributes: crate::ContextAttributes::default(),
             delivery_delay: None,
             source_locator: None,
+            reply_handle: None,
             connection_id: None,
             incoming_notice: None,
             idempotent_acceptance: false,
@@ -349,6 +354,7 @@ impl<Publisher> MessageDelivered<Publisher> {
     ) -> MessageDelivered<Canonical> {
         MessageDelivered {
             source_locator: self.source_locator,
+            reply_handle: self.reply_handle,
             delivery_delay: self.delivery_delay,
             attributes: self.attributes,
             connection_id: self.connection_id,
@@ -1249,6 +1255,17 @@ fn render_message_fact(
         && let Some(source) = &fact.source_locator
     {
         push_attribute(&mut output, "source", source.as_str());
+    }
+    if let MessageFactView::Delivered(fact) = view
+        && let Some(handle) = fact.reply_handle
+    {
+        // A dotted standard attribute cannot collide with historical producer
+        // attributes. Do not narrow the persisted custom-attribute grammar.
+        push_attribute(
+            &mut output,
+            "reply.address",
+            &format!("!bridge:{}/{handle}", fact.publisher_extension_id.as_str()),
+        );
     }
     if let MessageFactView::Moved(fact) = view {
         for (key, label) in fact.labels() {

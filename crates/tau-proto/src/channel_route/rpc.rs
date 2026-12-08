@@ -32,6 +32,11 @@ pub struct ChannelRouteRequest {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChannelRouteOperation {
+    /// Volatile native dispatch operations, gated on protocol 29.14.
+    Outbound {
+        /// Bridge-owned request, sent only on its configured connection.
+        request: super::OutboundRequest,
+    },
     /// Advertise a resource currently controlled by the canonical session main.
     Advertise {
         /// Verified binding.
@@ -68,6 +73,14 @@ pub struct RouteEndpoint {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ChannelRouteOutcome {
+    /// Newly minted, run-local address. Native scope and live authority still
+    /// apply.
+    Offered {
+        /// Pass this exact address to `message` or `channel_action`.
+        address: String,
+        /// Exact handle used for retire; never reused for a replacement offer.
+        handle: ObservationId,
+    },
     /// Advertisement or withdrawal completed.
     Updated,
     /// No matched assignment: ordinary native semantics apply.

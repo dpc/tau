@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.14 adds private native dispatch for opted-in bridges. Both sides
+check the negotiated revision before sending outbound requests or invocations.
+Optional reply handles serve as lookup hints and confer no authority on replay.
+
 Protocol 29.13 adds directed channel-route requests and results, pinned
 acceptance, and the durable session route-policy event. New clients check the
 live Configure capability. The harness skips the event for incompatible

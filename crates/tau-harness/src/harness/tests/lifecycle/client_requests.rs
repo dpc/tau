@@ -1084,6 +1084,7 @@ fn socket_client_cannot_emit_message_reports_or_canonical_facts() {
     connect_test_client(&mut h, client_id, tau_proto::ClientKind::Ui);
     let fact = Event::MessageDelivered(tau_proto::MessageDelivered {
         source_locator: None,
+        reply_handle: None,
         delivery_delay: None,
         attributes: Default::default(),
         connection_id: None,
