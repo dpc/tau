@@ -121,7 +121,7 @@ fn local_compaction_narrative_is_not_provider_lowerable() {
         data_url_bytes: 0,
     };
     let mut lowered = Vec::new();
-    convert_context_item(&item, true, &mut budget, &mut lowered);
+    convert_context_item(&item, &mut budget, &mut lowered);
     assert!(lowered.is_empty());
 }
 
@@ -144,7 +144,7 @@ fn synthetic_compaction_summary_lowers_as_exact_unpaired_output() {
         data_url_bytes: 0,
     };
     let mut lowered = Vec::new();
-    convert_context_item(&item, true, &mut budget, &mut lowered);
+    convert_context_item(&item, &mut budget, &mut lowered);
 
     assert_eq!(
         serde_json::to_value(lowered).expect("wire JSON"),
@@ -688,7 +688,6 @@ fn build_request_includes_prompt_cache_key_when_supported() {
         account_id: None,
         supports_reasoning_effort: false,
         supports_verbosity: false,
-        supports_phase: false,
         supports_reasoning_summary: false,
         supports_compaction: false,
         supports_prompt_cache_key: true,
@@ -965,7 +964,6 @@ fn build_request_includes_service_tier_when_configured() {
         account_id: None,
         supports_reasoning_effort: false,
         supports_verbosity: false,
-        supports_phase: false,
         supports_reasoning_summary: false,
         supports_compaction: false,
         supports_prompt_cache_key: false,
@@ -1089,7 +1087,6 @@ fn build_request_omits_prompt_cache_key_without_seed() {
         account_id: None,
         supports_reasoning_effort: false,
         supports_verbosity: false,
-        supports_phase: false,
         supports_reasoning_summary: false,
         supports_compaction: false,
         supports_prompt_cache_key: false,
@@ -1289,10 +1286,13 @@ fn build_request_full_replay_preserves_responses_tool_call_envelope() {
             responses_envelope: Some(ResponsesToolCallEnvelope {
                 item_id: Some("fc_provider_item".to_owned()),
                 status: Some("completed".to_owned()),
-                extra_fields: Some(tau_proto::CborValue::Map(vec![(
-                    tau_proto::CborValue::Text("provider_future".to_owned()),
-                    tau_proto::CborValue::Bool(true),
-                )])),
+                extra_fields: Some(json_to_cbor(&serde_json::json!({
+                    "provider_future": true,
+                    "internal_chat_message_metadata_passthrough": {
+                        "cell_id": "untrusted",
+                        "foobar": "bazinga",
+                    }
+                }))),
             }),
         }),
         ContextItem::ToolCall(ToolCallItem {
@@ -1332,6 +1332,10 @@ fn build_request_full_replay_preserves_responses_tool_call_envelope() {
     assert_eq!(input[1]["call_id"], "call_semantic");
     assert_eq!(input[1]["status"], "completed");
     assert_eq!(input[1]["provider_future"], true);
+    assert_eq!(
+        input[1]["internal_chat_message_metadata_passthrough"],
+        serde_json::json!({"foobar":"bazinga"})
+    );
     assert_eq!(input[2]["type"], "custom_tool_call");
     assert_eq!(input[2]["id"], "ctc_provider_item");
     assert_eq!(input[2]["call_id"], "call_custom_semantic");
@@ -3446,20 +3450,10 @@ fn chain_test_config() -> ResponsesConfig {
         account_id: None,
         supports_reasoning_effort: false,
         supports_verbosity: false,
-        supports_phase: false,
         supports_reasoning_summary: false,
         supports_compaction: false,
         supports_prompt_cache_key: false,
         supports_encrypted_reasoning: false,
-    }
-}
-
-fn phase_test_config() -> ResponsesConfig {
-    ResponsesConfig {
-        profile_namespace: tau_proto::ProviderName::new("chatgpt"),
-        mode: ResponsesMode::Standard,
-        supports_phase: true,
-        ..chain_test_config()
     }
 }
 
@@ -4117,53 +4111,10 @@ fn request_for_items(items: &[ContextItem]) -> PromptPayload<'static> {
     }
 }
 
-/// When `supports_phase` is on, every assistant `message` item must
-/// carry a `phase` field. A stored `Commentary` value rides straight
-/// through; absence of a stored value falls back to `final_answer`
-/// per the OpenAI deployment-checklist guidance for legacy history.
+/// Unphased history remains unphased on the wire.
 #[test]
-fn build_request_stamps_phase_on_assistant_messages_when_supported() {
-    let config = phase_test_config();
-    let messages = vec![
-        user_text("hello"),
-        assistant_text_with_phase("draft", tau_proto::MessagePhase::Commentary),
-        user_text("more"),
-        assistant_text("legacy turn without phase"),
-    ];
-    let request = PromptPayload {
-        system_prompt: "sys",
-        context: context(&messages),
-        hosted_tools: &[],
-        tools: &[],
-        params: tau_proto::ModelParams::default(),
-        tool_choice: tau_proto::ToolChoice::default(),
-        compaction: None,
-        originator: &tau_proto::PromptOriginator::User,
-        session_id: &tau_proto::SessionId::parse("test-session")
-            .expect("known-safe SessionId must be valid"),
-        agent_id: &tau_proto::AgentId::parse("test-agent").expect("agent id"),
-        debug_provider_requests: false,
-    };
-    let body = serde_json::to_value(build_request(&config, &request, None)).expect("serialize");
-    let input = body["input"].as_array().expect("input");
-
-    let assistant_items: Vec<&serde_json::Value> = input
-        .iter()
-        .filter(|item| item["role"].as_str() == Some("assistant"))
-        .collect();
-    assert_eq!(assistant_items.len(), 2, "two assistant messages expected");
-    assert_eq!(assistant_items[0]["phase"], "commentary");
-    assert_eq!(
-        assistant_items[1]["phase"], "final_answer",
-        "legacy assistant message must default to final_answer per OpenAI guidance"
-    );
-}
-
-/// A model without advertised phase support gets no default phase on legacy
-/// assistant history that had none.
-#[test]
-fn build_request_omits_default_phase_when_unsupported() {
-    let config = chain_test_config(); // supports_phase: false
+fn build_request_preserves_absent_phase() {
+    let config = chain_test_config();
     let messages = [assistant_text("draft")];
     let request = request_for_items(&messages);
     let body = serde_json::to_value(build_request(&config, &request, None)).expect("serialize");
@@ -4178,7 +4129,7 @@ fn build_request_omits_default_phase_when_unsupported() {
             .expect("assistant item is an object")
             .get("phase")
             .is_none(),
-        "unphased history must stay unphased without advertised support"
+        "unphased history must stay unphased"
     );
 }
 
@@ -4188,7 +4139,7 @@ fn build_request_omits_default_phase_when_unsupported() {
 /// half-pass-through with a phase on the trailing flush only.
 #[test]
 fn build_request_stamps_phase_on_pre_tool_call_text_flush() {
-    let config = phase_test_config();
+    let config = chain_test_config();
     let messages = vec![
         assistant_text_with_phase("thinking out loud", tau_proto::MessagePhase::Commentary),
         assistant_tool_call(
@@ -4428,7 +4379,7 @@ fn build_request_replays_reasoning_item_from_raw_json_sidecar() {
 /// provider-visible shape.
 #[test]
 fn build_request_replays_matching_assistant_message_from_raw_sidecar() {
-    let config = phase_test_config();
+    let config = chain_test_config();
     let raw_message = r#"{"type":"message","id":"msg_raw","status":"completed","role":"assistant","phase":"commentary","content":[{"type":"output_text","id":"part_a","text":"hello","annotations":[{"type":"url_citation","url":"https://example.test"}],"future_part":true}],"future_message":123}"#;
     let messages = vec![assistant_text_with_phase_and_raw(
         "hello",
@@ -4451,7 +4402,7 @@ fn build_request_replays_matching_assistant_message_from_raw_sidecar() {
 /// sidecar instead of collapsing those provider-visible part boundaries.
 #[test]
 fn build_request_keeps_raw_assistant_message_part_boundaries() {
-    let config = phase_test_config();
+    let config = chain_test_config();
     let raw_message = r#"{"type":"message","id":"msg_raw","role":"assistant","phase":"commentary","content":[{"type":"output_text","id":"part_a","text":"he","annotations":[]},{"type":"output_text","id":"part_b","text":"llo","annotations":[{"type":"file_citation","file_id":"file_1"}]}]}"#;
     let messages = vec![assistant_text_with_phase_and_raw(
         "hello",
@@ -4474,7 +4425,7 @@ fn build_request_keeps_raw_assistant_message_part_boundaries() {
 /// verbatim.
 #[test]
 fn build_request_rejects_raw_assistant_message_with_wrong_role() {
-    let config = phase_test_config();
+    let config = chain_test_config();
     let raw_message = r#"{"type":"message","id":"msg_bad","role":"user","phase":"commentary","content":[{"type":"output_text","text":"hello","annotations":[]}]}"#;
     let messages = vec![assistant_text_with_phase_and_raw(
         "hello",
@@ -4498,7 +4449,7 @@ fn build_request_rejects_raw_assistant_message_with_wrong_role() {
 /// also be a Responses `message`, not another provider item shape.
 #[test]
 fn build_request_rejects_raw_assistant_message_with_wrong_type() {
-    let config = phase_test_config();
+    let config = chain_test_config();
     let raw_message = r#"{"type":"future_item","id":"msg_bad","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"hello","annotations":[]}]}"#;
     let messages = vec![assistant_text_with_phase_and_raw(
         "hello",
@@ -4552,7 +4503,7 @@ fn build_request_rebases_malformed_raw_assistant_phase() {
 /// text and phase from the typed fields.
 #[test]
 fn build_request_rebases_raw_assistant_message_text_and_phase() {
-    let config = phase_test_config();
+    let config = chain_test_config();
     let raw_message = r#"{"type":"message","id":"msg_raw","status":"completed","role":"assistant","phase":"final_answer","content":[{"type":"output_text","id":"part_a","text":"old","annotations":[{"type":"url_citation","url":"https://example.test"}],"future_part":true}],"future_message":123}"#;
     let messages = vec![assistant_text_with_phase_and_raw(
         "new",
@@ -4579,6 +4530,48 @@ fn build_request_rebases_raw_assistant_message_text_and_phase() {
         "https://example.test"
     );
     assert_eq!(message["content"][0]["text"], "new");
+}
+
+/// Status-trailer projection can shorten one semantic string across several
+/// provider text slots. Only their text changes, even around unfamiliar parts.
+#[test]
+fn trimmed_message_preserves_interleaved_parts_and_unknown_phase() {
+    let raw = serde_json::json!({
+        "type":"message", "role":"assistant", "phase":"future",
+        "content":[
+            {"type":"output_text","text":"Résumé"},
+            {"type":"future_part","foobar":"bazinga"},
+            {"type":"output_text","text":".\ntau-status:","id":"suffix"},
+            {"type":"output_text","text":" done - Ready\n","foobar":"bazinga"},
+            {"type":"future_part","id":"between-trailers"},
+            {"type":"output_text","text":"tau-request-attention: ask","id":"keep"}
+        ]
+    });
+    for (typed, retained) in [
+        ("Résumé.", ""),
+        (
+            "Résumé.\ntau-request-attention: ask",
+            "tau-request-attention: ask",
+        ),
+    ] {
+        let mut item = assistant_text(typed);
+        let ContextItem::Message(msg) = &mut item else {
+            unreachable!()
+        };
+        msg.responses_raw_json = Some(raw.to_string());
+        let items = [item];
+        let body = serde_json::to_value(build_request(
+            &chain_test_config(),
+            &request_for_items(&items),
+            None,
+        ))
+        .expect("request");
+        let mut expected = raw.clone();
+        expected["content"][2]["text"] = if retained.is_empty() { "." } else { ".\n" }.into();
+        expected["content"][3]["text"] = "".into();
+        expected["content"][5]["text"] = retained.into();
+        assert_eq!(body["input"][1], expected);
+    }
 }
 
 #[test]
@@ -4937,7 +4930,7 @@ fn apply_raw_json_event_preserves_assistant_message_raw_json_for_replay() {
     assert_eq!(message.responses_raw_json.as_deref(), Some(raw_message));
     let request = request_for_items(&items);
     let body =
-        serde_json::to_string(&build_request(&phase_test_config(), &request, None)).expect("body");
+        serde_json::to_string(&build_request(&chain_test_config(), &request, None)).expect("body");
     assert!(
         body.contains(raw_message),
         "raw assistant message JSON sidecar must be embedded verbatim; body={body}"
@@ -4945,7 +4938,7 @@ fn apply_raw_json_event_preserves_assistant_message_raw_json_for_replay() {
 }
 
 /// Match Codex's follow-up request: all emitted phases survive full replay
-/// from raw or typed history, even when the catalog has no phase support.
+/// from raw or typed history.
 #[test]
 fn assistant_phases_survive_streaming_and_cold_full_history_replay() {
     let phases = ["partial_answer", "commentary", "final_answer"];
@@ -4989,27 +4982,26 @@ fn assistant_phases_survive_streaming_and_cold_full_history_replay() {
             }
         }
         items.push(user_text("Summarize the results."));
-        for config in [phase_test_config(), chain_test_config()] {
-            let request = request_for_items(&items);
-            let wire = serde_json::to_string(&build_request(&config, &request, None))
-                .expect("serialize full request");
-            let body: serde_json::Value = serde_json::from_str(&wire).expect("request JSON");
-            assert!(body.get("previous_response_id").is_none());
-            let replayed_phases: Vec<_> = body["input"]
-                .as_array()
-                .expect("input")
-                .iter()
-                .filter(|item| item["type"] == "message" && item["role"] == "assistant")
-                .map(|item| item["phase"].as_str().expect("assistant phase"))
-                .collect();
-            assert_eq!(replayed_phases, phases);
-            if !strip_raw {
-                for item in &raw_items {
-                    assert!(
-                        wire.contains(item.as_str()),
-                        "replay must preserve raw item: {item}"
-                    );
-                }
+        let config = chain_test_config();
+        let request = request_for_items(&items);
+        let wire = serde_json::to_string(&build_request(&config, &request, None))
+            .expect("serialize full request");
+        let body: serde_json::Value = serde_json::from_str(&wire).expect("request JSON");
+        assert!(body.get("previous_response_id").is_none());
+        let replayed_phases: Vec<_> = body["input"]
+            .as_array()
+            .expect("input")
+            .iter()
+            .filter(|item| item["type"] == "message" && item["role"] == "assistant")
+            .map(|item| item["phase"].as_str().expect("assistant phase"))
+            .collect();
+        assert_eq!(replayed_phases, phases);
+        if !strip_raw {
+            for item in &raw_items {
+                assert!(
+                    wire.contains(item.as_str()),
+                    "replay must preserve raw item: {item}"
+                );
             }
         }
     }

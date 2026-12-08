@@ -1297,9 +1297,7 @@ impl StreamState {
         output_index: usize,
         phase: Option<tau_proto::MessagePhase>,
     ) {
-        if let Some(phase) = phase {
-            self.message_at_mut(output_index).phase = Some(phase);
-        }
+        self.message_at_mut(output_index).phase = phase;
     }
 
     /// Stores the raw Responses assistant message item for one output index.

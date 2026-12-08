@@ -1313,7 +1313,6 @@
       "requested": "chatgpt/gpt-5.6-sol",
       "supports_compaction": false,
       "supports_encrypted_reasoning": true,
-      "supports_phase": true,
       "supports_prompt_cache_key": true,
       "supports_reasoning_effort": true,
       "supports_reasoning_summary": true,

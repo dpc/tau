@@ -101,7 +101,9 @@ it cannot splice a replay onto partial output. Retryable failures return to the
 harness-owned logical retry scheduler.
 
 Codex `partial_answer` is visible answer text, not a final summary. Tau preserves
-observed phases across history/replay/model switches without inferring capability.
+observed phases in history and across model switches. On compatible replay, Tau
+keeps unrecognized phase strings as opaque provider syntax and leaves absent
+phases absent.
 A phase alone requests no continuation. Explicit `end_turn=false` continues the
 same outer turn, with at most 16 additional no-tool samplings; exhaustion retains
 text/usage and errors.

@@ -1108,6 +1108,7 @@ dependencies = [
  "time",
  "tracing",
  "tracing-subscriber",
+ "tungstenite",
 ]
 
 [[package]]

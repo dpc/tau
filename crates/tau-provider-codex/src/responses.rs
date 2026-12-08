@@ -7,6 +7,7 @@
 mod codex_response_wake_generation;
 mod compact_failure_capture;
 mod compact_stream;
+mod replay_text;
 mod response_capture;
 mod web_activity;
 
@@ -302,10 +303,6 @@ pub struct ResponsesConfig {
     /// Whether the provider's API accepts a `text.verbosity` field
     /// (OpenAI Responses on GPT-5+).
     pub supports_verbosity: bool,
-    /// Whether to default unphased assistant history to `final_answer` per
-    /// OpenAI's deployment guidance. Known phases are captured and replayed
-    /// regardless of this model capability flag.
-    pub supports_phase: bool,
     /// Whether the provider returns `reasoning` output items with a
     /// replayable `encrypted_content` field when the request body
     /// asks for `include: ["reasoning.encrypted_content"]`. Currently
@@ -348,7 +345,6 @@ impl std::fmt::Debug for ResponsesConfig {
                 &self.supports_reasoning_summary,
             )
             .field("supports_verbosity", &self.supports_verbosity)
-            .field("supports_phase", &self.supports_phase)
             .field(
                 "supports_encrypted_reasoning",
                 &self.supports_encrypted_reasoning,
@@ -1506,6 +1502,9 @@ fn projected_output_item_bytes(
                 0,
             )
         }
+        "message" if done && replay_only_message(item, old_item) => {
+            (opaque_item_retained_bytes(item, raw_item_json), 0)
+        }
         "message" if is_responses_assistant_message(item) => {
             let old_message = match old_item {
                 Some(OutputItemAccumulator::Message(message)) => Some(message),
@@ -1967,7 +1966,8 @@ fn validate_completed_opaque_raw_json(
 ) -> Result<(), LlmError> {
     let item_type = item["type"].as_str();
     let retains_opaque = completed
-        && (matches!(item_type, Some("compaction"))
+        && (replay_only_message(item, None)
+            || matches!(item_type, Some("compaction"))
             || matches!(item_type, Some("reasoning")) && item["encrypted_content"].is_string()
             || item_type.is_some_and(|item_type| !is_known_output_item_type(item_type)));
     if retains_opaque && raw_item_json.is_none() {
@@ -2075,7 +2075,15 @@ fn apply_output_item_message(
     if !is_responses_assistant_message(item) {
         return Ok(false);
     }
-    state.set_message_phase_at(output_index, parse_phase_from_item(item));
+    if kind.is_done() && replay_only_message(item, state.output_items.get(output_index)) {
+        let raw = raw_item_json.expect("completed opaque message validated");
+        state.set_unknown_provider_item_at(output_index, item, raw.to_owned());
+        return Ok(true);
+    }
+    let phase = parse_phase_from_item(item);
+    if kind.is_done() || phase.is_some() {
+        state.set_message_phase_at(output_index, phase);
+    }
     if kind.is_done()
         && let Some(text) = message_text_from_output_item(item)
     {
@@ -2087,6 +2095,22 @@ fn apply_output_item_message(
         state.set_message_citations_at(output_index, citations_from_message_item(item));
     }
     Ok(true)
+}
+
+/// Keep unfamiliar content in history without inventing assistant text or
+/// promoting an empty streaming stub to a completed output item.
+fn replay_only_message(item: &serde_json::Value, old: Option<&OutputItemAccumulator>) -> bool {
+    is_responses_assistant_message(item)
+        && !matches!(old, Some(OutputItemAccumulator::Message(message)) if !message.text.is_empty())
+        && item["content"].as_array().is_some_and(|parts| {
+            parts.iter().any(|part| {
+                part["type"]
+                    .as_str()
+                    .is_some_and(|kind| !matches!(kind, "output_text" | "text"))
+            }) && !parts
+                .iter()
+                .any(|part| is_responses_text_part(part) && part["text"] != "")
+        })
 }
 
 /// Convert untrusted Responses citation annotations into bounded semantic
@@ -3266,7 +3290,7 @@ fn build_input_items<'a>(
         if responses_lite && !preserve_compaction_trigger && item.is_compaction_trigger() {
             continue;
         }
-        convert_borrowed_context_item(item, config.supports_phase, &mut image_budget, &mut input);
+        convert_borrowed_context_item(item, &mut image_budget, &mut input);
     }
     input
 }
@@ -3360,7 +3384,7 @@ pub(crate) fn compact_ws_request_bytes(
 /// carrying a known `phase` wire string. Returns `None` for items
 /// that aren't messages, messages without a `phase` field, or wire
 /// strings we don't recognize (forward-compatible: an unknown future
-/// value just won't be persisted, rather than panicking).
+/// value stays untyped and can replay in the raw sidecar).
 fn parse_phase_from_item(item: &serde_json::Value) -> Option<tau_proto::MessagePhase> {
     if item.get("type").and_then(serde_json::Value::as_str)? != "message" {
         return None;
@@ -3492,23 +3516,16 @@ fn encode_tool_name(name: &str) -> String {
 
 fn convert_context_item(
     item: &ContextItem,
-    supports_phase: bool,
     image_budget: &mut ImageRequestBudget,
     out: &mut Vec<ResponsesInputItem>,
 ) {
-    convert_borrowed_context_item(
-        BorrowedContextItem::Context(item),
-        supports_phase,
-        image_budget,
-        out,
-    );
+    convert_borrowed_context_item(BorrowedContextItem::Context(item), image_budget, out);
 }
 
 /// Lowers one borrowed canonical context item without materializing its
 /// wrapper.
 fn convert_borrowed_context_item(
     item: BorrowedContextItem<'_>,
-    supports_phase: bool,
     image_budget: &mut ImageRequestBudget,
     out: &mut Vec<ResponsesInputItem>,
 ) {
@@ -3524,7 +3541,7 @@ fn convert_borrowed_context_item(
             convert_input_message(msg, out);
         }
         ContextItem::Message(msg) if msg.role == ContextRole::Assistant => {
-            convert_assistant_message(msg, supports_phase, out);
+            convert_assistant_message(msg, out);
         }
         ContextItem::ToolCall(call) => convert_tool_call_item(call, out),
         ContextItem::ToolResult(result) => convert_tool_result_item(result, image_budget, out),
@@ -3551,6 +3568,20 @@ fn convert_opaque_provider_item(
     // Canonical construction already parsed this exact JSON. The assertion
     // documents that `RawValue` rejection here would be an internal contract
     // violation rather than a provider-input error or a fallback condition.
+    if item.value().as_map().is_some_and(|map| {
+        map.iter()
+            .any(|(key, _)| key.as_text() == Some(REPLAY_METADATA))
+    }) {
+        let mut projected: serde_json::Value =
+            serde_json::from_str(item.raw_json()).expect("validated opaque JSON");
+        if projected
+            .as_object_mut()
+            .is_some_and(project_replay_metadata)
+        {
+            out.push(ResponsesInputItem::json(projected));
+            return;
+        }
+    }
     let raw_item = ResponsesInputItem::raw_json(item.raw_json())
         .expect("validated opaque provider raw JSON must lower");
     out.push(raw_item);
@@ -3591,17 +3622,13 @@ fn convert_input_message(msg: &MessageItem, out: &mut Vec<ResponsesInputItem>) {
     out.push(ResponsesInputItem::json(item));
 }
 
-fn convert_assistant_message(
-    msg: &MessageItem,
-    supports_phase: bool,
-    out: &mut Vec<ResponsesInputItem>,
-) {
+fn convert_assistant_message(msg: &MessageItem, out: &mut Vec<ResponsesInputItem>) {
     let text_parts = assistant_message_text_parts(msg);
     if text_parts.is_empty() {
         return;
     }
 
-    if let Some(raw_item) = convert_raw_assistant_message(msg, supports_phase, &text_parts) {
+    if let Some(raw_item) = convert_raw_assistant_message(msg, &text_parts) {
         out.push(raw_item);
         return;
     }
@@ -3611,7 +3638,7 @@ fn convert_assistant_message(
         "role": "assistant",
         "content": [rebuilt_output_text_part(&text_parts.join("\n"))],
     });
-    if let Some(phase) = assistant_message_phase_wire(msg, supports_phase) {
+    if let Some(phase) = msg.phase.map(tau_proto::MessagePhase::as_openai_wire) {
         item["phase"] = serde_json::Value::String(phase.to_owned());
     }
     out.push(ResponsesInputItem::json(item));
@@ -3631,75 +3658,49 @@ fn assistant_message_text_parts(msg: &MessageItem) -> Vec<&str> {
 
 fn convert_raw_assistant_message(
     msg: &MessageItem,
-    supports_phase: bool,
     text_parts: &[&str],
 ) -> Option<ResponsesInputItem> {
     let raw_json = msg.responses_raw_json.as_deref()?;
-    if raw_assistant_message_matches_replay(msg, supports_phase, text_parts, raw_json) {
-        return ResponsesInputItem::raw_json(raw_json);
-    }
-
     let mut item: serde_json::Value = serde_json::from_str(raw_json).ok()?;
-    update_raw_assistant_message(&mut item, msg, supports_phase, text_parts)?;
-    Some(ResponsesInputItem::json(item))
-}
-
-fn raw_assistant_message_matches_replay(
-    msg: &MessageItem,
-    supports_phase: bool,
-    text_parts: &[&str],
-    raw_json: &str,
-) -> bool {
-    let Ok(item) = serde_json::from_str::<serde_json::Value>(raw_json) else {
-        return false;
-    };
     if !is_responses_assistant_message(&item) {
-        return false;
+        return None;
     }
-    raw_message_text_matches(&item, text_parts)
-        && raw_message_phase_matches(&item, msg, supports_phase)
+    let mut edited = project_replay_metadata(item.as_object_mut()?);
+    if !raw_message_text_matches(&item, text_parts) {
+        replay_text::project(item.as_object_mut()?, text_parts);
+        edited = true;
+    }
+    // A future string is replay syntax, not a new typed phase. A known
+    // contradictory or malformed phase must still yield to typed history.
+    let raw_phase = item.get("phase");
+    let matches = match msg.phase {
+        Some(phase) => {
+            raw_phase.and_then(serde_json::Value::as_str) == Some(phase.as_openai_wire())
+        }
+        None => {
+            raw_phase.is_none()
+                || (raw_phase.is_some_and(serde_json::Value::is_string)
+                    && parse_phase_from_item(&item).is_none())
+        }
+    };
+    if !matches {
+        if let Some(phase) = msg.phase {
+            item["phase"] = phase.as_openai_wire().into();
+        } else {
+            item.as_object_mut()?.remove("phase");
+        }
+        edited = true;
+    }
+    if edited {
+        Some(ResponsesInputItem::json(item))
+    } else {
+        ResponsesInputItem::raw_json(raw_json)
+    }
 }
 
 fn is_responses_assistant_message(item: &serde_json::Value) -> bool {
     item.get("type").and_then(serde_json::Value::as_str) == Some("message")
         && item.get("role").and_then(serde_json::Value::as_str) == Some("assistant")
-}
-
-fn raw_message_phase_matches(
-    item: &serde_json::Value,
-    msg: &MessageItem,
-    supports_phase: bool,
-) -> bool {
-    match assistant_message_phase_wire(msg, supports_phase) {
-        Some(expected) => item.get("phase").and_then(serde_json::Value::as_str) == Some(expected),
-        None => item.get("phase").is_none(),
-    }
-}
-
-fn update_raw_assistant_message(
-    item: &mut serde_json::Value,
-    msg: &MessageItem,
-    supports_phase: bool,
-    text_parts: &[&str],
-) -> Option<()> {
-    if !is_responses_assistant_message(item) {
-        return None;
-    }
-
-    let object = item.as_object_mut()?;
-    update_raw_message_text_parts(object, text_parts);
-    match assistant_message_phase_wire(msg, supports_phase) {
-        Some(phase) => {
-            object.insert(
-                "phase".to_owned(),
-                serde_json::Value::String(phase.to_owned()),
-            );
-        }
-        None => {
-            object.remove("phase");
-        }
-    }
-    Some(())
 }
 
 fn raw_message_text_parts(item: &serde_json::Value) -> Option<Vec<&str>> {
@@ -3721,41 +3722,6 @@ fn raw_message_text_matches(item: &serde_json::Value, text_parts: &[&str]) -> bo
     raw_message_text_parts(item).is_some_and(|raw_parts| {
         raw_parts == text_parts || raw_parts.concat() == text_parts.join("\n")
     })
-}
-
-fn update_raw_message_text_parts(
-    object: &mut serde_json::Map<String, serde_json::Value>,
-    text_parts: &[&str],
-) {
-    let Some(content) = object
-        .get_mut("content")
-        .and_then(serde_json::Value::as_array_mut)
-    else {
-        object.insert("content".to_owned(), rebuilt_message_content(text_parts));
-        return;
-    };
-
-    let text_indexes = content
-        .iter()
-        .enumerate()
-        .filter_map(|(index, part)| is_responses_text_part(part).then_some(index))
-        .collect::<Vec<_>>();
-    if text_indexes.len() == text_parts.len() {
-        for (index, text) in text_indexes.into_iter().zip(text_parts.iter().copied()) {
-            if let Some(part) = content[index].as_object_mut() {
-                part.insert(
-                    "text".to_owned(),
-                    serde_json::Value::String(text.to_owned()),
-                );
-            }
-        }
-        return;
-    }
-
-    *content = text_parts
-        .iter()
-        .map(|text| rebuilt_output_text_part(text))
-        .collect();
 }
 
 fn is_responses_text_part(part: &serde_json::Value) -> bool {
@@ -3784,14 +3750,6 @@ fn rebuilt_output_text_part(text: &str) -> serde_json::Value {
         "text": text,
         "annotations": [],
     })
-}
-
-fn assistant_message_phase_wire(msg: &MessageItem, supports_phase: bool) -> Option<&'static str> {
-    // Preserve observed history even when the static model catalog lags or the
-    // model changes. The capability flag only governs the unphased fallback.
-    msg.phase
-        .or(supports_phase.then_some(tau_proto::MessagePhase::FinalAnswer))
-        .map(tau_proto::MessagePhase::as_openai_wire)
 }
 
 fn convert_tool_call_item(call: &ToolCallItem, out: &mut Vec<ResponsesInputItem>) {
@@ -3845,6 +3803,29 @@ fn convert_custom_tool_call_item(call: &ToolCallItem) -> serde_json::Value {
     serde_json::Value::Object(item)
 }
 
+const REPLAY_METADATA: &str = "internal_chat_message_metadata_passthrough";
+
+/// Codex treats these four members as producer-only telemetry or host
+/// attestations. Never remove a similarly named member elsewhere in the item.
+fn project_replay_metadata(item: &mut serde_json::Map<String, serde_json::Value>) -> bool {
+    let Some(metadata) = item
+        .get_mut(REPLAY_METADATA)
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return false;
+    };
+    let mut changed = false;
+    for key in [
+        "content_token_count",
+        "cell_id",
+        "executed_tool_calls",
+        "tool_calls_complete",
+    ] {
+        changed |= metadata.remove(key).is_some();
+    }
+    changed
+}
+
 fn responses_tool_call_base(
     call: &ToolCallItem,
     fallback_id_prefix: &str,
@@ -3855,6 +3836,7 @@ fn responses_tool_call_base(
             && let serde_json::Value::Object(extra) = cbor_to_json(extra_fields)
         {
             item.extend(extra);
+            project_replay_metadata(&mut item);
         }
         if let Some(status) = &envelope.status {
             item.insert("status".to_owned(), serde_json::json!(status));

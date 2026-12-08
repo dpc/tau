@@ -81,3 +81,4 @@ tau-ext-shell = { workspace = true, features = ["echo-agent"] }
 tau-provider-codex = { workspace = true, features = ["test-support"] }
 tau-provider-responses.workspace = true
 tracing-subscriber.workspace = true
+tungstenite.workspace = true

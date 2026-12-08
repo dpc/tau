@@ -2316,7 +2316,6 @@ pub(crate) fn test_config(base_url: String) -> responses::ResponsesConfig {
         supports_reasoning_effort: false,
         supports_reasoning_summary: false,
         supports_verbosity: false,
-        supports_phase: true,
         supports_encrypted_reasoning: false,
         supports_compaction: true,
         supports_prompt_cache_key: false,
@@ -3060,7 +3059,6 @@ fn gpt_6_1_models_publish_conservative_private_capabilities() {
         for mode in [CodexMode::Standard, CodexMode::LiteCompatibility] {
             let config = config_for_model_mode(&model.id.model, "token".into(), None, mode);
             assert_eq!(config.mode, CodexMode::Standard);
-            assert!(!config.supports_phase);
             assert!(!config.supports_verbosity);
             assert!(!config.supports_compaction);
         }
@@ -3146,7 +3144,6 @@ fn released_gpt_6_2_catalog_preserves_defaults_and_private_boundaries() {
                 assert_eq!(config.mode, CodexMode::Standard);
                 assert!(config.supports_reasoning_effort);
                 assert!(config.supports_reasoning_summary);
-                assert!(!config.supports_phase);
                 assert!(!config.supports_verbosity);
                 assert!(!config.supports_compaction);
             }
@@ -3444,7 +3441,6 @@ fn config_for_model_enables_codex_responses_capabilities() {
     assert_eq!(config.api_key, "token");
     assert_eq!(config.account_id.as_deref(), Some("account"));
     assert!(config.supports_compaction);
-    assert!(config.supports_phase);
     assert!(config.supports_encrypted_reasoning);
 }
 

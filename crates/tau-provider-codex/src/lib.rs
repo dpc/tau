@@ -327,13 +327,6 @@ impl ResolvedConfig {
         self.inner.supports_verbosity
     }
 
-    /// Returns whether unphased assistant history defaults to `final_answer`.
-    /// Explicit phases replay regardless of this flag.
-    #[must_use]
-    pub fn supports_phase(&self) -> bool {
-        self.inner.supports_phase
-    }
-
     /// Returns whether encrypted reasoning replay is supported.
     #[must_use]
     pub fn supports_encrypted_reasoning(&self) -> bool {
@@ -1916,7 +1909,6 @@ pub fn resolved_config_for_provider_model(
             supports_reasoning_effort: true,
             supports_reasoning_summary: true,
             supports_verbosity: model_id.starts_with("gpt-5"),
-            supports_phase: is_known_phase_capable_model_id(model_id),
             supports_encrypted_reasoning: true,
             supports_compaction: supports_inline_compaction(model_id),
             supports_prompt_cache_key: true,
@@ -2231,19 +2223,6 @@ fn verbosities_for_model(model: &str) -> Vec<Verbosity> {
     } else {
         vec![Verbosity::Medium]
     }
-}
-
-fn is_known_phase_capable_model_id(model_id: &str) -> bool {
-    let trimmed = model_id.trim();
-    let Some(rest) = trimmed.strip_prefix("gpt-5.") else {
-        return false;
-    };
-    let (minor, suffix) = rest.split_once('-').unwrap_or((rest, ""));
-    let Ok(n) = minor.parse::<u32>() else {
-        return false;
-    };
-
-    4 <= n || (n == 3 && suffix.starts_with("codex"))
 }
 
 #[cfg(test)]

@@ -35,7 +35,7 @@ fn classified_context_lowers_without_dropping_instructions() {
             phase: None,
             responses_raw_json: None,
         });
-        convert_context_item(&item, true, &mut budget, &mut lowered);
+        convert_context_item(&item, &mut budget, &mut lowered);
     }
     assert_eq!(
         serde_json::to_value(lowered).expect("wire"),

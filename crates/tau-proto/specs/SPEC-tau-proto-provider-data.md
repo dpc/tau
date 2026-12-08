@@ -91,10 +91,11 @@ emitted by a backend. It parses to the same semantic value as
 `OpaqueProviderItem.value`, and its provider `type` matches the enclosing
 reasoning, compaction, or unknown-item family. Construction and decoding reject
 missing, malformed, semantically contradictory, and kind-mismatched input.
-Responses request reconstruction replays the validated raw JSON directly so key
-order and numeric spelling remain stable for upstream cache identity. Tau does
-not synthesize it from `value`, fall back between representations, or migrate
-older raw-less records.
+When reconstructing a Responses request, Tau replays the validated raw JSON
+directly, except for documented direction-specific metadata. This preserves key
+order and numeric spelling for upstream cache identity. Tau does not synthesize
+raw JSON from `value`, fall back between representations, or migrate older
+raw-less records.
 
 The public Responses backend represents validated plain `reasoning_text` output
 as both `ReasoningTextKind::Full` display content and an opaque `Reasoning` item.
@@ -118,11 +119,11 @@ message-level validation must use those typed fields.
 `MessageItem.responses_raw_json` is an optional Responses-only replay sidecar for
 assistant `message` output items. Responses request reconstruction may reuse it
 to preserve provider item ids, statuses, annotations, content-part boundaries,
-and unknown fields that are not semantically modeled by Tau. Replay must still
-rebase the provider-visible text and `phase` from the typed fields, and must
-drop the sidecar for non-Responses providers. The sidecar is replay-eligible
-only when it decodes as a Responses assistant `message`; otherwise providers
-must synthesize replay from the typed fields.
+and unknown fields that Tau does not model. Typed text and recognized phases
+take precedence during replay; an unrecognized phase string can replay as
+provider syntax. Providers must drop the sidecar for non-Responses providers.
+Providers may replay the sidecar only if it decodes as a Responses assistant
+`message`. Otherwise, they must reconstruct the message from the typed fields.
 
 ## Provider-visible message facts
 

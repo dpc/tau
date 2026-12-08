@@ -883,6 +883,7 @@ pub(super) fn reasoning_only_length_response(
 
 mod agent_lifecycle;
 mod client_requests;
+mod codex_cold_replay;
 mod compaction_lifecycle;
 mod cost_accounting;
 mod debug_observability;

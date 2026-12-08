@@ -150,7 +150,6 @@ fn compatibility_route_snapshot(
             "supports_reasoning_effort": config.supports_reasoning_effort(),
             "supports_reasoning_summary": config.supports_reasoning_summary(),
             "supports_verbosity": config.supports_verbosity(),
-            "supports_phase": config.supports_phase(),
             "supports_encrypted_reasoning": config.supports_encrypted_reasoning(),
             "supports_websocket": true,
             "supports_compaction": config.supports_compaction(),

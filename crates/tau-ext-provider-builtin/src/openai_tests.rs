@@ -1486,38 +1486,7 @@ fn resolves_chatgpt_to_codex_responses_backend() {
     assert_eq!(config.base_url(), tau_provider_codex::DEFAULT_BASE_URL);
     assert!(config.credentials_match("access", Some("account")));
     assert!(config.supports_compaction());
-    assert!(config.supports_phase());
     assert!(config.supports_encrypted_reasoning());
-}
-
-/// Assistant phase metadata remains limited to the supported Codex model
-/// families.
-#[test]
-fn chatgpt_phase_metadata_is_model_specific() {
-    // The assistant `phase` field is only accepted by newer Codex model
-    // families, so the hardcoded resolver must preserve the old whitelist.
-    let mut profiles = profiles_with_chatgpt_auth(chatgpt_auth());
-    let mut refresh_rejections = OAuthRefreshRejectionCache::default();
-
-    let old = resolve_responses_backend(
-        &model_id(CHATGPT_PROVIDER_NAME, "gpt-5.2-codex"),
-        &mut profiles,
-        &mut refresh_rejections,
-        &test_network_policy(),
-        None,
-    )
-    .expect("old codex backend");
-    let new = resolve_responses_backend(
-        &model_id(CHATGPT_PROVIDER_NAME, "gpt-5.3-codex"),
-        &mut profiles,
-        &mut refresh_rejections,
-        &test_network_policy(),
-        None,
-    )
-    .expect("new codex backend");
-
-    assert!(!old.supports_phase());
-    assert!(new.supports_phase());
 }
 
 /// Extra-high reasoning metadata remains limited to supported model families.

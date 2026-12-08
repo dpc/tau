@@ -62,8 +62,8 @@ replay/cache fidelity, not as semantic authority.
 
 Replay code must validate the sidecar item kind before reusing raw JSON and must rebase
 controlled semantic fields from typed Tau structures. In particular, assistant `message`
-sidecars may only replay as assistant messages, and their model-visible text/phase must
-come from `MessageItem` rather than from an unchecked raw blob.
+sidecars may replay only as assistant messages. Use `MessageItem` as the authority
+for model-visible text and recognized phases.
 
 ## Replay fidelity
 
@@ -78,17 +78,24 @@ their exact upstream item JSON in `OpaqueProviderItem.raw_json`. The raw JSON
 must parse to the same semantic value as `OpaqueProviderItem.value` and match
 the enclosing opaque item family. Missing, malformed, contradictory, or
 kind-mismatched input rejects structurally before durable output is formed.
-Full transcript replay emits the validated raw JSON directly; it never falls
-back to serializing the structured value or upgrades raw-less records.
+Full transcript replay uses the validated raw item directly. It does not
+reconstruct items from the structured value or upgrade records that lack raw JSON.
 
-Responses assistant `message` items also carry a replay sidecar. Tau keeps the typed
-message text and `phase` as semantic truth, but the raw Responses item preserves
-provider-owned ids, status, annotations, content-part boundaries, and unknown fields
-that may affect server-side replay/cache behavior. Full transcript replay should emit
-the raw item unchanged when its text and phase already match the typed fields and the
-raw item validates as a Responses assistant `message`; otherwise it may parse the raw
-item and update only text/phase before sending it, or synthesize from typed fields when
-validation fails.
+On a compatible route, preserve output item order, new item types, unknown
+fields, and unfamiliar message content parts. A completed assistant message
+with only unfamiliar parts stays opaque and adds no visible text. Replay an
+unrecognized phase string as provider syntax without interpreting it as a
+control signal. Leave an absent phase absent. Use typed text and recognized
+phases to resolve contradictions. When removing a status trailer, change only
+the text in affected parts and preserve part order and metadata. If the
+assistant sidecar is invalid, reconstruct the message from the typed fields.
+
+Codex restricts four members of `internal_chat_message_metadata_passthrough`:
+`content_token_count` is output-only; `cell_id`, `executed_tool_calls`, and
+`tool_calls_complete` require host attestation. Omit those four provider-supplied
+members from requests. Keep sibling members and leave the original durable item
+intact. When the request needs no changes to an assistant or opaque item, send
+its raw JSON verbatim.
 
 Responses tool-call output items split semantic tool-call routing from provider envelope
 fidelity. `ToolCallItem.call_id`, name, type, and arguments remain the validated Tau

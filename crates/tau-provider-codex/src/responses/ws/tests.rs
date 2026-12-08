@@ -1156,7 +1156,6 @@ fn test_responses_config() -> ResponsesConfig {
         supports_reasoning_effort: true,
         supports_reasoning_summary: true,
         supports_verbosity: true,
-        supports_phase: true,
         supports_encrypted_reasoning: true,
         supports_compaction: true,
         supports_prompt_cache_key: true,

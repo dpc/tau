@@ -976,10 +976,13 @@ Chat Completions sidecars only for concrete provider-required replay/cache or
 correctness needs.
 
 Responses providers should likewise preserve raw assistant `message` output
-items in `MessageItem.responses_raw_json` when available. The typed role,
-content text, and phase remain semantic truth; the raw sidecar is a replay/cache
-fidelity aid for provider-owned ids, statuses, annotations, content-part
-boundaries, and unknown fields.
+items in `MessageItem.responses_raw_json` when available. The typed role, text,
+and phase define the message's meaning. The raw sidecar preserves provider-owned
+IDs, statuses, annotations, content-part boundaries, and unknown fields for
+replay and cache fidelity. On compatible replay, Tau keeps unrecognized Codex
+phase strings as provider syntax and leaves absent phases absent. It omits
+output-only token counts and provider-supplied host attestations from Codex item
+metadata in requests.
 
 Transcript replay proves persisted reconstruction, not backend transport
 execution. ChatGPT/Codex request lowering, WebSocket frame parsing, pooling,
@@ -1638,7 +1641,7 @@ native image tool results, and local-summary standalone compaction.
 Tau keeps `gpt-6-sol` as the default and preserves existing role choices.
 Private effort choices are `low`, `medium`, `high`, `xhigh`, and `max`.
 Tau does not adopt upstream's Lite/code-mode workflow or `ultra` delegation.
-It does not advertise native compaction or phase support for this model.
+It does not advertise native compaction for this model.
 
 Tau applies its shared local budget to Terra: 1,050,000 total tokens,
 997,500 effective input tokens, and 128,000 maximum output tokens.
@@ -1680,7 +1683,7 @@ local-summary standalone compaction. The November 17, 2026 audit of
 found no exact GPT-6.2 entries. Image support combines the official exact-model
 image-input documentation with Codex's generic modality-gated `view_image`
 function-output contract. This is source evidence, not live entitlement testing.
-Tau does not infer native/inline compaction, phase, or Lite/code-mode support.
+Tau does not infer native/inline compaction or Lite/code-mode support.
 
 For public API coding, configure a `responses` profile and use the tested
 [Astra entry](../crates/tau-ext-provider-builtin/fixtures/provider-models/gpt-6.2-astra.json)

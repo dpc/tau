@@ -5,10 +5,8 @@
 Assistant `partial_answer` is stable answer text, not commentary or a final-answer
 summary. Its typed phase survives streaming, durable history, and raw or typed
 request replay. The phase neither completes a turn nor requests more sampling.
-Unknown or absent phases keep their existing fallback.
-Tau replays every recognized phase stored in assistant history across model
-switches, regardless of what the static model catalog says about phase support.
-For unphased history, the catalog determines whether to default to `final_answer`.
+Tau preserves observed phases across target models. It replays unrecognized phase
+strings as opaque provider syntax and leaves absent phases absent.
 
 For ordinary inference, the harness treats completed/done response envelopes with
 boolean `response.end_turn=false` as requests for another sampling through its
@@ -107,14 +105,14 @@ The upstream [image tool](https://github.com/openai/codex/blob/7f892275e31002f04
 checks model image-input metadata and emits native `function_call_output` image
 content, with no GPT-5.6-only wire restriction. This is source/metadata evidence,
 not a live account-entitlement or visual-fidelity test. Unknown/experimental
-model IDs remain text-only; Lite, phase, and compaction support remain separate.
+model IDs remain text-only; Lite and compaction support remain separate.
 GPT-6.2 Astra and Sol use the same image contract. Their exact
 [Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) and
 [Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) model pages
 establish image input; the generic modality-gated `view_image` handler at
 [Codex revision c08843a5bd](https://github.com/openai/codex/blob/c08843a5bd16de5524129b2f4270490447991984/codex-rs/core/src/tools/handlers/view_image.rs)
 establishes native image function output. That checkout has no exact GPT-6.2 catalog rows, so this evidence does not
-establish private phase, Lite, or native compaction support. Tau retains Standard client tools and local-summary
+establish private Lite or native compaction support. Tau retains Standard client tools and local-summary
 compaction for these models.
 
 The Terra 6.1 audit uses the same modality and native function-output evidence from
@@ -336,9 +334,10 @@ unchanged rejected identity returns locally, and idle runtimes never poll.
 Completed opaque reasoning, compaction, and unknown output retains its exact
 raw item JSON together with the equivalent structured value. Stream decoding
 rejects a completed opaque item when the raw item slice is unavailable, and
-request lowering replays the already validated raw JSON directly rather than
-falling back to structured serialization. The harness admits only compatible
-provider-owned material into this request projection under
+request lowering replays the validated raw JSON directly, except for the
+direction-specific metadata listed in
+[SPEC-tau-provider-codex-streaming-replay](SPEC-tau-provider-codex-streaming-replay.md).
+The harness admits only compatible provider-owned material into the request under
 [REQ-best-effort-provider-switching](../../../specs/REQ-best-effort-provider-switching.md);
 the lowerer does not guess origin or repair foreign opaque JSON.
 Older models retain inline context management and ignore the profile's Lite

@@ -3040,7 +3040,6 @@ fn make_config(base_url: &str, account_id: Option<&str>) -> ResponsesConfig {
         supports_reasoning_effort: false,
         supports_reasoning_summary: false,
         supports_verbosity: false,
-        supports_phase: false,
         supports_compaction: false,
         supports_prompt_cache_key: false,
         supports_encrypted_reasoning: false,
