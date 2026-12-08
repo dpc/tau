@@ -2461,7 +2461,10 @@ impl Harness {
             .tool_routing
             .registry
             .route_tool_request(request)
-            .and_then(|route| {
+            .and_then(|mut route| {
+                route.invoke.invocation_policy.live_handoff = self
+                    .native_invocation_binding(cid, tool_spec, &route.invoke.arguments)
+                    .map_err(|()| ToolRouteError::NoProvider { tool_name:internal_tool_name.clone() })?;
                 let expected = prompt_id.as_ref().and_then(|prompt_id| {
                     self.prompt_coordination
                         .prompt_runtime
@@ -2488,7 +2491,9 @@ impl Harness {
                         .get(prompt_id)
                         .and_then(|policies| policies.get(&internal_tool_name))
                 }) {
+                    let handoff = route.invoke.invocation_policy.live_handoff.take();
                     route.invoke.invocation_policy = policy.clone();
+                    route.invoke.invocation_policy.live_handoff = handoff;
                 }
                 route.invoke.invocation_policy.prepared_image_storage =
                     self.prepared_image_storage_for_tool(cid, &route.target, allows_provider_image);

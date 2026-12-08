@@ -32,6 +32,8 @@ pub struct ChannelRouteRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChannelRouteOperation {
+    /// Transfer an existing live conversation; requires protocol 29.19.
+    Handoff { request: super::HandoffRequest },
     /// Confirm the actual native message from one admitted text-send attempt,
     /// before finishing its tool call. Requires a stable native message ID.
     /// Await the publication disposition or timeout before sending `Finish`.

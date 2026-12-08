@@ -1,6 +1,12 @@
 # Extension SDK releases
 
-In source, client and proto 0.62.0 and skills 0.19.0 support protocol 29.18,
+Client and proto 0.63.0 support protocol 29.19 in source. Configured tools can
+opt in to [live conversation handoff](channel-routing.md#handing-off-an-acp-conversation).
+Set `live_handoff: None` in existing `ToolInvocationPolicy` struct literals.
+This change is source-only: it neither publishes the SDK packages nor releases
+the application.
+
+Client and proto 0.62.0 and skills 0.19.0 support protocol 29.18,
 which adds connected peer messages and authenticated sender lanes. Set
 `pinned: None` in existing Rust outbound review literals for legacy records.
 

@@ -107,6 +107,7 @@ impl Harness {
             .remove(connection_id);
         self.extensions.startup_deadlines.remove(connection_id);
         self.extensions.activity_leases.remove(connection_id);
+        self.fail_handoffs_on_disconnect(connection_id);
         self.extensions.channel_routes.disconnect(connection_id);
         self.extensions
             .expired_startup_connects

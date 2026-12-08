@@ -1422,6 +1422,10 @@ pub struct ToolStarted {
 /// Hidden harness policy frozen with one accepted ordinary tool invocation.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ToolInvocationPolicy {
+    /// Exact live authority for a restricted native conversation tool. Replay
+    /// grants nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_handoff: Option<Box<crate::channel_route::HandoffBinding>>,
     /// Allowed web target/result domains. `None` is unrestricted and an empty
     /// list denies every domain.
     #[serde(default, skip_serializing_if = "Option::is_none")]

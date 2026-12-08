@@ -1816,6 +1816,9 @@ pub enum HarnessOutputMessage {
     /// Private native work for the destination's opted-in bridge, never
     /// replayed.
     OutboundInvoke(Box<crate::channel_route::OutboundInvoke>),
+    /// Ask this configured adapter to transfer an idle slot without restarting
+    /// it.
+    HandoffInvoke(Box<crate::channel_route::HandoffInvoke>),
     /// Directed bounded original-byte transfer result.
     BlobResult(Box<crate::BlobResult>),
     /// Local CLI delivery acknowledgement or single final response.

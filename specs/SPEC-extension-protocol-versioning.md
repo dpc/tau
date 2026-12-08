@@ -8,6 +8,13 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.19 adds private handoff of idle conversations between a configured
+tool provider and the harness. Both check the negotiated version before using
+the new route requests or directed control. The optional
+`ToolStarted.invocation_policy.live_handoff` binds a native tool invocation
+to the current slot, revision, assignment, and loaded endpoints. Older
+subscribers can ignore this field. Replaying a start does not restore authority.
+
 Protocol 29.18 adds directed submission and authentication for connected peers.
 Ordinary inter-session delivery requires both processes to support 29.18 in the
 same major. The harness rejects raw message requests. Live subscribers on

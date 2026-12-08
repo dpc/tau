@@ -25,6 +25,11 @@ impl ChannelRouteClient {
         operation: ChannelRouteOperation,
         configured_version: Option<ProtocolVersion>,
     ) -> Result<String, ClientError> {
+        if matches!(operation, ChannelRouteOperation::Handoff { .. })
+            && !configured_version.is_some_and(ProtocolVersion::supports_live_handoff)
+        {
+            return Err(ClientError::handler("live handoff requires protocol 29.19"));
+        }
         if matches!(
             operation,
             ChannelRouteOperation::PublishMutation { .. }

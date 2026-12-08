@@ -24,6 +24,12 @@ pub struct ConfiguredConnection<R, W> {
 }
 
 impl<R: Read, W: Write> ConfiguredConnection<R, W> {
+    /// Inspect the admitted configuration before choosing version-gated
+    /// declarations.
+    pub fn configure(&self) -> &tau_proto::Configure {
+        &self.configure
+    }
+
     /// Resume any ordinary SDK runner family without a second Hello/Configure.
     ///
     /// Construct extension state inside `runtime`, never before

@@ -30,6 +30,10 @@ impl Harness {
             .collect::<Vec<_>>();
         assignments.extend(self.peer_lane_rows());
         for cat in self.extensions.channel_routes.catalogs.values() {
+            resources.extend(cat.handoffs.keys().map(|r| r.as_str()));
+            assignments.extend(cat.handoffs.values().filter_map(|s| s.binding.as_ref().map(|b|
+                serde_json::json!({"source":b.slot.resource.locator.as_str(),"target":b.target.member.agent,"generation":b.generation,"worker":b.selector()})
+            )));
             resources.extend(cat.resources.keys().map(|r| r.as_str()));
             assignments.extend(cat.live.values().map(|(loc, a)| rule_row(loc, a)));
         }
@@ -97,6 +101,17 @@ impl Harness {
         let generation = tau_proto::cbor_text_field(args, "generation");
         if op == "list" && source.is_none() && target.is_none() && generation.is_none() {
             return Ok(Some(self.list_channel_routes()));
+        }
+        if let Some(result) = self.try_handoff_control(
+            &owner,
+            call,
+            &visible,
+            &op,
+            source.as_deref(),
+            target.as_deref(),
+            generation.as_deref(),
+        ) {
+            return result.map(|()| None);
         }
         if self.extensions.channel_routes.pending.is_some() {
             return Err("another stable route mutation is pending");

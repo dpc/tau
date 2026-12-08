@@ -1951,7 +1951,7 @@ impl Harness {
             return;
         };
         self.cancel_agent_synchronized_publications(cid);
-        self.extensions.channel_routes.unload(&agent_id);
+        self.retire_agent_routes(&agent_id);
         let retiring_main = self.main_agent_id() == Some(&agent_id);
         if !self.unload_agent_from_session_if_loaded(&session_id, &agent_id) {
             let reason = self

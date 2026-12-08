@@ -16,6 +16,10 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether both sides can transfer an existing native conversation.
+    pub const fn supports_live_handoff(self) -> bool {
+        self.major == 29 && self.minor >= 19
+    }
     /// Whether ordinary peer messages require bilateral consent and
     /// receiver-owned selection.
     pub const fn supports_connected_messages(self) -> bool {

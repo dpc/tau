@@ -2193,6 +2193,7 @@ impl Harness {
             &providers,
         );
         let mut withheld_names = HashSet::new();
+        self.project_handoff_tools(agent_id, &mut specs);
         specs.retain(|spec| {
             if self.tool_identity_is_authorized(&spec.name, agent_id) {
                 true
@@ -2336,6 +2337,7 @@ impl Harness {
         role_name: &str,
     ) -> Result<Vec<ToolDefinition>, PromptSurfaceError> {
         let mut specs = self.gather_effective_tool_specs_for_role_model(role_name, None);
+        self.project_handoff_tools(None, &mut specs);
         specs.retain(|spec| self.tool_identity_is_authorized(&spec.name, None));
         if let Some(policy) = self
             .config

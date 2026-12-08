@@ -9,6 +9,7 @@ use super::*;
 
 mod control;
 mod facts;
+mod handoff;
 pub(super) use facts::DirectedBasis;
 mod outbound;
 mod reconciliation;
@@ -17,6 +18,9 @@ mod reconciliation;
 /// connection.
 #[derive(Default)]
 struct BridgeCatalog {
+    /// Observations of adapter-owned slots, isolated from generic route
+    /// selection.
+    handoffs: BTreeMap<RouteLocator, handoff::Slot>,
     /// Outstanding live receipts, retired with the connection or endpoint.
     bases: HashMap<tau_proto::ObservationId, facts::LiveBase>,
     /// Ephemeral native address descriptions, retired with their bridge.
@@ -30,6 +34,8 @@ struct BridgeCatalog {
 /// Run-local state only. Stable policy lives in the session store.
 #[derive(Default)]
 pub(super) struct ChannelRouting {
+    /// Directed controls awaiting the adapter's atomic decision.
+    transfers: HashMap<tau_proto::ObservationId, handoff::Pending>,
     /// Evidence for native creates in this session generation.
     evidence: reconciliation::Evidence,
     /// Current directed operations, fenced by exact source and call
@@ -66,12 +72,14 @@ impl ChannelRouting {
     pub(super) fn unload(&mut self, id: &AgentId) {
         self.evidence.unload(id);
         for catalog in self.catalogs.values_mut() {
+            catalog.handoffs.retain(|_, s| !s.involves(id));
             catalog.bases.retain(|_, base| {
                 &base.witness.endpoint.member.agent != id && &base.authority.member.agent != id
             });
         }
     }
     pub(super) fn finish_call(&mut self, call: &str) {
+        self.forget_handoff_call(call);
         self.attempts.retain(|_, a| a.call.as_str() != call);
     }
 }
@@ -179,8 +187,12 @@ impl Harness {
         }
         let Some(entry) = self.extensions.entries.get(source).filter(|e| {
             e.state == ExtensionState::Ready
-                && e.peer_capabilities
-                    .contains(&tau_proto::PeerCapability::MessageBridge)
+                && if matches!(req.operation, ChannelRouteOperation::Handoff { .. }) {
+                    e.kind == tau_proto::ClientKind::Tool
+                } else {
+                    e.peer_capabilities
+                        .contains(&tau_proto::PeerCapability::MessageBridge)
+                }
         }) else {
             return Err("configured Ready message bridge required");
         };
@@ -199,6 +211,7 @@ impl Harness {
             reason: reason.into(),
         };
         let resource = match &req.operation {
+            Op::Handoff { request } => return self.handoff_request(source, &instance, request),
             Op::PublishMutation { .. } | Op::PublishSent { .. } | Op::RetireBase { .. } => {
                 unreachable!("directed publication dispatch")
             }
@@ -265,6 +278,9 @@ impl Harness {
             .catalogs
             .entry(source.clone())
             .or_default();
+        if cat.handoffs.contains_key(&resource.locator) {
+            return rejected("locator belongs to a native handoff slot");
+        }
         if 256 <= cat.resources.len() && !cat.resources.contains_key(&resource.locator) {
             return rejected("route catalog limit reached");
         }

@@ -1331,9 +1331,16 @@ fn preserve_agent_metadata_mutation_id(original: &Event, replacement: &mut Event
 
 /// Prepared storage is captured harness authority, not interceptor-selected
 /// persistence. Existing argument and web-policy replacement semantics remain.
-fn preserve_prepared_image_storage(original: &Event, replacement: &mut Event) {
+pub(super) fn preserve_tool_start_authority(original: &Event, replacement: &mut Event) {
     if let (Event::ToolStarted(original), Event::ToolStarted(replacement)) = (original, replacement)
     {
+        // A scoped start is one indivisible native admission. Preserve it even
+        // if an older interceptor decodes and re-encodes only the known fields.
+        if original.invocation_policy.live_handoff.is_some() {
+            *replacement = original.clone();
+            return;
+        }
+        replacement.invocation_policy.live_handoff = None;
         replacement.invocation_policy.prepared_image_storage =
             if replacement.call_id == original.call_id && replacement.agent_id == original.agent_id
             {
@@ -4207,7 +4214,7 @@ impl Harness {
                 } else {
                     sanitize_harness_notice_replacement(&original_event, &mut new_event);
                     preserve_agent_metadata_mutation_id(&original_event, &mut new_event);
-                    preserve_prepared_image_storage(&original_event, &mut new_event);
+                    preserve_tool_start_authority(&original_event, &mut new_event);
                     preserve_internal_prompt_content(&original_event, &mut new_event);
                     if protected_prompt_fields_were_modified(&original_event, &new_event) {
                         tracing::warn!(

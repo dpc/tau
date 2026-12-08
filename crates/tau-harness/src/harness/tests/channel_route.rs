@@ -5,6 +5,7 @@ use tau_proto::channel_route::*;
 use super::*;
 
 mod facts;
+mod handoff;
 mod outbound;
 mod reconciliation;
 

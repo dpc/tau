@@ -219,6 +219,7 @@ impl TestProtocolItem {
             }
             HarnessOutputMessage::ChannelRouteResult(_)
             | HarnessOutputMessage::OutboundInvoke(_)
+            | HarnessOutputMessage::HandoffInvoke(_)
             | HarnessOutputMessage::MessageAcceptanceResult(_)
             | HarnessOutputMessage::MessagePendingResult(_) => {
                 panic!("message acceptance tests inspect directed frames")

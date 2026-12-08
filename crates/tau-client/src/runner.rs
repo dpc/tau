@@ -433,6 +433,7 @@ pub(crate) fn dispatch_message<State>(
         | tau_proto::HarnessOutputMessage::ExtensionDataResult(_)
         | tau_proto::HarnessOutputMessage::ChannelRouteResult(_)
         | tau_proto::HarnessOutputMessage::OutboundInvoke(_)
+        | tau_proto::HarnessOutputMessage::HandoffInvoke(_)
         | tau_proto::HarnessOutputMessage::BridgeReceiverResult(_)
         | tau_proto::HarnessOutputMessage::MessageAcceptanceResult(_)
         | tau_proto::HarnessOutputMessage::MessagePendingResult(_)

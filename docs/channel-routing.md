@@ -4,7 +4,29 @@ Protocol 29.13 adds routing for fresh input. Protocol 29.14 adds opt-in
 outbound native operations. With protocol 29.15, bridges can opt in to
 reconcile native creates. Protocol 29.16 adds directed native mutations and
 `Sent` facts for confirmed text-only sends. Protocol 29.18 requires a connection
-for ordinary peer messages. ACP handoff is separate.
+for ordinary peer messages. Protocol 29.19 lets you hand off an existing idle
+conversation that the configured tool provider advertises.
+
+## Handing off an ACP conversation
+
+Start a conversation with the main's `acp_prompt` tool. Once the adapter
+advertises the conversation, call `route` with `operation: "list"` to get its
+`source`. Use `assign` with that source and a loaded local `target`. On success,
+the adapter transfers the existing idle transport. A busy response leaves the
+current owner, prompt, result, and cancellation unchanged.
+
+The worker gets `acp_conversation` with a `worker` selector for that assignment.
+It can continue the conversation with the same remote history or close the
+conversation, even if its role has no independent `acp_prompt` grant. Use the
+usual ACP prompt and blob-reference arguments. The original tool caller receives
+the native result, stop reason, and returned blob references.
+
+The main can reclaim an idle conversation by passing the assignment `generation`
+to `clear`. Closing the slot, unloading its owner or worker, or losing the
+transport retires the capability. Reopening the same alias creates a new
+conversation, and saved selectors do not carry over. If you lose the control
+result, the outcome is uncertain. Inspect the live slot rather than replaying
+the control.
 
 ## Connecting two known peers
 

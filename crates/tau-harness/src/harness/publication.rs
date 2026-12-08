@@ -3002,7 +3002,7 @@ impl Harness {
         } else if let Event::SessionAgentUnloaded(unloaded) = &event
             && unloaded.session_id == self.session_runtime.current_session_id
         {
-            self.extensions.channel_routes.unload(&unloaded.agent_id);
+            self.retire_agent_routes(&unloaded.agent_id);
             self.agent_runtime
                 .agent_registry
                 .roster_loaded
