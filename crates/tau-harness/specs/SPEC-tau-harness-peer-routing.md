@@ -18,6 +18,15 @@ other. For each send, Tau pins both mains, checks both sessions' operator
 policies, and authenticates the original body by callback. Tau saves no
 connection consent and grants no worker authority for these sends.
 
+On protocol 29.22, each main can assign an exact remote worker lane to one
+local worker without a session connection. Each local assignment binds the
+creation identities of the remote main and worker. Delivery requires live
+reciprocal assignments for the same two mains and two workers. The harness
+checks both assignment generations and that both workers are loaded during
+selection, callback, and receiver commit. If the assignments do not match,
+delivery fails rather than redirecting to another worker or a main. Clearing
+or replacing a local assignment invalidates its old pins.
+
 Connected cross-session input requires two matching
 affirmative decisions bound to both canonical main creation identities and
 grant generations. Session discovery and review approval are separate from
@@ -63,7 +72,13 @@ diagnostic clients and do not count as completed UIs.
 
 The target admits input before receive publication. Each endpoint accepts at most 32 queued inputs, 256 KiB of queued peer body including parked receives, and 60 inputs per rolling minute. Live source, target, connection and selection are fenced through confirmation. Revocation removes connected and delegated worker authority. While either side retains an unmatched decision, delivery fails closed. Once both sides revoke, their mains can again exchange config-permitted bare messages. Replay restores local policy without contacting the other side.
 
-Default local review retains outgoing worker messages after content-free selection and retains incoming worker messages after callback authentication. A receiver may hold the message at its own main pending release to the selected worker. Disabling a review gate changes only that local gate. Main-selected incoming traffic, local messages, CLI input, watches, and connection control do not require worker review.
+Live reciprocal worker assignments bypass per-message review for that pair.
+Otherwise, by default, the sending session holds outgoing worker messages
+after content-free selection, and the receiving session holds incoming worker
+messages after callback authentication. The receiver may hold the message at
+its main pending release to the selected worker. Disabling a review gate
+changes only that session's gate. Main-selected incoming traffic, local
+messages, CLI input, watches, and connection control do not require worker review.
 
 Typed message and release receipts use optional headers and an optional payload,
 following the shared text contract in

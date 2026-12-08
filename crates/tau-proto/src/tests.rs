@@ -2047,8 +2047,10 @@ fn representative_events() -> Vec<Event> {
             crate::peer_lane::PeerLane {
                 session: test_session_id("s1"),
                 peer: test_session_id("s2"),
-                local_grant: ObservationId::from_bytes([1; 16]),
-                remote_grant: ObservationId::from_bytes([2; 16]),
+                authority: crate::peer_lane::PeerLaneAuthority::Connected {
+                    local_grant: ObservationId::from_bytes([1; 16]),
+                    remote_grant: ObservationId::from_bytes([2; 16]),
+                },
                 source: crate::channel_route::RouteMember {
                     agent: agent_id("bob"),
                     creation: ObservationId::from_bytes([3; 16]),

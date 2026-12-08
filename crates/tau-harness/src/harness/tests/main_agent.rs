@@ -9,7 +9,9 @@ use tau_proto::peer_consent::{
     PeerConsent, PeerConsentSnapshot, PeerDecision, PeerEndpoint, PeerOffer,
     SessionPeerConsentChanged,
 };
-use tau_proto::peer_lane::{PeerLane, PeerLaneSelection, SessionPeerLaneChanged};
+use tau_proto::peer_lane::{
+    PeerLane, PeerLaneAuthority, PeerLaneSelection, SessionPeerLaneChanged,
+};
 
 use super::*;
 use crate::event::HarnessCommand;
@@ -79,8 +81,10 @@ fn seed_test_peer(
                 Event::SessionPeerLaneChanged(Box::new(SessionPeerLaneChanged::Assign(PeerLane {
                     session: local.session.clone(),
                     peer: session.clone(),
-                    local_grant,
-                    remote_grant,
+                    authority: PeerLaneAuthority::Connected {
+                        local_grant,
+                        remote_grant,
+                    },
                     source: target.clone(),
                     assignment: RouteAssignment {
                         purpose: None,
@@ -279,6 +283,7 @@ pub(super) fn observe_test_peer(
                         consent: Some(consent.clone()),
                         member: None,
                         selection: Some(selection.clone()),
+                        worker_selection: None,
                     }),
                 ))
                 .expect("selection");
@@ -317,6 +322,75 @@ pub(super) fn finish_test_peer_selection(h: &mut Harness) {
             other => h.log_event(&other),
         }
     }
+}
+
+#[test]
+fn connected_route_assign_resolves_remote_main_on_29_18() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let worker =
+        h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), "engineer");
+    let session = "legacy-main-peer".parse().expect("session");
+    let (remote, _, _) = seed_test_peer(&mut h, &session, None, false);
+    let stem = td.path().join("legacy-peer");
+    let listener = UnixListener::bind(crate::runtime_dir::socket_path(&stem)).expect("peer socket");
+    let _registration = crate::runtime_dir::register_test_permitted_session_harness(
+        session.as_str(),
+        stem,
+        td.path().to_owned(),
+    );
+    let source = remote.local.owner.main.clone();
+    let address = format!("&{session}/@{}", source.agent);
+    let server = std::thread::spawn(move || {
+        let (mut reader, mut writer) =
+            admit_test_peer(&listener, &session, tau_proto::ProtocolVersion::new(29, 18));
+        let Some(tau_proto::HarnessInputMessage::PeerConsentProbe(probe)) =
+            reader.read_message().expect("lookup")
+        else {
+            panic!("expected lookup");
+        };
+        assert!(probe.worker.is_none());
+        let lane = probe.lane.expect("connected lookup");
+        assert!(lane.grant.matches_remote(&remote));
+        assert_eq!(
+            lane.operation,
+            tau_proto::peer_lane::PeerLaneOperation::Member(source.agent.clone())
+        );
+        writer
+            .write_message(&tau_proto::HarnessOutputMessage::PeerConsentSnapshot(
+                Box::new(PeerConsentSnapshot {
+                    request: probe.request,
+                    endpoint: Some(remote.local.owner.clone()),
+                    consent: Some(remote),
+                    member: Some(source),
+                    selection: None,
+                    worker_selection: None,
+                }),
+            ))
+            .expect("write");
+        writer.flush().expect("flush");
+    });
+    super::channel_route::control(
+        &mut h,
+        &main,
+        serde_json::json!({"operation":"assign","source":address,"target":worker,"purpose":"Review escalations"}),
+    );
+    server.join().expect("lookup finished");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while h.peer_lanes().is_empty() {
+        let event = h
+            .runtime_io
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("assignment");
+        if let HarnessEvent::Command(command) = event {
+            h.handle_harness_command(command).expect("command");
+        }
+    }
+    assert_eq!(h.peer_lanes()[0].assignment.target.agent, worker);
+    h.shutdown().expect("shutdown");
 }
 
 /// Admission of a 29.17 peer must stop before any consent probe or message.

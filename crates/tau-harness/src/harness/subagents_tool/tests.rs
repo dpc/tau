@@ -52,6 +52,7 @@ fn probe_failure(
     peer_consent_io::query(
         session,
         PeerConsentProbe {
+            worker: None,
             request: tau_proto::ObservationId::random(),
             lane: None,
             counterparty: PeerEndpoint {

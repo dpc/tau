@@ -24,11 +24,12 @@ const WORKER_B: &str = "fixture-worker-b";
 const OTHER_B: &str = "fixture-other-b";
 const INBOUND: &str = "immutable legacy inbound body";
 const OUTBOUND: &str = "immutable legacy outbound body";
-const NEW_HOLD: &str = "new worker body held independently at each main";
+const FIRST_WORKER: &str = "first message on the reciprocal worker route";
 const ONE_SIDED: &str = "one-sided offer cannot authorize this send";
 const REVERSE_REVOKED: &str = "reverse send after the peer revoked";
 const WORKER_BODY: &str = "body addressed to authenticated worker lane";
 const REPLAY_BODY: &str = "body sent again explicitly after cold restart";
+const MIXED_REPLY: &str = "reply from a worker with a historical assignment";
 const OLD_RPC: &str = "legacy-wire-cutover-fixture";
 const PULL_ONLY: Duration = Duration::MAX;
 
@@ -241,130 +242,29 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
     old_rpc_rejected(runtime, &MAIN_A.parse()?, &MAIN_B.parse()?)?;
 
     drive(&mut first_b, MAIN_B, "release-local")?;
+    drive(&mut first_a, MAIN_A, "assign-local-worker")?;
+    drive(&mut first_a, WORKER_A, "missing-reciprocal")?;
+    drive(&mut first_b, MAIN_B, "assign-local-worker")?;
+    drive(&mut first_a, WORKER_A, "first-worker-send")?;
     drive(&mut first_a, MAIN_A, "offer")?;
     drive(&mut first_a, MAIN_A, "retry-offer")?;
     drive(&mut first_a, MAIN_A, "inspect-one-sided")?;
     drive(&mut first_a, MAIN_A, "send-one-sided")?;
     drive(&mut first_b, MAIN_B, "accept")?;
     drive(&mut first_b, MAIN_B, "retry-accept")?;
-    drive(&mut first_a, MAIN_A, "assign-local-worker")?;
-    drive(&mut first_b, MAIN_B, "assign-local-worker")?;
     drive(&mut first_a, MAIN_A, "wrong-authenticated-sender")?;
-    drive(&mut first_a, WORKER_A, "hold-new-worker-send")?;
-
-    // A live tool terminal follows admission, not asynchronous disk writeback.
-    // Stop both writers before asserting a durable hold or absence of delivery.
-    first_a.stop()?;
-    first_b.stop()?;
-    let a_held = snapshot(&a, SESSION_A)?;
-    let b_unreached = snapshot(&b, SESSION_B)?;
-    assert!(receives(&b_unreached, ONE_SIDED).is_empty());
-    assert!(receives(&b_unreached, NEW_HOLD).is_empty());
-    assert_eq!(receives(&a_held, NEW_HOLD).len(), 1);
-    let outbound_occurrence = review_occurrence(&a_held, MAIN_A, NEW_HOLD)?;
-    let outbound = outbound_occurrence.1;
-    assert_eq!(outbound.recipient_id.as_str(), MAIN_A);
-    assert_eq!(outbound.sender_id.as_str(), WORKER_A);
-    let Some(PeerMessageReview::Outbound {
-        pinned: Some(pinned),
-        recipient_session_id,
-        recipient: ExternalAgentMessageRecipient::Exact(target),
-    }) = &outbound.peer_review
-    else {
-        return Err(format!("missing immutable outbound pin: {outbound:?}").into());
-    };
-    assert_eq!(recipient_session_id.as_str(), SESSION_B);
-    assert_eq!(target.as_str(), WORKER_B);
-    assert_eq!(pinned.sender, member(&a_held, WORKER_A)?);
-    assert_eq!(pinned.destination.session.as_str(), SESSION_B);
-    assert_eq!(pinned.destination.main, member(&b_unreached, MAIN_B)?);
-    assert_eq!(pinned.selected, member(&b_unreached, WORKER_B)?);
-    assert_tool_status(
-        &a_held,
-        WORKER_A,
-        "hold-new-worker-send",
-        "accepted_for_review",
-    )?;
-    assert_eq!(
-        tau_proto::cbor_text_field(
-            tool_result(&a_held, WORKER_A, "hold-new-worker-send")?,
-            "remote_delivery",
-        )
-        .as_deref(),
-        Some("not_sent"),
-    );
-
-    let mut first_a = launch(&a, runtime, SESSION_A)?;
-    let first_b = launch(&b, runtime, SESSION_B)?;
-    drive(&mut first_a, MAIN_A, "approve-outbound")?;
-    first_b.stop()?;
-    let b_held = snapshot(&b, SESSION_B)?;
-    assert_eq!(receives(&b_held, NEW_HOLD).len(), 1);
-    assert_receipts(
-        &b_held,
-        NEW_HOLD,
-        WORKER_A,
-        MAIN_B,
-        Some(PeerMessageReview::Pending {
-            intended_recipient: WORKER_B.parse()?,
-        }),
-    )?;
-    let (inbound_ref, inbound_hold) = review_occurrence(&b_held, MAIN_B, NEW_HOLD)?;
-    assert_eq!(inbound_hold.message_id, outbound.message_id);
-    assert_eq!(
-        inbound_hold
-            .sender_session_id
-            .as_ref()
-            .map(SessionId::as_str),
-        Some(SESSION_A)
-    );
-    assert_eq!(inbound_hold.message, outbound.message);
-
-    let mut first_b = launch(&b, runtime, SESSION_B)?;
-    drive(&mut first_b, MAIN_B, "approve-inbound")?;
     drive(&mut first_a, WORKER_A, "send-worker-lane")?;
     drive(&mut first_a, MAIN_A, "deny-retargeting-legacy-hold")?;
     first_b.stop()?;
     first_a.stop()?;
-
     let a_before = snapshot(&a, SESSION_A)?;
     let b_before = snapshot(&b, SESSION_B)?;
-    assert_tool_status(
-        &a_before,
-        MAIN_A,
-        "approve-outbound",
-        "accepted_for_remote_review",
-    )?;
-    assert_tool_status(&b_before, MAIN_B, "approve-inbound", "delivered")?;
-    assert_eq!(
-        review_occurrence(&a_before, MAIN_A, NEW_HOLD)?,
-        outbound_occurrence
-    );
-    assert_eq!(
-        review_occurrence(&b_before, MAIN_B, NEW_HOLD)?,
-        (inbound_ref.clone(), inbound_hold)
-    );
-    assert_receipts(
-        &b_before,
-        NEW_HOLD,
-        WORKER_A,
-        WORKER_B,
-        Some(PeerMessageReview::Released {
-            source: inbound_ref,
-        }),
-    )?;
-    let (_, released_hold) = review_occurrence(&b_before, WORKER_B, NEW_HOLD)?;
-    assert_eq!(released_hold.message_id, inbound_hold.message_id);
-    assert_eq!(
-        released_hold.sender_session_id,
-        inbound_hold.sender_session_id
-    );
-    assert_eq!(released_hold.message, inbound_hold.message);
-    assert_eq!(released_hold.sender_notice, inbound_hold.sender_notice);
-    assert_eq!(
-        released_hold.recipient_notice,
-        inbound_hold.recipient_notice
-    );
+    assert!(receives(&b_before, "one worker route only").is_empty());
+    assert!(receives(&b_before, ONE_SIDED).is_empty());
+    assert_eq!(sent_count(&a_before, FIRST_WORKER), 1);
+    assert!(receives(&a_before, FIRST_WORKER).is_empty());
+    assert_eq!(receives(&b_before, FIRST_WORKER).len(), 1);
+    assert_receipts(&b_before, FIRST_WORKER, WORKER_A, WORKER_B, None)?;
     assert_eq!(
         tool_result(&a_before, MAIN_A, "offer")?,
         tool_result(&a_before, MAIN_A, "retry-offer")?,
@@ -406,10 +306,32 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
     assert!(receives(&b_before, OLD_RPC).is_empty());
     assert!(receives(&b_before, "sender not assigned to this lane").is_empty());
 
+    // Model an upgraded installation where only A's route has been renewed.
+    // B's original lane still depends on these exact two consent generations.
+    {
+        use tau_proto::peer_lane::{PeerLaneAuthority, SessionPeerLaneChanged};
+        let mut store =
+            tau_core::SessionStore::open_fixture(b.harness_state_dir().join("sessions"))?;
+        let membership = store.session(SESSION_B).ok_or("missing session B")?;
+        let consent = &membership.peer_consents()[0];
+        let mut historical = membership.peer_lanes()[0].clone();
+        historical.authority = PeerLaneAuthority::Connected {
+            local_grant: consent.local.generation,
+            remote_grant: consent.accepted.ok_or("missing acceptance")?,
+        };
+        historical.assignment.purpose = None;
+        historical.assignment.generation = tau_proto::ObservationId::random();
+        store.append_session_event(
+            SESSION_B,
+            None,
+            Event::SessionPeerLaneChanged(Box::new(SessionPeerLaneChanged::Assign(historical))),
+        )?;
+    }
     let mut second_a = launch(&a, runtime, SESSION_A)?;
-    let second_b = launch(&b, runtime, SESSION_B)?;
+    let mut second_b = launch(&b, runtime, SESSION_B)?;
     drive(&mut second_a, MAIN_A, "inspect-bilateral")?;
     drive(&mut second_a, WORKER_A, "send-after-cold-boot")?;
+    drive(&mut second_b, WORKER_B, "reply-after-cold-boot")?;
     // Revoke proves that a persisted local generation is actionable even when
     // the target is offline. Restart B before checking the independent view.
     second_b.stop()?;
@@ -438,19 +360,20 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
         Some(&CborValue::Bool(false)),
     );
     assert_eq!(receives(&b_after, INBOUND), receives(&b_before, INBOUND));
-    assert_eq!(receives(&a_after, NEW_HOLD), receives(&a_before, NEW_HOLD));
-    assert_eq!(receives(&b_after, NEW_HOLD).len(), 2);
-    for owner in [MAIN_B, WORKER_B] {
-        assert_eq!(
-            review_occurrence(&b_after, owner, NEW_HOLD)?,
-            review_occurrence(&b_before, owner, NEW_HOLD)?,
-        );
-    }
+    assert_eq!(
+        receives(&a_after, FIRST_WORKER),
+        receives(&a_before, FIRST_WORKER)
+    );
+    assert_eq!(
+        receives(&b_after, FIRST_WORKER),
+        receives(&b_before, FIRST_WORKER)
+    );
     assert_eq!(
         receives(&b_after, WORKER_BODY),
         receives(&b_before, WORKER_BODY)
     );
     assert_receipts(&b_after, REPLAY_BODY, WORKER_A, WORKER_B, None)?;
+    assert_receipts(&a_after, MIXED_REPLY, WORKER_B, WORKER_A, None)?;
     assert!(receives(&b_after, OUTBOUND).is_empty());
     assert!(receives(&b_after, "revoked worker lane").is_empty());
     assert!(receives(&a_after, REVERSE_REVOKED).is_empty());
@@ -714,6 +637,13 @@ fn scenarios_a() -> Result<ScenarioV2, Error> {
     let b = format!("&{SESSION_B}");
     let bob = address(SESSION_B, WORKER_B);
     let mut main = Vec::new();
+    peer(
+        &mut main,
+        "assign-local-worker",
+        "route",
+        json!({"operation":"assign","purpose":"Triage incoming reports","source":bob,"target":WORKER_A}),
+        false,
+    );
     for label in ["offer", "retry-offer"] {
         peer(
             &mut main,
@@ -739,19 +669,11 @@ fn scenarios_a() -> Result<ScenarioV2, Error> {
     );
     peer(
         &mut main,
-        "assign-local-worker",
-        "route",
-        json!({"operation":"assign","purpose":"Triage incoming reports","source":bob,"target":WORKER_A}),
-        false,
-    );
-    peer(
-        &mut main,
         "wrong-authenticated-sender",
         "message",
         send_args(bob.clone(), "sender not assigned to this lane"),
         true,
     );
-    release(&mut main, "approve-outbound", None, false);
     release(
         &mut main,
         "deny-retargeting-legacy-hold",
@@ -775,9 +697,10 @@ fn scenarios_a() -> Result<ScenarioV2, Error> {
     );
     let mut worker = Vec::new();
     for (label, target, body, rejected) in [
-        ("hold-new-worker-send", &bob, NEW_HOLD, false),
+        ("missing-reciprocal", &bob, "one worker route only", true),
+        ("first-worker-send", &bob, FIRST_WORKER, false),
         ("send-worker-lane", &bob, WORKER_BODY, false),
-        ("send-after-cold-boot", &b, REPLAY_BODY, false),
+        ("send-after-cold-boot", &bob, REPLAY_BODY, false),
         ("send-after-revocation", &bob, "revoked worker lane", true),
     ] {
         peer(
@@ -807,6 +730,13 @@ fn scenarios_b() -> Result<ScenarioV2, Error> {
     let a = format!("&{SESSION_A}");
     let mut main = Vec::new();
     release(&mut main, "release-local", Some(review_ref(MAIN_B)?), false);
+    peer(
+        &mut main,
+        "assign-local-worker",
+        "route",
+        json!({"operation":"assign","purpose":"Triage incoming reports","source":address(SESSION_A, WORKER_A),"target":WORKER_B}),
+        false,
+    );
     for label in ["accept", "retry-accept"] {
         peer(
             &mut main,
@@ -816,14 +746,6 @@ fn scenarios_b() -> Result<ScenarioV2, Error> {
             false,
         );
     }
-    peer(
-        &mut main,
-        "assign-local-worker",
-        "route",
-        json!({"operation":"assign","purpose":"Triage incoming reports","source":address(SESSION_A, WORKER_A),"target":WORKER_B}),
-        false,
-    );
-    release(&mut main, "approve-inbound", None, false);
     peer(
         &mut main,
         "inspect-revoked",
@@ -838,12 +760,26 @@ fn scenarios_b() -> Result<ScenarioV2, Error> {
         send_args(a, REVERSE_REVOKED),
         true,
     );
+    let mut worker = Vec::new();
+    peer(
+        &mut worker,
+        "reply-after-cold-boot",
+        "message",
+        send_args(address(SESSION_A, WORKER_A), MIXED_REPLY),
+        false,
+    );
     Ok(ScenarioV2::new(
         "peer-cutover-b",
-        vec![ScenarioLaneV2 {
-            ctx_id: "main".to_owned(),
-            actions: main,
-        }],
+        vec![
+            ScenarioLaneV2 {
+                ctx_id: "main".to_owned(),
+                actions: main,
+            },
+            ScenarioLaneV2 {
+                ctx_id: "worker".to_owned(),
+                actions: worker,
+            },
+        ],
     ))
 }
 
@@ -975,50 +911,6 @@ fn receives<'s>(snapshot: &'s DurableSessionSnapshot, text: &str) -> Vec<&'s Age
         .collect()
 }
 
-fn review_occurrence<'s>(
-    snapshot: &'s DurableSessionSnapshot,
-    owner: &str,
-    body: &str,
-) -> Result<(PeerMessageReviewReference, &'s AgentMessageReceived), Error> {
-    let id: AgentId = owner.parse()?;
-    let mut records = snapshot.agent_events[&id]
-        .iter()
-        .filter_map(|record| match &record.event {
-            Event::AgentMessageReceived(received) if received.message.body() == body => {
-                Some((record.seq.get(), received))
-            }
-            _ => None,
-        });
-    let (durable_event_seq, received) = records.next().ok_or("missing peer review receipt")?;
-    assert!(
-        records.next().is_none(),
-        "duplicate peer review receipt for {owner}"
-    );
-    Ok((
-        PeerMessageReviewReference {
-            main_agent_id: id,
-            durable_event_seq,
-        },
-        received,
-    ))
-}
-
-fn member(
-    snapshot: &DurableSessionSnapshot,
-    agent: &str,
-) -> Result<tau_proto::channel_route::RouteMember, Error> {
-    let id: AgentId = agent.parse()?;
-    let creation = snapshot.agent_events[&id]
-        .iter()
-        .find(|record| matches!(&record.event, Event::AgentStarted(_)))
-        .ok_or("missing agent creation")?
-        .observation_id;
-    Ok(tau_proto::channel_route::RouteMember {
-        agent: id,
-        creation,
-    })
-}
-
 fn sent_count(snapshot: &DurableSessionSnapshot, text: &str) -> usize {
     snapshot.agent_events.values().flatten().filter(|record| {
         matches!(&record.event, Event::AgentMessageSent(sent) if sent.message.body() == text)
@@ -1041,20 +933,6 @@ fn assert_receipts(
     };
     assert_eq!(receipt.sender_id.as_str(), sender);
     assert_eq!(receipt.peer_review, review);
-    Ok(())
-}
-
-fn assert_tool_status(
-    snapshot: &DurableSessionSnapshot,
-    agent: &str,
-    call: &str,
-    status: &str,
-) -> Result<(), Error> {
-    assert_eq!(
-        tau_proto::cbor_text_field(tool_result(snapshot, agent, call)?, "status").as_deref(),
-        Some(status),
-        "unexpected tool status for {call}",
-    );
     Ok(())
 }
 

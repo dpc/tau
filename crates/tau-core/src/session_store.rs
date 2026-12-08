@@ -1973,12 +1973,21 @@ fn managed_session_append_charge(
     }
     let membership = match &record.event {
         Event::SessionPeerLaneChanged(c) => {
+            use tau_proto::peer_lane::PeerLaneAuthority;
             let l = c.lane();
             l.session.as_str().len()
                 + l.peer.as_str().len()
                 + l.source.agent.as_str().len()
                 + l.assignment.issuer.agent.as_str().len()
                 + l.assignment.target.agent.as_str().len()
+                + l.assignment
+                    .purpose
+                    .as_ref()
+                    .map_or(0, |p| p.as_str().len())
+                + match &l.authority {
+                    PeerLaneAuthority::Workers { remote_main } => remote_main.agent.as_str().len(),
+                    _ => 0,
+                }
                 + vec_growth(&projection.membership.peer_lanes, 1)
         }
         Event::SessionPeerConsentChanged(c) if c.decision != PeerDecision::Revoke => {
@@ -2005,6 +2014,7 @@ fn managed_session_append_charge(
                 + c.session_id.as_str().len()
                 + a.issuer.agent.as_str().len()
                 + a.target.agent.as_str().len()
+                + a.purpose.as_ref().map_or(0, |p| p.as_str().len())
                 + vec_growth(&projection.membership.channel_routes, 1)
         }
 

@@ -16,6 +16,12 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether exact workers can communicate using just reciprocal local
+    /// assignments.
+    pub const fn supports_worker_routes(self) -> bool {
+        self.major == 29 && self.minor >= 22
+    }
+
     /// Whether a subscriber understands pull-only worker assignment receipts.
     pub const fn supports_route_notices(self) -> bool {
         self.major == 29 && self.minor >= 21

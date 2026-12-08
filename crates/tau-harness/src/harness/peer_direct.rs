@@ -1,5 +1,6 @@
-//! One-shot delivery to an existing main. The recipient's probe observation
-//! pins an eligible landing; only a body-bound callback authorizes a receive.
+//! Direct delivery between existing mains or reciprocal worker assignments. The
+//! recipient's probe observation pins an eligible landing; only a body-bound
+//! callback authorizes a receive.
 
 use tau_proto::peer_consent::PeerEndpoint;
 pub(super) use tau_proto::peer_lane::DirectPeerPin as DirectLanding;
@@ -20,6 +21,20 @@ pub(crate) enum Submission {
 }
 
 impl Submission {
+    /// Only an authenticated pin containing two worker assignments replaces
+    /// per-message review. It never installs a lasting review permission.
+    pub(super) fn is_worker_pair(&self) -> bool {
+        match self {
+            Self::Direct(p) => p.worker.is_some(),
+            Self::Connected(p) => {
+                p.delegation.is_some()
+                    && p.selected.assignment.is_some()
+                    && p.actor != p.origin.local.owner.main
+                    && p.selected.target != p.destination.local.owner.main
+            }
+        }
+    }
+
     pub(super) fn selected(&self) -> &PeerLaneSelection {
         match self {
             Self::Connected(pin) => &pin.selected,
@@ -53,7 +68,10 @@ impl Harness {
                 .peer_intents()
                 .iter()
                 .any(|c| c.local.peer.session == *peer)
-            && !self.peer_lanes().iter().any(|l| l.peer == *peer)
+            && !self
+                .peer_lanes()
+                .iter()
+                .any(|l| l.peer == *peer && l.authority.connection().is_some())
     }
     pub(super) fn accepts_submission(
         &self,
@@ -79,6 +97,7 @@ impl Harness {
             return None;
         }
         Some(DirectLanding {
+            worker: None,
             origin: origin.clone(),
             destination: PeerEndpoint {
                 session: self.session_runtime.current_session_id.clone(),
@@ -102,14 +121,31 @@ impl Harness {
         pin: &DirectLanding,
         request: &ExternalAgentMessageRequest,
     ) -> bool {
-        request.recipient == ExternalAgentMessageRecipient::BareEntrypoint
-            && request.sender_id == pin.origin.main.agent
+        let participants = if let Some(worker) = &pin.worker {
+            request.recipient
+                == ExternalAgentMessageRecipient::Exact(pin.selected.target.agent.clone())
+                && request.sender_id == worker.target.agent
+                && worker.assignment.is_some()
+        } else {
+            request.recipient == ExternalAgentMessageRecipient::BareEntrypoint
+                && request.sender_id == pin.origin.main.agent
+        };
+        participants
             && request.sender_session_id == pin.origin.session
             && request.recipient_session_id == pin.destination.session
             && self.direct_still_live(pin)
     }
 
     pub(super) fn direct_still_live(&self, pin: &DirectLanding) -> bool {
-        self.direct_landing(&pin.origin).as_ref() == Some(pin)
+        if let Some(worker) = &pin.worker {
+            self.session_runtime.current_session_id == pin.destination.session
+                && self
+                    .main_agent_id()
+                    .and_then(|id| self.live_consent_owner(id))
+                    .is_some_and(|o| o.member == pin.destination.main)
+                && self.worker_landing(&pin.origin, &worker.target).as_ref() == Some(&pin.selected)
+        } else {
+            self.direct_landing(&pin.origin).as_ref() == Some(pin)
+        }
     }
 }

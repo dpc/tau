@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.22 adds exact-worker discovery, plus worker-to-worker submission
+and callbacks, to the direct peer transport. Both endpoints check protocol
+support before sending any worker select, submission, or callback. The harness
+still reads existing connection-backed lane policy. Subscribers on older
+revisions skip the new independent worker lane facts.
+
 Protocol 29.21 requires a purpose for each new route assignment and adds a
 pull-only receipt for the worker tied to the assignment's generation. The
 harness can still read older assignments with no recorded purpose and owes no

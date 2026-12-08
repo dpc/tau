@@ -55,20 +55,24 @@ decision, not a live socket, remote consent, or a previous send.
 
 Ordinary peer messages require protocol 29.18 on both sides. Once connected,
 A's main can send to `&B`. B selects its main by default, or the local recipient
-B's main assigned to A's authenticated sending session and agent. For example,
-on A's main:
+B's main assigned to A's authenticated sending session and agent.
+
+Two workers can communicate without connecting their sessions. Both peers must
+support protocol 29.22. On A's main:
 
 ```json
 {"operation":"assign","source":"&B/@bob","target":"alice","purpose":"Discuss the build failure with Bob"}
 ```
 
-This `route` call delegates A's capability on the B/bob lane to local worker
-alice. B's main controls B's routes and can assign `&A/@alice` to bob. Alice
-can then send to `&B/@bob`, which requires B's own selection to match bob.
-Each worker needs the `message` tool. The two sessions apply their worker
-review gates independently of each other and of connection consent. If a
-delegate is missing or has been replaced, delivery fails. Use `route list`
-to see assignments and the exact generation to clear one.
+This `route` call delegates A's capability on the B/bob lane to its local worker
+Alice. On B's main, assign `&A/@alice` to `bob`. The mains can assign the routes
+in either order. Once both routes are live, Alice can send to `&B/@bob` and Bob
+can send to `&A/@alice` without `session_connect` or per-message review. Each
+sending worker and its main need the `message` tool.
+
+The routes authorize only this exact pair. Delivery fails if the receiver's
+selection does not match or a delegate is missing or has been replaced. Use
+`route list` to see assignments and find the exact generation to clear one.
 
 Upgrade both peers before connecting. Raw ordinary sends, including alternate address spellings, cannot bypass consent. Connection control, route selection, and replay do not send a body or start an agent. Local messages, watches, and final-response CLI addresses retain their own authority.
 

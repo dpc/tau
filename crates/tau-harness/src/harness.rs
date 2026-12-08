@@ -1741,6 +1741,7 @@ mod passive_context;
 mod peer_consent_control;
 mod peer_consent_io;
 mod peer_direct;
+mod worker_route;
 pub(crate) use peer_direct::Submission;
 mod peer_lane_probe;
 mod peer_lane_selection;
@@ -3755,10 +3756,14 @@ impl Harness {
                         .is_some_and(|v| {
                             v.supports_peer_consent()
                                 && (probe.lane.is_none() || v.supports_connected_messages())
+                                && (probe.worker.is_none()
+                                    || (v.supports_worker_routes()
+                                        && probe.has_consistent_selectors()))
                         })
                 {
                     let mut snapshot = self.peer_consent_snapshot(&probe);
                     if probe.lane.is_none()
+                        && probe.worker.is_none()
                         && self
                             .peer_messaging
                             .external_message_peer_versions

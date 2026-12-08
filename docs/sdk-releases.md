@@ -1,5 +1,11 @@
 # Extension SDK releases
 
+Protocol 29.22 adds support for independent routes to exact workers in this
+source SDK.
+Set `worker: None` on ordinary `PeerConsentProbe` and `DirectPeerPin` literals.
+Peer lane assignment records distinguish connection-backed authority from
+independent exact-worker routes.
+
 Protocol 29.21 requires a purpose for each new route assignment and adds a
 pull-only receipt for the worker. An older assignment with no recorded purpose
 remains valid: `RouteAssignment::purpose` is `None`, and no receipt is required

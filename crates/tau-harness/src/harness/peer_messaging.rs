@@ -230,6 +230,7 @@ impl Harness {
         probe: &tau_proto::peer_consent::PeerConsentProbe,
     ) -> tau_proto::peer_consent::PeerConsentSnapshot {
         use tau_proto::peer_consent::{PeerConsentSnapshot, PeerEndpoint};
+        use tau_proto::peer_lane::PeerLaneOperation;
         let endpoint = self
             .main_agent_id()
             .and_then(|main| self.live_consent_owner(main))
@@ -252,7 +253,20 @@ impl Harness {
             consent,
             member: None,
             selection: None,
+            worker_selection: None,
         };
+        if let Some(op) = &probe.worker
+            && snapshot.endpoint.is_some()
+        {
+            match op {
+                PeerLaneOperation::Member(id) => {
+                    snapshot.member = self.peer_member(id).map(|(m, _)| m)
+                }
+                PeerLaneOperation::Select(actor) => {
+                    snapshot.worker_selection = self.worker_landing(&probe.counterparty, actor);
+                }
+            }
+        }
         if let Some(query) = &probe.lane {
             self.answer_lane_query(&mut snapshot, query);
         }

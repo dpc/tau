@@ -28,6 +28,7 @@ pub(crate) type ObservedPeer = Result<(PeerConsentSnapshot, AdmittedSocket), &'s
 #[derive(Eq, PartialEq)]
 enum Author {
     Main(PeerEndpoint, u64),
+    Workers(Box<super::worker_route::WorkerAuthor>, Option<PeerSender>),
     Connected(PeerSender),
 }
 
@@ -39,9 +40,10 @@ impl Author {
     ) -> Result<super::Submission, &'static str> {
         let target = snapshot
             .selection
-            .ok_or("peer connection or sender lane is inactive")?;
+            .ok_or("peer connection or sender lane is inactive");
         match self {
             Self::Main(origin, _) => {
+                let target = target?;
                 let destination = snapshot.endpoint.ok_or("peer main unavailable")?;
                 if snapshot.consent.is_some()
                     || target.target != destination.main
@@ -51,16 +53,28 @@ impl Author {
                 }
                 Ok(super::Submission::Direct(
                     super::peer_direct::DirectLanding {
+                        worker: None,
                         origin: origin.clone(),
                         destination,
                         selected: target,
                     },
                 ))
             }
-            Self::Connected(sender) => {
+            Self::Workers(w, _) if snapshot.worker_selection.is_some() => w
+                .pin(
+                    snapshot.endpoint,
+                    snapshot.worker_selection.expect("checked selection"),
+                )
+                .map(super::Submission::Direct)
+                .ok_or("reciprocal worker route unavailable"),
+            Self::Workers(_, None) => Err("reciprocal worker route unavailable"),
+            Self::Workers(_, Some(sender)) | Self::Connected(sender) => {
                 let grant = snapshot.consent.ok_or("peer consent required")?;
+                if snapshot.endpoint.as_ref() != Some(&grant.local.owner) {
+                    return Err("peer owner changed");
+                }
                 sender
-                    .pin(grant, target, recipient)
+                    .pin(grant, target?, recipient)
                     .map(super::Submission::Connected)
                     .ok_or("remote policy did not authorize the selected lane")
             }
@@ -92,11 +106,21 @@ pub(super) struct Selection {
 
 impl Harness {
     fn peer_author(&self, request: &ExternalAgentMessageRequest, retained: bool) -> Option<Author> {
-        if let Some(sender) = self.peer_sender(
+        let connected = self.peer_sender(
             &request.sender_id,
             &request.recipient_session_id,
             &request.recipient,
-        ) {
+        );
+        if !retained
+            && let Some(w) = self.worker_author(
+                &request.sender_id,
+                &request.recipient_session_id,
+                &request.recipient,
+            )
+        {
+            return Some(Author::Workers(Box::new(w), connected));
+        }
+        if let Some(sender) = connected {
             return Some(Author::Connected(sender));
         }
         if retained || request.recipient != Recipient::BareEntrypoint {
@@ -139,7 +163,8 @@ impl Harness {
             .push(Arc::downgrade(&canceled));
         let (counterparty, lane) = match &sender {
             Author::Main(endpoint, _) => (endpoint.clone(), None),
-            Author::Connected(s) => (
+            Author::Workers(w, None) => (w.origin.clone(), None),
+            Author::Workers(_, Some(s)) | Author::Connected(s) => (
                 s.grant.local.owner.clone(),
                 Some(Box::new(PeerLaneQuery {
                     grant: s.grant.clone(),
@@ -148,6 +173,10 @@ impl Harness {
             ),
         };
         let probe = PeerConsentProbe {
+            worker: match &sender {
+                Author::Workers(w, _) => Some(PeerLaneOperation::Select(w.worker.target.clone())),
+                _ => None,
+            },
             request: id,
             counterparty,
             lane,
@@ -229,6 +258,7 @@ impl Harness {
         let r = &s.request;
         if let super::Submission::Connected(ref connected) = pin
             && s.release.is_none()
+            && !pin.is_worker_pair()
             && self
                 .config
                 .accepted_harness_settings
@@ -269,6 +299,7 @@ impl Harness {
                 pin: Some(Box::new(super::peer_messaging::ActivePeerSend {
                     sender_incarnation: match &s.sender {
                         Author::Main(_, load) => *load,
+                        Author::Workers(w, _) => w.worker.incarnation,
                         Author::Connected(sender) => sender.incarnation,
                     },
                     selection: pin.clone(),

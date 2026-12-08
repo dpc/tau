@@ -3,7 +3,7 @@
 
 use tau_proto::channel_route::RouteMember;
 use tau_proto::peer_consent::PeerConsent;
-use tau_proto::peer_lane::{PeerLane, PeerLaneSelection, PeerMessagePin};
+use tau_proto::peer_lane::{PeerLane, PeerLaneAuthority, PeerLaneSelection, PeerMessagePin};
 use tau_proto::{AgentId, ExternalAgentMessageRecipient as Recipient, ObservationId, SessionId};
 
 use super::Harness;
@@ -23,7 +23,7 @@ pub(super) struct PeerSender {
     /// Empty only for a canonical main. A worker freezes the exact scopes
     /// permitted by its local main before asking the peer which recipient it
     /// selected.
-    scopes: Vec<(RouteMember, ObservationId, ObservationId)>,
+    scopes: Vec<(RouteMember, Option<ObservationId>, ObservationId)>,
 }
 
 impl Harness {
@@ -93,8 +93,19 @@ impl Harness {
             None => (&local.local.owner.main, None),
             Some(lane)
                 if lane.source == *actor
-                    && lane.local_grant == local.local.generation
-                    && lane.remote_grant == remote.local.generation
+                    && match &lane.authority {
+                        PeerLaneAuthority::Connected {
+                            local_grant,
+                            remote_grant,
+                        } => {
+                            (*local_grant, *remote_grant)
+                                == (local.local.generation, remote.local.generation)
+                        }
+                        PeerLaneAuthority::Workers { remote_main } => {
+                            *remote_main == remote.local.owner.main
+                                && self.exposes_peer_message(&local.local.owner.main.agent)
+                        }
+                    }
                     && lane.assignment.issuer == local.local.owner.main =>
             {
                 (&lane.assignment.target, Some(lane.assignment.generation))
@@ -150,12 +161,20 @@ impl Harness {
                 &l.peer == remote
                     && l.assignment.target == actor
                     && l.assignment.issuer == grant.local.owner.main
-                    && l.local_grant == grant.local.generation
+                    && match &l.authority {
+                        PeerLaneAuthority::Connected { local_grant, .. } => {
+                            *local_grant == grant.local.generation
+                        }
+                        PeerLaneAuthority::Workers { remote_main } => {
+                            *remote_main == grant.local.peer.main
+                                && matches!(constraint, Recipient::Exact(_))
+                        }
+                    }
                     && !matches!(constraint, Recipient::Exact(id) if id != &l.source.agent)
             }) {
                 scopes.push((
                     lane.source.clone(),
-                    lane.remote_grant,
+                    lane.authority.connection().map(|(_, remote)| remote),
                     lane.assignment.generation,
                 ));
             }
@@ -188,7 +207,11 @@ impl Harness {
             && self.select_peer_lane(&pin.origin, &pin.actor).as_ref() == Some(&pin.selected)
             && match constraint {
                 Recipient::Exact(id) => id == &pin.selected.target.agent,
-                Recipient::BareEntrypoint => true,
+                Recipient::BareEntrypoint => !self.peer_lanes().iter().any(|lane| {
+                    lane.peer == *from
+                        && lane.source == pin.actor
+                        && matches!(lane.authority, PeerLaneAuthority::Workers { .. })
+                }),
             }
     }
 }
@@ -211,7 +234,7 @@ impl PeerSender {
             None
         } else {
             let (_, _, generation) = self.scopes.iter().find(|(source, grant, _)| {
-                source == &selected.target && *grant == remote.local.generation
+                source == &selected.target && grant.is_none_or(|id| id == remote.local.generation)
             })?;
             Some(*generation)
         };

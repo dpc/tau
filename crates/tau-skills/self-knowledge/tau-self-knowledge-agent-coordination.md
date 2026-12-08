@@ -33,14 +33,17 @@ survive shutdown/unload; rewatch after reload.
 - On protocol 29.20, send from A's main to `&B` to reach B's loaded main if
   both sessions' configured policies allow the send and no connection policy
   exists between them. This saves no connection consent.
-- For worker lanes or older peers, use
+- For session-wide consent, use
   `session_connect {"operation":"offer","peer":"&B"}` on A and
   `session_connect {"operation":"accept","peer":"&A"}` on B.
 - On an explicit connection, B chooses a local recipient for `&B` based on
   your authenticated session and agent. It defaults to B's loaded main, and the choice must be
   within your local capability. Use `&B/@bob` to require that B's choice match
   bob. The `&` and `@` are independently optional in this form.
-- On A, `route {"operation":"assign","source":"&B/@bob","target":"alice","purpose":"Discuss the build failure with Bob"}` delegates the main's capability on the B/bob lane to A/alice. B's main chooses B's recipient. Each session's worker review remains independent.
+- On A, `route {"operation":"assign","source":"&B/@bob","target":"alice","purpose":"Discuss the build failure with Bob"}` delegates A's main's capability on the B/bob lane to Alice.
+  With protocol 29.22 on both sides, B's main can assign `&A/@alice` to `bob`
+  before or after A's assignment. While both routes are live, Alice and Bob can
+  message each other without `session_connect` or per-message release.
   Supply a `purpose` for every assignment. The worker receives the source and
   purpose in a pull-only notice. If delivery fails, use `route notify` with the
   assignment generation to retry only the notice.

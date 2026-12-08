@@ -41,7 +41,7 @@ pub(super) fn observe(
 
 fn exchange(
     target: &SessionId,
-    probe: PeerConsentProbe,
+    mut probe: PeerConsentProbe,
     policy: &tau_config::inter_session_policy::InterSessionPolicy,
     canceled: &Arc<AtomicBool>,
     is_send: bool,
@@ -83,13 +83,19 @@ fn exchange(
     .map_err(|_| "peer unavailable")?;
     let revision = await_exact_session_acceptance(&mut peer, target, deadline, canceled)
         .map_err(|_| "peer admission failed")?;
+    if is_send && probe.lane.is_some() && !revision.is_some_and(|v| v.supports_worker_routes()) {
+        probe.worker = None;
+    }
     if !revision.is_some_and(|v| {
-        v.supports_peer_consent() && (probe.lane.is_none() || v.supports_connected_messages())
+        v.supports_peer_consent()
+            && (probe.lane.is_none() || v.supports_connected_messages())
+            && (probe.worker.is_none() || v.supports_worker_routes())
     }) {
         return Err("peer does not support connected lanes");
     }
     if is_send
         && probe.lane.is_none()
+        && probe.worker.is_none()
         && !revision.is_some_and(|v| v.supports_direct_peer_messages())
     {
         return Err("peer requires explicit session_connect before messaging");

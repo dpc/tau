@@ -1,6 +1,6 @@
 //! Stable, bounded receiver-owned rules over one authenticated remote sender.
 
-use tau_proto::peer_lane::{PeerLane, SessionPeerLaneChanged};
+use tau_proto::peer_lane::{PeerLane, PeerLaneAuthority, SessionPeerLaneChanged};
 
 use super::{SessionMembership, SessionStoreError};
 
@@ -26,11 +26,21 @@ impl SessionMembership {
             .find(|c| c.local.peer.session == lane.peer);
         let valid = match change {
             SessionPeerLaneChanged::Assign(_) => {
-                grant.is_some_and(|c| {
-                    c.local.generation == lane.local_grant
-                        && c.local.owner.main == lane.assignment.issuer
-                        && c.accepted.is_none_or(|id| id == lane.remote_grant)
-                }) && self.main_agent_id.as_ref() == Some(&lane.assignment.issuer.agent)
+                let valid_authority = match &lane.authority {
+                    PeerLaneAuthority::Connected {
+                        local_grant,
+                        remote_grant,
+                    } => grant.is_some_and(|c| {
+                        c.local.generation == *local_grant
+                            && c.local.owner.main == lane.assignment.issuer
+                            && c.accepted.is_none_or(|id| id == *remote_grant)
+                    }),
+                    PeerLaneAuthority::Workers { remote_main } => {
+                        remote_main.agent != lane.source.agent
+                    }
+                };
+                valid_authority
+                    && self.main_agent_id.as_ref() == Some(&lane.assignment.issuer.agent)
                     && lane.assignment.target.agent != lane.assignment.issuer.agent
                     && (old.is_some() || self.peer_lanes.len() < 256)
             }

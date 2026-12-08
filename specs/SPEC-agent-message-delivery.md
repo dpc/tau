@@ -41,10 +41,13 @@ An authenticated exact-worker message may commit as a pending review in the
 session main's journal. `peer_review` identifies the intended worker; the actual
 recipient remains main. The sender projection and RPC result identify both and
 must describe acceptance for review, not worker delivery or promised approval.
-Both sessions must have current matching consent. The sending session applies
-its own worker review gate after content-free selection and before submitting
-the body. A new outbound hold records the original sender and the target
-identities selected by the receiving session. To release an outbound hold,
+Live reciprocal assignments authorize communication between the exact sender
+and recipient without per-message review. That authority covers communication
+only. Other connected sends require current matching session consent. For
+those sends, the sending session applies its own worker review gate after
+content-free selection and before submitting the body. A new outbound hold
+records the original sender and the target identities selected by the receiving
+session. To release an outbound hold,
 the sender needs a current connection and authority to reach those same
 participants. Release of already accepted inbound content is local. For an
 outbound hold, the sender tool reports accepted-for-review with

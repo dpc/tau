@@ -2,7 +2,7 @@
 //! changing the other side's recipient.
 
 use tau_proto::channel_route::{RouteAssignment, RoutePurpose};
-use tau_proto::peer_lane::PeerLane;
+use tau_proto::peer_lane::{PeerLane, PeerLaneAuthority};
 
 use super::*;
 use crate::harness::channel_route::Forwarding;
@@ -90,27 +90,31 @@ impl Harness {
         p: &Controller,
         local: Option<&PeerConsent>,
         remote: Option<&PeerConsent>,
+        remote_main: RouteMember,
         member: Option<RouteMember>,
         source: AgentId,
         target: RouteMember,
         load: u64,
         purpose: RoutePurpose,
     ) -> Result<LookupOutcome, &'static str> {
-        let (local, remote) = local
-            .zip(remote)
-            .filter(|(l, r)| l.matches_remote(r))
-            .ok_or("bilateral peer consent required")?;
         let source = member
             .filter(|m| m.agent == source)
             .ok_or("exact remote sender unavailable")?;
+        let authority = match local.zip(remote).filter(|(l, r)| l.matches_remote(r)) {
+            _ if source != remote_main => PeerLaneAuthority::Workers { remote_main },
+            Some((l, r)) => PeerLaneAuthority::Connected {
+                local_grant: l.local.generation,
+                remote_grant: r.local.generation,
+            },
+            None => return Err("assigning a remote main requires bilateral peer consent"),
+        };
         if self.peer_member(&target.agent) != Some((target.clone(), load)) {
             return Err("worker changed");
         }
         let lane = PeerLane {
-            session: local.local.owner.session.clone(),
+            session: self.session_runtime.current_session_id.clone(),
             peer: p.peer.clone(),
-            local_grant: local.local.generation,
-            remote_grant: remote.local.generation,
+            authority,
             source,
             assignment: RouteAssignment {
                 purpose: Some(purpose),
@@ -147,11 +151,12 @@ impl Harness {
             && match change {
                 SessionPeerLaneChanged::Clear(l) => self.peer_lanes().contains(l),
                 SessionPeerLaneChanged::Assign(l) => {
-                    self.current_peer_consent(&p.peer)
-                        .is_some_and(|c| c.local.generation == l.local_grant)
-                        && self
-                            .peer_member(&l.assignment.target.agent)
-                            .is_some_and(|(m, i)| m == l.assignment.target && Some(i) == *load)
+                    l.authority.connection().is_none_or(|(id, _)| {
+                        self.current_peer_consent(&p.peer)
+                            .is_some_and(|c| c.local.generation == id)
+                    }) && self
+                        .peer_member(&l.assignment.target.agent)
+                        .is_some_and(|(m, i)| m == l.assignment.target && Some(i) == *load)
                 }
             }
     }

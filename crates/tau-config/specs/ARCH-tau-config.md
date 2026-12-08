@@ -279,11 +279,12 @@ array replacement:
   aliases remain startup-only.
 - Role-only `main_priority` merging, selection, diagnostics, session identity, and lazy demand follow
   [SPEC-session-main-agent](../../../specs/SPEC-session-main-agent.md).
-- `inter_session.review_direct_messages` is a startup session policy, defaulting
-  to true. False skips only this session's worker review. Both sessions must
-  still consent to the connection, and the receiving session selects its
-  recipient. The removed `inter_session.receiver` and `agents.default_role` fields
-  fail ordinary unknown-field validation.
+- `inter_session.review_direct_messages` is a startup session policy and
+  defaults to `true`. Set it to `false` to skip only this session's worker review.
+  Live reciprocal worker routes authorize communication for that exact pair.
+  Other connected sends still require bilateral session consent. The receiving
+  session selects its recipient. The removed `inter_session.receiver` and
+  `agents.default_role` fields fail ordinary unknown-field validation.
 - `visible` is ordinary inherited role metadata. Effective `false` suppresses
   only the built-in available-sub-task-role prompt catalog; it neither removes a
   role nor changes its authorization, diagnostics, UI lists, or other role

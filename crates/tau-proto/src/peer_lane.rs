@@ -17,7 +17,8 @@ pub struct ConnectedPeerRequest<T> {
     pub request: T,
 }
 
-/// One direct main-to-main operation on an admitted exact-session socket.
+/// One direct main or exact worker operation on an admitted exact-session
+/// socket.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DirectPeerRequest<T> {
     /// Live receiver selection bound to the body and the reciprocal callback.
@@ -29,10 +30,14 @@ pub struct DirectPeerRequest<T> {
 /// Both canonical creation identities and the current destination load.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DirectPeerPin {
-    /// Main requesting delivery through its live message tool.
+    /// Main owning the sender’s local messaging authority.
     pub origin: crate::peer_consent::PeerEndpoint,
     /// Main owning the receiver policy.
     pub destination: crate::peer_consent::PeerEndpoint,
+    /// Exact worker and local assignment at origin for an independent pair.
+    /// Absent for stateless main contact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<PeerLaneSelection>,
     /// Independently observed receiver load and process binding.
     pub selected: PeerLaneSelection,
 }
@@ -46,14 +51,46 @@ pub struct PeerLane {
     pub session: SessionId,
     /// Session whose authenticated sender selects this lane.
     pub peer: SessionId,
-    /// Local main's affirmative intent generation.
-    pub local_grant: ObservationId,
-    /// Independent remote intent generation verified at assignment.
-    pub remote_grant: ObservationId,
+    /// A connected source or one independently authorized worker pair.
+    #[serde(flatten)]
+    pub authority: PeerLaneAuthority,
     /// Exact remote actor bound by peer authentication.
     pub source: RouteMember,
     /// Local owner, delegate and generation.
     pub assignment: RouteAssignment,
+}
+
+/// Source of authority for this one receiving assignment.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum PeerLaneAuthority {
+    /// A lane on a pre-existing bilateral session connection.
+    Connected {
+        /// Grant of the local canonical main.
+        local_grant: ObservationId,
+        /// Reciprocating grant of the remote main.
+        remote_grant: ObservationId,
+    },
+    /// Independent local route for one exact remote worker. Both mains and
+    /// both workers must still match the reciprocal route at send time.
+    Workers {
+        /// Remote canonical main observed when the route was assigned.
+        remote_main: RouteMember,
+    },
+}
+
+impl PeerLaneAuthority {
+    /// Existing connection controls can exercise only lanes issued on that
+    /// connection.
+    pub fn connection(&self) -> Option<(ObservationId, ObservationId)> {
+        match self {
+            Self::Connected {
+                local_grant,
+                remote_grant,
+            } => Some((*local_grant, *remote_grant)),
+            _ => None,
+        }
+    }
 }
 
 /// Change at most one exact source lane; clear names its previous assignment

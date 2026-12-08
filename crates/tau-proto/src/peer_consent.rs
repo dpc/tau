@@ -83,9 +83,28 @@ pub struct PeerConsentProbe {
     pub request: ObservationId,
     /// Only return a local grant that names this exact counterparty.
     pub counterparty: PeerEndpoint,
+    /// One exact member lookup or scoped worker selection, independent of
+    /// session consent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<crate::peer_lane::PeerLaneOperation>,
     /// Opt-in 29.18 member lookup or receiver-owned selection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane: Option<Box<crate::peer_lane::PeerLaneQuery>>,
+}
+
+impl PeerConsentProbe {
+    /// A sender may ask for both forms of proof only for the same exact
+    /// worker and owner. The receiver evaluates the grants independently.
+    pub fn has_consistent_selectors(&self) -> bool {
+        use crate::peer_lane::PeerLaneOperation::Select;
+        match (&self.lane, &self.worker) {
+            (Some(lane), Some(worker)) => {
+                lane.grant.local.owner == self.counterparty
+                    && matches!((&lane.operation, worker), (Select(a), Select(b)) if a == b)
+            }
+            _ => true,
+        }
+    }
 }
 
 /// Current affirmative intent of the probed session, if any. A missing
@@ -104,4 +123,7 @@ pub struct PeerConsentSnapshot {
     /// Independent recipient selection under the live negotiated grants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<crate::peer_lane::PeerLaneSelection>,
+    /// Landing selected by an independently assigned worker route.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_selection: Option<crate::peer_lane::PeerLaneSelection>,
 }

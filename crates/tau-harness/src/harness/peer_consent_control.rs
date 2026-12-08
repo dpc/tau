@@ -211,15 +211,21 @@ impl Harness {
             session: self.session_runtime.current_session_id.clone(),
             main: pending.owner.member.clone(),
         };
-        let lane = match &operation {
-            Operation::Assign(source, ..) => Some(Box::new(PeerLaneQuery {
-                grant: self
-                    .current_peer_consent(&peer)
-                    .ok_or("peer consent required")?
-                    .clone(),
-                operation: PeerLaneOperation::Member(source.clone()),
-            })),
-            _ => None,
+        let (lane, worker) = match &operation {
+            Operation::Assign(source, ..) => {
+                let lookup = PeerLaneOperation::Member(source.clone());
+                match self.current_peer_consent(&peer) {
+                    Some(grant) if &grant.local.peer.main.agent == source => (
+                        Some(Box::new(PeerLaneQuery {
+                            grant: grant.clone(),
+                            operation: lookup,
+                        })),
+                        None,
+                    ),
+                    _ => (None, Some(lookup)),
+                }
+            }
+            _ => (None, None),
         };
         let request = tau_proto::ObservationId::random();
         let permit = PeerIoPermit::outbound().ok_or("peer I/O busy")?;
@@ -233,6 +239,7 @@ impl Harness {
             let result = super::peer_consent_io::query(
                 &peer,
                 PeerConsentProbe {
+                    worker,
                     request,
                     counterparty: local,
                     lane,
@@ -308,6 +315,7 @@ impl Harness {
                 p,
                 previous,
                 remote_consent.as_ref(),
+                remote.main,
                 snapshot.member,
                 source,
                 target,

@@ -2800,7 +2800,10 @@ impl Harness {
             .peer_messaging
             .external_message_peer_versions
             .get(client)
-            .is_some_and(|v| v.supports_direct_peer_messages())
+            .is_some_and(|v| {
+                v.supports_direct_peer_messages()
+                    && (direct.pin.worker.is_none() || v.supports_worker_routes())
+            })
             && self
                 .peer_messaging
                 .pending_external_message_auth
@@ -2819,11 +2822,23 @@ impl Harness {
                             .get(&attempt.call)
                             == Some(&attempt.conversation)
                         && direct.pin == *pin
-                        && self
-                            .direct_author(&request.sender_id, &request.recipient_session_id)
-                            .is_some_and(|(origin, load)| {
-                                origin == pin.origin && load == attempt.sender_incarnation
+                        && if pin.worker.is_some() {
+                            self.worker_author(
+                                &request.sender_id,
+                                &request.recipient_session_id,
+                                &request.recipient,
+                            )
+                            .and_then(|w| {
+                                w.pin(Some(pin.destination.clone()), pin.selected.clone())
                             })
+                            .as_ref()
+                                == Some(pin)
+                        } else {
+                            self.direct_author(&request.sender_id, &request.recipient_session_id)
+                                .is_some_and(|(origin, load)| {
+                                    origin == pin.origin && load == attempt.sender_incarnation
+                                })
+                        }
                 });
         let authorized = live
             && self
@@ -2931,7 +2946,10 @@ impl Harness {
                 .external_message_peer_versions
                 .get(&client_id)
                 .is_some_and(|v| match pin {
-                    super::Submission::Direct(_) => v.supports_direct_peer_messages(),
+                    super::Submission::Direct(ref p) => {
+                        v.supports_direct_peer_messages()
+                            && (p.worker.is_none() || v.supports_worker_routes())
+                    }
                     super::Submission::Connected(_) => v.supports_connected_messages(),
                 })
             || !self.accepts_submission(&pin, &request)
@@ -3121,7 +3139,14 @@ impl Harness {
             request.sender_notice.as_ref(),
             recipient_notice.as_ref(),
         );
-        let review_recipient = self.peer_review_recipient(&request);
+        let review_recipient = if pin
+            .as_deref()
+            .is_some_and(super::Submission::is_worker_pair)
+        {
+            None
+        } else {
+            self.peer_review_recipient(&request)
+        };
         if review_recipient.is_some()
             && !self
                 .peer_messaging
@@ -4318,7 +4343,10 @@ fn authenticate_external_agent_message_sender(
             }),
         ),
         super::Submission::Direct(pin) => {
-            if !revision.is_some_and(|v| v.supports_direct_peer_messages()) {
+            if !revision.is_some_and(|v| {
+                v.supports_direct_peer_messages()
+                    && (pin.worker.is_none() || v.supports_worker_routes())
+            }) {
                 return Err("peer does not support direct messages".into());
             }
             tau_proto::HarnessInputMessage::DirectPeerAuth(Box::new(
