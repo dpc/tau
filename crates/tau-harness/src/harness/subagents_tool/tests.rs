@@ -351,16 +351,6 @@ fn runtime_lookup_admission_is_non_queued_and_recovers() {
 }
 
 #[test]
-fn message_tool_schema_requires_recipient_and_message() {
-    let spec = message_tool_spec();
-    let parameters = spec.parameters.expect("parameters");
-    assert_eq!(
-        parameters["required"],
-        serde_json::json!(["recipient_id", "message"])
-    );
-}
-
-#[test]
 fn message_args_require_non_empty_recipient_and_message() {
     let ok = CborValue::Map(vec![
         (
@@ -382,7 +372,7 @@ fn message_args_require_non_empty_recipient_and_message() {
     )]);
     assert_eq!(
         parse_message_args(&missing),
-        Err("`message` is required".to_owned())
+        Err("text or attachments required".to_owned())
     );
 
     let empty = CborValue::Map(vec![

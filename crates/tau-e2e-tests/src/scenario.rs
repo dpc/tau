@@ -302,6 +302,10 @@ pub enum ScenarioActionV2 {
         call_id: ToolCallId,
         /// Exact body delivered to the worker.
         message: String,
+        /// Send the expected canonical blob autolink as an attachment-only
+        /// call.
+        #[serde(default)]
+        reference_only: bool,
     },
     /// Accept the sender's correlated compact message-tool result.
     MessageSenderResult {

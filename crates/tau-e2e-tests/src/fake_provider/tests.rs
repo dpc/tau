@@ -2832,6 +2832,7 @@ fn v2_provider_context_placement_accepts_only_two_cross_bound_shapes() {
         actions: vec![
             ScenarioActionV2::MessageCall {
                 user_text: "typed call".to_owned(),
+                reference_only: false,
                 call_id: "typed-id".into(),
                 message: "typed body".to_owned(),
             },

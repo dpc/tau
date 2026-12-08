@@ -427,6 +427,7 @@ fn run_gated_live_provider_context_placement(
                     actions: vec![
                         ScenarioActionV2::MessageCall {
                             user_text: "send while target response is held".to_owned(),
+                            reference_only: false,
                             call_id: call_id.clone(),
                             message: TYPED.to_owned(),
                         },
@@ -678,7 +679,7 @@ fn run_gated_live_provider_context_placement(
 fn production_message_tool_delivers_one_canonical_inbound_wrapper()
 -> Result<(), Box<dyn std::error::Error>> {
     let session_id = SessionId::parse(SESSION).expect("known-safe session id");
-    let body = "complete the isolated message instruction";
+    let body = "<tau-blob:0123456789abcdef01234567>";
     let fixture = DeterministicFixture::new_session_message(
         "production_message_tool_delivers_one_canonical_inbound_wrapper",
         &ScenarioV2::new(
@@ -689,6 +690,7 @@ fn production_message_tool_delivers_one_canonical_inbound_wrapper()
                     actions: vec![
                         ScenarioActionV2::MessageCall {
                             user_text: "send the worker its isolated instruction".to_owned(),
+                            reference_only: true,
                             call_id: "message-call".into(),
                             message: body.to_owned(),
                         },
@@ -904,6 +906,7 @@ fn crash_with_deferred_typed_receipt_recovers_owner_and_dispatches_once()
                     actions: vec![
                         ScenarioActionV2::MessageCall {
                             user_text: "send before target crash".to_owned(),
+                            reference_only: false,
                             call_id: "crash-message-call".into(),
                             message: BODY.to_owned(),
                         },

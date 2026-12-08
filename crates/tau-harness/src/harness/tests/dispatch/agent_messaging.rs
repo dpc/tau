@@ -23,6 +23,7 @@ fn message_schema_rejection_preserves_recipient_display() {
         fields.retain(|(key, _)| {
             expected.is_some() && matches!(key, CborValue::Text(name) if name == "recipient_id")
         });
+        fields.push((CborValue::Text("message".into()), CborValue::Bool(false)));
         h.execute_agent_tool_call(&cid, &call)
             .expect("reject invalid tool call");
 

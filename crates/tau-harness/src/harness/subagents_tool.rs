@@ -4719,7 +4719,8 @@ fn message_tool_spec() -> tau_proto::ToolSpec {
     let mut spec = test_tool_spec(MESSAGE_TOOL_NAME, Some(tau_proto::BackgroundSupport::Never));
     spec.parameters = Some(serde_json::json!({
         "type":"object",
-        "required":["recipient_id","message"]
+        "properties":{"message":{"type":"string"}},
+        "required":["recipient_id"]
     }));
     spec
 }
@@ -4751,46 +4752,7 @@ fn test_tool_spec(
 }
 
 #[cfg(test)]
-#[derive(Debug, PartialEq)]
-struct MessageArgs {
-    recipient_id: String,
-    message: String,
-}
-
-#[cfg(test)]
-fn parse_message_args(arguments: &CborValue) -> Result<MessageArgs, String> {
-    let CborValue::Map(entries) = arguments else {
-        return Err("arguments must be an object".to_owned());
-    };
-    let mut recipient_id = None;
-    let mut message = None;
-    for (k, v) in entries {
-        let CborValue::Text(name) = k else { continue };
-        match name.as_str() {
-            "recipient_id" => match v {
-                CborValue::Text(text) => recipient_id = Some(text.clone()),
-                _ => return Err("`recipient_id` must be a string".to_owned()),
-            },
-            "message" => match v {
-                CborValue::Text(text) => message = Some(text.clone()),
-                _ => return Err("`message` must be a string".to_owned()),
-            },
-            _ => {}
-        }
-    }
-    let recipient_id = recipient_id.ok_or_else(|| "`recipient_id` is required".to_owned())?;
-    if recipient_id.trim().is_empty() {
-        return Err("`recipient_id` must not be empty".to_owned());
-    }
-    let message = message.ok_or_else(|| "`message` is required".to_owned())?;
-    if message.trim().is_empty() {
-        return Err("`message` must not be empty".to_owned());
-    }
-    Ok(MessageArgs {
-        recipient_id,
-        message,
-    })
-}
+use crate::message_arguments::parse_message_args;
 
 #[cfg(test)]
 mod tests;

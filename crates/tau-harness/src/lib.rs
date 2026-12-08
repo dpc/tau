@@ -13,6 +13,7 @@
 //! `SPEC-tau-harness-event-processing` and `SPEC-tau-harness-session-state`.
 
 mod discovery_tool_display;
+pub mod message_arguments;
 mod message_tool_display;
 mod message_tool_receipt;
 pub mod papercut_storage;

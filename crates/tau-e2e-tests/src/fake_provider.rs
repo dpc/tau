@@ -2381,7 +2381,10 @@ impl FakeState {
                 emit_tool_call(handle, prompt, call_id, "agent_start", cbor_map(fields))
             }
             ScenarioActionV2::MessageCall {
-                call_id, message, ..
+                call_id,
+                message,
+                reference_only,
+                ..
             } => {
                 let Some(recipient_id) = self.idle_workers.get(&prompt.agent_id) else {
                     return Err(
@@ -2390,16 +2393,19 @@ impl FakeState {
                 };
                 self.message_recipients
                     .insert(prompt.agent_id.clone(), recipient_id.clone());
-                emit_tool_call(
-                    handle,
-                    prompt,
-                    call_id,
-                    "message",
-                    cbor_map(vec![
-                        ("recipient_id", CborValue::Text(recipient_id.to_string())),
-                        ("message", CborValue::Text(message)),
-                    ]),
-                )
+                let mut args = vec![("recipient_id", CborValue::Text(recipient_id.to_string()))];
+                if reference_only {
+                    let key = tau_proto::BlobReference::parse(&message)
+                        .map_err(|_| self.mismatch(0, "expected blob reference"))?;
+                    args.push((
+                        "attachments",
+                        tau_proto::json_to_cbor(&serde_json::json!([{"blob":key}])),
+                    ));
+                    args.push(("attachment_mode", CborValue::Text("reference".into())));
+                } else {
+                    args.push(("message", CborValue::Text(message)));
+                }
+                emit_tool_call(handle, prompt, call_id, "message", cbor_map(args))
             }
             ScenarioActionV2::AgentWatchCall { call_id, .. } => {
                 let Some(child_agent_id) = self.current_child_agent(&prompt.agent_id) else {

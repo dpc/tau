@@ -3,6 +3,53 @@ use std::time::Duration;
 
 use super::*;
 
+#[test]
+fn agent_message_references_require_explicit_disclosure_and_preserve_order() {
+    use serde_json::json;
+    let send = |args| {
+        let args = tau_proto::json_to_cbor(&args);
+        tau_proto::validate_tool_arguments(&message_tool_spec(), &args)
+            .map_err(|e| e.to_string())?;
+        parse_message_args(&args).map(|parsed| parsed.message)
+    };
+    let key = "0123456789abcdef01234567";
+    let args = json!({
+        "recipient_id":"&peer/@worker","message":"inspect","attachment_mode":"reference",
+        "attachments":[{"blob":format!("tau-blob:{key}")},{"blob":"aaaaaaaaaaaaaaaaaaaaaaaa"}]
+    });
+    assert_eq!(
+        send(args.clone()).expect("ordered references"),
+        format!("inspect\n<tau-blob:{key}>\n<tau-blob:aaaaaaaaaaaaaaaaaaaaaaaa>")
+    );
+    for (field, value) in [
+        ("attachment_mode", json!("upload")),
+        ("attachment_mode", json!(null)),
+        ("recipient_id", json!("!cli-reply")),
+        ("attachments", json!([{"blob":"/tmp/file"}])),
+        (
+            "attachments",
+            json!([{"blob":key, "filename":"ignored.txt"}]),
+        ),
+        ("attachments", json!([])),
+        ("options", json!({"destination":"override"})),
+    ] {
+        let mut invalid = args.clone();
+        invalid[field] = value;
+        assert!(send(invalid).is_err(), "{field}");
+    }
+    let mut missing_mode = args;
+    missing_mode
+        .as_object_mut()
+        .expect("test arguments are an object")
+        .remove("attachment_mode");
+    assert!(send(missing_mode).is_err());
+    assert_eq!(
+        send(json!({"recipient_id":"worker","message":" legacy ","attachments":[]}))
+            .expect("ordinary text"),
+        " legacy "
+    );
+}
+
 /// Every agent address accepts the same lossless duration representation; MAX
 /// must not be narrowed to milliseconds or lose precision in the tool parser.
 #[test]

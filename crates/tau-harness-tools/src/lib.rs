@@ -1744,15 +1744,7 @@ fn cancel_display(arguments: &CborValue, status: ToolUseStatus, status_text: &st
     }
 }
 
-/// Validated message content and source delivery advice.
-struct MessageArgs {
-    /// Route resolved by the harness, independently of delivery timing.
-    recipient_id: String,
-    /// Unescaped source body.
-    message: String,
-    /// None uses source defaults; exact MAX is pull-only.
-    delivery_delay: Option<std::time::Duration>,
-}
+use tau_harness::message_arguments::parse_message_args;
 
 /// Count only the message body, using the shared text-statistics convention.
 fn message_display_stats(arguments: &CborValue) -> ToolUseStats {
@@ -2015,45 +2007,6 @@ fn parse_recipient_session_id(raw: &str) -> Result<tau_proto::SessionId, String>
         .map_err(|error| format!("invalid inter-session session id `{raw}`: {error}"))
 }
 
-fn parse_message_args(arguments: &CborValue) -> Result<MessageArgs, String> {
-    let CborValue::Map(entries) = arguments else {
-        return Err("arguments must be an object".to_owned());
-    };
-    let mut recipient_id = None;
-    let mut message = None;
-    let mut delivery_delay = None;
-    for (k, v) in entries {
-        let CborValue::Text(name) = k else { continue };
-        match name.as_str() {
-            "recipient_id" => match v {
-                CborValue::Text(text) => recipient_id = Some(text.clone()),
-                _ => return Err("`recipient_id` must be a string".to_owned()),
-            },
-            "message" => match v {
-                CborValue::Text(text) => message = Some(text.clone()),
-                _ => return Err("`message` must be a string".to_owned()),
-            },
-            "delivery_delay" => {
-                delivery_delay = v.deserialized::<Option<std::time::Duration>>()
-                    .map_err(|_| "`delivery_delay` must be null or a duration object with integer secs and nanos".to_owned())?;
-            }
-            _ => {}
-        }
-    }
-    let recipient_id = recipient_id.ok_or_else(|| "`recipient_id` is required".to_owned())?;
-    if recipient_id.trim().is_empty() {
-        return Err("`recipient_id` must not be empty".to_owned());
-    }
-    let message = message.ok_or_else(|| "`message` is required".to_owned())?;
-    if message.trim().is_empty() {
-        return Err("`message` must not be empty".to_owned());
-    }
-    Ok(MessageArgs {
-        recipient_id,
-        message,
-        delivery_delay,
-    })
-}
 #[derive(Debug)]
 struct AgentWatchArgs {
     agent_id: tau_proto::AgentId,
@@ -2309,7 +2262,10 @@ fn message_tool_spec() -> ToolSpec {
         "type":"object",
         "properties":{
             "recipient_id":{"type":"string","description":"Recipient local agent id, another session as `&session`, or an agent in another session as `&session/@agent` or `session/agent`; in exact session/agent addresses, `&` and `@` are independently optional. Also accepts an explicitly provided local one-shot CLI reply address."},
-            "message":{"type":"string","description":"Message body."},
+            "message":{"type":"string","description":"Supply nonblank text or at least one attachment."},
+            "attachments":{"type":"array","maxItems":10,"description":"Agent destinations accept blob references only. Sharing a key does not copy its bytes. CLI replies accept text only.","items":{"type":"object","properties":{"blob":{"type":"string","pattern":tau_proto::BLOB_ARGUMENT_PATTERN}},"required":["blob"],"additionalProperties":false}},
+            "attachment_mode":{"type":"string","enum":["reference"],"description":"Required for nonempty attachments. Explicitly disclose the keys in the message."},
+            "options":{"type":"object","properties":{},"additionalProperties":false},
             "delivery_delay":{
                 "type":["object","null"],
                 "description":"Optional receiver-relative activation advice for agent input (not CLI replies). Omit or null for defaults; zero requests immediate readiness. Input may coalesce earlier with another turn. Exact {secs:18446744073709551615,nanos:999999999} is pull-only and never starts a turn. Advice does not bypass authentication or review.",
@@ -2318,7 +2274,7 @@ fn message_tool_spec() -> ToolSpec {
                 "additionalProperties":false
             }
         },
-        "required":["recipient_id","message"],"additionalProperties":false
+        "required":["recipient_id"],"additionalProperties":false
     })), format: None, tags: Vec::new(), enabled_by_default: true, background_support: Some(BackgroundSupport::Never), examples: Vec::new() }
 }
 
