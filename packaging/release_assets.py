@@ -16,7 +16,7 @@ METADATA = ("build-manifest", "source-manifest", "toolchain")
 
 # Exact proto and client versions in the tagged core and locked native sources.
 SDK_LOCK_VERSIONS = {
-    "tau": "0.55.0",
+    "tau": "0.56.0",
     "tau-ext-pim": "0.47.0",
     "tau-ext-rhai": "0.47.0",
     "tau-ext-rostra": "0.51.0",

@@ -20,6 +20,7 @@ use serde::de as path_serde_de;
 
 mod blob;
 mod bridge_receiver;
+pub mod channel_route;
 mod message_acceptance;
 mod message_pending;
 mod queued_context_item;

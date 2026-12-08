@@ -257,7 +257,7 @@ class PublicationTests(SourceFixture, unittest.TestCase):
                 version, revision = complete.package_version(product, "1.2.3", self.sha, True)
                 core = product["name"] == "tau"
                 sdk = {
-                    "tau": "0.55.0",
+                    "tau": "0.56.0",
                     "tau-ext-pim": "0.47.0",
                     "tau-ext-rhai": "0.47.0",
                     "tau-ext-rostra": "0.51.0",
@@ -352,7 +352,7 @@ class PublicationTests(SourceFixture, unittest.TestCase):
             ("tau-ext-slack", "dpc-tau-proto", ["0.16.0", "0.51.0"]),
             ("tau-ext-slack", "dpc-tau-client", ["0.47.0"]),
             ("tau-telegram-gateway", "dpc-tau-proto", ["0.16.0", "0.47.0"]),
-            ("tau-ext-zulip", "dpc-tau-client", ["0.55.0"]),
+            ("tau-ext-zulip", "dpc-tau-client", ["0.56.0"]),
         ):
             with self.subTest(component=name, dependency=dependency, versions=versions):
                 source = json.loads(original)

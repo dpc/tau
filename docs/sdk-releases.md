@@ -83,6 +83,13 @@ not modify the published source or archive.
 
 ## Package and protocol versions
 
+### Source SDK 0.56.0 and skills 0.13.0 (protocol 29.12, unpublished)
+
+This source-only update exposes types for adapters in `tau_proto::channel_route`.
+Use them to encode printable resource selectors and represent authenticated
+native resource scopes. The update adds no operations for route assignment,
+delivery, or authorization.
+
 ### Source SDK 0.55.0 and skills 0.12.0 (protocol 29.12, unpublished)
 
 If the live Configure version passes
