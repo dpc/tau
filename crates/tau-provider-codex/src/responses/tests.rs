@@ -4159,32 +4159,13 @@ fn build_request_stamps_phase_on_assistant_messages_when_supported() {
     );
 }
 
-/// `supports_phase: false` keeps the field off the wire entirely,
-/// even when the stored message carries one. This is the safety
-/// gate that lets older Codex models (which would reject unknown
-/// fields) keep working as the harness sends them history that may
-/// have been captured against a newer model.
+/// A model without advertised phase support gets no default phase on legacy
+/// assistant history that had none.
 #[test]
-fn build_request_omits_phase_when_unsupported() {
+fn build_request_omits_default_phase_when_unsupported() {
     let config = chain_test_config(); // supports_phase: false
-    let messages = vec![assistant_text_with_phase(
-        "draft",
-        tau_proto::MessagePhase::Commentary,
-    )];
-    let request = PromptPayload {
-        system_prompt: "sys",
-        context: context(&messages),
-        hosted_tools: &[],
-        tools: &[],
-        params: tau_proto::ModelParams::default(),
-        tool_choice: tau_proto::ToolChoice::default(),
-        compaction: None,
-        originator: &tau_proto::PromptOriginator::User,
-        session_id: &tau_proto::SessionId::parse("test-session")
-            .expect("known-safe SessionId must be valid"),
-        agent_id: &tau_proto::AgentId::parse("test-agent").expect("agent id"),
-        debug_provider_requests: false,
-    };
+    let messages = [assistant_text("draft")];
+    let request = request_for_items(&messages);
     let body = serde_json::to_value(build_request(&config, &request, None)).expect("serialize");
     let input = body["input"].as_array().expect("input");
     let assistant_item = input
@@ -4197,7 +4178,7 @@ fn build_request_omits_phase_when_unsupported() {
             .expect("assistant item is an object")
             .get("phase")
             .is_none(),
-        "phase must not be sent when the backend doesn't advertise support"
+        "unphased history must stay unphased without advertised support"
     );
 }
 
@@ -4537,59 +4518,32 @@ fn build_request_rejects_raw_assistant_message_with_wrong_type() {
     );
 }
 
-/// When replaying to a model that does not support assistant-message `phase`,
-/// the raw sidecar still preserves provider-owned metadata, but the outgoing
-/// item must strip `phase` to satisfy that model's wire contract.
+/// Malformed raw phase data cannot override typed history or create a phase
+/// on unphased history. Preserve the rest of the provider's message envelope.
 #[test]
-fn build_request_strips_phase_from_raw_assistant_message_when_unsupported() {
-    let config = chain_test_config();
-    let raw_message = r#"{"type":"message","id":"msg_raw","status":"completed","role":"assistant","phase":"commentary","content":[{"type":"output_text","id":"part_a","text":"hello","annotations":[]}],"future_message":123}"#;
-    let messages = vec![assistant_text_with_phase_and_raw(
-        "hello",
-        tau_proto::MessagePhase::Commentary,
-        raw_message,
-    )];
-    let request = request_for_items(&messages);
-
-    let body = serde_json::to_value(build_request(&config, &request, None)).expect("serialize");
-    let message = body["input"]
-        .as_array()
-        .expect("input")
-        .iter()
-        .find(|item| item["role"] == "assistant")
-        .expect("assistant message");
-
-    assert_eq!(message["id"], "msg_raw");
-    assert_eq!(message["status"], "completed");
-    assert_eq!(message["future_message"], 123);
-    assert!(message.get("phase").is_none(), "phase must be stripped");
-}
-
-/// Non-string raw `phase` values still violate models that do not support the
-/// field. They must force the rebase path so the key is removed instead of
-/// passing the raw item through unchanged.
-#[test]
-fn build_request_strips_non_string_phase_from_raw_assistant_message_when_unsupported() {
+fn build_request_rebases_malformed_raw_assistant_phase() {
     let config = chain_test_config();
     let raw_message = r#"{"type":"message","id":"msg_raw","role":"assistant","phase":{"future":true},"content":[{"type":"output_text","id":"part_a","text":"hello","annotations":[]}]}"#;
-    let messages = vec![assistant_text_with_phase_and_raw(
+    let phased = assistant_text_with_phase_and_raw(
         "hello",
         tau_proto::MessagePhase::Commentary,
         raw_message,
-    )];
+    );
+    let mut unphased = phased.clone();
+    let ContextItem::Message(message) = &mut unphased else {
+        panic!("assistant message");
+    };
+    message.phase = None;
+    let messages = [phased, unphased];
     let request = request_for_items(&messages);
 
     let body = serde_json::to_value(build_request(&config, &request, None)).expect("serialize");
-    let message = body["input"]
-        .as_array()
-        .expect("input")
-        .iter()
-        .find(|item| item["role"] == "assistant")
-        .expect("assistant message");
-
-    assert_eq!(message["id"], "msg_raw");
-    assert_eq!(message["content"][0]["id"], "part_a");
-    assert!(message.get("phase").is_none(), "phase must be stripped");
+    for message in [&body["input"][1], &body["input"][2]] {
+        assert_eq!(message["id"], "msg_raw");
+        assert_eq!(message["content"][0]["id"], "part_a");
+    }
+    assert_eq!(body["input"][1]["phase"], "commentary");
+    assert!(body["input"][2].get("phase").is_none());
 }
 
 /// The raw Responses message sidecar is not semantic authority. If typed Tau
@@ -4990,24 +4944,35 @@ fn apply_raw_json_event_preserves_assistant_message_raw_json_for_replay() {
     );
 }
 
-/// Partial answers survive item-start streaming, completion, durable encoding,
-/// and raw/typed history replay without becoming final-answer fallback text.
+/// Match Codex's follow-up request: all emitted phases survive full replay
+/// from raw or typed history, even when the catalog has no phase support.
 #[test]
-fn partial_answer_survives_streaming_and_cold_history_replay() {
+fn assistant_phases_survive_streaming_and_cold_full_history_replay() {
+    let phases = ["partial_answer", "commentary", "final_answer"];
     let mut state = path_crate_common::StreamState::new();
-    for kind in ["added", "done"] {
-        let raw = format!(
-            r#"{{"type":"response.output_item.{kind}","output_index":0,"item":{{"type":"message","id":"msg_partial","role":"assistant","phase":"partial_answer","content":[{{"type":"output_text","text":"Stable answer","annotations":[]}}]}}}}"#
+    let mut raw_items = Vec::new();
+    for (index, phase) in phases.iter().enumerate() {
+        let item = format!(
+            r#"{{"type":"message","id":"msg_{index}","role":"assistant","phase":"{phase}","content":[{{"type":"output_text","text":"Message {index}","annotations":[]}}]}}"#
         );
-        apply_raw_json_event(&mut state, &raw, &mut |update| {
-            let path_crate_common::OutputItemAccumulator::Message(message) =
-                &update.output_items[0]
-            else {
-                panic!("assistant message");
-            };
-            assert_eq!(message.phase, Some(tau_proto::MessagePhase::PartialAnswer));
-        })
-        .expect("message event");
+        for kind in ["added", "done"] {
+            let raw = format!(
+                r#"{{"type":"response.output_item.{kind}","output_index":{index},"item":{item}}}"#
+            );
+            apply_raw_json_event(&mut state, &raw, &mut |update| {
+                let path_crate_common::OutputItemAccumulator::Message(message) =
+                    &update.output_items[index]
+                else {
+                    panic!("assistant message");
+                };
+                assert_eq!(
+                    message.phase.map(tau_proto::MessagePhase::as_openai_wire),
+                    Some(*phase)
+                );
+            })
+            .expect("message event");
+        }
+        raw_items.push(item);
     }
     assert!(!state.requests_continuation(), "phase is not authority");
     let items = state.into_output_items();
@@ -5015,14 +4980,37 @@ fn partial_answer_survives_streaming_and_cold_history_replay() {
         serde_json::from_value(serde_json::to_value(&items).expect("encode")).expect("cold decode");
     for strip_raw in [false, true] {
         let mut items = cold.clone();
-        if strip_raw && let ContextItem::Message(message) = &mut items[0] {
-            message.responses_raw_json = None;
+        if strip_raw {
+            for item in &mut items {
+                let ContextItem::Message(message) = item else {
+                    panic!("assistant message");
+                };
+                message.responses_raw_json = None;
+            }
         }
+        items.push(user_text("Summarize the results."));
         for config in [phase_test_config(), chain_test_config()] {
             let request = request_for_items(&items);
-            let body =
-                serde_json::to_value(build_request(&config, &request, None)).expect("request");
-            assert_eq!(body["input"][1]["phase"], "partial_answer");
+            let wire = serde_json::to_string(&build_request(&config, &request, None))
+                .expect("serialize full request");
+            let body: serde_json::Value = serde_json::from_str(&wire).expect("request JSON");
+            assert!(body.get("previous_response_id").is_none());
+            let replayed_phases: Vec<_> = body["input"]
+                .as_array()
+                .expect("input")
+                .iter()
+                .filter(|item| item["type"] == "message" && item["role"] == "assistant")
+                .map(|item| item["phase"].as_str().expect("assistant phase"))
+                .collect();
+            assert_eq!(replayed_phases, phases);
+            if !strip_raw {
+                for item in &raw_items {
+                    assert!(
+                        wire.contains(item.as_str()),
+                        "replay must preserve raw item: {item}"
+                    );
+                }
+            }
         }
     }
 }

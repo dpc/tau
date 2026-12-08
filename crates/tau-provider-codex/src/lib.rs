@@ -327,7 +327,8 @@ impl ResolvedConfig {
         self.inner.supports_verbosity
     }
 
-    /// Returns whether assistant-message phase is supported.
+    /// Returns whether unphased assistant history defaults to `final_answer`.
+    /// Explicit phases replay regardless of this flag.
     #[must_use]
     pub fn supports_phase(&self) -> bool {
         self.inner.supports_phase

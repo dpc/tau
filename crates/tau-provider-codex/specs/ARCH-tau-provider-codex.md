@@ -6,10 +6,9 @@ Assistant `partial_answer` is stable answer text, not commentary or a final-answ
 summary. Its typed phase survives streaming, durable history, and raw or typed
 request replay. The phase neither completes a turn nor requests more sampling.
 Unknown or absent phases keep their existing fallback.
-Tau replays an observed explicit partial phase even when the static model catalog
-does not advertise phase support, including after a model switch. This exception
-preserves authoritative history without adding phase defaults or claiming broader
-support for new model families.
+Tau replays every recognized phase stored in assistant history across model
+switches, regardless of what the static model catalog says about phase support.
+For unphased history, the catalog determines whether to default to `final_answer`.
 
 For ordinary inference, the harness treats completed/done response envelopes with
 boolean `response.end_turn=false` as requests for another sampling through its

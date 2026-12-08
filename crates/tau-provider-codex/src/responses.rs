@@ -302,17 +302,9 @@ pub struct ResponsesConfig {
     /// Whether the provider's API accepts a `text.verbosity` field
     /// (OpenAI Responses on GPT-5+).
     pub supports_verbosity: bool,
-    /// Whether the provider's API accepts (and the model emits) the
-    /// `phase` field on assistant `message` items
-    /// (`commentary` / `final_answer`). When on:
-    /// 1. The Responses backend stamps `phase` on every outgoing assistant
-    ///    message, defaulting to `final_answer` when the stored history doesn't
-    ///    carry one (matches OpenAI's deployment-checklist guidance for
-    ///    backwards compatibility).
-    /// 2. The Responses parser captures `phase` off the assistant `message`
-    ///    item so the harness can persist it.
-    ///
-    /// When off, no `phase` field is sent or parsed.
+    /// Whether to default unphased assistant history to `final_answer` per
+    /// OpenAI's deployment guidance. Known phases are captured and replayed
+    /// regardless of this model capability flag.
     pub supports_phase: bool,
     /// Whether the provider returns `reasoning` output items with a
     /// replayable `encrypted_content` field when the request body
@@ -3795,23 +3787,11 @@ fn rebuilt_output_text_part(text: &str) -> serde_json::Value {
 }
 
 fn assistant_message_phase_wire(msg: &MessageItem, supports_phase: bool) -> Option<&'static str> {
-    // Explicit partial-answer history is stronger evidence than the static
-    // capability catalog (which may lag new models). Never silently turn it
-    // into final/unspecified history, including after a model switch. This does
-    // not infer a capability or stamp a default on unphased messages.
-    if msg.phase == Some(tau_proto::MessagePhase::PartialAnswer) {
-        return Some(tau_proto::MessagePhase::PartialAnswer.as_openai_wire());
-    }
-    // `phase` (when the backend supports it): stamp every assistant `message`
-    // item we replay. The stored `msg.phase` is preferred; turns from before
-    // this field existed (or from non-Codex paths) get the doc-recommended
-    // `final_answer` default — the OpenAI deployment checklist explicitly
-    // calls this out as the fallback for missing phase on history.
-    supports_phase.then(|| {
-        msg.phase
-            .unwrap_or(tau_proto::MessagePhase::FinalAnswer)
-            .as_openai_wire()
-    })
+    // Preserve observed history even when the static model catalog lags or the
+    // model changes. The capability flag only governs the unphased fallback.
+    msg.phase
+        .or(supports_phase.then_some(tau_proto::MessagePhase::FinalAnswer))
+        .map(tau_proto::MessagePhase::as_openai_wire)
 }
 
 fn convert_tool_call_item(call: &ToolCallItem, out: &mut Vec<ResponsesInputItem>) {
