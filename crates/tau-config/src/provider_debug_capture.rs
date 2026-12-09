@@ -10,6 +10,7 @@ fn class_label(class: ProviderDebugCaptureClass) -> &'static str {
     match class {
         ProviderDebugCaptureClass::HttpSseRequest => "http-sse-request",
         ProviderDebugCaptureClass::WebsocketRequest => "websocket-request",
+        ProviderDebugCaptureClass::WebsocketRequestDifference => "websocket-request-difference",
         ProviderDebugCaptureClass::HttpSseResponse => "http-sse-response",
         ProviderDebugCaptureClass::WebsocketResponse => "websocket-response",
         ProviderDebugCaptureClass::UnknownResponse => "unknown-response",
@@ -89,6 +90,7 @@ impl ProviderDebugCaptureFilename {
         let (prefix, class) = [
             ProviderDebugCaptureClass::HttpSseRequest,
             ProviderDebugCaptureClass::WebsocketRequest,
+            ProviderDebugCaptureClass::WebsocketRequestDifference,
             ProviderDebugCaptureClass::HttpSseResponse,
             ProviderDebugCaptureClass::WebsocketResponse,
             ProviderDebugCaptureClass::UnknownResponse,

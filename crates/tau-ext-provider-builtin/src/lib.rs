@@ -2866,6 +2866,9 @@ where
                 }
                 configured = true;
                 let profiles = validate_configure_settings(&cx.configure.settings_files)?;
+                tau_provider_codex::configure_request_difference_capture(
+                    cx.configure.harness_protocol_version,
+                );
                 *settings_snapshot
                     .lock()
                     .expect("lock provider settings snapshot") = profiles.clone();

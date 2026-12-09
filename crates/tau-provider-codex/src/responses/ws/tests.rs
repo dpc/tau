@@ -13,6 +13,7 @@ mod connection_diagnostics;
 mod direct_target_canary;
 mod owner_timing;
 mod reported;
+mod request_difference;
 mod response_capture;
 mod scripted_tcp_server;
 mod test_ca;
@@ -1052,8 +1053,12 @@ fn websocket_response_live_path_preserves_capture_enqueue_bytes_and_order() {
     )
     .expect("live response completes");
 
-    let WsCommand::SendText(enqueued) = outbound_rx.try_recv().expect("writer enqueue");
+    let WsCommand::SendText(enqueued, identity) = outbound_rx.try_recv().expect("writer enqueue");
     assert_eq!(enqueued, expected);
+    assert!(
+        identity.is_some(),
+        "private request capture selects a baseline"
+    );
     events.borrow_mut().push("enqueue");
     assert_eq!(
         events.into_inner(),
@@ -2244,6 +2249,7 @@ fn localhost_ws_silent_turn_returns_typed_idle_timeout() {
         "ap-local-timeout",
         &envelope,
         EnvelopeExecution {
+            request_identity: None,
             on_transport_dispatch: None,
             after_transport_dispatch: None,
             recording_stream: None,
@@ -2309,6 +2315,7 @@ fn localhost_ws_controls_do_not_postpone_application_timeout() {
             "ap-controls",
             &envelope,
             EnvelopeExecution {
+                request_identity: None,
                 on_transport_dispatch: None,
                 after_transport_dispatch: None,
                 recording_stream: None,
@@ -2449,6 +2456,7 @@ fn ws_turn_returns_idle_timeout_error_after_stalled_frame_stream() {
         "ap-stalled-ws",
         &envelope,
         EnvelopeExecution {
+            request_identity: None,
             on_transport_dispatch: None,
             after_transport_dispatch: None,
             recording_stream: None,
@@ -2508,6 +2516,7 @@ fn ws_metadata_only_frames_then_silence_returns_nonsemantic_idle_timeout() {
         "ap-metadata-silence",
         &envelope,
         EnvelopeExecution {
+            request_identity: None,
             on_transport_dispatch: None,
             after_transport_dispatch: None,
             recording_stream: None,
@@ -2605,6 +2614,7 @@ fn prewarm_absolute_timeout_preempts_queued_nonterminal_frames() {
         "<prewarm>",
         &envelope,
         EnvelopeExecution {
+            request_identity: None,
             on_transport_dispatch: None,
             after_transport_dispatch: None,
             recording_stream: None,
@@ -3518,6 +3528,8 @@ fn async_control_ping_write_failure_wakes_blocked_response_reader() {
             Arc::clone(&inbound_control),
             Duration::from_millis(10),
             Some(1001),
+            None,
+            |_| {},
         ))
         .abort_handle();
     let mut conn = WsConn {
@@ -3661,7 +3673,7 @@ fn cancellation_preempts_queued_provider_data() {
         aborted.load(Ordering::SeqCst),
         "registration must publish authoritative cancellation"
     );
-    let WsCommand::SendText(request) = outbound_rx.try_recv().expect("writer request enqueue");
+    let WsCommand::SendText(request, _) = outbound_rx.try_recv().expect("writer request enqueue");
     assert_eq!(
         request, expected,
         "enqueue the expected response.create request"
@@ -3741,7 +3753,7 @@ fn ws_turn_surfaces_nameless_default_quota_in_both_modes() {
         )
         .expect("completed WS turn");
         assert_eq!(observed_limit.as_deref(), Some("codex"), "{model_id}");
-        let WsCommand::SendText(request_text) =
+        let WsCommand::SendText(request_text, _) =
             outbound_rx.try_recv().expect("sent WS request envelope");
         let request_json: serde_json::Value =
             serde_json::from_str(&request_text).expect("valid WS request envelope");

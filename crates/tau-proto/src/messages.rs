@@ -1641,6 +1641,8 @@ pub enum ProviderDebugCaptureClass {
     HttpSseRequest,
     /// Responses WebSocket request metadata.
     WebsocketRequest,
+    /// Private byte-difference sample from two successfully sent requests.
+    WebsocketRequestDifference,
     /// HTTP/SSE response or HTTP-error metadata.
     HttpSseResponse,
     /// Responses WebSocket response metadata.

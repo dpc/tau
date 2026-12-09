@@ -8,6 +8,10 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.26 adds the prompt-only `websocket_request_difference` private
+provider capture class. Providers submit it only if the live Configure advertises
+support. Older harnesses keep their existing captures and request behavior.
+
 Protocol 29.25 adds the optional harness-authored `accepted_trailer_text`
 field to canonical responses. Older readers ignore it. Historical terminals
 without this field retain their recorded text; Tau never guesses omitted

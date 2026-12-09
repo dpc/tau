@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether the harness can decode a private WebSocket request difference.
+    pub const fn supports_websocket_request_difference(self) -> bool {
+        self.major == 29 && self.minor >= 26
+    }
+
     /// Whether both mains can coordinate a worker request without forwarding
     /// its body.
     pub const fn supports_route_requests(self) -> bool {

@@ -31,6 +31,7 @@
 //! back from the reader.
 
 mod envelope_diagnostics;
+mod request_difference;
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -42,6 +43,9 @@ use envelope_diagnostics::{EnvelopeDiagnostics, Outcome};
 use futures_util::Sink as FuturesSink;
 use futures_util::sink::SinkExt;
 use futures_util::stream::{SplitSink, SplitStream, StreamExt};
+pub use request_difference::configure_request_difference_capture;
+use request_difference::{RequestDifference, RequestIdentity};
+use tau_provider::debug_capture_writer::{ProviderDebugCapture, submit_provider_debug_capture};
 use tau_provider::private_attempt_trace as private_trace;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -182,6 +186,8 @@ struct EnvelopeTimeouts {
 
 /// Optional recording, evidence, and deadline policy for one envelope run.
 struct EnvelopeExecution<'a> {
+    /// Optional private byte-difference attribution for a successful send.
+    request_identity: Option<RequestIdentity>,
     /// Observe attempted enqueue after the final cancellation check, including
     /// a closed writer; this does not assert acceptance or successful send.
     on_transport_dispatch: Option<&'a mut dyn FnMut(usize)>,
@@ -287,7 +293,7 @@ type Stream = SplitStream<SharedStream>;
 enum WsCommand {
     /// Send a text frame on the wire — used for `response.create`
     /// turn envelopes.
-    SendText(String),
+    SendText(String, Option<RequestIdentity>),
 }
 
 /// Events surfaced from the reader task to sync land.
@@ -618,6 +624,8 @@ impl WsConn {
                 Arc::clone(&inbound_control),
                 WEBSOCKET_CONTROL_PING_INTERVAL,
                 diagnostic_epoch,
+                request_difference::harness_protocol(),
+                submit_provider_debug_capture,
             ))
             .abort_handle();
 
@@ -880,6 +888,12 @@ impl WsConn {
             agent_prompt_id,
             &envelope,
             EnvelopeExecution {
+                request_identity: RequestIdentity::selected(
+                    request.debug_provider_requests,
+                    request.session_id,
+                    agent_prompt_id,
+                    correlation.as_ref(),
+                ),
                 on_transport_dispatch: Some(&mut on_transport_dispatch),
                 after_transport_dispatch: Some(&mut after_transport_dispatch),
                 recording_stream,
@@ -1041,6 +1055,7 @@ impl WsConn {
             "<prewarm>",
             &envelope,
             EnvelopeExecution {
+                request_identity: None,
                 on_transport_dispatch: Some(&mut on_dispatch),
                 after_transport_dispatch: None,
                 recording_stream: None,
@@ -1107,7 +1122,7 @@ impl WsConn {
                     observe(text.len());
                 }
                 self.outbound_tx
-                    .send(WsCommand::SendText(text))
+                    .send(WsCommand::SendText(text, execution.request_identity.take()))
                     .map_err(|_| {
                         LlmError::HttpStatus(0, "stream error: ws writer task gone".to_owned())
                             .observed(
@@ -2021,6 +2036,8 @@ async fn write_loop<S>(
     inbound_control: Arc<InboundControl>,
     ping_interval: Duration,
     connection_epoch: Option<u64>,
+    harness_protocol: Option<tau_proto::ProtocolVersion>,
+    mut submit: impl FnMut(ProviderDebugCapture),
 ) where
     S: FuturesSink<Message> + Unpin,
 {
@@ -2030,11 +2047,12 @@ async fn write_loop<S>(
     // benefit; the upstream's timer just reset.
     ticker.set_missed_tick_behavior(path_tokio_time::MissedTickBehavior::Skip);
     ticker.tick().await;
+    let mut request_difference = RequestDifference::new(harness_protocol);
     loop {
         tokio::select! {
             cmd = rx.recv() => match cmd {
-                Some(WsCommand::SendText(text)) => {
-                    if sink.send(Message::Text(text.into())).await.is_err() {
+                Some(WsCommand::SendText(text, identity)) => {
+                    if request_difference.send(&mut sink, text, identity, &mut submit).await.is_err() {
                         tracing::warn!(
                             target: crate::LOG_TARGET,
                             connection_epoch,

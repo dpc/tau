@@ -394,6 +394,21 @@ suffix chaining with full replay, and it does so only after its exact upstream
 anchor proof fails. Tau does not add cache keepalive requests, scheduling, or
 cache persistence to obtain a hit.
 
+## Codex WebSocket request byte differences
+
+With private provider request capture enabled, Codex can write a
+`*-websocket-request-difference.json.zst` diagnostic to the same private debug
+directory. Codex compares the application text of consecutive successful sends
+on the same socket in the same session.
+
+The diagnostic records both harness request IDs and the zero-based offset of
+the first differing byte. It shows up to three bytes in hex from that offset
+on each side. An empty string means that side ended at the offset.
+
+Treat the hex samples as sensitive: they come from the original wire text,
+not the redacted request capture. The offset marks a byte difference, not a
+provider cache boundary.
+
 ## Codex provider-reported timing
 
 For ordinary Codex WebSocket inference in an eligible durable session, Tau may

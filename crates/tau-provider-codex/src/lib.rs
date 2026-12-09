@@ -80,6 +80,7 @@ pub use quota::{
 pub use response_accounting::ResponseAccounting;
 #[cfg(feature = "test-support")]
 pub use responses::test_context_input;
+pub use responses::ws::configure_request_difference_capture;
 use responses::ws::reported_timing;
 
 /// Parses one synthetic WebSocket quota event for cross-crate tests.

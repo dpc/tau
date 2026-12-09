@@ -15,6 +15,10 @@ fn filename_round_trips_every_supported_compressed_class_only() {
             "123-sp-6-websocket-request.json.zst",
         ),
         (
+            ProviderDebugCaptureClass::WebsocketRequestDifference,
+            "123-sp-6-websocket-request-difference.json.zst",
+        ),
+        (
             ProviderDebugCaptureClass::HttpSseResponse,
             "123-sp-6-http-sse-response.json.zst",
         ),
