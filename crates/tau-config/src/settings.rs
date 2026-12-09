@@ -1719,15 +1719,17 @@ struct HarnessAliasesWire {
 
 /// Raw, selected-profile patches kept separate from effective harness settings.
 ///
-/// Profiles deliberately expose only the session inter-session policy, startup
-/// default role, role metadata, the global extension Tau-state access default,
-/// extension enablement, arbitrary extension-owned config patches, preset
-/// timers, and additive canonical-main tool restrictions. Supported settings
-/// compose through their normal layering rules without making a profile a
-/// second copy of the complete harness schema.
+/// Profiles deliberately expose only the session inter-session policy, codemode
+/// opt-in, startup default role, role metadata, the global extension Tau-state
+/// access default, extension enablement, arbitrary extension-owned config
+/// patches, preset timers, and additive canonical-main tool restrictions.
+/// Supported settings compose through their normal layering rules without
+/// making a profile a second copy of the complete harness schema.
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct HarnessProfile {
+    /// Whether to register the built-in `exec` tool at session startup.
+    codemode: Option<bool>,
     /// Default Tau-state presentation for supervised extension instances.
     tau_state_access: Option<TauStateAccess>,
     /// Session inter-session policy patch.
@@ -5033,6 +5035,9 @@ fn profile_config_source(
         })
         .collect::<serde_json::Map<_, _>>();
     let mut values = serde_json::Map::new();
+    if let Some(codemode) = profile.codemode {
+        values.insert("codemode".to_owned(), serde_json::Value::Bool(codemode));
+    }
     if let Some(tau_state_access) = profile.tau_state_access {
         values.insert(
             "tau_state_access".to_owned(),

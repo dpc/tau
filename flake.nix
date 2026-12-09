@@ -682,6 +682,7 @@
           release-check-tau-dirty-provenance = tauDirtyProvenanceCheck;
           default = tauPackage;
           tau = tauPackage;
+          tau-with-codemode = tauPackage.override { withCodemode = true; };
           site = site;
           "cargo-crap" = cargoCrap;
           inherit diagnostics;

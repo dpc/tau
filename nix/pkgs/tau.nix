@@ -14,6 +14,7 @@
   buildDirty ? null,
   # SelfCI exercises the same packaging/stamping recipe without release builds.
   buildType ? "release",
+  withCodemode ? false,
 }:
 
 assert buildRevision == null || builtins.stringLength buildRevision == 40;
@@ -21,11 +22,8 @@ assert buildDate == null || builtins.stringLength buildDate == 16;
 assert buildDirty == null || builtins.isBool buildDirty;
 
 let
-  # Provenance is patched after compilation. Keep it out of this derivation so
-  # metadata variants share one compilation for each requested profile.
-  unstamped = rustPlatform.buildRustPackage {
+  cargoArgs = {
     inherit buildType;
-    pname = "tau";
     version = (builtins.fromTOML (builtins.readFile ../../crates/tau/Cargo.toml)).package.version;
 
     src = lib.fileset.toSource {
@@ -43,31 +41,53 @@ let
       lockFile = ../../Cargo.lock;
     };
 
-    cargoBuildFlags = [
-      "--package"
-      "dpc-tau"
-    ];
-
-    env = lib.optionalAttrs (buildType == "debug") {
-      CARGO_TERM_QUIET = "true";
-    };
-
-    nativeBuildInputs = [
-      bbe
-      pkg-config
-    ];
-
-    buildInputs = [
-      aws-lc
-      libgit2
-      zstd
-    ];
-
     doCheck = false;
   };
+
+  # Provenance is patched after compilation. Keep it out of this derivation so
+  # metadata variants share one compilation for each requested profile.
+  unstamped = rustPlatform.buildRustPackage (
+    cargoArgs
+    // {
+      pname = "tau";
+      cargoBuildFlags = [
+        "--package"
+        "dpc-tau"
+      ];
+
+      env = lib.optionalAttrs (buildType == "debug") {
+        CARGO_TERM_QUIET = "true";
+      };
+
+      nativeBuildInputs = [
+        bbe
+        pkg-config
+      ];
+
+      buildInputs = [
+        aws-lc
+        libgit2
+        zstd
+      ];
+    }
+  );
+
+  codemodeWorker = rustPlatform.buildRustPackage (
+    cargoArgs
+    // {
+      pname = "tau-codemode-worker";
+      cargoBuildFlags = [
+        "--package"
+        "dpc-tau-codemode-worker"
+        "--features"
+        "monty-worker"
+      ];
+    }
+  );
 in
 stdenv.mkDerivation (finalAttrs: {
-  inherit (unstamped) pname version;
+  pname = if withCodemode then "tau-with-codemode" else unstamped.pname;
+  inherit (unstamped) version;
   dontUnpack = true;
   dontStrip = true;
   nativeBuildInputs = [ bbe ];
@@ -76,6 +96,10 @@ stdenv.mkDerivation (finalAttrs: {
     runHook preInstall
     cp -a ${unstamped}/. "$out"
     chmod -R u+w "$out"
+    ${lib.optionalString withCodemode ''
+      # Tau finds the worker beside the executable path reported by the OS.
+      install -m755 ${codemodeWorker}/bin/tau-codemode-worker "$out/bin/"
+    ''}
     runHook postInstall
   '';
 

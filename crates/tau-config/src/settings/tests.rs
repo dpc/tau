@@ -6433,6 +6433,45 @@ profiles:
     assert!(base.inter_session.review_direct_messages);
 }
 
+/// Codemode is opt-in, with ordinary profile ordering and CLI precedence.
+#[test]
+fn selected_profiles_can_enable_and_disable_codemode() {
+    let td = TempDir::new().expect("tempdir");
+    std::fs::write(
+        td.path().join("harness.yaml"),
+        r#"
+profiles:
+  python:
+    codemode: true
+  unrelated: {}
+  no_python:
+    codemode: false
+"#,
+    )
+    .expect("write profiles");
+    let dirs = dirs_with_config(td.path());
+    let off = HarnessConfigCliOverride::from_str("codemode=false").expect("CLI override");
+    for (selection, overrides, expected) in [
+        (None, &[][..], false),
+        (Some("python,unrelated"), &[], true),
+        (Some("python,no_python"), &[], false),
+        (Some("python"), std::slice::from_ref(&off), false),
+    ] {
+        let profile = selection.map(profile_selection);
+        let settings = load_harness_settings_with_profile_and_cli_overrides_in(
+            &dirs,
+            profile.as_ref(),
+            &[],
+            overrides,
+        )
+        .expect("load harness settings");
+        assert_eq!(
+            settings.startup.codemode, expected,
+            "{selection:?} {overrides:?}"
+        );
+    }
+}
+
 /// Ordered profiles inherit omitted inter-session fields while explicit nulls
 /// retain the notice/project-root resets while review uses an explicit boolean.
 #[test]

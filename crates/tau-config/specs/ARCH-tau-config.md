@@ -294,8 +294,8 @@ array replacement:
 
 `profiles` is a raw configuration-only map, not part of effective
 `HarnessSettings`. A selected profile supports the session-level `inter_session`
-policy, startup-loaded provider/model aliases, preset `timers`, the global
-`tau_state_access` default, agent provider defaults, agent/global role
+policy, startup-loaded provider/model aliases, the `codemode` switch, preset
+`timers`, the global `tau_state_access` default, agent provider defaults, agent/global role
 metadata, role groups, and roles. For built-in or base-configured extensions,
 profiles support `extensions.<name>.enable`, `extensions.<name>.prefix` (the
 argv wrapper), and arbitrary `extensions.<name>.config`.

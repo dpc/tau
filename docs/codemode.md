@@ -1,6 +1,23 @@
 # Restricted Python tool (`exec`)
 
-To register the built-in `exec` tool, set `codemode: true` in the harness settings before startup. The default leaves the `exec` name available to extensions. Enable `exec` for a role with `enable_tools: [exec]`. With Rust 1.98 or newer, run `cargo build --release -p dpc-tau-codemode-worker --features monty-worker` and install `tau-codemode-worker` next to the harness executable. In production, the harness uses that sibling. It does not take a command from Python or search the agent workdir or `PATH`.
+The `tau-with-codemode` Nix package bundles the Python worker beside Tau. If you build
+from source, use Rust 1.98 or newer and run
+`cargo build --release -p dpc-tau-codemode-worker --features monty-worker`.
+Install `tau-codemode-worker` next to the harness executable. Tau starts the
+worker only from that location; it does not search the agent workdir or `PATH`.
+
+To try codemode for selected sessions, add a harness profile with `codemode: true`:
+
+```yaml
+profiles:
+  python:
+    codemode: true
+```
+
+Start Tau with `tau --profile python`. Include `exec` in `enable_tools` for
+each role that needs it. Without `codemode: true` in the effective harness
+settings, Tau leaves the `exec` name available to extensions even if the
+worker is installed.
 
 `exec(code, vm_id="main")` runs a snippet in a named Monty REPL scoped to one loaded agent in one live session. Within a VM, snippets share Python globals and run in submission order. Different VMs can run concurrently. Python has no filesystem, network or process authority. The outer tool result contains captured print output and the final expression or exception.
 
