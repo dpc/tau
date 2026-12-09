@@ -202,6 +202,9 @@ pub enum AgentEntry {
     },
     /// Assistant output accepted from a provider.
     AssistantResponse {
+        /// Exact accepted control bytes retained for model-visible history.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        accepted_trailer_text: Vec<tau_proto::response_trailer::OmittedText>,
         /// Provider-native response id, when available.
         provider_response_id: Option<String>,
         /// Backend that produced the response, when known.
@@ -5050,6 +5053,7 @@ impl AgentTree {
         let node_id = self.append_node_at(
             parent,
             AgentEntry::AssistantResponse {
+                accepted_trailer_text: response.accepted_trailer_text.clone(),
                 provider_response_id: response.provider_response_id.clone(),
                 backend: response.backend.clone(),
                 output_items: response.output_items.clone(),
@@ -7950,6 +7954,14 @@ impl AgentTree {
         &self,
         response: &tau_proto::ProviderResponseFinished,
     ) -> Result<(), AgentEventValidationError> {
+        if !tau_proto::response_trailer::valid_omissions(
+            &response.output_items,
+            &response.accepted_trailer_text,
+        ) {
+            return Err(AgentEventValidationError::new(
+                "invalid accepted trailer text offsets",
+            ));
+        }
         if self
             .provider_retries
             .failures

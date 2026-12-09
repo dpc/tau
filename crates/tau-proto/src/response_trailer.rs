@@ -1,6 +1,86 @@
 //! Shared syntax for assistant message controls. Only the harness authorizes
 //! and executes a control; a renderer can merely delay a plausible last line.
 
+/// One transcript omission, ordered by original item, part and byte offset.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OmittedText {
+    /// Message position in the ordered terminal output.
+    pub item: usize,
+    /// Text part position within the message.
+    pub part: usize,
+    /// Byte position in the original, unabridged text part.
+    pub offset: usize,
+    /// Exact original UTF-8 bytes, including any removed line endings.
+    pub text: String,
+}
+
+/// Check transcript references and UTF-8 boundaries without cloning any text.
+pub fn valid_omissions(transcript: &[crate::ContextItem], omitted: &[OmittedText]) -> bool {
+    let mut previous = None;
+    for group in omitted.chunk_by(|a, b| (a.item, a.part) == (b.item, b.part)) {
+        let first = &group[0];
+        let key = (first.item, first.part);
+        if previous.is_some_and(|last| key <= last) {
+            return false;
+        }
+        previous = Some(key);
+        let Some(crate::ContextItem::Message(message)) = transcript.get(first.item) else {
+            return false;
+        };
+        let Some(crate::ContentPart::Text { text }) = message.content.get(first.part) else {
+            return false;
+        };
+        let mut removed = 0usize;
+        let mut cursor = 0;
+        for cut in group {
+            let Some(offset) = cut.offset.checked_sub(removed) else {
+                return false;
+            };
+            if message.role != crate::ContextRole::Assistant
+                || cut.text.is_empty()
+                || offset < cursor
+                || !text.is_char_boundary(offset)
+            {
+                return false;
+            }
+            cursor = offset;
+            removed += cut.text.len();
+        }
+    }
+    true
+}
+
+/// Materialize model-visible typed output without interpreting trailer text
+/// or consulting a provider sidecar. See SPEC-provider-history-continuity.
+pub fn provider_output(
+    transcript: &[crate::ContextItem],
+    omitted: &[OmittedText],
+) -> Vec<crate::ContextItem> {
+    let mut output = transcript.to_vec();
+    for group in omitted.chunk_by(|a, b| (a.item, a.part) == (b.item, b.part)) {
+        let first = &group[0];
+        let Some(crate::ContextItem::Message(message)) = output.get_mut(first.item) else {
+            unreachable!("harness trailer cut refers to a message")
+        };
+        let Some(crate::ContentPart::Text { text }) = message.content.get_mut(first.part) else {
+            unreachable!("harness trailer cut refers to plain text")
+        };
+        let mut restored = String::with_capacity(
+            text.len() + group.iter().map(|cut| cut.text.len()).sum::<usize>(),
+        );
+        let mut cursor = 0;
+        for cut in group {
+            let retained = cut.offset - restored.len();
+            restored.push_str(&text[cursor..cursor + retained]);
+            restored.push_str(&cut.text);
+            cursor += retained;
+        }
+        restored.push_str(&text[cursor..]);
+        *text = restored;
+    }
+    output
+}
+
 /// Registered control names include their exact separator.
 pub const STATUS_PREFIX: &str = "tau-status: ";
 /// Attention requests use the same assistant-message boundary as status.

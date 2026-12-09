@@ -858,6 +858,7 @@ pub(super) fn reasoning_only_length_response(
         failure_kind: None,
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,

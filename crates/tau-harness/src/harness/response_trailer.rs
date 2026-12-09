@@ -305,16 +305,32 @@ impl Harness {
                 unreachable!()
             };
             let mut offset = start;
-            for part in &mut message.content {
+            for (part_index, part) in message.content.iter_mut().enumerate() {
                 if let ContentPart::Text { text } = part {
                     let len = text.len();
                     let from = cut.start.saturating_sub(offset).min(len);
                     let to = cut.end.saturating_sub(offset).min(len);
-                    text.replace_range(from..to, "");
+                    if from < to {
+                        // SPEC-provider-history-continuity: presentation
+                        // consumes controls; provider history retains the exact
+                        // typed part.
+                        response.accepted_trailer_text.push(
+                            tau_proto::response_trailer::OmittedText {
+                                item: index,
+                                part: part_index,
+                                offset: from,
+                                text: text[from..to].to_owned(),
+                            },
+                        );
+                        text.replace_range(from..to, "");
+                    }
                     offset += len;
                 }
             }
         }
+        response
+            .accepted_trailer_text
+            .sort_unstable_by_key(|cut| (cut.item, cut.part, cut.offset));
         prose.push_str(&aggregate[copied..]);
         projection.assistant_text = (!prose.is_empty()).then_some(prose);
         trailers

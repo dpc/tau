@@ -111,6 +111,7 @@ fn response_with_originator(
         failure_kind: None,
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: Default::default(),

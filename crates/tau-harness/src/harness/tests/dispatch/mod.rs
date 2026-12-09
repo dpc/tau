@@ -209,6 +209,7 @@ fn publish_test_tool_declaration(harness: &mut Harness, cid: &AgentId, call_id: 
             failure_kind: None,
             context_limit_telemetry: None,
             interrupted_retry: false,
+            accepted_trailer_text: Vec::new(),
             streamed_tool_items: Vec::new(),
             final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
             recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -408,6 +409,7 @@ pub(super) fn provider_text_response(
         failure_kind: None,
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -442,6 +444,7 @@ fn provider_repetition_response(
         failure_kind: None,
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -762,6 +765,7 @@ fn seed_background_placeholder_for_agent(
                 failure_kind: None,
                 context_limit_telemetry: None,
                 interrupted_retry: false,
+                accepted_trailer_text: Vec::new(),
                 streamed_tool_items: Vec::new(),
                 final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
                 recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -1065,6 +1069,7 @@ pub(super) fn setup_routed_test_tool_calls_with_background(
         failure_kind: None,
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -1205,6 +1210,7 @@ pub(super) fn provider_tool_response(
         failure_kind: None,
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -1478,6 +1484,7 @@ pub(super) fn context_overflow_response(
         failure_kind: Some(tau_proto::ProviderFailureKind::ContextWindowExceeded),
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -1541,6 +1548,7 @@ pub(super) fn standalone_compaction_success_response(
         failure_kind: None,
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -1762,6 +1770,7 @@ fn seed_historical_open_prefix_failure(
             failure_kind: None,
             context_limit_telemetry: None,
             interrupted_retry: false,
+            accepted_trailer_text: Vec::new(),
             streamed_tool_items: Vec::new(),
             final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
             recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -1936,6 +1945,7 @@ fn provider_compact_call(
         failure_kind: None,
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -2519,6 +2529,7 @@ fn start_background_tool_and_finish_placeholder_turn(
         failure_kind: None,
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -2724,7 +2735,7 @@ fn configure_delegate_error_roles(h: &mut Harness) {
 }
 
 /// Test-only internal status handler that rejects every admitted call.
-struct RejectingStatusTool;
+pub(super) struct RejectingStatusTool;
 
 impl crate::InternalToolHandler for RejectingStatusTool {
     fn hide_from_model(&self, name: &ToolName) -> bool {

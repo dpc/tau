@@ -29,6 +29,11 @@ fn request_attention_follows_role_and_committed_trailer_block() {
             vec![status, attention],
             format!("Ready.\n{attention}"),
         ),
+        (
+            false,
+            vec![status, attention, status],
+            format!("Ready.\n{attention}"),
+        ),
     ] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("start");
@@ -110,6 +115,12 @@ fn request_attention_follows_role_and_committed_trailer_block() {
             });
         assert_eq!(body.as_deref(), Some(visible.as_str()));
         drop(frames);
+        // SPEC-provider-history-continuity: disjoint accepted runs and
+        // unauthorized controls still reconstruct the same typed message.
+        h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("continue".into()))
+            .expect("continue");
+        assert!(read_nth_prompt_created(&h, 1).context.flatten_iter().any(|item|
+            matches!(item, ContextItem::Message(message) if message.role == tau_proto::ContextRole::Assistant && matches!(&message.content[..], [ContentPart::Text { text }] if text == &raw))));
         h.shutdown().expect("shutdown");
     }
 }
@@ -596,6 +607,15 @@ fn final_response_trailer_cannot_escape_its_text_or_tool_authority() {
         }
         response.output_items.append(&mut suffix.output_items);
         let expected = response.output_items.clone();
+        // Canonical-only omissions cannot be smuggled in by a provider.
+        response
+            .accepted_trailer_text
+            .push(tau_proto::response_trailer::OmittedText {
+                item: 0,
+                part: 0,
+                offset: 0,
+                text: "forged replay text".into(),
+            });
         h.handle_provider_response_finished(response)
             .expect("accept ordinary final");
         assert_eq!(
@@ -605,7 +625,7 @@ fn final_response_trailer_cannot_escape_its_text_or_tool_authority() {
                 .phase(),
             tau_proto::AgentWorkStatusPhase::Unreported
         );
-        assert!(event_log_events(&h).iter().any(|event| matches!(event, Event::ProviderResponseFinished(r) if r.agent_prompt_id == prompt && r.output_items == expected)));
+        assert!(event_log_events(&h).iter().any(|event| matches!(event, Event::ProviderResponseFinished(r) if r.agent_prompt_id == prompt && r.output_items == expected && r.accepted_trailer_text.is_empty())));
     }
     h.shutdown().expect("shutdown");
 }
@@ -2707,6 +2727,7 @@ fn unsuccessful_working_terminal_bypasses_reminders() {
         failure_kind: Some(tau_proto::ProviderFailureKind::Unknown),
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,

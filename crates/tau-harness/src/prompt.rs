@@ -1864,6 +1864,7 @@ fn assemble_prompt_context_window(
                 ));
             }
             AgentEntry::AssistantResponse {
+                accepted_trailer_text,
                 provider_response_id,
                 backend,
                 output_items,
@@ -1873,7 +1874,10 @@ fn assemble_prompt_context_window(
                     tau_proto::AssistantResponseBlock {
                         provider_response_id: provider_response_id.clone(),
                         backend: backend.clone(),
-                        output_items: output_items.clone(),
+                        output_items: tau_proto::response_trailer::provider_output(
+                            output_items,
+                            accepted_trailer_text,
+                        ),
                         usage: usage.clone(),
                     },
                 ));

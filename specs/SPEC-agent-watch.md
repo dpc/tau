@@ -153,10 +153,12 @@ response. This includes commentary, partial answers, messages accompanying tool
 calls, and final answers. The harness validates the state and single-line
 description. At commit, it applies reports in message order before dispatching
 tools or continuing inference. The last accepted report sets the current phase.
-Canonical messages and watcher responses omit accepted trailers. Raw provider
-reports and provisional deltas retain the original bytes. Unknown or malformed
-controls and quoted or fenced examples remain prose. Failed and truncated
-responses do not report status.
+Transcript prose and watcher responses omit accepted trailers. The canonical
+terminal keeps the original typed text for provider history under
+[SPEC-provider-history-continuity](SPEC-provider-history-continuity.md).
+Raw provider reports and provisional deltas keep the original bytes. Unknown or
+malformed controls and quoted or fenced examples remain prose. Failed and
+truncated responses do not report status.
 
 Roles opt in to `request_attention` separately from status. An authorized
 agent can put `tau-request-attention: <reason>` in the same trailer block.

@@ -1004,18 +1004,19 @@ impl FakeState {
     ) -> ClientResult<Event> {
         require_tool_result(prompt, "status-policy-work", "restart succeeded")
             .map_err(|message| self.mismatch(index, message))?;
-        let rejected = initial_status == InitialStatusOutcome::Rejected;
-        let expected_text = if rejected {
-            format!("{WORKING_PROSE}\n{INVALID_WORKING_TRAILER}")
-        } else {
-            WORKING_PROSE.to_owned()
+        // SPEC-provider-history-continuity: accepting a trailer changes
+        // its effects and presentation, not the next provider request.
+        let trailer = match initial_status {
+            InitialStatusOutcome::AcceptedWorking => format!("tau-status: working - {STATUS_TASK}"),
+            InitialStatusOutcome::Rejected => INVALID_WORKING_TRAILER.to_owned(),
         };
+        let expected_text = format!("{WORKING_PROSE}\n{trailer}");
         if !prompt.context.flatten_iter().any(|item| {
             matches!(item, ContextItem::Message(message)
                 if matches!(message.content.as_slice(), [ContentPart::Text { text }]
                     if text == &expected_text))
         }) {
-            return Err(self.mismatch(index, "initial status message was not canonicalized"));
+            return Err(self.mismatch(index, "initial status message changed in provider history"));
         }
         if prompt_text_occurrences(prompt, STATUS_REMINDER) != 0 {
             return Err(self.mismatch(index, "initial status reminder count mismatch"));

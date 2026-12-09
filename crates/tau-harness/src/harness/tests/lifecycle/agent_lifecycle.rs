@@ -3402,6 +3402,9 @@ fn canceled_retained_tool_terminal_never_dispatches_calls() {
     for reject_before_cancel in [false, true] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("start");
+        h.install_internal_tool_handlers(vec![Arc::new(
+            super::super::dispatch::RejectingStatusTool,
+        )]);
         let cid = ensure_test_user_agent(&mut h);
         h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("cancel tools".to_owned()))
             .expect("dispatch");
@@ -3434,13 +3437,22 @@ fn canceled_retained_tool_terminal_never_dispatches_calls() {
             )
             .expect("accept status report");
         }
-        h.handle_provider_response_finished(provider_tool_response(
+        let mut response = provider_tool_response(
             &prompt,
             call_id.as_str(),
             "self_info",
             CborValue::Map(Vec::new()),
-        ))
-        .expect("park tool terminal");
+        );
+        response.output_items.extend(
+            provider_text_response(
+                &prompt.agent_prompt_id,
+                prompt.agent_id.clone(),
+                "tau-status: done - Abandoned terminal",
+            )
+            .output_items,
+        );
+        h.handle_provider_response_finished(response)
+            .expect("park tool terminal");
         let release = |h: &mut Harness| {
             h.handle_extension_event(
                 "cancel-tools-interceptor",
@@ -3515,6 +3527,7 @@ fn canceled_retained_tool_terminal_never_dispatches_calls() {
             assert_eq!(terminals.len(), 1);
             assert_eq!(terminals[0].error.as_deref(), Some("cancelled"));
             assert!(terminals[0].output_items.is_empty());
+            assert!(terminals[0].accepted_trailer_text.is_empty());
             assert_eq!(
                 records
                     .iter()
@@ -4008,6 +4021,7 @@ fn reasoning_only_length_rejects_other_adapters_and_side_conversations() {
             failure_kind: None,
             context_limit_telemetry: None,
             interrupted_retry: false,
+            accepted_trailer_text: Vec::new(),
             streamed_tool_items: Vec::new(),
             final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
             recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -4454,6 +4468,7 @@ fn output_length_eligibility_matrix_is_exact() {
             failure_kind: case.failure_kind,
             context_limit_telemetry: None,
             interrupted_retry: false,
+            accepted_trailer_text: Vec::new(),
             streamed_tool_items: Vec::new(),
             final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
             recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -4691,6 +4706,7 @@ fn output_length_successor_terminal_matrix_is_exact() {
             failure_kind: None,
             context_limit_telemetry: None,
             interrupted_retry: false,
+            accepted_trailer_text: Vec::new(),
             streamed_tool_items: Vec::new(),
             final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
             recovery_disposition: tau_proto::ContextRecoveryDisposition::None,

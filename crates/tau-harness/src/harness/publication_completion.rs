@@ -461,6 +461,7 @@ impl Harness {
             response.error = Some("cancelled".to_owned());
             response.failure_kind = None;
             response.output_items.clear();
+            response.accepted_trailer_text.clear();
             response.recovery_disposition = tau_proto::ContextRecoveryDisposition::None;
             if let Some(telemetry) = response.context_limit_telemetry.as_mut() {
                 telemetry.recovery_eligible = false;
@@ -556,6 +557,7 @@ impl Harness {
         response.error = Some("cancelled".to_owned());
         response.failure_kind = None;
         response.output_items.clear();
+        response.accepted_trailer_text.clear();
         self.prompt_coordination
             .prompt_runtime
             .local_route_failures
@@ -1896,6 +1898,7 @@ impl Harness {
                         failure_kind: Some(tau_proto::ProviderFailureKind::Unknown),
                         context_limit_telemetry: None,
                         interrupted_retry: false,
+                        accepted_trailer_text: Vec::new(),
                         streamed_tool_items: Vec::new(),
                         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
                         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,

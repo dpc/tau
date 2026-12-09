@@ -469,6 +469,7 @@ fn try_append_trace_provider_terminal(
             failure_kind: None,
             context_limit_telemetry: None,
             interrupted_retry: false,
+            accepted_trailer_text: Vec::new(),
             streamed_tool_items: Vec::new(),
             final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
             recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -538,6 +539,7 @@ fn append_background_tool_calls(
                 failure_kind: None,
                 context_limit_telemetry: None,
                 interrupted_retry: false,
+                accepted_trailer_text: Vec::new(),
                 streamed_tool_items: Vec::new(),
                 final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
                 recovery_disposition: tau_proto::ContextRecoveryDisposition::None,
@@ -663,6 +665,7 @@ fn assistant_preview_represents_multiple_messages_and_tool_calls_in_order() {
     );
     assert_eq!(
         format_session_entry(&AgentEntry::AssistantResponse {
+            accepted_trailer_text: Vec::new(),
             provider_response_id: None,
             backend: None,
             output_items,

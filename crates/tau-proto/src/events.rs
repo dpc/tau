@@ -7061,6 +7061,7 @@ impl ProviderResponseFinishedReport {
     ) -> ProviderResponseFinished {
         ProviderResponseFinished {
             interrupted_retry: false,
+            accepted_trailer_text: Vec::new(),
             streamed_tool_items: Vec::new(),
             final_status_disposition,
             agent_prompt_id: self.agent_prompt_id,
@@ -7154,6 +7155,10 @@ pub enum FinalStatusDisposition {
 /// Harness-canonical `provider.response_finished` fact.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProviderResponseFinished {
+    /// Harness-owned text omitted from the human transcript. Restore these
+    /// fragments when materializing provider history, never as live actions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepted_trailer_text: Vec<crate::response_trailer::OmittedText>,
     /// Harness-owned opt-in output policy, frozen from this prompt's tool
     /// specs. Indices identify tool-call items in `output_items`, in
     /// strictly increasing order. This policy remains authoritative for

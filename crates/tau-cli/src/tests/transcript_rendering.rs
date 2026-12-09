@@ -5184,6 +5184,7 @@ fn watched_agent_terminal_event_wins_over_delayed_prompt_start() {
         failure_kind: None,
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,

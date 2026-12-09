@@ -74,6 +74,7 @@ fn interrupted_provider_retry_preserves_failure_state_live_and_cold() {
             agent_prompt_id: successor.agent_prompt_id.clone(),
             interrupted_retry: true,
             output_items: Vec::new(),
+            accepted_trailer_text: Vec::new(),
             streamed_tool_items: Vec::new(),
             stop_reason: tau_proto::ProviderStopReason::Error,
             error: Some("interrupted unknown outcome".to_owned()),

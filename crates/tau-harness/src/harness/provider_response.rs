@@ -203,6 +203,7 @@ impl Harness {
         // supplied across that trust boundary before evaluating eligibility.
         response.final_status_disposition = tau_proto::FinalStatusDisposition::Accepted;
         response.streamed_tool_items.clear();
+        response.accepted_trailer_text.clear();
         response.recovery_disposition = tau_proto::ContextRecoveryDisposition::None;
         response.output_length_disposition = tau_proto::OutputLengthDisposition::None;
         response.provider_attempt = tau_proto::ProviderAttempt::ONE;

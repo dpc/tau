@@ -279,13 +279,15 @@ fact represents the barrier, and the protocol does not claim to repair an
 underlying crash-cut miss.
 
 V1's closed current-status sequence pairs a Working trailer with one dummy call
-in either provider order, checks the reminder behavior with a valid trailer or
-with a malformed trailer that remains prose, then performs another tool round
-while Working and attempts a final. In the Done case, a trailer-only final
-leaves the canonical text empty. In the Blocked case, a trailer accompanies a
-dummy call and an ordinary final follows without another reminder. The fake
-matches typed dummy results and exact reminder text; it cannot generalize to
-other status values, tools, or call sequences.
+in either provider order. It checks reminders with a valid trailer or a malformed
+trailer that remains prose, then runs another tool round while Working and
+attempts a final. In the Done case, a trailer-only final leaves the displayed
+text empty. Provider history keeps accepted and rejected trailers verbatim under
+[SPEC-provider-history-continuity](../../../specs/SPEC-provider-history-continuity.md).
+In the Blocked case, a trailer accompanies a dummy call and an ordinary final
+follows without another reminder. The fake matches typed dummy results and exact
+reminder text and supports only the status values, tools, and call sequences in
+this fixture.
 
 S1 also adds one bounded `WatchNotifications` action containing one to four
 typed `Response` records. At each provider prompt, the fixture validates and

@@ -582,7 +582,10 @@ their selected models.
   [SPEC-provider-attempt-retries](../specs/SPEC-provider-attempt-retries.md).
 - **`provider.response_finished`** — Harness-sourced durable final assistant output in original
   item order via `output_items`, plus optional response-local usage, provider
-  response id, backend metadata, and echoed originator. The required
+  response id, backend metadata, and echoed originator. `output_items` omits
+  accepted trailers from transcript prose. The harness records their exact
+  typed text in `accepted_trailer_text` for [provider history](../specs/SPEC-provider-history-continuity.md).
+  The required
   `final_status_disposition` is harness-authored before publication: `challenged`
   is a durable candidate, not delegated completion; `accepted` excludes that
   challenge but does not override other completion checks. An eligible accepted

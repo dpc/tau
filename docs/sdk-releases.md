@@ -1,5 +1,9 @@
 # Extension SDK releases
 
+Protocol 29.25 adds optional `accepted_trailer_text` to canonical
+`ProviderResponseFinished` events. Use `Vec::new()` in ordinary Rust literals.
+Provider reports are unchanged. Older clients see the same transcript prose.
+
 Protocol 29.24 lets a worker request a missing route to an exact peer worker
 without sending the attempted message to the peer. Both harnesses must support
 29.24. Control frames carry only route identifiers, participants, and disposition.

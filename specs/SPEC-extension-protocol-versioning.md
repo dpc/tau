@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.25 adds the optional harness-authored `accepted_trailer_text`
+field to canonical responses. Older readers ignore it. Historical terminals
+without this field retain their recorded text; Tau never guesses omitted
+bytes from a raw sidecar. See [SPEC-provider-history-continuity](SPEC-provider-history-continuity.md).
+
 Protocol 29.24 adds the `RequestMember` selector and peer route query and
 response frames. The initiator checks the negotiated revision before writing
 the selector or either frame. The receiver requires peer-client admission and

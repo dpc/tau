@@ -250,6 +250,7 @@ fn accepted_streamed_source_survives_compaction_archive_import() {
                     raw_arguments_json: None,
                     responses_envelope: None,
                 })],
+                accepted_trailer_text: Vec::new(),
                 streamed_tool_items: vec![0],
                 stop_reason: tau_proto::ProviderStopReason::ToolCalls,
                 error: None,

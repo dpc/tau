@@ -3021,6 +3021,8 @@ fn build_request(
     // response did not observe it, so response-id identity alone is
     // insufficient.
     let context_item_count = borrowed_context_items(request.context).count();
+    // SPEC-provider-history-continuity: a suffix represents this exact
+    // prefix, never an approximation of the provider's accepted history.
     let previous_response = cached_response_anchor.and_then(|anchor| {
         let mut next_item_index = context_item_count;
         for block in request.context.blocks.iter().rev() {

@@ -287,6 +287,7 @@ impl Harness {
         let response = ProviderResponseFinished {
             compaction_input_bytes: None,
             interrupted_retry: true,
+            accepted_trailer_text: Vec::new(),
             streamed_tool_items: Vec::new(),
             final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
             agent_prompt_id: checkpoint.agent_prompt_id.clone(),

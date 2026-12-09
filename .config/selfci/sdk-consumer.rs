@@ -1090,6 +1090,7 @@ fn packaged_sdk_preserves_streamed_output_and_completion() {
 fn packaged_sdk_preserves_declaration_frozen_output_policy() {
     use tau_proto::*;
     let declaration = ProviderResponseFinished {
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: vec![0],
         compaction_input_bytes: None,
         interrupted_retry: false,

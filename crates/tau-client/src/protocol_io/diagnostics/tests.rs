@@ -370,6 +370,7 @@ fn protocol_io_meter_attributes_final_response_semantics_and_metadata() {
         failure_kind: None,
         context_limit_telemetry: None,
         interrupted_retry: false,
+        accepted_trailer_text: Vec::new(),
         streamed_tool_items: Vec::new(),
         final_status_disposition: tau_proto::FinalStatusDisposition::Accepted,
         recovery_disposition: tau_proto::ContextRecoveryDisposition::None,

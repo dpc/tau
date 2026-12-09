@@ -4532,7 +4532,7 @@ fn build_request_rebases_raw_assistant_message_text_and_phase() {
     assert_eq!(message["content"][0]["text"], "new");
 }
 
-/// Status-trailer projection can shorten one semantic string across several
+/// A genuine semantic edit can shorten one typed string across several
 /// provider text slots. Only their text changes, even around unfamiliar parts.
 #[test]
 fn trimmed_message_preserves_interleaved_parts_and_unknown_phase() {

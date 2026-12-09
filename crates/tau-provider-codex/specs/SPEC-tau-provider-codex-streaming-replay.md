@@ -86,9 +86,12 @@ fields, and unfamiliar message content parts. A completed assistant message
 with only unfamiliar parts stays opaque and adds no visible text. Replay an
 unrecognized phase string as provider syntax without interpreting it as a
 control signal. Leave an absent phase absent. Use typed text and recognized
-phases to resolve contradictions. When removing a status trailer, change only
-the text in affected parts and preserve part order and metadata. If the
-assistant sidecar is invalid, reconstruct the message from the typed fields.
+phases to resolve contradictions. Keep accepted assistant trailers in
+model-visible typed text under
+[SPEC-provider-history-continuity](../../../specs/SPEC-provider-history-continuity.md).
+A genuine semantic edit takes precedence over conflicting raw text and
+disqualifies a nonmatching anchor. If the assistant sidecar is invalid,
+reconstruct the message from the typed fields.
 
 Codex restricts four members of `internal_chat_message_metadata_passthrough`:
 `content_token_count` is output-only; `cell_id`, `executed_tool_calls`, and
