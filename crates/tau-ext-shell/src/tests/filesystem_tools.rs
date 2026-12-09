@@ -147,6 +147,7 @@ fn edit_uses_original_line_numbers_for_multiple_replacements() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
             tool_name: tau_proto::ToolName::new(EDIT_TOOL_NAME),
@@ -194,6 +195,7 @@ fn edit_replaces_exact_line_range() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
             tool_name: tau_proto::ToolName::new(EDIT_TOOL_NAME),
@@ -473,6 +475,7 @@ fn edit_rejects_end_line_exclusive_past_end() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
             tool_name: tau_proto::ToolName::new(EDIT_TOOL_NAME),
@@ -1889,6 +1892,7 @@ fn edit_rejects_missing_new_text() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
             tool_name: tau_proto::ToolName::new(EDIT_TOOL_NAME),
@@ -1929,6 +1933,7 @@ fn edit_rejects_negative_start_line_with_path_args() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
             tool_name: tau_proto::ToolName::new(EDIT_TOOL_NAME),

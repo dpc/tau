@@ -31,6 +31,7 @@
     // -- Tool execution --
     "tool.output":          { },
     "tool.name":            { fg: "dark_yellow" },
+    "tool.nested_name":     { fg: "dark_cyan" },
     "pseudo_tool.name":     { fg: "ansi256:94" },
     "compaction.name":      { fg: "ansi256:94" },
     "watching.name":        { fg: "ansi256:130" },

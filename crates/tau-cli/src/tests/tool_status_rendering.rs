@@ -5,6 +5,74 @@ use tau_cli_term::RendererDeliveryId;
 use super::super::event_renderer::{ToolTimerNotifier, UiIoStats, unix_time_millis};
 use super::*;
 
+/// Child rows use ordinary concurrent call lifecycles without being announced
+/// as model tool calls. Their identity survives progress and completion.
+#[test]
+fn nested_tool_rows_remain_distinct_through_progress_and_completion() {
+    let (_term, handle, vt) = setup(100, 24);
+    let mut renderer = EventRenderer::new(
+        handle.clone(),
+        tau_cli_term::CompletionData::new(),
+        cli_test_theme(),
+    );
+    renderer.handle(&tool_started("parent", "exec", CborValue::Null));
+    for (id, name) in [("one", "reader"), ("two", "checker")] {
+        let mut start = tool_started(id, name, CborValue::Null);
+        let Event::ToolStarted(child) = &mut start else {
+            unreachable!()
+        };
+        child.parent_call_id = Some("parent".into());
+        renderer.handle(&start);
+    }
+    renderer.handle(&initial_tool_progress("one", "reader", "first path", ""));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "↳ reader first path"));
+    assert!(vt.screen_contains(100, "↳ checker"));
+    assert!(!vt.screen_contains(100, "↳ exec"));
+
+    renderer.handle(&Event::ToolCancelled(ToolCancelled {
+        output: None,
+        captured_output: None,
+        presentation: Default::default(),
+        call_id: "one".into(),
+        tool_name: tau_proto::ToolName::new("reader"),
+        tool_type: tau_proto::ToolType::Function,
+        display: None,
+    }));
+    renderer.handle(&initial_tool_progress(
+        "two",
+        "checker",
+        "still running",
+        "",
+    ));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "↳ reader"));
+    assert!(!vt.screen_contains(100, "first path"));
+    assert!(vt.screen_contains(100, "↳ checker still running"));
+
+    let result = |id: &str, name: &str, kind| {
+        Event::ToolResultDisplay(tau_proto::ToolResultDisplay {
+            call_id: id.into(),
+            tool_name: tau_proto::ToolName::new(name),
+            tool_type: tau_proto::ToolType::Function,
+            kind,
+            display: None,
+            originator: tau_proto::PromptOriginator::User,
+        })
+    };
+    use tau_proto::ToolResultKind::{BackgroundPlaceholder, Final};
+    renderer.handle(&result("two", "checker", BackgroundPlaceholder));
+    renderer.handle(&result("parent", "exec", Final));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "↳ checker still running"));
+    let active = renderer.agent_in_progress_state();
+    assert!(active.load(std::sync::atomic::Ordering::Relaxed));
+    renderer.handle(&result("two", "checker", Final));
+    sync(&handle);
+    assert!(!vt.screen_contains(100, "still running"));
+    assert!(!active.load(std::sync::atomic::Ordering::Relaxed));
+}
+
 /// Any extension's ordered text updates share the existing live payload path.
 /// They keep the argument label and disappear with the terminal, including late
 /// duplicate deliveries which must not create an orphan history row.
@@ -308,6 +376,7 @@ fn renderer_learns_agent_from_tool_started_event() {
         cli_test_theme(),
     );
     let event = Event::ToolStarted(tau_proto::ToolStarted {
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: "hidden-tool".into(),
         tool_name: tau_proto::ToolName::new("read"),
@@ -6844,6 +6913,7 @@ fn tool_started_renders_pending_until_provider_progress() {
 
     renderer.handle_recorded_at(
         &Event::ToolStarted(tau_proto::ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
             tool_name: tau_proto::ToolName::new("read"),

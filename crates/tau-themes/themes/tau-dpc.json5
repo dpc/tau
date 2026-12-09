@@ -35,6 +35,7 @@
     // whole tool line and refine individual parts below.
     "tool.output":          { },
     "tool.name":            { fg: "yellow" },
+    "tool.nested_name":     { fg: "cyan" },
     "pseudo_tool.name":     { fg: "dark_yellow" },
     "compaction.name":      { fg: "dark_yellow" },
     "watching.name":        { fg: "dark_yellow" },

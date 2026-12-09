@@ -66,6 +66,7 @@ fn peer_consent_offline_revoke_checks_caller_generation_and_local_commit() {
             arguments: call.arguments.clone(),
             agent_id: caller.clone(),
             originator: tau_proto::PromptOriginator::User,
+            parent_call_id: None,
             invocation_policy: Default::default(),
         };
         assert!(crate::InternalToolHost::new(h).try_handle_channel_route(&started));

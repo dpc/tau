@@ -106,6 +106,7 @@ impl InternalToolHandler for CancelProbe {
                     arguments: call.arguments,
                     agent_id: started.agent_id.clone(),
                     originator: Default::default(),
+                    parent_call_id: None,
                     invocation_policy: Default::default(),
                 }),
             )?;

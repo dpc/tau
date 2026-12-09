@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.27 adds the optional `parent_call_id` field to `tool.started`.
+UIs use its presence only to mark a live codemode child row as nested. Older UIs
+ignore the field and show the child as an ordinary call. Newer UIs still
+show starts without a parent as ordinary calls.
+
 Protocol 29.26 adds the prompt-only `websocket_request_difference` private
 provider capture class. Providers submit it only if the live Configure advertises
 support. Older harnesses keep their existing captures and request behavior.

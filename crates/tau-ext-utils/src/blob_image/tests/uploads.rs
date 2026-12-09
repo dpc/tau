@@ -83,6 +83,7 @@ fn prepared_fixture(
             "region": {"x":0, "y":0, "width":2, "height":1},
         })),
         originator: Default::default(),
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy {
             prepared_image_storage: policy,
             ..Default::default()

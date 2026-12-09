@@ -185,6 +185,7 @@ fn correlated_start(
         arguments: CborValue::Bytes(vec![0x5a; payload_bytes]),
         agent_id: agent_id.clone(),
         originator: tau_proto::PromptOriginator::User,
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
     })
 }
@@ -266,6 +267,7 @@ fn unknown_starts_are_ignored_and_non_start_correlation_still_broadcasts() {
         arguments: CborValue::Bytes(vec![0x7b; 8 * 1024 * 1024]),
         agent_id,
         originator: tau_proto::PromptOriginator::User,
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
     });
     reset_internal_tool_dispatch_work();
@@ -296,6 +298,7 @@ fn unknown_starts_are_ignored_and_non_start_correlation_still_broadcasts() {
         arguments: CborValue::Bytes(vec![0x6c; 8 * 1024 * 1024]),
         agent_id: tau_proto::AgentId::parse("external-agent").expect("test agent id"),
         originator: tau_proto::PromptOriginator::User,
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
     });
     harness
@@ -329,6 +332,7 @@ fn unknown_starts_are_ignored_and_non_start_correlation_still_broadcasts() {
         arguments: CborValue::Bytes(vec![0x4d; 8 * 1024 * 1024]),
         agent_id: tau_proto::AgentId::parse("late-agent").expect("test agent id"),
         originator: tau_proto::PromptOriginator::User,
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
     });
     reset_internal_tool_dispatch_work();

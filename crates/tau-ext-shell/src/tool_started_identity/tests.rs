@@ -29,6 +29,7 @@ fn split_reassembly_matches_executable_clone_first_scheduler_shape() {
         )]),
         agent_id: tau_proto::AgentId::parse("ownership-agent").expect("agent id"),
         originator: PromptOriginator::User,
+        parent_call_id: None,
         invocation_policy: Default::default(),
     };
     let (legacy, legacy_argument_clones) =
@@ -57,6 +58,7 @@ fn identity_retains_wire_terminal_fields_without_arguments() {
         arguments: CborValue::Text(payload),
         agent_id: tau_proto::AgentId::parse("identity-agent").expect("agent id"),
         originator: PromptOriginator::User,
+        parent_call_id: None,
         invocation_policy: Default::default(),
     };
     let (identity, arguments) =

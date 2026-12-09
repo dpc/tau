@@ -60,6 +60,7 @@ pub(super) fn control(h: &mut Harness, caller: &AgentId, args: serde_json::Value
         arguments: call.arguments.clone(),
         agent_id: caller.clone(),
         originator: tau_proto::PromptOriginator::User,
+        parent_call_id: None,
         invocation_policy: Default::default(),
     };
     assert!(crate::InternalToolHost::new(h).try_handle_channel_route(&started));
@@ -541,6 +542,7 @@ fn channel_route_dispatch_uses_tracked_internal_name() {
         arguments: call.arguments,
         agent_id: caller,
         originator: tau_proto::PromptOriginator::User,
+        parent_call_id: None,
         invocation_policy: Default::default(),
     };
     assert!(!crate::InternalToolHost::new(&mut h).try_handle_channel_route(&presented));

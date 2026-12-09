@@ -135,6 +135,7 @@ fn serve_mcp_success(listener: TcpListener, result: &str) -> String {
 #[test]
 fn fetch_domain_policy_matches_only_exact_or_subdomain_hosts() {
     let invoke = |url: &str| ToolStarted {
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy {
             allowed_web_domains: Some(vec!["example.com".to_owned()]),
             ..Default::default()
@@ -657,6 +658,7 @@ fn spawn_with_searcher(
 
 fn exa_started(call_id: &str, query: &str) -> Event {
     Event::ToolStarted(ToolStarted {
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: call_id.into(),
         tool_name: tau_proto::ToolName::new(EXA_TOOL_NAME),
@@ -679,6 +681,7 @@ fn hybrid_search_started(call_id: &str, query: &str) -> Event {
 
 fn hybrid_fetch_started(call_id: &str, url: &str) -> Event {
     Event::ToolStarted(ToolStarted {
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: call_id.into(),
         tool_name: ToolName::new(HYBRID_FETCH_TOOL_NAME),
@@ -789,6 +792,7 @@ fn invalid_and_replayed_hybrid_calls_do_not_advance_cursor() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "hybrid-invalid".into(),
             tool_name: ToolName::new(HYBRID_SEARCH_TOOL_NAME),
@@ -2048,6 +2052,7 @@ fn explicit_parallel_cancellation_reaches_active_attempt() {
     drain_startup(&mut reader);
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "explicit-parallel-cancel".into(),
             tool_name: ToolName::new(PARALLEL_SEARCH_TOOL_NAME),
@@ -2099,6 +2104,7 @@ fn exa_fetch_adapter_uses_singular_url_and_fetch_provenance() {
     };
     let event = dispatch_exa_fetch(
         ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "exa-fetch".into(),
             tool_name: ToolName::new(EXA_FETCH_TOOL_NAME),
@@ -2375,6 +2381,7 @@ fn forwards_query_and_num_results_to_exa_searcher_and_returns_text() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
             tool_name: tau_proto::ToolName::new(EXA_TOOL_NAME),
@@ -2447,6 +2454,7 @@ fn defaults_num_results_when_omitted() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-2".into(),
             tool_name: tau_proto::ToolName::new(EXA_TOOL_NAME),
@@ -2523,6 +2531,7 @@ fn missing_query_returns_tool_error() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-3".into(),
             tool_name: tau_proto::ToolName::new(EXA_TOOL_NAME),
@@ -2555,6 +2564,7 @@ fn searcher_error_surfaces_as_tool_error() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-4".into(),
             tool_name: tau_proto::ToolName::new(EXA_TOOL_NAME),
@@ -2603,6 +2613,7 @@ fn tool_result_preserves_prompt_originator() {
 
     let event = dispatch_exa(
         ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-originator".into(),
             tool_name: tau_proto::ToolName::new(EXA_TOOL_NAME),
@@ -2633,6 +2644,7 @@ fn rejects_num_results_out_of_range() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-5".into(),
             tool_name: tau_proto::ToolName::new(EXA_TOOL_NAME),
@@ -3047,6 +3059,7 @@ fn forwards_parallel_search_to_web_search_and_returns_text() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-6".into(),
             tool_name: tau_proto::ToolName::new(PARALLEL_SEARCH_TOOL_NAME),
@@ -3120,6 +3133,7 @@ fn forwards_parallel_fetch_to_web_fetch() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-7".into(),
             tool_name: tau_proto::ToolName::new(PARALLEL_FETCH_TOOL_NAME),
@@ -3195,6 +3209,7 @@ fn parallel_fetch_error_retains_safe_target_display() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-fetch-error".into(),
             tool_name: tau_proto::ToolName::new(PARALLEL_FETCH_TOOL_NAME),
@@ -3245,6 +3260,7 @@ fn parallel_missing_required_argument_is_rejected_before_forwarding() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-missing-query".into(),
             tool_name: tau_proto::ToolName::new(PARALLEL_SEARCH_TOOL_NAME),
@@ -3293,6 +3309,7 @@ fn parallel_fetch_invalid_url_is_rejected_before_forwarding() {
     ] {
         let event = dispatch_parallel(
             ToolStarted {
+                parent_call_id: None,
                 invocation_policy: tau_proto::ToolInvocationPolicy::default(),
                 call_id: call_id.into(),
                 tool_name: tau_proto::ToolName::new(PARALLEL_FETCH_TOOL_NAME),
@@ -3326,6 +3343,7 @@ fn parallel_non_string_argument_keys_are_rejected_before_forwarding() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-8".into(),
             tool_name: tau_proto::ToolName::new(PARALLEL_SEARCH_TOOL_NAME),
@@ -3577,6 +3595,7 @@ fn post_escape_oversize_result_is_rejected_without_truncation() {
     let searcher = StubSearcher::ok("\u{202e}".repeat(TOOL_OUTPUT_MAX_BYTES / 3));
     let event = dispatch_exa(
         ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-expanded-oversize".into(),
             tool_name: tau_proto::ToolName::new(EXA_TOOL_NAME),
@@ -3724,6 +3743,7 @@ fn hosted_mcp_rate_limits_ignore_untrusted_bodies() {
     let parallel = HttpParallelClient::new(endpoint.clone());
     let parallel_event = dispatch_parallel(
         ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "parallel-rate-limit".into(),
             tool_name: tau_proto::ToolName::new(PARALLEL_SEARCH_TOOL_NAME),
@@ -3976,6 +3996,7 @@ fn parallel_fetch_adapter_posts_urls_array_without_authorization_header() {
     let client = HttpParallelClient::new(endpoint);
     let event = dispatch_parallel(
         ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "parallel-fetch-wire-shape".into(),
             tool_name: tau_proto::ToolName::new(PARALLEL_FETCH_TOOL_NAME),

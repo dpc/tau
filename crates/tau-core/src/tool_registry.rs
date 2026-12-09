@@ -415,6 +415,7 @@ impl ToolRegistry {
         Ok(ToolRouteReport {
             target,
             invoke: ToolStarted {
+                parent_call_id: None,
                 invocation_policy: tau_proto::ToolInvocationPolicy::default(),
                 call_id: request.call_id,
                 tool_name,

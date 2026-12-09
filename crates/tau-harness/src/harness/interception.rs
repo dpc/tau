@@ -1345,16 +1345,19 @@ pub(super) fn preserve_tool_start_authority(original: &Event, replacement: &mut 
             return;
         }
         replacement.invocation_policy.live_handoff = None;
-        replacement.invocation_policy.prepared_image_storage =
-            if replacement.call_id == original.call_id && replacement.agent_id == original.agent_id
-            {
-                original.invocation_policy.prepared_image_storage
-            } else {
-                // Identity edits retain their existing meaning but cannot move
-                // a Blob grant to another invocation. Subsequent chain
-                // steps see Inline and cannot regain the discarded grant.
-                tau_proto::PreparedImageStorage::Inline
-            };
+        if replacement.call_id == original.call_id && replacement.agent_id == original.agent_id {
+            replacement
+                .parent_call_id
+                .clone_from(&original.parent_call_id);
+            replacement.invocation_policy.prepared_image_storage =
+                original.invocation_policy.prepared_image_storage;
+        } else {
+            // Identity edits cannot move a Blob grant or a presentation parent
+            // to another invocation.
+            replacement.parent_call_id = None;
+            replacement.invocation_policy.prepared_image_storage =
+                tau_proto::PreparedImageStorage::Inline;
+        }
     }
 }
 

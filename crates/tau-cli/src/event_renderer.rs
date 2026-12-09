@@ -959,6 +959,8 @@ fn checked_streamed_text_capacity(
 /// as suppressed) and torn down on `ToolResult`/`ToolError`.
 #[derive(Default)]
 struct ToolCallState {
+    /// Render calls made by another tool with a nested identity.
+    is_nested: bool,
     /// Provider-declared public name retained for presentation while lifecycle
     /// events use the harness-routed internal tool name.
     display_name: Option<tau_proto::ToolName>,
@@ -4078,30 +4080,10 @@ impl EventRenderer {
                     .finish_tool(&rejected.call_id);
             }
             Event::ToolResultDisplay(result) => {
-                if result.kind == tau_proto::ToolResultKind::BackgroundPlaceholder {
-                    self.transcript
-                        .status
-                        .agent_activity
-                        .background_tool(&result.call_id);
-                } else {
-                    self.transcript
-                        .status
-                        .agent_activity
-                        .finish_tool(&result.call_id);
-                }
+                self.sync_tool_result_activity(&result.call_id, result.kind);
             }
             Event::ToolResult(result) | Event::ProviderToolResult(result) => {
-                if result.kind == tau_proto::ToolResultKind::BackgroundPlaceholder {
-                    self.transcript
-                        .status
-                        .agent_activity
-                        .background_tool(&result.call_id);
-                } else {
-                    self.transcript
-                        .status
-                        .agent_activity
-                        .finish_tool(&result.call_id);
-                }
+                self.sync_tool_result_activity(&result.call_id, result.kind);
             }
             Event::ToolError(error) => {
                 self.transcript
@@ -4144,6 +4126,30 @@ impl EventRenderer {
                 self.transcript.status.agent_activity.clear();
             }
             _ => {}
+        }
+    }
+
+    fn sync_tool_result_activity(
+        &mut self,
+        call_id: &tau_proto::ToolCallId,
+        kind: tau_proto::ToolResultKind,
+    ) {
+        if kind == tau_proto::ToolResultKind::BackgroundPlaceholder {
+            // A child is still active, but owns no provider turn to background.
+            if !self
+                .transcript
+                .runtime
+                .tool_calls
+                .get(call_id)
+                .is_some_and(|state| state.is_nested)
+            {
+                self.transcript
+                    .status
+                    .agent_activity
+                    .background_tool(call_id);
+            }
+        } else {
+            self.transcript.status.agent_activity.finish_tool(call_id);
         }
     }
 
@@ -8065,6 +8071,8 @@ impl EventRenderer {
         let effective_shell_timeout = effective_shell_timeout(started);
         let is_activating_input_wait = is_activating_input_wait(started);
         let mut display = pending_tool_call_display(display_name.as_str());
+        let is_nested = started.parent_call_id.is_some();
+        display.mark_nested(is_nested);
         sanitize_blocker_display(&mut display, is_blocker, blocker_action);
         Self::upsert_tool_duration_suffix(&mut display, Duration::ZERO, effective_shell_timeout);
         let live_block = self.render_live_tool_block(&display);
@@ -8104,6 +8112,7 @@ impl EventRenderer {
         state.effective_tool_timeout = effective_shell_timeout;
         state.is_activating_input_wait = is_activating_input_wait;
         state.block_id = Some(live_id);
+        state.is_nested = is_nested;
         state.live_display = Some(display);
         state.started_at = Some(Instant::now());
         state.recorded_started_at = Some(recorded_at);
@@ -8270,6 +8279,7 @@ impl EventRenderer {
                 } else {
                     render_tool_use_state(display_name, progress_display)
                 };
+                display.mark_nested(state.is_nested);
                 display.stream_items = state
                     .output_sequence
                     .map(|(_, sequence)| sequence.saturating_add(1));
@@ -8501,7 +8511,7 @@ impl EventRenderer {
         let prior = self.transcript.runtime.tool_calls.remove(call_id);
         let known_main_tool = prior
             .as_ref()
-            .is_some_and(|prior| !prior.is_sub_agent && originator_is_user);
+            .is_some_and(|prior| !prior.is_sub_agent && !prior.is_nested && originator_is_user);
         let prior = prior.unwrap_or_default();
         if prior.is_sub_agent {
             return None;
@@ -8589,6 +8599,7 @@ impl EventRenderer {
             Self::tool_result_display(display_name, descriptor, diff.as_ref())
         };
         self.apply_self_compaction_name_style(call_id, &mut display);
+        display.mark_nested(prior.is_nested);
         display.stream_items = prior
             .output_sequence
             .map(|(_, sequence)| sequence.saturating_add(2));
@@ -8633,7 +8644,7 @@ impl EventRenderer {
         let Some(state) = self.transcript.runtime.tool_calls.get(call_id) else {
             return;
         };
-        if state.is_sub_agent {
+        if state.is_sub_agent || state.is_nested {
             return;
         }
         self.transcript
@@ -8781,6 +8792,7 @@ impl EventRenderer {
             )
         };
         self.apply_self_compaction_name_style(error.call_id, &mut display);
+        display.mark_nested(prior.is_nested);
         display.stream_items = prior
             .output_sequence
             .map(|(_, sequence)| sequence.saturating_add(2));
@@ -8871,6 +8883,7 @@ impl EventRenderer {
             normalize_terminal_tool_use_state(descriptor, TerminalToolOutcome::Cancelled);
         let mut display = render_tool_use_state(display_name, &descriptor);
         self.apply_self_compaction_name_style(&cancelled.call_id, &mut display);
+        display.mark_nested(prior.is_nested);
         display.stream_items = prior
             .output_sequence
             .map(|(_, sequence)| sequence.saturating_add(2));

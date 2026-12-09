@@ -367,6 +367,7 @@ fn active_invocation(
     let (tx, rx) = mpsc::channel();
     let output = Output::channel(tx);
     let invoke = ToolStarted {
+        parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: call_id.into(),
         tool_name: tau_proto::ToolName::new(tool_name),
@@ -451,6 +452,7 @@ fn export_preparation_fixture(
     let (tx, rx) = mpsc::channel();
     let output = Output::channel(tx);
     let invoke = ToolStarted {
+        parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: "export-preparation".into(),
         tool_name: tau_proto::ToolName::new(EXPORT_TOOL_NAME),
@@ -614,6 +616,7 @@ fn fifo_export_rejection_subprocess_helper() {
         PathBuf::from("/"),
     );
     let scheduled = ToolStarted {
+        parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: "scheduled-fifo-export".into(),
         tool_name: tau_proto::ToolName::new(EXPORT_TOOL_NAME),
@@ -707,6 +710,7 @@ fn export_transfer_fixture() -> (
     let (tx, rx) = mpsc::channel();
     let output = Output::channel(tx);
     let invoke = ToolStarted {
+        parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: "blob-call".into(),
         tool_name: tau_proto::ToolName::new(EXPORT_TOOL_NAME),

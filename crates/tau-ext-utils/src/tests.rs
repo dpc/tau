@@ -307,6 +307,7 @@ fn cbor_map(entries: Vec<(&str, CborValue)>) -> CborValue {
 
 fn started(call_id: &str, agent: &str, args: CborValue) -> ToolStarted {
     ToolStarted {
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: tau_proto::ToolCallId::new(call_id),
         tool_name: tau_proto::ToolName::new(TIMER_TOOL_NAME),
@@ -1771,6 +1772,7 @@ fn schedule_validation_enforces_message_byte_limit() {
 
 fn papercut_started(call_id: &str, agent: &str, report: &str) -> ToolStarted {
     ToolStarted {
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: tau_proto::ToolCallId::new(call_id),
         tool_name: tau_proto::ToolName::new(PAPERCUT_TOOL_NAME),
@@ -1987,6 +1989,7 @@ fn read_image_downloads_verified_blob_and_reports_typed_image() {
             tau_proto::EventDelivery::live(
                 UnixMicros::new(2),
                 Event::ToolStarted(ToolStarted {
+                    parent_call_id: None,
                     invocation_policy: Default::default(),
                     call_id: ToolCallId::new("image-call"),
                     tool_name: tau_proto::ToolName::new("work_read_image"),
@@ -2571,6 +2574,7 @@ fn send_read_image_start<W: Write>(
             tau_proto::EventDelivery::live(
                 UnixMicros::new(timestamp),
                 Event::ToolStarted(ToolStarted {
+                    parent_call_id: None,
                     invocation_policy: Default::default(),
                     call_id: ToolCallId::new(call_id),
                     tool_name: tau_proto::ToolName::new("work_read_image"),

@@ -1396,6 +1396,10 @@ pub struct ToolRequest {
 /// started.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolStarted {
+    /// Calling tool, when this invocation was started inside another tool.
+    /// Presentation correlation only; it grants no execution authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_call_id: Option<ToolCallId>,
     /// Stable id of the accepted tool call, copied from
     /// [`ToolRequest::call_id`].
     pub call_id: ToolCallId,

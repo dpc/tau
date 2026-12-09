@@ -1633,6 +1633,7 @@ fn representative_events() -> Vec<Event> {
             tool_name: ToolName::new("old_echo"),
         }),
         Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
             tool_name: ToolName::new("echo"),
@@ -5277,6 +5278,7 @@ fn ui_retry_extension_request_uses_dedicated_input_message() {
 #[test]
 fn event_wire_form_uses_dotted_event_tag() {
     let event = Event::ToolStarted(ToolStarted {
+        parent_call_id: None,
         invocation_policy: ToolInvocationPolicy::default(),
         call_id: "call-1".into(),
         tool_name: ToolName::new("echo"),

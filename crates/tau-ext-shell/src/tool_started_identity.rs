@@ -18,6 +18,8 @@ pub(crate) struct ToolStartedIdentity {
     pub(crate) agent_id: AgentId,
     /// Prompt source copied into result and error events.
     pub(crate) originator: PromptOriginator,
+    /// Calling tool for nested invocations.
+    parent_call_id: Option<ToolCallId>,
     /// Hidden harness policy preserved for the executing handler.
     invocation_policy: ToolInvocationPolicy,
 }
@@ -32,6 +34,7 @@ impl Clone for ToolStartedIdentity {
             local_tool_name: self.local_tool_name.clone(),
             agent_id: self.agent_id.clone(),
             originator: self.originator.clone(),
+            parent_call_id: self.parent_call_id.clone(),
             invocation_policy: self.invocation_policy.clone(),
         }
     }
@@ -53,6 +56,7 @@ impl ToolStartedIdentity {
             arguments,
             agent_id,
             originator,
+            parent_call_id,
             invocation_policy,
         } = started;
         #[cfg(test)]
@@ -64,6 +68,7 @@ impl ToolStartedIdentity {
                 local_tool_name,
                 agent_id,
                 originator,
+                parent_call_id,
                 invocation_policy,
             },
             arguments,
@@ -81,6 +86,7 @@ impl ToolStartedIdentity {
             arguments,
             agent_id: self.agent_id,
             originator: self.originator,
+            parent_call_id: self.parent_call_id,
             invocation_policy: self.invocation_policy,
         }
     }

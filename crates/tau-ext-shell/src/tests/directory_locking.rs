@@ -2901,6 +2901,7 @@ fn large_prefixed_edit_lock_wait_moves_one_payload_and_bounds_progress() {
         config.dir_lock.enable = true;
         let cwd_state = CwdState::new_with_startup_cwd(canonical.clone());
         let invoke = tau_proto::ToolStarted {
+            parent_call_id: None,
             invocation_policy: Default::default(),
             call_id: tau_proto::ToolCallId::new(&call_id),
             tool_name: tau_proto::ToolName::new("prefix_replace"),

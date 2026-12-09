@@ -1138,6 +1138,7 @@ fn tool_started_interception_cannot_change_captured_image_storage() {
         arguments: CborValue::Null,
         agent_id: durable_agent_id_for_conversation(&h, &cid),
         originator: Default::default(),
+        parent_call_id: None,
         invocation_policy: Default::default(),
     };
     h.publish_for_agent(&cid, Event::ToolStarted(started));
@@ -1330,6 +1331,7 @@ fn intercepted_identity_edits_cannot_transplant_or_restore_blob_grant() {
                 arguments: CborValue::Null,
                 agent_id: original_agent.clone(),
                 originator: Default::default(),
+                parent_call_id: None,
                 invocation_policy: tau_proto::ToolInvocationPolicy {
                     prepared_image_storage: tau_proto::PreparedImageStorage::Blob,
                     ..Default::default()

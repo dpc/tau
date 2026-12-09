@@ -30,6 +30,7 @@ pub(super) fn invoke(
         arguments: call.arguments,
         agent_id: actor.clone(),
         originator: tau_proto::PromptOriginator::User,
+        parent_call_id: None,
         invocation_policy: Default::default(),
     };
     assert!(crate::InternalToolHost::new(h).try_handle_channel_route(&started));

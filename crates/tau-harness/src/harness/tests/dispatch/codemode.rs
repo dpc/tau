@@ -166,7 +166,13 @@ fn nested_calls_route_to_owner_and_project_only_explicitly_selected_machine_data
     let calls = event_log_events(&h)
         .into_iter()
         .filter_map(|e| match e {
-            Event::ToolStarted(s) if s.tool_name.as_str() == "structured" => Some(s.call_id),
+            Event::ToolStarted(s) if s.tool_name.as_str() == "structured" => {
+                assert_eq!(
+                    s.parent_call_id.as_ref().map(ToolCallId::as_str),
+                    Some("outer")
+                );
+                Some(s.call_id)
+            }
             _ => None,
         })
         .collect::<Vec<_>>();

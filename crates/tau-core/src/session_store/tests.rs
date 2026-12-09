@@ -412,6 +412,7 @@ fn long_session_history_keeps_incremental_normal_and_restore_admission() {
 /// Builds one valid restore-stream start.
 fn restore_started(call_id: &str) -> Event {
     Event::ToolStarted(ToolStarted {
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: ToolCallId::from(call_id),
         tool_name: ToolName::new("demo"),

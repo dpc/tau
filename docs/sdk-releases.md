@@ -1,5 +1,10 @@
 # Extension SDK releases
 
+Protocol 29.27 adds the optional `ToolStarted.parent_call_id` so UIs can mark
+live codemode call rows as nested. Set it to `None` in ordinary Rust
+start literals. Older wire readers can ignore the field and continue to
+handle starts as ordinary calls.
+
 Protocol 29.25 adds optional `accepted_trailer_text` to canonical
 `ProviderResponseFinished` events. Use `Vec::new()` in ordinary Rust literals.
 Provider reports are unchanged. Older clients see the same transcript prose.

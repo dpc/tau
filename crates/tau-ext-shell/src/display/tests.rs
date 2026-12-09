@@ -36,6 +36,7 @@ fn dispatched_failures_render_identifiers_and_explanations() {
         ),
     ] {
         let invoke = tau_proto::ToolStarted {
+            parent_call_id: None,
             invocation_policy: Default::default(),
             call_id: "conformance".into(),
             tool_name: tau_proto::ToolName::new(tool),

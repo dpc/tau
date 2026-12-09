@@ -249,6 +249,7 @@ fn invoke_restart() -> HarnessOutputMessage {
 
 fn invoke_restart_with_id(call_id: &str) -> HarnessOutputMessage {
     HarnessOutputMessage::deliver(Event::ToolStarted(ToolStarted {
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: call_id.into(),
         tool_name: tau_proto::ToolName::new(RESTART_TEST_DUMMY_TOOL_NAME),
@@ -260,6 +261,7 @@ fn invoke_restart_with_id(call_id: &str) -> HarnessOutputMessage {
 
 fn invoke_typed_image() -> HarnessOutputMessage {
     HarnessOutputMessage::deliver(Event::ToolStarted(ToolStarted {
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: "typed-image-call".into(),
         tool_name: tau_proto::ToolName::new(TYPED_IMAGE_TEST_DUMMY_TOOL_NAME),
@@ -271,6 +273,7 @@ fn invoke_typed_image() -> HarnessOutputMessage {
 
 fn extension_originated_restart() -> HarnessOutputMessage {
     HarnessOutputMessage::deliver(Event::ToolStarted(ToolStarted {
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: "extension-call".into(),
         tool_name: tau_proto::ToolName::new(RESTART_TEST_DUMMY_TOOL_NAME),
@@ -288,6 +291,7 @@ fn replayed_restart() -> HarnessOutputMessage {
     HarnessOutputMessage::deliver_replay(
         UnixMicros::new(1_700_000_000_000_000),
         Event::ToolStarted(ToolStarted {
+            parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
             tool_name: tau_proto::ToolName::new(RESTART_TEST_DUMMY_TOOL_NAME),
@@ -357,6 +361,7 @@ fn provider_context_raw_message_config() -> HarnessOutputMessage {
 
 fn invoke_provider_context_raw_message() -> HarnessOutputMessage {
     HarnessOutputMessage::deliver(Event::ToolStarted(ToolStarted {
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: "raw-message-call".into(),
         tool_name: tau_proto::ToolName::new(PROVIDER_CONTEXT_RAW_MESSAGE_TOOL_NAME),
@@ -803,6 +808,7 @@ fn typed_image_blob_cancellation_retires_late_allocation() {
                 arguments: CborValue::Map(Vec::new()),
                 agent_id: "agent-1".parse().expect("agent"),
                 originator: PromptOriginator::User,
+                parent_call_id: None,
                 invocation_policy: tau_proto::ToolInvocationPolicy {
                     prepared_image_storage: tau_proto::PreparedImageStorage::Blob,
                     ..Default::default()

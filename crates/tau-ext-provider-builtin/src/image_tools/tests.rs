@@ -190,6 +190,7 @@ pub(super) fn started() -> ToolStarted {
         )]),
         agent_id: "agent".parse().expect("agent"),
         originator: Default::default(),
+        parent_call_id: None,
         invocation_policy: Default::default(),
     }
 }

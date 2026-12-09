@@ -137,6 +137,7 @@ fn native_handoff_confirms_exact_slot_before_exposing_a_worker_tool() {
         arguments: args.clone(),
         agent_id: worker.clone(),
         originator: Default::default(),
+        parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy {
             live_handoff: Some(proof.clone()),
             ..Default::default()

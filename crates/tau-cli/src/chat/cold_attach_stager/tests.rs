@@ -247,6 +247,7 @@ fn late_duplicate_start_after_terminal_stays_settled() {
     });
     assert_eq!(stager.admit(replay(terminal, 1, 1)).len(), 1);
     let start = Event::ToolStarted(tau_proto::ToolStarted {
+        parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: "settled-call".into(),
         tool_name: tau_proto::ToolName::new("fixture"),

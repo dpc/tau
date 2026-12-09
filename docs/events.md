@@ -692,12 +692,15 @@ tags. Calls without one of these tags conservatively classify as manipulator.
   never routes or executes it.
   See [SPEC-tool-requests-and-routing](../specs/SPEC-tool-requests-and-routing.md).
 - **`tool.started`** *(harness)* — The harness accepted and routed a
-  tool request. This runtime broadcast is the signal that the selected tool
-  provider should start the call, and that UIs can show a generic pending tool
-  line. It intentionally carries no provider-owned display formatting; the tool
-  provider owns argument parsing and presentation. The event is persisted in the
-  session restore log, not the agent transcript log; live tool execution
-  handlers must not run for replayed deliveries. Its defaulted
+  tool request. The live broadcast tells the selected tool provider to start
+  the call and lets UIs show a generic pending tool row. The event omits
+  provider-owned display formatting; the tool provider owns argument parsing
+  and presentation. A nested start carries its parent tool call's ID in the
+  optional `parent_call_id` field. UIs use the field's presence only to mark
+  the row as nested. Codemode child events are
+  live only. The harness records ordinary starts in the session restore log,
+  not the agent transcript log. Live tool execution handlers must skip
+  replayed deliveries. The event's defaulted
   `invocation_policy` is harness-authored hidden policy frozen with the prompt;
   model arguments and extension `tool.request` inputs cannot relax it. Only
   provider calls correlated with a materialized prompt can carry that frozen

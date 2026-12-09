@@ -235,6 +235,7 @@ impl Harness {
             return Err("session nested call limit reached");
         }
         let handle = self.runtime_io.codemode.admit_source(intent)?;
+        route.invoke.parent_call_id = Some(intent.outer().clone());
         route.invoke.invocation_policy = target.policy;
         let runtime = &mut self.tool_routing.tool_runtime;
         runtime.pending_tools.insert(
