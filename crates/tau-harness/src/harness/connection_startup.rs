@@ -268,6 +268,9 @@ impl Harness {
                 .expect("component ingress wake must own one payload");
             let handoff_us = started.elapsed().as_micros();
             ComponentIngress::trace_take_diagnostic(taken.diagnostic);
+            if let Some(cut) = taken.turn_release {
+                self.post_turn_floor_release(cut);
+            }
             let event = taken.event;
             if let Some(traffic_class) = event.prompt_traffic_class() {
                 tracing::trace!(
@@ -640,6 +643,7 @@ impl Harness {
                 );
             }
             HarnessCommand::Shutdown(_) => {}
+            HarnessCommand::ReleaseTurnFloors(cut) => self.release_turn_floors(cut),
             HarnessCommand::SemanticPersistenceProgress => {
                 self.observe_semantic_persistence_progress();
             }

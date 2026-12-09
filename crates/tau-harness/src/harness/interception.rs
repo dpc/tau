@@ -2767,7 +2767,7 @@ impl Harness {
     }
 
     fn dispatch_or_defer_prompt(&mut self, cid: &AgentId) {
-        if !self.publish_chain_is_idle() {
+        if self.turn_is_paced(cid) || !self.publish_chain_is_idle() {
             self.defer_prompt_dispatch(
                 cid.clone(),
                 DeferredActivationObligation::OrdinaryPublishIdle,
@@ -2815,6 +2815,16 @@ impl Harness {
         captured_activation_cut: Option<tau_proto::AgentHead>,
     ) {
         if self.agent_shutdown_requested() {
+            return;
+        }
+        if self.turn_is_paced(cid)
+            && let Some(retry) = self
+                .prompt_coordination
+                .provider_admission
+                .retries
+                .get_mut(cid)
+        {
+            retry.waiting_for_turn_floor = true;
             return;
         }
         let _ = self.ensure_agent_id_for_agent(cid);
@@ -2991,6 +3001,9 @@ impl Harness {
     }
 
     fn deferred_prompt_dispatch_is_actionable(&self, deferred: &DeferredPromptDispatch) -> bool {
+        if self.turn_is_paced(&deferred.cid) {
+            return false;
+        }
         if self
             .agent_runtime
             .agent_registry
@@ -4054,6 +4067,12 @@ impl Harness {
                 self.dispatch_publish_step(source, event, persist, must_pass, sync_head_for, None);
             }
         }
+        self.resume_parked_materialization(agent_id);
+    }
+
+    /// Revalidate a frozen checkpoint when either discovery or turn pacing
+    /// wakes it.
+    pub(super) fn resume_parked_materialization(&mut self, agent_id: &tau_proto::AgentId) {
         if let Some(parked) = self
             .prompt_coordination
             .context_discovery

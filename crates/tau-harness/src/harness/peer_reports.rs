@@ -1829,6 +1829,9 @@ impl Harness {
                     .entry(response.agent_prompt_id.clone())
                     .or_insert(cid);
             }
+            if let Some(cid) = self.agent_id_for_prompt(&response.agent_prompt_id) {
+                self.start_turn_floor(&cid, &response.agent_prompt_id);
+            }
             let result = self.with_derived_publish_source(
                 Some(crate::harness::harness_connection_id().clone()),
                 |harness| {

@@ -331,7 +331,21 @@ fn run_compaction_recovery(continue_summary: bool) -> Result<(), Box<dyn std::er
         assert_eq!(tail[0]["reasoning_content"], "discarded-thinking-one");
         assert_eq!(tail[2]["content"], "continued");
         assert_eq!(tail[2]["reasoning_content"], "discarded-thinking-two");
-        assert_eq!(tail[1], tail[3]);
+        // The first steer must replay byte-for-byte. Each new continuation
+        // carries its own admission timestamp, even across whole seconds.
+        assert_eq!(
+            first_continuation.body["messages"]
+                .as_array()
+                .expect("messages")
+                .last(),
+            Some(&tail[1]),
+        );
+        for steer in [&tail[1], &tail[3]] {
+            assert_eq!(steer["role"], "system");
+            let content = steer["content"].as_str().expect("continuation steer");
+            assert!(content.starts_with("<summary_continuation time=\""));
+            assert!(content.contains(tau_proto::LOCAL_SUMMARY_CONTINUATION_INSTRUCTION));
+        }
         assert!(serde_json::to_string(&first_continuation.body)?.contains("discarded-draft-"));
     }
     let smaller_compact = fixture.recv_request()?;

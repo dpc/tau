@@ -105,6 +105,18 @@ impl Visit for TraceFieldVisitor {
     }
 }
 
+/// Advance the deadline and drive its FIFO release, including any preceding
+/// ingress.
+fn drive_turn_floor(h: &mut Harness, deadline: Instant) {
+    h.process_runtime_deadlines_at(deadline);
+    assert_eq!(h.runtime_io.turn_floor_release, Some(deadline));
+    while h.runtime_io.turn_floor_release.is_some() {
+        let event = h.runtime_io.rx.try_recv().expect("queued release");
+        let event = h.expand_component_ingress_wake(event);
+        h.handle_runtime_event(event, &mut 0).expect("handle event");
+    }
+}
+
 /// Submit one prompt through the authenticated UI acceptance boundary.
 fn submit_authenticated_ui_prompt(
     harness: &mut Harness,

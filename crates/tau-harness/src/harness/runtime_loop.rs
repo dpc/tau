@@ -786,6 +786,7 @@ impl Harness {
             let cache = self.next_cache_refresh_deadline();
             let discovery = self.next_discovery_refresh_deadline();
             let recall = self.next_compaction_recall_deadline();
+            let turn_floor = self.next_turn_floor();
             let provider_retry = self.next_provider_retry_deadline();
             let preview = self
                 .prompt_coordination
@@ -796,6 +797,7 @@ impl Harness {
                 .min();
             let next = [
                 notification,
+                turn_floor,
                 input,
                 background,
                 reminder,
@@ -820,6 +822,8 @@ impl Harness {
                 // Return to the central loop before admitting
                 // another due cohort.
                 break;
+            } else if turn_floor == Some(deadline) {
+                self.queue_turn_floor_release(deadline);
             } else if work_wait == Some(deadline) {
                 let budget = self
                     .agent_runtime
@@ -876,6 +880,7 @@ impl Harness {
             self.next_tool_cancellation_deadline(),
             self.next_input_wait_deadline(),
             self.next_notification_delivery_deadline(),
+            self.next_turn_floor(),
             self.next_work_wait_threshold_deadline(),
             self.next_extension_deadline(),
             self.next_cache_refresh_deadline(),

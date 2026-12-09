@@ -110,6 +110,129 @@ fn source_delivery_ui_coalesces_into_tool_continuation() {
     assert!(prompt.contains("future-continuation"));
 }
 
+/// The minimum interval belongs to the receiving agent, not the input or the
+/// session.
+#[test]
+fn turn_floor_coalesces_late_input_without_pacing_another_agent() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    h.config
+        .accepted_harness_settings
+        .agent_timing
+        .min_turn_time = Duration::from_secs(1);
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    submit_ui(&mut h, &id, "first");
+    let first = read_nth_prompt_created(&h, 0);
+    let route = h.provider_runtime.model_routes[&first.model].clone();
+    let before = Instant::now();
+    h.process_provider_response_finished_report(
+        &route,
+        provider_text_response(&first.agent_prompt_id, id.clone(), "done"),
+        None,
+    );
+    let deadline = h
+        .next_turn_floor()
+        .expect("real provider response starts floor");
+    assert!(deadline >= before + Duration::from_secs(1));
+    submit_advised_ui(&mut h, &id, "immediate-owner", Duration::ZERO, before);
+    let other = h.create_durable_user_agent(
+        h.session_runtime.current_session_id.clone(),
+        &h.config.selected_role.clone(),
+    );
+    let other_id = durable_agent_id_for_conversation(&h, &other);
+    finish_test_agent_context_wait(&mut h, &other_id);
+    submit_ui(&mut h, &other_id, "independent");
+    assert_eq!(read_nth_prompt_created(&h, 1).agent_id, other_id);
+    // Pause the reader after slot admission but before it can post its wake
+    // to the control FIFO. The deadline must account for this frame too.
+    connect_test_client_with_origin(
+        &mut h,
+        "floor-ui",
+        tau_proto::ClientKind::Ui,
+        ConnectionOrigin::Socket,
+    );
+    let late = Event::UiPromptSubmitted(UiPromptSubmitted {
+        delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::MAX)),
+        session_id: h.session_runtime.current_session_id.clone(),
+        agent_id: id.clone(),
+        text: "late-passive".to_owned(),
+        literal: true,
+        message_class: tau_proto::PromptMessageClass::User,
+        originator: tau_proto::PromptOriginator::User,
+        ctx_id: None,
+    });
+    let (admitted, release_wake) = h.runtime_io.component_ingress.pause_next_wake_for_test();
+    let ingress = h.runtime_io.component_ingress_tx.clone();
+    let reader = std::thread::spawn(move || {
+        ingress.send_for_test(HarnessEvent::from_connection_observed_at_for_test(
+            crate::test_connection_id("floor-ui"),
+            HarnessInputMessage::Emit(tau_proto::Emit::new(late)),
+            before + Duration::from_millis(500),
+        ))
+    });
+    admitted
+        .recv_timeout(Duration::from_secs(2))
+        .expect("late frame occupies slot");
+    h.process_runtime_deadlines_at(deadline - Duration::from_nanos(1));
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        2
+    );
+    h.process_runtime_deadlines_at(deadline);
+    release_wake.send(()).expect("release socket reader");
+    reader
+        .join()
+        .expect("socket reader")
+        .expect("post ingress wake");
+    drive_turn_floor(&mut h, deadline);
+    let prompt = serde_json::to_string(&read_nth_prompt_created(&h, 2)).expect("prompt");
+    for text in ["immediate-owner", "late-passive"] {
+        assert_eq!(prompt.matches(text).count(), 1);
+    }
+}
+
+/// Even an instant native tool result must leave the next inference cut open.
+#[test]
+fn turn_floor_pulls_late_passive_input_into_tool_continuation() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    h.config
+        .accepted_harness_settings
+        .agent_timing
+        .min_turn_time = Duration::from_secs(1);
+    let cid = ensure_test_user_agent(&mut h);
+    let id = durable_agent_id_for_conversation(&h, &cid);
+    submit_ui(&mut h, &id, "first");
+    let first = read_nth_prompt_created(&h, 0);
+    let route = h.provider_runtime.model_routes[&first.model].clone();
+    h.process_provider_response_finished_report(
+        &route,
+        provider_tool_response(
+            &first,
+            "fast-tool",
+            "unregistered_delivery_tool",
+            CborValue::Map(Vec::new()),
+        ),
+        None,
+    );
+    let deadline = h.next_turn_floor().expect("tool response floor");
+    submit_advised_ui(
+        &mut h,
+        &id,
+        "late-tool-input",
+        Duration::MAX,
+        Instant::now(),
+    );
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    drive_turn_floor(&mut h, deadline);
+    let prompt = serde_json::to_string(&read_nth_prompt_created(&h, 1)).expect("prompt");
+    assert_eq!(prompt.matches("late-tool-input").count(), 1);
+}
+
 /// Already-expired source advice uses receipt, rather than starting a fresh
 /// delay after UI admission. Near-MAX overflow rejects rather than becoming
 /// passive.

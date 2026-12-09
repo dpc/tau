@@ -925,6 +925,7 @@ impl Agent {
             },
             dispatch: AgentDispatchState {
                 provider_switch_warning: Default::default(),
+                turn_not_before: None,
                 last_provider_dispatch: None,
                 visible_response_generation: 0,
                 in_flight_prompt: None,

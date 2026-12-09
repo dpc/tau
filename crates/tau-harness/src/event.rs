@@ -29,6 +29,8 @@ pub(crate) const SUPERVISED_CLEANUP_GRACE: Duration = Duration::from_secs(2);
 
 /// Commands that mutate harness-owned state from inside the central loop.
 pub(crate) enum HarnessCommand {
+    /// Release due turn floors after input already queued on the runtime FIFO.
+    ReleaseTurnFloors(Instant),
     /// Respond to a bounded callback by one exact exec VM.
     ExecCallback(Box<crate::codemode::Callback>),
     /// Complete an off-loop exec feed.
@@ -348,6 +350,9 @@ impl IngressTicket {
 
 /// One payload occupying the shared component-ingress slot.
 struct PendingIngress {
+    /// A turn release waiting for this admitted frame, even if its reader has
+    /// not posted the control-lane wake yet.
+    turn_release: Option<Instant>,
     /// Sender-specific acknowledgement identity.
     ticket: IngressTicket,
     /// Component payload awaiting harness consumption.
@@ -370,6 +375,8 @@ pub(crate) struct IngressTakeDiagnostic {
 
 /// One taken payload plus optional prompt-only timing metadata.
 pub(crate) struct TakenIngress {
+    /// Post this marker behind the wake that transferred the input.
+    pub(crate) turn_release: Option<Instant>,
     /// Component payload released from the one-slot lane.
     pub(crate) event: HarnessEvent,
     /// Captured prompt timing, absent for unrelated traffic.
@@ -403,6 +410,18 @@ pub(crate) enum ComponentIngressCapacity {
 }
 
 impl ComponentIngress {
+    /// Fence a release behind the exact pre-cut slot occupant. Later readers
+    /// cannot extend the fence by taking its place.
+    pub(crate) fn fence_turn_release(&self, cut: Instant) -> bool {
+        let mut state = state_lock(&self.state);
+        if let Some(slot) = state.slot.as_mut().filter(|slot| slot.occupied_at <= cut) {
+            slot.turn_release = Some(cut);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Creates a component ingress lane correct at capacities zero and one.
     pub(crate) fn new(
         wake_tx: Sender<HarnessEvent>,
@@ -459,6 +478,7 @@ impl ComponentIngress {
                     });
             state.consumed_through = Some(pending.ticket);
             TakenIngress {
+                turn_release: pending.turn_release,
                 event: pending.event,
                 diagnostic,
             }
@@ -615,6 +635,7 @@ impl ComponentIngressSender {
         state.next_ticket = state.next_ticket.next();
         let prompt_traffic_class = event.prompt_traffic_class();
         state.slot = Some(PendingIngress {
+            turn_release: None,
             ticket,
             event,
             occupied_at: Instant::now(),

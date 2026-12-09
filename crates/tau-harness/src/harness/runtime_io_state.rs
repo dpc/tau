@@ -20,6 +20,8 @@ pub(crate) struct RuntimeIoState {
     pub(crate) component_ingress: ComponentIngress,
     /// Event held while overdue-deadline catch-up completes.
     pub(crate) pending_runtime_event: Option<HarnessEvent>,
+    /// A release marker already queued behind admitted ingress.
+    pub(crate) turn_floor_release: Option<Instant>,
     /// Monotonic idle clock for the opt-in daemon shutdown policy.
     pub(crate) idle_session: IdleSession,
     /// Deterministic post-receive clock cut for scheduler tests.

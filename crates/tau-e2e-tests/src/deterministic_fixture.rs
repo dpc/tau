@@ -841,6 +841,21 @@ impl DeterministicFixture {
             "agents": role_config,
             "extensions": extensions,
         });
+        // These scripts prescribe distinct turns for each injected stimulus.
+        // Keep those boundaries explicit instead of coalescing adjacent steps.
+        if matches!(
+            mode,
+            FixtureMode::SessionRestore
+                | FixtureMode::SessionRestoreWatch
+                | FixtureMode::SessionRestoreMultipleWorkers
+                | FixtureMode::SessionRestoreInterruptedTool
+                | FixtureMode::SessionRestoreMixed
+                | FixtureMode::SessionMessage
+                | FixtureMode::ProviderContextPlacement
+        ) || dummy_mode == FixtureDummyMode::ExitOnceThenSuccess
+        {
+            config["min_turn_time_ms"] = serde_json::json!(0);
+        }
         if mode == FixtureMode::CoreShell {
             config
                 .as_object_mut()

@@ -33,6 +33,8 @@ pub(super) fn retry_deadline(now: Instant, delay: Duration) -> Instant {
 /// boundary.
 #[derive(Clone, Debug)]
 pub(crate) struct ProviderRetryWork {
+    /// A retry became actionable before this agent's turn floor opened.
+    pub(super) waiting_for_turn_floor: bool,
     /// The due attempt must wait for semantic checkpoint capacity before
     /// preparing again.
     pub(super) waiting_for_capacity: bool,

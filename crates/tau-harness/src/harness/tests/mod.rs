@@ -1631,6 +1631,11 @@ pub(super) fn echo_harness(state_dir: impl Into<PathBuf>) -> Result<Harness, Har
 /// tests opt back into the shipped policies they exercise.
 fn make_notification_delivery_immediate(harness: &mut Harness) {
     harness
+        .config
+        .accepted_harness_settings
+        .agent_timing
+        .min_turn_time = Duration::ZERO;
+    harness
         .prompt_coordination
         .prompt_runtime
         .recall_eager_test_delivery = true;

@@ -349,6 +349,7 @@ impl Harness {
         state.retries.insert(
             cid.clone(),
             provider_retry_work::ProviderRetryWork {
+                waiting_for_turn_floor: false,
                 waiting_for_capacity: false,
                 failed,
                 checkpoint,
@@ -416,6 +417,7 @@ impl Harness {
         state.retries.insert(
             cid.clone(),
             provider_retry_work::ProviderRetryWork {
+                waiting_for_turn_floor: false,
                 waiting_for_capacity: false,
                 failed,
                 checkpoint: Some(checkpoint),
@@ -532,6 +534,7 @@ impl Harness {
                 current: failed.retry.current_delay_millis,
             });
         let class = retry_class(report.category);
+        self.start_turn_floor(&cid, &report.agent_prompt_id);
         let disposition = PromptRetryPolicy::for_operation(started.operation)
             .after_failure(cadence.attempts, class);
         self.prompt_coordination

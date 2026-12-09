@@ -1135,6 +1135,15 @@ pub struct HarnessStartup {
     pub codemode: bool,
 }
 
+/// Monotonic scheduling policy for a live agent.
+#[derive(Clone, Copy, Debug)]
+pub struct AgentTiming {
+    /// Minimum interval from a completed response to the next provider request.
+    pub min_turn_time: Duration,
+    /// Validated inclusive policy for activating-input wait timeouts.
+    pub wait_timeout_bounds: WaitTimeoutBounds,
+}
+
 /// Harness/agent settings loaded from `harness.yaml`.
 ///
 /// Has no `Default` impl on purpose — the baseline lives in
@@ -1173,8 +1182,8 @@ pub struct HarnessSettings {
     /// Whether a newly spawned interactive harness greets its initial UI with
     /// the Tau onboarding notice.
     pub show_introduction_notice: bool,
-    /// Validated inclusive policy for activating-input wait timeouts.
-    pub wait_timeout_bounds: WaitTimeoutBounds,
+    /// Timing policy for agent requests and waits.
+    pub agent_timing: AgentTiming,
     /// Inclusive policy for suppressing live agent-watch retry notifications.
     pub agent_watch_retry_notification_threshold: AgentWatchRetryNotificationPolicy,
     /// Bounded runtime-only prompt-injected notification delivery delays.
@@ -1316,6 +1325,9 @@ struct HarnessSettingsWire {
     wait_timeout_maximum_minutes: u64,
     /// Largest provider retry attempt hidden from watching agents.
     agent_watch_retry_notification_threshold: u32,
+    /// Minimum delay from a provider response to the next request for the same
+    /// agent.
+    min_turn_time_ms: u32,
     /// Bounded runtime-only prompt-injected notification delivery delays.
     notification_delivery: NotificationDeliveryPolicies,
     /// Disabled-by-default bounded Provider cache refresh policy.
@@ -1447,7 +1459,10 @@ impl<'de> Deserialize<'de> for HarnessSettings {
                 trace_export: wire.agent_trace_export,
             },
             show_introduction_notice: wire.show_introduction_notice,
-            wait_timeout_bounds,
+            agent_timing: AgentTiming {
+                min_turn_time: Duration::from_millis(wire.min_turn_time_ms.into()),
+                wait_timeout_bounds,
+            },
             agent_watch_retry_notification_threshold: AgentWatchRetryNotificationPolicy::from_raw(
                 wire.agent_watch_retry_notification_threshold,
             ),
@@ -2399,7 +2414,7 @@ impl HarnessSettings {
     /// calls.
     #[must_use]
     pub const fn wait_timeout_bounds(&self) -> WaitTimeoutBounds {
-        self.wait_timeout_bounds
+        self.agent_timing.wait_timeout_bounds
     }
 
     fn apply_role_group_overrides(

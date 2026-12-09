@@ -11,6 +11,9 @@ use crate::prompt::provider_switch_warning::ProviderSwitchWarning;
 /// Queued work and provider-prompt dispatch bookkeeping for one agent.
 #[derive(Debug)]
 pub(crate) struct AgentDispatchState {
+    /// Live pacing deadline, consumed by the scheduler rather than by input
+    /// arrivals.
+    pub(crate) turn_not_before: Option<Instant>,
     /// Observer provenance scoped to this live agent incarnation.
     pub(crate) prompt_triggers: super::prompt_triggers::PromptTriggers,
     /// Runtime-only count of completed responses containing visible assistant
@@ -75,6 +78,8 @@ pub(crate) struct ProviderDispatch {
     prompt: AgentPromptId,
     /// Monotonic time when the harness routed the request.
     at: Instant,
+    /// Whether the provider has already reported the terminal for pacing.
+    completed: bool,
     /// Whether this dispatch followed a known idle gap.
     after_idle: bool,
 }
@@ -88,8 +93,15 @@ impl ProviderDispatch {
         *previous = Some(Self {
             prompt,
             at,
+            completed: false,
             after_idle,
         });
+    }
+
+    /// Accept the first terminal for the latest request routed by this
+    /// incarnation.
+    pub(crate) fn complete(&mut self, prompt: &AgentPromptId) -> bool {
+        &self.prompt == prompt && !std::mem::replace(&mut self.completed, true)
     }
 
     /// Only classify diagnostics for the dispatch that supplied the gap.

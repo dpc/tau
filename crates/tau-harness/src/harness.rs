@@ -1807,6 +1807,7 @@ mod tool_output_runtime;
 mod tool_routing_state;
 mod tool_runtime;
 mod tool_runtime_reminders;
+mod turn_pacing;
 mod ui_runtime;
 #[cfg(test)]
 use runtime_loop::RuntimeEventWait;

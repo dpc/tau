@@ -22,6 +22,10 @@ Use one comma-separated value in systemd
 or container `--env`; repeated environment keys do not append. Supply names,
 not arguments, shell syntax, secrets, or extension config.
 
+## Request pacing
+
+Use `min_turn_time_ms` to set how long each live agent must wait between a provider response and its next request. The default is 1000 milliseconds (1 second). Set it to `0` to disable the wait. Each agent sends its first request immediately. On ordinary turns, the agent includes eligible inputs that arrive during the wait, including zero-delay messages, in its next request. New inputs do not extend the wait.
+
 ## Files and retention
 
 Tau follows the XDG directory layout on Linux. Override the Tau roots directly

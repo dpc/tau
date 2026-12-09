@@ -1667,6 +1667,21 @@ fn agent_watch_retry_notification_threshold_defaults_and_overrides() {
     );
 }
 
+/// A harness configuration layer may disable the built-in one-second turn
+/// floor.
+#[test]
+fn turn_floor_accepts_zero_override() {
+    assert_eq!(
+        HarnessSettings::built_in().agent_timing.min_turn_time,
+        Duration::from_secs(1)
+    );
+    let td = TempDir::new().expect("config dir");
+    std::fs::write(td.path().join("harness.yaml"), "min_turn_time_ms: 0\n")
+        .expect("write override");
+    let settings = load_harness_settings_in(&dirs_with_config(td.path())).expect("read override");
+    assert_eq!(settings.agent_timing.min_turn_time, Duration::ZERO);
+}
+
 /// Notification delivery defaults preserve the four approved millisecond
 /// classes and ordered delay invariant.
 #[test]

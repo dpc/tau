@@ -990,7 +990,8 @@ impl Harness {
                         .get(start_id)
                 })
                 .is_some_and(|operation| operation.phase != StartPhase::AwaitDispatchCommit);
-            if startup_blocks_other_activation
+            if conv.dispatch.turn_not_before.is_some()
+                || startup_blocks_other_activation
                 || self.inference_compaction_failure(agent_id, None).is_some()
                 || excluded.contains(agent_id)
                 || allowed.is_some_and(|allowed| !allowed.contains(agent_id))

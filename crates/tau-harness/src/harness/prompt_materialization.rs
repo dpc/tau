@@ -659,7 +659,8 @@ impl Harness {
         {
             return None;
         }
-        if !self.agent_context_ready_for(cid)
+        if self.turn_is_paced(cid)
+            || !self.agent_context_ready_for(cid)
             || self
                 .agent_runtime
                 .agent_registry

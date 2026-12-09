@@ -622,6 +622,10 @@ fn provider_retry_restore_preserves_reserved_id_and_rebuilds_fresh_context() {
 fn provider_retry_rematerializes_new_context_without_failed_assistant() {
     let temp = TempDir::new().expect("temp");
     let mut h = quiet_provider_harness(temp.path()).expect("harness");
+    h.config
+        .accepted_harness_settings
+        .agent_timing
+        .min_turn_time = Duration::from_secs(1);
     connect_ready_configured_extension(
         &mut h,
         "retry-provider",
@@ -682,13 +686,19 @@ fn provider_retry_rematerializes_new_context_without_failed_assistant() {
             .pending_publish_completions
             .contains_key(&cid)
     );
-    append_user_message_via_event(&mut h, "s1", "arrived during backoff");
     assert!(
         !h.provider_runtime
             .pending_prompts
             .contains_key(&failed.retry.successor_agent_prompt_id)
     );
     make_retry_due(&mut h, &cid);
+    assert_eq!(
+        event_log_count(&h, |e| matches!(e, Event::AgentPromptCreated(_))),
+        1
+    );
+    append_user_message_via_event(&mut h, "s1", "arrived during backoff");
+    let deadline = h.next_turn_floor().expect("failure starts pacing");
+    drive_turn_floor(&mut h, deadline);
     let tree = h
         .session_runtime
         .agent_store
