@@ -157,7 +157,7 @@ fn nested_calls_route_to_owner_and_project_only_explicitly_selected_machine_data
         &[(
             "outer",
             "main",
-            "tool=import_tool('functions','structured')\na=tool()\nb=tool()\nselect([b])[1]['result']['answer']",
+            "tool=tools.structured\na=tools.structured()\nb=tool()\nselect([b])[1]['result']['answer']",
         )],
     );
     for _ in 0..4 {
@@ -269,7 +269,7 @@ fn unloading_vm_keeps_started_extension_charged_until_its_late_result() {
 }
 
 #[test]
-fn nested_import_rejects_disabled_and_recursive_tools_without_starting_them() {
+fn nested_tool_syntax_rejects_disabled_and_recursive_tools_without_starting_them() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), true);
     batch(
@@ -278,18 +278,67 @@ fn nested_import_rejects_disabled_and_recursive_tools_without_starting_them() {
         &[
             ("denied", "main", "import_tool('functions','hidden')"),
             ("recursion", "main", "import_tool('functions','exec')"),
+            ("direct", "main", "tools.hidden()"),
+            ("alias", "main", "alias = tools.hidden"),
+            ("direct-recursion", "main", "tools.exec(code='pass')"),
         ],
     );
-    drive(&mut h, 2);
-    for id in ["denied", "recursion"] {
-        assert!(event_log_contains_any_source(
-            &h,
-            |e| matches!(e,Event::ProviderToolError(r) if r.call_id.as_str()==id)
-        ));
+    drive(&mut h, 5);
+    for (id, reason) in [
+        ("denied", "tool not enabled for this snippet"),
+        ("recursion", "tool unavailable inside exec"),
+        ("direct", "tool not enabled for this snippet"),
+        ("alias", "tool not enabled for this snippet"),
+        ("direct-recursion", "tool unavailable inside exec"),
+    ] {
+        assert!(
+            event_log_contains_any_source(
+                &h,
+                |e| matches!(e, Event::ProviderToolError(r) if r.call_id.as_str() == id && r.message.contains(reason))
+            ),
+            "{id} should fail with {reason}"
+        );
     }
     assert!(!event_log_contains_any_source(
         &h,
         |e| matches!(e,Event::ToolStarted(r) if r.call_id.as_str().starts_with("exec-"))
+    ));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn bound_alias_rechecks_current_role_before_starting_tool() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[
+            ("bind", "main", "alias = tools.structured"),
+            ("invoke", "main", "alias()"),
+        ],
+    );
+    drive(&mut h, 1);
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == "bind")
+    ));
+
+    let role = h.role_name_for_agent_id(&prompt.agent_id);
+    h.config
+        .available_roles
+        .get_mut(&role)
+        .expect("active role")
+        .disable_tools
+        .push(ToolName::new("structured"));
+    drive(&mut h, 1);
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ProviderToolError(r) if r.call_id.as_str() == "invoke" && r.message.contains("current role does not enable this tool"))
+    ));
+    assert!(!event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ToolStarted(r) if r.call_id.as_str().starts_with("exec-"))
     ));
     h.shutdown().expect("shutdown");
 }

@@ -146,6 +146,50 @@ fn imported_callable_and_selected_values_survive_feeds() {
 }
 
 #[test]
+fn tools_dispatch_directly_and_bind_callable_aliases_without_invoking_them() {
+    let mut worker = Session::start();
+    worker.send("tools.workdir()");
+    worker.exchange(
+        json!({"op":"call","namespace":"functions","name":"workdir","arguments":{}}),
+        json!({"ok":1}),
+    );
+    assert_eq!(worker.recv()["result"], json!({"Ok":"1"}));
+
+    worker.send("workdir = tools.workdir");
+    worker.exchange(
+        json!({"op":"import","namespace":"functions","name":"workdir"}),
+        json!({"ok":true}),
+    );
+    assert_eq!(worker.recv()["result"], json!({"Ok":"None"}));
+
+    worker.send("select([workdir(path='/tmp')])");
+    worker.exchange(
+        json!({"op":"call","namespace":"functions","name":"workdir","arguments":{"path":"/tmp"}}),
+        json!({"ok":2}),
+    );
+    worker.exchange(
+        json!({"op":"select","handles":[2]}),
+        json!({"ok":[2,{"result":"/tmp"}]}),
+    );
+    assert_eq!(
+        worker.recv()["result"],
+        json!({"Ok":"(2, {'result': '/tmp'})"})
+    );
+
+    // The binding does not cache authorization across feeds.
+    worker.send("workdir()");
+    worker.exchange(
+        json!({"op":"call","namespace":"functions","name":"workdir","arguments":{}}),
+        json!({"error":"tool not enabled for this snippet"}),
+    );
+    assert!(
+        worker.recv()["result"]["Err"]
+            .as_str()
+            .is_some_and(|error| error.contains("tool not enabled for this snippet"))
+    );
+}
+
+#[test]
 fn interrupt_resumes_python_and_host_wait_does_not_use_compute_budget() {
     let mut worker = Session::start();
     worker.send(
@@ -182,6 +226,12 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
     worker.recv();
     for source in [
         "tool(1)",
+        "tools()",
+        "tools.__call__()",
+        "alias = tools._echo",
+        "tools.echo(1)",
+        "tools.echo(payload=b'bytes')",
+        "type(tools).echo()",
         "tool(payload={1: 'not a string key'})",
         "tool(payload=float('nan'))",
         "tool(payload=(1, 2))",
@@ -196,6 +246,17 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
         let frame = worker.recv();
         assert!(frame["result"]["Err"].is_string(), "{source}: {frame}");
     }
+    worker.send("import_tool('functions', '__call__')()");
+    worker.exchange(
+        json!({"op":"import","namespace":"functions","name":"__call__"}),
+        json!({"ok":true}),
+    );
+    worker.exchange(
+        json!({"op":"call","namespace":"functions","name":"__call__","arguments":{}}),
+        json!({"ok":1}),
+    );
+    assert_eq!(worker.recv()["result"], json!({"Ok":"1"}));
+
     worker.send("print('x' * 10000)\nselect([])\nprint('y' * 10000)");
     worker.exchange(json!({"op":"select","handles":[]}), json!({"ok":null}));
     let frame = worker.recv();

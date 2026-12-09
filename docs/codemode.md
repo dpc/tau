@@ -24,8 +24,7 @@ worker is installed.
 Globals, handles and queued snippets exist only in live runtime state. Replay reconstructs neither VMs nor side effects. If a worker fails hard, the harness retires its VM and fails the snippets queued for it. A later call can create a fresh VM.
 
 ```python
-lookup = import_tool('functions', 'lookup')  # public name of an enabled extension function
-h = lookup(query='item')
+h = tools.lookup(query='item')
 while True:
     pair = select([h])
     if pair is None:
@@ -35,7 +34,9 @@ while True:
         print(event['result'])
 ```
 
-The harness checks the running snippet's prompt permissions when it imports a tool and again when it calls one. This initial version supports ordinary extension function tools with structured progress and a final JSON-compatible value. It does not support harness-internal tools (including `exec`), custom tools, provider-native tools, image results or ordered text streams. External-message registration and forwarding are not yet available.
+Call an enabled extension tool with `tools.lookup(query='item')`, or bind an alias with `lookup = tools.lookup` and call it later with `lookup(query='item')`. Binding alone doesn't invoke the tool. Use dotted syntax for tool names that are Python identifiers, aren't keywords, and don't start with `_`. A bare `tools()` call is invalid. To bind any authorized tool by its string name, use `import_tool('functions', name)`. Pass tool arguments by keyword.
+
+For a direct call, the harness checks the snippet's permissions once, at the call. If you bind a tool, the harness checks permissions at binding and at each call. This initial version supports ordinary extension function tools with structured progress and a final JSON-compatible value. It does not support harness-internal tools (including `exec`), custom tools, provider-native tools, image results or ordered text streams. External-message registration and forwarding are not yet available.
 
 The harness applies its usual invocation policy to each extension function call, and the function reports against its own exact route. For explicit tool output, `result` contains the producer's machine data, or its body text if there is no machine data. The 64 KiB limit applies to the entire producer envelope in compact JSON, before projection. It applies even if `result` takes only a small machine-data field from the envelope. Ordinary results retain their JSON shape. Other events carry `update`, `error` (with optional `details`), or `cancelled`. The harness and authorized observers can see inner reports. Those reports produce no model tool responses or wait receipts.
 

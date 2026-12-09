@@ -3,7 +3,8 @@ use std::io::{self, Read, Write};
 use monty::{ReplFunctionCall, ReplNameLookup};
 use monty_types::unstable::{self, MontyNode};
 use monty_types::{
-    CallArgs, ExcType, ExtFunctionResult, MontyException, MontyObject, NameLookupResult, ObjectRef,
+    CallArgs, ExcType, ExtFunctionResult, MontyException, MontyObject, MontyUuid, NameLookupResult,
+    ObjectRef,
 };
 use serde::ser::{Error as _, SerializeMap, SerializeSeq};
 use serde::{Deserialize, Serialize, Serializer};
@@ -14,6 +15,10 @@ use crate::{read_frame, write_frame};
 
 const MAX_HOST_FRAME: usize = 200 * 1024;
 const MAX_ARG_DEPTH: usize = 64;
+const FUNCTIONS: &str = "functions";
+// Only callbacks on the instance (not its type or other objects) address tools.
+const TOOLS_CLASS: MontyUuid = MontyUuid::from_u128(1);
+const TOOLS_INSTANCE: MontyUuid = MontyUuid::from_u128(2);
 // Not a Python identifier. Only a successful host import mints this callable.
 const TOOL_PREFIX: &str = "$tau-tool:";
 
@@ -48,13 +53,36 @@ enum Reply {
     Interrupt(bool),
 }
 
-/// Resolves the only two names Python may discover on the host.
-pub(super) fn lookup(lookup: &ReplNameLookup) -> NameLookupResult {
-    if lookup.object_id().is_none() && matches!(lookup.name.as_str(), "import_tool" | "select") {
-        MontyObject::function(lookup.name.clone(), None).into()
-    } else {
-        NameLookupResult::Undefined
-    }
+/// Resolves host globals and authorizes first-class tool bindings.
+pub(super) fn lookup(
+    lookup: &ReplNameLookup,
+    input: &mut impl Read,
+    output: &mut impl Write,
+    budget: &mut FeedBudget<'_>,
+) -> io::Result<NameLookupResult> {
+    let name = lookup.name.as_str();
+    Ok(match (lookup.object_id(), name) {
+        (None, "tools") => MontyObject::class_instance(
+            MontyObject::class_type("Tools", TOOLS_CLASS, true, false, []),
+            TOOLS_INSTANCE,
+            [],
+        )
+        .into(),
+        (None, "import_tool" | "select") => MontyObject::function(name, None).into(),
+        (Some(TOOLS_INSTANCE), name) => match exchange(
+            Request::Import {
+                namespace: FUNCTIONS,
+                name,
+            },
+            input,
+            output,
+            budget,
+        )? {
+            Ok(value) => value.into(),
+            Err(error) => error.into(),
+        },
+        _ => NameLookupResult::Undefined,
+    })
 }
 
 /// Serves an authorized bridge operation or raises a Python exception in place.
@@ -64,48 +92,71 @@ pub(super) fn dispatch(
     output: &mut impl Write,
     budget: &mut FeedBudget<'_>,
 ) -> io::Result<ExtFunctionResult> {
-    if call.object_id.is_some() || call.is_async {
+    if call.is_async {
         return Ok(ExtFunctionResult::NotFound(call.function_name.clone()));
     }
     let tool;
-    let request = match call.function_name.as_str() {
-        "import_tool" => {
+    let request = match (call.object_id, call.function_name.as_str()) {
+        // Monty also emits a method callback named `__call__` for bare
+        // `tools()`. Only public attribute names can address a tool here.
+        (Some(TOOLS_INSTANCE), name) if !name.starts_with('_') => {
+            tool_call(FUNCTIONS, name, &call.args)
+        }
+        (Some(TOOLS_INSTANCE), "__call__") => {
+            return Ok(type_error("tools is a namespace, not a callable").into());
+        }
+        (None, "import_tool") => {
             let Some([namespace, name]) = parameters(&call.args, ["namespace", "name"])
                 .and_then(|[namespace, name]| Some([namespace.as_str()?, name.as_str()?]))
             else {
-                return Ok(type_error("import_tool expects namespace and name strings"));
+                return Ok(type_error("import_tool expects namespace and name strings").into());
             };
-            Request::Import { namespace, name }
+            Ok(Request::Import { namespace, name })
         }
-        "select" => {
+        (None, "select") => {
             let Some([handles]) = parameters(&call.args, ["handles"]) else {
-                return Ok(type_error(
-                    "select expects one list of positive integer handles",
-                ));
+                return Ok(
+                    type_error("select expects one list of positive integer handles").into(),
+                );
             };
-            Request::Select {
+            Ok(Request::Select {
                 handles: Handles(handles),
-            }
+            })
         }
-        name => {
+        (None, name) => {
             let Some(binding) = name.strip_prefix(TOOL_PREFIX) else {
                 return Ok(ExtFunctionResult::NotFound(name.to_owned()));
             };
             // Bound in the name instead of a separate table, so unused bindings
             // live and die with their Monty values.
             tool = serde_json::from_str::<(String, String)>(binding).map_err(io::Error::other)?;
-            if call.args.args().len() != 0 {
-                return Ok(type_error("tools accept keyword arguments only"));
-            }
-            Request::Call {
-                namespace: &tool.0,
-                name: &tool.1,
-                arguments: Arguments(&call.args),
-            }
+            tool_call(&tool.0, &tool.1, &call.args)
         }
+        (_, name) => return Ok(ExtFunctionResult::NotFound(name.to_owned())),
     };
 
-    exchange(request, input, output, budget)
+    Ok(match request {
+        Ok(request) => match exchange(request, input, output, budget)? {
+            Ok(value) => value.into(),
+            Err(error) => error.into(),
+        },
+        Err(error) => error.into(),
+    })
+}
+
+fn tool_call<'a>(
+    namespace: &'a str,
+    name: &'a str,
+    args: &'a CallArgs,
+) -> Result<Request<'a>, MontyException> {
+    if args.args().len() != 0 {
+        return Err(type_error("tools accept keyword arguments only"));
+    }
+    Ok(Request::Call {
+        namespace,
+        name,
+        arguments: Arguments(args),
+    })
 }
 
 /// Exchange one bounded frame. Only the host wait suspends the feed budget.
@@ -114,11 +165,11 @@ fn exchange(
     input: &mut impl Read,
     output: &mut impl Write,
     budget: &mut FeedBudget<'_>,
-) -> io::Result<ExtFunctionResult> {
+) -> io::Result<Result<MontyObject, MontyException>> {
     let frame = HostFrame { host: request };
     let mut bytes = FrameBuffer(Vec::new());
     if let Err(error) = serde_json::to_writer(&mut bytes, &frame) {
-        return Ok(type_error(error.to_string()));
+        return Ok(Err(type_error(error.to_string())));
     }
     budget.pause()?;
     write_frame(output, &bytes.0)?;
@@ -126,10 +177,10 @@ fn exchange(
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "expected a host reply"))?;
     budget.resume()?;
     let result = match serde_json::from_slice(&reply)? {
-        Reply::Error(message) => MontyException::new(ExcType::RuntimeError, Some(message)).into(),
-        Reply::Interrupt(true) => MontyException::new(ExcType::KeyboardInterrupt, None).into(),
+        Reply::Error(message) => Err(MontyException::new(ExcType::RuntimeError, Some(message))),
+        Reply::Interrupt(true) => Err(MontyException::new(ExcType::KeyboardInterrupt, None)),
         Reply::Interrupt(false) => return Err(io::Error::other("invalid host interrupt reply")),
-        Reply::Ok(value) => frame.host.answer(value)?.into(),
+        Reply::Ok(value) => Ok(frame.host.answer(value)?),
     };
     Ok(result)
 }
@@ -219,8 +270,8 @@ fn parameters<'a, const N: usize>(
     }
 }
 
-fn type_error(message: impl Into<String>) -> ExtFunctionResult {
-    MontyException::new(ExcType::TypeError, Some(message.into())).into()
+fn type_error(message: impl Into<String>) -> MontyException {
+    MontyException::new(ExcType::TypeError, Some(message.into()))
 }
 
 /// A writer that enforces the frame bound before buffering the JSON.

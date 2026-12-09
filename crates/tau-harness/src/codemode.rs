@@ -364,7 +364,8 @@ impl InternalToolHandler for Handler {
             model_visible_name: None,
             description: Some(concat!(
                 "Run restricted Python in a named VM (default main). Snippets share globals and run in submission order. ",
-                "import_tool('functions', name) returns an authorized function; call it with keyword arguments to get a handle. ",
+                "Call an enabled extension function as tools.name(keyword=value) to get a handle. ",
+                "Bind an alias with alias = tools.name, or use import_tool('functions', name) for a string name (including names starting with _). ",
                 "select([h]) waits for (handle, event) or returns None if exhausted. Events carry result, update, error, or cancelled. ",
                 "Unselected output is discarded during a wait, and unread output when the VM goes idle. Print or return only what you need."
             ).into()),

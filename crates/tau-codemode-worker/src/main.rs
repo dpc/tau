@@ -85,7 +85,8 @@ fn serve(hard_bytes: usize, timeout: Duration) -> io::Result<()> {
                     break Err(render(&error.error).unwrap_or_else(|e| e));
                 }
                 Ok(ReplProgress::NameLookup(lookup)) => {
-                    let result = host_bridge::lookup(&lookup);
+                    let result =
+                        host_bridge::lookup(&lookup, &mut input, &mut output, &mut budget)?;
                     lookup.resume(result, capture(&mut printed))
                 }
                 Ok(ReplProgress::FunctionCall(call)) => {
