@@ -19,11 +19,13 @@ tau session cache SESSION --format jsonl
 
 ## Investigate a live warning
 
-For a live lookup, copy the exact `cache-miss:SESSION:PROMPT` key from the
-warning and search the source harness log. The warning names the source as
-`&SESSION/@AGENT`. With default logging, the source daemon logs each severe miss
-for durable work, including repeats the UI suppresses. For ephemeral agents and
-sessions, the daemon sends live warnings without writing an incident record.
+The live warning reads `□ severe cache miss: cache-miss:SESSION:PROMPT`. Use
+the incident key to search the source harness log. Tau skips the UI broadcast
+if the request came more than five minutes after the same agent's previous
+request.
+With default logging, the source daemon logs each severe miss for durable work,
+including misses after that gap and repeats. Ephemeral agents and sessions can
+send live warnings without writing an incident record.
 
 Search all session logs for `severe_cache_miss`, search one log for the exact
 key, or inspect the prompt with `tau agent cache`:

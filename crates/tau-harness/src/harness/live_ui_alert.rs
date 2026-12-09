@@ -17,11 +17,13 @@ impl Harness {
                     diagnostic.cached_tokens,
                 ) =>
             {
-                let Some(agent) = self
+                let Some(source) = self
                     .agent_id_for_prompt(&diagnostic.agent_prompt_id)
                     .and_then(|cid| self.agent_runtime.agent_registry.agents.get(&cid))
-                    .and_then(|agent| agent.identity.agent_id.clone())
                 else {
+                    return;
+                };
+                let Some(agent) = &source.identity.agent_id else {
                     return;
                 };
                 let prompt = &diagnostic.agent_prompt_id;
@@ -29,15 +31,22 @@ impl Harness {
                 let cached = diagnostic.cached_tokens;
                 // Preserve ephemeral traffic suppression. For durable work,
                 // record every severe miss, including repeats hidden in the UI.
-                if self.session_runtime.storage_mode.is_durable()
-                    && !self.agent_is_ephemeral(&agent)
+                if self.session_runtime.storage_mode.is_durable() && !self.agent_is_ephemeral(agent)
                 {
                     tracing::warn!(incident = %cache_miss_id(session, prompt), %agent, %prompt, model = %diagnostic.model,
                         previous_input = diagnostic.previous_input_tokens, input = diagnostic.input_tokens,
                         reusable, cached, "severe_cache_miss");
                 }
+                if source
+                    .dispatch
+                    .last_provider_dispatch
+                    .as_ref()
+                    .is_some_and(|dispatch| dispatch.followed_idle_gap(prompt))
+                {
+                    return;
+                }
                 (
-                    agent,
+                    agent.clone(),
                     UiAlertKind::CacheMiss {
                         prompt: prompt.clone(),
                         reusable,

@@ -25,7 +25,7 @@ mod work_status;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 pub(crate) use delivery_schedule::{DeliveryDeadlineKind, DeliverySchedule};
-pub(crate) use dispatch_state::AgentDispatchState;
+pub(crate) use dispatch_state::{AgentDispatchState, ProviderDispatch};
 pub(crate) use execution_state::AgentExecutionState;
 pub(crate) use foreground_tool_round::ForegroundToolRound;
 pub(crate) use identity_state::{AgentIdentityState, ContextModelSelection, PreparedAgentContext};
@@ -925,6 +925,7 @@ impl Agent {
             },
             dispatch: AgentDispatchState {
                 provider_switch_warning: Default::default(),
+                last_provider_dispatch: None,
                 visible_response_generation: 0,
                 in_flight_prompt: None,
                 pending_prompts: VecDeque::new(),

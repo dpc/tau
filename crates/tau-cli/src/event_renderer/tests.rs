@@ -165,11 +165,11 @@ fn request_attention_visible_across_focus_only_on_live_delivery() {
     renderer.show_live_ui_alert(
         &local,
         UiAlert {
-            session: "other".parse().expect("foreign session"),
-            agent: agent_id("worker"),
+            session: "tau-zulip-bot".parse().expect("foreign session"),
+            agent: agent_id("zulip-bot-OLAZ"),
             kind: UiAlertKind::CacheMiss {
-                prompt: "ap-worker-7".parse().expect("cache prompt"),
-                reusable: 22528,
+                prompt: "ap-zulip-bot-OLAZ-7937".parse().expect("cache prompt"),
+                reusable: 82944,
                 cached: 3968,
             },
         },
@@ -181,7 +181,11 @@ fn request_attention_visible_across_focus_only_on_live_delivery() {
         "{output}"
     );
     assert!(!output.contains("&session/@worker"), "{output}");
-    assert!(output.contains("cache-miss:other:ap-worker-7"), "{output}");
+    assert!(
+        output.lines().any(|line| line.trim_end()
+            == "□ severe cache miss: cache-miss:tau-zulip-bot:ap-zulip-bot-OLAZ-7937"),
+        "{output}"
+    );
     assert_eq!(
         output
             .matches("worker requests your attention: Pick the target.")

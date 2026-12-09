@@ -9,24 +9,21 @@ impl EventRenderer {
         local_session: &tau_proto::SessionId,
         alert: UiAlert,
     ) {
-        let source = format!(
-            "&{}/@{}",
-            tau_proto::visible_escape_metadata(alert.session.as_str()),
-            tau_proto::visible_escape_metadata(alert.agent.as_str())
-        );
         let text = match alert.kind {
             // The source UI already receives the canonical event with the
             // reason.
             UiAlertKind::Attention if &alert.session == local_session => return,
-            UiAlertKind::Attention => format!("{source} requests your attention."),
-            UiAlertKind::CacheMiss {
-                prompt,
-                reusable,
-                cached,
-            } => format!(
-                "{source}: severe cache miss; read {cached} of {reusable} estimated reusable tokens [{}].",
-                cache_miss_id(&alert.session, &prompt)
+            UiAlertKind::Attention => format!(
+                "&{}/@{} requests your attention.",
+                tau_proto::visible_escape_metadata(alert.session.as_str()),
+                tau_proto::visible_escape_metadata(alert.agent.as_str())
             ),
+            UiAlertKind::CacheMiss { prompt, .. } => {
+                format!(
+                    "severe cache miss: {}",
+                    cache_miss_id(&alert.session, &prompt)
+                )
+            }
         };
         self.retain_harness_notice(
             "live-ui-alert",

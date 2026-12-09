@@ -1,6 +1,7 @@
 //! Queued activation and provider-prompt dispatch state.
 
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
 use tau_proto::AgentPromptId;
 
@@ -17,6 +18,9 @@ pub(crate) struct AgentDispatchState {
     pub(crate) visible_response_generation: u64,
     /// Process-local omission warning state, reset when the agent is loaded.
     pub(crate) provider_switch_warning: ProviderSwitchWarning,
+    /// Most recent successful provider dispatch, for cache-miss alert
+    /// eligibility.
+    pub(crate) last_provider_dispatch: Option<ProviderDispatch>,
     /// Agent prompt id of the prompt currently in flight for this agent, or
     /// `None` if nothing is pending.
     pub(crate) in_flight_prompt: Option<AgentPromptId>,
@@ -62,6 +66,36 @@ pub(crate) struct AgentDispatchState {
     /// should carry their own [`PendingPrompt::ctx_id`] and copy it here only
     /// when that exact prompt is dispatched.
     pub(crate) next_ctx_id: Option<String>,
+}
+
+/// Live request timing for one agent, discarded on unload.
+#[derive(Debug)]
+pub(crate) struct ProviderDispatch {
+    /// Prompt whose diagnostic this timing can classify.
+    prompt: AgentPromptId,
+    /// Monotonic time when the harness routed the request.
+    at: Instant,
+    /// Whether this dispatch followed a known idle gap.
+    after_idle: bool,
+}
+
+impl ProviderDispatch {
+    /// Record the gap regardless of whether either request had a cache miss.
+    pub(crate) fn record(previous: &mut Option<Self>, prompt: AgentPromptId, at: Instant) {
+        let after_idle = previous
+            .as_ref()
+            .is_some_and(|last| at.saturating_duration_since(last.at) > Duration::from_secs(300));
+        *previous = Some(Self {
+            prompt,
+            at,
+            after_idle,
+        });
+    }
+
+    /// Only classify diagnostics for the dispatch that supplied the gap.
+    pub(crate) fn followed_idle_gap(&self, prompt: &AgentPromptId) -> bool {
+        self.after_idle && &self.prompt == prompt
+    }
 }
 
 impl AgentDispatchState {

@@ -12,7 +12,7 @@ use super::prompt_runtime_state::{
 };
 use super::start_coordinator::StartPhase;
 use super::*;
-use crate::agent::PendingMessageIdentity;
+use crate::agent::{PendingMessageIdentity, ProviderDispatch};
 use crate::debug_log::DebugEventSensitivity;
 
 impl Harness {
@@ -1150,10 +1150,13 @@ impl Harness {
         }
     }
 
+    /// Record ownership and timing only after directed provider delivery
+    /// succeeds.
     pub(super) fn track_provider_prompt_request(
         &mut self,
         event: &Event,
         provider_connection_id: tau_proto::ConnectionId,
+        dispatched_at: Instant,
     ) {
         let Some(prompt) = (match event {
             Event::AgentPromptCreated(prompt) => Some(prompt),
@@ -1162,6 +1165,15 @@ impl Harness {
             return;
         };
         let agent_prompt_id = &prompt.agent_prompt_id;
+        if let Some(cid) = self.agent_id_for_prompt(agent_prompt_id)
+            && let Some(agent) = self.agent_runtime.agent_registry.agents.get_mut(&cid)
+        {
+            ProviderDispatch::record(
+                &mut agent.dispatch.last_provider_dispatch,
+                agent_prompt_id.clone(),
+                dispatched_at,
+            );
+        }
         if prompt.operation == tau_proto::PromptOperation::StandaloneCompaction
             && let Some(cid) = self.agent_id_for_prompt(agent_prompt_id)
         {
@@ -3263,12 +3275,17 @@ impl Harness {
             let prompt_copy_fanout = bus_enqueue_started.elapsed();
             match delivery {
                 Ok(report) if !report.delivered_to.is_empty() => {
+                    let dispatched_at = Instant::now();
                     if let Some(timing) = prompt_materialization_timing.take() {
                         timing.record(MaterializationStage::CopyFanout, prompt_copy_fanout);
                         timing.set_recipients(1);
                         timing.finish_success();
                     }
-                    self.track_provider_prompt_request(&event, provider_connection_id);
+                    self.track_provider_prompt_request(
+                        &event,
+                        provider_connection_id,
+                        dispatched_at,
+                    );
                 }
                 Ok(report) => {
                     if let Some(timing) = prompt_materialization_timing.take() {

@@ -402,8 +402,8 @@ fn canceled_prompt_still_accepts_owned_cache_diagnostic() {
     );
 }
 
-/// Registered UIs see headless alerts from the same runtime, but repeated
-/// misses remain searchable only in the source log during the agent's cooldown.
+/// Registered UIs see headless alerts from the same runtime. Idle-gap and
+/// repeat suppression only affect fan-out, not canonical facts or logging.
 #[test]
 fn severe_cache_miss_reaches_live_uis_and_records_every_incident() {
     use std::fs::File;
@@ -452,29 +452,42 @@ fn severe_cache_miss_reaches_live_uis_and_records_every_incident() {
             .with_ansi(false)
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            for (cid, prompt, reusable, cached) in [
-                (&cid, "small", 8192, 0),
-                (&cid, "healthy", 65536, 35000),
-                (&cid, "first", 22528, 3968),
-                (&cid, "repeat", 100352, 40000),
-                (&ephemeral_cid, "ephemeral", 22528, 3968),
+            let start = Instant::now();
+            for (cid, prompt, elapsed_secs, reusable, cached) in [
+                (&cid, "small", 0, 8192, 0),
+                (&cid, "healthy", 1, 65536, 35000),
+                (&ephemeral_cid, "ephemeral-healthy", 301, 65536, 35000),
+                (&cid, "idle", 302, 22528, 3968),
+                (&ephemeral_cid, "ephemeral", 303, 22528, 3968),
+                (&cid, "boundary", 602, 22528, 3968),
+                (&cid, "repeat", 603, 100352, 40000),
             ] {
-                let id = tau_proto::AgentPromptId::parse(prompt).expect("prompt id");
+                let mut request = cache_fixtures::prompt("provider", prompt);
+                request.session_id = session.clone();
+                request.agent_id = harness.agent_runtime.agent_registry.agents[cid]
+                    .identity
+                    .agent_id
+                    .clone()
+                    .expect("source identity");
+                let id = request.agent_prompt_id.clone();
                 harness
                     .prompt_coordination
                     .prompt_runtime
                     .agents
                     .insert(id.clone(), cid.clone());
-                harness
-                    .provider_runtime
-                    .pending_prompts
-                    .insert(id.clone(), crate::test_connection_id("provider"));
+                // The cadence comes from dispatch; no submitted report is
+                // required.
+                harness.track_provider_prompt_request(
+                    &Event::AgentPromptCreated(request),
+                    crate::test_connection_id("provider"),
+                    start + Duration::from_secs(elapsed_secs),
+                );
                 harness
                     .handle_extension_event_inner(
                         &crate::test_connection_id("provider"),
                         Event::ProviderCacheMissDiagnosticReported(
                             tau_proto::ProviderCacheMissDiagnostic {
-                                agent_prompt_id: id,
+                                agent_prompt_id: id.clone(),
                                 model: "provider/model".into(),
                                 originator: tau_proto::PromptOriginator::User,
                                 tool_choice: Default::default(),
@@ -488,6 +501,13 @@ fn severe_cache_miss_reaches_live_uis_and_records_every_incident() {
                         ),
                     )
                     .expect("submit report");
+                assert!(committed_events(&harness).iter().any(|(_, event)| {
+                    matches!(
+                        event,
+                        Event::ProviderCacheMissDiagnostic(diagnostic)
+                            if diagnostic.agent_prompt_id == id
+                    )
+                }));
             }
             harness.publish_event(
                 Some(crate::harness::harness_connection_id()),
@@ -503,7 +523,7 @@ fn severe_cache_miss_reaches_live_uis_and_records_every_incident() {
             log.lines()
                 .filter(|line| line.contains("severe_cache_miss"))
                 .count(),
-            2,
+            3,
             "{log}"
         );
         for listener in listeners {
@@ -552,8 +572,9 @@ fn severe_cache_miss_reaches_live_uis_and_records_every_incident() {
                     }
                 }
             }
-            assert_eq!(incidents, ["first", "ephemeral"]);
+            assert_eq!(incidents, ["ephemeral", "boundary"]);
         }
+        assert!(log.contains(&format!("cache-miss:{session}:idle")));
         assert!(log.contains(&format!("cache-miss:{session}:repeat")));
     });
 }
