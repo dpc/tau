@@ -1173,6 +1173,21 @@ impl<'a> InternalToolHost<'a> {
         if h.session_runtime.storage_mode.is_memory_only() || owner.call().call_ref.is_none() {
             return Err(tau_proto::BlobError::Unavailable);
         }
+        use crate::trace_export::Arguments;
+        let edges = match &args {
+            Arguments::Summary {
+                agent_id,
+                qualifier,
+                descendants: true,
+            } if qualifier
+                .as_ref()
+                .is_none_or(|q| q == &h.session_runtime.current_session_id) =>
+            {
+                h.summary_creator_edges(agent_id)
+                    .ok_or(tau_proto::BlobError::Unavailable)?
+            }
+            _ => Vec::new(),
+        };
         let settings = &h.config.accepted_harness_settings;
         let limit = settings.blob_limits.stored_bytes;
         if h.runtime_io.blobs.is_none() {
@@ -1189,6 +1204,7 @@ impl<'a> InternalToolHost<'a> {
             .submit_trace(crate::trace_export::Request {
                 owner,
                 args,
+                edges,
                 agents_dir: h.session_runtime.agent_store.agents_dir().to_owned(),
                 session: h.session_runtime.current_session_id.clone(),
                 policy: settings.agent_history.trace_export.clone(),
@@ -1691,13 +1707,14 @@ impl Harness {
     /// Install the reserved intrinsic handlers before all supplied handlers,
     /// then register every internal tool spec in that order.
     ///
-    /// `self_info` and `agent_trace_export` are enabled by default but remains
+    /// `self_info` and both trace tools are enabled by default but remain
     /// subject to ordinary effective role/tool policy. `shutdown` is opt-in. A
     /// supplied handler that claims any reserved name is excluded completely,
     /// so it cannot register other specs or observe committed events.
     pub fn install_internal_tool_handlers(&mut self, mut handlers: InternalToolHandlers) {
         let mut reserved_names = vec![
             ToolName::new(crate::trace_export::NAME),
+            ToolName::new(crate::trace_export::SUMMARY),
             ToolName::new(crate::self_info_tool::SELF_INFO_TOOL_NAME),
             ToolName::new(crate::shutdown_tool::SHUTDOWN_TOOL_NAME),
         ];

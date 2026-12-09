@@ -5,7 +5,11 @@ description: Use when auditing Tau agent execution, performance, cost, session s
 
 # Durable agent tracing
 
-To review a finished agent's work inside Tau, call `agent_trace_export` with
+Call `agent_trace_summary {}` for your outer-turn starts and ends and those of your local descendants. Set `agent_id` to an agent name or `session/agent`. Set `include_descendants: false` to select one agent. The summary applies both tools' role policies and the caller's `agent_trace_export` project grants.
+
+`ctx` shows the provider's input-token count from the first or last ordinary prompt. `status` shows the last accepted status trailer in the turn. `tools` counts visible provider-declared tool calls; `turns` counts visible ordinary prompt starts, including tool continuations.
+
+For detailed evidence, call `agent_trace_export` with
 the agent's `agent_id`, then pass the returned `blob` key to `import`. Start
 with the default content-free performance JSONL. Set `format` to
 `agent-tools-jsonl` to inspect what the agent did within the export limits. The

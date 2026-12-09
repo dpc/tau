@@ -3268,6 +3268,24 @@ impl Harness {
         role_name: &str,
         model: Option<&ModelId>,
     ) -> bool {
+        // A new presentation of trace history must respect pre-existing role
+        // restrictions on access to that history, as well as its own tool rule.
+        if spec.name.as_str() == crate::trace_export::SUMMARY
+            && !self
+                .tool_routing
+                .registry
+                .resolve_provider(crate::trace_export::NAME)
+                .is_some_and(|p| {
+                    self.is_tool_enabled_for_role_model(
+                        &p.tool,
+                        p.tool_group.as_ref(),
+                        role_name,
+                        model,
+                    )
+                })
+        {
+            return false;
+        }
         let mut enabled = spec.enabled_by_default;
         let model_tags = model
             .and_then(|model| self.provider_runtime.model_info.get(model))
@@ -3615,7 +3633,17 @@ impl Harness {
         name: &ToolName,
         agent_id: Option<&AgentId>,
     ) -> bool {
-        !self.config.tool_policy.canonical_main_only.contains(name)
+        let restricted = self
+            .config
+            .tool_policy
+            .canonical_main_only
+            .iter()
+            .any(|tool| {
+                tool == name
+                    || (name.as_str() == crate::trace_export::SUMMARY
+                        && tool.as_str() == crate::trace_export::NAME)
+            });
+        !restricted
             || agent_id.is_some_and(|id| {
                 self.main_agent_id() == Some(id) && self.main_agent_is_eligible(id)
             })

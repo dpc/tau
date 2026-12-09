@@ -21,6 +21,23 @@ A closed stdout pipe is a successful early consumer exit.
 `agent-tools-jsonl`; every other format is content-fixed.
 
 
+## Read an outer-turn summary from an agent
+
+Call `agent_trace_summary {}` to read timestamped starts and ends for your durable outer turns and those of your local descendants in the tool result. Pass `{"agent_id":"engineer"}` for another agent or `{"agent_id":"previous-session/engineer"}` to restrict the lookup to one session. Set `include_descendants: false` to select one agent.
+
+The summary applies both tools' effective role policies and the caller's `agent_trace_export` project grants described below. A session qualifier narrows those grants. To include a descendant, the caller's durable roster must show a visible same-session creator edge at each step, even for retired children. Address agents in other sessions individually.
+
+```text
+26-12-09T18:00:00Z start: engineer; wake: user; ctx: 2400
+26-12-09T18:00:03Z end: engineer; status: done - Checks passed; ctx: 3200; tools: 1; turns: 2; wall: 3s
+```
+
+`wake` ranks attributable inputs between the dispatch checkpoint's activation cut and its acknowledged head: human or delegated input first, then agent messages, external inputs, timers/watch, and internal prompts. An exact recorded activation can serve as a fallback. `idle` and `wall` measure elapsed time between journal boundaries. The first start has no idle interval. Cross-agent ordering is for display. An unmatched start has no synthetic end.
+
+`ctx` uses the provider's input-token count for the first ordinary prompt on the start line and the last on the end line, rather than counting tokens at the journal boundary. `status` shows what the agent reported in the last accepted status trailer within the turn, including its description. `tools` counts visible provider-declared tool calls. `turns` counts visible ordinary prompt starts, including tool continuations. Missing measurements read `unknown`.
+
+The result keeps up to 128 of the newest complete lines within 24 KiB and marks omissions. Each request is limited to 32 descendant candidates, a 512-agent local roster, and 128 MiB of validated journal prefixes. Use `include_descendants: false` for a large roster or subtree. A running writer's checkpoint may lag or be unavailable. Scoped tools exports omit summary result bodies so cross-project summaries can't cross a second trace boundary.
+
 ## Export from an agent
 
 Call `agent_trace_export` with `{"agent_id":"finished-worker"}` to get

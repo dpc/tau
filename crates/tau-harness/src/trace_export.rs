@@ -21,12 +21,58 @@ pub(crate) const NAME: &str = "agent_trace_export";
 /// Strict agent-supplied request; scope comes from the harness alone.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Arguments {
+struct ExportArguments {
     /// Exact target journal, never an arbitrary filesystem path.
     agent_id: AgentId,
     /// A content-free projection unless the caller explicitly requests tools.
     #[serde(default)]
     format: ScopedTraceFormat,
+}
+
+/// Reserved model-facing name for direct outer-turn summaries.
+pub(crate) const SUMMARY: &str = "agent_trace_summary";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SummaryArguments {
+    /// Optional exact agent or session/agent (defaults to the calling agent).
+    agent_id: Option<String>,
+    /// Defaults to including local creator descendants.
+    include_descendants: Option<bool>,
+}
+
+/// Typed request after validating the separate tools' wire contracts.
+pub(crate) enum Arguments {
+    Export {
+        agent_id: AgentId,
+        format: ScopedTraceFormat,
+    },
+    Summary {
+        agent_id: AgentId,
+        qualifier: Option<SessionId>,
+        descendants: bool,
+    },
+}
+
+impl Arguments {
+    fn parse(call: &AgentOwnedInternalToolCall, own_id: &AgentId) -> Option<Self> {
+        if call.call().name.as_str() == SUMMARY {
+            let args: SummaryArguments = call.call().arguments.deserialized().ok()?;
+            let target = args.agent_id.as_deref().unwrap_or(own_id.as_str());
+            let (qualifier, agent) = match target.split_once('/') {
+                Some((s, a)) => (Some(s.parse().ok()?), a),
+                None => (None, target),
+            };
+            Some(Self::Summary {
+                agent_id: agent.parse().ok()?,
+                qualifier,
+                descendants: args.include_descendants.unwrap_or(true),
+            })
+        } else {
+            let ExportArguments { agent_id, format } = call.call().arguments.deserialized().ok()?;
+            Some(Self::Export { agent_id, format })
+        }
+    }
 }
 
 /// Immutable policy and typed inputs for an off-loop trace read.
@@ -43,18 +89,39 @@ pub(crate) struct Request {
     pub(crate) limit: usize,
     /// Validated selection.
     pub(crate) args: Arguments,
+    /// Candidate local creator edges, parent before child.
+    pub(crate) edges: Vec<(AgentId, AgentId)>,
 }
 
 impl Request {
     /// Finish authorization and projection before publishing any readable
     /// bytes.
     pub(crate) fn run(&self, store: &mut BlobStore) -> Result<CborValue, BlobError> {
+        let (agent_id, format) = match &self.args {
+            Arguments::Export { agent_id, format } => (agent_id, *format),
+            Arguments::Summary {
+                agent_id,
+                qualifier,
+                ..
+            } => {
+                return tau_session_inspect::scoped_turn_summary(
+                    &self.agents_dir,
+                    agent_id,
+                    &self.session,
+                    &self.policy,
+                    qualifier.as_ref(),
+                    &self.edges,
+                )
+                .map(CborValue::Text)
+                .map_err(|_| BlobError::Unavailable);
+            }
+        };
         let trace = tau_session_inspect::scoped_agent_trace(
             &self.agents_dir,
-            &self.args.agent_id,
+            agent_id,
             &self.session,
             &self.policy,
-            self.args.format,
+            format,
             self.limit,
         )
         .map_err(|_| BlobError::Unavailable)?;
@@ -93,7 +160,7 @@ struct Handler;
 
 impl InternalToolHandler for Handler {
     fn tool_specs(&self) -> Vec<ToolSpec> {
-        vec![ToolSpec {
+        let export = ToolSpec {
             name: ToolName::new(NAME),
             model_visible_name: None,
             description: Some("Export a named agent's authorized durable trace as a shareable blob. Defaults to content-free performance. Tools JSONL includes bounded text, arguments and output that may contain secrets.".into()),
@@ -114,10 +181,21 @@ impl InternalToolHandler for Handler {
             cancellable: false,
             provider_scope: None,
             examples: vec![],
-        }]
+        };
+        let summary = ToolSpec {
+            name: ToolName::new(SUMMARY),
+            description: Some("Read a bounded outer-turn log for an agent and its local descendants. Defaults to yourself. Use agent_id for an agent or session/agent; include_descendants=false for the named agent alone. Uses agent_trace_export permissions.".into()),
+            parameters: Some(serde_json::json!({
+                "type": "object",
+                "properties": {"agent_id":{"type":"string"}, "include_descendants":{"type":"boolean"}},
+                "additionalProperties": false
+            })),
+            ..export.clone()
+        };
+        vec![export, summary]
     }
     fn handles(&self, name: &ToolName) -> bool {
-        name.as_str() == NAME
+        matches!(name.as_str(), NAME | SUMMARY)
     }
     fn handle_event(
         &self,
@@ -132,13 +210,10 @@ impl InternalToolHandler for Handler {
         };
         let result = host
             .agent_owned_internal_started_call(started)
-            .ok_or("Only an agent can export traces.")
+            .ok_or("Only an agent can read traces.")
             .and_then(|owner| {
-                let args = owner
-                    .call()
-                    .arguments
-                    .deserialized()
-                    .map_err(|_| "Invalid trace arguments.")?;
+                let args = Arguments::parse(&owner, owner.conversation_id())
+                    .ok_or("Invalid trace arguments.")?;
                 host.submit_trace_export(owner, args)
                     .map_err(|_| "Trace unavailable.")
             });

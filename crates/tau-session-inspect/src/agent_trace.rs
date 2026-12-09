@@ -9,6 +9,8 @@ mod native;
 mod otlp;
 mod performance;
 mod scoped;
+mod turn_summary;
+pub use turn_summary::scoped_turn_summary;
 mod source;
 pub use scoped::{ScopedTrace, ScopedTraceFormat, scoped_agent_trace};
 #[cfg(test)]

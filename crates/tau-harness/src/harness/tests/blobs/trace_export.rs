@@ -159,3 +159,120 @@ fn trace_export_scopes_moved_journal_before_blob_publication() {
         }
     }
 }
+
+/// A model receives a direct log of its previous turn, including both prompts
+/// of a tool continuation but only the accepted status control, not prose.
+#[test]
+fn trace_summary_returns_outer_turns_directly() {
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    h.install_internal_tool_handlers(vec![Arc::new(dispatch::RejectingStatusTool)]);
+    let cid = ensure_test_user_agent(&mut h);
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::human_ui("fixture input".into()))
+        .expect("dispatch");
+    let p = read_nth_prompt_created(&h, 0);
+    let mut first =
+        dispatch::provider_tool_response(&p, "inspect-self", "self_info", CborValue::Map(vec![]));
+    first.usage = Some(tau_proto::ProviderTokenUsage {
+        prompt_sent_tokens: 2400,
+        ..Default::default()
+    });
+    h.handle_provider_response_finished(first)
+        .expect("tool response");
+    let p = read_nth_prompt_created(&h, 1);
+    let mut end = dispatch::provider_text_response(
+        &p.agent_prompt_id,
+        p.agent_id.clone(),
+        "Private prose\ntau-sta",
+    );
+    let tau_proto::ContextItem::Message(msg) = &mut end.output_items[0] else {
+        panic!("assistant message")
+    };
+    msg.content
+        .push(tau_proto::ContentPart::CitationMetadataInvalid);
+    msg.content.push(tau_proto::ContentPart::Text {
+        text: "tus: done - Checks passed".into(),
+    });
+    end.usage = Some(tau_proto::ProviderTokenUsage {
+        prompt_sent_tokens: 3200,
+        ..Default::default()
+    });
+    h.handle_provider_response_finished(end)
+        .expect("end response");
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::human_ui("inspect timeline".into()))
+        .expect("dispatch summary prompt");
+    let p = read_nth_prompt_created(&h, 2);
+    assert_eq!(
+        h.session_runtime
+            .persistence_owner
+            .as_ref()
+            .expect("durable harness")
+            .wait_for_latest_durability_for_test(Duration::from_secs(5)),
+        tau_core::DurabilityBarrierOutcome::Durable
+    );
+    h.handle_provider_response_finished(dispatch::provider_tool_response(
+        &p,
+        "summary",
+        crate::trace_export::SUMMARY,
+        CborValue::Map(vec![]),
+    ))
+    .expect("summary request");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let log = loop {
+        if let Some(result) = event_log_events(&h).into_iter().find_map(|e| match e {
+            Event::ToolResult(v) if v.call_id.as_str() == "summary" => Some(v.result),
+            Event::ToolError(v) if v.call_id.as_str() == "summary" => panic!("{v:?}"),
+            _ => None,
+        }) {
+            break result.deserialized::<String>().expect("direct log");
+        }
+        assert!(Instant::now() < deadline, "missing summary");
+        if let Ok(HarnessEvent::Command(cmd)) =
+            h.runtime_io.rx.recv_timeout(Duration::from_millis(20))
+        {
+            h.handle_harness_command(cmd).expect("worker completion");
+        }
+    };
+
+    assert!(log.contains("; wake: user; ctx: 2400\n"), "{log}");
+    assert!(
+        log.contains("status: done - Checks passed; ctx: 3200; tools: 1; turns: 2"),
+        "{log}"
+    );
+    assert!(!log.contains("Private prose"));
+    assert_eq!(
+        h.session_runtime
+            .persistence_owner
+            .as_ref()
+            .expect("durable harness")
+            .wait_for_latest_durability_for_test(Duration::from_secs(5)),
+        tau_core::DurabilityBarrierOutcome::Durable
+    );
+    let exported = tau_session_inspect::scoped_agent_trace(
+        h.session_runtime.agent_store.agents_dir(),
+        &p.agent_id,
+        &p.session_id,
+        &Default::default(),
+        tau_session_inspect::ScopedTraceFormat::Tools,
+        usize::MAX,
+    )
+    .expect("tools export");
+    let text = String::from_utf8(exported.bytes).expect("jsonl");
+    assert!(text.contains(crate::trace_export::SUMMARY));
+    assert!(!text.contains("wake: user; ctx: 2400"));
+
+    let role = h.role_name_for_agent_id(&cid);
+    let policy = h.config.available_roles.get_mut(&role).expect("role");
+    policy
+        .disable_tools
+        .push(ToolName::new(crate::trace_export::NAME));
+    policy
+        .enable_tools
+        .push(ToolName::new(crate::trace_export::SUMMARY));
+    let specs = h.gather_effective_tool_specs_for_role_model(&role, Some(&p.model));
+    assert!(
+        !specs
+            .iter()
+            .any(|tool| tool.name.as_str() == crate::trace_export::SUMMARY)
+    );
+}

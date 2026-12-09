@@ -158,20 +158,14 @@ pub fn scoped_agent_trace(
 
 /// Match writer attribution before exposing any semantic payload to a
 /// projector.
-fn select_record(
+pub(super) fn select_record(
     record: &PersistedAgentEvent,
     id: &AgentId,
     caller: &SessionId,
     policy: &tau_config::settings::AgentTraceExportPolicy,
     prompts: &mut HashSet<AgentPromptId>,
 ) -> bool {
-    let stamped = record.trace_origin.as_ref().map(|origin| {
-        origin.session_id == *caller
-            || policy
-                .allow_project_roots
-                .iter()
-                .any(|glob| glob.matches(Path::new(OsStr::from_bytes(&origin.project_root))))
-    });
+    let stamped = stamped_authority(record, caller, policy);
     // Recovery can finish earlier work after a move. Both the declaring
     // prompt and the terminal writer must be permitted, not just the
     // latter.
@@ -232,7 +226,21 @@ fn select_record(
     }
 }
 
-fn unavailable() -> InspectError {
+pub(super) fn stamped_authority(
+    record: &PersistedAgentEvent,
+    caller: &SessionId,
+    policy: &tau_config::settings::AgentTraceExportPolicy,
+) -> Option<bool> {
+    record.trace_origin.as_ref().map(|origin| {
+        origin.session_id == *caller
+            || policy
+                .allow_project_roots
+                .iter()
+                .any(|glob| glob.matches(Path::new(OsStr::from_bytes(&origin.project_root))))
+    })
+}
+
+pub(super) fn unavailable() -> InspectError {
     InspectError::Trace(AgentTraceError::Projection("trace unavailable".into()))
 }
 
@@ -254,7 +262,10 @@ fn restrict_tool_edges(records: &mut Vec<PersistedAgentEvent>) {
                             item_index: i as u32,
                         };
                         calls.insert(reference);
-                        if matches!(call.name.as_str(), "wait" | "agent_trace_export") {
+                        if matches!(
+                            call.name.as_str(),
+                            "wait" | "agent_trace_export" | "agent_trace_summary"
+                        ) {
                             withheld_terminals.insert(reference);
                         }
                     }

@@ -73,6 +73,31 @@ profiles:
     h.shutdown().expect("shutdown");
 }
 
+/// An existing export-only identity restriction applies to the new summary,
+/// including a stale privileged declaration replayed by an ordinary agent.
+#[test]
+fn trace_summary_respects_export_canonical_main_restriction() {
+    let td = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    configure_main_role(&mut h, "engineer");
+    h.config.tool_policy.canonical_main_only = vec![ToolName::new(crate::trace_export::NAME)];
+    let spec = h
+        .tool_routing
+        .registry
+        .resolve_provider(crate::trace_export::SUMMARY)
+        .expect("summary registered")
+        .tool
+        .clone();
+    let worker = h.create_durable_user_agent("s1".parse().expect("session"), "engineer");
+    let main = h.ensure_main_agent().expect("ensure").expect("main");
+    assert_tool_access(&mut h, &spec, &worker, false);
+    let model = h.config.selected_model.clone().expect("model");
+    let (tools, _) = h
+        .prepare_tool_surface_for_dispatch("engineer", &main, &model)
+        .expect("surface");
+    assert!(tools.iter().any(|t| t.name == spec.name));
+}
+
 /// Exercise visibility and actual dispatch, including a stale privileged
 /// snapshot.
 fn assert_tool_access(h: &mut Harness, spec: &ToolSpec, id: &AgentId, allowed: bool) {
@@ -95,7 +120,10 @@ fn assert_tool_access(h: &mut Harness, spec: &ToolSpec, id: &AgentId, allowed: b
         &AgentToolCall {
             call_ref: None,
             id: call_id.clone(),
-            name: ToolName::new("bot_dm"),
+            name: spec
+                .model_visible_name
+                .clone()
+                .unwrap_or_else(|| spec.name.clone()),
             tool_type: tau_proto::ToolType::Function,
             arguments: CborValue::Map(Vec::new()),
         },

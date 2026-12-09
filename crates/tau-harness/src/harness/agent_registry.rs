@@ -2950,3 +2950,33 @@ impl Harness {
             .map_or(0, |index| index.saturating_add(1))
     }
 }
+
+impl Harness {
+    /// Freeze a bounded parent-first list of durable local descendant
+    /// candidates.
+    pub(crate) fn summary_creator_edges(&self, root: &AgentId) -> Option<Vec<(AgentId, AgentId)>> {
+        let registry = &self.agent_runtime.agent_registry;
+        if !registry.roster_valid || registry.roster_durable_ever_loaded.len() > 512 {
+            return None;
+        }
+        let mut edges = Vec::new();
+        for child in &registry.roster_durable_ever_loaded {
+            let chain = registry.creator_topology.inclusive_creator_chain(child);
+            if let Some(depth) = chain.iter().position(|ancestor| ancestor == root)
+                && depth != 0
+            {
+                edges.push((depth, chain[1].clone(), child.clone()));
+                if edges.len() > 32 {
+                    return None;
+                }
+            }
+        }
+        edges.sort();
+        Some(
+            edges
+                .into_iter()
+                .map(|(_, parent, child)| (parent, child))
+                .collect(),
+        )
+    }
+}
