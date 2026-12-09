@@ -4,15 +4,7 @@ use super::*;
 
 fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) {
     let mut h = quiet_provider_harness(dir).expect("harness");
-    h.config.accepted_harness_settings.startup.codemode = true;
-    h.install_internal_tool_handlers(Vec::new());
-    let path = std::env::current_exe()
-        .expect("test executable")
-        .ancestors()
-        .map(|dir| dir.join("tau-codemode-worker"))
-        .find(|p| p.is_file())
-        .expect("candidate worker binary in target profile");
-    h.runtime_io.codemode.worker = Some(path);
+    enable_worker(&mut h);
     connect_ready_configured_extension(
         &mut h,
         "nested-owner",
@@ -26,6 +18,23 @@ fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) 
             .registry
             .register(&crate::test_connection_id("nested-owner"), spec);
     }
+    let prompt = start_exec_prompt(&mut h, enabled);
+    (h, prompt)
+}
+
+fn enable_worker(h: &mut Harness) {
+    h.config.accepted_harness_settings.startup.codemode = true;
+    h.install_internal_tool_handlers(Vec::new());
+    let path = std::env::current_exe()
+        .expect("test executable")
+        .ancestors()
+        .map(|dir| dir.join("tau-codemode-worker"))
+        .find(|p| p.is_file())
+        .expect("candidate worker binary in target profile");
+    h.runtime_io.codemode.worker = Some(path);
+}
+
+fn start_exec_prompt(h: &mut Harness, enabled: bool) -> AgentPromptCreated {
     if enabled {
         h.config
             .available_roles
@@ -34,16 +43,65 @@ fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) 
             .enable_tools
             .push(ToolName::new("exec"));
     }
-    let cid = ensure_test_user_agent(&mut h);
+    let cid = ensure_test_user_agent(h);
     h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("run a snippet".into()))
         .expect("dispatch fixture");
-    let prompt = read_nth_prompt_created(&h, 0);
+    let prompt = read_nth_prompt_created(h, 0);
     assert_eq!(
         h.resolve_enabled_tool_spec_for_prompt(&ToolName::new("exec"), &prompt.agent_prompt_id)
             .is_some(),
         enabled
     );
-    (h, prompt)
+    prompt
+}
+
+#[test]
+fn nested_workdir_returns_the_shell_instances_path() {
+    let state = TempDir::new().expect("test state");
+    let mut h = quiet_provider_with_tools(
+        "s1",
+        state.path(),
+        tau_proto::SessionStartReason::Initial,
+        crate::HarnessStorageMode::Durable,
+        None,
+        vec![crate::harness::InProcessTool {
+            name: "shell",
+            runner: |r, w, root| {
+                tau_ext_shell::run_for_test_harness(r, w, root).map_err(|e| e.to_string())
+            },
+        }],
+    )
+    .expect("boot real shell and quiet provider");
+    let cwd = h.session_runtime.project_root.display().to_string();
+    enable_worker(&mut h);
+    h.config
+        .available_roles
+        .get_mut(&h.config.selected_role)
+        .expect("configured role")
+        .enable_tools
+        .push(ToolName::new("workdir"));
+    let prompt = start_exec_prompt(&mut h, true);
+    batch(
+        &mut h,
+        &prompt,
+        &[("outer", "main", "select([tools.workdir()])[1]['result']")],
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !event_log_contains_any_source(&h, |e| match e {
+        Event::ProviderToolResult(r) if r.call_id.as_str() == "outer" => {
+            assert_eq!(r.result, CborValue::Text(cwd.clone()));
+            true
+        }
+        Event::ProviderToolError(e) if e.call_id.as_str() == "outer" => {
+            panic!("nested workdir failed: {}", e.message)
+        }
+        _ => false,
+    }) {
+        let event = h.recv_event_until(deadline).expect("exec completion");
+        h.handle_runtime_event(event, &mut 0)
+            .expect("runtime ingress");
+    }
+    h.shutdown().expect("shutdown");
 }
 
 fn batch(h: &mut Harness, prompt: &AgentPromptCreated, items: &[(&str, &str, &str)]) {

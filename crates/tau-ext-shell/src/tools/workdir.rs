@@ -133,7 +133,10 @@ pub(crate) fn status_output(path: Option<&Path>) -> ToolOutput {
     let status = workdir_status.semantic_status();
     let mut output = tau_proto::ToolOutput::new();
     if let Some(path) = path {
-        output = output.custom_header("path", path.display().to_string());
+        let path = path.display().to_string();
+        output = output
+            .custom_header("path", &path)
+            .data(CborValue::Text(path));
     }
     if !matches!(workdir_status, WorkdirStatus::Available) {
         output = output.status(status);
