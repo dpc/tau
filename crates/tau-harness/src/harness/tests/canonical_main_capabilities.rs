@@ -73,41 +73,72 @@ profiles:
     h.shutdown().expect("shutdown");
 }
 
-/// An existing export-only identity restriction applies to the new summary,
-/// including a stale privileged declaration replayed by an ordinary agent.
+/// The coordinator gets both trace tools through one group, while an
+/// export-only identity restriction still blocks both tools for ordinary
+/// agents.
 #[test]
-fn trace_summary_respects_export_canonical_main_restriction() {
+fn coordinator_trace_group_respects_export_canonical_main_restriction() {
     let td = TempDir::new().expect("state");
+    std::fs::create_dir(td.path().join("config")).expect("config directory");
+    std::fs::write(
+        td.path().join("config/harness.yaml"),
+        r#"
+tool_policy:
+  canonical_main_only: [agent_trace_export]
+agents:
+  role_groups:
+    coordination:
+      tools: []
+      enable_tool_groups: [agent_tracing]
+      roles:
+        coordinator:
+          main_priority: 10
+"#,
+    )
+    .expect("trace group fixture");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
-    configure_main_role(&mut h, "engineer");
-    h.config.tool_policy.canonical_main_only = vec![ToolName::new(crate::trace_export::NAME)];
-    let spec = h
-        .tool_routing
-        .registry
-        .resolve_provider(crate::trace_export::SUMMARY)
-        .expect("summary registered")
-        .tool
-        .clone();
-    let worker = h.create_durable_user_agent("s1".parse().expect("session"), "engineer");
+    let worker = h.create_durable_user_agent("s1".parse().expect("session"), "coordinator");
     let main = h.ensure_main_agent().expect("ensure").expect("main");
-    assert_tool_access(&mut h, &spec, &worker, false);
     let model = h.config.selected_model.clone().expect("model");
     let (tools, _) = h
-        .prepare_tool_surface_for_dispatch("engineer", &main, &model)
+        .prepare_tool_surface_for_dispatch("coordinator", &main, &model)
         .expect("surface");
-    assert!(tools.iter().any(|t| t.name == spec.name));
+    for name in ["agent_trace_export", "agent_trace_summary"] {
+        assert!(tools.iter().any(|tool| tool.name == name), "missing {name}");
+        let spec = h
+            .tool_routing
+            .registry
+            .resolve_provider(name)
+            .expect("trace tool registered")
+            .tool
+            .clone();
+        assert_tool_access_for_role(&mut h, "coordinator", &spec, &worker, false);
+    }
+    h.shutdown().expect("shutdown");
 }
 
 /// Exercise visibility and actual dispatch, including a stale privileged
 /// snapshot.
 fn assert_tool_access(h: &mut Harness, spec: &ToolSpec, id: &AgentId, allowed: bool) {
+    assert_tool_access_for_role(h, "engineer", spec, id, allowed);
+}
+
+/// Check the provider surface for the given role and the final dispatch veto.
+fn assert_tool_access_for_role(
+    h: &mut Harness,
+    role: &str,
+    spec: &ToolSpec,
+    id: &AgentId,
+    allowed: bool,
+) {
     let model = h.config.selected_model.clone().expect("model");
     let (tools, _) = h
-        .prepare_tool_surface_for_dispatch("engineer", id, &model)
+        .prepare_tool_surface_for_dispatch(role, id, &model)
         .expect("surface");
     assert_eq!(tools.iter().any(|tool| tool.name == spec.name), allowed);
-    let call_id = ToolCallId::new(format!("main-only-{id}-{allowed}"));
-    let prompt = tau_proto::AgentPromptId::parse(format!("stale-{id}")).expect("prompt id");
+    let call_id = ToolCallId::new(format!("main-only-{id}-{}-{allowed}", spec.name));
+    let prompt =
+        tau_proto::AgentPromptId::parse(format!("stale-{id}-{}", spec.name)).expect("prompt id");
     h.prompt_coordination
         .prompt_runtime
         .tool_specs

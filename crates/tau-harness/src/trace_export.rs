@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use tau_proto::{
-    AgentId, BackgroundSupport, BlobError, CborValue, Event, SessionId, ToolName, ToolSpec,
-    ToolType,
+    AgentId, BackgroundSupport, BlobError, CborValue, Event, SessionId, ToolGroup, ToolGroupName,
+    ToolName, ToolSpec, ToolType,
 };
 use tau_session_inspect::ScopedTraceFormat;
 
@@ -159,6 +159,13 @@ pub(crate) struct Completed {
 struct Handler;
 
 impl InternalToolHandler for Handler {
+    fn tool_group(&self, internal_tool_name: &ToolName) -> Option<ToolGroup> {
+        self.handles(internal_tool_name).then(|| ToolGroup {
+            name: ToolGroupName::new("agent_tracing"),
+            prompt_fragment: None,
+        })
+    }
+
     fn tool_specs(&self) -> Vec<ToolSpec> {
         let export = ToolSpec {
             name: ToolName::new(NAME),

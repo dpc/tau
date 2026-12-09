@@ -38,6 +38,26 @@ The summary applies both tools' effective role policies and the caller's `agent_
 
 The result keeps up to 128 of the newest complete lines within 24 KiB and marks omissions. Each request is limited to 32 descendant candidates, a 512-agent local roster, and 128 MiB of validated journal prefixes. Use `include_descendants: false` for a large roster or subtree. A running writer's checkpoint may lag or be unavailable. Scoped tools exports omit summary result bodies so cross-project summaries can't cross a second trace boundary.
 
+## Configure trace tools for a role
+
+`agent_trace_export` and `agent_trace_summary` are both on by default. If you
+restrict the coordinator role's tools, add `agent_tracing` to its role group's
+`enable_tool_groups` list to enable both together:
+
+```yaml
+agents:
+  role_groups:
+    coordination:
+      enable_tool_groups: [agent_tracing]
+      roles:
+        coordinator: {}
+```
+
+Canonical-main restrictions and project grants stay the same when you enable
+the group.
+
+An explicit per-tool `disable_tools` entry still overrides group enablement.
+
 ## Export from an agent
 
 Call `agent_trace_export` with `{"agent_id":"finished-worker"}` to get
