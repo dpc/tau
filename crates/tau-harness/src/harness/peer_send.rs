@@ -15,6 +15,7 @@ use tau_proto::{
 };
 
 use super::peer_consent_io::{AdmittedSocket, observe};
+use super::peer_direct::recipient_matches_main;
 use super::peer_lane_selection::PeerSender;
 use super::subagents_tool::{ExternalMessageToolCompletion, PeerIoPermit};
 use super::{Harness, PendingExternalAgentMessageAuth};
@@ -50,6 +51,7 @@ impl Author {
                 if snapshot.consent.is_some()
                     || target.target != destination.main
                     || target.assignment.is_some()
+                    || !recipient_matches_main(recipient, &destination.main.agent)
                 {
                     return Err("peer does not accept direct main messages");
                 }
@@ -136,7 +138,7 @@ impl Harness {
         {
             return Some(Author::Request(Box::new(a)));
         }
-        if retained || request.recipient != Recipient::BareEntrypoint {
+        if retained {
             return None;
         }
         self.direct_author(&request.sender_id, &request.recipient_session_id)

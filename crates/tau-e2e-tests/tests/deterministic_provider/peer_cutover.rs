@@ -36,8 +36,8 @@ const PULL_ONLY: Duration = Duration::MAX;
 
 type Error = Box<dyn std::error::Error>;
 
-/// A greeting and reply require no connection ceremony or durable grant. Once
-/// the mains explicitly connect, B can select and review a future worker send.
+/// A bare greeting and exact-main reply require no durable grant. A one-sided
+/// offer blocks the reply path; after connecting, B can route to a worker.
 #[test]
 fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() -> Result<(), Error> {
     let bare = |session: &str| format!("&{session}");
@@ -99,7 +99,14 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
         &mut bob,
         "release-local",
         "answer",
-        send_args(bare(SESSION_A), "hello A"),
+        send_args(address(SESSION_A, MAIN_A), "hello A"),
+        true,
+    );
+    peer(
+        &mut bob,
+        "unmatched-offer",
+        "message",
+        send_args(address(SESSION_A, MAIN_A), "blocked by unmatched offer"),
         true,
     );
     peer(
@@ -159,6 +166,7 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
     wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, "hello B")?;
     drive(&mut first_a, MAIN_A, "inspect")?;
     drive(&mut first_a, MAIN_A, "offer")?;
+    drive(&mut first_b, MAIN_B, "unmatched-offer")?;
     drive(&mut first_b, MAIN_B, "accept")?;
     drive(&mut first_b, MAIN_B, "route")?;
     drive(&mut first_a, MAIN_A, "follow-route")?;
@@ -175,6 +183,9 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
     assert_receipts(&b, "hello again", MAIN_A, MAIN_B, None)?;
     assert_eq!(receives(&b, "hello again").len(), 1);
     assert!(receives(&b, "unassigned worker").is_empty());
+    assert_eq!(sent_count(&a, "unassigned worker"), 0);
+    assert!(receives(&a, "blocked by unmatched offer").is_empty());
+    assert_eq!(sent_count(&b, "blocked by unmatched offer"), 0);
     assert_receipts(&a, "hello A", MAIN_B, MAIN_A, None)?;
     assert_eq!(sent_count(&a, "hello B"), 1);
     assert_eq!(sent_count(&b, "hello A"), 1);

@@ -5,9 +5,20 @@
 use tau_proto::peer_consent::PeerEndpoint;
 pub(super) use tau_proto::peer_lane::DirectPeerPin as DirectLanding;
 use tau_proto::peer_lane::{PeerLaneSelection, PeerMessagePin};
-use tau_proto::{ExternalAgentMessageRecipient, ExternalAgentMessageRequest};
+use tau_proto::{AgentId, ExternalAgentMessageRecipient, ExternalAgentMessageRequest};
 
 use super::Harness;
+
+/// A direct main send can use the session entrypoint or name the pinned main.
+pub(super) fn recipient_matches_main(
+    recipient: &ExternalAgentMessageRecipient,
+    main: &AgentId,
+) -> bool {
+    match recipient {
+        ExternalAgentMessageRecipient::BareEntrypoint => true,
+        ExternalAgentMessageRecipient::Exact(id) => id == main,
+    }
+}
 
 /// Selection to authenticate and check again at receive publication.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -127,7 +138,7 @@ impl Harness {
                 && request.sender_id == worker.target.agent
                 && worker.assignment.is_some()
         } else {
-            request.recipient == ExternalAgentMessageRecipient::BareEntrypoint
+            recipient_matches_main(&request.recipient, &pin.destination.main.agent)
                 && request.sender_id == pin.origin.main.agent
         };
         participants

@@ -177,11 +177,13 @@ Use `&<session-id>` to send a message to another session:
 message({"recipient_id":"&01JZ...","message":"Please compare this with your session."})
 ```
 
-On protocol 29.20, a loaded main can send to another loaded main at a bare
-session address when both sessions' configured policies allow it and no
-connection policy exists between them. The send needs no offer or acceptance
-and saves no connection consent. Explicitly connected sessions keep using
-their existing peer policy.
+Protocol 29.20 is the minimum for direct main-to-main messaging. On current
+binaries, a loaded main can send an ordinary message to an unconnected session's
+current loaded main using either `&<session-id>` or
+`&<session-id>/@<main-agent-id>`. The direct path requires both sessions' operator
+policies to allow the send and neither session to have a connection decision
+for the other. The send needs no offer or acceptance and saves no connection
+consent. Explicitly connected sessions keep using their existing peer policy.
 
 For worker lanes or peers that support 29.18 but not 29.20, use
 `session_connect`: one eligible loaded main offers and the other accepts.

@@ -12,11 +12,14 @@ The harness-owned `message` tool accepts bare `&<session-id>` and the exact-agen
 form `[&]<session-id>/[@]<agent-id>`, where `&` and `@` are independently optional.
 A plain agent id remains local.
 
-Two eligible loaded mains on protocol 29.20 can exchange ordinary messages
-at bare session addresses when they have no existing peer policy for each
-other. For each send, Tau pins both mains, checks both sessions' operator
-policies, and authenticates the original body by callback. Tau saves no
-connection consent and grants no worker authority for these sends.
+Protocol 29.20 is the minimum for direct messaging. On current binaries, an
+eligible loaded main can send an ordinary message to an unconnected session's
+current eligible loaded main using the bare session address or that main's exact
+address. The direct path requires both sessions' operator policies to allow the
+send and neither session to have a connection decision for the other. Tau pins
+both mains for each send and binds the callback authentication to the original
+recipient address and message body. Tau saves no connection consent and grants
+no worker authority for these sends.
 
 On protocol 29.22, each main can assign an exact remote worker lane to one
 local worker without a session connection. Each local assignment binds the
@@ -82,7 +85,7 @@ hide the caller behind unrelated failed peers. Cancellation is rechecked after
 claim reads and before socket I/O. Exact identity probes are quarantined
 diagnostic clients and do not count as completed UIs.
 
-The target admits input before receive publication. Each endpoint accepts at most 32 queued inputs, 256 KiB of queued peer body including parked receives, and 60 inputs per rolling minute. Live source, target, connection and selection are fenced through confirmation. Revocation removes connected and delegated worker authority. While either side retains an unmatched decision, delivery fails closed. Once both sides revoke, their mains can again exchange config-permitted bare messages. Replay restores local policy without contacting the other side.
+The target admits input before receive publication. Each endpoint accepts at most 32 queued inputs, 256 KiB of queued peer body including parked receives, and 60 inputs per rolling minute. Live source, target, connection and selection are fenced through confirmation. Revocation removes connected and delegated worker authority. While either session retains an unmatched connection decision, delivery fails closed. Once both sessions revoke, their mains can resume direct messaging if both operator policies allow it. Replay restores local policy without contacting the other side.
 
 Live reciprocal worker assignments bypass per-message review for that pair.
 Otherwise, by default, the sending session holds outgoing worker messages
