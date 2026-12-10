@@ -3,7 +3,7 @@ slow-timeout = { period = "10s", terminate-after = 1 }
 
 [[profile.default.overrides]]
 # These live-shell oracles exercise the real 15-second idle output deadline.
-filter = "package(dpc-tau-ext-shell) & (test(/^tools::shell::tests::live_stream_can_cancel_running_shell_and_replay_preserves_batches$/) | test(/^tools::shell::tests::live_batch_then_natural_completion_exposes_complete_shell_file$/))"
+filter = "package(dpc-tau-ext-shell) & (test(/^tools::shell::tests::live_stream_can_cancel_running_shell_and_replay_preserves_batches$/) | test(/^tools::shell::tests::live_batch_then_natural_completion_exposes_complete_shell_file$/) | test(/^tools::shell::tests::nested_stream_retains_aggregate_and_nonzero_exit_beside_terminal_tail$/))"
 slow-timeout = { period = "45s", terminate-after = 1 }
 
 [[profile.default.overrides]]

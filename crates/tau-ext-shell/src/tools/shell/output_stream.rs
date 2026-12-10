@@ -245,6 +245,8 @@ impl PendingOutput {
 
 /// Per-invocation capture, independent of the aggregate/spool renderer.
 pub(crate) struct OutputStreamCapture {
+    /// Whether nested consumers need aggregate capture beside a terminal tail.
+    retain_aggregate: bool,
     /// Whether pending text may be published before the terminal result.
     updates_enabled: bool,
     /// Ordered publisher with bounded detached admission.
@@ -321,6 +323,7 @@ impl OutputStreamCapture {
             token.set_waker(Waker::from(Arc::clone(&capacity_wake)));
         }
         Ok(Self {
+            retain_aggregate: false,
             updates_enabled: true,
             output,
             call_id,
@@ -339,6 +342,17 @@ impl OutputStreamCapture {
             #[cfg(unix)]
             capacity_pipe,
         })
+    }
+
+    /// Preserve the bounded aggregate in machine data when this call is nested.
+    pub(crate) fn with_aggregate_result(mut self, nested: bool) -> Self {
+        self.retain_aggregate = nested;
+        self
+    }
+
+    /// Whether to retain aggregate capture when presentation uses the tail.
+    pub(super) fn retains_aggregate_result(&self) -> bool {
+        self.retain_aggregate
     }
 
     /// Keep capturing final diagnostics without publishing intermediate output.

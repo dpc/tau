@@ -361,6 +361,9 @@ impl Harness {
         {
             return;
         }
+        if self.runtime_io.codemode.observe_shell_output(report) {
+            return;
+        }
         let Some(tool) = self
             .tool_routing
             .tool_runtime

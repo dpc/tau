@@ -102,6 +102,10 @@ to suppress intermediate command-output updates while retaining bounded final
 capture, available cancellation diagnostics, and saved-output files for
 completed commands. UI lifecycle progress remains enabled.
 
+Inside `exec`, `wait(h)` returns bounded output with stdout/stderr labels in
+`body`, including output you already read with `select`, and termination facts
+in `shell_process_facts`. A nonzero exit is a command result.
+
 Model shell output is an ordered source stream, separate from completion
 receipts. Pending output flushes after 15 seconds of inactivity or 30 seconds
 from its first pending bytes, whichever comes first; silence sends no update and size

@@ -76,7 +76,8 @@ fn disabled_streaming_retains_terminal_output_and_replay() {
                                 "disabled-stream".into(),
                                 tau_proto::ToolName::new("shell"),
                             )
-                            .expect("capture"),
+                            .expect("capture")
+                            .with_aggregate_result(true),
                         ),
                     },
                     &ShellConfig::default(),
@@ -99,10 +100,20 @@ fn disabled_streaming_retains_terminal_output_and_replay() {
                         let result = tau_proto::ToolOutput::from_cbor(&output.result)
                             .expect("explicit result");
                         let facts = result.process_facts().expect("process facts");
+                        let aggregate = result
+                            .machine_data()
+                            .and_then(|data| tau_proto::cbor_text_field(data, "captured_output"));
                         if termination == "exit" {
                             assert_eq!(facts.exit_code(), Some(7));
+                            assert!(aggregate.is_none(), "complete body needs no duplicate");
                         }
                         if termination == "large" {
+                            let aggregate = aggregate.expect("truncated aggregate");
+                            assert!(aggregate.contains("line-0"));
+                            assert!(aggregate.contains("out line-2999"));
+                            assert!(aggregate.len() <= MAX_MODEL_SHELL_OUTPUT_BYTES);
+                            let retention = result.retention().expect("retention facts");
+                            assert!(retention.omission.is_some());
                             let path = crate::test_output::text(&output.result, "full_output_path")
                                 .expect("complete saved output");
                             let saved = std::fs::read_to_string(path).expect("saved output");

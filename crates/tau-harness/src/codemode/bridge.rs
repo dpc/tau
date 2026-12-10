@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tau_proto::{ToolCallId, ToolName};
 
-use super::{Key, Runtime};
+use super::{Admission, Key, Runtime};
 use crate::event::{HarnessCommand, HarnessEvent};
 use crate::{AgentId, Harness};
 
@@ -26,6 +26,9 @@ pub(super) enum Request {
         namespace: String,
         name: String,
         arguments: Value,
+    },
+    Wait {
+        handle: u64,
     },
     Select {
         handles: Vec<u64>,
@@ -108,8 +111,9 @@ impl Runtime {
     pub(crate) fn admit_source(
         &mut self,
         intent: &Intent,
-        buffered_shell: bool,
-    ) -> Result<u64, &'static str> {
+        shell: bool,
+        session_full: bool,
+    ) -> Result<Admission, &'static str> {
         let vm = self
             .vms
             .get_mut(&intent.key)
@@ -122,15 +126,20 @@ impl Runtime {
                         .is_some_and(|a| a.call().id == intent.outer)
             })
             .ok_or("exec VM retired")?;
-        let handle = vm.events.allocate()?;
+        let admission = vm.events.allocate(session_full)?;
+        let Admission::Live(handle) = admission else {
+            return Ok(admission);
+        };
         vm.calls.insert(
             intent.request.call_id.clone(),
             super::RoutedSource {
                 handle,
-                buffered_shell,
+                shell,
+                next_sequence: 0,
+                stream_bytes: 0,
             },
         );
-        Ok(handle)
+        Ok(admission)
     }
 }
 
@@ -156,6 +165,10 @@ impl Harness {
         };
         let outer = active.call().id.clone();
         let (namespace, name, arguments) = match request {
+            Request::Wait { handle } => {
+                vm.events.wait(handle, reply);
+                return;
+            }
             Request::Select { handles } => {
                 vm.events.select(handles, reply);
                 return;

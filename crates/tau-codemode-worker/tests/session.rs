@@ -116,6 +116,118 @@ impl Drop for Session {
 }
 
 #[test]
+fn eager_calls_and_variadic_wait_keep_mixed_outcomes_in_input_order() {
+    let mut worker = Session::start();
+    worker.send(
+        r#"successful = tools.echo(value=7)
+failed = tools.echo(value=8)
+cancelled = tools.echo(value=9)
+outcomes = wait(failed, successful, cancelled)
+failure, success, cancellation = outcomes
+(isinstance(outcomes, list), isinstance(failure, ToolError), failure.message,
+ failure.details, failure.cancelled, success, isinstance(success, ToolError),
+ isinstance(cancellation, ToolError), cancellation.cancelled, cancellation.details,
+ failure is not cancellation)"#,
+    );
+    for (value, handle) in [(7, 11), (8, 12), (9, 13)] {
+        worker.exchange(
+            json!({"op":"call","namespace":"functions","name":"echo","arguments":{"value":value}}),
+            json!({"ok":handle}),
+        );
+    }
+    worker.exchange(
+        json!({"op":"wait","handle":12}),
+        json!({"ok":{"error":"denied","details":{"exit_code":7}}}),
+    );
+    worker.exchange(
+        json!({"op":"wait","handle":11}),
+        json!({"ok":{"result":{"error":"ordinary data"}}}),
+    );
+    worker.exchange(
+        json!({"op":"wait","handle":13}),
+        json!({"ok":{"cancelled":true}}),
+    );
+    assert_eq!(
+        worker.recv()["result"],
+        json!({"Ok":"(True, True, 'denied', {'exit_code': 7}, False, {'error': 'ordinary data'}, False, True, True, None, True)"})
+    );
+    worker.send("isinstance(failure, ToolError)");
+    assert_eq!(worker.recv()["result"], json!({"Ok":"True"}));
+}
+
+#[test]
+fn wait_distinguishes_scalar_and_sequence_and_accepts_large_sibling_replies() {
+    let mut worker = Session::start();
+    worker.send(
+        "scalar = wait(1)\n\
+         single = wait([2])\n\
+         group = wait((3, 4))\n\
+         (scalar, single, wait([]), len(group[0]), group[0][0], len(group[1]), group[1][0])",
+    );
+    worker.exchange(
+        json!({"op":"wait","handle":1}),
+        json!({"ok":{"result":null}}),
+    );
+    worker.exchange(json!({"op":"wait","handle":2}), json!({"ok":{"result":5}}));
+    for (handle, ch) in [(3, "a"), (4, "b")] {
+        worker.exchange(
+            json!({"op":"wait","handle":handle}),
+            json!({"ok":{"result":ch.repeat(110000)}}),
+        );
+    }
+    assert_eq!(
+        worker.recv()["result"],
+        json!({"Ok":"(None, [5], [], 110000, 'a', 110000, 'b')"})
+    );
+}
+
+#[test]
+fn wait_rejects_an_oversized_handle_group_before_requesting_any_results() {
+    let mut worker = Session::start();
+    worker.send(
+        r#"try:
+    wait(list(range(1, 1026)))
+except ValueError:
+    rejected = True
+rejected"#,
+    );
+    assert_eq!(worker.recv()["result"], json!({"Ok":"True"}));
+}
+
+#[test]
+fn wait_memory_error_is_catchable_and_preserves_the_repl() {
+    let mut worker = Session::start();
+    worker.send(
+        r#"keep = 42
+try:
+    answer = wait(list(range(1, 33)))
+except MemoryError:
+    print('wait memory limit')
+keep"#,
+    );
+    // Each valid frame fits the wire bound; its dense array expands into
+    // substantially more native storage while gathering results.
+    let dense = json!({"ok":{"result":vec![0; 30_000]}}).to_string();
+    let mut requests = 0;
+    loop {
+        let frame = worker.recv();
+        if frame.get("host").is_none() {
+            assert_eq!(
+                frame,
+                json!({"printed":"wait memory limit\n","result":{"Ok":"42"}})
+            );
+            assert!((2..32).contains(&requests), "{requests} requests");
+            break;
+        }
+        requests += 1;
+        assert_eq!(frame, json!({"host":{"op":"wait","handle":requests}}));
+        worker.send(&dense);
+    }
+    worker.send("keep + 1");
+    assert_eq!(worker.recv()["result"], json!({"Ok":"43"}));
+}
+
+#[test]
 fn imported_callable_and_selected_values_survive_feeds() {
     let mut worker = Session::start();
     worker.send("tool = import_tool('example', 'echo')");
@@ -239,6 +351,9 @@ fn local_rejections_never_reach_host_and_print_budget_survives_resume() {
         "tool(payload='x' * 204800)",
         "x = []\nx.append(x)\ntool(payload=x)",
         "select([True])",
+        "wait()",
+        "wait(1, True)",
+        "wait([1, 0])",
         "unknown_tool()",
         "open('/etc/passwd')",
     ] {

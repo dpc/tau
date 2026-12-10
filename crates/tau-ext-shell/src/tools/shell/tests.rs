@@ -101,6 +101,18 @@ fn cancellation_retains_available_tail_without_repeating_accepted_batches() {
 #[cfg(unix)]
 #[test]
 fn live_batch_then_natural_completion_exposes_complete_shell_file() {
+    assert_live_batch_then_natural_completion(false);
+}
+
+/// An aggregate for the nested consumer must not replace the terminal tail.
+#[cfg(unix)]
+#[test]
+fn nested_stream_retains_aggregate_and_nonzero_exit_beside_terminal_tail() {
+    assert_live_batch_then_natural_completion(true);
+}
+
+#[cfg(unix)]
+fn assert_live_batch_then_natural_completion(nested: bool) {
     use std::fs::OpenOptions;
     use std::io::Write;
     let directory = tempfile::tempdir().expect("directory");
@@ -113,7 +125,7 @@ fn live_batch_then_natural_completion_exposes_complete_shell_file() {
             .success()
     );
     let arguments = shell_args(&format!(
-        "printf 'EARLY\\n'; read ignored < '{}'; printf 'FINAL\\n' >&2",
+        "printf 'EARLY\\n'; read ignored < '{}'; printf 'FINAL\\n' >&2; exit 7",
         fifo.display()
     ));
     let (output_tx, output_rx) = mpsc::channel();
@@ -124,7 +136,8 @@ fn live_batch_then_natural_completion_exposes_complete_shell_file() {
             "natural-stream".into(),
             tau_proto::ToolName::new("shell"),
         )
-        .expect("stream capture");
+        .expect("stream capture")
+        .with_aggregate_result(nested);
         let outcome = run_command_live_for_surface_with_authorized_cwd(
             path_crate_tools::ShellSurface::Generic,
             &arguments,
@@ -167,13 +180,32 @@ fn live_batch_then_natural_completion_exposes_complete_shell_file() {
         panic!("natural completion");
     };
     worker.join().expect("worker");
-    assert_eq!(output_text(&output.result), "err FINAL");
-    assert!(tau_proto::cbor_field(&output.result, "truncated").is_none());
+    let result = tau_proto::ToolOutput::from_cbor(&output.result).expect("explicit result");
+    assert_eq!(
+        result.process_facts().expect("exit facts").exit_code(),
+        Some(7)
+    );
+    assert_eq!(result.body_text(), "err FINAL");
+    let aggregate = result
+        .machine_data()
+        .and_then(|data| tau_proto::cbor_text_field(data, "captured_output"));
+    assert_eq!(
+        aggregate.as_deref(),
+        nested.then_some("out EARLY\nerr FINAL")
+    );
+    assert!(
+        result
+            .retention()
+            .expect("retention facts")
+            .omission
+            .is_none()
+    );
     let path = crate::test_output::text(&output.result, "full_output_path").expect("complete path");
     let captured = tau_proto::ToolFinalOutput::capture(
         &output.result,
         tau_proto::ProviderToolResultStatus::Success,
     );
+    assert!(!captured.text.contains("EARLY"));
     assert!(captured.text.contains(&format!("full_output_path: {path}")));
     assert_eq!(
         std::fs::read_to_string(path).expect("ordinary file read"),

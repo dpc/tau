@@ -428,7 +428,21 @@ fn run_command_live_for_surface_with_authorized_cwd(
 
     let output_trunc = wait.output.truncate();
     let use_stream_tail = streamed || (tail.is_some() && output_trunc.was_truncated);
-    let combined = output_trunc.content.clone();
+    let retain_aggregate = use_stream_tail
+        && wait
+            .output
+            .stream
+            .as_ref()
+            .is_some_and(OutputStreamCapture::retains_aggregate_result);
+    let display_stats = text_stats(&output_trunc.content);
+    let (output, aggregate) = if use_stream_tail {
+        (
+            tail.unwrap_or_default(),
+            retain_aggregate.then_some(output_trunc.content),
+        )
+    } else {
+        (output_trunc.content, None)
+    };
 
     let save_requested = output_trunc.was_truncated || streamed;
     let saved_output = save_requested.then(|| {
@@ -440,7 +454,7 @@ fn run_command_live_for_surface_with_authorized_cwd(
             Err(_) => SavedArtifact::Unavailable,
         }
     });
-    let mut result = command_details_value(CommandDetails {
+    let mut result = command_details_output(CommandDetails {
         status: status_code,
         signal,
         duration_seconds,
@@ -451,15 +465,18 @@ fn run_command_live_for_surface_with_authorized_cwd(
         total_bytes: output_trunc
             .was_truncated
             .then_some(output_trunc.total_bytes),
-        output: if use_stream_tail {
-            tail.unwrap_or_default()
-        } else {
-            output_trunc.content
-        },
+        output,
         truncated: output_trunc.was_truncated,
         valid_utf8: !wait.had_invalid_utf8,
         saved_output,
     });
+    if let Some(aggregate) = aggregate {
+        result = result.data(CborValue::Map(vec![(
+            "captured_output".into(),
+            aggregate.into(),
+        )]));
+    }
+    let mut result = result.into_cbor().expect("valid command output");
     // The harness has a separate, smaller final-rendering allowance. Preserve
     // ordinary shell-file inspection when that rendering (including headers and
     // sanitization) omits bytes even though the native body fitted its budget.
@@ -506,7 +523,7 @@ fn run_command_live_for_surface_with_authorized_cwd(
     };
     display.mode = display_mode.to_owned();
     display.payload = display_payload;
-    display.stats = text_stats(&combined);
+    display.stats = display_stats;
     crate::display::describe_output_limits(&mut display, &result);
     debug!(
         child_id,

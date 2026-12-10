@@ -21,8 +21,10 @@ mod events;
 mod process;
 mod projection;
 pub(crate) use bridge::{Callback, Intent};
+pub(crate) use events::Admission;
 
 pub(crate) const NAME: &str = "exec";
+const MAX_NESTED_CALLS: usize = 1024;
 const MAX_VMS: usize = 16;
 const MAX_AGENT_VMS: usize = 4;
 const MAX_QUEUED: usize = 8;
@@ -68,7 +70,10 @@ struct RoutedSource {
     /// VM-local event handle.
     handle: u64,
     /// Expose the shell's structured output, including observed process status.
-    buffered_shell: bool,
+    shell: bool,
+    /// The next sequence expected from this shell, and total accepted bytes.
+    next_sequence: u64,
+    stream_bytes: usize,
 }
 
 impl Drop for Vm {
@@ -95,12 +100,27 @@ pub(crate) struct Runtime {
     agent_slots: HashMap<AgentId, std::sync::Weak<()>>,
     /// All currently admitted VMs, bounded across the session.
     vms: HashMap<Key, Vm>,
+    /// Override the shared live call limit in deterministic routing fixtures.
+    #[cfg(test)]
+    nested_limit: Option<usize>,
     /// Explicit test worker; production selects a trusted binary sibling.
     #[cfg(test)]
     pub(crate) worker: Option<PathBuf>,
 }
 
 impl Runtime {
+    pub(crate) fn nested_call_limit(&self) -> usize {
+        #[cfg(test)]
+        if let Some(limit) = self.nested_limit {
+            return limit;
+        }
+        MAX_NESTED_CALLS
+    }
+    #[cfg(all(test, feature = "codemode-integration-tests"))]
+    pub(crate) fn set_nested_call_limit_for_test(&mut self, limit: usize) {
+        assert!(self.vms.is_empty());
+        self.nested_limit = Some(limit);
+    }
     #[cfg(all(test, feature = "codemode-integration-tests"))]
     pub(crate) fn is_empty(&self) -> bool {
         self.vms.is_empty()
@@ -157,8 +177,10 @@ impl Runtime {
                 .with_file_name("tau-codemode-worker");
             #[cfg(test)]
             let path = self.worker.clone().unwrap_or(path);
-            self.vms
-                .insert(key.clone(), Vm::start(key.clone(), path, tx, slots)?);
+            self.vms.insert(
+                key.clone(),
+                Vm::start(key.clone(), path, tx, slots, self.nested_call_limit())?,
+            );
         }
         let vm = self.vms.get_mut(&key).expect("VM installed");
         if vm.queue.len() >= MAX_QUEUED {
@@ -197,6 +219,7 @@ impl Vm {
         path: PathBuf,
         tx: Sender<HarnessEvent>,
         supervisor: (Arc<()>, Arc<()>),
+        nested_limit: usize,
     ) -> Result<Self, &'static str> {
         let (feed, rx) = mpsc::sync_channel::<String>(1);
         let alive = Arc::new(AtomicBool::new(true));
@@ -250,9 +273,9 @@ impl Vm {
             .map_err(|_| "exec supervisor unavailable")?;
         Ok(Self {
             events: events::Events::new(events::Limits {
-                max_handles: 16,
-                max_entries: 128,
-                max_bytes: 64 * 1024,
+                max_handles: nested_limit,
+                max_entries: MAX_NESTED_CALLS,
+                max_bytes: 4 * 1024 * 1024,
             }),
             calls: HashMap::new(),
             feed,
@@ -374,10 +397,10 @@ impl InternalToolHandler for Handler {
                 "Run restricted Python in a named VM (default main). Snippets share globals and run in submission order. ",
                 "Call an enabled extension function as tools.name(keyword=value) to get a handle. ",
                 "Bind an alias with alias = tools.name, or use import_tool('functions', name) for a string name (including names starting with _). ",
-                "select([h]) waits for (handle, event) or returns None if exhausted. Events carry result, update, error, or cancelled. ",
-                "Updates contain tool messages or progress counters, not UI display state. Shell calls default to stream=False and reject True. ",
-                "Keep selecting through updates until result, error, cancelled, or exhaustion. Shell results contain body and shell_process_facts. ",
-                "Unselected output is discarded during a wait, and unread output when the VM goes idle. Print or return only what you need."
+                "wait(h) returns its result or a ToolError value. wait(a,b,...) and wait([a,...]) return results in input order. ",
+                "select([h]) waits for (handle, event) or returns None if exhausted. Events contain update, result, error, or cancelled. ",
+                "Shell updates carry text, sequence and omitted_bytes; its terminal body aggregates captured output with shell_process_facts. ",
+                "Unread terminals survive idle snippets under retention limits. Save a delivered result for reuse. Print or return only what you need."
             ).into()),
             tool_type: ToolType::Function,
             parameters: Some(serde_json::json!({

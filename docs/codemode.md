@@ -24,35 +24,35 @@ worker is installed.
 Globals, handles and queued snippets exist only in live runtime state. Replay reconstructs neither VMs nor side effects. If a worker fails hard, the harness retires its VM and fails the snippets queued for it. A later call can create a fresh VM.
 
 ```python
-h = tools.lookup(query='item')
-while True:
-    pair = select([h])
-    if pair is None:
-        break
-    _, event = pair
-    if 'result' in event:
-        print(event['result'])
+h = tools.shell_command(command='echo hello; exit 7')
+r = wait(h)
+if isinstance(r, ToolError):
+    print(r.message)
+else:
+    print(r['body'], r['shell_process_facts']['exit_code'])
 ```
 
 Call an enabled extension tool with `tools.lookup(query='item')`, or bind an alias with `lookup = tools.lookup` and call it later with `lookup(query='item')`. Binding alone doesn't invoke the tool. Use dotted syntax for tool names that are Python identifiers, aren't keywords, and don't start with `_`. A bare `tools()` call is invalid. To bind any authorized tool by its string name, use `import_tool('functions', name)`. Pass tool arguments by keyword.
 
 For a direct call, the harness checks the snippet's permissions once, at the call. If you bind a tool, the harness checks permissions at binding and at each call. This initial version supports ordinary extension function tools with structured progress and a final JSON-compatible value. It does not support harness-internal tools (including `exec`), custom tools, provider-native tools, image results or ordered text streams. External-message registration and forwarding are not yet available.
 
-In `exec`, call whichever shell tool you have access to: `shell` or `shell_command`. Set `stream=False` or omit `stream` to buffer stdout and stderr. `exec` rejects `stream=True`. Direct shell calls keep their own streaming default.
+Calls return VM-local handles immediately. `wait(h)` consumes the terminal outcome and returns its JSON value or a `ToolError` with `.message`, `.details`, and `.cancelled`. Successful `None` values and dictionaries with an `error` key are ordinary data. `wait(a,b,...)` and `wait([a,b,...])` return a list of outcomes in input order. `wait([])` returns `[]`. Invalid arguments and other admission errors raise. At the live-call limit, the call returns a failed handle without launching the tool.
 
-Read the buffered stdout and stderr (with labels) from `result["body"]`. In the same result, `shell_process_facts` gives the termination reason and exit code or signal, and `output_retention` describes truncation or saved output. A nonzero process exit code comes back in `result` too.
+A group can contain up to 1,024 handles. `wait` raises `ValueError` before waiting on a larger group. The worker consumes terminals one at a time, so an interrupted group wait leaves earlier terminals consumed and later handles readable. If decoded results exceed the worker’s memory budget, `wait` raises a catchable `MemoryError`. This can happen with a single result. The worker consumes the terminal that puts it over budget, and the VM remains usable.
 
-The harness applies its usual invocation policy to each extension function call, and the function reports against its own exact route. For explicit tool output other than the shell record, `result` contains the producer's machine data if present, or its body text otherwise. The 64 KiB limit applies to the entire producer result envelope in compact JSON, before projection. It applies even if `result` takes only a small machine-data field from the envelope. Ordinary results retain their JSON shape. The harness and authorized observers can see inner reports. Those reports produce no model tool responses or wait receipts.
+`select([a,b,...])` consumes the oldest available event among those handles and returns `(handle, event)`. If no event is available, it waits while a selected tool is running or returns `None` if all selected handles are drained. A terminal event is `{"result": value}`, `{"error": message, "details": ...}` (details optional), or `{"cancelled": True}`. Keep the terminal value if you need to reuse it: once you consume it, a subsequent `wait` on the same handle returns a `ToolError`.
 
-`select` delivers tool messages and numeric progress as `update` events, regardless of what the UI displays. It skips display-only reports such as `in_progress`. If a report includes both display state and a message or numeric progress, the `update` still carries the message or progress. Keep selecting through updates until you receive `result`, `error` (with optional `details`), `cancelled`, or `None` (the handle is exhausted).
+An `update` event carries semantic messages or numeric progress, never UI display state. Shell source updates carry `text`, `sequence` and `omitted_bytes` under `update`. Progress is best effort: the VM drops updates for handles omitted from `select`, drops all updates during `wait` or while idle, and evicts the oldest updates on overflow. A queued snippet can use `select` to read its predecessor’s unread updates. The VM keeps unread terminals, including sibling results, across selective waits and idle gaps, subject to the retention limits below.
 
-Calling a tool returns a VM-local handle. Only `select` waits for progress: it consumes the oldest pending event among the listed handles, waits if there is no pending event and any selected source is still live, or returns `None` when all are drained. If you leave a handle out of `select`, the VM drops that source's unread events and any that arrive during the wait. The tool keeps running, and events can buffer again while Python computes.
+In `exec`, use the enabled `shell` or `shell_command` tool. Both stream by default; set `stream=False` to suppress intermediate source updates. The terminal result’s `body` contains the bounded capture with stdout/stderr labels, including output from earlier updates. `shell_process_facts` reports the observed exit code or signal, and `output_retention` describes truncation or saved output. A nonzero exit is a command result. Direct shell calls keep their usual stream and terminal-tail presentation.
 
-When a snippet finishes, the VM keeps pending events if another snippet is already queued on that VM, so the next snippet can select them. With no queued successor, the VM drops all unread events and keeps only globals and live handles. Future snippets can still receive future output.
+The harness applies the invocation policy to every tool call. For an explicit tool output other than shell, its result is the producer's machine data, or its body text if no machine data exists. Ordinary JSON values retain their shape. Inner results do not become model tool responses or wait receipts. Print or return only the data the model needs.
 
-Cancel skips a queued snippet or raises `KeyboardInterrupt` at every `select` in the active snippet. Pure computation runs within its limits rather than stopping as soon as you cancel. A canceled snippet can run cleanup in `finally`.
+Cancel skips a queued snippet or raises `KeyboardInterrupt` at pending and subsequent `wait` or `select` calls in an active snippet. An active child can finish independently; a later snippet on the same VM can still wait for it.
 
-Limits are 4 VMs per agent, 16 per session, 8 queued snippets per VM, and 32 KiB per snippet. Each VM retains up to 16 sources, 128 event entries and 64 KiB of compact JSON event payloads including reserved overflow markers. The session permits at most 256 outstanding nested calls. Exceeding a source or VM admission limit fails that call. Event overflow drops only the offending source's pending output, provides one selectable `{"error":"event buffer overflow"}`, then exhausts the handle; the tool keeps running. The worker has a 32 MiB interpreter memory target, a 36 MiB hard allocator limit, 250 ms of interpreter execution time per feed, and a three-second watchdog covering active feed work outside checkpoints. A host wait does not consume this compute budget. Captured output and the rendered outcome are each limited to 16 KiB.
+Limits are 4 VMs per agent, 16 per session, 8 queued snippets per VM and 32 KiB per snippet. The harness admits at most 1,024 live nested calls per VM and per session. Each VM keeps separate budgets for updates and terminals: up to 1,024 entries and 4 MiB of compact JSON for each. To stay within the terminal limits, the VM evicts the oldest unread completion first. For a missing handle outside the retention window, `wait` returns `ToolError` and `select` raises `RuntimeError`.
+
+The harness caps ordinary producer values at 64 KiB of compact JSON before projection. For shell, the harness replaces the stream tail with the aggregate before applying a 128 KiB cap to the projected record. The higher cap gives JSON escaping room to preserve control bytes. Exceeding the applicable cap yields a terminal error. The worker has a 32 MiB interpreter memory target, a 36 MiB hard allocator limit, 250 ms of interpreter execution time per feed, and a three-second watchdog covering active feed work outside checkpoints. A host wait does not consume this compute budget. Captured output and the rendered outcome are each limited to 16 KiB.
 
 ## Tests
 

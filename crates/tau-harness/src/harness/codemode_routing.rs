@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::codemode::Intent;
+use crate::codemode::{Admission, Intent};
 
 /// Private origin for one independently intercepted nested publication.
 pub(super) enum ExecPublication {
@@ -22,8 +22,8 @@ pub(crate) struct Target {
     pub(crate) connection: ConnectionId,
     /// Hidden provider restrictions frozen with that declaration.
     policy: tau_proto::ToolInvocationPolicy,
-    /// This shell declaration supports the ordinary final-only invocation mode.
-    buffered_shell: bool,
+    /// Shell tools expose bounded source updates and an aggregate result.
+    shell: bool,
 }
 
 impl Harness {
@@ -125,7 +125,7 @@ impl Harness {
         let spec = self
             .resolve_enabled_tool_spec_for_prompt(visible, prompt)
             .ok_or("tool not enabled for this snippet")?;
-        let buffered_shell = spec.tags.iter().any(|tag| {
+        let shell = spec.tags.iter().any(|tag| {
             matches!(
                 tag.as_str(),
                 "shell:exec:generic" | "shell:exec:shell_command"
@@ -136,7 +136,7 @@ impl Harness {
             || spec.tool_type != ToolType::Function
             || spec.tags.iter().any(|tag| {
                 tag.as_str() == "provider-content:image"
-                    || (tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG && !buffered_shell)
+                    || (tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG && !shell)
             })
         {
             return Err("tool unavailable inside exec");
@@ -177,7 +177,7 @@ impl Harness {
             spec: spec.clone(),
             connection: provider.connection_id.clone(),
             policy,
-            buffered_shell,
+            shell,
         })
     }
 
@@ -187,16 +187,9 @@ impl Harness {
         &self,
         cid: &AgentId,
         visible: &ToolName,
-        mut args: serde_json::Value,
+        args: serde_json::Value,
         target: &Target,
     ) -> Result<ToolRequest, &'static str> {
-        if target.buffered_shell {
-            let kwargs = args.as_object_mut().ok_or("invalid tool arguments")?;
-            let stream = kwargs.entry("stream").or_insert(false.into());
-            if *stream != false {
-                return Err("shell calls inside exec require stream=False");
-            }
-        }
         let arguments = tau_proto::json_to_cbor(&args);
         validate_tool_arguments(&target.spec, &arguments).map_err(|_| "invalid tool arguments")?;
         Ok(ToolRequest {
@@ -245,13 +238,17 @@ impl Harness {
         if route.target != ToolRouteTarget::Extension(target.connection.clone()) {
             return Err("tool route changed");
         }
-        if self.tool_routing.tool_runtime.exec_inner_calls.len() >= 256 {
-            return Err("session nested call limit reached");
-        }
-        let handle = self
-            .runtime_io
-            .codemode
-            .admit_source(intent, target.buffered_shell)?;
+        let session_full = self.tool_routing.tool_runtime.exec_inner_calls.len()
+            >= self.runtime_io.codemode.nested_call_limit();
+        let handle =
+            match self
+                .runtime_io
+                .codemode
+                .admit_source(intent, target.shell, session_full)?
+            {
+                Admission::Rejected(handle) => return Ok(handle),
+                Admission::Live(handle) => handle,
+            };
         route.invoke.parent_call_id = Some(intent.outer().clone());
         route.invoke.invocation_policy = target.policy;
         let runtime = &mut self.tool_routing.tool_runtime;

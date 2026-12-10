@@ -16,6 +16,8 @@ promptly on writer disconnect.
 Generic stream ordering, replay, and `complete_only` suppression remain governed
 by [SPEC-streamed-tool-output](../../specs/SPEC-streamed-tool-output.md).
 
+`nested_stream_retains_aggregate_and_nonzero_exit_beside_terminal_tail` holds a real shell after it streams a batch and before it exits with code 7. The test checks that the nested result includes the aggregate and that the direct model-visible tail does not repeat streamed bytes.
+
 ## Protocol and UI
 
 `dispatched_failures_render_identifiers_and_explanations` drives real dispatch

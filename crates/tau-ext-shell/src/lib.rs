@@ -2631,7 +2631,7 @@ fn dispatch_cancellable_shell_tool(params: CancellableShellDispatch<'_>) {
     .and_then(|stream| {
         path_crate_tools::shell::run_command_cancellable_for_tool(
             path_crate_tools::shell::ShellInvocation {
-                output_stream: Some(stream),
+                output_stream: Some(stream.with_aggregate_result(invoke.parent_call_id.is_some())),
                 surface: path_crate_tools::ShellSurface::for_tool_name(invoke.tool_name.as_str())
                     .expect("shell dispatch accepts only known shell tools"),
                 call_id: invoke.call_id.as_str(),

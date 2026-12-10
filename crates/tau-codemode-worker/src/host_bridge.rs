@@ -9,9 +9,12 @@ use monty_types::{
 use serde::ser::{Error as _, SerializeMap, SerializeSeq};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::watchdog::FeedBudget;
 use crate::{read_frame, write_frame};
+
+mod wait;
 
 const MAX_HOST_FRAME: usize = 200 * 1024;
 const MAX_ARG_DEPTH: usize = 64;
@@ -43,12 +46,19 @@ enum Request<'a> {
     Select {
         handles: Handles<'a>,
     },
+    Wait {
+        handle: u64,
+        #[serde(skip)]
+        replies: &'a mut wait::ReplyBudget,
+    },
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Reply {
-    Ok(Value),
+enum Reply<'a> {
+    // Borrow the JSON until the wait reply's expanded size has been checked.
+    #[serde(borrow)]
+    Ok(&'a RawValue),
     Error(String),
     Interrupt(bool),
 }
@@ -68,7 +78,8 @@ pub(super) fn lookup(
             [],
         )
         .into(),
-        (None, "import_tool" | "select") => MontyObject::function(name, None).into(),
+        (None, "import_tool" | "select" | "wait") => MontyObject::function(name, None).into(),
+        (None, "ToolError") => wait::tool_error_type().into(),
         (Some(TOOLS_INSTANCE), name) => match exchange(
             Request::Import {
                 namespace: FUNCTIONS,
@@ -123,6 +134,7 @@ pub(super) fn dispatch(
                 handles: Handles(handles),
             })
         }
+        (None, "wait") => return wait::dispatch(&call.args, input, output, budget),
         (None, name) => {
             let Some(binding) = name.strip_prefix(TOOL_PREFIX) else {
                 return Ok(ExtFunctionResult::NotFound(name.to_owned()));
@@ -166,7 +178,7 @@ fn exchange(
     output: &mut impl Write,
     budget: &mut FeedBudget<'_>,
 ) -> io::Result<Result<MontyObject, MontyException>> {
-    let frame = HostFrame { host: request };
+    let mut frame = HostFrame { host: request };
     let mut bytes = FrameBuffer(Vec::new());
     if let Err(error) = serde_json::to_writer(&mut bytes, &frame) {
         return Ok(Err(type_error(error.to_string())));
@@ -180,7 +192,18 @@ fn exchange(
         Reply::Error(message) => Err(MontyException::new(ExcType::RuntimeError, Some(message))),
         Reply::Interrupt(true) => Err(MontyException::new(ExcType::KeyboardInterrupt, None)),
         Reply::Interrupt(false) => return Err(io::Error::other("invalid host interrupt reply")),
-        Reply::Ok(value) => Ok(frame.host.answer(value)?),
+        Reply::Ok(value) => {
+            let json = value.get();
+            if let Request::Wait { replies, .. } = &mut frame.host
+                && !replies.charge(json.as_bytes())
+            {
+                return Ok(Err(MontyException::new(
+                    ExcType::MemoryError,
+                    Some("wait results exceed the worker memory budget".into()),
+                )));
+            }
+            Ok(frame.host.answer(serde_json::from_str(json)?)?)
+        }
     };
     Ok(result)
 }
@@ -210,6 +233,7 @@ impl Request<'_> {
                     "expected a host select reply pair or null",
                 )),
             },
+            Self::Wait { .. } => wait::answer(value),
         }
     }
 }
@@ -317,17 +341,21 @@ impl Serialize for Handles<'_> {
         };
         let mut list = serializer.serialize_seq(Some(ids.len()))?;
         for id in ids {
-            let handle = match unstable::node(unstable::child(self.0, *id)) {
-                MontyNode::Int(value) => u64::try_from(*value).ok(),
-                MontyNode::BigInt(value) => u64::try_from(value).ok(),
-                _ => None,
-            }
-            .filter(|handle| *handle > 0)
-            .ok_or_else(|| S::Error::custom("select expects positive integer handles"))?;
+            let handle = handle_argument(unstable::child(self.0, *id))
+                .ok_or_else(|| S::Error::custom("select expects positive integer handles"))?;
             list.serialize_element(&handle)?;
         }
         list.end()
     }
+}
+
+fn handle_argument(value: ObjectRef<'_>) -> Option<u64> {
+    match unstable::node(value) {
+        MontyNode::Int(value) => u64::try_from(*value).ok(),
+        MontyNode::BigInt(value) => u64::try_from(value).ok(),
+        _ => None,
+    }
+    .filter(|handle| *handle > 0)
 }
 
 /// Streams a strict JSON subset of Monty values without expanding shared nodes

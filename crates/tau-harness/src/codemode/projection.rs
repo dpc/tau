@@ -3,7 +3,8 @@
 
 use std::io::{self, Write};
 
-use serde::Serialize;
+use serde::ser::SerializeMap;
+use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 use tau_proto::{
     CborValue, Event, ProgressUpdate, ToolCallId, ToolName, ToolOutput, ToolProgress,
@@ -13,11 +14,11 @@ use tau_proto::{
 use super::Runtime;
 
 /// A checked sink bounds every serialization before allocating a Python view.
-struct Bounded(Vec<u8>);
+struct Bounded<const LIMIT: usize>(Vec<u8>);
 
-impl Write for Bounded {
+impl<const LIMIT: usize> Write for Bounded<LIMIT> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > 64 * 1024 - self.0.len() {
+        if bytes.len() > LIMIT - self.0.len() {
             return Err(io::Error::other("exec event too large"));
         }
         self.0.extend_from_slice(bytes);
@@ -29,16 +30,53 @@ impl Write for Bounded {
 }
 
 fn bounded(value: &impl Serialize) -> Option<Value> {
-    let mut out = Bounded(Vec::new());
+    bounded_to::<{ 64 * 1024 }>(value)
+}
+
+fn bounded_to<const LIMIT: usize>(value: &impl Serialize) -> Option<Value> {
+    let mut out = Bounded::<LIMIT>(Vec::new());
     serde_json::to_writer(&mut out, value).ok()?;
     serde_json::from_slice(&out.0).ok()
 }
 
-fn machine(value: &CborValue, buffered_shell: bool) -> Option<Value> {
-    let raw = bounded(value)?;
-    if buffered_shell {
-        return Some(raw);
+/// A shell's captured output replaces the redundant stream tail **before**
+/// sizing. Borrow the producer's fields instead of cloning unbounded input.
+struct ShellAggregate<'a> {
+    fields: &'a [(CborValue, CborValue)],
+    capture: &'a CborValue,
+}
+
+impl Serialize for ShellAggregate<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut record = serializer.serialize_map(None)?;
+        for (key, value) in self.fields {
+            match key.as_text() {
+                Some("body") => record.serialize_entry(key, self.capture)?,
+                Some("data") => (),
+                _ => record.serialize_entry(key, value)?,
+            }
+        }
+        record.end()
     }
+}
+
+fn machine(value: &CborValue, shell: bool) -> Option<Value> {
+    if shell {
+        // A 15 KiB native shell capture can expand sixfold when JSON escapes
+        // control bytes. Even the error reply (plus its 64 KiB message) fits
+        // the worker's 200 KiB frame.
+        const SHELL_LIMIT: usize = 128 * 1024;
+        if let CborValue::Map(fields) = value
+            && tau_proto::cbor_field(value, "kind").and_then(CborValue::as_text)
+                == Some("tool_output")
+            && let Some(capture @ CborValue::Text(_)) = tau_proto::cbor_field(value, "data")
+                .and_then(|d| tau_proto::cbor_field(d, "captured_output"))
+        {
+            return bounded_to::<SHELL_LIMIT>(&ShellAggregate { fields, capture });
+        }
+        return bounded_to::<SHELL_LIMIT>(value);
+    }
+    let raw = bounded(value)?;
     if let Ok(output) = ToolOutput::from_cbor(value) {
         return output
             .machine_data()
@@ -88,11 +126,11 @@ fn selected_progress(p: &ToolProgress) -> Option<SelectedProgress<'_>> {
     })
 }
 
-fn project(event: &Event, buffered_shell: bool) -> Option<Value> {
+fn project(event: &Event, shell: bool) -> Option<Value> {
     Some(match event {
-        Event::ProviderToolResult(r) => json!({"result": machine(&r.result, buffered_shell)?}),
+        Event::ProviderToolResult(r) => json!({"result": machine(&r.result, shell)?}),
         Event::ProviderToolError(e) => {
-            json!({"error":bounded(&e.message)?,"details": e.details.as_ref().map(|v| machine(v, buffered_shell)).unwrap_or(Some(Value::Null))?})
+            json!({"error":bounded(&e.message)?,"details": e.details.as_ref().map(|v| machine(v, shell)).unwrap_or(Some(Value::Null))?})
         }
         Event::ToolCancelled(_) => json!({"cancelled":true}),
         Event::ToolProgress(p) => json!({"update": bounded(&selected_progress(p)?)?}),
@@ -101,6 +139,35 @@ fn project(event: &Event, buffered_shell: bool) -> Option<Value> {
 }
 
 impl Runtime {
+    /// Accept only a current routed producer's size-checked report. Nested
+    /// calls have no provider declaration and never enter the transcript output
+    /// lane.
+    pub(crate) fn observe_shell_output(&mut self, report: &tau_proto::ToolOutputReport) -> bool {
+        for vm in self.vms.values_mut() {
+            let Some(source) = vm.calls.get_mut(&report.call_id) else {
+                continue;
+            };
+            if source.shell
+                && report.sequence == source.next_sequence
+                && source.stream_bytes.saturating_add(report.text.len())
+                    <= tau_proto::MAX_TOOL_OUTPUT_LIVE_BYTES
+                && (!report.text.is_empty() || report.omitted_bytes != 0)
+            {
+                source.next_sequence += 1;
+                source.stream_bytes += report.text.len();
+                if vm.events.wants(source.handle, false) {
+                    let update = json!({"update": {
+                        "text": report.text,
+                        "sequence": report.sequence,
+                        "omitted_bytes": report.omitted_bytes,
+                    }});
+                    vm.events.arrive(source.handle, Some(update), false);
+                }
+            }
+            return true;
+        }
+        false
+    }
     pub(crate) fn observe(&mut self, event: &Event) {
         if self.vms.is_empty() {
             return;
@@ -116,12 +183,9 @@ impl Runtime {
             if terminal {
                 vm.calls.remove(id);
             }
-            if vm.events.wants(handle)
-                && let Some(value) = project(event, source.buffered_shell)
-            {
-                vm.events.arrive(handle, value, terminal);
-            } else {
-                vm.events.overflow(handle, terminal);
+            if vm.events.wants(handle, terminal) {
+                vm.events
+                    .arrive(handle, project(event, source.shell), terminal);
             }
             break;
         }

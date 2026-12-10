@@ -11,12 +11,16 @@ fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) 
         "nested-owner",
         tau_proto::ClientKind::Tool,
     );
-    for name in ["structured", "hidden", "streamed"] {
+    for name in ["structured", "hidden", "streamed", "shell_fixture"] {
         let mut spec = shared_test_tool_spec(name);
         spec.enabled_by_default = name != "hidden";
-        if name == "streamed" {
+        if matches!(name, "streamed" | "shell_fixture") {
             spec.tags
                 .push(tau_proto::ToolTag::new(tau_proto::TOOL_OUTPUT_STREAM_TAG));
+        }
+        if name == "shell_fixture" {
+            spec.tags
+                .push(tau_proto::ToolTag::new("shell:exec:generic"));
         }
         h.tool_routing
             .registry
@@ -115,12 +119,8 @@ first = finish(shell(command='echo hello; exit 7'))
 second = finish(tools.shell(command='echo world >&2', stream=False))
 assert first['shell_process_facts']['exit_code'] == 7
 assert second['shell_process_facts']['exit_code'] == 0
-try:
-    tools.shell(command='echo unexpected', stream=True)
-except RuntimeError as e:
-    assert 'stream=False' in str(e)
-else:
-    assert False
+streaming_enabled = wait(tools.shell(command='echo captured', stream=True))
+assert streaming_enabled['body'].strip() == 'out captured', streaming_enabled
 first['body'].strip() + '; ' + second['body'].strip()
 "#;
     assert_snippet(&mut h, &prompt, code, "out hello; err world");
@@ -249,6 +249,241 @@ fn callback(h: &mut Harness) {
             }
         }
     }
+}
+
+fn nested_calls(h: &Harness, outer: &str, tool: &str) -> Vec<ToolCallId> {
+    event_log_events(h)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::ToolStarted(started)
+                if started.tool_name.as_str() == tool
+                    && started.parent_call_id.as_ref().map(ToolCallId::as_str) == Some(outer) =>
+            {
+                Some(started.call_id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn nested_shell_stream_then_wait_projects_the_full_capture() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let code = r#"
+handle = tools.shell_fixture()
+selected, event = select([handle])
+assert selected == handle
+assert event['update'] == {'text': 'out first\n', 'sequence': 0, 'omitted_bytes': 0}, event
+result = wait(handle)
+assert result['shell_process_facts']['exit_code'] == 5, result
+assert result['body'] == 'out first\n' + ('\x1b' * 14000) + 'err tail\n'
+'stream then aggregate'
+"#;
+    batch(&mut h, &prompt, &[("outer", "main", code)]);
+    callback(&mut h);
+    callback(&mut h);
+    let [call]: [ToolCallId; 1] = nested_calls(&h, "outer", "shell_fixture")
+        .try_into()
+        .expect("nested shell start");
+    let owner = crate::test_connection_id("nested-owner");
+    // Use a controlled real protocol report rather than waiting for the shell
+    // producer's live batching cadence.
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ToolOutputReported(tau_proto::ToolOutputReport {
+            call_id: call.clone(),
+            tool_name: ToolName::new("shell_fixture"),
+            sequence: 0,
+            text: "out first\n".into(),
+            omitted_bytes: 0,
+        }),
+    )
+    .expect("report ordered shell text");
+    callback(&mut h);
+    let mut result = final_tool_result(call.as_str(), "shell_fixture", "");
+    result.result = tau_proto::ToolOutput::new()
+        .body(format!("{}err tail\n", "\x1b".repeat(7000)))
+        .data(tau_proto::json_to_cbor(&serde_json::json!({
+            "captured_output": format!("out first\n{}err tail\n", "\x1b".repeat(14000))
+        })))
+        .shell_process_facts(
+            tau_proto::ShellProcessFacts::new(
+                tau_proto::ShellTerminationReason::Exit,
+                Some(5),
+                None,
+            )
+            .expect("shell process status"),
+        )
+        .into_cbor()
+        .expect("valid shell result");
+    h.handle_extension_event_inner(&owner, Event::ToolResultReported(result))
+        .expect("report shell terminal");
+    assert_snippet_result(&mut h, "stream then aggregate");
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn nested_wait_preserves_mixed_outcomes_in_requested_order() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let code = r#"
+good = tools.structured()
+failed = tools.structured()
+empty = tools.structured()
+failure, nothing, value = wait([failed, empty, good])
+assert isinstance(failure, ToolError) and not failure.cancelled, failure
+assert failure.message == 'fixture failure' and failure.details == {'code': 7}, failure
+assert nothing is None, nothing
+assert value == 'completed out of order', value
+'mixed results'
+"#;
+    batch(&mut h, &prompt, &[("outer", "main", code)]);
+    for _ in 0..4 {
+        callback(&mut h);
+    }
+    let [good, failed, empty]: [ToolCallId; 3] = nested_calls(&h, "outer", "structured")
+        .try_into()
+        .expect("all three calls started before wait");
+    let owner = crate::test_connection_id("nested-owner");
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ToolProgressReported(tool_progress(
+            failed.as_str(),
+            "structured",
+            "still running",
+        )),
+    )
+    .expect("report progress while wait is parked");
+    let mut null_result = final_tool_result(empty.as_str(), "structured", "");
+    null_result.result = CborValue::Null;
+    let mut error = tool_error(failed.as_str(), "structured", "fixture failure");
+    error.details = Some(tau_proto::json_to_cbor(&serde_json::json!({"code":7})));
+    for event in [
+        Event::ToolResultReported(final_tool_result(
+            good.as_str(),
+            "structured",
+            "completed out of order",
+        )),
+        Event::ToolResultReported(null_result),
+        Event::ToolErrorReported(error),
+    ] {
+        h.handle_extension_event_inner(&owner, event)
+            .expect("report terminal");
+    }
+    assert_snippet_result(&mut h, "mixed results");
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn nested_wait_retains_terminals_before_and_during_vm_idle() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[(
+            "launch",
+            "main",
+            "early = tools.structured()\nlate = tools.structured()\n'launched'",
+        )],
+    );
+    callback(&mut h);
+    callback(&mut h);
+    let [early, late]: [ToolCallId; 2] = nested_calls(&h, "launch", "structured")
+        .try_into()
+        .expect("both nested calls launched");
+    let owner = crate::test_connection_id("nested-owner");
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ToolResultReported(final_tool_result(early.as_str(), "structured", "before")),
+    )
+    .expect("complete before the launch snippet settles");
+    drive(&mut h, 1);
+    assert!(event_log_contains_any_source(
+        &h,
+        |e| matches!(e, Event::ProviderToolResult(r) if r.call_id.as_str() == "launch"
+            && r.result == CborValue::Text("launched".into()))
+    ));
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ToolResultReported(final_tool_result(late.as_str(), "structured", "during")),
+    )
+    .expect("complete after the VM goes idle");
+    let continuation = read_nth_prompt_created(&h, 1);
+    assert_snippet(
+        &mut h,
+        &continuation,
+        "values = wait(late, early)\n'/'.join(values)",
+        "during/before",
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn nested_batch_survives_queued_handoff_and_reverse_completion() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    batch(
+        &mut h,
+        &prompt,
+        &[
+            (
+                "launch",
+                "main",
+                "calls=[tools.structured() for _ in range(32)]",
+            ),
+            (
+                "outer",
+                "main",
+                "assert wait(calls) == list(range(32))\n'joined batch'",
+            ),
+        ],
+    );
+    // The successor parks before any producer is released, and the handle it
+    // needs first completes last.
+    drive(&mut h, 1);
+    callback(&mut h);
+    let calls = nested_calls(&h, "launch", "structured");
+    assert_eq!(calls.len(), 32);
+    for (n, id) in calls.iter().enumerate().rev() {
+        let mut result = final_tool_result(id.as_str(), "structured", "");
+        result.result = CborValue::from(n as u64);
+        h.handle_extension_event_inner(
+            &crate::test_connection_id("nested-owner"),
+            Event::ToolResultReported(result),
+        )
+        .expect("release nested call");
+    }
+    assert_snippet_result(&mut h, "joined batch");
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn nested_capacity_returns_immediate_failures_without_starting_excess_calls() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    h.runtime_io.codemode.set_nested_call_limit_for_test(2);
+    assert_snippet(
+        &mut h,
+        &prompt,
+        r#"
+first = tools.structured()
+second = tools.structured()
+overflow_for_select = tools.structured()
+overflow_for_wait = tools.structured()
+assert len({first, second, overflow_for_select, overflow_for_wait}) == 4
+selected, event = select([overflow_for_select])
+assert selected == overflow_for_select and 'capacity' in event['error'], event
+failure = wait(overflow_for_wait)
+assert isinstance(failure, ToolError) and 'capacity' in failure.message, failure
+'capacity failures'
+"#,
+        "capacity failures",
+    );
+    // The two admitted calls deliberately have no terminal yet.
+    assert_eq!(nested_calls(&h, "outer", "structured").len(), 2);
+    h.shutdown().expect("shutdown");
 }
 
 #[test]
@@ -587,6 +822,22 @@ fn cancel_queued_and_selecting_calls_preserves_python_cleanup_and_outstanding_to
         |e| matches!(e,Event::ProviderToolResult(r) if r.call_id.as_str()=="successor" && r.result==CborValue::Text("42".into()))
     ));
     assert_eq!(h.tool_routing.tool_runtime.exec_inner_calls.len(), 1);
+    let continuation = read_nth_prompt_created(&h, 1);
+    batch(&mut h, &continuation, &[("outer", "main", "wait(a)")]);
+    callback(&mut h);
+    let [child]: [ToolCallId; 1] = nested_calls(&h, "active", "structured")
+        .try_into()
+        .expect("one surviving child");
+    h.handle_extension_event_inner(
+        &crate::test_connection_id("nested-owner"),
+        Event::ToolResultReported(final_tool_result(
+            child.as_str(),
+            "structured",
+            "finished after cancellation",
+        )),
+    )
+    .expect("finish child after next snippet starts waiting");
+    assert_snippet_result(&mut h, "finished after cancellation");
     h.shutdown().expect("shutdown");
 }
 
