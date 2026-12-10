@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::{collections as path_std_collections, fs as path_std_fs, io as path_std_io};
 
 use opentelemetry_proto::tonic::collector::trace as path_opentelemetry_proto_tonic_collector_trace;
+use tau_config::settings::AgentTraceExportPolicy;
 use tau_proto::{
     AgentId, ContextRole, Event, MessageItem, SessionAgentLoaded, SessionId, ToolType,
 };
@@ -2540,18 +2541,19 @@ fn trace_export_legacy_performance_is_local_and_bounded() {
     );
     append_trace_prompt(td.path(), id.as_str(), "unexportable user body", 1);
     append_trace_prompt_lifecycle(td.path(), id.as_str(), "my-prompt", 3);
-    let policy = tau_config::settings::AgentTraceExportPolicy {
-        allow_project_roots: vec![
+    let policy = AgentTraceExportPolicy {
+        allow_project_roots: Some(vec![
             tau_config::inter_session_policy::ProjectRootGlob::new("/**".into())
                 .expect("absolute glob"),
-        ],
+        ]),
+        ..Default::default()
     };
     let export = |session: &str, limit| {
         scoped_agent_trace(
             td.path(),
             &id,
             &session.parse().expect("session id"),
-            &policy,
+            policy.for_reader(Path::new("/reader")),
             ScopedTraceFormat::Performance,
             limit,
         )
@@ -2596,7 +2598,7 @@ fn trace_export_keeps_complete_calls_after_oversized_rows() {
         td.path(),
         &id,
         &"trace-session".parse().expect("session"),
-        &Default::default(),
+        AgentTraceExportPolicy::default().for_reader(Path::new("/reader")),
         ScopedTraceFormat::Tools,
         usize::MAX,
     )

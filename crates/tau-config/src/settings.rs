@@ -1274,14 +1274,7 @@ pub struct AgentLoadPolicy {
     pub allow_project_roots: Vec<crate::inter_session_policy::ProjectRootGlob>,
 }
 
-/// Additional read authority for the harness-owned trace tool, independent of
-/// messaging.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct AgentTraceExportPolicy {
-    /// Match foreign occurrences by the canonical project root at append time.
-    pub allow_project_roots: Vec<crate::inter_session_policy::ProjectRootGlob>,
-}
+pub use crate::trace_policy::AgentTraceExportPolicy;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

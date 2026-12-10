@@ -75,7 +75,7 @@ pub fn scoped_agent_trace(
     agents_dir: &Path,
     id: &AgentId,
     caller: &SessionId,
-    policy: &tau_config::settings::AgentTraceExportPolicy,
+    policy: tau_config::trace_policy::TraceReader<'_>,
     format: ScopedTraceFormat,
     output_limit: usize,
 ) -> Result<ScopedTrace, InspectError> {
@@ -162,7 +162,7 @@ pub(super) fn select_record(
     record: &PersistedAgentEvent,
     id: &AgentId,
     caller: &SessionId,
-    policy: &tau_config::settings::AgentTraceExportPolicy,
+    policy: tau_config::trace_policy::TraceReader<'_>,
     prompts: &mut HashSet<AgentPromptId>,
 ) -> bool {
     let stamped = stamped_authority(record, caller, policy);
@@ -229,14 +229,11 @@ pub(super) fn select_record(
 pub(super) fn stamped_authority(
     record: &PersistedAgentEvent,
     caller: &SessionId,
-    policy: &tau_config::settings::AgentTraceExportPolicy,
+    policy: tau_config::trace_policy::TraceReader<'_>,
 ) -> Option<bool> {
     record.trace_origin.as_ref().map(|origin| {
         origin.session_id == *caller
-            || policy
-                .allow_project_roots
-                .iter()
-                .any(|glob| glob.matches(Path::new(OsStr::from_bytes(&origin.project_root))))
+            || policy.allows(Path::new(OsStr::from_bytes(&origin.project_root)))
     })
 }
 

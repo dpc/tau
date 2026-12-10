@@ -83,6 +83,8 @@ pub(crate) struct Request {
     pub(crate) agents_dir: PathBuf,
     /// Immutable calling session.
     pub(crate) session: SessionId,
+    /// Canonical startup project of the reading harness.
+    pub(crate) reader_root: PathBuf,
     /// Accepted outbound authority, independent of messaging settings.
     pub(crate) policy: tau_config::settings::AgentTraceExportPolicy,
     /// Effective ordinary blob size limit.
@@ -108,7 +110,7 @@ impl Request {
                     &self.agents_dir,
                     agent_id,
                     &self.session,
-                    &self.policy,
+                    self.policy.for_reader(&self.reader_root),
                     qualifier.as_ref(),
                     &self.edges,
                 )
@@ -120,7 +122,7 @@ impl Request {
             &self.agents_dir,
             agent_id,
             &self.session,
-            &self.policy,
+            self.policy.for_reader(&self.reader_root),
             format,
             self.limit,
         )

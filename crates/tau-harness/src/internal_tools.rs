@@ -1207,6 +1207,7 @@ impl<'a> InternalToolHost<'a> {
                 edges,
                 agents_dir: h.session_runtime.agent_store.agents_dir().to_owned(),
                 session: h.session_runtime.current_session_id.clone(),
+                reader_root: h.session_runtime.project_root.clone(),
                 policy: settings.agent_history.trace_export.clone(),
                 limit: limit.get() as usize,
             })

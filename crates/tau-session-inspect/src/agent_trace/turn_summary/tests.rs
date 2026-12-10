@@ -1,3 +1,5 @@
+use tau_config::settings::AgentTraceExportPolicy;
+
 use super::*;
 
 #[test]
@@ -173,7 +175,7 @@ fn summary_interleaves_only_authorized_descendants_and_inputs() {
         tmp.path(),
         &engineer,
         &local,
-        &Default::default(),
+        AgentTraceExportPolicy::default().for_reader(Path::new("/reader")),
         None,
         &edges,
     )
@@ -193,23 +195,49 @@ fn summary_interleaves_only_authorized_descendants_and_inputs() {
             tmp.path(),
             &engineer,
             &remote,
-            &Default::default(),
+            AgentTraceExportPolicy::default().for_reader(Path::new("/reader")),
             Some(&local),
             &edges
         )
         .is_err()
     );
-    let policy = AgentTraceExportPolicy {
-        allow_project_roots: vec![
-            tau_config::inter_session_policy::ProjectRootGlob::new("/work".into()).expect("root"),
-        ],
-    };
-    let external = scoped_turn_summary(tmp.path(), &engineer, &remote, &policy, Some(&local), &[])
-        .expect("qualified root");
+    let policy: AgentTraceExportPolicy = serde_json::from_value(serde_json::json!({
+        "by_reader": [{"project_root": "/reader", "allow_project_roots": ["/work"]}],
+        "by_writer": [{"project_root": "/work", "deny_project_roots": ["/private"]}]
+    }))
+    .expect("project-pair policy");
+    assert!(
+        scoped_turn_summary(
+            tmp.path(),
+            &engineer,
+            &remote,
+            policy.for_reader(Path::new("/other-reader")),
+            Some(&local),
+            &[]
+        )
+        .is_err()
+    );
+    let external = scoped_turn_summary(
+        tmp.path(),
+        &engineer,
+        &remote,
+        policy.for_reader(Path::new("/reader")),
+        Some(&local),
+        &[],
+    )
+    .expect("qualified root");
     assert_eq!(external.lines().count(), 2);
     assert!(external.contains("wake: extension output (build)"));
     assert!(
-        scoped_turn_summary(tmp.path(), &engineer, &local, &policy, Some(&remote), &[]).is_err()
+        scoped_turn_summary(
+            tmp.path(),
+            &engineer,
+            &local,
+            policy.for_reader(Path::new("/reader")),
+            Some(&remote),
+            &[]
+        )
+        .is_err()
     );
 }
 

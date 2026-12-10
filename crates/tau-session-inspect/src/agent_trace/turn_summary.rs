@@ -9,7 +9,7 @@ mod trigger;
 use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 
-use tau_config::settings::AgentTraceExportPolicy;
+use tau_config::trace_policy::TraceReader;
 use tau_core::{AgentJournalSnapshot, PersistedAgentEvent, read_agent_creation_record};
 use tau_proto::{AgentCreator, AgentId, Event, SessionId};
 
@@ -22,7 +22,7 @@ pub fn scoped_turn_summary(
     dir: &Path,
     root: &AgentId,
     caller: &SessionId,
-    policy: &AgentTraceExportPolicy,
+    policy: TraceReader<'_>,
     qualifier: Option<&SessionId>,
     edges: &[(AgentId, AgentId)],
 ) -> Result<String, InspectError> {
@@ -74,7 +74,7 @@ pub fn scoped_turn_summary(
 
 struct Scope<'a> {
     caller: &'a SessionId,
-    policy: &'a AgentTraceExportPolicy,
+    policy: TraceReader<'a>,
     qualifier: Option<&'a SessionId>,
 }
 impl Scope<'_> {

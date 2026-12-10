@@ -69,18 +69,36 @@ Pass the returned `blob` key to `import` to read the JSONL without shell access
 to the journal. Trace scope controls who can create the blob. Anyone with the
 key and read access to the same store can read it.
 
-The tool reads the durable journal of one named agent, which may have finished.
-By default, it selects only occurrences from the caller's session. To allow
-reads of other sessions' work, configure the **calling harness** in `harness.yaml`:
+The tool reads the durable journal of one named agent, even after that agent
+finishes. Cross-session reads are denied by default. To allow them, configure
+`agent_trace_export` in the **calling harness's** `harness.yaml`:
 
 ```yaml
 agent_trace_export:
-  allow_project_roots: ["/home/me/work/team-*", "/srv/projects/research/**"]
+  by_reader:
+    - project_root: /srv/projects/audit
+      allow_project_roots: ["/home/me/work/team-*", "/srv/projects/research/**"]
+  by_writer:
+    - project_root: /srv/projects/research/private
+      deny_project_roots: ["/**"]
 ```
 
-Use absolute globs that match the canonical startup project workdir. This uses
-the same path convention as `inter_session.allow_project_roots` and grants
-access separately.
+Rules use absolute globs to match canonical startup project roots. A
+`by_reader` rule matches `project_root` against the reader's root and checks
+its lists against the occurrence's writer root. A `by_writer` rule matches
+`project_root` against the writer's root and checks its lists against the
+reader's root. The calling harness applies both sets of rules at read time,
+including to existing journal occurrences.
+
+A matching deny or a miss on any applicable allowlist vetoes access. An empty
+allowlist misses every root; an omitted or `null` allowlist abstains. Without a
+veto, access still requires at least one matching allow, so a deny-only rule
+grants nothing. The legacy `agent_trace_export.allow_project_roots` allowlist
+applies to all readers. If a lower configuration layer sets it to `[]`, set it
+to `null` when switching to pair rules so it no longer vetoes all foreign reads.
+These rules have no effect on same-session reads,
+messaging, or saved-agent loading.
+
 The harness records the session and project root when it appends an occurrence;
 resuming under another root or moving an agent cannot relabel previous work.
 For older records, only provable same-session inference and outer-turn evidence

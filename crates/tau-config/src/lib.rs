@@ -22,6 +22,7 @@ pub mod provider_settings;
 pub mod provider_usage_hint;
 pub mod secret_sources;
 pub mod settings;
+pub mod trace_policy;
 mod web_tools;
 
 pub use web_tools::{
