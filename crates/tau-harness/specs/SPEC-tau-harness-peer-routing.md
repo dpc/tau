@@ -12,14 +12,18 @@ The harness-owned `message` tool accepts bare `&<session-id>` and the exact-agen
 form `[&]<session-id>/[@]<agent-id>`, where `&` and `@` are independently optional.
 A plain agent id remains local.
 
-Protocol 29.20 is the minimum for direct messaging. On current binaries, an
-eligible loaded main can send an ordinary message to an unconnected session's
-current eligible loaded main using the bare session address or that main's exact
-address. The direct path requires both sessions' operator policies to allow the
-send and neither session to have a connection decision for the other. Tau pins
-both mains for each send and binds the callback authentication to the original
-recipient address and message body. Tau saves no connection consent and grants
-no worker authority for these sends.
+Starting with protocol 29.20, an eligible loaded main can send directly to an
+unconnected session's eligible loaded canonical main using a bare session
+address or an exact address naming that main. Fallback to main for an exact
+worker address requires protocol 29.30 or later on both hosts. If the send is
+authorized and no receive assignment exists, Tau
+commits one receive to the target session's eligible loaded canonical main.
+The receive records the named worker as `intended_recipient`; main is the
+actual recipient. Both sessions' operator policies must allow the send, and
+neither session may have a connection decision for the other. Tau pins both
+mains for each send and binds callback authentication to the original recipient
+address and message body. Tau saves no connection consent and grants no worker
+authority for these sends.
 
 On protocol 29.22, each main can assign an exact remote worker lane to one
 local worker without a session connection. Each local assignment binds the
@@ -44,15 +48,18 @@ main can retry it with `route notify(request)`, even after a restart.
 
 Connected cross-session input requires two matching
 affirmative decisions bound to both canonical main creation identities and
-grant generations. Session discovery and review approval are separate from
-connection consent. Both peers must support protocol 29.18. The harness rejects
+grant generations. Session discovery is separate from connection consent. Both peers must support protocol 29.18. The harness rejects
 raw ordinary requests even if they name a valid session.
 
 Each receiver uses the authenticated sending session and agent to choose its
-own local target, defaulting to its loaded canonical main. An exact address
-requires the selected target to match. A canonical main may delegate its entire
-messaging capability for one exact remote actor lane to one loaded local worker.
-The harness rejects delivery if the target is missing or has changed.
+own local target, defaulting to its loaded canonical main. An authorized exact
+worker address with no receive assignment commits one receive to that main. The
+header records the named worker in authenticated `intended_recipient` metadata,
+separate from the actual recipient. A canonical main may
+delegate its entire messaging capability for one exact remote actor lane to one
+loaded local worker. A matching assignment delivers directly to the worker;
+a stale or mismatching assignment fails without main fallback. Sender authority
+and the worker route request path are unchanged.
 Content-free selection and authentication use existing agents only. See
 [SPEC-session-main-agent](../../../specs/SPEC-session-main-agent.md).
 
@@ -87,34 +94,10 @@ diagnostic clients and do not count as completed UIs.
 
 The target admits input before receive publication. Each endpoint accepts at most 32 queued inputs, 256 KiB of queued peer body including parked receives, and 60 inputs per rolling minute. Live source, target, connection and selection are fenced through confirmation. Revocation removes connected and delegated worker authority. While either session retains an unmatched connection decision, delivery fails closed. Once both sessions revoke, their mains can resume direct messaging if both operator policies allow it. Replay restores local policy without contacting the other side.
 
-Live reciprocal worker assignments bypass per-message review for that pair.
-Otherwise, by default, the sending session holds outgoing worker messages
-after content-free selection, and the receiving session holds incoming worker
-messages after callback authentication. The receiver may hold the message at
-its main pending release to the selected worker. Disabling a review gate
-changes only that session's gate. Main-selected incoming traffic, local
-messages, CLI input, watches, and connection control do not require worker review.
-
-Typed message and release receipts use optional headers and an optional payload,
-following the shared text contract in
-[SPEC-context-output-formatting](SPEC-context-output-formatting.md#canonical-tool-text);
-their acceptance and retained-receipt meaning is defined by
-[SPEC-agent-message-delivery](../../../specs/SPEC-agent-message-delivery.md).
-The committed main receive and ACK report accepted-for-review, never worker
-delivery, and do not await model execution. The sender projection retains both
-the actual main and intended worker.
-
-Only the currently available bound main may release an immutable retained review
-by its owning journal and accepted event sequence. Release revalidates the original
-worker, admission, current main authority, tool ownership, and exact retained facts
-at commit. It cannot change sender, body, notices, or target. The worker receives
-original peer provenance plus separate approval metadata. A retained linked worker
-receipt establishes completed inbound release. Main-owned immutable decisions
-carry one-message, exact-direction or exact-conversation approval, or rejection;
-outbound acceptance has a separate main-owned completion fact. Local guidance
-commits separately before release of the referenced message. Both coordinators'
-gates remain independent, and neither waits for the other's model decision. See
-[SPEC-agent-message-delivery](../../../specs/SPEC-agent-message-delivery.md).
+A successful ACK identifies the actual committed recipient. Delivery to main
+with `intended_recipient` is ordinary delivery. The harness creates no new review
+holds. Retained review resolution and historical ACK dispositions
+follow [SPEC-agent-message-delivery](../../../specs/SPEC-agent-message-delivery.md).
 
 After validation and endpoint selection, the target enqueues the exact
 `AgentMessageReceived` projection but does not acknowledge it. A bounded
@@ -152,6 +135,6 @@ or global deduplication index. Crash ambiguity may duplicate prompts, agents, mo
 and spend. An ACK or provider effect can also escape after live acceptance and
 before worker persistence, then survive a crash that loses the journal fact.
 Immediately before receive commit, the harness revalidates main authority when
-applicable, provider/model/skill availability, original intended-worker liveness,
+applicable, provider/model/skill availability, the selected assignment when present,
 endpoint liveness, and runtime generation. Authority loss fails the request;
 the harness never selects a replacement main or worker.

@@ -721,6 +721,7 @@ fn no_agent_overview_excludes_structured_current_watch_status() {
     renderer.handle(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("watch-provider")
@@ -752,6 +753,7 @@ fn no_agent_overview_excludes_structured_current_watch_status() {
     renderer.handle(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("watch-long-wait")
@@ -1826,6 +1828,7 @@ fn watched_agent_stats_redraws_status_row() {
     renderer.handle(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("status-engineer-1")
@@ -2159,6 +2162,7 @@ fn watched_agent_status_row_hides_when_done_or_unreported_and_idle() {
     let watch_status = |message_id: &str, phase, title: Option<&str>| {
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse(message_id)
@@ -2255,6 +2259,7 @@ fn watched_agent_status_row_hides_when_done_or_unreported_and_idle() {
     renderer.handle(&Event::AgentMessageReceived(
         tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("final-watch-response")

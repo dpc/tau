@@ -1968,6 +1968,7 @@ fn representative_events() -> Vec<Event> {
         }),
         Event::AgentMessageReceived(AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: AgentMessageId::parse("msg-2")
@@ -3884,6 +3885,7 @@ fn agent_message_events_have_names_and_persistence_defaults() {
 
     let received = Event::AgentMessageReceived(AgentMessageReceived {
         delivery_delay: None,
+        intended_recipient: None,
         route_request: None,
         peer_review: None,
         message_id: AgentMessageId::parse("msg-2")
@@ -3938,6 +3940,7 @@ fn agent_message_kind_defaults_and_serializes_only_when_non_default() {
 
     let explicit_message = AgentMessageReceived {
         delivery_delay: None,
+        intended_recipient: None,
         route_request: None,
         peer_review: None,
         message_id: AgentMessageId::parse("msg-message")

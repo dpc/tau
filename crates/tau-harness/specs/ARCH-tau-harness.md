@@ -629,16 +629,13 @@ Connected remote input requires eligible loaded mains and defaults to the
 bound main. Each main can assign a
 different recipient in its own session based on the authenticated sending
 session and agent.
-Worker review defaults to enabled. Inbound review runs after original-target
-callback authentication; outbound worker review runs after content-free selection and before body submission. Both
-retain immutable content in the local canonical main's journal and distinguish
-accepted review from remote or worker delivery. Coordinator decisions grant one
-message, an exact pair's direction, or both directions, or reject with a separate
-local-worker explanation. The decision, optional local guidance, and delivery each commit separately.
-Precommit checks cover the original target, canonical main, tool ownership, and
-current admission; postcommit completion never waits for model execution. In-memory
-continuations are generation-bound. Receipt replay provides source-local retry
-idempotency, while transport and writeback retain best-effort crash ambiguity.
+If an authorized send names a worker and the receiver has no assignment for the
+sender, the harness commits one receive to canonical main with authenticated
+`intended_recipient` header metadata. A stale or mismatching assignment fails
+closed. Postcommit completion
+names the actual recipient and does not wait for model execution. In-memory
+continuations are generation-bound. Historical review receipts retain their
+original meaning; new sends do not create review holds.
 The committed directional facts, sequence-aware semantic placement, runtime-only
 recipient wake, branch acknowledgement, canonical provider rendering, and
 replay boundary are specified across harness and core by

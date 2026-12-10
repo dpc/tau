@@ -504,6 +504,50 @@ fn retained_review(
         .expect("retained review occurrence")
 }
 
+/// Recreate a historical inbound hold without sending new peer traffic.
+fn seed_inbound_review(
+    h: &mut Harness,
+    request: &tau_proto::ExternalAgentMessageRequest,
+    received_at: Instant,
+) -> tau_proto::PeerMessageReviewReference {
+    let tau_proto::ExternalAgentMessageRecipient::Exact(worker) = &request.recipient else {
+        panic!("historical inbound hold must name its intended worker");
+    };
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    assert_ne!(&main, worker);
+    let recipient_notice = h
+        .config
+        .accepted_harness_settings
+        .inter_session
+        .incoming_notice
+        .clone();
+    h.publish_agent_receive_at(
+        tau_proto::AgentMessageReceived {
+            route_request: None,
+            delivery_delay: request.delivery_delay,
+            peer_review: Some(tau_proto::PeerMessageReview::Pending {
+                intended_recipient: worker.clone(),
+            }),
+            message_id: request.message_id.clone(),
+            sender_id: request.sender_id.clone(),
+            sender_session_id: Some(request.sender_session_id.clone()),
+            cli_origin: None,
+            recipient_id: main,
+            intended_recipient: None,
+            kind: request.kind,
+            watch_provider_status: None,
+            watch_work_status: None,
+            watch_long_wait: None,
+            watch_lifecycle: None,
+            sender_notice: request.sender_notice.clone(),
+            recipient_notice,
+            message: request.message.clone(),
+        },
+        received_at,
+    );
+    retained_review(h, &request.message_id)
+}
+
 /// Invokes the same decision entrypoint as both production coordinator tools.
 fn decide_review(
     h: &mut Harness,
@@ -527,8 +571,8 @@ fn decide_review(
     )
 }
 
-/// Authentication delay and main's completed inference cannot reset a held
-/// occurrence. Cold release keeps finite recovery ready and MAX passive.
+/// Time spent in a legacy hold and main's completed inference cannot reset the
+/// original receipt. Cold release keeps finite recovery ready and MAX passive.
 #[test]
 fn peer_delivery_advice_review_retains_receipt_after_main_consumption_and_restart() {
     for (cold, delay) in [
@@ -548,23 +592,7 @@ fn peer_delivery_advice_review_retains_receipt_after_main_consumption_and_restar
         );
         request.delivery_delay = Some(delay);
         let receipt = Instant::now() - Duration::from_secs(60);
-        let peer = crate::test_connection_id("advice-peer");
-        connect_test_client(&mut h, "advice-peer", tau_proto::ClientKind::External);
-        h.peer_messaging.external_message_peers.insert(peer.clone());
-        h.peer_messaging
-            .external_message_peer_versions
-            .insert(peer.clone(), tau_proto::PROTOCOL_VERSION);
-        assert!(
-            h.complete_external_agent_message_auth(
-                peer,
-                h.session_runtime.current_session_generation,
-                request.clone(),
-                Ok(()),
-                receipt,
-            )
-            .is_none()
-        );
-        let source = retained_review(&h, &request.message_id);
+        let source = seed_inbound_review(&mut h, &request, receipt);
         let main_cid = h.agent_runtime.agent_registry.agent_routes[&source.main_agent_id].clone();
         let mut completed = HashSet::new();
         // Finish actual main provider work, including a possible separate
@@ -660,7 +688,7 @@ fn peer_delivery_advice_review_retains_receipt_after_main_consumption_and_restar
     }
 }
 
-/// Scope approvals bypass only matching future traffic. Local guidance commits
+/// Legacy approvals record only the selected scope. Local guidance commits
 /// before the original peer body, while rejection delivers only the guidance.
 #[test]
 fn peer_review_scoped_decisions_deliver_notice_before_original_and_reject_locally() {
@@ -680,10 +708,7 @@ fn peer_review_scoped_decisions_deliver_notice_before_original_and_reject_locall
             &h,
             tau_proto::ExternalAgentMessageRecipient::Exact(worker.clone()),
         );
-        let acceptance =
-            h.handle_external_agent_message_request_without_auth_for_test(request.clone());
-        assert!(acceptance.failure.is_none());
-        let source = retained_review(&h, &request.message_id);
+        let source = seed_inbound_review(&mut h, &request, Instant::now());
         let action = match allow {
             Some(allow) => Action::Approve {
                 allow,
@@ -744,12 +769,13 @@ fn peer_review_scoped_decisions_deliver_notice_before_original_and_reject_locall
             )
             .is_err()
         );
-        let mut next = request.clone();
-        next.message_id = "next-peer-message".parse().expect("message");
-        let result = h.handle_external_agent_message_request_without_auth_for_test(next);
-        assert!(result.failure.is_none());
         assert_eq!(
-            result.review_recipient.is_none(),
+            h.peer_review_permits(
+                &worker,
+                &request.sender_session_id,
+                &request.sender_id,
+                false
+            ),
             matches!(allow, Some(Allow::Direction | Allow::Conversation))
         );
         assert_eq!(
@@ -774,7 +800,7 @@ fn peer_review_scoped_decisions_deliver_notice_before_original_and_reject_locall
 /// Rejecting a legacy retained send tells its worker without contacting the
 /// peer.
 #[test]
-fn peer_review_outbound_hold_and_rejection_do_not_send_remote_message() {
+fn peer_review_legacy_outbound_rejection_does_not_send_remote_message() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     let worker_cid = ensure_test_user_agent(&mut h);
@@ -805,18 +831,7 @@ fn peer_review_outbound_hold_and_rejection_do_not_send_remote_message() {
         Instant::now(),
     )
     .expect("held send");
-    assert!(
-        h.peer_messaging.pending_external_message_auth.is_empty(),
-        "holding must not create remote authentication authority"
-    );
     let events = event_log_events(&h);
-    assert!(events.iter().any(|event| matches!(event, Event::ToolResult(result)
-        if result.call_id == call_id && tau_proto::ToolResponse::from_cbor(&result.result).render().contains("accepted_for_review"))));
-    assert!(
-        !events
-            .iter()
-            .any(|event| matches!(event, Event::AgentMessageSent(_)))
-    );
     let held = events
         .iter()
         .find_map(|event| match event {
@@ -1163,8 +1178,7 @@ fn peer_review_notice_failure_resumes_without_replacing_decision() {
             &h,
             tau_proto::ExternalAgentMessageRecipient::Exact(worker.clone()),
         );
-        h.handle_external_agent_message_request_without_auth_for_test(request.clone());
-        let source = retained_review(&h, &request.message_id);
+        let source = seed_inbound_review(&mut h, &request, Instant::now());
         let _sink = connect_test_tool(&mut h, "notice-interceptor");
         h.handle_extension_event(
             "notice-interceptor",
@@ -1260,8 +1274,7 @@ fn peer_review_canceled_decision_does_not_consume_replacement_attempt() {
         &h,
         tau_proto::ExternalAgentMessageRecipient::Exact(worker.clone()),
     );
-    h.handle_external_agent_message_request_without_auth_for_test(request.clone());
-    let source = retained_review(&h, &request.message_id);
+    let source = seed_inbound_review(&mut h, &request, Instant::now());
     let _sink = connect_test_tool(&mut h, "decision-interceptor");
     h.handle_extension_event(
         "decision-interceptor",
@@ -1351,57 +1364,19 @@ fn review_request(
     }
 }
 
-/// Routing policy is applied only after successful original-target callback
-/// authentication. Old senders cannot accidentally report reviewed worker input
-/// as delivered, and review-off mainless sessions keep exact delivery.
+/// The unpinned authentication seam delivers to the exact recipient only after
+/// successful original-target callback authentication.
 #[test]
-fn peer_review_policy_and_authentication_fail_closed_before_main_creation() {
-    for (review, configured_main, authenticated, current_peer, expected_failure) in [
-        (
-            true,
-            true,
-            false,
-            true,
-            Some(tau_proto::ExternalAgentMessageFailure::Rejected),
-        ),
-        (
-            true,
-            true,
-            true,
-            false,
-            Some(tau_proto::ExternalAgentMessageFailure::Rejected),
-        ),
-        (
-            true,
-            false,
-            true,
-            true,
-            Some(tau_proto::ExternalAgentMessageFailure::NoInterSessionReceiver),
-        ),
-        (false, false, true, true, None),
-    ] {
+fn exact_peer_receive_requires_authentication_without_creating_main() {
+    for authenticated in [false, true] {
         let td = TempDir::new().expect("tempdir");
         let mut h = quiet_provider_harness(td.path()).expect("harness");
         let cid = ensure_test_user_agent(&mut h);
         let worker = h.ensure_agent_id_for_agent(&cid).expect("worker");
-        h.config
-            .accepted_harness_settings
-            .inter_session
-            .review_direct_messages = review;
-        if configured_main {
-            configure_main_role(&mut h, "engineer");
-        }
-        let peer = crate::test_connection_id("review-peer");
-        let sink = connect_test_client(&mut h, "review-peer", tau_proto::ClientKind::External);
+        configure_main_role(&mut h, "engineer");
+        let peer = crate::test_connection_id("exact-peer");
+        let sink = connect_test_client(&mut h, "exact-peer", tau_proto::ClientKind::External);
         h.peer_messaging.external_message_peers.insert(peer.clone());
-        h.peer_messaging.external_message_peer_versions.insert(
-            peer.clone(),
-            if current_peer {
-                tau_proto::PROTOCOL_VERSION
-            } else {
-                tau_proto::ProtocolVersion::new(15, 0)
-            },
-        );
         let request = review_request(
             &h,
             tau_proto::ExternalAgentMessageRecipient::Exact(worker.clone()),
@@ -1417,7 +1392,14 @@ fn peer_review_policy_and_authentication_fail_closed_before_main_creation() {
             },
             Instant::now(),
         );
-        assert_eq!(result.and_then(|result| result.failure), expected_failure);
+        if authenticated {
+            assert!(result.is_none());
+        } else {
+            assert_eq!(
+                result.and_then(|result| result.failure),
+                Some(tau_proto::ExternalAgentMessageFailure::Rejected)
+            );
+        }
         assert!(h.main_agent_id().is_none());
         let receives = h
             .session_runtime
@@ -1425,10 +1407,15 @@ fn peer_review_policy_and_authentication_fail_closed_before_main_creation() {
             .snapshot_agent_events_for_test(worker.as_str())
             .expect("worker")
             .into_iter()
-            .filter(|record| matches!(record.event, Event::AgentMessageReceived(_)))
-            .count();
-        assert_eq!(receives, usize::from(expected_failure.is_none()));
-        if expected_failure.is_none() {
+            .filter_map(|record| match record.event {
+                Event::AgentMessageReceived(received) => Some(received),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(receives.len(), usize::from(authenticated));
+        if authenticated {
+            assert_eq!(receives[0].intended_recipient, None);
+            assert_eq!(receives[0].peer_review, None);
             assert!(sink.lock().expect("sink").iter().any(|frame| matches!(&frame.frame,
                 HarnessOutputMessage::ExternalAgentMessageResult(result)
                 if result.recipient_id.as_ref() == Some(&worker) && result.review_recipient.is_none() && result.failure.is_none())));
@@ -1436,10 +1423,10 @@ fn peer_review_policy_and_authentication_fail_closed_before_main_creation() {
     }
 }
 
-/// Bare-session and exact-main messages are ordinary main inputs, not recursive
-/// worker reviews. A role-sharing worker is never selected as the entrypoint.
+/// Bare-session and exact-main messages deliver to main even when a worker
+/// shares its role.
 #[test]
-fn peer_main_addresses_bypass_worker_review() {
+fn peer_main_addresses_resolve_to_main() {
     let td = TempDir::new().expect("tempdir");
     let mut h = quiet_provider_harness(td.path()).expect("harness");
     configure_main_role(&mut h, "engineer");
@@ -1485,21 +1472,9 @@ fn peer_review_parked_release_revalidates_authority_and_preserves_retry() {
             tau_proto::ExternalAgentMessageRecipient::Exact(worker.clone()),
         );
         request.delivery_delay = Some(Duration::from_secs(3600));
-        let result = h.handle_external_agent_message_request_without_auth_for_test(request);
-        let main = result.recipient_id.expect("main");
+        let source = seed_inbound_review(&mut h, &request, Instant::now());
+        let main = source.main_agent_id.clone();
         let main_cid = h.agent_runtime.agent_registry.agent_routes[&main].clone();
-        let record = h
-            .session_runtime
-            .agent_store
-            .snapshot_agent_events_for_test(main.as_str())
-            .expect("main")
-            .into_iter()
-            .find(|record| matches!(record.event, Event::AgentMessageReceived(_)))
-            .expect("review");
-        let source = tau_proto::PeerMessageReviewReference {
-            main_agent_id: main,
-            durable_event_seq: record.seq.get(),
-        };
         let expected = h
             .session_runtime
             .agent_store
@@ -1768,8 +1743,8 @@ fn assert_release_ui(
     }
 }
 
-/// Authenticated exact-worker input commits only to main; release preserves
-/// peer provenance and linked receipt retries never append a second delivery.
+/// Releasing a legacy hold preserves peer provenance and linked receipt
+/// retries never append a second delivery.
 #[test]
 fn peer_review_release_preserves_original_facts_and_receipt_idempotency() {
     let td = TempDir::new().expect("tempdir");
@@ -1782,12 +1757,6 @@ fn peer_review_release_preserves_original_facts_and_receipt_idempotency() {
         .get_mut("engineer")
         .expect("role")
         .main_priority = Some(10);
-    let peer = crate::test_connection_id("review-peer");
-    let sink = connect_test_client(&mut h, "review-peer", tau_proto::ClientKind::External);
-    h.peer_messaging.external_message_peers.insert(peer.clone());
-    h.peer_messaging
-        .external_message_peer_versions
-        .insert(peer.clone(), tau_proto::PROTOCOL_VERSION);
     let request = tau_proto::ExternalAgentMessageRequest {
         delivery_delay: None,
         request_id: "review-request".to_owned(),
@@ -1808,42 +1777,8 @@ fn peer_review_release_preserves_original_facts_and_receipt_idempotency() {
             .to_owned()
             .into(),
     };
-    assert!(
-        h.complete_external_agent_message_auth(
-            peer,
-            h.session_runtime.current_session_generation,
-            request.clone(),
-            Ok(()),
-            Instant::now(),
-        )
-        .is_none()
-    );
-    let main = h.main_agent_id().expect("main bound").clone();
-    assert_ne!(main, worker);
-    let records = h
-        .session_runtime
-        .agent_store
-        .snapshot_agent_events_for_test(main.as_str())
-        .expect("main events");
-    let source = records
-        .iter()
-        .find_map(|record| match &record.event {
-            Event::AgentMessageReceived(received) if received.message_id == request.message_id => {
-                assert_eq!(received.recipient_id, main);
-                assert_eq!(
-                    received.peer_review,
-                    Some(tau_proto::PeerMessageReview::Pending {
-                        intended_recipient: worker.clone()
-                    })
-                );
-                Some(tau_proto::PeerMessageReviewReference {
-                    main_agent_id: main.clone(),
-                    durable_event_seq: record.seq.get(),
-                })
-            }
-            _ => None,
-        })
-        .expect("retained review");
+    let source = seed_inbound_review(&mut h, &request, Instant::now());
+    let main = source.main_agent_id.clone();
     assert!(
         h.session_runtime
             .agent_store
@@ -1852,11 +1787,6 @@ fn peer_review_release_preserves_original_facts_and_receipt_idempotency() {
             .iter()
             .all(|record| !matches!(record.event, Event::AgentMessageReceived(_)))
     );
-    assert!(sink.lock().expect("sink").iter().any(|frame| matches!(
-        &frame.frame,
-        HarnessOutputMessage::ExternalAgentMessageResult(result)
-            if result.recipient_id.as_ref() == Some(&main) && result.review_recipient.as_ref() == Some(&worker) && result.failure.is_none()
-    )));
     assert!(
         h.release_peer_review(
             &worker_cid,

@@ -41,9 +41,9 @@ pub(super) fn tool_spec(reject: bool) -> ToolSpec {
         name: ToolName::new(if reject { super::MESSAGE_REJECT_TOOL_NAME } else { super::MESSAGE_RELEASE_TOOL_NAME }),
         model_visible_name: None,
         description: Some(if reject {
-            "Reject one retained peer review and deliver a separate explanation to our local agent."
+            "Legacy: reject a review retained by an earlier host and explain why to the local agent."
         } else {
-            "Approve immutable delivery of a retained inbound or outbound review, optionally allowing this exact pair's direction or conversation and notifying our local agent."
+            "Legacy: approve immutable delivery of a review retained by an earlier host."
         }.to_owned()),
         tool_type: ToolType::Function,
         parameters: Some(parameters),

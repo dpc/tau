@@ -29,6 +29,7 @@ const FIRST_WORKER: &str = "first message on the reciprocal worker route";
 const ONE_SIDED: &str = "one-sided offer cannot authorize this send";
 const REVERSE_REVOKED: &str = "reverse send after the peer revoked";
 const WORKER_BODY: &str = "body addressed to authenticated worker lane";
+const SEPARATE_MAIN_BODY: &str = "main send cannot borrow the worker's receive route";
 const REPLAY_BODY: &str = "body sent again explicitly after cold restart";
 const MIXED_REPLY: &str = "reply from a worker with a historical assignment";
 const OLD_RPC: &str = "legacy-wire-cutover-fixture";
@@ -36,24 +37,22 @@ const PULL_ONLY: Duration = Duration::MAX;
 
 type Error = Box<dyn std::error::Error>;
 
-/// A bare greeting and exact-main reply require no durable grant. A one-sided
-/// offer blocks the reply path; after connecting, B can route to a worker.
+/// An exact address first reaches main, both before and after bilateral
+/// consent. A matching receive route handles only fresh sends.
 #[test]
 fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() -> Result<(), Error> {
+    const FIRST: &str = "first message intended for Bob";
+    const CONNECTED: &str = "connected message intended for Bob";
+    const MISMATCH: &str = "exact main address cannot bypass the assigned route";
+    const FRESH: &str = "fresh message on the assigned route to Bob";
     let bare = |session: &str| format!("&{session}");
     let mut alice = Vec::new();
     peer(
         &mut alice,
-        "wrong-target",
+        "greet",
         "message",
-        send_args(address(SESSION_B, WORKER_B), "unassigned worker"),
-        true,
-    );
-    direct_message_turn(
-        &mut alice,
-        "greet",
-        "greet",
-        send_args(bare(SESSION_B), "hello B"),
+        send_args(address(SESSION_B, WORKER_B), FIRST),
+        false,
     );
     peer(
         &mut alice,
@@ -71,9 +70,23 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
     );
     peer(
         &mut alice,
+        "greet-connected",
+        "message",
+        send_args(address(SESSION_B, WORKER_B), CONNECTED),
+        false,
+    );
+    peer(
+        &mut alice,
+        "mismatch",
+        "message",
+        send_args(address(SESSION_B, MAIN_B), MISMATCH),
+        true,
+    );
+    peer(
+        &mut alice,
         "follow-route",
         "message",
-        send_args(bare(SESSION_B), "routed followup"),
+        send_args(address(SESSION_B, WORKER_B), FRESH),
         false,
     );
     let mut bob = Vec::new();
@@ -114,6 +127,10 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
         json!({"operation":"accept","peer":bare(SESSION_A)}),
         false,
     );
+    bob.push(ScenarioActionV2::Text {
+        user_text: "accept".into(),
+        response: "I received the connected greeting.".into(),
+    });
     peer(
         &mut bob,
         "route",
@@ -121,11 +138,6 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
         json!({"operation":"assign","purpose":"Triage incoming reports","source":address(SESSION_A,MAIN_A),"target":WORKER_B}),
         false,
     );
-    bob.push(ScenarioActionV2::Text {
-        user_text: "route".into(),
-        response: "I received the followup for review.".into(),
-    });
-    release(&mut bob, "release-followup", None, false);
     peer(
         &mut bob,
         "local-generation",
@@ -174,7 +186,7 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
                         },
                         ScenarioActionV2::Text {
                             user_text: "prepare worker".into(),
-                            response: "I received the released followup.".into(),
+                            response: "I received the fresh followup.".into(),
                         },
                     ],
                 },
@@ -193,29 +205,24 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
     let mut first_b = launch(&b, a.runtime_dir(), SESSION_B)?;
     drive(&mut first_b, MAIN_B, "release-local")?;
     drive(&mut first_b, WORKER_B, "prepare worker")?;
-    drive(&mut first_a, MAIN_A, "wrong-target")?;
     drive(&mut first_a, MAIN_A, "greet")?;
-    wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, "hello B")?;
+    wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, FIRST)?;
     drive(&mut first_a, MAIN_A, "inspect")?;
     drive(&mut first_a, MAIN_A, "offer")?;
     drive(&mut first_b, MAIN_B, "unmatched-offer")?;
     drive(&mut first_b, MAIN_B, "accept")?;
+    drive(&mut first_a, MAIN_A, "greet-connected")?;
+    wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, CONNECTED)?;
     drive(&mut first_b, MAIN_B, "route")?;
-    drive(&mut first_a, MAIN_A, "follow-route")?;
-    wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, "routed followup")?;
     let mut worker_observer = connect_session_ui(
         &socket_path(a.runtime_dir(), SESSION_B),
         &[],
         Some(SESSION_B.parse()?),
     )?;
     wait_for_live_session(&mut worker_observer, &first_b.session)?;
-    drive(&mut first_b, MAIN_B, "release-followup")?;
-    wait_for_turn(
-        &mut worker_observer,
-        WORKER_B.parse()?,
-        None,
-        "routed followup",
-    )?;
+    drive(&mut first_a, MAIN_A, "mismatch")?;
+    drive(&mut first_a, MAIN_A, "follow-route")?;
+    wait_for_turn(&mut worker_observer, WORKER_B.parse()?, None, FRESH)?;
     drive(&mut first_b, MAIN_B, "local-generation")?;
     drive(&mut first_a, MAIN_A, "revoke")?;
     drive(&mut first_b, MAIN_B, "revoke")?;
@@ -223,18 +230,20 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
     wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, "hello again")?;
     first_a.stop()?;
     first_b.stop()?;
+    a.assert_consumed()?;
+    b.assert_consumed()?;
     let a = snapshot(&a, SESSION_A)?;
     let b = snapshot(&b, SESSION_B)?;
-    assert_receipts(&b, "hello B", MAIN_A, MAIN_B, None)?;
-    assert_eq!(receives(&b, "hello B")[0].delivery_delay, None);
+    for (call, body) in [("greet", FIRST), ("greet-connected", CONNECTED)] {
+        assert_main_landing(&a, &b, call, body)?;
+    }
     assert_receipts(&b, "hello again", MAIN_A, MAIN_B, None)?;
     assert_eq!(receives(&b, "hello again").len(), 1);
-    assert!(receives(&b, "unassigned worker").is_empty());
-    assert_eq!(sent_count(&a, "unassigned worker"), 0);
+    assert!(receives(&b, MISMATCH).is_empty());
+    assert_eq!(sent_count(&a, MISMATCH), 0);
     assert!(receives(&a, "blocked by unmatched offer").is_empty());
     assert_eq!(sent_count(&b, "blocked by unmatched offer"), 0);
     assert_receipts(&a, "hello A", MAIN_B, MAIN_A, None)?;
-    assert_eq!(sent_count(&a, "hello B"), 1);
     assert_eq!(sent_count(&b, "hello A"), 1);
     for side in ["local", "remote"] {
         assert_eq!(
@@ -242,11 +251,12 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
             Some(&CborValue::Null)
         );
     }
-    let routed = receives(&b, "routed followup");
-    assert_eq!(routed.len(), 2);
-    assert_eq!(routed[0].message_id, routed[1].message_id);
-    assert!(routed.iter().any(|r| r.recipient_id.as_str() == WORKER_B
-        && matches!(r.peer_review, Some(PeerMessageReview::Released { .. }))));
+    assert_receipts(&b, FRESH, MAIN_A, WORKER_B, None)?;
+    let routed = receives(&b, FRESH);
+    assert_eq!(routed.len(), 1);
+    assert_eq!(routed[0].intended_recipient, None);
+    assert_eq!(sent_count(&a, FRESH), 1);
+    assert_tool_landing(&a, "follow-route", WORKER_B, &routed[0].message_id)?;
     Ok(())
 }
 
@@ -332,8 +342,9 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
     drive(&mut first_a, MAIN_A, "inspect-one-sided")?;
     drive(&mut first_a, MAIN_A, "send-one-sided")?;
     drive(&mut first_b, MAIN_B, "accept")?;
+    drive(&mut first_a, MAIN_A, "main-cannot-borrow-worker-route")?;
+    // Consume the main-addressed input before the restart recovery cut.
     drive(&mut first_b, MAIN_B, "retry-accept")?;
-    drive(&mut first_a, MAIN_A, "wrong-authenticated-sender")?;
     drive(&mut first_a, WORKER_A, "send-worker-lane")?;
     drive(&mut first_a, MAIN_A, "deny-retargeting-legacy-hold")?;
     drive(&mut first_b, WORKER_B, "read worker inbox")?;
@@ -387,7 +398,12 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
     );
     assert!(receives(&b_before, OUTBOUND).is_empty());
     assert!(receives(&b_before, OLD_RPC).is_empty());
-    assert!(receives(&b_before, "sender not assigned to this lane").is_empty());
+    assert_main_landing(
+        &a_before,
+        &b_before,
+        "main-cannot-borrow-worker-route",
+        SEPARATE_MAIN_BODY,
+    )?;
 
     // Model an upgraded installation where only A's route has been renewed.
     // B's original lane still depends on these exact two consent generations.
@@ -802,10 +818,10 @@ fn scenarios_a() -> Result<ScenarioV2, Error> {
     );
     peer(
         &mut main,
-        "wrong-authenticated-sender",
+        "main-cannot-borrow-worker-route",
         "message",
-        send_args(bob.clone(), "sender not assigned to this lane"),
-        true,
+        send_args(bob.clone(), SEPARATE_MAIN_BODY),
+        false,
     );
     release(
         &mut main,
@@ -965,6 +981,7 @@ fn seeded_review(
     review: PeerMessageReview,
 ) -> Result<AgentMessageReceived, Error> {
     Ok(AgentMessageReceived {
+        intended_recipient: None,
         route_request: None,
         delivery_delay: Some(PULL_ONLY),
         message_id: format!("old-review-{sender}").parse()?,
@@ -1076,6 +1093,43 @@ fn assert_receipts(
     };
     assert_eq!(receipt.sender_id.as_str(), sender);
     assert_eq!(receipt.peer_review, review);
+    Ok(())
+}
+
+fn assert_main_landing(
+    a: &DurableSessionSnapshot,
+    b: &DurableSessionSnapshot,
+    call: &str,
+    body: &str,
+) -> Result<(), Error> {
+    assert_receipts(b, body, MAIN_A, MAIN_B, None)?;
+    let received = receives(b, body);
+    assert_eq!(received.len(), 1);
+    let receipt = received[0];
+    assert_eq!(
+        receipt.intended_recipient.as_ref().map(AgentId::as_str),
+        Some(WORKER_B)
+    );
+    assert_eq!(receipt.delivery_delay, None);
+    assert_eq!(sent_count(a, body), 1);
+    assert_tool_landing(a, call, MAIN_B, &receipt.message_id)
+}
+
+fn assert_tool_landing(
+    a: &DurableSessionSnapshot,
+    call: &str,
+    actual: &str,
+    message_id: &tau_proto::AgentMessageId,
+) -> Result<(), Error> {
+    let result = tool_result(a, MAIN_A, call)?;
+    assert_eq!(
+        tau_proto::cbor_field(result, "recipient"),
+        Some(&CborValue::Text(format!("{SESSION_B}/{actual}")))
+    );
+    assert_eq!(
+        tau_proto::cbor_field(result, "msg_id"),
+        Some(&CborValue::Text(message_id.to_string()))
+    );
     Ok(())
 }
 

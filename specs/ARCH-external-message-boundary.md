@@ -98,9 +98,11 @@ not authority. An absent or safely unlocked claim is not running; a contended
 claim must admit the exact expected session or resolution fails incomplete.
 Only the claim owner may reclaim or retire the deterministic socket. Bounded
 listing scans claims, but targeted routing never scans unrelated daemons.
-An exact address requires the receiver's selection to match the named agent.
-A bare address leaves the selection open, subject to the sender's local tool
-capability and any delegation. Both sides guard the connection, actual sender,
+A connected, authorized send to an exact worker address lands once at canonical
+main when no receive assignment exists. An assigned worker must match the exact
+address; a stale or mismatching assignment fails closed. A bare address leaves
+the selection open, subject to
+the sender's local tool capability and any delegation. Both sides guard the connection, actual sender,
 and selected recipient. Runtime lookup, connection, and I/O have bounded
 deadlines and admission. Disconnect or shutdown cancels active work. At receive
 commit, the receiver revalidates its live consent and selection. Peer lookups

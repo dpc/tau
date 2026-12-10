@@ -1504,6 +1504,7 @@ impl Harness {
             .map_err(PeerEntrypointResolutionError::into_diagnostic)?;
         let received = AgentMessageReceived {
             delivery_delay,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: message_id.clone(),
@@ -1893,6 +1894,7 @@ impl Harness {
         for (message_id, watcher_id) in deliveries {
             let event = Event::AgentMessageReceived(AgentMessageReceived {
                 delivery_delay: None,
+                intended_recipient: None,
                 route_request: None,
                 peer_review: None,
                 message_id: message_id.clone(),
@@ -2187,6 +2189,7 @@ impl Harness {
             Some(crate::harness::harness_connection_id()),
             Event::AgentMessageReceived(AgentMessageReceived {
                 delivery_delay: None,
+                intended_recipient: None,
                 route_request: None,
                 peer_review: None,
                 message_id: next_agent_message_id(&sender_id),
@@ -2233,6 +2236,7 @@ impl Harness {
             Some(crate::harness::harness_connection_id()),
             Event::AgentMessageReceived(AgentMessageReceived {
                 delivery_delay: None,
+                intended_recipient: None,
                 route_request: None,
                 peer_review: None,
                 message_id: next_agent_message_id(&sender_id),
@@ -2504,6 +2508,7 @@ impl Harness {
             Some(crate::harness::harness_connection_id()),
             Event::AgentMessageReceived(AgentMessageReceived {
                 delivery_delay: None,
+                intended_recipient: None,
                 route_request: None,
                 peer_review: None,
                 message_id: next_agent_message_id(&sender_id),
@@ -2608,6 +2613,7 @@ impl Harness {
         self.publish_agent_receive_at(
             AgentMessageReceived {
                 delivery_delay,
+                intended_recipient: None,
                 route_request: None,
                 peer_review: None,
                 message_id: message_id.clone(),
@@ -2705,20 +2711,6 @@ impl Harness {
         let sender_id = self
             .ensure_agent_id_for_agent(conversation_id)
             .ok_or_else(|| "sender agent no longer exists".to_owned())?;
-        let recipient = if retained.is_none()
-            && matches!(
-                recipient,
-                tau_proto::ExternalAgentMessageRecipient::BareEntrypoint
-            ) {
-            self.main_agent_id()
-                .and_then(|main| self.session_runtime.agent_store.agent(main.as_str()))
-                .and_then(|tree| tree.peer_review_bound_main(&sender_id, &recipient_session_id))
-                .cloned()
-                .map(tau_proto::ExternalAgentMessageRecipient::Exact)
-                .unwrap_or(recipient)
-        } else {
-            recipient
-        };
         let message_id = retained
             .as_ref()
             .map(|(id, ..)| id.clone())
@@ -2758,7 +2750,6 @@ impl Harness {
             request,
             completion.ok_or("peer messages require a live tool")?,
             retained.map(|(_, _, pinned)| pinned),
-            received_at,
             permit,
         )
     }
@@ -2963,12 +2954,16 @@ impl Harness {
                 .peer_messaging
                 .external_message_peer_versions
                 .get(&client_id)
-                .is_some_and(|v| match pin {
-                    super::Submission::Direct(ref p) => {
-                        v.supports_direct_peer_messages()
-                            && (p.worker.is_none() || v.supports_worker_routes())
-                    }
-                    super::Submission::Connected(_) => v.supports_connected_messages(),
+                .is_some_and(|v| {
+                    (pin.intended_recipient(&request.recipient).is_none()
+                        || v.supports_unassigned_main_delivery())
+                        && match pin {
+                            super::Submission::Direct(ref p) => {
+                                v.supports_direct_peer_messages()
+                                    && (p.worker.is_none() || v.supports_worker_routes())
+                            }
+                            super::Submission::Connected(_) => v.supports_connected_messages(),
+                        }
                 })
             || !self.accepts_submission(&pin, &request)
         {
@@ -3031,7 +3026,7 @@ impl Harness {
         &mut self,
         client_id: tau_proto::ConnectionId,
         session_generation: SessionGeneration,
-        mut request: tau_proto::ExternalAgentMessageRequest,
+        request: tau_proto::ExternalAgentMessageRequest,
         pin: Option<Box<super::Submission>>,
         result: Result<(), String>,
         received_at: Instant,
@@ -3045,14 +3040,6 @@ impl Harness {
                 tau_proto::ExternalAgentMessageFailure::Rejected,
             ));
         }
-        request.recipient = tau_proto::ExternalAgentMessageRecipient::Exact(
-            pin.as_ref()
-                .expect("verified pin")
-                .selected()
-                .target
-                .agent
-                .clone(),
-        );
         self.complete_authenticated_receive(
             client_id,
             session_generation,
@@ -3119,6 +3106,18 @@ impl Harness {
         pin: Option<Box<super::Submission>>,
         received_at: Instant,
     ) -> Result<(), tau_proto::ExternalAgentMessageFailure> {
+        // Resolve only after authenticating the original address and body. Keep
+        // the actual landing and the descriptive addressee separate through
+        // replay.
+        let mut request = request;
+        let intended_recipient = pin
+            .as_deref()
+            .and_then(|p| p.intended_recipient(&request.recipient))
+            .cloned();
+        if let Some(p) = pin.as_deref() {
+            request.recipient =
+                tau_proto::ExternalAgentMessageRecipient::Exact(p.selected().target.agent.clone());
+        }
         self.validate_external_agent_message_target(&request)?;
         self.validate_agent_message_delivery_delay(request.delivery_delay, received_at)
             .map_err(|_| tau_proto::ExternalAgentMessageFailure::Rejected)?;
@@ -3157,30 +3156,7 @@ impl Harness {
             request.sender_notice.as_ref(),
             recipient_notice.as_ref(),
         );
-        let review_recipient = if pin
-            .as_deref()
-            .is_some_and(super::Submission::is_worker_pair)
-        {
-            None
-        } else {
-            self.peer_review_recipient(&request)
-        };
-        if review_recipient.is_some()
-            && !self
-                .peer_messaging
-                .external_message_peer_versions
-                .get(&client_id)
-                .is_some_and(|version| version.major >= 16)
-        {
-            // Older peers cannot represent accepted-for-review and would claim
-            // worker delivery. Fail before materializing main or publishing.
-            return Err(tau_proto::ExternalAgentMessageFailure::Rejected);
-        }
         let (recipient_id, started, rate_admitted_at) = match &request.recipient {
-            tau_proto::ExternalAgentMessageRecipient::Exact(_) if review_recipient.is_some() => {
-                self.resolve_peer_entrypoint_recipient(&request.message_id, admission_bytes)
-                    .map_err(|error| error.failure())?
-            }
             tau_proto::ExternalAgentMessageRecipient::Exact(agent_id) => {
                 let admitted_at = self
                     .admit_peer_input(agent_id, admission_bytes)
@@ -3192,11 +3168,10 @@ impl Harness {
                 .map_err(|error| error.failure())?,
         };
         let received = AgentMessageReceived {
+            intended_recipient,
             route_request: None,
             delivery_delay: request.delivery_delay,
-            peer_review: review_recipient.map(|intended_recipient| {
-                tau_proto::PeerMessageReview::Pending { intended_recipient }
-            }),
+            peer_review: None,
             message_id: message_id.clone(),
             sender_id: request.sender_id,
             sender_session_id: Some(request.sender_session_id),
@@ -3230,37 +3205,6 @@ impl Harness {
         );
         self.publish_agent_receive_at(received, received_at);
         Ok(())
-    }
-
-    /// Selects only ordinary peer exact-worker input for main review, after
-    /// callback authentication of the unchanged original request.
-    fn peer_review_recipient(
-        &self,
-        request: &tau_proto::ExternalAgentMessageRequest,
-    ) -> Option<AgentId> {
-        if request.kind != tau_proto::AgentMessageKind::Message
-            || !self
-                .config
-                .accepted_harness_settings
-                .inter_session
-                .review_direct_messages
-        {
-            return None;
-        }
-        match &request.recipient {
-            tau_proto::ExternalAgentMessageRecipient::Exact(worker)
-                if self.main_agent_id() != Some(worker)
-                    && !self.peer_review_permits(
-                        worker,
-                        &request.sender_session_id,
-                        &request.sender_id,
-                        false,
-                    ) =>
-            {
-                Some(worker.clone())
-            }
-            _ => None,
-        }
     }
 
     #[cfg(test)]
@@ -3308,12 +3252,7 @@ impl Harness {
             request.sender_notice.as_ref(),
             recipient_notice.as_ref(),
         );
-        let review_recipient = self.peer_review_recipient(&request);
         let (recipient_id, started, _rate_admitted_at) = match &request.recipient {
-            tau_proto::ExternalAgentMessageRecipient::Exact(_) if review_recipient.is_some() => {
-                self.resolve_peer_entrypoint_recipient(&request.message_id, admission_bytes)
-                    .map_err(|error| error.failure())?
-            }
             tau_proto::ExternalAgentMessageRecipient::Exact(agent_id) => {
                 let admitted_at = self
                     .admit_peer_input(agent_id, admission_bytes)
@@ -3326,11 +3265,10 @@ impl Harness {
         };
         self.publish_agent_receive_at(
             AgentMessageReceived {
+                intended_recipient: None,
                 route_request: None,
                 delivery_delay: request.delivery_delay,
-                peer_review: review_recipient.clone().map(|intended_recipient| {
-                    tau_proto::PeerMessageReview::Pending { intended_recipient }
-                }),
+                peer_review: None,
                 message_id: request.message_id,
                 sender_id: request.sender_id,
                 sender_session_id: Some(request.sender_session_id),
@@ -3347,7 +3285,7 @@ impl Harness {
             },
             received_at,
         );
-        Ok((recipient_id, started, review_recipient))
+        Ok((recipient_id, started, None))
     }
 
     fn validate_external_agent_message_target(

@@ -1,5 +1,5 @@
-//! Prepare one ordinary send without transmitting its body, then either
-//! retain it for local review or submit on the original selected socket.
+//! Prepare a send without transmitting its body, then submit on the selected
+//! socket.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -15,7 +15,6 @@ use tau_proto::{
 };
 
 use super::peer_consent_io::{AdmittedSocket, observe};
-use super::peer_direct::recipient_matches_main;
 use super::peer_lane_selection::PeerSender;
 use super::subagents_tool::{ExternalMessageToolCompletion, PeerIoPermit};
 use super::{Harness, PendingExternalAgentMessageAuth};
@@ -51,7 +50,6 @@ impl Author {
                 if snapshot.consent.is_some()
                     || target.target != destination.main
                     || target.assignment.is_some()
-                    || !recipient_matches_main(recipient, &destination.main.agent)
                 {
                     return Err("peer does not accept direct main messages");
                 }
@@ -102,8 +100,6 @@ pub(super) struct Selection {
     release: Option<tau_proto::PeerMessageReviewReference>,
     /// Exact participants selected before retention; absent on old raw reviews.
     held: Option<Box<HeldPeerTarget>>,
-    /// Initial local admission time.
-    received: Instant,
     /// One of the globally bounded outgoing operations.
     permit: PeerIoPermit,
     /// Live cancellation, never replayed.
@@ -149,7 +145,6 @@ impl Harness {
         request: ExternalAgentMessageRequest,
         call: ExternalMessageToolCompletion,
         retained: Option<Option<Box<HeldPeerTarget>>>,
-        received: Instant,
         permit: PeerIoPermit,
     ) -> Result<(), String> {
         if request.kind != AgentMessageKind::Message
@@ -240,7 +235,6 @@ impl Harness {
                 call,
                 release,
                 held: retained.flatten(),
-                received,
                 permit,
                 canceled: canceled.clone(),
             },
@@ -325,6 +319,14 @@ impl Harness {
                 return Err("peer sender authorization changed");
             }
             let pin = s.sender.selection(snapshot, &s.request.recipient)?;
+            if pin.intended_recipient(&s.request.recipient).is_some() {
+                if s.release.is_some() {
+                    return Err("retained recipient no longer selected");
+                }
+                if !socket.revision.is_some_and(|v| v.supports_unassigned_main_delivery()) {
+                    return Err("peer does not support delivering an addressed message to its unassigned main");
+                }
+            }
             if let Some(held) = s.held.as_deref()
                 && !matches!(&pin,super::Submission::Connected(p) if p.held_target()==*held)
             {
@@ -351,43 +353,6 @@ impl Harness {
             }
         };
         let r = &s.request;
-        if let super::Submission::Connected(ref connected) = pin
-            && s.release.is_none()
-            && !pin.is_worker_pair()
-            && self
-                .config
-                .accepted_harness_settings
-                .inter_session
-                .review_direct_messages
-            && self.main_agent_id() != Some(&r.sender_id)
-            && !self.peer_review_permits(
-                &r.sender_id,
-                &r.recipient_session_id,
-                &connected.selected.target.agent,
-                true,
-            )
-        {
-            let caller = s.call.conversation_id.clone();
-            let call_id = s.call.call_id.clone();
-            let name = s.call.tool_name.clone();
-            let ty = s.call.tool_type;
-            let r = s.request;
-            if let Err(e) = self.retain_outbound_review(
-                r.sender_id,
-                r.recipient_session_id,
-                Recipient::Exact(connected.selected.target.agent.clone()),
-                Some(Box::new(connected.clone())),
-                r.message_id,
-                r.sender_notice,
-                r.message,
-                s.call,
-                r.delivery_delay,
-                s.received,
-            ) {
-                self.finish_harness_owned_tool_with_error(&caller, call_id, name, ty, e, None);
-            }
-            return;
-        }
         self.peer_messaging.pending_external_message_auth.insert(
             r.message_id.clone(),
             PendingExternalAgentMessageAuth {

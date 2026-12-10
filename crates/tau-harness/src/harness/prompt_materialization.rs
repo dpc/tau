@@ -3652,6 +3652,17 @@ impl Harness {
         name: &ToolName,
         agent_id: Option<&AgentId>,
     ) -> bool {
+        if matches!(name.as_str(), "message_release" | "message_reject") {
+            return agent_id.is_some_and(|id| {
+                self.main_agent_id() == Some(id)
+                    && self.main_agent_is_eligible(id)
+                    && self
+                        .session_runtime
+                        .agent_store
+                        .agent(id.as_str())
+                        .is_some_and(tau_core::AgentTree::has_legacy_peer_reviews)
+            });
+        }
         let restricted = self
             .config
             .tool_policy

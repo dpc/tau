@@ -3184,6 +3184,7 @@ fn done_watched_agent_visibility_converges_with_runtime_catch_up() {
         });
         let done = tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("done-status").expect("valid message ID"),
@@ -3868,6 +3869,7 @@ fn received_agent_message(
 ) -> tau_proto::Event {
     tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        intended_recipient: None,
         route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse(format!(
@@ -4905,6 +4907,7 @@ fn watch_work_status_renders_all_reportable_states() {
     ] {
         let event = tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse(format!("status-{label}"))
@@ -4967,6 +4970,7 @@ fn initial_watch_work_status_is_cached_without_a_transcript_notification() {
     let status_event = |message_id: &str, phase, title, initial| {
         tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse(message_id).expect("valid message ID"),
@@ -5061,6 +5065,7 @@ fn watch_provider_and_long_wait_statuses_use_intentional_markers() {
     let renderer = renderer_for_agent_id_tests();
     let provider = tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        intended_recipient: None,
         route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("provider-live")
@@ -5102,6 +5107,7 @@ fn watch_provider_and_long_wait_statuses_use_intentional_markers() {
         .initial = true;
     let long_wait = tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        intended_recipient: None,
         route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("long-wait")
@@ -5229,6 +5235,7 @@ fn watch_work_status_visibly_escapes_structural_unicode() {
     let renderer = renderer_for_agent_id_tests();
     let event = tau_proto::Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        intended_recipient: None,
         route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("status-bidi")

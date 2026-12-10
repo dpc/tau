@@ -54,8 +54,8 @@ under `local` in the list entry for `&B`. A durable session restores its own
 decision, not a live socket, remote consent, or a previous send.
 
 Ordinary peer messages require protocol 29.18 on both sides. Once connected,
-A's main can send to `&B`. B selects its main by default, or the local recipient
-B's main assigned to A's authenticated sending session and agent.
+A's main can send to `&B`. B uses A's authenticated sending session and agent
+to look up a receive assignment. Without one, B selects its canonical main.
 
 Two workers can communicate without connecting their sessions. Both peers must
 support protocol 29.22. On A's main:
@@ -67,12 +67,18 @@ support protocol 29.22. On A's main:
 This `route` call delegates A's capability on the B/bob lane to its local worker
 Alice. On B's main, assign `&A/@alice` to `bob`. The mains can assign the routes
 in either order. Once both routes are live, Alice can send to `&B/@bob` and Bob
-can send to `&A/@alice` without `session_connect` or per-message review. Each
+can send to `&A/@alice` without `session_connect`. Each
 sending worker and its main need the `message` tool.
 
-The routes authorize only this exact pair. Delivery fails if the receiver's
-selection does not match or a delegate is missing or has been replaced. Use
-`route list` to see assignments and find the exact generation to clear one.
+The routes authorize only this exact pair. A worker send requires live sender
+delegation. On the receiving side, a matching assignment delivers to the named
+worker; a stale or mismatching assignment fails without falling back to main.
+If an authorized exact send has no receive assignment, it lands once on the
+receiving session's loaded canonical main. The header records the named worker
+in authenticated `intended_recipient` metadata, and the receipt names main as
+the actual recipient. A later assignment does not replay that message to the
+worker. Use `route list` to see assignments and find the exact generation to
+clear one.
 
 Upgrade both peers before connecting. Raw ordinary sends, including alternate address spellings, cannot bypass consent. Connection control, route selection, and replay do not send a body or start an agent. Local messages, watches, and final-response CLI addresses retain their own authority.
 
@@ -169,7 +175,7 @@ verify retained inputs. Ordinary message reporting is unchanged.
 ## Sending and invoking native operations
 
 To attach a blob reference when messaging a local agent or peer, pass
-`attachments: [{"blob": "KEY"}]`. Before delivery or review, `message` adds the
+`attachments: [{"blob": "KEY"}]`. Before delivery, `message` adds the
 blob references in order to the immutable message body without granting the
 recipient access to the blob store. CLI final replies accept text only.
 
@@ -253,7 +259,7 @@ Adapters must establish retained-owner lookup before enabling routes on paths
 that cannot distinguish a retry from a new occurrence. Live GCCP and ACP
 resources require incarnation-specific identities. ACP handoff must keep an
 idle conversation's context and leave in-flight results with the original
-caller. Peer lanes require bilateral consent and independent review gates.
+caller. Peer lanes require bilateral authorization for the exact worker pair.
 
 ### When a worker lacks a native route
 

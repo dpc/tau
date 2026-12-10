@@ -2254,7 +2254,7 @@ fn agent_start_tool_spec() -> ToolSpec {
 }
 
 fn message_tool_spec() -> ToolSpec {
-    ToolSpec { exec_signature: Some("(*, recipient_id: str, message: str = ..., attachments: list[{blob: str}] = ..., attachment_mode: 'reference' = ...) -> dict; agent and session recipients only".into()), cancellable: false, provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send a message. Use `@<agent-id>` in this session, `&<session-id>` for another session, `&<session-id>/@<agent-id>` for an exact peer, or a recipient identifier supplied by another protocol.".into()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({
+    ToolSpec { exec_signature: Some("(*, recipient_id: str, message: str = ..., attachments: list[{blob: str}] = ..., attachment_mode: 'reference' = ...) -> dict; agent and session recipients only".into()), cancellable: false, provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send a message. Use `@<agent-id>` in this session, `&<session-id>` for another session, `&<session-id>/@<agent-id>` to address a peer agent, or a recipient identifier supplied by another protocol. Without a receiving assignment, an authorized peer message lands at the session main. The receipt names the actual recipient.".into()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({
         "type":"object",
         "properties":{
             "recipient_id":{"type":"string","description":"Use an agent address or protocol destination. Prefix an ambiguous resource locator with `!route:`. Use a supplied one-shot CLI address only for the final response."},

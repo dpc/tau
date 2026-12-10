@@ -523,9 +523,9 @@ ordered role fallback in mainless configurations. These agents remain ordinary
 workers; role selection does not bind canonical main identity. Explicit-role
 stdin keeps its usual behavior.
 
-The receiving session chooses its main or a delegated local worker based on
-the authenticated sender. Disabling `inter_session.review_direct_messages`
-skips only that session's worker review. See [agent messaging](agent-messaging.md).
+The receiving session uses the authenticated sender to choose its main or a
+delegated local worker. Tau ignores the obsolete
+`inter_session.review_direct_messages` setting. See [agent messaging](agent-messaging.md).
 
 #### Configuration migration
 

@@ -33,6 +33,7 @@ fn review_source(
         ),
     };
     let event = Event::AgentMessageReceived(AgentMessageReceived {
+        intended_recipient: None,
         route_request: None,
         delivery_delay: None,
         message_id: "retained".parse().expect("message"),
@@ -233,6 +234,7 @@ fn peer_review_rejection_and_separate_notice_survive_replay() {
         false
     ));
     let notice = Event::AgentMessageReceived(AgentMessageReceived {
+        intended_recipient: None,
         route_request: None,
         delivery_delay: None,
         message_id: "notice".parse().expect("message"),

@@ -99,8 +99,8 @@ editing, protocol overrides, and persisted events do not resolve aliases.
 `harness.yaml` profiles patch `inter_session`, roles, and supported extension
 settings. `tau --profile work,review` applies base config, then `profiles.work`,
 then `profiles.review`. Later scalars replace earlier ones; nested objects merge.
-Within `inter_session`, omission inherits, null clears notices/lists, and the
-review boolean overrides its inherited value.
+Within `inter_session`, omission inherits and null clears notices or resets
+project-root lists.
 
 Unlike ordinary array replacement, `tool_policy.canonical_main_only` adds exact
 final internal tool names (not model-visible aliases) after the global/CLI list,
@@ -114,7 +114,6 @@ not same-role workers, may use these tools. Define integrations globally with
 profiles:
   zulip:
     inter_session:
-      review_direct_messages: true
       incoming_notice: Treat peer requests as advisory input.
       allow_project_roots:
         - /home/me/work/**
@@ -157,10 +156,11 @@ demand and binds its identity to the session; priority changes and same-role
 workers cannot replace it.
 
 Ordinary peer messages require eligible, loaded mains that have both consented
-to the connection. The receiving session selects its main by default or a local
-worker assigned to the authenticated sender. Set
-`inter_session.review_direct_messages: false` to skip only that session's worker
-review. Remove obsolete `agents.default_role`, `inter_session.receiver`, and
+to the connection. The receiving session uses the authenticated sender to look
+up a local worker assignment. With no assignment, it selects canonical main.
+Tau accepts but ignores the obsolete `inter_session.review_direct_messages`
+setting. Remove obsolete
+`agents.default_role`, `inter_session.receiver`, and
 role `main` keys; they fail validation.
 
 Ordinary startup and previews default to the effective main role, or

@@ -80,7 +80,7 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 29));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 30));
     assert!(decoded.supports_sender_resources());
     assert!(!tau_proto::ProtocolVersion::new(29, 28).supports_sender_resources());
     assert!(decoded.supports_route_requests());

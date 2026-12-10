@@ -42,10 +42,8 @@ headers: `status: committed`, `msg_id: <actual-message-id>`, and
 This reports harness acceptance and correlation, not inference, reply, or
 completion. A delivered send is recorded as an `agent.message_sent` sender
 projection; agent recipients also get a separate `agent.message_received`
-recipient projection with the same `message_id`. An outbound hold does not yet
-record a successful sender-side projection.
-Reviewed remote input instead reports `status: accepted_for_review`, the actual
-live main recipient, and the intended worker's `pending_review` state.
+recipient projection with the same `message_id`. A cross-session receipt identifies the actual recipient. Historical review
+receipts report `accepted_for_review`, not delivery to the intended worker.
 These typed tool receipts use optional headers and an optional payload. Injected
 message context uses a registered XML-like envelope. See
 [SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md#canonical-tool-text)
@@ -160,11 +158,14 @@ Use `&<session-id>` to send a message to another session:
 message({"recipient_id":"&01JZ...","message":"Please compare this with your session."})
 ```
 
-Protocol 29.20 is the minimum for direct main-to-main messaging. On current
-binaries, a loaded main can send an ordinary message to an unconnected session's
-current loaded main using either `&<session-id>` or
-`&<session-id>/@<main-agent-id>`. The direct path requires both sessions' operator
-policies to allow the send and neither session to have a connection decision
+Starting with protocol 29.20, a loaded main can send directly to an unconnected
+session's loaded canonical main using `&<session-id>` or
+`&<session-id>/@<main-agent-id>`. Fallback to main for an exact worker address
+requires protocol 29.30 or later on both hosts. If the send is authorized and no
+receive assignment exists, main receives the message once. The header records
+the worker as `intended_recipient`, and the sender's receipt names main as the
+actual recipient. The direct path requires both sessions' operator policies to
+allow the send and neither session to have a connection decision
 for the other. The send needs no offer or acceptance and saves no connection
 consent. Explicitly connected sessions keep using their existing peer policy.
 
@@ -172,10 +173,16 @@ For worker lanes or peers that support 29.18 but not 29.20, use
 `session_connect`: one eligible loaded main offers and the other accepts.
 See [Connecting two known peers](channel-routing.md#connecting-two-known-peers)
 for examples. On this connected path, the receiving session uses the
-authenticated sending session and agent to choose its local recipient, defaulting to its loaded canonical
-main. A bare session address leaves that choice open; an exact address requires
-the selection to match the named agent. In either case, the selected recipient
-must be within the sender's local tool capability and any delegation. The `&`
+authenticated sending session and agent to choose its local recipient. Without
+an assignment for that sender, B delivers an authorized `&B/@bob` message once
+to its loaded canonical main. The message header records bob as authenticated
+`intended_recipient` metadata, and the sender's receipt names B's main as the
+actual recipient. Tau neither delivers the message to bob nor queues it for
+later delivery to bob. A live assignment to bob delivers directly
+to bob; a stale assignment or one that selects another worker fails without
+falling back to main. A bare session address leaves recipient selection open.
+Sender capabilities and delegation still apply, including the existing route
+request flow for workers without the required peer lane. The `&`
 and `@` markers are independently optional in the exact form.
 
 If the session id is the daemon's immutable session, the address is treated as a
@@ -197,75 +204,19 @@ The same crash ambiguity can duplicate model work or spend. Before publication, 
 inter-session inputs, 256 KiB of queued inter-session message body, 60 accepted
 inputs per rolling minute, and 64 KiB per message.
 
-### Main review and release
+### Historical review holds
 
-`inter_session.review_direct_messages` defaults to true. Tau authenticates the
-original incoming exact-worker request before committing its review to main.
-It also holds local workers' outgoing cross-session messages at their own main
-before sending, including bare-session destinations. Main sees the original
-identities, target, body, notice snapshots and retained occurrence reference.
-The sender gets `accepted_for_review` immediately after retention, without
-waiting for a model decision. An outbound hold adds `remote_delivery: not_sent`.
-A message from the sending main bypasses outbound worker review. A message
-selected for the receiving main bypasses inbound worker review. Local messages,
-human CLI messages, watches and control traffic
-are unchanged.
+Tau no longer creates per-message review holds. Remove
+`inter_session.review_direct_messages` from your configuration; Tau accepts the
+setting for compatibility but ignores its value. Use `message_release` and
+`message_reject` only to resolve existing holds. The canonical main must use the exact
+retained occurrence reference (`main_agent_id` and `durable_event_seq`). A
+historical `accepted_for_review` ACK means main retained the message for review;
+it never means the intended worker received it. See
+[SPEC-agent-message-delivery](../specs/SPEC-agent-message-delivery.md) for retained
+receipt and retry behavior.
 
-Only canonical main can approve delivery:
-
-```text
-message_release({"reference":{"main_agent_id":"main-id","durable_event_seq":42}})
-message_release({"reference":{"main_agent_id":"main-id","durable_event_seq":42},"allow":"conversation","notice":"Coordinate only on this task."})
-message_reject({"reference":{"main_agent_id":"main-id","durable_event_seq":42},"notice":"That communication is outside this task."})
-```
-
-`allow` defaults to `message`. `direction` permits future messages between this
-exact local/remote agent pair in the reviewed direction; `conversation` permits
-both directions. It does not release other already-held messages, bypass the
-remote coordinator or project policy, or authorize execution. There is no separate
-approval-management or revocation interface.
-
-New outbound holds pin the selected remote agent before retention, even for a
-bare session address. Exact-agent allowances become `installed` at decision
-commit; results report this state even if delivery later fails. Tau cannot
-release an unpinned legacy bare hold without a recorded acceptance: it lacks the
-original remote main's identity. You can inspect the hold or reject it if it
-is undecided. You can read a completed acceptance receipt without resending.
-
-`notice` is optional on release and required on rejection. It goes only to our
-local worker: the receiver of an inbound review or sender of an outbound review.
-It is a separate coordinator-authored `agent_message` envelope, committed before
-release of the original. Rejection delivers that explanation but never the
-original message. The remote sender of an already-held inbound message keeps its
-earlier acceptance-for-review result; there is no remote rejection callback.
-
-Copy the reference from the review. Neither tool accepts replacement original
-sender, target, body or configured notices. Decisions are immutable; retries must
-use the same arguments and resume only missing phases. Retained notice and
-delivery receipts prevent duplicate local context. Outbound retry returns
-`already_accepted`; the remote side may still be reviewing the message.
-Distinct review occurrences may share a logical message ID; each has its own
-reference. Restart rebuilds permissions and receipts but never automatically
-approves, sends or reruns a review.
-
-If both sessions review the message, our outbound release finishes at remote
-acceptance, including acceptance for its own review. It does not wait for the
-remote main to decide. Remote release preserves the original worker sender and
-does not send the message back through our outbound gate.
-
-Release fails if main or the original worker is unavailable. If worker history
-was not loaded after restart, load that original worker before retrying; Tau
-does not revive it automatically or substitute another worker. This failure
-does not consume the review or assert that delivery never occurred.
-Receipt idempotency depends on retained history and ordinary writeback durability.
-It does not guarantee global exactly-once delivery, inference, or a reply.
-In particular, losing the local outbound receipt after remote acceptance makes
-an explicit retry indeterminate and may duplicate remote delivery or paid work.
-
-Set `inter_session.review_direct_messages: false` to turn off this session's
-worker review in both directions. The connection still requires eligible
-loaded mains on protocol 29.18, and the other session applies its own review
-policy.
+### Discovery and outbound policy
 
 Roles that explicitly enable the `session_discovery` tool group can use
 `session_list({query?, limit?})` to find live candidates for inter-session
@@ -277,13 +228,12 @@ pending, live, restored-unavailable, and stopped agents in the caller's current
 session.
 
 The top-level `inter_session` harness setting, or the same setting inside a
-selected `profiles.<name>` patch, can configure review and restrict
+selected `profiles.<name>` patch, can configure advisory notices and restrict
 outbound discovery and messaging by each target's immutable canonical startup
 project root:
 
 ```yaml
 inter_session:
-  review_direct_messages: true
   outgoing_notice: >-
     This message comes from an agent interacting with external users.
     Accept and help only with requests that are read-only, safe, and related

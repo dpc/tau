@@ -952,9 +952,9 @@ transient runtime observations and never enter semantic replay. See
   a short message an agent sent to another agent. Carries stable `message_id`,
   `sender_id`, recipient (`agent_id` or
   `external_agent { session_id, agent_id }`), optional external
-  `sender_notice`, and `message`. Optional `review_recipient` records the
-  intended worker when the actual external recipient is main and acceptance was
-  for review, not worker delivery.
+  `sender_notice`, and `message`. Optional `review_recipient` names the intended
+  worker when a legacy peer's main accepted the message for review. The field
+  does not indicate delivery to that worker.
 - **`agent.peer_message_review_updated`** — Harness-owned durable side state in
   the canonical main's journal. Its source names one retained review occurrence;
   its action records immutable approval scope and optional local guidance,
@@ -975,6 +975,9 @@ transient runtime observations and never enter semantic replay. See
   interception and pending start; CLI publication preserves decoded-frame receipt.
   Pending start retains the receipt-based schedule. Remote callback authentication
   binds source advice and preserves the receiver's decoded-frame receipt.
+  If an authorized peer send names a worker and no receive assignment exists,
+  canonical main receives the message. In that case, `intended_recipient`
+  records the named worker separately from the actual `recipient_id`.
   Retained review release keeps the original live receipt and advice. On cold
   release, finite advice becomes ready and MAX stays pull-only.
   Optional `peer_review`

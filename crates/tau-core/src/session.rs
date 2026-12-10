@@ -263,6 +263,9 @@ pub enum AgentEntry {
         /// Original peer review or immutable approval metadata.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         peer_review: Option<tau_proto::PeerMessageReview>,
+        /// Original addressee when the peer selected its unassigned main.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        intended_recipient: Option<AgentId>,
         /// Exact locally accepted route request or decision, independent of
         /// body.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -365,6 +368,9 @@ struct AgentTreeIndexes {
     /// Last version announced to this agent regardless of subsequent
     /// compaction.
     announced_discovery_versions: HashMap<String, String>,
+    /// This journal contains a historical hold (including already-decided holds
+    /// for retries).
+    has_legacy_peer_reviews: bool,
     /// Retained worker receipts, independent of branch and provider context.
     released_peer_reviews: HashSet<tau_proto::PeerMessageReviewReference>,
     /// Immutable decisions retained in the owning main journal.
@@ -3045,6 +3051,7 @@ impl AgentTree {
             return None;
         };
         Some(AgentMessageReceived {
+            intended_recipient: None,
             route_request: None,
             delivery_delay: *delivery_delay,
             message_id: message_id.clone(),
@@ -3074,6 +3081,12 @@ impl AgentTree {
             .chain(self.pending_context_inputs.iter().filter_map(|p| p.entry.context()))
             .chain(self.pending_inference_inputs.iter().map(|p| p.entry.as_ref()))
             .any(|e| matches!(e, AgentEntry::AgentMessage { kind: AgentMessageKind::RouteAssignment(g), direction: AgentMessageDirection::Inbound, .. } if *g == generation))
+    }
+
+    /// Whether to expose the legacy decision tools for this journal.
+    #[must_use]
+    pub fn has_legacy_peer_reviews(&self) -> bool {
+        self.indexes.has_legacy_peer_reviews
     }
 
     /// Whether a retained linked worker receipt already records this release.
@@ -4592,6 +4605,13 @@ impl AgentTree {
                 }),
             Event::AgentMessageReceived(message) => {
                 let entry = self.agent_message_entry_from_received(message, durable_event_seq)?;
+                self.indexes.has_legacy_peer_reviews |= matches!(
+                    message.peer_review,
+                    Some(
+                        tau_proto::PeerMessageReview::Pending { .. }
+                            | tau_proto::PeerMessageReview::Outbound { .. }
+                    )
+                );
                 if let Some(tau_proto::PeerMessageReview::Released { source }) =
                     &message.peer_review
                 {
@@ -5265,6 +5285,7 @@ impl AgentTree {
             watch_lifecycle: None,
             sender_notice: message.sender_notice.clone(),
             recipient_notice: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message: message.message.clone(),
@@ -5295,6 +5316,7 @@ impl AgentTree {
             watch_lifecycle: message.watch_lifecycle.clone().map(Box::new),
             sender_notice: message.sender_notice.clone(),
             recipient_notice: message.recipient_notice.clone(),
+            intended_recipient: message.intended_recipient.clone(),
             route_request: message.route_request.clone(),
             peer_review: message.peer_review.clone(),
             message: message.message.clone(),

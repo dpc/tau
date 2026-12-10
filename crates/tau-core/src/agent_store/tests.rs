@@ -1649,6 +1649,7 @@ fn individually_released_agent_keeps_only_historical_reads() {
                 agent_id.as_str(),
                 None,
                 Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
+                    intended_recipient: None,
                     route_request: None,
                     delivery_delay: None,
                     message_id: message_id.parse().expect("message id"),
@@ -2404,6 +2405,7 @@ fn strict_replay_rejects_framed_record_with_malformed_watch_work_status() {
         source: None,
         event: Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("message-1").expect("message id"),
@@ -2468,6 +2470,7 @@ fn strict_replay_rejects_framed_record_with_malformed_watch_work_status() {
 fn unknown_work_status_event(agent_id: &AgentId) -> Event {
     Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        intended_recipient: None,
         route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("unknown-work-status").expect("message id"),

@@ -90,9 +90,9 @@ Creation without an admission marker does not suppress a later bootstrap attempt
 Connected inter-session input requires an eligible canonical main and defaults
 to that main. The receiving session can assign a local worker based on the
 authenticated sending session and agent. Peer queries do not create an agent.
-The receiving session authenticates the original worker-bound submission before
-routing it to the canonical main for review. Fail-closed availability,
-immutable release, and retained receipt
+An authorized send to an exact worker address with no receive assignment lands
+once at canonical main, which sees the intended worker. A stale or mismatching
+receive assignment fails closed. Routing, delivery, and historical receipt
 semantics are specified by
 [SPEC-agent-message-delivery](SPEC-agent-message-delivery.md) and
 [SPEC-tau-harness-peer-routing](../crates/tau-harness/specs/SPEC-tau-harness-peer-routing.md).

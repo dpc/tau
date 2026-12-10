@@ -39,6 +39,7 @@ impl Harness {
     /// Accepts a local worker's original outbound request into main's journal
     /// without sending a network request or retaining a blocking sender tool.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub(super) fn retain_outbound_review(
         &mut self,
         sender_id: AgentId,
@@ -69,6 +70,7 @@ impl Harness {
             .resolve_peer_entrypoint_recipient(&message_id, bytes)
             .map_err(|_| "local canonical main is unavailable for outbound review".to_owned())?;
         let received = tau_proto::AgentMessageReceived {
+            intended_recipient: None,
             route_request: None,
             delivery_delay,
             message_id: message_id.clone(),
@@ -118,6 +120,7 @@ impl Harness {
 
     /// Checks the local review gate without granting remote authority or
     /// changing ordinary authentication and admission.
+    #[cfg(test)]
     pub(super) fn peer_review_permits(
         &self,
         local: &AgentId,
@@ -602,6 +605,7 @@ impl Harness {
             _ => None,
         };
         let received = tau_proto::AgentMessageReceived {
+            intended_recipient: None,
             route_request: None,
             delivery_delay: None,
             message_id: super::subagents_tool::next_agent_message_id(&source.main_agent_id),

@@ -28,34 +28,24 @@ remote session, remote agent, and local CLI final-response recipient forms. The 
 `user` is unsupported and fails before routing or creating either durable
 projection.
 
-## Reviewed peer input and immutable release
+## Peer delivery and historical review receipts
 
-Message and release success receipts follow
+Message and release receipts follow
 [SPEC-context-output-formatting](../crates/tau-harness/specs/SPEC-context-output-formatting.md).
-Direct acceptance reports the actual `msg_id` without routine committed/live
-fields; it does not assert inference or reply completion. Review acceptance
-reports `status: accepted_for_review` and distinguishes the resolved main
-recipient from the intended worker's `pending_review` state.
+Direct acceptance identifies the actual recipient and `msg_id`; it does not
+assert inference or reply completion. If an authorized send names a worker and
+the receiver has no assignment for the authenticated sender, the
+receiver commits one receive to canonical main. The header records the named
+worker in authenticated `intended_recipient` metadata. This metadata grants no
+authority and schedules no worker delivery.
+Selection and authorization follow
+[SPEC-tau-harness-peer-routing](../crates/tau-harness/specs/SPEC-tau-harness-peer-routing.md).
 
-An authenticated exact-worker message may commit as a pending review in the
-session main's journal. `peer_review` identifies the intended worker; the actual
-recipient remains main. The sender projection and RPC result identify both and
-must describe acceptance for review, not worker delivery or promised approval.
-Live reciprocal assignments authorize communication between the exact sender
-and recipient without per-message review. That authority covers communication
-only. Other connected sends require current matching session consent. For
-those sends, the sending session applies its own worker review gate after
-content-free selection and before submitting the body. A new outbound hold
-records the original sender and the target identities selected by the receiving
-session. To release an outbound hold,
-the sender needs a current connection and authority to reach those same
-participants. Release of already accepted inbound content is local. For an
-outbound hold, the sender tool reports accepted-for-review with
-`remote_delivery: not_sent` without waiting for a model decision. A message
-sent by a canonical main bypasses outbound worker review. A message selected
-for the remote main bypasses inbound worker review. Local messages, watches,
-CLI input, and control traffic
-retain their own contracts.
+New sends do not create inbound or outbound review holds. Historical
+`accepted_for_review` receipts still identify the actual main and the intended
+worker's pending state; they are not worker delivery receipts. An outbound
+hold with `remote_delivery: not_sent` does not establish remote acceptance.
+`message_release` and `message_reject` apply only to retained historical holds.
 
 A release reference is the main journal identity plus `durable_event_seq`.
 `message_id` is not a release identity: transport retries may create distinct
@@ -71,19 +61,13 @@ approval metadata. Rendering keeps peer content inside the existing registered
 internal envelope; payload text cannot supply review or approval authority.
 
 The canonical main commits an immutable decision before dependent delivery.
-`message_release` defaults to one message; `allow: direction` permits the exact
-local/remote agent pair in the reviewed direction, and `allow: conversation`
-permits both directions. These permissions affect only this session's review gate,
-not remote review, transport/project policy, or execution authority. They apply
-to future traffic and the referenced message, not other already-retained reviews.
-There is no grant-management, revocation, or task-lifetime interface.
+Historical decisions and permissions remain readable; they cannot authorize
+new sends or override current routing and transport policy.
 
-Exact-agent scopes take effect at decision commit. Tau cannot release an
+Tau cannot release an
 unpinned legacy bare outbound hold without a recorded remote acceptance because
 it lacks the original remote main's identity. An undecided hold remains
 rejectable. A completed acceptance receipt remains readable without a resend.
-Previously bound bare permissions restrict future messages to the recorded
-exact endpoint and grant no authority to connect.
 
 Optional release guidance and mandatory rejection explanations are separate
 local-main messages to the local worker: the receiver for inbound reviews and
@@ -110,10 +94,8 @@ acceptance, including when that completion arrives late. A retry backed by a
 retained worker receipt reports `status: already_delivered`, `receipt: retained`,
 and `new_message: false`; it does not assert current worker liveness.
 
-Both sessions may review the same message: outbound approval finishes when the
-remote receive or review is accepted, without waiting for its coordinator.
-Remote release does not resend through the origin gate. This avoids a cycle of
-coordinator approvals.
+If a historical outbound acceptance recorded remote review, that receipt still
+means remote retention, not worker delivery. Replay cannot turn it into a new send.
 
 Review and release inherit ordinary receive admission, interception validation,
 post-commit completion, and writeback durability. An append lost before durable

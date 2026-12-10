@@ -303,12 +303,16 @@ identity, recipient session/agent identity, kind, and message body.
 
 The receiving harness accepts this RPC only from peers that completed that
 external-message hello. It validates that the requested recipient session is its
-immutable bound session, the message is non-empty, and the recipient agent is live
-or pending before starting sender authentication. Authentication runs off the
+immutable bound session, the message is non-empty, and the selected endpoint is eligible
+before starting sender authentication. Authentication runs off the
 central harness loop: the receiver connects back to the claimed sender harness
 and sends `external_agent_message_auth` with the capability plus the exact bound
 message fields, including message body and message/watch-response kind. Only
 after an `external_agent_message_auth_result` authorizes those fields does the
 receiver publish the harness-owned `agent.message_received` projection. The
-result echoes `request_id` and carries an error string on rejection. Raw `emit`
-of `agent.message_sent` or `agent.message_received` remains forbidden.
+result echoes `request_id`, names the actual recipient on success, and carries
+an error string on rejection. If an authorized, connected send names a worker
+and no receive assignment exists, canonical main receives the message once. Its
+authenticated `intended_recipient` header shows the named worker. See
+[agent messaging](agent-messaging.md) for the routing rules. Tau forbids raw
+`emit` of `agent.message_sent` or `agent.message_received`.

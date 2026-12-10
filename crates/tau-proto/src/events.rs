@@ -2452,6 +2452,9 @@ pub struct AgentMessageReceived {
     /// provenance. Absent for local and nonordinary inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_review: Option<PeerMessageReview>,
+    /// Original addressee when an unassigned peer lane landed at main.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intended_recipient: Option<AgentId>,
     /// Local route decision metadata, never an outbound send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_request: Option<Box<crate::channel_route::RouteRequestReceipt>>,

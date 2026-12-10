@@ -393,6 +393,7 @@ fn public_compact_exports_project_persisted_explicit_observations() {
         received,
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("message-semantic")

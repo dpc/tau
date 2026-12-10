@@ -1174,6 +1174,7 @@ fn agent_watch_reports_structured_work_status() {
 fn agent_message_status_activation_class_covers_watch_prompt() {
     let make = |kind| tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        intended_recipient: None,
         route_request: None,
         peer_review: None,
         message_id: "message-1".parse().expect("message id"),

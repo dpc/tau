@@ -17,8 +17,6 @@ agents:
       roles:
         project-bot:
           main_priority: 10
-inter_session:
-  review_direct_messages: true
 ```
 
 `main_priority` is an optional nonnegative integer. After merging overlays and
@@ -44,7 +42,6 @@ The equivalent attributes in a Nix-generated harness configuration are:
 {
   agents.role_groups.coordination.roles.coordinator.main_priority = 100;
   agents.role_groups.bots.roles.project-bot.main_priority = 10;
-  inter_session.review_direct_messages = true;
 }
 ```
 
@@ -64,8 +61,9 @@ Tau uses the current effective priorities even when canonical main is already bo
 Ordinary inter-session messages require eligible, loaded mains that have both
 consented to the connection. The receiving main's local policy determines
 which worker, if any, may receive a message from the authenticated sender.
-Each side applies its own worker review policy. Turning off review leaves
-the connection and main requirements in place.
+Remove the obsolete `inter_session.review_direct_messages` setting; Tau still
+accepts it but ignores its value. See [agent messaging](agent-messaging.md) for
+current routing and receipts.
 
 External adapter receiver registration, permissions, watches, human CLI exact
 messages, and local exact messages are separate and unchanged.
@@ -73,7 +71,7 @@ messages, and local exact messages are separate and unchanged.
 ## SDK consumers
 
 Connected peer messages in this source stage require protocol 29.18 on both
-sides. This stage does not release the application. The original main-agent
+sides. This stage releases neither the application nor the SDK. The original main-agent
 migration used shared protocol **16.0**. The following historical package
 versions were published and passed registry-only consumer
 acceptance on Rust 1.91:
@@ -94,13 +92,13 @@ for checksums and source-identifying tags. New readers accept older mainless
 history; old readers cannot decode the new variants. Journal framing is unchanged.
 
 Consumers must accept the new main membership/replay fields and transient
-unavailable-runtime notification. Peer senders must preserve the reviewed
+unavailable-runtime notification. Peer senders must preserve the historical reviewed
 disposition: the ACK recipient is main, with `review_recipient` identifying the
 original intended worker. Do not translate it to worker-delivered success.
 Tau rejects reviewed input from peers that cannot express this disposition.
 
-The model-facing `message_release` tool accepts only a retained source reference.
-Only the current canonical main may call it. A retained linked worker receipt
+Only the current canonical main may use `message_release`, and only with a
+retained source reference to an existing review hold. A retained linked worker receipt
 makes retries report already delivered, including after restart. If the original
 worker history is unloaded, load that worker before retrying; release does not
 revive it or open another session's leased journal. This is not a global

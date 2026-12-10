@@ -16,6 +16,11 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether an exact peer address can land on an unassigned receiving main.
+    pub const fn supports_unassigned_main_delivery(self) -> bool {
+        self.major == 29 && self.minor >= 30
+    }
+
     /// Whether an authorized actor may address an exact sender resource by
     /// locator.
     pub const fn supports_sender_resources(self) -> bool {

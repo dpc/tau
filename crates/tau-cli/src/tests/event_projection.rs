@@ -106,6 +106,7 @@ fn authenticated_internal_notices_are_consistent_live_and_replayed() {
     let agent = agent_id("internal-agent");
     let provider_snapshot = Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
         delivery_delay: None,
+        intended_recipient: None,
         route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("provider-snapshot")

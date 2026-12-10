@@ -206,7 +206,9 @@ impl Harness {
             && self.current_peer_consent(from) == Some(&pin.destination)
             && self.select_peer_lane(&pin.origin, &pin.actor).as_ref() == Some(&pin.selected)
             && match constraint {
-                Recipient::Exact(id) => id == &pin.selected.target.agent,
+                Recipient::Exact(id) => {
+                    accepts_exact(&pin.selected, &pin.destination.local.owner.main, id)
+                }
                 Recipient::BareEntrypoint => !self.peer_lanes().iter().any(|lane| {
                     lane.peer == *from
                         && lane.source == pin.actor
@@ -214,6 +216,11 @@ impl Harness {
                 }),
             }
     }
+}
+
+/// Only an unassigned canonical main may accept an otherwise unmatched address.
+fn accepts_exact(selected: &PeerLaneSelection, main: &RouteMember, id: &AgentId) -> bool {
+    &selected.target.agent == id || (selected.assignment.is_none() && &selected.target == main)
 }
 
 impl PeerSender {
@@ -226,7 +233,7 @@ impl PeerSender {
         constraint: &Recipient,
     ) -> Option<PeerMessagePin> {
         if !self.grant.matches_remote(&remote)
-            || matches!(constraint, Recipient::Exact(id) if id != &selected.target.agent)
+            || matches!(constraint, Recipient::Exact(id) if !accepts_exact(&selected, &remote.local.owner.main, id))
         {
             return None;
         }

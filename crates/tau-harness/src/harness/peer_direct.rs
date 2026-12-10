@@ -5,20 +5,9 @@
 use tau_proto::peer_consent::PeerEndpoint;
 pub(super) use tau_proto::peer_lane::DirectPeerPin as DirectLanding;
 use tau_proto::peer_lane::{PeerLaneSelection, PeerMessagePin};
-use tau_proto::{AgentId, ExternalAgentMessageRecipient, ExternalAgentMessageRequest};
+use tau_proto::{ExternalAgentMessageRecipient, ExternalAgentMessageRequest};
 
 use super::Harness;
-
-/// A direct main send can use the session entrypoint or name the pinned main.
-pub(super) fn recipient_matches_main(
-    recipient: &ExternalAgentMessageRecipient,
-    main: &AgentId,
-) -> bool {
-    match recipient {
-        ExternalAgentMessageRecipient::BareEntrypoint => true,
-        ExternalAgentMessageRecipient::Exact(id) => id == main,
-    }
-}
 
 /// Selection to authenticate and check again at receive publication.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -32,17 +21,16 @@ pub(crate) enum Submission {
 }
 
 impl Submission {
-    /// Only an authenticated pin containing two worker assignments replaces
-    /// per-message review. It never installs a lasting review permission.
-    pub(super) fn is_worker_pair(&self) -> bool {
-        match self {
-            Self::Direct(p) => p.worker.is_some(),
-            Self::Connected(p) => {
-                p.delegation.is_some()
-                    && p.selected.assignment.is_some()
-                    && p.actor != p.origin.local.owner.main
-                    && p.selected.target != p.destination.local.owner.main
+    /// Preserve the addressed agent only when this authorized landing differs.
+    pub(super) fn intended_recipient<'a>(
+        &self,
+        recipient: &'a ExternalAgentMessageRecipient,
+    ) -> Option<&'a tau_proto::AgentId> {
+        match recipient {
+            ExternalAgentMessageRecipient::Exact(id) if id != &self.selected().target.agent => {
+                Some(id)
             }
+            _ => None,
         }
     }
 
@@ -138,8 +126,7 @@ impl Harness {
                 && request.sender_id == worker.target.agent
                 && worker.assignment.is_some()
         } else {
-            recipient_matches_main(&request.recipient, &pin.destination.main.agent)
-                && request.sender_id == pin.origin.main.agent
+            request.sender_id == pin.origin.main.agent
         };
         participants
             && request.sender_session_id == pin.origin.session

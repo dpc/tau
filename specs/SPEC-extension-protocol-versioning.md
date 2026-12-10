@@ -8,6 +8,14 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Host protocol revision 29.30 adds the optional `intended_recipient` field to
+`agent.message_received`. When both peer hosts support this behavior, an
+authorized exact send to a worker with no receive assignment can land on
+canonical main. Older event readers ignore the field. Ordinary mixed-host
+sends still report the actual recipient. A legacy ACK with `review_recipient`
+still reports acceptance for review, not delivery to the worker. This host
+revision requires no SDK or extension release and no extension rebuild.
+
 In protocol 29.29, native sends and named actions use the exact locator
 of a live resource, including private offers for actors who already have
 authority. A bridge can check the live Configure revision before using a

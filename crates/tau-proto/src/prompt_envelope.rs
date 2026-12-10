@@ -131,7 +131,7 @@ pub const SEMANTIC_PAYLOAD_ENVELOPES: [RegisteredPayloadEnvelope; 16] = [
     RegisteredPayloadEnvelope {
         name: "peer_message",
         opening: PayloadEnvelopeOpening::Attributed("<peer_message "),
-        ordered_attributes: &["sender_session", "sender_agent"],
+        ordered_attributes: &["sender_session", "sender_agent", "intended_recipient"],
         exact_close: "</peer_message>",
         visible_close: "&lt;/peer_message&gt;",
         carrier: PayloadEnvelopeCarrier::GenericUserText,

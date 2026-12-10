@@ -1635,9 +1635,11 @@ fn prompt_context_cut_exists(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_peer_agent_message(
     sender_session_id: &tau_proto::SessionId,
     sender_id: &tau_proto::AgentId,
+    intended_recipient: Option<&tau_proto::AgentId>,
     sender_notice: Option<&tau_proto::ContextNotice>,
     recipient_notice: Option<&tau_proto::ContextNotice>,
     review_annotation: &str,
@@ -1645,10 +1647,13 @@ fn render_peer_agent_message(
     time: tau_proto::UnixMicros,
 ) -> Vec<ContextItem> {
     let mut items = Vec::new();
-    let headers = [
+    let mut headers = vec![
         ("sender_session", sender_session_id.to_string()),
         ("sender_agent", sender_id.to_string()),
     ];
+    if let Some(intended) = intended_recipient {
+        headers.push(("intended_recipient", intended.to_string()));
+    }
     let frame = |body: &str| {
         tau_proto::SemanticEnvelope::PeerMessage.render_fields_at(time, &headers, body)
     };
@@ -1895,6 +1900,7 @@ fn assemble_prompt_context_window(
                 ));
             }
             AgentEntry::AgentMessage {
+                intended_recipient,
                 route_request: _,
                 durable_event_seq,
                 message_id: _,
@@ -2022,6 +2028,7 @@ fn assemble_prompt_context_window(
                             Some(sender_session_id) => render_peer_agent_message(
                                 sender_session_id,
                                 sender_id,
+                                intended_recipient.as_ref(),
                                 sender_notice
                                     .as_ref()
                                     .map(tau_proto::InterSessionNotice::notice),

@@ -649,10 +649,11 @@ Ordinary inter-session messages require protocol 29.18 at both ends and matching
 live connection decisions. The dedicated submission and callback carry the
 original message or authentication request and its pin. Sender and recipient
 session IDs stay separate from agent IDs. The receiving session selects its own
-recipient; an exact address requires that selection to match. Tau rejects raw
-ordinary submissions and callbacks. A successful result names the actual local
-recipient and distinguishes worker delivery from main review on the worker's
-behalf. A failure reports a bounded classification.
+recipient under its current routing policy. Tau rejects raw ordinary
+submissions and callbacks. A successful result names the actual local recipient.
+A historical review disposition means main retained the message for review; it
+does not report delivery to the original worker. A failure reports a bounded
+classification.
 
 `peer_session_probe` reports discovery candidacy for a session. It does not prove connected-message support, a live grant, or a selected recipient.
 

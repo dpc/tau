@@ -260,6 +260,7 @@ fn loop_guard_block_preserves_canonical_agent_message_wake() {
         Some(&crate::test_connection_id(HARNESS_CONNECTION_ID)),
         Event::AgentMessageReceived(tau_proto::AgentMessageReceived {
             delivery_delay: None,
+            intended_recipient: None,
             route_request: None,
             peer_review: None,
             message_id: tau_proto::AgentMessageId::parse("loop-guard-agent-message")

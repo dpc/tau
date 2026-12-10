@@ -279,12 +279,9 @@ array replacement:
   aliases remain startup-only.
 - Role-only `main_priority` merging, selection, diagnostics, session identity, and lazy demand follow
   [SPEC-session-main-agent](../../../specs/SPEC-session-main-agent.md).
-- `inter_session.review_direct_messages` is a startup session policy and
-  defaults to `true`. Set it to `false` to skip only this session's worker review.
-  Live reciprocal worker routes authorize communication for that exact pair.
-  Other connected sends still require bilateral session consent. The receiving
-  session selects its recipient. The removed `inter_session.receiver` and
-  `agents.default_role` fields fail ordinary unknown-field validation.
+- Tau accepts `inter_session.review_direct_messages` for compatibility but ignores
+  its value. The removed `inter_session.receiver` and `agents.default_role`
+  fields fail ordinary unknown-field validation.
 - `visible` is ordinary inherited role metadata. Effective `false` suppresses
   only the built-in available-sub-task-role prompt catalog; it neither removes a
   role nor changes its authorization, diagnostics, UI lists, or other role
@@ -307,7 +304,7 @@ profile or CLI replacement removes profile additions. Unselected profiles add
 nothing. The loader bypasses generic array replacement for this field; other
 top-level tool-policy layering remains unchanged.
 Inter-session fields keep their ordinary layered semantics: omission inherits,
-the review boolean overrides its inherited value, notice nulls clear advisory
+notice nulls clear advisory
 text, and project-root list nulls restore their unrestricted/no-veto defaults.
 Extension config objects merge recursively; arrays, scalars, nested nulls, and
 type mismatches replace lower precedence values, and no deletion sentinel

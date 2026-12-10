@@ -90,6 +90,7 @@ impl Harness {
             sender_notice: None,
             recipient_notice: None,
             peer_review: None,
+            intended_recipient: None,
             route_request: Some(Box::new(receipt)),
             message: body.into(),
         };

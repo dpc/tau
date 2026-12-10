@@ -2092,6 +2092,7 @@ fn watch_response(
 ) -> AgentMessageReceived {
     AgentMessageReceived {
         delivery_delay: None,
+        intended_recipient: None,
         route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("watch-response")
@@ -2118,6 +2119,7 @@ fn watch_prompt(
 ) -> AgentMessageReceived {
     AgentMessageReceived {
         delivery_delay: None,
+        intended_recipient: None,
         route_request: None,
         peer_review: None,
         message_id: tau_proto::AgentMessageId::parse("watch-prompt")
