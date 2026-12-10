@@ -1313,3 +1313,103 @@ fn request_journey(case: Journey) -> Result<(), Error> {
     b.assert_consumed()?;
     Ok(())
 }
+
+/// Match the IDs returned to Python to the addressed agents' durable receipts,
+/// before and after a bilateral grant. The outer exec alone owns a transcript
+/// call.
+#[cfg(feature = "codemode-integration-tests")]
+#[test]
+fn deterministic_peer_cutover_nested_message_receipts() -> Result<(), Error> {
+    use tau_e2e_tests::scenario::{EXEC_AGENT_MESSAGES, EXEC_CONNECTED_MESSAGE};
+    let mut alice = vec![];
+    peer(
+        &mut alice,
+        "nested",
+        "exec",
+        json!({"code":EXEC_AGENT_MESSAGES}),
+        false,
+    );
+    peer(
+        &mut alice,
+        "offer",
+        "session_connect",
+        json!({"operation":"offer","peer":format!("&{SESSION_B}")}),
+        false,
+    );
+    peer(
+        &mut alice,
+        "connected",
+        "exec",
+        json!({"code":EXEC_CONNECTED_MESSAGE}),
+        false,
+    );
+    let mut bob = vec![];
+    peer(
+        &mut bob,
+        "accept",
+        "session_connect",
+        json!({"operation":"accept","peer":format!("&{SESSION_A}")}),
+        false,
+    );
+    let make = |name, actions| {
+        fixture(
+            name,
+            ScenarioV2::new(
+                name,
+                vec![ScenarioLaneV2 {
+                    ctx_id: "main".into(),
+                    actions,
+                }],
+            ),
+        )
+    };
+    let a = make("nested-a", alice)?;
+    let b = make("nested-b", bob)?;
+    let config_path = a.config_dir().join("harness.yaml");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path)?)?;
+    config["codemode"] = json!(true);
+    config["agents"]["role_groups"]["e2e"]["roles"]["deterministic-main"]["tools"] =
+        json!(["message", "session_connect", "exec"]);
+    std::fs::write(config_path, serde_json::to_vec(&config)?)?;
+    seed(
+        &a,
+        SESSION_A,
+        MAIN_A,
+        &[WORKER_A],
+        legacy_outbound(OTHER_B, OUTBOUND)?,
+    )?;
+    seed(&b, SESSION_B, MAIN_B, &[], legacy_inbound()?)?;
+    let mut first = launch(&a, a.runtime_dir(), SESSION_A)?;
+    let mut second = launch(&b, a.runtime_dir(), SESSION_B)?;
+    drive(&mut first, MAIN_A, "nested")?;
+    drive(&mut first, MAIN_A, "offer")?;
+    drive(&mut second, MAIN_B, "accept")?;
+    drive(&mut first, MAIN_A, "connected")?;
+    first.stop()?;
+    second.stop()?;
+    a.assert_consumed()?;
+    b.assert_consumed()?;
+    let a = snapshot(&a, SESSION_A)?;
+    let b = snapshot(&b, SESSION_B)?;
+    for (snap, to, body, outer) in [
+        (&a, WORKER_A, "nested text", "nested"),
+        (
+            &a,
+            WORKER_A,
+            "<tau-blob:0123456789abcdef01234567>",
+            "nested",
+        ),
+        (&b, MAIN_B, "nested direct", "nested"),
+        (&b, MAIN_B, "nested connected", "connected"),
+    ] {
+        assert_receipts(snap, body, MAIN_A, to, None)?;
+        let result = tool_result(&a, MAIN_A, outer)?
+            .as_text()
+            .ok_or("missing Python output")?;
+        assert!(
+            result.contains(receives(snap, body)[0].message_id.as_str()),
+            "{result}"
+        );
+    }
+    Ok(())
+}

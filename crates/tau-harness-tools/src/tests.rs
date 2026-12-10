@@ -4,7 +4,7 @@ use std::time::Duration;
 use super::*;
 
 #[test]
-fn agent_message_references_require_explicit_disclosure_and_preserve_order() {
+fn agent_message_attachments_disclose_ordered_references() {
     use serde_json::json;
     let send = |args| {
         let args = tau_proto::json_to_cbor(&args);
@@ -42,7 +42,10 @@ fn agent_message_references_require_explicit_disclosure_and_preserve_order() {
         .as_object_mut()
         .expect("test arguments are an object")
         .remove("attachment_mode");
-    assert!(send(missing_mode).is_err());
+    assert_eq!(
+        send(missing_mode).expect("agent attachments default to references"),
+        format!("inspect\n<tau-blob:{key}>\n<tau-blob:aaaaaaaaaaaaaaaaaaaaaaaa>")
+    );
     assert_eq!(
         send(json!({"recipient_id":"worker","message":" legacy ","attachments":[]}))
             .expect("ordinary text"),
@@ -1016,6 +1019,7 @@ fn message_recipient_parser_recognizes_local_and_current_session_agents() {
         Ok(MessageRecipientAddress::LocalAgent(agent)) if agent.as_str() == "agent_a"
     ));
     for address in [
+        "@agent_b",
         "session-a/agent_b",
         "session-a/@agent_b",
         "&session-a/agent_b",
@@ -1102,7 +1106,7 @@ fn message_recipient_parser_validates_external_address_grammar() {
             }
         }
     }
-    for address in ["&", "&&session-b", "&bad session", "@agent_b"] {
+    for address in ["&", "&&session-b", "&bad session", "@@agent_b"] {
         assert!(
             parse_message_recipient(address, &current).is_err(),
             "{address}"

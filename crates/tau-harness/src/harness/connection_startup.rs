@@ -687,11 +687,7 @@ impl Harness {
                     .get(&command.auth_message_id)
                     .is_some_and(|auth| auth.capability == command.auth_capability);
                 if command.session_generation != self.session_runtime.current_session_generation
-                    || self
-                        .tool_routing
-                        .tool_runtime
-                        .tool_agents
-                        .get(&command.call_id)
+                    || self.live_message_call_owner(&command.call_id)
                         != Some(&command.conversation_id)
                     || !self
                         .agent_runtime

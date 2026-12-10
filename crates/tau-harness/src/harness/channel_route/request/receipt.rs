@@ -158,7 +158,7 @@ impl Harness {
                 n.request.id
             ));
         }
-        if self.tool_routing.tool_runtime.tool_agents.get(&n.call.0) != Some(&n.caller) {
+        if self.live_message_call_owner(&n.call.0) != Some(&n.caller) {
             return;
         }
         let (call, name, ty) = n.call;

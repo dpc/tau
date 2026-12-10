@@ -11,6 +11,10 @@ categories.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+# Run scenarios requiring the bundled optional worker.
+codemode-integration-tests = []
+
 [lib]
 name = "tau_e2e_tests"
 

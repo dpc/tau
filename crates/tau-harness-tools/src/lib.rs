@@ -1963,7 +1963,7 @@ fn parse_message_recipient(
     raw: &str,
     current_session_id: &tau_proto::SessionId,
 ) -> Result<MessageRecipientAddress, String> {
-    if raw == "user" {
+    if matches!(raw, "user" | "@user") {
         return Err("unsupported message recipient: `user`".to_owned());
     }
     let address = raw.strip_prefix('&').unwrap_or(raw);
@@ -1980,7 +1980,7 @@ fn parse_message_recipient(
                 }
             });
         }
-        return tau_proto::AgentId::parse(raw)
+        return tau_proto::AgentId::parse_reference(raw)
             .map(MessageRecipientAddress::LocalAgent)
             .map_err(|err| format!("invalid message recipient agent id `{raw}`: {err}"));
     }
@@ -2264,13 +2264,13 @@ fn agent_start_tool_spec() -> ToolSpec {
 }
 
 fn message_tool_spec() -> ToolSpec {
-    ToolSpec { exec_signature: None, cancellable: false, provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send to a local agent or peer session. From main, use `&<session-id>` to contact an unconnected peer's main directly. Each connected session chooses its local recipient; an exact address only narrows that choice. Use a local agent id, `&<session-id>`, `&<session-id>/@<agent-id>`, or `<session-id>/<agent-id>` as `recipient_id`. In exact session/agent addresses, `&` and `@` are independently optional. A received CLI message may instead provide a local `!cli-...` address: use it exactly once, only for the final response, never progress.".to_owned()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({
+    ToolSpec { exec_signature: Some("(*, recipient_id: str, message: str = ..., attachments: list[{blob: str}] = ..., attachment_mode: 'reference' = ..., delivery_delay: dict | None = ...) -> dict; agent and session recipients only".into()), cancellable: false, provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send a message. Use `@<agent-id>` in this session, `&<session-id>` for another session, `&<session-id>/@<agent-id>` for an exact peer, or a recipient identifier supplied by another protocol.".into()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({
         "type":"object",
         "properties":{
-            "recipient_id":{"type":"string","description":"Recipient local agent id, another session as `&session`, or an agent in another session as `&session/@agent` or `session/agent`; in exact session/agent addresses, `&` and `@` are independently optional. Native messages accept an authorized exact resource locator or a requestable locator such as slack/#infra/builds. Prefix a locator with !route: when it also spells a peer address. Also accepts an explicitly provided local one-shot CLI reply address."},
+            "recipient_id":{"type":"string","description":"Use an agent address or protocol destination. Prefix an ambiguous resource locator with `!route:`. Use a supplied one-shot CLI address only for the final response."},
             "message":{"type":"string","description":"Supply nonblank text or at least one attachment."},
-            "attachments":{"type":"array","maxItems":10,"description":"Agent destinations accept blob references only. A native resource supports only its advertised modes and metadata.","items":{"type":"object","properties":{"blob":{"type":"string","pattern":tau_proto::BLOB_ARGUMENT_PATTERN},"filename":{"type":"string","maxLength":255},"content_type":{"type":"string","maxLength":255}},"required":["blob"],"additionalProperties":false}},
-            "attachment_mode":{"type":"string","enum":["reference","upload"],"description":"Required for nonempty attachments. Reference discloses keys; upload sends original bytes."},
+            "attachments":{"type":"array","maxItems":10,"description":"For agents, supply objects with only a `blob` key (a Tau blob ID or tau-blob: reference). Other destinations advertise supported metadata.","items":{"type":"object","properties":{"blob":{"type":"string","pattern":tau_proto::BLOB_ARGUMENT_PATTERN},"filename":{"type":"string","maxLength":255},"content_type":{"type":"string","maxLength":255}},"required":["blob"],"additionalProperties":false}},
+            "attachment_mode":{"type":"string","enum":["reference","upload"],"description":"Agent attachments default to reference. For a native destination, select an advertised mode explicitly."},
             "options":{"type":"object","description":"Only options advertised for this native destination."},
             "delivery_delay":{
                 "type":["object","null"],

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::codemode::{Admission, Intent};
+use crate::message_tool_display::MESSAGE_TOOL_NAME;
 
 /// Private origin for one independently intercepted nested publication.
 pub(super) enum ExecPublication {
@@ -18,8 +19,10 @@ pub(super) enum ExecPublication {
 pub(crate) struct Target {
     /// Declaration captured for the calling snippet's provider prompt.
     spec: tau_proto::ToolSpec,
-    /// Exact surviving extension route.
+    /// Exact registered backing, including the harness for internal messages.
     pub(crate) connection: ConnectionId,
+    /// Whether the registered backing is the built-in agent message handler.
+    internal_message: bool,
     /// Hidden provider restrictions frozen with that declaration.
     policy: tau_proto::ToolInvocationPolicy,
     /// Shell tools expose bounded source updates and an aggregate result.
@@ -34,6 +37,25 @@ impl Target {
 }
 
 impl Harness {
+    /// Peer continuations can outlive dispatch. Only model calls and an actual
+    /// admitted internal message may use the sender's agent authority here.
+    /// Once started, the child can settle even if its Python worker exits.
+    pub(super) fn live_message_call_owner(&self, call: &ToolCallId) -> Option<&AgentId> {
+        let runtime = &self.tool_routing.tool_runtime;
+        runtime.tool_agents.get(call).or_else(|| {
+            if !runtime.exec_inner_calls.contains(call)
+                || runtime.peer_tool_requests.contains(call)
+                || runtime
+                    .pending_tools
+                    .get(call)
+                    .is_none_or(|p| p.internal_name.as_str() != MESSAGE_TOOL_NAME)
+            {
+                return None;
+            }
+            runtime.peer_internal_tool_agents.get(call)
+        })
+    }
+
     pub(crate) fn enqueue_exec_request(&mut self, request: ToolRequest, intent: Arc<Intent>) {
         self.enqueue_exec_publication(
             Event::ToolRequest(request),
@@ -62,13 +84,21 @@ impl Harness {
                 .tool_routing
                 .registry
                 .resolve_provider(expected.tool_name.as_str())
-                .is_some_and(|p| &p.connection_id == connection)
-            && self
-                .tool_routing
-                .tool_runtime
-                .pending_tool_providers
-                .get(&expected.call_id)
-                == Some(connection)
+                .is_some_and(|p| {
+                    &p.connection_id == connection
+                        && match p.kind {
+                            tau_core::ToolProviderKind::Internal => {
+                                expected.tool_name.as_str() == MESSAGE_TOOL_NAME
+                            }
+                            tau_core::ToolProviderKind::Extension => {
+                                self.tool_routing
+                                    .tool_runtime
+                                    .pending_tool_providers
+                                    .get(&expected.call_id)
+                                    == Some(connection)
+                            }
+                        }
+                })
             && self
                 .tool_routing
                 .tool_runtime
@@ -169,6 +199,7 @@ impl Harness {
         Ok(Target {
             spec: spec.clone(),
             connection: provider.connection_id.clone(),
+            internal_message: provider.kind == tau_core::ToolProviderKind::Internal,
             policy,
             shell,
         })
@@ -189,7 +220,8 @@ impl Harness {
                 "shell:exec:generic" | "shell:exec:shell_command"
             )
         });
-        (provider.kind == tau_core::ToolProviderKind::Extension
+        ((provider.kind == tau_core::ToolProviderKind::Extension
+            || spec.name.as_str() == MESSAGE_TOOL_NAME)
             && provider.tool == *spec
             && suffix.starts_with('(')
             && !suffix.contains(char::is_control)
@@ -213,6 +245,12 @@ impl Harness {
     ) -> Result<ToolRequest, &'static str> {
         let arguments = tau_proto::json_to_cbor(&args);
         validate_tool_arguments(&target.spec, &arguments).map_err(|_| "invalid tool arguments")?;
+        if target.internal_message
+            && tau_proto::cbor_text_field(&arguments, "recipient_id")
+                .is_some_and(|id| id.starts_with("!cli-") || Self::native_message_address(&id))
+        {
+            return Err("nested message accepts only agent or session recipients");
+        }
         Ok(ToolRequest {
             call_id: format!("exec-{:032x}", rand::random::<u128>()).into(),
             tool_name: visible.clone(),
@@ -256,7 +294,12 @@ impl Harness {
             .registry
             .route_tool_request(inner)
             .map_err(|_| "exec tool unavailable")?;
-        if route.target != ToolRouteTarget::Extension(target.connection.clone()) {
+        let expected_route = if target.internal_message {
+            ToolRouteTarget::Internal
+        } else {
+            ToolRouteTarget::Extension(target.connection.clone())
+        };
+        if route.target != expected_route {
             return Err("tool route changed");
         }
         let session_full = self.tool_routing.tool_runtime.exec_inner_calls.len()
@@ -290,12 +333,14 @@ impl Harness {
             .peer_internal_tool_agents
             .insert(request.call_id.clone(), intent.owner().clone());
         runtime.exec_inner_calls.insert(request.call_id.clone());
-        runtime.peer_tool_requests.insert(request.call_id.clone());
-        runtime
-            .pending_tool_providers
-            .insert(request.call_id.clone(), target.connection.clone());
+        if let ToolRouteTarget::Extension(connection) = route.target {
+            runtime.peer_tool_requests.insert(request.call_id.clone());
+            runtime
+                .pending_tool_providers
+                .insert(request.call_id.clone(), connection.clone());
+            self.ensure_tool_started_subscription(&connection);
+        }
         self.bump_tools_started_for(intent.owner());
-        self.ensure_tool_started_subscription(&target.connection);
         self.enqueue_exec_publication(
             Event::ToolStarted(route.invoke.clone()),
             ExecPublication::Start {

@@ -168,10 +168,10 @@ verify retained inputs. Ordinary message reporting is unchanged.
 
 ## Sending and invoking native operations
 
-For a local agent or peer, pass `attachments: [{"blob": "KEY"}]` and
-`attachment_mode: "reference"` to `message`. Before delivery or review,
-`message` adds the ordered blob references to the immutable body without
-granting the recipient access to the store. CLI final replies accept text only.
+To attach a blob reference when messaging a local agent or peer, pass
+`attachments: [{"blob": "KEY"}]`. Before delivery or review, `message` adds the
+blob references in order to the immutable message body without granting the
+recipient access to the blob store. CLI final replies accept text only.
 
 To send a new one-way message to the sender resource, pass the incoming
 message's `source` as `message.recipient_id`. To inspect or invoke the

@@ -2841,11 +2841,7 @@ impl Harness {
                     };
                     attempt.release.is_none()
                         && attempt.generation == self.session_runtime.current_session_generation
-                        && self
-                            .tool_routing
-                            .tool_runtime
-                            .tool_agents
-                            .get(&attempt.call)
+                        && self.live_message_call_owner(&attempt.call)
                             == Some(&attempt.conversation)
                         && direct.pin == *pin
                         && if pin.worker.is_some() {
@@ -2901,11 +2897,7 @@ impl Harness {
                 .is_some_and(|attempt| {
                     matches!(&attempt.selection, super::Submission::Connected(p) if p == &pin)
                         && attempt.generation == self.session_runtime.current_session_generation
-                        && self
-                            .tool_routing
-                            .tool_runtime
-                            .tool_agents
-                            .get(&attempt.call)
+                        && self.live_message_call_owner(&attempt.call)
                             == Some(&attempt.conversation)
                         && attempt.release.as_ref().is_none_or(|source| {
                             self.review_continuation_is_live(source)

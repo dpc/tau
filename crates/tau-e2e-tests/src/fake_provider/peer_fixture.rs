@@ -39,7 +39,7 @@ pub(super) fn validate(
         } => {
             !user_text.is_empty()
                 && user_text.len() <= 128
-                && matches!(tool.as_str(), "session_connect" | "route" | "message")
+                && (matches!(tool.as_str(), "session_connect" | "route" | "message") || tool == "exec" && [crate::scenario::EXEC_AGENT_MESSAGES, crate::scenario::EXEC_CONNECTED_MESSAGE].iter().any(|code| arguments == &serde_json::json!({"code":code})))
                 && arguments.is_object()
                 && arguments.to_string().len() <= 1024
                 && (!pull_only || tool == "message" && arguments.get("delivery_delay").is_none())

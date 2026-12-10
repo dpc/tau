@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde::de::Error as _;
 use tau_proto::{BlobReference, CborValue};
 
 /// The exact text and delivery advice passed to existing agent-message paths.
@@ -23,7 +24,7 @@ struct Input {
     recipient_id: String,
     #[serde(default)]
     message: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "agent_attachments")]
     attachments: Vec<Attachment>,
     attachment_mode: Option<AttachmentMode>,
     #[serde(default, rename = "options")]
@@ -35,6 +36,16 @@ struct Input {
 #[serde(deny_unknown_fields)]
 struct Attachment {
     blob: BlobReference,
+}
+
+fn agent_attachments<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Vec<Attachment>, D::Error> {
+    Vec::deserialize(input).map_err(|error| {
+        D::Error::custom(format!(
+            "agent attachments take only {{blob: <Tau blob ID>}}: {error}"
+        ))
+    })
 }
 
 #[derive(Deserialize)]
@@ -66,13 +77,10 @@ pub fn parse_message_args(arguments: &CborValue) -> Result<MessageArgs, String> 
         (false, _) if input.recipient_id.starts_with("!cli-") => {
             return Err("CLI replies do not support attachments".into());
         }
-        (false, None) => {
-            return Err("nonempty attachments require explicit `attachment_mode`".into());
-        }
         (false, Some(AttachmentMode::Upload)) => {
             return Err("agent messages support reference attachments only".into());
         }
-        (false, Some(AttachmentMode::Reference)) => {
+        (false, None | Some(AttachmentMode::Reference)) => {
             if input.attachments.len() > 10 {
                 return Err("at most 10 attachments per message".into());
             }

@@ -2285,7 +2285,7 @@ impl Harness {
         let completion_live = match &pending.completion {
             PendingPeerReceiveCompletion::PeerRouteControl(c) => c.live(self),
             PendingPeerReceiveCompletion::RouteRequest(n) => {
-                self.tool_routing.tool_runtime.tool_agents.get(&n.call.0) == Some(&n.caller)
+                self.live_message_call_owner(&n.call.0) == Some(&n.caller)
                     && n.parties
                         .iter()
                         .all(|p| self.peer_member(&p.0.agent).as_ref() == Some(p))
@@ -2334,8 +2334,7 @@ impl Harness {
                     .agents
                     .contains_key(conversation_id)
                     && outbound_pin.as_deref().is_none_or(|pin| {
-                        self.tool_routing.tool_runtime.tool_agents.get(call_id)
-                            == Some(conversation_id)
+                        self.live_message_call_owner(call_id) == Some(conversation_id)
                             && self
                                 .peer_sender(
                                     conversation_id,

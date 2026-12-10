@@ -288,12 +288,7 @@ impl Harness {
             return;
         };
         if s.call.session_generation != self.session_runtime.current_session_generation
-            || self
-                .tool_routing
-                .tool_runtime
-                .tool_agents
-                .get(&s.call.call_id)
-                != Some(&s.call.conversation_id)
+            || self.live_message_call_owner(&s.call.call_id) != Some(&s.call.conversation_id)
         {
             return;
         }
