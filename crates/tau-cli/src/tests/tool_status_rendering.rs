@@ -5,10 +5,10 @@ use tau_cli_term::RendererDeliveryId;
 use super::super::event_renderer::{ToolTimerNotifier, UiIoStats, unix_time_millis};
 use super::*;
 
-/// Child rows use ordinary concurrent call lifecycles without being announced
-/// as model tool calls. Their identity survives progress and completion.
+/// Codemode rows share the ordinary tool alignment and stay independent across
+/// exec calls, with a distinct name color.
 #[test]
-fn nested_tool_rows_remain_distinct_through_progress_and_completion() {
+fn nested_tool_rows_stay_flat_and_outlive_their_parent() {
     let (_term, handle, vt) = setup(100, 24);
     let mut renderer = EventRenderer::new(
         handle.clone(),
@@ -26,9 +26,18 @@ fn nested_tool_rows_remain_distinct_through_progress_and_completion() {
     }
     renderer.handle(&initial_tool_progress("one", "reader", "first path", ""));
     sync(&handle);
-    assert!(vt.screen_contains(100, "↳ reader first path"));
-    assert!(vt.screen_contains(100, "↳ checker"));
-    assert!(!vt.screen_contains(100, "↳ exec"));
+    assert!(vt.screen_contains(100, "reader first path"));
+    assert_rendered_ansi_foreground(&vt, 100, "reader", 14);
+    assert_rendered_ansi_foreground(&vt, 100, "checker", 14);
+    assert_rendered_ansi_foreground(&vt, 100, "exec", 15);
+    let rows = vt.screen_text(100);
+    let column = |name| {
+        rows.iter()
+            .find_map(|row| row.find(name))
+            .unwrap_or_else(|| panic!("missing tool row for {name}: {rows:?}"))
+    };
+    assert_eq!(column("reader"), column("exec"));
+    assert_eq!(column("checker"), column("exec"));
 
     renderer.handle(&Event::ToolCancelled(ToolCancelled {
         output: None,
@@ -46,30 +55,34 @@ fn nested_tool_rows_remain_distinct_through_progress_and_completion() {
         "",
     ));
     sync(&handle);
-    assert!(vt.screen_contains(100, "↳ reader"));
+    assert_rendered_ansi_foreground(&vt, 100, "reader", 14);
     assert!(!vt.screen_contains(100, "first path"));
-    assert!(vt.screen_contains(100, "↳ checker still running"));
+    assert!(vt.screen_contains(100, "checker still running"));
 
-    let result = |id: &str, name: &str, kind| {
+    let result = |id: &str, name: &str| {
         Event::ToolResultDisplay(tau_proto::ToolResultDisplay {
             call_id: id.into(),
             tool_name: tau_proto::ToolName::new(name),
             tool_type: tau_proto::ToolType::Function,
-            kind,
+            kind: tau_proto::ToolResultKind::Final,
             display: None,
             originator: tau_proto::PromptOriginator::User,
         })
     };
-    use tau_proto::ToolResultKind::{BackgroundPlaceholder, Final};
-    renderer.handle(&result("two", "checker", BackgroundPlaceholder));
-    renderer.handle(&result("parent", "exec", Final));
+    renderer.handle(&result("parent", "exec"));
     sync(&handle);
-    assert!(vt.screen_contains(100, "↳ checker still running"));
+    assert!(vt.screen_contains(100, "checker still running"));
     let active = renderer.agent_in_progress_state();
     assert!(active.load(std::sync::atomic::Ordering::Relaxed));
-    renderer.handle(&result("two", "checker", Final));
+    renderer.handle(&tool_started("next-exec", "exec", CborValue::Null));
+    sync(&handle);
+    assert!(vt.screen_contains(100, "checker still running"));
+    renderer.handle(&result("two", "checker"));
     sync(&handle);
     assert!(!vt.screen_contains(100, "still running"));
+    assert_rendered_ansi_foreground(&vt, 100, "checker", 14);
+    assert!(active.load(std::sync::atomic::Ordering::Relaxed));
+    renderer.handle(&result("next-exec", "exec"));
     assert!(!active.load(std::sync::atomic::Ordering::Relaxed));
 }
 

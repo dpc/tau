@@ -500,10 +500,9 @@ pub(crate) struct ToolCallDisplay {
 }
 
 impl ToolCallDisplay {
-    /// Distinguish a nested invocation even on monochrome terminals.
+    /// Give a nested invocation a distinct name color on an ordinary tool row.
     pub(crate) fn mark_nested(&mut self, nested: bool) {
         if nested {
-            self.tool_name.insert_str(0, "↳ ");
             self.tool_name_style = Some(tau_themes::names::NESTED_TOOL_NAME);
         }
     }

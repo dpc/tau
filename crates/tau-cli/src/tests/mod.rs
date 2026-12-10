@@ -86,6 +86,8 @@ pub(crate) fn cli_test_theme() -> tau_themes::Theme {
         r##"
         {
             styles: {
+                "tool.name": { fg: "white" },
+                "tool.nested_name": { fg: "cyan" },
                 "tool.mode": { fg: "yellow" },
                 "watching.name": { fg: "dark_yellow" },
                 "tool.status.success": { fg: "green" },
