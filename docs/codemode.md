@@ -38,9 +38,13 @@ Call an enabled extension tool with `tools.lookup(query='item')`, or bind an ali
 
 For a direct call, the harness checks the snippet's permissions once, at the call. If you bind a tool, the harness checks permissions at binding and at each call. This initial version supports ordinary extension function tools with structured progress and a final JSON-compatible value. It does not support harness-internal tools (including `exec`), custom tools, provider-native tools, image results or ordered text streams. External-message registration and forwarding are not yet available.
 
-You can call `shell` or `shell_command` from Codemode if the tool is authorized. Codemode uses buffered output: `stream` defaults to `False`, and Codemode rejects `True`. Native shell calls keep their own streaming default. Keep calling `select` through any progress updates until you get the final result. For a shell call, `result` contains the complete shell record: `body` holds labeled stdout and stderr, `shell_process_facts` gives the termination reason and exit code or signal, and `output_retention` describes truncation or saved output. A nonzero exit code describes how the process ended, not a failure to invoke the tool.
+In `exec`, call whichever shell tool you have access to: `shell` or `shell_command`. Set `stream=False` or omit `stream` to buffer stdout and stderr. `exec` rejects `stream=True`. Direct shell calls keep their own streaming default.
 
-The harness applies its usual invocation policy to each extension function call, and the function reports against its own exact route. For explicit tool output other than the shell record, `result` contains the producer's machine data if present, or its body text otherwise. The 64 KiB limit applies to the entire producer envelope in compact JSON, before projection. It applies even if `result` takes only a small machine-data field from the envelope. Ordinary results retain their JSON shape. Other events carry `update`, `error` (with optional `details`), or `cancelled`. The harness and authorized observers can see inner reports. Those reports produce no model tool responses or wait receipts.
+Read the buffered stdout and stderr (with labels) from `result["body"]`. In the same result, `shell_process_facts` gives the termination reason and exit code or signal, and `output_retention` describes truncation or saved output. A nonzero process exit code comes back in `result` too.
+
+The harness applies its usual invocation policy to each extension function call, and the function reports against its own exact route. For explicit tool output other than the shell record, `result` contains the producer's machine data if present, or its body text otherwise. The 64 KiB limit applies to the entire producer result envelope in compact JSON, before projection. It applies even if `result` takes only a small machine-data field from the envelope. Ordinary results retain their JSON shape. The harness and authorized observers can see inner reports. Those reports produce no model tool responses or wait receipts.
+
+`select` delivers tool messages and numeric progress as `update` events, regardless of what the UI displays. It skips display-only reports such as `in_progress`. If a report includes both display state and a message or numeric progress, the `update` still carries the message or progress. Keep selecting through updates until you receive `result`, `error` (with optional `details`), `cancelled`, or `None` (the handle is exhausted).
 
 Calling a tool returns a VM-local handle. Only `select` waits for progress: it consumes the oldest pending event among the listed handles, waits if there is no pending event and any selected source is still live, or returns `None` when all are drained. If you leave a handle out of `select`, the VM drops that source's unread events and any that arrive during the wait. The tool keeps running, and events can buffer again while Python computes.
 
@@ -49,3 +53,14 @@ When a snippet finishes, the VM keeps pending events if another snippet is alrea
 Cancel skips a queued snippet or raises `KeyboardInterrupt` at every `select` in the active snippet. Pure computation runs within its limits rather than stopping as soon as you cancel. A canceled snippet can run cleanup in `finally`.
 
 Limits are 4 VMs per agent, 16 per session, 8 queued snippets per VM, and 32 KiB per snippet. Each VM retains up to 16 sources, 128 event entries and 64 KiB of compact JSON event payloads including reserved overflow markers. The session permits at most 256 outstanding nested calls. Exceeding a source or VM admission limit fails that call. Event overflow drops only the offending source's pending output, provides one selectable `{"error":"event buffer overflow"}`, then exhausts the handle; the tool keeps running. The worker has a 32 MiB interpreter memory target, a 36 MiB hard allocator limit, 250 ms of interpreter execution time per feed, and a three-second watchdog covering active feed work outside checkpoints. A host wait does not consume this compute budget. Captured output and the rendered outcome are each limited to 16 KiB.
+
+## Tests
+
+Look for `codemode` when searching for the `exec` implementation and tests. For harness tests that exercise model calls through the real worker, see [`crates/tau-harness/src/harness/tests/dispatch/codemode.rs`](../crates/tau-harness/src/harness/tests/dispatch/codemode.rs). Build the debug worker before running the harness tests so they can find it beside their target profile:
+
+```sh
+cargo build -p dpc-tau-codemode-worker --features monty-worker
+cargo nextest run -p dpc-tau-harness --features codemode-integration-tests -E 'test(/::codemode::/)'
+```
+
+For worker protocol and interpreter tests, see [`crates/tau-codemode-worker/tests/session.rs`](../crates/tau-codemode-worker/tests/session.rs) and [`crates/tau-codemode-worker/src/tests.rs`](../crates/tau-codemode-worker/src/tests.rs). Run both with `cargo nextest run -p dpc-tau-codemode-worker --features monty-worker`.

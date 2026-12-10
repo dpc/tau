@@ -386,6 +386,41 @@ version-specific tools rather than silently skipping their checks.
 
 Create a scratch directory in `/tmp` for your experiments and always avoid dangerous or disruptive actions during testing.
 
+#### Restricted Python (`exec`)
+
+Call `exec` directly with the snippet below to check buffered shell output.
+Use `tools.shell` instead if that's the shell tool you have access to.
+
+```python
+h = tools.shell_command(command="echo first; sleep 1; echo second >&2; exit 7", stream=False)
+pair = select([h])
+assert pair is not None
+_, event = pair
+assert "result" in event, event
+print(event["result"]["body"])
+print(event["result"]["shell_process_facts"])
+assert select([h]) is None
+```
+
+`stream=False` buffers stdout and stderr. This command reports no message or
+numeric progress, so the first event should be `result`.
+For other tools, `select` delivers messages and numeric progress as `update`
+events regardless of what the UI displays. It skips display-only reports such as
+`in_progress` and delivers any message or numeric progress that accompanies
+display state. Keep selecting through updates until you reach a terminal event.
+Look for `out first` and `err second` in the result body, along with termination
+reason `exit` and exit code `7` in the process facts. Omit `stream` to check that
+you get the same behavior by default, then pass `stream=True` to check that
+`exec` rejects it. Direct shell calls outside `exec` have their own default.
+
+Search for **codemode** in test paths and feature flags. See
+[Restricted Python tool: Tests](../../../docs/codemode.md#tests) for the harness
+and worker commands. To check buffered shell output and process status, run
+the harness test
+`nested_shell_aliases_return_buffered_output_and_process_status`. To check
+semantic progress separately from UI display, run
+`nested_select_delivers_semantic_progress_without_ui_display`.
+
 #### Model-visible parallel-call probe
 
 Test parallel tool calling through the actual provider and harness, rather than

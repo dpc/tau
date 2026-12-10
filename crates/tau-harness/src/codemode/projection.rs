@@ -5,7 +5,10 @@ use std::io::{self, Write};
 
 use serde::Serialize;
 use serde_json::{Value, json};
-use tau_proto::{CborValue, Event, ToolCallId, ToolOutput, ToolResultKind};
+use tau_proto::{
+    CborValue, Event, ProgressUpdate, ToolCallId, ToolName, ToolOutput, ToolProgress,
+    ToolResultKind,
+};
 
 use super::Runtime;
 
@@ -46,12 +49,43 @@ fn machine(value: &CborValue, buffered_shell: bool) -> Option<Value> {
 
 fn source(event: &Event) -> Option<(&ToolCallId, bool)> {
     match event {
-        Event::ToolProgress(p) => Some((&p.call_id, false)),
+        // Display-only reports must not wake a select or occupy its event
+        // buffer.
+        Event::ToolProgress(p) if selected_progress(p).is_some() => Some((&p.call_id, false)),
         Event::ProviderToolResult(r) if r.kind == ToolResultKind::Final => Some((&r.call_id, true)),
         Event::ProviderToolError(e) => Some((&e.call_id, true)),
         Event::ToolCancelled(c) => Some((&c.call_id, true)),
         _ => None,
     }
+}
+
+/// Borrow only the machine fields, so UI data never counts toward the VM
+/// budget.
+#[derive(Serialize)]
+struct SelectedProgress<'a> {
+    call_id: &'a ToolCallId,
+    tool_name: &'a ToolName,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<&'a ProgressUpdate>,
+}
+
+fn selected_progress(p: &ToolProgress) -> Option<SelectedProgress<'_>> {
+    let message = p.message.as_deref().filter(|message| !message.is_empty());
+    let progress = p
+        .progress
+        .as_ref()
+        .filter(|progress| progress.current.is_some() || progress.total.is_some());
+    if message.is_none() && progress.is_none() {
+        return None;
+    }
+    Some(SelectedProgress {
+        call_id: &p.call_id,
+        tool_name: &p.tool_name,
+        message,
+        progress,
+    })
 }
 
 fn project(event: &Event, buffered_shell: bool) -> Option<Value> {
@@ -61,7 +95,7 @@ fn project(event: &Event, buffered_shell: bool) -> Option<Value> {
             json!({"error":bounded(&e.message)?,"details": e.details.as_ref().map(|v| machine(v, buffered_shell)).unwrap_or(Some(Value::Null))?})
         }
         Event::ToolCancelled(_) => json!({"cancelled":true}),
-        Event::ToolProgress(p) => json!({"update":bounded(p)?}),
+        Event::ToolProgress(p) => json!({"update": bounded(&selected_progress(p)?)?}),
         _ => return None,
     })
 }

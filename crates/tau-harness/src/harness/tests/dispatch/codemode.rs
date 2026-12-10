@@ -106,11 +106,10 @@ fn nested_shell_aliases_return_buffered_output_and_process_status() {
     let prompt = start_exec_prompt(&mut h, true);
     let code = r#"
 def finish(handle):
-    while True:
-        _, event = select([handle])
-        if 'result' in event:
-            return event['result']
-        assert 'update' in event, event
+    _, event = select([handle])
+    assert 'result' in event, event
+    assert select([handle]) is None
+    return event['result']
 shell = import_tool('functions', 'shell_command')
 first = finish(shell(command='echo hello; exit 7'))
 second = finish(tools.shell(command='echo world >&2', stream=False))
@@ -130,6 +129,10 @@ first['body'].strip() + '; ' + second['body'].strip()
 
 fn assert_snippet(h: &mut Harness, prompt: &AgentPromptCreated, code: &str, expected: &str) {
     batch(h, prompt, &[("outer", "main", code)]);
+    assert_snippet_result(h, expected);
+}
+
+fn assert_snippet_result(h: &mut Harness, expected: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !event_log_contains_any_source(h, |e| match e {
         Event::ProviderToolResult(r) if r.call_id.as_str() == "outer" => {
@@ -246,6 +249,106 @@ fn callback(h: &mut Harness) {
             }
         }
     }
+}
+
+#[test]
+fn nested_select_delivers_semantic_progress_without_ui_display() {
+    let td = TempDir::new().expect("test directory");
+    let (mut h, prompt) = setup(td.path(), true);
+    let code = r#"
+h = tools.structured()
+_, first = select([h])
+assert first['update']['message'] == 'indexing', first
+assert 'display' not in first['update'], first
+assert 'progress' not in first['update'], first
+_, second = select([h])
+assert second['update']['progress'] == {'current': 2, 'total': 3}, second
+assert 'display' not in second['update'], second
+assert select([h])[1] == {'result': 'finished'}
+assert select([h]) is None
+'selected progress and terminal'
+"#;
+    batch(&mut h, &prompt, &[("outer", "main", code)]);
+    callback(&mut h); // Call the structured tool.
+    callback(&mut h); // Park the worker in select.
+    let call_id = event_log_events(&h)
+        .into_iter()
+        .find_map(|event| match event {
+            Event::ToolStarted(started) if started.tool_name.as_str() == "structured" => {
+                Some(started.call_id)
+            }
+            _ => None,
+        })
+        .expect("inner call");
+    let owner = crate::test_connection_id("nested-owner");
+    let empty_progress = tau_proto::ProgressUpdate {
+        current: None,
+        total: None,
+    };
+    // UI-only bytes must not count toward the VM's 64 KiB projection budget.
+    let large_display = "with progress ".repeat(5_000);
+    for (label, message, progress) in [
+        (
+            "display only before",
+            Some(""),
+            Some(empty_progress.clone()),
+        ),
+        ("with message", Some("indexing"), Some(empty_progress)),
+        (
+            large_display.as_str(),
+            None,
+            Some(tau_proto::ProgressUpdate {
+                current: Some(2),
+                total: Some(3),
+            }),
+        ),
+        ("display only after", None, None),
+    ] {
+        h.handle_extension_event_inner(
+            &owner,
+            Event::ToolProgressReported(tau_proto::ToolProgress {
+                call_id: call_id.clone(),
+                tool_name: ToolName::new("structured"),
+                message: message.map(str::to_owned),
+                progress,
+                display: Some(tau_proto::ToolUseState {
+                    args: label.to_owned(),
+                    status: tau_proto::ToolUseStatus::InProgress,
+                    ..Default::default()
+                }),
+            }),
+        )
+        .expect("report progress");
+    }
+    h.handle_extension_event_inner(
+        &owner,
+        Event::ToolResultReported(final_tool_result(
+            call_id.as_str(),
+            "structured",
+            "finished",
+        )),
+    )
+    .expect("report result");
+    assert_snippet_result(&mut h, "selected progress and terminal");
+    let displays = event_log_events(&h)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::ToolProgress(progress) if progress.call_id == call_id => {
+                progress.display.map(|display| display.args)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        displays,
+        [
+            "display only before",
+            "with message",
+            large_display.as_str(),
+            "display only after"
+        ]
+    );
+    h.shutdown().expect("shutdown");
 }
 
 #[test]

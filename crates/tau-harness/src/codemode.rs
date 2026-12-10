@@ -375,7 +375,8 @@ impl InternalToolHandler for Handler {
                 "Call an enabled extension function as tools.name(keyword=value) to get a handle. ",
                 "Bind an alias with alias = tools.name, or use import_tool('functions', name) for a string name (including names starting with _). ",
                 "select([h]) waits for (handle, event) or returns None if exhausted. Events carry result, update, error, or cancelled. ",
-                "Shell calls use stream=False; the result contains body and shell_process_facts. ",
+                "Updates contain tool messages or progress counters, not UI display state. Shell calls default to stream=False and reject True. ",
+                "Keep selecting through updates until result, error, cancelled, or exhaustion. Shell results contain body and shell_process_facts. ",
                 "Unselected output is discarded during a wait, and unread output when the VM goes idle. Print or return only what you need."
             ).into()),
             tool_type: ToolType::Function,
