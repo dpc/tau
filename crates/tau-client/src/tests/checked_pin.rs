@@ -304,13 +304,6 @@ fn checked_pin_preflight_refusals_emit_nothing() {
         client.try_accept_pinned(request, version),
         Err(ClientError::Overloaded)
     ));
-    let mut request = pin("reply");
-    request.request.report.reply_handle = Some(ObservationId::from_bytes([3; 16]));
-    assert!(
-        client
-            .try_accept_pinned(request, Some(tau_proto::ProtocolVersion::new(29, 13)))
-            .is_err()
-    );
     let mut request = pin("selection");
     request.reconciliation = Some(ReconciliationPin::Selected {
         selection: ObservationId::from_bytes([4; 16]),
@@ -348,7 +341,6 @@ fn requestable_offer_refuses_old_configure_before_writing() {
             ordinary: "main".parse().expect("valid fixture"),
         },
         key: ObservationId::random(),
-        reply: None,
         requestable: true,
         actions: vec![RouteAction {
             name: "message".into(),

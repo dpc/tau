@@ -8,6 +8,14 @@ extension-visible event behavior.
 
 ## Revision scope
 
+In protocol 29.29, native sends and named actions use the exact locator
+of a live resource, including private offers for actors who already have
+authority. A bridge can check the live Configure revision before using a
+sender resource for a send or action. Peers on different revisions can still
+use ordinary offers and delivery. New harnesses reject legacy offers that
+carry per-occurrence ownership rather than widening them. On replay, the
+harness ignores historical delivery handles.
+
 Protocol 29.28 adds the optional `exec_signature` field to tool registrations
 and the optional `model_visible_name` display alias to `tool.started`. On a new
 harness, registrations without a signature remain available for direct calls

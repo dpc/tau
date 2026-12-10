@@ -6,6 +6,7 @@ fn packaged_proto_validates_tool_examples() {
         ToolExample, ToolName, ToolSpec, ToolType, json_to_cbor, validate_tool_examples,
     };
     let mut tool = ToolSpec {
+        exec_signature: None,
         name: ToolName::new("consumer"),
         model_visible_name: None,
         description: None,
@@ -79,7 +80,9 @@ fn packaged_sdk_round_trips_the_advertised_protocol_version() {
     let decoded: tau_proto::ProtocolVersion =
         tau_proto::decode_message_from_slice(&encoded).expect("protocol version should decode");
 
-    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 24));
+    assert_eq!(decoded, tau_proto::ProtocolVersion::new(29, 29));
+    assert!(decoded.supports_sender_resources());
+    assert!(!tau_proto::ProtocolVersion::new(29, 28).supports_sender_resources());
     assert!(decoded.supports_route_requests());
     assert!(!tau_proto::ProtocolVersion::new(29, 23).supports_route_requests());
     assert!(decoded.supports_connected_messages());
@@ -262,6 +265,7 @@ fn packaged_sdk_exposes_live_attention_requests() {
 fn packaged_sdk_exposes_cooperative_cancellation() {
     use tau_proto::*;
     let spec = ToolSpec {
+        exec_signature: None,
         name: ToolName::new("consumer"),
         cancellable: true,
         provider_scope: None,

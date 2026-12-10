@@ -16,6 +16,12 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
+    /// Whether an authorized actor may address an exact sender resource by
+    /// locator.
+    pub const fn supports_sender_resources(self) -> bool {
+        self.major == 29 && self.minor >= 29
+    }
+
     /// Whether the harness can decode a private WebSocket request difference.
     pub const fn supports_websocket_request_difference(self) -> bool {
         self.major == 29 && self.minor >= 26

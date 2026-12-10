@@ -1,6 +1,6 @@
 //! Identify a requestable exact resource without invoking its bridge. Live
 //! producer registration, the ordinary main's grant and worker policy all
-//! participate; an opaque address or locator alone proves nothing.
+//! participate; a locator alone proves nothing.
 use super::*;
 
 impl Harness {
@@ -39,7 +39,6 @@ impl Harness {
         let resource = &offer.destination.resource;
         if action.name != "message"
             || !offer.destination.requestable
-            || offer.destination.reply.is_some()
             || actor == &resource.ordinary
             || self.main_agent_id() != Some(&resource.ordinary)
             || !self.main_agent_is_eligible(&resource.ordinary)

@@ -15,7 +15,7 @@ pub(super) fn session_connect_spec() -> ToolSpec {
 pub(super) fn action_spec() -> ToolSpec {
     let mut spec = tool_spec();
     spec.name = ToolName::new("channel_action");
-    spec.description = Some("Describe a bridge source locator to obtain your authorized address and native operations. Use that address for a named control or read; send with message.".into());
+    spec.description = Some("Describe the operations you can perform on an exact bridge resource, or run a named control or read. Send to the same resource with message.".into());
     spec.parameters = Some(serde_json::json!({"type":"object", "properties":{
         "destination":{"type":"string"}, "operation":{"type":"string"}, "options":{"type":"object"}
     }, "required":["destination","operation"], "additionalProperties":false}));

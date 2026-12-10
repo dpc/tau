@@ -126,8 +126,7 @@ pub enum ChannelRouteOutcome {
         /// accepts.
         owner: super::ReconciledOwner,
     },
-    /// Newly minted, run-local address. Native scope and live authority still
-    /// apply.
+    /// Exact resource address and a run-local handle for its offer incarnation.
     Offered {
         /// Pass this exact address to `message` or `channel_action`.
         address: String,

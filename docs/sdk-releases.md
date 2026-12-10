@@ -1,5 +1,12 @@
 # Extension SDK releases
 
+Protocol 29.29 (proto/client 0.66.0, skills 0.23.0) addresses native sends
+and controls by exact sender resource. Check the live Configure revision
+with `supports_sender_resources()`. Include the admitted `source_locator`
+on delivery. Omit `reply_handle` and `OutboundDestination.reply` from Rust
+literals. Keep one live offer per locator and save its `Offered.handle` so
+you can retire it. See [channel routing](channel-routing.md#sending-and-invoking-native-operations).
+
 Protocol 29.28 adds `ToolSpec.exec_signature`. To expose an eligible extension
 function in `exec`, set this field to a one-line signature suffix such as
 `(*, path: str) -> {kind: str, blob: str}`. The harness supplies the effective

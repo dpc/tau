@@ -134,7 +134,6 @@ impl State {
                             resource: resource.clone(),
                             key: ObservationId::random(),
                             requestable,
-                            reply: None,
                             actions: vec![RouteAction {
                                 name: "message".into(),
                                 backing: ToolName::new(BACKING),

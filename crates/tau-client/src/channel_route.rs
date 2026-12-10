@@ -121,13 +121,6 @@ fn validate_pin(
             "native reconciliation requires protocol 29.15",
         ));
     }
-    if request.request.report.reply_handle.is_some()
-        && !configured_version.is_some_and(ProtocolVersion::supports_outbound_dispatch)
-    {
-        return Err(ClientError::handler(
-            "native reply addresses require protocol 29.14",
-        ));
-    }
     if !configured_version.is_some_and(ProtocolVersion::supports_channel_routes) {
         return Err(ClientError::handler(
             "pinned acceptance requires a negotiated capable harness",

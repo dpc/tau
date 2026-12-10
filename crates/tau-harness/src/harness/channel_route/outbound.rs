@@ -105,11 +105,7 @@ impl Harness {
             }
             (issuer, Some(generation))
         };
-        if d.reply
-            .as_ref()
-            .is_some_and(|r| r.actor != actor || r.assignment != assignment)
-            || !self.native_grant(source, &authority.member.agent, action)
-        {
+        if !self.native_grant(source, &authority.member.agent, action) {
             return None;
         }
         Some(Grant {
@@ -175,8 +171,7 @@ impl Harness {
         }
         if d.resource.locator.instance() != instance.as_str()
             || !arguments::valid_actions(&d.actions)
-            || (d.requestable
-                && (d.reply.is_some() || !d.actions.iter().any(|a| a.name == "message")))
+            || (d.requestable && !d.actions.iter().any(|a| a.name == "message"))
         {
             return Err("invalid native destination or action descriptors");
         }
@@ -189,8 +184,12 @@ impl Harness {
             .catalogs
             .entry(source.clone())
             .or_default();
-        if cat.outbound.len() >= 1024 || cat.outbound.values().any(|o| o.destination.key == d.key) {
-            return Err("duplicate native destination key or outbound catalog full");
+        if cat.outbound.len() >= 1024
+            || cat.outbound.values().any(|o| {
+                o.destination.key == d.key || o.destination.resource.locator == d.resource.locator
+            })
+        {
+            return Err("duplicate native destination or outbound catalog full");
         }
         let handle = ObservationId::random();
         cat.outbound.insert(
@@ -201,7 +200,7 @@ impl Harness {
             },
         );
         Ok(ChannelRouteOutcome::Offered {
-            address: format!("!bridge:{instance}/{handle}"),
+            address: d.resource.locator.message_address(),
             handle,
         })
     }

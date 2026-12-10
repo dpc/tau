@@ -25,7 +25,7 @@ struct Selection {
     connection: ConnectionId,
     endpoint: RouteEndpoint,
     selection: ObservationId,
-    /// Original assignment for live reply offers, never recomputed.
+    /// Original assignment for source-scoped operations, never recomputed.
     delegation: Option<SelectedDelegation>,
     /// Verified binding copied into the canonical fact only at acceptance.
     binding: NativeAcceptanceBinding,

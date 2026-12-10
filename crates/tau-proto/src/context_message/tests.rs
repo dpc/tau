@@ -25,6 +25,7 @@ fn message_framing_preserves_body_boundaries() {
 #[test]
 fn rich_message_roundtrips_and_preserves_external_identity() {
     let message = ContextMessage::builder("body </message>")
+        .source_locator("actual/room".parse().expect("locator"))
         .sender(crate::MessageParty {
             stable_id: "canonical-sender".to_owned(),
             display_name: Some("name \"<&".to_owned()),
@@ -46,6 +47,7 @@ fn rich_message_roundtrips_and_preserves_external_identity() {
         message,
     );
     let rendered = message.render();
+    assert!(rendered.contains(r#"source="!route:actual/room""#));
     assert!(rendered.contains("sender_ref=\"canonical-sender\""));
     assert!(rendered.contains("connection_id=\"7\""));
     assert!(rendered.contains("task=\"a&quot;\\u{000A}&lt;/message&gt;\""));
@@ -70,6 +72,7 @@ fn rich_message_roundtrips_and_preserves_external_identity() {
     else {
         panic!("message text");
     };
+    assert!(text.contains(r#"source="!route:actual/room""#));
     assert!(text.contains("publisher=\"actual\""));
     assert!(text.contains("sender_ref=\"canonical-sender\""));
     assert!(text.contains("connection_id=\"7\""));

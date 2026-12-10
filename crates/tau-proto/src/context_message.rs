@@ -36,8 +36,7 @@ impl ContextMessage {
         }
     }
 
-    /// Attach a descriptive source distinct from authenticated sender or native
-    /// reply target.
+    /// Attach the exact bridge resource independently of participant identity.
     #[must_use]
     pub fn source_locator(mut self, source: crate::channel_route::RouteLocator) -> Self {
         self.metadata_mut().source_locator = Some(source);

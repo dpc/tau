@@ -1013,6 +1013,30 @@ fn mention_projection(fact: &Event) -> String {
     text.clone()
 }
 
+/// Old reports can contain a per-occurrence handle. Replay projects only the
+/// recorded sender resource and never derives one from a handle or party ID.
+#[test]
+fn historical_delivery_only_projects_its_recorded_sender_resource() {
+    let [Event::MessageDelivered(fact), _] = mention_facts(None, "payload") else {
+        unreachable!()
+    };
+    let mut old = serde_json::to_value(fact).expect("old delivery");
+    old["reply_handle"] = serde_json::json!(crate::ObservationId::from_bytes([1; 16]));
+    for source in [None, Some("bridge-main/room")] {
+        old["source_locator"] = serde_json::json!(source);
+        let wire = encode_message_to_vec(&old).expect("historical wire");
+        let cold =
+            Event::MessageDelivered(crate::decode_message_from_slice(&wire).expect("old delivery"));
+        let text = mention_projection(&cold);
+        assert_eq!(
+            text.contains(r#" source="!route:bridge-main/room""#),
+            source.is_some()
+        );
+        assert!(!text.contains("reply.address"));
+        assert!(!text.contains("01010101010101010101010101010101"));
+    }
+}
+
 /// Old absence remains byte-identical while unknown, false, and true
 /// observations survive reports, publisher stamping, JSON, and journal CBOR
 /// independently.
@@ -1985,7 +2009,6 @@ fn telegram_and_xmpp_fit_delivered_schema() {
     for fact in [
         MessageDelivered {
             source_locator: None,
-            reply_handle: None,
             delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,
@@ -2017,7 +2040,6 @@ fn telegram_and_xmpp_fit_delivered_schema() {
         },
         MessageDelivered {
             source_locator: None,
-            reply_handle: None,
             delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,

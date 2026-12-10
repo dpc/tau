@@ -723,7 +723,16 @@ than replacing it with a transport prefix, subject only to the bounded exception
 below. Zulip preserves its inbound Markdown exactly, including a leading addressed
 bot mention. These mappings create no transport-specific wire fields.
 
-### Normal sends and reply addressing
+### Sender resources and native addressing
+
+In shared bridge dispatch, `source_locator` identifies the resource the
+bridge admitted. The delivered envelope's `source` gives that resource's
+native address, separate from the participant identity. Messages on the same
+resource share that address; use it to send a new one-way message. For each
+ordinary send, the harness resolves an exact live offer and checks current
+authority. Source references for messages and files keep their narrower
+access checks. Historical per-message handles neither supply a sender
+resource nor restore native offers.
 
 Older Slack, Discord, and Zulip bridge versions may still require live canonical
 ingress and same-agent reply ownership. Updating Tau alone does not update or

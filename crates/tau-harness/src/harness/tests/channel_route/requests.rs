@@ -65,7 +65,6 @@ fn requester_owns_fresh_native_send_after_main_decision() {
     let offer = OutboundDestination {
         resource,
         key,
-        reply: None,
         requestable: true,
         actions: vec![RouteAction {
             name: "message".into(),

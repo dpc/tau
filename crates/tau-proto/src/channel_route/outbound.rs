@@ -32,25 +32,12 @@ pub struct OutboundDestination {
     /// Opaque native lookup key, not authority. New incarnations get fresh
     /// keys.
     pub key: ObservationId,
-    /// Restrict a native reply to its original recipient and assignment
-    /// generation.
-    pub reply: Option<ReplyOwner>,
-    /// Let local workers address this proactive message offer by locator and
-    /// request its assignment. Private offers and native replies keep this
-    /// false.
+    /// Let a worker without a current grant request assignment of this exact
+    /// resource.
     #[serde(default)]
     pub requestable: bool,
     /// Only resource-scoped native actions belong here.
     pub actions: Vec<RouteAction>,
-}
-
-/// Immutable native reply ownership; copying the address cannot transfer it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ReplyOwner {
-    /// Agent selected at original delivery.
-    pub actor: RouteEndpoint,
-    /// Delegation at original delivery (or none for ordinary delivery).
-    pub assignment: Option<ObservationId>,
 }
 
 /// Explicit distinction between disclosing a store reference and uploading
@@ -130,6 +117,27 @@ pub enum OutboundReceipt {
     /// The bridge cannot establish whether the native operation completed.
     Unknown(String),
 }
+// A pre-29.29 offer can contain an actor-bound `reply` object. Ignoring it
+// would silently turn that restricted offer into an ordinary resource. Accept
+// old ordinary offers (missing or null). A restricted one has no supported
+// actions: the harness rejects its request without disconnecting the bridge.
+fn deserialize_offer<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Box<OutboundDestination>, D::Error> {
+    #[derive(Deserialize)]
+    struct Offered {
+        #[serde(default)]
+        reply: Option<serde::de::IgnoredAny>,
+        #[serde(flatten)]
+        resource: OutboundDestination,
+    }
+    let mut offer = Offered::deserialize(deserializer)?;
+    if offer.reply.is_some() {
+        offer.resource.actions.clear();
+    }
+    Ok(Box::new(offer.resource))
+}
+
 /// Additional private requests gated on the outbound protocol revision.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
@@ -137,6 +145,7 @@ pub enum OutboundRequest {
     /// Publish an ephemeral native address. The bridge revalidates the binding
     /// and all native grants on every use.
     Offer {
+        #[serde(deserialize_with = "deserialize_offer")]
         destination: Box<OutboundDestination>,
     },
     /// Retire exactly this address even if its printable alias has been reused.

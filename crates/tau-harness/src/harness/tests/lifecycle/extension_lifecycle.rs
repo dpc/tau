@@ -4055,7 +4055,6 @@ fn extension_message_report_produces_stamped_durable_fact() {
     .expect("subscribe");
     let report = tau_proto::MessageDelivered {
         source_locator: None,
-        reply_handle: None,
         delivery_delay: None,
         attributes: Default::default(),
         connection_id: None,
@@ -4207,7 +4206,6 @@ fn extension_message_report_requires_exact_authenticated_publisher_claim() {
     ] {
         let report = tau_proto::MessageDelivered {
             source_locator: None,
-            reply_handle: None,
             delivery_delay: None,
             attributes: Default::default(),
             connection_id: None,

@@ -86,7 +86,6 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         let destination = OutboundDestination {
             key: tau_proto::ObservationId::random(),
             resource,
-            reply: None,
             requestable,
             actions: vec![RouteAction {
                 name: "message".into(),
@@ -117,7 +116,12 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         offer(&mut h, topic.clone(), true).expect_err("older bridge cannot expose the locator"),
         "requestable native offers require protocol 29.23"
     );
-    offer(&mut h, topic.clone(), false).expect("legacy private offer");
+    offer(
+        &mut h,
+        resource(&main, &["legacy"], RouteLifetime::Stable),
+        false,
+    )
+    .expect("legacy ordinary offer");
     h.runtime_io
         .bus
         .set_protocol_version(&source, tau_proto::PROTOCOL_VERSION);
@@ -155,7 +159,8 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
     assert!(invoke(&mut h, &sink, &worker, "message", msg(&address)).is_none());
     assert!(invoke(&mut h, &sink, &worker, "message", msg(&locator)).is_none());
     let public_error = latest_error(&h);
-    offer(&mut h, topic.clone(), false).expect("private offer");
+    offer(&mut h, topic.clone(), false)
+        .expect_err("a private duplicate cannot intercept the public locator");
     assert!(invoke(&mut h, &sink, &worker, "message", msg(&locator)).is_none());
     assert_eq!(latest_error(&h), public_error);
     control(
@@ -164,6 +169,19 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         json!({"operation":"assign","purpose":"Triage incoming reports","source":channel.locator,"target":worker}),
     );
     assert!(invoke(&mut h, &sink, &worker, "message", msg(&other)).is_none());
+    assert!(
+        h.session_runtime
+            .agent_store
+            .agent(main.as_str())
+            .expect("main")
+            .route_requests()
+            .next()
+            .is_none()
+    );
+    assert_eq!(other, "!route:bridge/elsewhere");
+    let main_send = invoke(&mut h, &sink, &main, "message", msg(&other))
+        .expect("private ordinary owner; bare spelling is a peer address");
+    assert_eq!(main_send.actor.member.agent, main);
     for (field, value) in [
         ("delivery_delay", json!({"secs":0,"nanos":0})),
         ("options", json!({"mention":"yes"})),
@@ -178,17 +196,29 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
         invoke(&mut h, &sink, &worker, "message", msg(&locator)).expect("inherited native send");
     assert_eq!(work.actor.member.agent, worker);
     assert_eq!(work.authority.member.agent, main);
-    // A private offer is outside the addressable namespace. Adding one cannot
-    // change which public offer a worker selects or disclose the private one.
+    // A private exact resource can use a covering grant without being
+    // advertised.
     let private = resource(&main, &["infra", "private"], RouteLifetime::Stable);
     let private_locator = private.locator.to_string();
     offer(&mut h, private, false).expect("private offer");
-    assert!(invoke(&mut h, &sink, &worker, "message", msg(&private_locator)).is_none());
-    let by_handle =
-        invoke(&mut h, &sink, &worker, "message", msg(&address)).expect("original handle");
-    assert_eq!(by_handle.destination, work.destination);
-    offer(&mut h, topic, true).expect("second public offer");
-    assert!(invoke(&mut h, &sink, &worker, "message", msg(&locator)).is_none());
+    let private_send = invoke(&mut h, &sink, &worker, "message", msg(&private_locator))
+        .expect("authorized private send");
+    assert_ne!(private_send.destination, work.destination);
+    assert_eq!(private_send.assignment, work.assignment);
+    assert!(
+        invoke(
+            &mut h,
+            &sink,
+            &worker,
+            "message",
+            msg("bridge/infra/unoffered")
+        )
+        .is_none()
+    );
+    let address_send = invoke(&mut h, &sink, &worker, "message", msg(&address))
+        .expect("canonical resource address");
+    assert_eq!(address_send.destination, work.destination);
+    offer(&mut h, topic, true).expect_err("only one live offer per locator");
     h.handle_extension_event(
         "bridge",
         TestProtocolItem::Event(Event::ToolErrorReported(tool_error(
@@ -380,4 +410,56 @@ fn native_dispatch_inherits_only_the_current_grant_and_pins_each_external_effect
     ));
     assert!(event_log_events(&h).iter().any(|e| matches!(e,Event::ToolError(error) if error.call_id==work.call_id && error.message.contains("unknown:"))));
     h.shutdown().expect("shutdown");
+}
+
+/// Legacy actor-bound offers have no supported operations. Reject only the
+/// request; the bridge can immediately offer the same locator and native key.
+#[test]
+fn legacy_restricted_offer_does_not_disconnect_or_claim_the_resource() {
+    use serde_json::json;
+    let dir = TempDir::new().expect("state");
+    let mut h = quiet_provider_harness(dir.path()).expect("launch");
+    configure_main_role(&mut h, "engineer");
+    let main = h.ensure_main_agent().expect("main").expect("available");
+    let sink = connect(&mut h);
+    let source = crate::test_connection_id("bridge");
+    let actor = h.route_endpoint(&main).expect("endpoint");
+    let mut frame = json!({
+        "message":"channel_route_request", "payload":{
+            "session_id":h.session_runtime.current_session_id, "request_id":"old",
+            "operation":{"kind":"outbound", "request":{"operation":"offer", "destination":{
+                "resource": resource(&main, &["room"], RouteLifetime::Stable),
+                "key":tau_proto::ObservationId::random(), "requestable":false,
+                "actions":[{"name":"message", "backing":"bridge_send", "options":{"type":"object", "additionalProperties":false}, "modes":[], "attachments_only":false}],
+                "reply":{"actor": actor, "assignment":null}
+            }}}
+        }
+    });
+    let mut stream = tau_proto::encode_message_to_vec(&frame).expect("restricted frame");
+    frame["payload"]["request_id"] = json!("ordinary");
+    frame["payload"]["operation"]["request"]["destination"]["reply"] = json!(null);
+    stream.extend(tau_proto::encode_message_to_vec(&frame).expect("ordinary frame"));
+    let mut reader = stream.as_slice();
+    for (expected, restricted) in [("old", true), ("ordinary", false)] {
+        let input: HarnessInputMessage =
+            tau_proto::decode_message(&mut reader).expect("reader stays connected");
+        h.handle_extension_message(&source, input)
+            .expect("dispatch");
+        let receipt = sink
+            .lock()
+            .expect("sink")
+            .drain(..)
+            .find_map(|f| match f.frame {
+                HarnessOutputMessage::ChannelRouteResult(r) if r.request_id == expected => {
+                    Some(r.outcome)
+                }
+                _ => None,
+            })
+            .expect("correlated receipt");
+        if restricted {
+            assert!(matches!(receipt, ChannelRouteOutcome::Rejected { .. }));
+        } else {
+            assert!(matches!(receipt, ChannelRouteOutcome::Offered { .. }));
+        }
+    }
 }

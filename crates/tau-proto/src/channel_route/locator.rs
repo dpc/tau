@@ -66,6 +66,12 @@ impl RouteLocator {
         &self.0
     }
 
+    /// Format an exact native destination, even when its bare spelling names a
+    /// peer.
+    pub fn message_address(&self) -> String {
+        format!("!route:{self}")
+    }
+
     /// Borrow the configured instance prefix without decoding any names.
     pub fn instance(&self) -> &str {
         self.0.split_once('/').expect("validated locator").0

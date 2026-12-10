@@ -63,12 +63,12 @@ pub struct NativeAcceptanceBinding {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ReconciledOwner {
-    /// Current live pin with its original optional reply delegation.
+    /// Current live pin with the assignment selected for this occurrence.
     Selected {
         selection: ObservationId,
         delegation: Option<SelectedDelegation>,
     },
-    /// Existing-only verification, with no reply grant.
+    /// Existing-only verification, without a new live source binding.
     Retained { observation: ObservationId },
 }
 impl ReconciledOwner {
@@ -96,11 +96,11 @@ pub enum ReconciliationPin {
     Retained { observation: ObservationId },
 }
 
-/// Assignment selected at first admission, for live reply offers only.
+/// Assignment selected at first admission, for source-scoped native operations.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SelectedDelegation {
     /// Ordinary main whose authority the worker would use.
     pub issuer: super::RouteEndpoint,
-    /// Original assignment. A reply still requires current authority.
+    /// Original assignment generation, independent of current send authority.
     pub generation: ObservationId,
 }

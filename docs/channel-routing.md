@@ -112,9 +112,9 @@ no message content. `Withdraw` removes the exact advertised binding.
 
 Stable assignments are session facts. Replay restores policy without replaying
 sends or resuming pending operations. Live resources expire with their
-connection, and cold resume invalidates all old endpoint snapshots. A delivered
-`source` is a printable hint; the sender and any native reply reference are
-separate.
+connection, and cold resume invalidates all old endpoint snapshots. In a
+delivered message, `source` gives the sender resource's address. The participant
+identity and any native thread or quote metadata are separate.
 
 ## Native create retries
 
@@ -173,29 +173,27 @@ For a local agent or peer, pass `attachments: [{"blob": "KEY"}]` and
 `message` adds the ordered blob references to the immutable body without
 granting the recipient access to the store. CLI final replies accept text only.
 
-Call `channel_action` with `operation: "describe"` and a source locator as
-`destination` to list the addresses and operations available to you. To send a
-message, pass one of the opaque `!bridge:…` addresses as `recipient_id` to
-`message`. A delivered native message can also supply `reply.address`. For a
-named native read or control, use `channel_action`. Supply an options object
-that satisfies the selected operation's closed schema. Use upload mode only to
-send original bytes to a destination that advertises it.
+To send a new one-way message to the sender resource, pass the incoming
+message's `source` as `message.recipient_id`. To inspect or invoke the
+resource's named native operations, pass the same address to `channel_action`.
+`describe` lists the actions available to you. Each action has a closed options
+schema. Use upload mode only for destinations that advertise it.
 
-To address a proactive `message` offer with `requestable: true`, use its exact
-locator, such as `slack/#infra/builds`. If the locator also spells a peer
-address, use `!route:<locator>`: `chat/infra` addresses agent `infra` in session
-`chat`, while `!route:chat/infra` addresses the bridge resource. A locator must
-resolve to a unique opted-in proactive offer. Opt in only if workers may learn that the
-destination exists. For reply-bound offers, use the opaque address.
+A bridge supplies the exact channel, thread or conversation locator it admitted.
+The harness renders it with `!route:` so it cannot be mistaken for a peer
+address. A bare unambiguous locator like `slack/#infra/builds` also works.
+A send needs an exact live offer and the caller's current grant. A private
+child offer can use a covering assignment without advertising that child.
+Only an advertised resource explicitly offered with `requestable: true` allows
+a worker to request assignment. An unoffered child never falls back to a parent.
 
-A configured bridge offers an ephemeral destination with one action descriptor
-per native operation. Each descriptor names the real registered backing tool.
-Offer only provable scopes, current native capabilities, supported attachment
-modes, and accepted options. Offer an independent user's existing destination
-only under that ordinary user. Use the originally selected endpoint and
-assignment generation for reply offers. Retire the offer when its native
-binding expires. Raw filenames, URLs, and host paths cannot select
-attachment bytes.
+Offer one destination per resource, not per delivery. Each action names its
+registered backing tool. Offer only provable scopes, capabilities, attachment
+modes and options under the ordinary owner. Retire the exact offer handle
+when its native binding expires. A shared send resource does not authorize
+access to every message or file in it: verify the exact source reference,
+recipient, assignment and lease for each source-scoped operation. Raw filenames,
+URLs and host paths cannot select attachment bytes.
 
 Receive private `OutboundInvoke` frames on the bridge connection. Resolve the
 offer key and verify the actor, authority, native destination, parameters, and

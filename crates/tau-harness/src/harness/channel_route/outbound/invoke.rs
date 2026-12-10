@@ -1,10 +1,14 @@
 use super::*;
 
+// An unauthorized private offer and an absent offer have the same model-visible
+// denial.
+const UNAVAILABLE: &str = "no authorized outbound destination";
+
 impl Harness {
     /// Classify without looking at the catalog: a reconnect or retirement
     /// must never reinterpret a native send as a peer send, or vice versa.
     pub(crate) fn native_message_address(address: &str) -> bool {
-        if address.starts_with("!bridge:") || address.starts_with("!route:") {
+        if address.starts_with("!route:") {
             return true;
         }
         if let Some((session, agent)) = address.split_once('/')
@@ -44,37 +48,23 @@ impl Harness {
         }
     }
 
-    fn outbound_addresses(
-        &self,
-        address: &str,
-        operation: &str,
-    ) -> Vec<(ConnectionId, ObservationId, Offer)> {
-        let lookup = address.strip_prefix("!bridge:");
+    fn outbound_address(&self, address: &str) -> Option<(ConnectionId, ObservationId, Offer)> {
+        let locator: RouteLocator = address
+            .strip_prefix("!route:")
+            .unwrap_or(address)
+            .parse()
+            .ok()?;
         self.extensions
             .channel_routes
             .catalogs
             .iter()
-            .flat_map(|(source, cat)| {
-                cat.outbound.iter().filter_map(move |(handle, offer)| {
-                    let resource = &offer.destination.resource;
-                    let matched = lookup.map_or_else(
-                        || {
-                            (operation == "describe"
-                                || (operation == "message" && offer.destination.requestable))
-                                && offer.destination.reply.is_none()
-                                && resource.locator.as_str()
-                                    == address.strip_prefix("!route:").unwrap_or(address)
-                        },
-                        |text| {
-                            text.split_once('/').is_some_and(|(instance, id)| {
-                                instance == resource.locator.instance() && id == handle.to_string()
-                            })
-                        },
-                    );
-                    matched.then(|| (source.clone(), *handle, offer.clone()))
-                })
+            .find_map(|(source, catalog)| {
+                catalog
+                    .outbound
+                    .iter()
+                    .find(|(_, offer)| offer.destination.resource.locator == locator)
+                    .map(|(handle, offer)| (source.clone(), *handle, offer.clone()))
             })
-            .collect()
     }
 
     fn dispatch_outbound_call(
@@ -85,45 +75,35 @@ impl Harness {
     ) -> Result<Option<CborValue>, String> {
         let (address, args) = arguments::parse(call)?;
         let describe = args.operation == "describe";
-        let candidates = self.outbound_addresses(&address, &args.operation);
-        if describe {
-            if args.options != serde_json::json!({}) {
-                return Err("describe takes no options".into());
-            }
-            let mut rows = Vec::new();
-            for (source, handle, offer) in candidates {
-                let actions = offer
-                    .destination
-                    .actions
-                    .iter()
-                    .filter(|action| {
-                        self.outbound_grant(&source, actor, &offer, action)
-                            .is_some()
-                    })
-                    .collect::<Vec<_>>();
-                if !actions.is_empty() {
-                    rows.push(serde_json::json!({"destination": format!("!bridge:{}/{handle}", offer.destination.resource.locator.instance()),"actions": actions}));
-                }
-            }
-            if rows.is_empty() {
-                return Err("no authorized outbound destination".into());
-            }
-            return Ok(Some(tau_proto::json_to_cbor(&serde_json::json!(rows))));
+        if describe && args.options != serde_json::json!({}) {
+            return Err("describe takes no options".into());
         }
-        let [(source, handle, offer)] = candidates.as_slice() else {
-            return Err("unknown or retired outbound address".into());
-        };
+        let (ref source, handle, ref offer) = self.outbound_address(&address).ok_or(UNAVAILABLE)?;
+        if describe {
+            let actions = offer
+                .destination
+                .actions
+                .iter()
+                .filter(|action| self.outbound_grant(source, actor, offer, action).is_some())
+                .collect::<Vec<_>>();
+            if actions.is_empty() {
+                return Err(UNAVAILABLE.into());
+            }
+            return Ok(Some(tau_proto::json_to_cbor(
+                &serde_json::json!([{ "destination": offer.destination.resource.locator.message_address(), "actions": actions }]),
+            )));
+        }
         let action = offer
             .destination
             .actions
             .iter()
             .find(|a| a.name == args.operation)
-            .ok_or("unsupported native operation")?;
+            .ok_or(UNAVAILABLE)?;
         let grant = self.outbound_grant(source, actor, offer, action);
         if grant.is_none() {
             let (owner, worker) = self
                 .native_request_parties(source, actor, offer, action)
-                .ok_or("no current native authority")?;
+                .ok_or(UNAVAILABLE)?;
             arguments::validate(action, &args)?;
             let request = RouteRequest {
                 id: ObservationId::random(),
@@ -131,7 +111,7 @@ impl Harness {
                 worker,
                 destination: RouteRequestDestination::Native {
                     resource: offer.destination.resource.clone(),
-                    offer: *handle,
+                    offer: handle,
                 },
             };
             let mut body = args.message.unwrap_or_default();
@@ -178,7 +158,7 @@ impl Harness {
             },
             source: source.clone(),
             call: call.id.clone(),
-            handle: *handle,
+            handle,
             operation: action.name.clone(),
             grant: grant.clone(),
             visible: visible.clone(),

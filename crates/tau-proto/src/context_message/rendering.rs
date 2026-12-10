@@ -48,7 +48,7 @@ impl ContextMessage {
             ));
         }
         if let Some(source) = &metadata.source_locator {
-            attributes.push(("source", source.to_string()));
+            attributes.push(("source", source.message_address()));
         }
         if let Some(mentions) = metadata
             .mentions
