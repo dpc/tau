@@ -47,6 +47,7 @@ PUBLICATION_ORDER = [
     "dpc-tau",
 ]
 EXCLUDED_PACKAGES = {
+    "dpc-tau-codemode-worker",
     "dpc-tau-e2e-tests",
     "dpc-tau-summary-eval",
     "dpc-tau-supervisor",
