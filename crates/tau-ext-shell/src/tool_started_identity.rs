@@ -20,6 +20,8 @@ pub(crate) struct ToolStartedIdentity {
     pub(crate) originator: PromptOriginator,
     /// Calling tool for nested invocations.
     parent_call_id: Option<ToolCallId>,
+    /// Optional UI alias carried separately from the dispatch name.
+    model_visible_name: Option<ToolName>,
     /// Hidden harness policy preserved for the executing handler.
     invocation_policy: ToolInvocationPolicy,
 }
@@ -35,6 +37,7 @@ impl Clone for ToolStartedIdentity {
             agent_id: self.agent_id.clone(),
             originator: self.originator.clone(),
             parent_call_id: self.parent_call_id.clone(),
+            model_visible_name: self.model_visible_name.clone(),
             invocation_policy: self.invocation_policy.clone(),
         }
     }
@@ -57,6 +60,7 @@ impl ToolStartedIdentity {
             agent_id,
             originator,
             parent_call_id,
+            model_visible_name,
             invocation_policy,
         } = started;
         #[cfg(test)]
@@ -69,6 +73,7 @@ impl ToolStartedIdentity {
                 agent_id,
                 originator,
                 parent_call_id,
+                model_visible_name,
                 invocation_policy,
             },
             arguments,
@@ -87,6 +92,7 @@ impl ToolStartedIdentity {
             agent_id: self.agent_id,
             originator: self.originator,
             parent_call_id: self.parent_call_id,
+            model_visible_name: self.model_visible_name,
             invocation_policy: self.invocation_policy,
         }
     }

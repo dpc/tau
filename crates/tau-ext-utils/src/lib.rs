@@ -1666,6 +1666,17 @@ fn papercut_history_registration(
 ) -> tau_proto::ToolRegistrationDeclared {
     tau_proto::ToolRegistrationDeclared {
         tool: ToolSpec {
+            exec_signature: Some(
+                match name {
+                    PAPERCUT_LIST_TOOL_NAME => "() -> str",
+                    PAPERCUT_READ_TOOL_NAME => "(*, expected_generation: str, index: int) -> str",
+                    PAPERCUT_ARCHIVE_TOOL_NAME => {
+                        "(*, expected_generation: str) -> {archived: int, archive: str}"
+                    }
+                    _ => unreachable!("unknown papercut history operation"),
+                }
+                .into(),
+            ),
             cancellable: false,
             provider_scope: None,
             name: tau_proto::ToolName::new(name),
@@ -2255,6 +2266,7 @@ fn error_display(args: String) -> ToolUseState {
 
 fn timer_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: Some("(*, action: 'schedule' | 'cancel' | 'list', timer_id: str = ..., delay_seconds: int = ..., interval_seconds: int = ..., daily_time: str = ..., cron: str = ..., weekday: str = ..., utc: bool = ..., message: str = ...) -> str | {} | {timer_id: str}".into()),
         cancellable: false,
         provider_scope: None,
         name: tau_proto::ToolName::new(TIMER_TOOL_NAME),
@@ -2292,6 +2304,9 @@ fn timer_tool_spec() -> ToolSpec {
 
 fn papercut_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: Some(
+            "(*, report: str) -> {} | {status: 'not recorded', reason: str}".into(),
+        ),
         cancellable: false,
         provider_scope: None,
         name: tau_proto::ToolName::new(PAPERCUT_TOOL_NAME),
@@ -2322,6 +2337,7 @@ fn papercut_tool_spec() -> ToolSpec {
 
 fn read_image_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(READ_IMAGE_TOOL_NAME),

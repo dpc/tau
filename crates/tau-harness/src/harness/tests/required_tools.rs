@@ -11,6 +11,7 @@ fn register_bot_tool(h: &mut Harness) {
         &crate::test_connection_id("bot-tools"),
         Event::ToolRegistrationDeclared(tau_proto::ToolRegistrationDeclared {
             tool: ToolSpec {
+                exec_signature: None,
                 cancellable: false,
                 provider_scope: None,
                 name: ToolName::new("bot_register_internal"),

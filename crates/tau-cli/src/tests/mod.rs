@@ -743,6 +743,7 @@ fn render_submitted_prompt_projections(theme: tau_themes::Theme) -> VtWriter {
 
 fn tool_started(call_id: &str, tool_name: &str, arguments: CborValue) -> Event {
     Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: call_id.into(),

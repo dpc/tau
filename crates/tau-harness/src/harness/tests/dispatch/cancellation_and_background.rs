@@ -1842,6 +1842,7 @@ fn backgrounded_tool_progress_without_display_is_not_published() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-slow"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("slow"),
@@ -2605,6 +2606,7 @@ fn background_notification_suppression_keeps_error_event_but_skips_prompt() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-fail"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("fail"),
@@ -4793,6 +4795,7 @@ fn background_completion_from_preserved_delegate_queues_on_delegate() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("agent_start"),
@@ -4816,6 +4819,7 @@ fn background_completion_from_preserved_delegate_queues_on_delegate() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-slow"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("slow"),
@@ -6638,6 +6642,7 @@ fn canceled_side_conversation_drops_inner_background_completion() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("agent_start"),
@@ -6661,6 +6666,7 @@ fn canceled_side_conversation_drops_inner_background_completion() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-slow"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("slow"),
@@ -7288,6 +7294,7 @@ fn background_completion_from_removed_side_conversation_is_retired() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-slow"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("slow"),

@@ -132,6 +132,7 @@ fn native_handoff_confirms_exact_slot_before_exposing_a_worker_tool() {
     assert_eq!(proof.revision, 1);
     assert_eq!(proof.target.member.agent, worker);
     let started = tau_proto::ToolStarted {
+        model_visible_name: None,
         call_id: "worker-turn".into(),
         tool_name: scoped.clone(),
         arguments: args.clone(),

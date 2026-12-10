@@ -88,6 +88,7 @@ fn queued_cancellation_precedes_ready_decoder_completion() {
         tau_proto::BlobKey::from_digest(blake3::hash(&bytes).to_hex().as_str()).expect("blob key");
     let call_id = ToolCallId::new("queued-cancel");
     let invoke = ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: call_id.clone(),

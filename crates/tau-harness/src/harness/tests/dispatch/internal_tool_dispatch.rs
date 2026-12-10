@@ -180,6 +180,7 @@ fn correlated_start(
         },
     );
     Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         call_id,
         tool_name: ToolName::new("visible_target"),
         arguments: CborValue::Bytes(vec![0x5a; payload_bytes]),
@@ -262,6 +263,7 @@ fn unknown_starts_are_ignored_and_non_start_correlation_still_broadcasts() {
     let (mut harness, _conversation_id, agent_id, visits) =
         internal_dispatch_harness(temp.path(), StartReaction::Record);
     let unknown = Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         call_id: "unknown-large".into(),
         tool_name: ToolName::new("unknown"),
         arguments: CborValue::Bytes(vec![0x7b; 8 * 1024 * 1024]),
@@ -293,6 +295,7 @@ fn unknown_starts_are_ignored_and_non_start_correlation_still_broadcasts() {
         },
     );
     let unowned = Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         call_id: unowned_call_id,
         tool_name: ToolName::new("external"),
         arguments: CborValue::Bytes(vec![0x6c; 8 * 1024 * 1024]),
@@ -327,6 +330,7 @@ fn unknown_starts_are_ignored_and_non_start_correlation_still_broadcasts() {
         },
     );
     let late = Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         call_id: late_call_id,
         tool_name: ToolName::new("visible_target"),
         arguments: CborValue::Bytes(vec![0x4d; 8 * 1024 * 1024]),

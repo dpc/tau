@@ -22,6 +22,10 @@ pub(super) enum Request {
         namespace: String,
         name: String,
     },
+    Signature {
+        namespace: String,
+        name: String,
+    },
     Call {
         namespace: String,
         name: String,
@@ -164,6 +168,7 @@ impl Harness {
             return;
         };
         let outer = active.call().id.clone();
+        let reflect = matches!(request, Request::Signature { .. });
         let (namespace, name, arguments) = match request {
             Request::Wait { handle } => {
                 vm.events.wait(handle, reply);
@@ -173,7 +178,9 @@ impl Harness {
                 vm.events.select(handles, reply);
                 return;
             }
-            Request::Import { namespace, name } => (namespace, name, None),
+            Request::Import { namespace, name } | Request::Signature { namespace, name } => {
+                (namespace, name, None)
+            }
             Request::Call {
                 namespace,
                 name,
@@ -186,6 +193,9 @@ impl Harness {
                 .ok_or("unknown tool namespace or name")?;
             let target = self.exec_target(&key.0, &outer, &visible)?;
             let Some(arguments) = arguments else {
+                if reflect {
+                    return Ok(Some(json!({"ok":target.signature(&visible)})));
+                }
                 return Ok(Some(json!({"ok":true})));
             };
             let request = self.prepare_exec_request(&key.0, &visible, arguments, &target)?;

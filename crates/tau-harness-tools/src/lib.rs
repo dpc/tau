@@ -2227,6 +2227,7 @@ fn parse_cancel_args(arguments: &CborValue) -> Result<ToolCallId, String> {
 
 fn skill_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: true,
         provider_scope: None,
         name: ToolName::new(SKILL_TOOL_NAME),
@@ -2244,6 +2245,7 @@ fn skill_tool_spec() -> ToolSpec {
 
 fn agent_start_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_START_TOOL_NAME),
@@ -2262,7 +2264,7 @@ fn agent_start_tool_spec() -> ToolSpec {
 }
 
 fn message_tool_spec() -> ToolSpec {
-    ToolSpec { cancellable: false, provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send to a local agent or peer session. From main, use `&<session-id>` to contact an unconnected peer's main directly. Each connected session chooses its local recipient; an exact address only narrows that choice. Use a local agent id, `&<session-id>`, `&<session-id>/@<agent-id>`, or `<session-id>/<agent-id>` as `recipient_id`. In exact session/agent addresses, `&` and `@` are independently optional. A received CLI message may instead provide a local `!cli-...` address: use it exactly once, only for the final response, never progress.".to_owned()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({
+    ToolSpec { exec_signature: None, cancellable: false, provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send to a local agent or peer session. From main, use `&<session-id>` to contact an unconnected peer's main directly. Each connected session chooses its local recipient; an exact address only narrows that choice. Use a local agent id, `&<session-id>`, `&<session-id>/@<agent-id>`, or `<session-id>/<agent-id>` as `recipient_id`. In exact session/agent addresses, `&` and `@` are independently optional. A received CLI message may instead provide a local `!cli-...` address: use it exactly once, only for the final response, never progress.".to_owned()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({
         "type":"object",
         "properties":{
             "recipient_id":{"type":"string","description":"Recipient local agent id, another session as `&session`, or an agent in another session as `&session/@agent` or `session/agent`; in exact session/agent addresses, `&` and `@` are independently optional. Native messages accept an offered !bridge: handle or a requestable locator such as slack/#infra/builds. Prefix a locator with !route: when it also spells a peer address. Also accepts an explicitly provided local one-shot CLI reply address."},
@@ -2284,6 +2286,7 @@ fn message_tool_spec() -> ToolSpec {
 
 fn agent_watch_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_WATCH_TOOL_NAME),
@@ -2306,6 +2309,7 @@ fn agent_watch_tool_spec() -> ToolSpec {
 
 fn session_list_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(SESSION_LIST_TOOL_NAME),
@@ -2327,6 +2331,7 @@ fn session_list_tool_spec() -> ToolSpec {
 
 fn agent_list_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_LIST_TOOL_NAME),
@@ -2344,6 +2349,7 @@ fn agent_list_tool_spec() -> ToolSpec {
 
 fn cancel_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(CANCEL_TOOL_NAME),
@@ -2365,6 +2371,7 @@ fn cancel_tool_spec() -> ToolSpec {
 
 fn wait_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(WAIT_TOOL_NAME),
@@ -2414,6 +2421,7 @@ fn wait_tool_spec() -> ToolSpec {
 
 fn compact_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(COMPACT_TOOL_NAME),
@@ -2436,6 +2444,7 @@ fn compact_tool_spec() -> ToolSpec {
 
 fn agent_compact_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(AGENT_COMPACT_TOOL_NAME),

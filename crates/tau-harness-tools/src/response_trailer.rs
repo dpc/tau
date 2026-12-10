@@ -44,6 +44,7 @@ pub(crate) fn tool_spec(status: bool) -> ToolSpec {
         )
     };
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(name),

@@ -294,6 +294,8 @@ pub(crate) struct PromptToolCapabilities {
     pub(crate) available: Vec<String>,
     /// Whether the selected effective provider route supports parallel calls.
     pub(crate) parallel_calls: bool,
+    /// Registered Python signatures for the effective nested tool surface.
+    pub(crate) exec_catalog: String,
 }
 
 impl Default for PromptToolCapabilities {
@@ -301,6 +303,7 @@ impl Default for PromptToolCapabilities {
         Self {
             available: Vec::new(),
             parallel_calls: true,
+            exec_catalog: String::new(),
         }
     }
 }
@@ -325,6 +328,7 @@ impl PromptCapabilities {
             tools: PromptToolCapabilities {
                 available: sorted_unique(available_tools),
                 parallel_calls: true,
+                exec_catalog: String::new(),
             },
             extensions: PromptExtensionCapabilities {
                 enabled: sorted_unique(enabled_extensions),

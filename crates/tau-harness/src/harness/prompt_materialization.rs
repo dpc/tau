@@ -2264,6 +2264,7 @@ impl Harness {
         };
         if !hide_tool_capabilities && !hosted_tools.is_empty() {
             capability_specs.push(tau_proto::ToolSpec {
+                exec_signature: None,
                 cancellable: false,
                 provider_scope: None,
                 name: ToolName::new("web_search"),
@@ -2525,7 +2526,7 @@ impl Harness {
             .template_value_filtered(context_agent_id, |key, contributor| {
                 key.as_ref() != "workdir" || visible_workdir_contributors.contains(contributor)
             });
-        let capabilities = path_crate_prompt::PromptCapabilities::new(
+        let mut capabilities = path_crate_prompt::PromptCapabilities::new(
             tool_specs
                 .iter()
                 .map(|spec| self.tool_model_visible_name(spec).to_string()),
@@ -2542,6 +2543,24 @@ impl Harness {
                 .map(|entry| entry.name.to_string()),
         )
         .with_parallel_tool_calls(!tool_specs.is_empty() && model_metadata.parallel_tool_calls);
+        if effective_tool_names.contains(&ToolName::new(crate::codemode::NAME)) {
+            let mut catalog: Vec<_> = tool_specs
+                .iter()
+                .filter_map(|spec| {
+                    let provider = self
+                        .tool_routing
+                        .registry
+                        .resolve_provider(spec.name.as_str())?;
+                    self.exec_eligible(spec, provider, agent_id)?;
+                    Some(crate::codemode::signature(
+                        self.tool_model_visible_name(spec),
+                        spec,
+                    ))
+                })
+                .collect();
+            catalog.sort_unstable();
+            capabilities.tools.exec_catalog = catalog.join("\n");
+        }
         if let Some(timing) = timing {
             timing.record(
                 MaterializationStage::FragmentsSkillsContext,

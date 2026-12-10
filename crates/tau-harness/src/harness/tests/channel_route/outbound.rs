@@ -25,6 +25,7 @@ pub(super) fn invoke(
     };
     h.ensure_harness_owned_tool_tracking(actor, &call, &call.name);
     let started = tau_proto::ToolStarted {
+        model_visible_name: None,
         call_id: call.id.clone(),
         tool_name: call.name.clone(),
         arguments: call.arguments,

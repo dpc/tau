@@ -54,6 +54,7 @@ pub(super) fn control(h: &mut Harness, caller: &AgentId, args: serde_json::Value
     };
     h.ensure_harness_owned_tool_tracking(caller, &call, &call.name);
     let started = tau_proto::ToolStarted {
+        model_visible_name: None,
         call_id: call.id.clone(),
         // The visible name is not the authority for dispatch.
         tool_name: ToolName::new("visible_route_alias"),
@@ -537,6 +538,7 @@ fn channel_route_dispatch_uses_tracked_internal_name() {
     };
     h.ensure_harness_owned_tool_tracking(&caller, &call, &ToolName::new("route"));
     let presented = tau_proto::ToolStarted {
+        model_visible_name: None,
         call_id: call.id,
         tool_name: ToolName::new("route"),
         arguments: call.arguments,

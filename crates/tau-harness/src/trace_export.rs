@@ -170,6 +170,7 @@ impl InternalToolHandler for Handler {
 
     fn tool_specs(&self) -> Vec<ToolSpec> {
         let export = ToolSpec {
+            exec_signature: None,
             name: ToolName::new(NAME),
             model_visible_name: None,
             description: Some("Export a named agent's authorized durable trace as a shareable blob. Defaults to content-free performance. Tools JSONL includes bounded text, arguments and output that may contain secrets.".into()),
@@ -192,6 +193,7 @@ impl InternalToolHandler for Handler {
             examples: vec![],
         };
         let summary = ToolSpec {
+            exec_signature: None,
             name: ToolName::new(SUMMARY),
             description: Some("Read a bounded outer-turn log for an agent and its local descendants. Defaults to yourself. Use agent_id for an agent or session/agent; include_descendants=false for the named agent alone. Uses agent_trace_export permissions.".into()),
             parameters: Some(serde_json::json!({

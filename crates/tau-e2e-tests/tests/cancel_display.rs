@@ -25,6 +25,7 @@ impl InternalToolHandler for CancelProbe {
     fn tool_specs(&self) -> Vec<ToolSpec> {
         let mut tools = self.builtin.tool_specs();
         tools.push(ToolSpec {
+            exec_signature: None,
             name: ToolName::new("cancel_probe"),
             cancellable: true,
             provider_scope: None,
@@ -101,6 +102,7 @@ impl InternalToolHandler for CancelProbe {
             self.builtin.handle_event(
                 host,
                 &Event::ToolStarted(ToolStarted {
+                    model_visible_name: None,
                     call_id: call.id,
                     tool_name: call.name,
                     arguments: call.arguments,

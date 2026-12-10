@@ -68,6 +68,7 @@ impl TauExtension for NativeBridge {
             .subscribe([EventName::PROVIDER_RESPONSE_FINISHED])
             .tool(
                 ToolSpec {
+                    exec_signature: None,
                     name: ToolName::new(BACKING),
                     cancellable: false,
                     provider_scope: None,

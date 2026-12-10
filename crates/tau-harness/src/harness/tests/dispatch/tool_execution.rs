@@ -1694,6 +1694,7 @@ fn tools_drift_invalidates_chain_anchor() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("test-ext"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("late_tool"),
@@ -2491,6 +2492,7 @@ fn tool_group_overrides_apply_before_individual_tool_overrides() {
             &crate::test_connection_id("conn-grouped"),
             tau_core::ToolRegistration {
                 tool: ToolSpec {
+                    exec_signature: None,
                     cancellable: true,
                     provider_scope: None,
                     name: ToolName::new(name),
@@ -2857,6 +2859,7 @@ fn delegate_launcher_does_not_block_same_turn_exclusive_tool() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("agent_start"),
@@ -2875,6 +2878,7 @@ fn delegate_launcher_does_not_block_same_turn_exclusive_tool() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-mutate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("mutate"),
@@ -2975,6 +2979,7 @@ fn mutating_tools_in_distinct_side_conversations_dispatch_concurrently() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("agent_start"),
@@ -2993,6 +2998,7 @@ fn mutating_tools_in_distinct_side_conversations_dispatch_concurrently() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-mutate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("mutate"),
@@ -3439,6 +3445,7 @@ fn explicit_agent_start_role_controls_side_agent_prompt_model_and_tools() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: tau_proto::ToolName::new("agent_watch"),
@@ -3526,6 +3533,7 @@ fn sibling_side_conv_teardown_does_not_misplace_other_side_conv_tool_result() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: tau_proto::ToolName::new("agent_start"),
@@ -3864,6 +3872,7 @@ fn nested_start_agent_request_branches_from_tool_owner_conversation() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: tau_proto::ToolName::new("agent_start"),
@@ -4079,6 +4088,7 @@ fn completed_side_conversation_tool_result_reprompts_parent() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: tau_proto::ToolName::new("agent_start"),
@@ -4486,6 +4496,7 @@ fn start_agent_request_dispatches_while_tool_is_running_and_restores_turn() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: tau_proto::ToolName::new("side_source"),
@@ -5018,6 +5029,7 @@ fn start_agent_request_during_tool_call_branches_off_unresolved_tool_use() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: tau_proto::ToolName::new("agent_start"),
@@ -5505,6 +5517,7 @@ fn delegate_start_agent_request_keeps_tool_choice_auto() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: tau_proto::ToolName::new("agent_start"),
@@ -5736,6 +5749,7 @@ fn side_conversation_shared_tool_dispatches_through_parent_exclusive_delegate() 
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: tau_proto::ToolName::new("agent_start"),
@@ -5754,6 +5768,7 @@ fn side_conversation_shared_tool_dispatches_through_parent_exclusive_delegate() 
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-websearch"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: tau_proto::ToolName::new("websearch"),
@@ -6393,6 +6408,7 @@ fn duplicate_tool_surface_does_not_resurrect_failed_create_prompt() {
         h.tool_routing.registry.register(
             &provider,
             ToolSpec {
+                exec_signature: None,
                 cancellable: true,
                 provider_scope: None,
                 name: ToolName::new(internal_name),

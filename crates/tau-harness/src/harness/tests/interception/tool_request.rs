@@ -7,6 +7,7 @@ struct PeerBackgroundTool;
 impl crate::InternalToolHandler for PeerBackgroundTool {
     fn tool_specs(&self) -> Vec<tau_proto::ToolSpec> {
         vec![tau_proto::ToolSpec {
+            exec_signature: None,
             cancellable: false,
             provider_scope: None,
             name: tau_proto::ToolName::new("peer_background"),
@@ -88,6 +89,7 @@ fn register_scoped_tool(
             TestProtocolItem::Event(Event::ToolRegistrationDeclared(
                 tau_proto::ToolRegistrationDeclared {
                     tool: tau_proto::ToolSpec {
+                        exec_signature: None,
                         cancellable: false,
                         provider_scope,
                         name: tau_proto::ToolName::new(name),

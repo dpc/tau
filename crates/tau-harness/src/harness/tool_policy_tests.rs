@@ -29,6 +29,7 @@ fn echo_runner(r: UnixStream, w: UnixStream) -> Result<(), String> {
 
 fn tagged_tool(name: &str, enabled_by_default: bool, tags: &[&str]) -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(name),
@@ -1479,6 +1480,7 @@ fn public_name_disable_covers_all_backings_after_tag_enable() {
 #[test]
 fn effective_tool_surface_detects_visible_alias_collision() {
     let spec = |internal: &str| ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(internal),

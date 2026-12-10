@@ -21,6 +21,7 @@ fn legacy_clone_first(
 fn split_reassembly_matches_executable_clone_first_scheduler_shape() {
     let call_id = "ownership-differential";
     let started = ToolStarted {
+        model_visible_name: None,
         call_id: tau_proto::ToolCallId::new(call_id),
         tool_name: tau_proto::ToolName::new("prefixed_shell"),
         arguments: CborValue::Map(vec![(
@@ -53,6 +54,7 @@ fn split_reassembly_matches_executable_clone_first_scheduler_shape() {
 fn identity_retains_wire_terminal_fields_without_arguments() {
     let payload = "z".repeat(8 * 1024 * 1024);
     let started = ToolStarted {
+        model_visible_name: None,
         call_id: tau_proto::ToolCallId::new("identity-terminal"),
         tool_name: tau_proto::ToolName::new("replace"),
         arguments: CborValue::Text(payload),

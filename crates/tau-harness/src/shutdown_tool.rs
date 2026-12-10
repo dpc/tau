@@ -15,6 +15,7 @@ struct ShutdownTool;
 impl InternalToolHandler for ShutdownTool {
     fn tool_specs(&self) -> Vec<ToolSpec> {
         vec![ToolSpec {
+            exec_signature: None,
             name: ToolName::new(SHUTDOWN_TOOL_NAME),
             model_visible_name: None,
             description: Some(

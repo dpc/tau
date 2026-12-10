@@ -182,6 +182,7 @@ fn image_available_starts_exactly_one_selected_account_worker() {
 
 pub(super) fn started() -> ToolStarted {
     ToolStarted {
+        model_visible_name: None,
         call_id: "image-call".into(),
         tool_name: ToolName::new("image_internal"),
         arguments: CborValue::Map(vec![(

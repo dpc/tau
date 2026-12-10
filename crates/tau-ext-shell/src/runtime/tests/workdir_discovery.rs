@@ -186,6 +186,7 @@ fn workdir_discovery_setter_waits_for_installed_ack_even_when_cancelled() {
         );
         runtime.discovery_sources.insert(agent_id.clone(), None);
         let invoke = tau_proto::ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: Default::default(),
             call_id: tau_proto::ToolCallId::new("ack-setter"),

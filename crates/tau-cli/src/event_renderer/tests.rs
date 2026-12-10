@@ -1783,6 +1783,7 @@ fn presentation_mutation_eligibility_covers_every_canonical_fold() {
 
 fn blocker_started(tool_name: &str, call_id: &str, action: &str) -> tau_proto::ToolStarted {
     tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: call_id.into(),
@@ -2434,6 +2435,7 @@ fn foreground_result_events_preserve_operation_failures_and_wait_severity() {
         let agent = agent_id("foreground-agent");
         renderer.switch_agent(agent.clone());
         renderer.handle(&tau_proto::Event::ToolStarted(tau_proto::ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "foreground-result".into(),
@@ -2480,6 +2482,7 @@ fn background_terminal_handlers_normalize_status() {
     for call_id in ["background-result", "background-error"] {
         renderer.handle_socket_delivery(
             &tau_proto::Event::ToolStarted(tau_proto::ToolStarted {
+                model_visible_name: None,
                 parent_call_id: None,
                 invocation_policy: tau_proto::ToolInvocationPolicy::default(),
                 call_id: call_id.into(),
@@ -2579,6 +2582,7 @@ fn transcript_tool_runtime_retains_typed_ids_across_background_and_terminal_even
         },
     ));
     renderer.handle(&tau_proto::Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: call_id.clone(),
@@ -4032,6 +4036,7 @@ fn agent_id_for_event_resolves_tool_metadata_and_started_fallback() {
         .insert("known-call".into(), agent_id("metadata-agent"));
 
     let known_started = tau_proto::Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: "known-call".into(),
@@ -4041,6 +4046,7 @@ fn agent_id_for_event_resolves_tool_metadata_and_started_fallback() {
         originator: tau_proto::PromptOriginator::User,
     });
     let unknown_started = tau_proto::Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: "unknown-call".into(),
@@ -4066,6 +4072,7 @@ fn agent_id_for_event_resolves_tool_metadata_and_started_fallback() {
 fn reconstructed_tool_start_does_not_select_from_empty() {
     let owner = agent_id("started-agent");
     let user_start = tau_proto::Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: "user-call".into(),
@@ -4094,6 +4101,7 @@ fn reconstructed_tool_start_does_not_select_from_empty() {
     assert_eq!(reconstructed.selection.displayed_agent_id, None);
 
     let extension_start = tau_proto::Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: "extension-call".into(),
@@ -6207,6 +6215,7 @@ fn shell_ownership_uses_typed_protocol_ids_across_renderer_lifecycles() {
         };
     let tool_collision: tau_proto::ToolCallId = "shell-one".into();
     let tool_start = tau_proto::Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: tool_collision.clone(),
@@ -6482,6 +6491,7 @@ fn tool_ownership_uses_typed_protocol_ids_across_live_lifecycles() {
     let unknown_call: tau_proto::ToolCallId = "call-unknown".into();
     let tool_started = |call_id: tau_proto::ToolCallId, agent_id: tau_proto::AgentId| {
         tau_proto::Event::ToolStarted(tau_proto::ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id,

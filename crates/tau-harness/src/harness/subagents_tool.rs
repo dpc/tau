@@ -4599,6 +4599,7 @@ fn test_tool_spec(
     background_support: Option<tau_proto::BackgroundSupport>,
 ) -> tau_proto::ToolSpec {
     tau_proto::ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(name),

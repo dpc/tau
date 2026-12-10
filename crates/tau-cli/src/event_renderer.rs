@@ -8064,6 +8064,7 @@ impl EventRenderer {
             .tool_calls
             .get(&call_id)
             .and_then(|state| state.display_name.as_ref())
+            .or(started.model_visible_name.as_ref())
             .unwrap_or(&started.tool_name)
             .clone();
         let is_blocker = is_blocker_tool_name(started.tool_name.as_str());

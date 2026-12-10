@@ -16,17 +16,26 @@ fn nested_tool_rows_stay_flat_and_outlive_their_parent() {
         cli_test_theme(),
     );
     renderer.handle(&tool_started("parent", "exec", CborValue::Null));
-    for (id, name) in [("one", "reader"), ("two", "checker")] {
+    for (id, name) in [("one", "backing_reader"), ("two", "checker")] {
         let mut start = tool_started(id, name, CborValue::Null);
         let Event::ToolStarted(child) = &mut start else {
             unreachable!()
         };
         child.parent_call_id = Some("parent".into());
+        if id == "one" {
+            child.model_visible_name = Some(tau_proto::ToolName::new("reader"));
+        }
         renderer.handle(&start);
     }
-    renderer.handle(&initial_tool_progress("one", "reader", "first path", ""));
+    renderer.handle(&initial_tool_progress(
+        "one",
+        "backing_reader",
+        "first path",
+        "",
+    ));
     sync(&handle);
     assert!(vt.screen_contains(100, "reader first path"));
+    assert!(!vt.screen_contains(100, "backing_reader"));
     assert_rendered_ansi_foreground(&vt, 100, "reader", 14);
     assert_rendered_ansi_foreground(&vt, 100, "checker", 14);
     assert_rendered_ansi_foreground(&vt, 100, "exec", 15);
@@ -44,7 +53,7 @@ fn nested_tool_rows_stay_flat_and_outlive_their_parent() {
         captured_output: None,
         presentation: Default::default(),
         call_id: "one".into(),
-        tool_name: tau_proto::ToolName::new("reader"),
+        tool_name: tau_proto::ToolName::new("backing_reader"),
         tool_type: tau_proto::ToolType::Function,
         display: None,
     }));
@@ -389,6 +398,7 @@ fn renderer_learns_agent_from_tool_started_event() {
         cli_test_theme(),
     );
     let event = Event::ToolStarted(tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: "hidden-tool".into(),
@@ -6926,6 +6936,7 @@ fn tool_started_renders_pending_until_provider_progress() {
 
     renderer.handle_recorded_at(
         &Event::ToolStarted(tau_proto::ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),

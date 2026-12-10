@@ -1022,6 +1022,10 @@ pub enum ToolFormat {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: ToolName,
+    /// One-line Python signature suffix: keyword arguments, waited value and
+    /// optional semantic update shape. Missing signatures are direct-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_signature: Option<String>,
     /// Accepts cooperative immediate cancellation requests. This promises
     /// neither rollback nor a bounded time to terminal completion.
     pub cancellable: bool,
@@ -1396,6 +1400,9 @@ pub struct ToolRequest {
 /// started.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToolStarted {
+    /// Model-facing alias for display when the routing name differs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_visible_name: Option<ToolName>,
     /// Calling tool, when this invocation was started inside another tool.
     /// Presentation correlation only; it grants no execution authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]

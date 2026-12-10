@@ -1591,6 +1591,7 @@ fn representative_events() -> Vec<Event> {
     let mut events = vec![
         Event::ToolRegistrationDeclared(ToolRegistrationDeclared {
             tool: ToolSpec {
+                exec_signature: None,
                 cancellable: false,
                 provider_scope: None,
                 name: ToolName::new("echo"),
@@ -1633,6 +1634,7 @@ fn representative_events() -> Vec<Event> {
             tool_name: ToolName::new("old_echo"),
         }),
         Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
@@ -5278,6 +5280,7 @@ fn ui_retry_extension_request_uses_dedicated_input_message() {
 #[test]
 fn event_wire_form_uses_dotted_event_tag() {
     let event = Event::ToolStarted(ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: ToolInvocationPolicy::default(),
         call_id: "call-1".into(),
@@ -6926,6 +6929,7 @@ fn tool_spec_defaults_and_background_support() {
     );
 
     let disabled = ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new("echo"),
@@ -6970,6 +6974,7 @@ fn prompt_fragment_primitives_serde_as_simple_values() {
 
 fn echo_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new("echo"),
@@ -7692,6 +7697,7 @@ fn tool_spec_examples_default_to_empty() {
 #[test]
 fn tool_spec_examples_round_trip() {
     let spec = ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new("edit"),

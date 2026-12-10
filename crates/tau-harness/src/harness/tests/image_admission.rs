@@ -1133,6 +1133,7 @@ fn tool_started_interception_cannot_change_captured_image_storage() {
     )
     .expect("intercept");
     let started = tau_proto::ToolStarted {
+        model_visible_name: None,
         call_id: call_id.clone(),
         tool_name: ToolName::new("owned_tool"),
         arguments: CborValue::Null,
@@ -1326,6 +1327,7 @@ fn intercepted_identity_edits_cannot_transplant_or_restore_blob_grant() {
         fixture.h.publish_for_agent(
             &fixture.cid,
             Event::ToolStarted(tau_proto::ToolStarted {
+                model_visible_name: None,
                 call_id: original_call.clone(),
                 tool_name: ToolName::new("read_image"),
                 arguments: CborValue::Null,

@@ -2581,6 +2581,7 @@ fn session_restore_log_persists_tool_execution_facts_separately() {
         originator: PromptOriginator::User,
     });
     let started = Event::ToolStarted(ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: ToolCallId::from("call-1"),
@@ -2626,6 +2627,7 @@ fn ephemeral_session_restore_log_replays_from_memory_only() {
     let sessions_dir = temp_dir("ephemeral-session-restore");
     let mut store = SessionStore::open_ephemeral(&sessions_dir).expect("open ephemeral store");
     let started = Event::ToolStarted(ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: ToolCallId::from("call-ephemeral"),

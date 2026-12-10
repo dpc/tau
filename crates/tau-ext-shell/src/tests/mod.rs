@@ -734,6 +734,7 @@ fn send_shell_regex_allowlist_config(
 
 fn tool_started(call_id: &str, tool_name: &str, arguments: CborValue, agent_id: &str) -> Event {
     Event::ToolStarted(ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: tau_proto::ToolCallId::new(call_id),

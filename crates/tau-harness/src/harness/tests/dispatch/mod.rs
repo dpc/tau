@@ -967,6 +967,7 @@ pub(super) fn event_log_count(h: &Harness, matches_event: impl Fn(&Event) -> boo
 
 pub(super) fn shared_test_tool_spec(name: &str) -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: true,
         provider_scope: None,
         name: ToolName::new(name),
@@ -1040,6 +1041,7 @@ pub(super) fn setup_routed_test_tool_calls_with_background(
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-owner"),
         ToolSpec {
+            exec_signature: None,
             background_support,
             ..shared_test_tool_spec(tool_name)
         },
@@ -1345,6 +1347,7 @@ struct TestAgentStartBuiltin;
 impl crate::InternalToolHandler for TestAgentStartBuiltin {
     fn tool_specs(&self) -> Vec<tau_proto::ToolSpec> {
         vec![tau_proto::ToolSpec {
+            exec_signature: None,
             cancellable: false,
             provider_scope: None,
             name: ToolName::new("agent_start"),
@@ -1866,6 +1869,7 @@ impl crate::internal_tools::InternalToolHandler for SchedulerCompactionTools {
         ["compact", "agent_compact"]
             .into_iter()
             .map(|name| ToolSpec {
+                exec_signature: None,
                 cancellable: false,
                 provider_scope: None,
                 name: ToolName::new(name),
@@ -2398,6 +2402,7 @@ fn assert_manual_cross_compaction_error(h: &Harness, call: &AgentToolCall, expec
 
 fn instant_background_test_tool_spec(name: &str) -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: true,
         provider_scope: None,
         name: ToolName::new(name),

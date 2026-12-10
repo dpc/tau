@@ -61,6 +61,7 @@ fn peer_consent_offline_revoke_checks_caller_generation_and_local_commit() {
         };
         h.ensure_harness_owned_tool_tracking(caller, &call, &call.name);
         let started = tau_proto::ToolStarted {
+            model_visible_name: None,
             call_id: call.id.clone(),
             tool_name: call.name.clone(),
             arguments: call.arguments.clone(),

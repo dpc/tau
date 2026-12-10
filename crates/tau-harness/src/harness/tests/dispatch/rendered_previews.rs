@@ -184,6 +184,7 @@ fn register_managed_fetch_backings(harness: &mut Harness) {
         harness.tool_routing.registry.register(
             &connection_id,
             tau_proto::ToolSpec {
+                exec_signature: None,
                 cancellable: false,
                 provider_scope: None,
                 name: tau_proto::ToolName::new(name),
@@ -330,6 +331,7 @@ fn rendered_tool_preview_matches_live_web_tool_materialization() {
         h.tool_routing.registry.register(
             &connection_id,
             tau_proto::ToolSpec {
+                exec_signature: None,
                 cancellable: false,
                 provider_scope: None,
                 name: tau_proto::ToolName::new(name),
@@ -455,6 +457,7 @@ fn exact_web_materialization_projects_managed_fetch_family_before_collision_chec
     h.tool_routing.registry.register(
         &crate::test_connection_id("unrelated-fetch-alias"),
         tau_proto::ToolSpec {
+            exec_signature: None,
             cancellable: false,
             provider_scope: None,
             name: tau_proto::ToolName::new("unrelated_fetch"),

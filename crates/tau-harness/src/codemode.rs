@@ -24,6 +24,14 @@ pub(crate) use bridge::{Callback, Intent};
 pub(crate) use events::Admission;
 
 pub(crate) const NAME: &str = "exec";
+
+/// Render an eligible registration under its effective model-visible name.
+pub(crate) fn signature(visible: &ToolName, spec: &ToolSpec) -> String {
+    format!(
+        "{visible}{}",
+        spec.exec_signature.as_deref().expect("eligible exec tool")
+    )
+}
 const MAX_NESTED_CALLS: usize = 1024;
 const MAX_VMS: usize = 16;
 const MAX_AGENT_VMS: usize = 4;
@@ -391,17 +399,10 @@ struct Handler;
 impl InternalToolHandler for Handler {
     fn tool_specs(&self) -> Vec<ToolSpec> {
         vec![ToolSpec {
+            exec_signature: None,
             name: ToolName::new(NAME),
             model_visible_name: None,
-            description: Some(concat!(
-                "Run restricted Python in a named VM (default main). Snippets share globals and run in submission order. ",
-                "Call an enabled extension function as tools.name(keyword=value) to get a handle. ",
-                "Bind an alias with alias = tools.name, or use import_tool('functions', name) for a string name (including names starting with _). ",
-                "wait(h) returns its result or a ToolError value. wait(a,b,...) and wait([a,...]) return results in input order. ",
-                "select([h]) waits for (handle, event) or returns None if exhausted. Events contain update, result, error, or cancelled. ",
-                "Shell updates carry text, sequence and omitted_bytes; its terminal body aggregates captured output with shell_process_facts. ",
-                "Unread terminals survive idle snippets under retention limits. Save a delivered result for reuse. Print or return only what you need."
-            ).into()),
+            description: Some("Run restricted Python in a named VM (default main). Use the Python tool catalog in the system prompt.".into()),
             tool_type: ToolType::Function,
             parameters: Some(serde_json::json!({
                 "type":"object", "properties":{"code":{"type":"string"},"vm_id":{"type":"string"}},
@@ -415,6 +416,13 @@ impl InternalToolHandler for Handler {
             provider_scope: None,
             examples: vec![],
         }]
+    }
+    fn tool_prompt_fragment(&self, _: &ToolName) -> Option<tau_proto::PromptFragment> {
+        Some(tau_proto::PromptFragment::new(
+            "exec.python",
+            tau_proto::PromptPriority::new(0),
+            include_str!("codemode/prompt.md"),
+        ))
     }
     fn handles(&self, name: &ToolName) -> bool {
         name.as_str() == NAME

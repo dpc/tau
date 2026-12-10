@@ -1349,12 +1349,16 @@ pub(super) fn preserve_tool_start_authority(original: &Event, replacement: &mut 
             replacement
                 .parent_call_id
                 .clone_from(&original.parent_call_id);
+            replacement
+                .model_visible_name
+                .clone_from(&original.model_visible_name);
             replacement.invocation_policy.prepared_image_storage =
                 original.invocation_policy.prepared_image_storage;
         } else {
             // Identity edits cannot move a Blob grant or a presentation parent
             // to another invocation.
             replacement.parent_call_id = None;
+            replacement.model_visible_name = None;
             replacement.invocation_policy.prepared_image_storage =
                 tau_proto::PreparedImageStorage::Inline;
         }

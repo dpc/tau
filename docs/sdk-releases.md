@@ -1,5 +1,16 @@
 # Extension SDK releases
 
+Protocol 29.28 adds `ToolSpec.exec_signature`. To expose an eligible extension
+function in `exec`, set this field to a one-line signature suffix such as
+`(*, path: str) -> {kind: str, blob: str}`. The harness supplies the effective
+tool name. After `->`, describe the value returned by a successful `wait` call.
+Append `; update: <shape>` to describe semantic updates. Use `None` for
+direct-only tools.
+
+The optional `ToolStarted.model_visible_name` carries a display alias. Keep
+routing by `tool_name`, and use `None` for the alias in ordinary Rust start
+literals.
+
 Protocol 29.27 adds the optional `ToolStarted.parent_call_id` so UIs can mark
 live codemode call rows as nested. Set it to `None` in ordinary Rust
 start literals. Older wire readers can ignore the field and continue to

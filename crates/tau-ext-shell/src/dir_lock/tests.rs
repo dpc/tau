@@ -132,6 +132,7 @@ fn explicit_wait_stream_precedes_acquisition_or_cancellation() {
         let (tx, rx) = path_std_sync::mpsc::channel();
         let output = Output::channel(tx);
         let invoke = ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: Default::default(),
             call_id: "stream-waiter".into(),
@@ -273,6 +274,7 @@ fn wait_diagnostics_identify_holders_and_preserve_cancellation() {
             };
             for manual_request in [false, true] {
                 let invoke = ToolStarted {
+                    model_visible_name: None,
                     parent_call_id: None,
                     invocation_policy: Default::default(),
                     call_id: ToolCallId::new("diagnostic-waiter"),
@@ -365,6 +367,7 @@ fn wait_diagnostics_identify_earlier_overlapping_request() {
             .expect("queued");
         drop(guard);
         let invoke = ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: Default::default(),
             call_id: ToolCallId::new("later"),
@@ -412,6 +415,7 @@ fn wait_diagnostics_bound_unicode_and_tolerate_disappearing_waiter() {
         .acquire_manual(ToolCallId::new("holder"), agent_id("holder"), held, || {})
         .expect("hold");
     let invoke = ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: ToolCallId::new("waiter"),
@@ -479,6 +483,7 @@ fn dir_lock_request_retains_only_valid_commands_after_existing_directory_checks(
         )
     };
     let invoke = |arguments| ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: ToolCallId::new("dir-lock-request"),

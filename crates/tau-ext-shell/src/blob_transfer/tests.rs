@@ -367,6 +367,7 @@ fn active_invocation(
     let (tx, rx) = mpsc::channel();
     let output = Output::channel(tx);
     let invoke = ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: call_id.into(),
@@ -452,6 +453,7 @@ fn export_preparation_fixture(
     let (tx, rx) = mpsc::channel();
     let output = Output::channel(tx);
     let invoke = ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: "export-preparation".into(),
@@ -616,6 +618,7 @@ fn fifo_export_rejection_subprocess_helper() {
         PathBuf::from("/"),
     );
     let scheduled = ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: "scheduled-fifo-export".into(),
@@ -710,6 +713,7 @@ fn export_transfer_fixture() -> (
     let (tx, rx) = mpsc::channel();
     let output = Output::channel(tx);
     let invoke = ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: Default::default(),
         call_id: "blob-call".into(),

@@ -690,6 +690,7 @@ fn saturate_detached_fifo_for_test(
 
 fn restart_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: Some("() -> str; update: {call_id: str, tool_name: str, message: str}".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(RESTART_TEST_DUMMY_TOOL_NAME),
@@ -715,6 +716,7 @@ fn restart_tool_spec() -> ToolSpec {
 /// Returns the image-capable tool declaration reserved for one E2E fixture.
 fn typed_image_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(TYPED_IMAGE_TEST_DUMMY_TOOL_NAME),
@@ -738,6 +740,7 @@ fn typed_image_tool_spec() -> ToolSpec {
 
 fn provider_context_raw_message_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: Some("(*, agent_id: str, text: str) -> str".into()),
         cancellable: false,
         provider_scope: None,
         name: tau_proto::ToolName::new(PROVIDER_CONTEXT_RAW_MESSAGE_TOOL_NAME),

@@ -1219,6 +1219,7 @@ where
 
 fn tool_spec(name: &str) -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new(name),
@@ -1375,6 +1376,7 @@ fn disconnect(reason: &str) -> HarnessOutputMessage {
 
 fn tool_started(name: &str) -> HarnessOutputMessage {
     HarnessOutputMessage::deliver(Event::ToolStarted(ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: format!("call-{name}").into(),

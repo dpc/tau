@@ -949,6 +949,7 @@ fn is_loopback_url(url: &Url) -> bool {
 
 fn exa_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: Some("(*, query: str, num_results: int = 5) -> str".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(EXA_TOOL_NAME),
@@ -1017,6 +1018,7 @@ fn hybrid_search_tool_spec_for_pool(pool: &ProviderPool) -> ToolSpec {
 
 fn hybrid_fetch_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: Some("(*, url: str) -> str".into()),
         cancellable: true,
         provider_scope: None,
         name: ToolName::new(HYBRID_FETCH_TOOL_NAME),
@@ -1060,6 +1062,7 @@ fn exa_fetch_tool_spec() -> ToolSpec {
 
 fn parallel_search_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: Some("(*, query: str, **provider_args) -> str".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(PARALLEL_SEARCH_TOOL_NAME),
@@ -1094,6 +1097,7 @@ fn parallel_search_tool_spec() -> ToolSpec {
 
 fn parallel_fetch_tool_spec() -> ToolSpec {
     ToolSpec {
+        exec_signature: Some("(*, url: str, **provider_args) -> str".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(PARALLEL_FETCH_TOOL_NAME),

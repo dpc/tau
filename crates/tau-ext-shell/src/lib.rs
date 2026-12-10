@@ -492,6 +492,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
     };
     #[cfg(any(test, feature = "echo-agent"))]
     let echo_tool = Some(ToolSpec {
+        exec_signature: Some("(**kwargs) -> dict".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(ECHO_TOOL_NAME),
@@ -512,6 +513,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         tools.push(echo_tool);
     }
     let read_tool = ToolSpec {
+        exec_signature: Some("(*, path: str, start_line: int = 1, end_line: int = ..., ranges: list[{start_line: int, end_line: int}] = ...) -> str".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(READ_TOOL_NAME),
@@ -592,6 +594,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let export_tool = ToolSpec {
+        exec_signature: Some("(*, path: str, mime_type: str = ...) -> {kind: 'file' | 'directory', blob: str}".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(EXPORT_TOOL_NAME),
@@ -625,6 +628,10 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let import_tool = ToolSpec {
+        exec_signature: Some(
+            "(*, key: str) -> {kind: 'file' | 'directory', path: str, size: int, mime_type?: str}"
+                .into(),
+        ),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(IMPORT_TOOL_NAME),
@@ -650,6 +657,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         examples: Vec::new(),
     };
     let edit_tool = ToolSpec {
+        exec_signature: Some("(*, path: str, edits: list[{start_line: int, end_line_exclusive: int, newText: str, context_line: str}]) -> {edits: int, changed: bool, new_max_valid_start_line: int, total_bytes: int, lock_wait_duration_seconds?: int}; update: {call_id: str, tool_name: str, message: str}".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(EDIT_TOOL_NAME),
@@ -742,6 +750,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let apply_patch_tool = ToolSpec {
+        exec_signature: None,
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(APPLY_PATCH_TOOL_NAME),
@@ -761,6 +770,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         examples: Vec::new(),
     };
     let replace_tool = ToolSpec {
+        exec_signature: Some("(*, path: str, edits: list[{oldText: str, newText: str}]) -> {edits: int, changed: bool, total_bytes: int, lock_wait_duration_seconds?: int}; update: {call_id: str, tool_name: str, message: str}".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(REPLACE_TOOL_NAME),
@@ -808,6 +818,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
     };
     let dir_lock_tool = dir_lock_tool_spec(dir_lock_enabled);
     let grep_tool = ToolSpec {
+        exec_signature: Some("(*, pattern: str, path: str = ..., glob: str = ..., ignoreCase: bool = False, regex: bool = False, context: int = 0, limit: int = 100) -> str".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(GREP_TOOL_NAME),
@@ -876,6 +887,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let find_tool = ToolSpec {
+        exec_signature: Some("(*, pattern: str, path: str = ..., limit: int = 1000) -> str".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(FIND_TOOL_NAME),
@@ -927,6 +939,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let ls_tool = ToolSpec {
+        exec_signature: Some("(*, path: str = ..., limit: int = 500) -> str".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(LS_TOOL_NAME),
@@ -973,6 +986,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let workdir_tool = ToolSpec {
+        exec_signature: Some("(*, path: str = ...) -> str".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(WORKDIR_TOOL_NAME),
@@ -1001,6 +1015,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let shell_tool = ToolSpec {
+        exec_signature: Some(shell_exec_signature("cwd")),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(SHELL_TOOL_NAME),
@@ -1068,6 +1083,7 @@ fn registered_tool_specs(dir_lock_enabled: bool) -> Vec<ToolSpec> {
         }],
     };
     let gpt_shell_tool = ToolSpec {
+        exec_signature: Some(shell_exec_signature("workdir")),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(GPT_SHELL_TOOL_NAME),
@@ -1414,6 +1430,15 @@ fn set_process_working_directory(working_directory: &Path) -> Result<(), String>
     })
 }
 
+fn shell_exec_signature(cwd_argument: &str) -> String {
+    // SavedArtifact's external enum tag distinguishes a failed save from a
+    // partial file; absence means no save was attempted.
+    let retention = "{omission: {rendered_bytes_omitted: int | None} | None, saved: {available: {path: str, retained_rendered_bytes: int, complete_rendering: bool}} | 'unavailable' | None}";
+    format!(
+        "(*, command: str, {cwd_argument}: str = ..., stream: bool = True) -> {{body: str, shell_process_facts: {{reason: str, exit_code: int | None, signal: int | None}}, output_retention: {retention}}}; update: {{text: str, sequence: int, omitted_bytes: int}} | {{call_id: str, tool_name: str, message: str}}"
+    )
+}
+
 fn dir_lock_tool_spec(enabled_by_default: bool) -> ToolSpec {
     let tags = if enabled_by_default {
         tool_tags(&[
@@ -1428,6 +1453,7 @@ fn dir_lock_tool_spec(enabled_by_default: bool) -> ToolSpec {
         ])
     };
     ToolSpec {
+        exec_signature: Some("(*, command: 'update' | 'unlock', directory: str, owner_agent_id: str = ...) -> {canonical_directory?: str}; update: {call_id: str, tool_name: str, message: str}".into()),
         cancellable: true,
         provider_scope: None,
         name: tau_proto::ToolName::new(DIR_LOCK_TOOL_NAME),

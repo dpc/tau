@@ -75,6 +75,7 @@ fn prepared_fixture(
     let original = source_bytes();
     let original_key = descriptor(&original).key;
     let invoke = ToolStarted {
+        model_visible_name: None,
         call_id: ToolCallId::new("prepared-call"),
         tool_name: tau_proto::ToolName::new("read_image"),
         agent_id: tau_proto::AgentId::parse("agent").expect("agent"),

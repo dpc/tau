@@ -23,6 +23,7 @@ fn register_sensitive_timing_fixture(h: &mut Harness) {
     h.tool_routing.registry.register(
         &crate::test_connection_id("provider-identifier-canary"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("schema_canary_tool"),
@@ -1953,6 +1954,7 @@ fn recursive_delegate_prompt_contains_only_leaf_instruction() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: tau_proto::ToolName::new("agent_start"),
@@ -3699,6 +3701,7 @@ fn malformed_prompt_template_blocks_then_retries_after_repair() {
     h.config.selected_model = Some("test/model".into());
     h.extensions.enabled_names.insert("optional-ext".to_owned());
     let aliased = ToolSpec {
+        exec_signature: None,
         cancellable: true,
         provider_scope: None,
         name: ToolName::new("internal_alias"),
@@ -4021,6 +4024,7 @@ fn failed_create_prompt_preflight_preserves_later_prompt() {
         h.tool_routing.registry.register(
             &tool_provider,
             ToolSpec {
+                exec_signature: None,
                 cancellable: true,
                 provider_scope: None,
                 name: ToolName::new(internal_name),
@@ -4162,6 +4166,7 @@ fn failed_create_prompt_does_not_resurrect_after_cold_reload() {
             h.tool_routing.registry.register(
                 &provider,
                 ToolSpec {
+                    exec_signature: None,
                     cancellable: true,
                     provider_scope: None,
                     name: ToolName::new(internal_name),

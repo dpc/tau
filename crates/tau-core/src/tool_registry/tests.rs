@@ -4,6 +4,7 @@ use super::*;
 
 fn strict_tool(parameters: serde_json::Value) -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: false,
         provider_scope: None,
         name: ToolName::new("strict"),

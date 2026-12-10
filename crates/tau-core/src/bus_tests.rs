@@ -536,6 +536,7 @@ fn lazy_event_broadcast_rejects_mismatched_built_event() {
 
     bus.publish_event_from_excluding_kinds_lazy_without_report(None, notice(), &[], || {
         HarnessOutputMessage::deliver(Event::ToolStarted(tau_proto::ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: tau_proto::ToolCallId::from("call-mismatch"),
@@ -654,6 +655,7 @@ fn ui_tool_started_blob_policy_requires_matching_major_live_and_on_replay() {
     ] {
         bus.set_protocol_version(&id, version);
         let event = Event::ToolStarted(tau_proto::ToolStarted {
+            model_visible_name: None,
             call_id: tau_proto::ToolCallId::new("call"),
             tool_name: tau_proto::ToolName::new("read_image"),
             arguments: tau_proto::CborValue::Null,

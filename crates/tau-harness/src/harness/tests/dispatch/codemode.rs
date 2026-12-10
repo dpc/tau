@@ -11,8 +11,15 @@ fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) 
         "nested-owner",
         tau_proto::ClientKind::Tool,
     );
-    for name in ["structured", "hidden", "streamed", "shell_fixture"] {
+    for name in [
+        "structured",
+        "hidden",
+        "streamed",
+        "shell_fixture",
+        "unsigned",
+    ] {
         let mut spec = shared_test_tool_spec(name);
+        spec.exec_signature = (name != "unsigned").then(|| "() -> dict".into());
         spec.enabled_by_default = name != "hidden";
         if matches!(name, "streamed" | "shell_fixture") {
             spec.tags
@@ -124,6 +131,105 @@ assert streaming_enabled['body'].strip() == 'out captured', streaming_enabled
 first['body'].strip() + '; ' + second['body'].strip()
 "#;
     assert_snippet(&mut h, &prompt, code, "out hello; err world");
+    assert!(event_log_contains_any_source(&h, |e| matches!(e,
+        Event::ToolStarted(s) if s.parent_call_id.is_some() && s.tool_name.as_str() == "gpt_shell" &&
+        s.model_visible_name.as_ref().is_some_and(|name| name.as_str() == "shell_command")
+    )));
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn shell_alias_reflection_matches_the_injected_catalog() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path());
+    let prompt = start_exec_prompt(&mut h, true);
+    let catalog = prompt
+        .system_prompt
+        .split_once("### Available tools")
+        .expect("exec fragment")
+        .1;
+    let line = catalog
+        .lines()
+        .find(|line| line.starts_with("shell_command("))
+        .expect("shell catalog entry");
+    assert!(line.contains("shell_process_facts:") && line.contains("; update:"));
+    assert!(!catalog.lines().any(|l| l.starts_with("gpt_shell(")));
+    let code = "f = tools.shell_command\nassert signature(import_tool('functions', 'shell_command')) == signature(f)\nsignature(f)";
+    assert_snippet(&mut h, &prompt, code, line);
+    assert!(nested_calls(&h, "outer", "gpt_shell").is_empty());
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn shell_example_in_the_rendered_fragment_runs_as_written() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path());
+    let prompt = start_exec_prompt(&mut h, true);
+    let instructions = prompt
+        .system_prompt
+        .split_once("### Available tools")
+        .expect("exec catalog")
+        .0;
+    let example = instructions
+        .rsplit_once("```python\n")
+        .and_then(|(_, code)| code.split_once("\n```"))
+        .expect("runnable example")
+        .0;
+    batch(&mut h, &prompt, &[("outer", "main", example)]);
+    let output = snippet_result(&mut h);
+    assert!(
+        output
+            .as_text()
+            .expect("printed outcome")
+            .contains("'exit_code': 7"),
+        "{output:?}"
+    );
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn truncated_shell_capture_exposes_a_readable_complete_artifact() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path());
+    let prompt = start_exec_prompt(&mut h, true);
+    let code = r#"
+r = wait(tools.shell_command(command='seq 1 4096', stream=False))
+retention = r['output_retention']
+assert retention['omission'] is not None, retention
+file = retention['saved']['available']
+assert file['complete_rendering'] and file['retained_rendered_bytes'] > len(r['body']), file
+file['path']
+"#;
+    batch(&mut h, &prompt, &[("outer", "main", code)]);
+    let path = snippet_result(&mut h);
+    let saved = std::fs::read_to_string(path.as_text().expect("file path")).expect("saved output");
+    let expected = (1..=4096)
+        .map(|i| format!("out {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(saved, expected);
+    h.shutdown().expect("shutdown");
+}
+
+#[test]
+fn catalog_and_binding_exclude_ineligible_tools() {
+    let state = TempDir::new().expect("test state");
+    let (mut h, prompt) = setup(state.path(), true);
+    assert_eq!(
+        prompt.system_prompt.matches("### Available tools").count(),
+        1
+    );
+    let catalog = prompt
+        .system_prompt
+        .split_once("### Available tools")
+        .unwrap()
+        .1;
+    assert!(catalog.lines().any(|l| l == "structured() -> dict"));
+    for name in ["unsigned", "streamed", "hidden", "exec"] {
+        assert!(!catalog.lines().any(|l| l.starts_with(&format!("{name}("))));
+    }
+    let code = "for name in ['unsigned', 'streamed', 'hidden', 'exec']:\n try:\n  import_tool('functions', name)\n  assert False, name\n except RuntimeError:\n  pass\nsignature(tools.structured)";
+    assert_snippet(&mut h, &prompt, code, "structured() -> dict");
     h.shutdown().expect("shutdown");
 }
 
@@ -133,17 +239,21 @@ fn assert_snippet(h: &mut Harness, prompt: &AgentPromptCreated, code: &str, expe
 }
 
 fn assert_snippet_result(h: &mut Harness, expected: &str) {
+    assert_eq!(snippet_result(h).as_text(), Some(expected));
+}
+
+fn snippet_result(h: &mut Harness) -> CborValue {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !event_log_contains_any_source(h, |e| match e {
-        Event::ProviderToolResult(r) if r.call_id.as_str() == "outer" => {
-            assert_eq!(r.result, CborValue::Text(expected.to_owned()));
-            true
+    loop {
+        if let Some(result) = event_log_events(h).into_iter().find_map(|e| match e {
+            Event::ProviderToolResult(r) if r.call_id.as_str() == "outer" => Some(r.result),
+            Event::ProviderToolError(e) if e.call_id.as_str() == "outer" => {
+                panic!("snippet failed: {}", e.message)
+            }
+            _ => None,
+        }) {
+            return result;
         }
-        Event::ProviderToolError(e) if e.call_id.as_str() == "outer" => {
-            panic!("snippet failed: {}", e.message)
-        }
-        _ => false,
-    }) {
         let event = h.recv_event_until(deadline).expect("exec completion");
         h.handle_runtime_event(event, &mut 0)
             .expect("runtime ingress");
@@ -217,6 +327,7 @@ fn named_exec_dispatches_real_worker_retains_globals_and_isolates_other_names() 
 fn exec_requires_an_explicit_tool_grant() {
     let td = TempDir::new().expect("test directory");
     let (mut h, prompt) = setup(td.path(), false);
+    assert!(!prompt.system_prompt.contains("### Available tools"));
     batch(&mut h, &prompt, &[("one", "main", "print(123)")]);
     assert!(event_log_contains_any_source(
         &h,

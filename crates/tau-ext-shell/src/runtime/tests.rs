@@ -372,6 +372,7 @@ fn schedule_tool_paused_before_active_registration(
         .pause_before_active_registration(reached_tx, resume_rx);
     let call_id = tau_proto::ToolCallId::new(call_id);
     let invoke = tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: call_id.clone(),
@@ -396,6 +397,7 @@ fn schedule_runtime_tool(
     agent_id: tau_proto::AgentId,
 ) {
     let invoke = tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id,
@@ -839,6 +841,7 @@ fn shutdown_clears_reserved_workdir_setter_without_extension_terminal() {
     );
     let agent_id = tau_proto::AgentId::parse("agent-reserved-setter").expect("agent id");
     let invoke = tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: tau_proto::ToolCallId::new("reserved-setter"),
@@ -874,6 +877,7 @@ fn workdir_reservation_commit_phase_is_linearized() {
     );
     let agent_id = tau_proto::AgentId::parse("agent-linearized-setter").expect("agent id");
     let invoke = tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: tau_proto::ToolCallId::new("x".repeat(1024)),
@@ -951,6 +955,7 @@ fn awaiting_workdir_cancel_terminalizes_at_correlated_commit() {
     );
     let agent_id = tau_proto::AgentId::parse("agent-cancel-setter").expect("agent id");
     let invoke = tau_proto::ToolStarted {
+        model_visible_name: None,
         parent_call_id: None,
         invocation_policy: tau_proto::ToolInvocationPolicy::default(),
         call_id: tau_proto::ToolCallId::new("cancel-setter"),

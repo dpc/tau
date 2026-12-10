@@ -38,6 +38,10 @@ enum Request<'a> {
         namespace: &'a str,
         name: &'a str,
     },
+    Signature {
+        namespace: &'a str,
+        name: &'a str,
+    },
     Call {
         namespace: &'a str,
         name: &'a str,
@@ -78,7 +82,9 @@ pub(super) fn lookup(
             [],
         )
         .into(),
-        (None, "import_tool" | "select" | "wait") => MontyObject::function(name, None).into(),
+        (None, "import_tool" | "signature" | "select" | "wait") => {
+            MontyObject::function(name, None).into()
+        }
         (None, "ToolError") => wait::tool_error_type().into(),
         (Some(TOOLS_INSTANCE), name) => match exchange(
             Request::Import {
@@ -123,6 +129,22 @@ pub(super) fn dispatch(
                 return Ok(type_error("import_tool expects namespace and name strings").into());
             };
             Ok(Request::Import { namespace, name })
+        }
+        (None, "signature") => {
+            let binding = parameters(&call.args, ["tool"]).and_then(|[value]| {
+                let MontyNode::Function { name, .. } = unstable::node(value) else {
+                    return None;
+                };
+                name.strip_prefix(TOOL_PREFIX)
+            });
+            let Some(binding) = binding else {
+                return Ok(type_error("signature expects a bound tool").into());
+            };
+            tool = serde_json::from_str::<(String, String)>(binding).map_err(io::Error::other)?;
+            Ok(Request::Signature {
+                namespace: &tool.0,
+                name: &tool.1,
+            })
         }
         (None, "select") => {
             let Some([handles]) = parameters(&call.args, ["handles"]) else {
@@ -218,6 +240,7 @@ impl Request<'_> {
                     None,
                 ))
             }
+            Self::Signature { .. } => Ok(python(value)),
             Self::Call { .. } => Ok(unsigned_int(reply_handle(&value)?)),
             Self::Select { .. } => match value {
                 Value::Null => Ok(MontyObject::none()),

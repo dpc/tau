@@ -297,6 +297,7 @@ fn resumed_prompt_uses_current_system_prompt_and_tool_definition() {
         h.tool_routing.registry.register(
             &connection_id,
             ToolSpec {
+                exec_signature: None,
                 description: Some(tool_description.to_owned()),
                 ..shared_test_tool_spec(TOOL_NAME)
             },

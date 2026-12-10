@@ -26,6 +26,13 @@ pub(crate) struct Target {
     shell: bool,
 }
 
+impl Target {
+    /// Signature of this authorized target under the calling prompt's name.
+    pub(crate) fn signature(&self, visible: &ToolName) -> String {
+        crate::codemode::signature(visible, &self.spec)
+    }
+}
+
 impl Harness {
     pub(crate) fn enqueue_exec_request(&mut self, request: ToolRequest, intent: Arc<Intent>) {
         self.enqueue_exec_publication(
@@ -125,28 +132,14 @@ impl Harness {
         let spec = self
             .resolve_enabled_tool_spec_for_prompt(visible, prompt)
             .ok_or("tool not enabled for this snippet")?;
-        let shell = spec.tags.iter().any(|tag| {
-            matches!(
-                tag.as_str(),
-                "shell:exec:generic" | "shell:exec:shell_command"
-            )
-        });
-        if spec.name.as_str() == crate::codemode::NAME
-            || !self.tool_identity_is_authorized(&spec.name, Some(cid))
-            || spec.tool_type != ToolType::Function
-            || spec.tags.iter().any(|tag| {
-                tag.as_str() == "provider-content:image"
-                    || (tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG && !shell)
-            })
-        {
-            return Err("tool unavailable inside exec");
-        }
         let provider = self
             .tool_routing
             .registry
             .resolve_provider(spec.name.as_str())
-            .filter(|p| p.kind == tau_core::ToolProviderKind::Extension && p.tool == *spec)
             .ok_or("tool backing unavailable inside exec")?;
+        let shell = self
+            .exec_eligible(spec, provider, Some(cid))
+            .ok_or("tool unavailable inside exec")?;
         if self
             .prompt_coordination
             .prompt_runtime
@@ -179,6 +172,34 @@ impl Harness {
             policy,
             shell,
         })
+    }
+
+    /// Shared by prompt assembly and live dispatch. The flag selects shell
+    /// aggregation; all other eligible functions use the ordinary projection.
+    pub(super) fn exec_eligible(
+        &self,
+        spec: &tau_proto::ToolSpec,
+        provider: &tau_core::ToolProvider,
+        cid: Option<&AgentId>,
+    ) -> Option<bool> {
+        let suffix = spec.exec_signature.as_deref()?;
+        let shell = spec.tags.iter().any(|tag| {
+            matches!(
+                tag.as_str(),
+                "shell:exec:generic" | "shell:exec:shell_command"
+            )
+        });
+        (provider.kind == tau_core::ToolProviderKind::Extension
+            && provider.tool == *spec
+            && suffix.starts_with('(')
+            && !suffix.contains(char::is_control)
+            && self.tool_identity_is_authorized(&spec.name, cid)
+            && spec.tool_type == ToolType::Function
+            && !spec.tags.iter().any(|tag| {
+                tag.as_str() == "provider-content:image"
+                    || (tag.as_str() == tau_proto::TOOL_OUTPUT_STREAM_TAG && !shell)
+            }))
+        .then_some(shell)
     }
 
     /// Convert the Python keyword map and validate it against the frozen
@@ -250,6 +271,8 @@ impl Harness {
                 Admission::Live(handle) => handle,
             };
         route.invoke.parent_call_id = Some(intent.outer().clone());
+        route.invoke.model_visible_name =
+            (intent.visible != target.spec.name).then(|| intent.visible.clone());
         route.invoke.invocation_policy = target.policy;
         let runtime = &mut self.tool_routing.tool_runtime;
         runtime.pending_tools.insert(

@@ -8,6 +8,12 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.28 adds the optional `exec_signature` field to tool registrations
+and the optional `model_visible_name` display alias to `tool.started`. On a new
+harness, registrations without a signature remain available for direct calls
+only. Older readers ignore both fields. The harness still routes calls by the
+registered backing name.
+
 Protocol 29.27 adds the optional `parent_call_id` field to `tool.started`.
 UIs use its presence only to mark a live codemode child row as nested. Older UIs
 ignore the field and show the child as an ordinary call. Newer UIs still

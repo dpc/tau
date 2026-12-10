@@ -405,6 +405,7 @@ fn extension_finds_files() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
@@ -572,6 +573,7 @@ fn extension_reads_file() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
@@ -609,6 +611,7 @@ fn extension_read_missing_file_reports_error() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
@@ -689,6 +692,7 @@ fn extension_edit_creates_file() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
@@ -732,6 +736,7 @@ fn extension_edit_rejects_oversized_existing_file_before_mutation() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-oversized-edit".into(),
@@ -776,6 +781,7 @@ fn extension_edit_missing_parent_reports_short_error() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
@@ -813,6 +819,7 @@ fn extension_edit_directory_reports_short_error() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
@@ -851,6 +858,7 @@ fn extension_edit_creates_directories() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
@@ -896,6 +904,7 @@ fn extension_apply_patch_updates_file() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-1".into(),
@@ -952,6 +961,7 @@ fn extension_apply_patch_reports_context_mismatch_without_writing() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-2".into(),
@@ -1018,6 +1028,7 @@ fn extension_apply_patch_escapes_control_characters_in_paths() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-escaped-success".into(),
@@ -1066,6 +1077,7 @@ fn extension_apply_patch_escapes_control_characters_in_paths() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-escaped-partial".into(),
@@ -1124,6 +1136,7 @@ fn extension_apply_patch_escapes_control_characters_in_paths() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-escaped-io-error".into(),
@@ -1152,6 +1165,7 @@ fn extension_apply_patch_escapes_control_characters_in_paths() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-escaped-invalid-op".into(),
@@ -1205,6 +1219,7 @@ fn extension_apply_patch_move_renames_file() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-3".into(),
@@ -1258,6 +1273,7 @@ fn extension_apply_patch_move_rejects_existing_destination() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-move-existing".into(),
@@ -1308,6 +1324,7 @@ fn extension_apply_patch_applies_multiple_operations() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-4".into(),
@@ -1393,6 +1410,7 @@ fn extension_apply_patch_applies_multiple_chunks() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-5".into(),
@@ -1437,6 +1455,7 @@ fn extension_apply_patch_context_mismatch_after_partial_success_leaves_changes()
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-5b".into(),
@@ -1559,6 +1578,7 @@ fn extension_apply_patch_rejects_oversized_update_before_mutation() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-oversized-patch".into(),
@@ -1605,6 +1625,7 @@ fn extension_apply_patch_requires_existing_file_for_update() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-6".into(),
@@ -1660,6 +1681,7 @@ fn extension_apply_patch_add_rejects_existing_file() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-7".into(),
@@ -1706,6 +1728,7 @@ fn extension_apply_patch_update_appends_trailing_newline() {
     );
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-patch-8".into(),
@@ -1741,6 +1764,7 @@ fn extension_lists_directory_contents() {
 
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),
@@ -2065,6 +2089,7 @@ fn shell_tool_applies_configured_prefix_and_command() {
         .expect("configure");
     writer
         .write_event(&Event::ToolStarted(ToolStarted {
+            model_visible_name: None,
             parent_call_id: None,
             invocation_policy: tau_proto::ToolInvocationPolicy::default(),
             call_id: "call-1".into(),

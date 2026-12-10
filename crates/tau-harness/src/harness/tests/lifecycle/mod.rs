@@ -318,6 +318,7 @@ fn reregister_shell(h: &mut Harness, spec: ToolSpec) {
 
 fn staged_tool_spec(name: &str) -> ToolSpec {
     ToolSpec {
+        exec_signature: None,
         cancellable: true,
         provider_scope: None,
         name: ToolName::new(name),

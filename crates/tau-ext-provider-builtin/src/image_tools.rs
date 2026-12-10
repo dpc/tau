@@ -116,6 +116,7 @@ fn declaration(
 ) -> tau_proto::ToolRegistrationDeclared {
     tau_proto::ToolRegistrationDeclared {
         tool: tau_proto::ToolSpec {
+            exec_signature: Some("(*, prompt: str, attachments: list[str] = ...) -> {blob: str, size: int, mime_type: str}".into()),
             cancellable: true,
             name,
             provider_scope,

@@ -998,6 +998,7 @@ fn empty_tool_call_id_becomes_model_visible_tool_error() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("conn-delegate"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("agent_start"),
@@ -2773,6 +2774,7 @@ fn disconnect_unregisters_tools_before_advancing_queued_prompt() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("drop-ext"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("stale_tool"),
@@ -2821,6 +2823,7 @@ fn disconnect_session_init_completion_waits_until_tool_cleanup() {
     h.tool_routing.registry.register(
         &crate::test_connection_id("init-ext"),
         ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("init_stale_tool"),
@@ -3440,6 +3443,7 @@ fn output_length_tool_calls_terminal_race_never_dispatches_calls() {
     h.tool_routing.registry.register(
         &tool_connection_id,
         tau_proto::ToolSpec {
+            exec_signature: None,
             cancellable: true,
             provider_scope: None,
             name: ToolName::new("cancel_test_tool"),
@@ -7763,6 +7767,7 @@ fn context_provider_disconnect_resumes_publish_idle_dispatch() {
         h.tool_routing.registry.register(
             &crate::test_connection_id(provider),
             ToolSpec {
+                exec_signature: None,
                 cancellable: true,
                 provider_scope: None,
                 name: ToolName::new(name),
