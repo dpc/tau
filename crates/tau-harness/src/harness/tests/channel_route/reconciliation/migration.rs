@@ -76,8 +76,20 @@ fn legacy_only_history_blocks_first_selection_live_and_cold() {
             tau_core::DurabilityBarrierOutcome::Durable
         );
         if !session_only {
-            // A repeated import of the resident prefix, then a cold cache,
-            // must not double-count it or turn its absence into freshness.
+            // Match the real load handoff, which presents a complete resident
+            // history. Main's startup may already have evicted a prefix.
+            let store = &mut h.session_runtime.agent_store;
+            if store.agent_history_is_evicted(&main) {
+                let prefix = store
+                    .agent_history_prefix(&main)
+                    .expect("capture prefix")
+                    .expect("evicted durable prefix");
+                store
+                    .install_agent_history_prefix(prefix.prefetch().expect("read prefix"))
+                    .expect("resident import");
+            }
+            // Importing the same history and then evicting it must neither
+            // double-count the legacy delivery nor make its key look fresh.
             h.observe_imported_native_history(&main);
             h.session_runtime
                 .agent_store
