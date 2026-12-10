@@ -54,13 +54,21 @@ struct Vm {
     /// VM-local capabilities and unread structured output.
     events: events::Events,
     /// Exact routed calls for which this VM owns a handle.
-    calls: HashMap<ToolCallId, u64>,
+    calls: HashMap<ToolCallId, RoutedSource>,
     /// Currently submitted original declaration.
     active: Option<AgentOwnedInternalToolCall>,
     /// Cancellation belongs only to the active snippet.
     cancelled: bool,
     /// Submitted, not yet executed snippets.
     queue: VecDeque<Job>,
+}
+
+#[derive(Clone, Copy)]
+struct RoutedSource {
+    /// VM-local event handle.
+    handle: u64,
+    /// Expose the shell's structured output, including observed process status.
+    buffered_shell: bool,
 }
 
 impl Drop for Vm {
@@ -367,6 +375,7 @@ impl InternalToolHandler for Handler {
                 "Call an enabled extension function as tools.name(keyword=value) to get a handle. ",
                 "Bind an alias with alias = tools.name, or use import_tool('functions', name) for a string name (including names starting with _). ",
                 "select([h]) waits for (handle, event) or returns None if exhausted. Events carry result, update, error, or cancelled. ",
+                "Shell calls use stream=False; the result contains body and shell_process_facts. ",
                 "Unselected output is discarded during a wait, and unread output when the VM goes idle. Print or return only what you need."
             ).into()),
             tool_type: ToolType::Function,

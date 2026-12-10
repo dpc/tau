@@ -31,8 +31,11 @@ fn bounded(value: &impl Serialize) -> Option<Value> {
     serde_json::from_slice(&out.0).ok()
 }
 
-fn machine(value: &CborValue) -> Option<Value> {
+fn machine(value: &CborValue, buffered_shell: bool) -> Option<Value> {
     let raw = bounded(value)?;
+    if buffered_shell {
+        return Some(raw);
+    }
     if let Ok(output) = ToolOutput::from_cbor(value) {
         return output
             .machine_data()
@@ -51,11 +54,11 @@ fn source(event: &Event) -> Option<(&ToolCallId, bool)> {
     }
 }
 
-fn project(event: &Event) -> Option<Value> {
+fn project(event: &Event, buffered_shell: bool) -> Option<Value> {
     Some(match event {
-        Event::ProviderToolResult(r) => json!({"result": machine(&r.result)?}),
+        Event::ProviderToolResult(r) => json!({"result": machine(&r.result, buffered_shell)?}),
         Event::ProviderToolError(e) => {
-            json!({"error":bounded(&e.message)?,"details": e.details.as_ref().map(machine).unwrap_or(Some(Value::Null))?})
+            json!({"error":bounded(&e.message)?,"details": e.details.as_ref().map(|v| machine(v, buffered_shell)).unwrap_or(Some(Value::Null))?})
         }
         Event::ToolCancelled(_) => json!({"cancelled":true}),
         Event::ToolProgress(p) => json!({"update":bounded(p)?}),
@@ -72,14 +75,15 @@ impl Runtime {
             return;
         };
         for vm in self.vms.values_mut() {
-            let Some(handle) = vm.calls.get(id).copied() else {
+            let Some(source) = vm.calls.get(id).copied() else {
                 continue;
             };
+            let handle = source.handle;
             if terminal {
                 vm.calls.remove(id);
             }
             if vm.events.wants(handle)
-                && let Some(value) = project(event)
+                && let Some(value) = project(event, source.buffered_shell)
             {
                 vm.events.arrive(handle, value, terminal);
             } else {

@@ -11,9 +11,13 @@ fn setup(dir: &std::path::Path, enabled: bool) -> (Harness, AgentPromptCreated) 
         "nested-owner",
         tau_proto::ClientKind::Tool,
     );
-    for name in ["structured", "hidden"] {
+    for name in ["structured", "hidden", "streamed"] {
         let mut spec = shared_test_tool_spec(name);
-        spec.enabled_by_default = name == "structured";
+        spec.enabled_by_default = name != "hidden";
+        if name == "streamed" {
+            spec.tags
+                .push(tau_proto::ToolTag::new(tau_proto::TOOL_OUTPUT_STREAM_TAG));
+        }
         h.tool_routing
             .registry
             .register(&crate::test_connection_id("nested-owner"), spec);
@@ -58,9 +62,22 @@ fn start_exec_prompt(h: &mut Harness, enabled: bool) -> AgentPromptCreated {
 #[test]
 fn nested_workdir_returns_the_shell_instances_path() {
     let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path());
+    let cwd = h.session_runtime.project_root.display().to_string();
+    let prompt = start_exec_prompt(&mut h, true);
+    assert_snippet(
+        &mut h,
+        &prompt,
+        "select([tools.workdir()])[1]['result']",
+        &cwd,
+    );
+    h.shutdown().expect("shutdown");
+}
+
+fn real_shell_harness(state: &std::path::Path) -> Harness {
     let mut h = quiet_provider_with_tools(
         "s1",
-        state.path(),
+        state,
         tau_proto::SessionStartReason::Initial,
         crate::HarnessStorageMode::Durable,
         None,
@@ -72,28 +89,55 @@ fn nested_workdir_returns_the_shell_instances_path() {
         }],
     )
     .expect("boot real shell and quiet provider");
-    let cwd = h.session_runtime.project_root.display().to_string();
     enable_worker(&mut h);
     h.config
         .available_roles
         .get_mut(&h.config.selected_role)
         .expect("configured role")
         .enable_tools
-        .push(ToolName::new("workdir"));
+        .extend(["workdir", "shell", "shell_command"].map(ToolName::new));
+    h
+}
+
+#[test]
+fn nested_shell_aliases_return_buffered_output_and_process_status() {
+    let state = TempDir::new().expect("test state");
+    let mut h = real_shell_harness(state.path());
     let prompt = start_exec_prompt(&mut h, true);
-    batch(
-        &mut h,
-        &prompt,
-        &[("outer", "main", "select([tools.workdir()])[1]['result']")],
-    );
+    let code = r#"
+def finish(handle):
+    while True:
+        _, event = select([handle])
+        if 'result' in event:
+            return event['result']
+        assert 'update' in event, event
+shell = import_tool('functions', 'shell_command')
+first = finish(shell(command='echo hello; exit 7'))
+second = finish(tools.shell(command='echo world >&2', stream=False))
+assert first['shell_process_facts']['exit_code'] == 7
+assert second['shell_process_facts']['exit_code'] == 0
+try:
+    tools.shell(command='echo unexpected', stream=True)
+except RuntimeError as e:
+    assert 'stream=False' in str(e)
+else:
+    assert False
+first['body'].strip() + '; ' + second['body'].strip()
+"#;
+    assert_snippet(&mut h, &prompt, code, "out hello; err world");
+    h.shutdown().expect("shutdown");
+}
+
+fn assert_snippet(h: &mut Harness, prompt: &AgentPromptCreated, code: &str, expected: &str) {
+    batch(h, prompt, &[("outer", "main", code)]);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !event_log_contains_any_source(&h, |e| match e {
+    while !event_log_contains_any_source(h, |e| match e {
         Event::ProviderToolResult(r) if r.call_id.as_str() == "outer" => {
-            assert_eq!(r.result, CborValue::Text(cwd.clone()));
+            assert_eq!(r.result, CborValue::Text(expected.to_owned()));
             true
         }
         Event::ProviderToolError(e) if e.call_id.as_str() == "outer" => {
-            panic!("nested workdir failed: {}", e.message)
+            panic!("snippet failed: {}", e.message)
         }
         _ => false,
     }) {
@@ -101,7 +145,6 @@ fn nested_workdir_returns_the_shell_instances_path() {
         h.handle_runtime_event(event, &mut 0)
             .expect("runtime ingress");
     }
-    h.shutdown().expect("shutdown");
 }
 
 fn batch(h: &mut Harness, prompt: &AgentPromptCreated, items: &[(&str, &str, &str)]) {
@@ -338,15 +381,17 @@ fn nested_tool_syntax_rejects_disabled_and_recursive_tools_without_starting_them
             ("recursion", "main", "import_tool('functions','exec')"),
             ("direct", "main", "tools.hidden()"),
             ("alias", "main", "alias = tools.hidden"),
+            ("stream", "main", "tools.streamed()"),
             ("direct-recursion", "main", "tools.exec(code='pass')"),
         ],
     );
-    drive(&mut h, 5);
+    drive(&mut h, 6);
     for (id, reason) in [
         ("denied", "tool not enabled for this snippet"),
         ("recursion", "tool unavailable inside exec"),
         ("direct", "tool not enabled for this snippet"),
         ("alias", "tool not enabled for this snippet"),
+        ("stream", "tool unavailable inside exec"),
         ("direct-recursion", "tool unavailable inside exec"),
     ] {
         assert!(

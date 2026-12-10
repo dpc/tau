@@ -105,7 +105,11 @@ impl Intent {
 }
 
 impl Runtime {
-    pub(crate) fn admit_source(&mut self, intent: &Intent) -> Result<u64, &'static str> {
+    pub(crate) fn admit_source(
+        &mut self,
+        intent: &Intent,
+        buffered_shell: bool,
+    ) -> Result<u64, &'static str> {
         let vm = self
             .vms
             .get_mut(&intent.key)
@@ -119,7 +123,13 @@ impl Runtime {
             })
             .ok_or("exec VM retired")?;
         let handle = vm.events.allocate()?;
-        vm.calls.insert(intent.request.call_id.clone(), handle);
+        vm.calls.insert(
+            intent.request.call_id.clone(),
+            super::RoutedSource {
+                handle,
+                buffered_shell,
+            },
+        );
         Ok(handle)
     }
 }
