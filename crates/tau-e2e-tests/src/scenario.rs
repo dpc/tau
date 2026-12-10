@@ -81,9 +81,6 @@ pub enum ScenarioActionV2 {
         tool: String,
         /// Fixture-authored JSON argument object.
         arguments: serde_json::Value,
-        /// Set the message delivery advice to pull-only at dispatch.
-        #[serde(default)]
-        pull_only: bool,
         /// For revocation, read the generation from this exact earlier offer
         /// result.
         generation_from_offer: Option<ToolCallId>,
@@ -900,17 +897,17 @@ impl ScenarioV1 {
 /// contact.
 pub const EXEC_AGENT_MESSAGES: &str = r#"send = tools.message
 assert 'recipient_id:' in signature(send)
+assert 'delivery_delay' not in signature(send)
 for address in ['!cli-final', '!route:native-fixture/#private/thread']:
     try:
         send(recipient_id=address, message='unauthorized')
         assert False, address
     except RuntimeError as e:
         assert 'agent or session' in str(e), e
-delay = {'secs': 3600, 'nanos': 0}
-a = wait(send(recipient_id='@fixture-worker-a', message='nested text', delivery_delay=delay))
-b = wait(send(recipient_id='@fixture-worker-a', attachments=[{'blob':'tau-blob:0123456789abcdef01234567'}], delivery_delay=delay))
-c = wait(send(recipient_id='&peer-cutover-b', message='nested direct', delivery_delay=delay))
+a = wait(send(recipient_id='@fixture-worker-a', message='nested text'))
+b = wait(send(recipient_id='@fixture-worker-a', attachments=[{'blob':'tau-blob:0123456789abcdef01234567'}]))
+c = wait(send(recipient_id='&peer-cutover-b', message='nested direct'))
 a['msg_id'] + ' ' + b['msg_id'] + ' ' + c['msg_id']"#;
 
 /// Closed Python fixture: repeat the send over a bilateral connection.
-pub const EXEC_CONNECTED_MESSAGE: &str = "wait(tools.message(recipient_id='&peer-cutover-b/@fixture-main-b', message='nested connected', delivery_delay={'secs':3600, 'nanos':0}))['msg_id']";
+pub const EXEC_CONNECTED_MESSAGE: &str = "wait(tools.message(recipient_id='&peer-cutover-b/@fixture-main-b', message='nested connected'))['msg_id']";

@@ -144,30 +144,13 @@ payload-free runtime wake and does not persist a second submitted/steered prompt
 Cold replay restores the same context and makes uncovered finite input immediately
 ready; MAX input stays pull-only, and retained reviews still require approval.
 
-### Delivery advice
+### When recipients wake
 
-`message` accepts optional `delivery_delay` for every agent destination:
-
-```text
-message({"recipient_id":"engineer_b","message":"Please review this when convenient.","delivery_delay":{"secs":60,"nanos":0}})
-```
-
-Omit it or use null to keep the source defaults. Zero requests immediate readiness.
-Exact `{"secs":18446744073709551615,"nanos":999999999}` is `Duration::MAX`:
-retain the input for another turn without starting one. Other finite durations replace
-the default delay. A duration that cannot form a finite deadline is rejected,
-not treated as passive. The CBOR peer protocol uses the same `{secs, nanos}` representation; integer precision matters for the MAX sentinel.
-
-The receiver measures the delay from its original receipt, before authentication,
-interception, or startup completes. Later turns may coalesce eligible input before
-its deadline; advice never bypasses authorization, review or an already-frozen
-provider request. Held reviews retain their receipt even after main consumes its
-wake. Approval preserves the source's advice and receipt, while guidance is a
-separate local message. After restart, finite released input is immediately ready
-and MAX remains passive. For a cross-harness send, the receiving harness starts its own clock.
-
-One-shot `!cli-...` replies are direct socket responses, not queued agent input.
-They reject `delivery_delay`.
+The receiving harness uses its `notification_delivery.agent_message` policy to
+decide when a `message` wakes an agent. Eligible messages can join a turn that
+starts sooner. One-shot `!cli-...` replies go straight to the caller without
+waking an agent. See [source delivery](source-delivery.md) for scheduling rules
+for lower-level message sources.
 
 ## Send a message to another active session
 

@@ -1468,23 +1468,13 @@ fn handle_message_tool_call(
     host.ensure_internal_tool_tracking(conversation_id, call, &visible_tool_name);
     let result = parse_message_args(&call.arguments).and_then(|parsed| {
         if parsed.recipient_id.starts_with("!cli-") {
-            if parsed.delivery_delay.is_some() {
-                return Err(
-                    "`delivery_delay` applies to agent input, not one-shot CLI replies".to_owned(),
-                );
-            }
             return host
                 .publish_cli_response(&parsed.recipient_id, parsed.message)
                 .map(|()| MessageToolFlow::CliResponse);
         }
         match parse_message_recipient(&parsed.recipient_id, &host.current_session_id())? {
             MessageRecipientAddress::LocalAgent(agent_id) => host
-                .publish_agent_message(
-                    conversation_id,
-                    agent_id.to_string(),
-                    parsed.message,
-                    parsed.delivery_delay,
-                )
+                .publish_agent_message(conversation_id, agent_id.to_string(), parsed.message, None)
                 .map(MessageToolFlow::Finished),
             MessageRecipientAddress::LocalSession => host
                 .publish_local_peer_message(
@@ -1494,7 +1484,7 @@ fn handle_message_tool_call(
                     visible_tool_name.clone(),
                     call.tool_type,
                     message_success_display(&call.arguments),
-                    parsed.delivery_delay,
+                    None,
                 )
                 .map(|()| MessageToolFlow::PendingPeer),
             MessageRecipientAddress::OtherSession {
@@ -1510,7 +1500,7 @@ fn handle_message_tool_call(
                     visible_tool_name.clone(),
                     call.tool_type,
                     call.arguments.clone(),
-                    parsed.delivery_delay,
+                    None,
                 )?;
                 Ok(MessageToolFlow::PendingExternal)
             }
@@ -2264,21 +2254,14 @@ fn agent_start_tool_spec() -> ToolSpec {
 }
 
 fn message_tool_spec() -> ToolSpec {
-    ToolSpec { exec_signature: Some("(*, recipient_id: str, message: str = ..., attachments: list[{blob: str}] = ..., attachment_mode: 'reference' = ..., delivery_delay: dict | None = ...) -> dict; agent and session recipients only".into()), cancellable: false, provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send a message. Use `@<agent-id>` in this session, `&<session-id>` for another session, `&<session-id>/@<agent-id>` for an exact peer, or a recipient identifier supplied by another protocol.".into()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({
+    ToolSpec { exec_signature: Some("(*, recipient_id: str, message: str = ..., attachments: list[{blob: str}] = ..., attachment_mode: 'reference' = ...) -> dict; agent and session recipients only".into()), cancellable: false, provider_scope: None, name: ToolName::new(MESSAGE_TOOL_NAME), model_visible_name: None, description: Some("Send a message. Use `@<agent-id>` in this session, `&<session-id>` for another session, `&<session-id>/@<agent-id>` for an exact peer, or a recipient identifier supplied by another protocol.".into()), tool_type: ToolType::Function, parameters: Some(serde_json::json!({
         "type":"object",
         "properties":{
             "recipient_id":{"type":"string","description":"Use an agent address or protocol destination. Prefix an ambiguous resource locator with `!route:`. Use a supplied one-shot CLI address only for the final response."},
             "message":{"type":"string","description":"Supply nonblank text or at least one attachment."},
             "attachments":{"type":"array","maxItems":10,"description":"For agents, supply objects with only a `blob` key (a Tau blob ID or tau-blob: reference). Other destinations advertise supported metadata.","items":{"type":"object","properties":{"blob":{"type":"string","pattern":tau_proto::BLOB_ARGUMENT_PATTERN},"filename":{"type":"string","maxLength":255},"content_type":{"type":"string","maxLength":255}},"required":["blob"],"additionalProperties":false}},
             "attachment_mode":{"type":"string","enum":["reference","upload"],"description":"Agent attachments default to reference. For a native destination, select an advertised mode explicitly."},
-            "options":{"type":"object","description":"Only options advertised for this native destination."},
-            "delivery_delay":{
-                "type":["object","null"],
-                "description":"Optional receiver-relative activation advice for agent input (not CLI replies). Omit or null for defaults; zero requests immediate readiness. Input may coalesce earlier with another turn. Exact {secs:18446744073709551615,nanos:999999999} is pull-only and never starts a turn. Advice does not bypass authentication or review.",
-                "properties":{"secs":{"type":"integer","minimum":0,"maximum":18446744073709551615u64},"nanos":{"type":"integer","minimum":0,"maximum":999999999}},
-                "required":["secs","nanos"],
-                "additionalProperties":false
-            }
+            "options":{"type":"object","description":"Only options advertised for this native destination."}
         },
         "required":["recipient_id"],"additionalProperties":false
     })), format: None, tags: Vec::new(), enabled_by_default: true, background_support: Some(BackgroundSupport::Never), examples: Vec::new() }

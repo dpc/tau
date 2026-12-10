@@ -1,7 +1,5 @@
 //! Closed V2 actions for the independent two-daemon peer-routing fixture.
 
-use std::time::Duration;
-
 use tau_client::{ClientError, ClientHandle, ClientResult};
 use tau_proto::{
     AgentPromptCreated, ContextItem, ContextRole, PeerMessageReviewAllow,
@@ -34,7 +32,6 @@ pub(super) fn validate(
             call_id,
             tool,
             arguments,
-            pull_only,
             generation_from_offer,
         } => {
             !user_text.is_empty()
@@ -42,7 +39,6 @@ pub(super) fn validate(
                 && (matches!(tool.as_str(), "session_connect" | "route" | "message") || tool == "exec" && [crate::scenario::EXEC_AGENT_MESSAGES, crate::scenario::EXEC_CONNECTED_MESSAGE].iter().any(|code| arguments == &serde_json::json!({"code":code})))
                 && arguments.is_object()
                 && arguments.to_string().len() <= 1024
-                && (!pull_only || tool == "message" && arguments.get("delivery_delay").is_none())
                 && !lane.actions[..index].iter().any(|earlier| {
                     matches!(earlier, ScenarioActionV2::PeerTool { call_id: prior, .. } if prior == call_id)
                 })
@@ -85,7 +81,6 @@ pub(super) fn emit(
     call_id: ToolCallId,
     tool: &str,
     mut arguments: serde_json::Value,
-    pull_only: bool,
     generation_from_offer: Option<&ToolCallId>,
 ) -> ClientResult<()> {
     if tool == "route" && arguments["request"] == "$route-request" {
@@ -129,10 +124,6 @@ pub(super) fn emit(
             })
             .ok_or_else(|| ClientError::handler("missing exact successful offer generation"))?;
         arguments["generation"] = generation.into();
-    }
-    if pull_only {
-        // Build the sentinel after decoding config, which rounds u64::MAX.
-        arguments["delivery_delay"] = serde_json::json!(Duration::MAX);
     }
     emit_tool_call(
         handle,

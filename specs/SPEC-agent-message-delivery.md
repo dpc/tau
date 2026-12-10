@@ -326,10 +326,9 @@ finite advice as immediately ready and keeps MAX pull-only, without persisting
 an `Instant` or starting a new full delay. Guidance is a distinct local occurrence
 with its own receipt. Neither due advice nor recovery authorizes release.
 
-The model-visible message tool accepts the same optional duration for local
-exact-agent, local-session, remote-session, and remote-agent destinations.
-One-shot CLI replies are socket responses, not queued agent input, and reject
-delivery advice.
+For `message` tool calls to local or remote agents, the receiving harness
+applies its agent-message policy. One-shot CLI replies go straight to the caller
+over the socket and bypass the agent input queue.
 
 Admission, folding, publication, peer acknowledgement, and activation observation
 remain immediate. Only a trigger-ready selected-branch wake completes a registered

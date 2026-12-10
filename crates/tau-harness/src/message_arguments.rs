@@ -1,21 +1,17 @@
 //! Project blob references into ordinary agent input before admission and
 //! review.
 
-use std::time::Duration;
-
 use serde::Deserialize;
 use serde::de::Error as _;
 use tau_proto::{BlobReference, CborValue};
 
-/// The exact text and delivery advice passed to existing agent-message paths.
+/// The destination and text passed to existing agent-message paths.
 #[derive(Debug, PartialEq)]
 pub struct MessageArgs {
     /// Destination supplied by the caller, still subject to address resolution.
     pub recipient_id: String,
     /// Immutable text, including any explicitly disclosed blob references.
     pub message: String,
-    /// Optional receiver-relative activation advice.
-    pub delivery_delay: Option<Duration>,
 }
 
 #[derive(Deserialize)]
@@ -29,7 +25,6 @@ struct Input {
     attachment_mode: Option<AttachmentMode>,
     #[serde(default, rename = "options")]
     _options: AgentOptions,
-    delivery_delay: Option<Duration>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +90,5 @@ pub fn parse_message_args(arguments: &CborValue) -> Result<MessageArgs, String> 
     Ok(MessageArgs {
         recipient_id: input.recipient_id,
         message,
-        delivery_delay: input.delivery_delay,
     })
 }

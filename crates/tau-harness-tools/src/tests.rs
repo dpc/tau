@@ -1,5 +1,4 @@
 use std::path as path_std_path;
-use std::time::Duration;
 
 use super::*;
 
@@ -53,50 +52,30 @@ fn agent_message_attachments_disclose_ordered_references() {
     );
 }
 
-/// Every agent address accepts the same lossless duration representation; MAX
-/// must not be narrowed to milliseconds or lose precision in the tool parser.
+/// The public input contract leaves scheduling to the receiver.
 #[test]
-fn message_delivery_advice_parses_all_agent_routes_and_rejects_invalid_duration() {
-    for recipient in [
-        "worker",
-        "&local/@worker",
-        "&local",
-        "&remote",
-        "&remote/@worker",
+fn message_tool_rejects_delivery_delay() {
+    let spec = message_tool_spec();
+    assert!(
+        spec.parameters.expect("message parameters")["properties"]
+            .get("delivery_delay")
+            .is_none()
+    );
+    assert!(
+        !spec
+            .exec_signature
+            .expect("exec signature")
+            .contains("delivery_delay")
+    );
+    for delay in [
+        serde_json::Value::Null,
+        serde_json::json!({"secs":0,"nanos":0}),
     ] {
-        for delay in [
-            None,
-            Some(Duration::ZERO),
-            Some(Duration::from_nanos(123)),
-            Some(Duration::MAX),
-        ] {
-            let mut call = message_call(recipient, "body");
-            let CborValue::Map(entries) = &mut call.arguments else {
-                unreachable!()
-            };
-            entries.push((
-                CborValue::Text("delivery_delay".into()),
-                CborValue::serialized(&delay).expect("duration"),
-            ));
-            assert_eq!(
-                parse_message_args(&call.arguments)
-                    .expect("advice")
-                    .delivery_delay,
-                delay
-            );
-        }
-    }
-    for value in [
-        CborValue::Bool(true),
-        CborValue::Integer((-1).into()),
-        tau_proto::json_to_cbor(&serde_json::json!({"secs":-1,"nanos":0})),
-    ] {
-        let mut call = message_call("worker", "body");
-        let CborValue::Map(entries) = &mut call.arguments else {
-            unreachable!()
-        };
-        entries.push((CborValue::Text("delivery_delay".into()), value));
-        assert!(parse_message_args(&call.arguments).is_err());
+        let args = tau_proto::json_to_cbor(&serde_json::json!({
+            "recipient_id":"@worker","message":"body","delivery_delay":delay
+        }));
+        let error = parse_message_args(&args).expect_err("reject sender delivery delay");
+        assert!(error.contains("unknown field `delivery_delay`"), "{error}");
     }
 }
 

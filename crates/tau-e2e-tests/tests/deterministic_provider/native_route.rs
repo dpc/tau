@@ -262,7 +262,6 @@ fn tool(
             call_id: call_id.clone(),
             tool: tool.into(),
             arguments,
-            pull_only: false,
             generation_from_offer: None,
         },
         ScenarioActionV2::PeerToolResult { call_id, rejected },

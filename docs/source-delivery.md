@@ -129,7 +129,7 @@ only its delivery-delay queue.
 | One-shot CLI messages | Message RPC retains duration advice; the executable uses None, with no new CLI flag |
 | Configured internal prompts | `ExtInternalPromptSubmitRequest` carries advice through deferral/interception; default internal notices are pull-only |
 | Utils timers | Explicit zero after firing; timer scheduling still owns the pre-fire delay |
-| Local/peer messages and message tool | Local exact/bare and authenticated remote routes carry advice; remote callback authenticates it; one-shot CLI replies reject advice because they are socket responses |
+| Local/peer messages | Local and authenticated peer paths can carry advice. The peer callback authenticates that advice. For `message` tool calls, the receiving harness applies its agent-message policy. |
 | Retained peer review | Original advice and live receipt survive decision/release retries; cold finite release is ready, MAX passive; no bypass of review authority |
 | Watches/status | Preserve source defaults and activation classes; initial passive snapshots stay passive even with finite advice |
 | Attached notices | Travel with their semantic carrier, render before its body and own no independent wake |

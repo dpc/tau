@@ -22,8 +22,10 @@ The deterministic and VCR fixture families have different trust boundaries.
 The connected-peer fixture runs two private same-UID daemons and allows only
 the control, route, message, and review actions it selects. It seeds historical
 review facts offline, uses exact session sockets, and checks its private journals
-to distinguish acceptance from delivery. Pull-only peer input avoids inference
-on receipt and cold replay. The PTY navigation cases use one-way local CLI receipts.
+to distinguish acceptance from delivery. The route tests configure wake delays
+on the receiving side so they can drive turns on demand. The first-contact wake
+test is the exception. Seeded pull-only peer input remains passive on receipt
+and cold replay. The PTY navigation cases use one-way local CLI receipts.
 
 The CLI-message fixture adds two closed fake-provider actions. They accept only
 one exact live, harness-authored CLI receipt for an already seeded lane and reply

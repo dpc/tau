@@ -1701,7 +1701,6 @@ impl FakeState {
                 call_id,
                 tool,
                 arguments,
-                pull_only,
                 generation_from_offer,
                 ..
             } => peer_fixture::emit(
@@ -1710,7 +1709,6 @@ impl FakeState {
                 call_id,
                 &tool,
                 arguments,
-                pull_only,
                 generation_from_offer.as_ref(),
             ),
             ScenarioActionV2::PeerReviewRelease {

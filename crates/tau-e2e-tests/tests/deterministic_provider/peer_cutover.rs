@@ -54,7 +54,6 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
         "greet",
         "greet",
         send_args(bare(SESSION_B), "hello B"),
-        false,
     );
     peer(
         &mut alice,
@@ -100,7 +99,6 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
         "release-local",
         "answer",
         send_args(address(SESSION_A, MAIN_A), "hello A"),
-        true,
     );
     peer(
         &mut bob,
@@ -123,6 +121,10 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
         json!({"operation":"assign","purpose":"Triage incoming reports","source":address(SESSION_A,MAIN_A),"target":WORKER_B}),
         false,
     );
+    bob.push(ScenarioActionV2::Text {
+        user_text: "route".into(),
+        response: "I received the followup for review.".into(),
+    });
     release(&mut bob, "release-followup", None, false);
     peer(
         &mut bob,
@@ -139,6 +141,10 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
         false,
         Some(ToolCallId::new("local-generation")),
     );
+    bob.push(ScenarioActionV2::Text {
+        user_text: "revoke".into(),
+        response: "I received the new greeting.".into(),
+    });
     let scenario = |name: &str, actions| {
         ScenarioV2::new(
             name,
@@ -149,7 +155,32 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
         )
     };
     let a = fixture(SESSION_A, scenario("direct-a", alice))?;
-    let b = fixture(SESSION_B, scenario("direct-b", bob))?;
+    defer_message_wakes(&a)?;
+    let b = fixture(
+        SESSION_B,
+        ScenarioV2::new(
+            "direct-b",
+            vec![
+                ScenarioLaneV2 {
+                    ctx_id: "main".into(),
+                    actions: bob,
+                },
+                ScenarioLaneV2 {
+                    ctx_id: "worker".into(),
+                    actions: vec![
+                        ScenarioActionV2::Text {
+                            user_text: "prepare worker".into(),
+                            response: "Ready.".into(),
+                        },
+                        ScenarioActionV2::Text {
+                            user_text: "prepare worker".into(),
+                            response: "I received the released followup.".into(),
+                        },
+                    ],
+                },
+            ],
+        ),
+    )?;
     seed(
         &a,
         SESSION_A,
@@ -161,6 +192,7 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
     let mut first_a = launch(&a, a.runtime_dir(), SESSION_A)?;
     let mut first_b = launch(&b, a.runtime_dir(), SESSION_B)?;
     drive(&mut first_b, MAIN_B, "release-local")?;
+    drive(&mut first_b, WORKER_B, "prepare worker")?;
     drive(&mut first_a, MAIN_A, "wrong-target")?;
     drive(&mut first_a, MAIN_A, "greet")?;
     wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, "hello B")?;
@@ -170,16 +202,31 @@ fn deterministic_peer_first_contact_wakes_main_and_preserves_worker_routing() ->
     drive(&mut first_b, MAIN_B, "accept")?;
     drive(&mut first_b, MAIN_B, "route")?;
     drive(&mut first_a, MAIN_A, "follow-route")?;
+    wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, "routed followup")?;
+    let mut worker_observer = connect_session_ui(
+        &socket_path(a.runtime_dir(), SESSION_B),
+        &[],
+        Some(SESSION_B.parse()?),
+    )?;
+    wait_for_live_session(&mut worker_observer, &first_b.session)?;
     drive(&mut first_b, MAIN_B, "release-followup")?;
+    wait_for_turn(
+        &mut worker_observer,
+        WORKER_B.parse()?,
+        None,
+        "routed followup",
+    )?;
     drive(&mut first_b, MAIN_B, "local-generation")?;
     drive(&mut first_a, MAIN_A, "revoke")?;
     drive(&mut first_b, MAIN_B, "revoke")?;
     drive(&mut first_a, MAIN_A, "fresh-greeting")?;
+    wait_for_turn(&mut first_b.ui, MAIN_B.parse()?, None, "hello again")?;
     first_a.stop()?;
     first_b.stop()?;
     let a = snapshot(&a, SESSION_A)?;
     let b = snapshot(&b, SESSION_B)?;
     assert_receipts(&b, "hello B", MAIN_A, MAIN_B, None)?;
+    assert_eq!(receives(&b, "hello B")[0].delivery_delay, None);
     assert_receipts(&b, "hello again", MAIN_A, MAIN_B, None)?;
     assert_eq!(receives(&b, "hello again").len(), 1);
     assert!(receives(&b, "unassigned worker").is_empty());
@@ -216,7 +263,6 @@ fn direct_route_decision(
             call_id: call_id.clone(),
             tool: "route".into(),
             arguments,
-            pull_only: false,
             generation_from_offer: None,
         },
         ScenarioActionV2::PeerToolResult {
@@ -231,7 +277,6 @@ fn direct_message_turn(
     latest_user: &str,
     call: &str,
     arguments: Value,
-    pull_only: bool,
 ) {
     let call_id = ToolCallId::new(call);
     actions.extend([
@@ -240,7 +285,6 @@ fn direct_message_turn(
             call_id: call_id.clone(),
             tool: "message".into(),
             arguments,
-            pull_only,
             generation_from_offer: None,
         },
         ScenarioActionV2::PeerToolResult {
@@ -256,6 +300,7 @@ fn direct_message_turn(
 fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(), Error> {
     let a = fixture(SESSION_A, scenarios_a()?)?;
     let b = fixture(SESSION_B, scenarios_b()?)?;
+    defer_message_wakes(&b)?;
     let runtime = a.runtime_dir();
     seed(
         &a,
@@ -279,6 +324,7 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
     drive(&mut first_b, MAIN_B, "release-local")?;
     drive(&mut first_a, MAIN_A, "assign-local-worker")?;
     drive(&mut first_a, WORKER_A, "missing-reciprocal")?;
+    drive_pending_route_request(&mut first_b)?;
     wait_for_turn(&mut first_a.ui, WORKER_A.parse()?, None, "reciprocal route")?;
     drive(&mut first_a, WORKER_A, "first-worker-send")?;
     drive(&mut first_a, MAIN_A, "offer")?;
@@ -290,8 +336,10 @@ fn deterministic_peer_cutover_uses_bilateral_authenticated_lanes() -> Result<(),
     drive(&mut first_a, MAIN_A, "wrong-authenticated-sender")?;
     drive(&mut first_a, WORKER_A, "send-worker-lane")?;
     drive(&mut first_a, MAIN_A, "deny-retargeting-legacy-hold")?;
+    drive(&mut first_b, WORKER_B, "read worker inbox")?;
     first_b.stop()?;
     first_a.stop()?;
+    defer_message_wakes(&a)?;
     let a_before = snapshot(&a, SESSION_A)?;
     let b_before = snapshot(&b, SESSION_B)?;
     assert!(receives(&b_before, "one worker route only").is_empty());
@@ -458,23 +506,31 @@ fn launch(fixture: &DeterministicFixture, runtime: &Path, session: &str) -> Resu
         );
     let daemon = spawn_serve(fixture, &socket, session, command)?;
     let session: SessionId = session.parse()?;
-    let mut ui = connect_session_ui(&socket, &[], Some(session.clone()))?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let observed = recv_observed_before(&mut ui, deadline)?;
-        if let Event::SessionReplayComplete(complete) = observed.event
-            && !observed.replay
-        {
-            assert_eq!(complete.session_id, session);
-            assert!(complete.error.is_none(), "{complete:?}");
-            break;
-        }
-    }
+    let mut ui = connect_session_ui(
+        &socket,
+        &[EventName::AGENT_MESSAGE_RECEIVED],
+        Some(session.clone()),
+    )?;
+    wait_for_live_session(&mut ui, &session)?;
     Ok(Live {
         daemon,
         session,
         ui,
     })
+}
+
+fn wait_for_live_session(ui: &mut SocketPeer, session: &SessionId) -> Result<(), Error> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let observed = recv_observed_before(ui, deadline)?;
+        if let Event::SessionReplayComplete(complete) = observed.event
+            && !observed.replay
+        {
+            assert_eq!(&complete.session_id, session);
+            assert!(complete.error.is_none(), "{complete:?}");
+            return Ok(());
+        }
+    }
 }
 
 fn socket_path(runtime: &Path, session: &str) -> PathBuf {
@@ -498,6 +554,18 @@ fn fixture(name: &str, scenario: ScenarioV2) -> Result<DeterministicFixture, Err
     Ok(fixture)
 }
 
+fn defer_message_wakes(fixture: &DeterministicFixture) -> Result<(), Error> {
+    let path = fixture.config_dir().join("harness.yaml");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    // Let the driver collect input explicitly without a race with receiver
+    // inference.
+    config["notification_delivery"]["agent_message"] = json!({
+        "idle_ms": 3_600_000, "wait_any_ms": 3_600_000, "wait_tool_ms": 3_600_000
+    });
+    std::fs::write(path, serde_json::to_vec_pretty(&config)?)?;
+    Ok(())
+}
+
 fn drive(live: &mut Live, agent: &str, label: &str) -> Result<(), Error> {
     let id: AgentId = agent.parse()?;
     let ctx = if [MAIN_A, MAIN_B].contains(&agent) {
@@ -519,6 +587,37 @@ fn drive(live: &mut Live, agent: &str, label: &str) -> Result<(), Error> {
         },
     )))?;
     wait_for_turn(ui, id, Some(ctx), label)
+}
+
+fn drive_pending_route_request(live: &mut Live) -> Result<(), Error> {
+    let id: AgentId = MAIN_B.parse()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let body = loop {
+        if let Event::AgentMessageReceived(message) =
+            recv_observed_before(&mut live.ui, deadline)?.event
+            && message.recipient_id == id
+            && matches!(
+                message.route_request.as_deref(),
+                Some(RouteRequestReceipt::Requested { .. })
+            )
+        {
+            break message.message;
+        }
+    };
+    live.ui
+        .send(&HarnessInputMessage::emit(Event::UiPromptSubmitted(
+            tau_proto::UiPromptSubmitted {
+                delivery_delay: Some(tau_proto::UiPromptDelivery::Delay(Duration::ZERO)),
+                literal: false,
+                session_id: live.session.clone(),
+                text: String::new(),
+                agent_id: id.clone(),
+                message_class: tau_proto::PromptMessageClass::User,
+                originator: tau_proto::PromptOriginator::User,
+                ctx_id: None,
+            },
+        )))?;
+    wait_for_turn(&mut live.ui, id, None, body.body())
 }
 
 fn wait_for_turn(
@@ -629,7 +728,6 @@ fn append_peer(
             call_id: call_id.clone(),
             tool: tool.to_owned(),
             arguments,
-            pull_only: tool == "message",
             generation_from_offer,
         },
         ScenarioActionV2::PeerToolResult { call_id, rejected },
@@ -800,7 +898,10 @@ fn scenarios_b() -> Result<ScenarioV2, Error> {
         send_args(a, REVERSE_REVOKED),
         true,
     );
-    let mut worker = Vec::new();
+    let mut worker = vec![ScenarioActionV2::Text {
+        user_text: "read worker inbox".into(),
+        response: "I read the messages.".into(),
+    }];
     peer(
         &mut worker,
         "reply-after-cold-boot",
@@ -1172,6 +1273,9 @@ fn request_journey(case: Journey) -> Result<(), Error> {
     )?;
     seed(&b, SESSION_B, MAIN_B, &[WORKER_B], legacy_inbound()?)?;
     let marker = a.root().join("artifacts/dropped-decision.json");
+    if !reject_b {
+        defer_message_wakes(&b)?;
+    }
     if lose_final {
         let path = a.config_dir().join("harness.yaml");
         let mut config: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
@@ -1218,6 +1322,9 @@ fn request_journey(case: Journey) -> Result<(), Error> {
     };
     let mut audit = if lose_final { Some(observe()?) } else { None };
     drive(&mut left, WORKER_A, "request worker route")?;
+    if !reject_a && !pregrant_b && !reject_b {
+        drive_pending_route_request(&mut right)?;
+    }
     if let Some(mut notices) = audit.take() {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -1352,7 +1459,7 @@ fn deterministic_peer_cutover_nested_message_receipts() -> Result<(), Error> {
         false,
     );
     let make = |name, actions| {
-        fixture(
+        let fixture = fixture(
             name,
             ScenarioV2::new(
                 name,
@@ -1361,7 +1468,9 @@ fn deterministic_peer_cutover_nested_message_receipts() -> Result<(), Error> {
                     actions,
                 }],
             ),
-        )
+        )?;
+        defer_message_wakes(&fixture)?;
+        Ok::<_, Error>(fixture)
     };
     let a = make("nested-a", alice)?;
     let b = make("nested-b", bob)?;
