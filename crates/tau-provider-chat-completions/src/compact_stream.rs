@@ -80,13 +80,8 @@ impl CompactStreamValidator {
         let Some(delta) = choice.get("delta").and_then(Value::as_object) else {
             return Err(invalid("summary compactor returned an invalid delta"));
         };
-        if ["tool_calls", "function_call", "refusal"]
-            .iter()
-            .any(|key| delta.get(*key).is_some_and(|value| !value.is_null()))
-        {
-            return Err(invalid(
-                "summary compactor returned unsupported semantic output",
-            ));
+        if let Some(error) = unsupported_semantic_output(delta) {
+            return Err(error);
         }
         if delta
             .get("role")
@@ -154,6 +149,32 @@ impl CompactStreamValidator {
         }
         Ok(())
     }
+}
+
+/// Diagnose the rejected fields without copying any provider text, object keys,
+/// or nested values into the terminal error.
+fn unsupported_semantic_output(delta: &serde_json::Map<String, Value>) -> Option<LlmError> {
+    let fields: Vec<_> = ["tool_calls", "function_call", "refusal"]
+        .into_iter()
+        .filter_map(|key| {
+            let shape = match delta.get(key)? {
+                Value::Null => return None,
+                Value::Bool(_) => "boolean".to_owned(),
+                Value::Number(_) => "number".to_owned(),
+                Value::String(text) => format!("string, {} bytes", text.len()),
+                Value::Array(items) => format!("array, {} items", items.len()),
+                Value::Object(fields) => format!("object, {} keys", fields.len()),
+            };
+            Some(format!("{key} ({shape})"))
+        })
+        .collect();
+    if fields.is_empty() {
+        return None;
+    }
+    Some(LlmError::InvalidCompaction(format!(
+        "summary compactor returned unsupported semantic output: {}",
+        fields.join("; ")
+    )))
 }
 
 /// Accept only the documented content-free choice envelope on provider errors.

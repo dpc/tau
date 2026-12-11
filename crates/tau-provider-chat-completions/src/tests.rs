@@ -3374,24 +3374,79 @@ fn compact_rejection_preserves_ordinary_transient_progress_callback() {
     assert_eq!(observed, SemanticProgress::Parsed);
 }
 
-/// Compact-shape rejection remains the existing deterministic request-rejected
-/// terminal rather than becoming a retry or an unclassified failure.
+/// A failed standalone SSE attempt reports field shapes without requiring
+/// wire capture or exposing any provider content in the terminal diagnostic.
 #[test]
-fn compact_rejection_is_a_classified_terminal_attempt() {
-    let outcome = finish_attempt(
-        Err(LlmError::InvalidCompaction(
-            "invalid compact shape".to_owned(),
-        )),
-        SemanticProgress::Parsed,
-    );
-    let AttemptOutcome::Terminal(failure) = outcome else {
-        panic!("invalid compact shape must terminalize");
-    };
-    assert_eq!(
-        failure.failure_kind,
-        Some(tau_proto::ProviderFailureKind::RequestRejected)
-    );
-    assert_eq!(failure.stop_reason, ProviderStopReason::Error);
+fn compact_sse_rejection_reports_only_unsupported_field_shapes() {
+    let mut created = prompt();
+    created.operation = tau_proto::PromptOperation::StandaloneCompaction;
+    created
+        .context
+        .blocks
+        .push(tau_proto::ContextBlock::UserInput(
+            tau_proto::UserInputBlock {
+                items: vec![ContextItem::CompactionTrigger],
+            },
+        ));
+    let mut configured = provider();
+    let model = configured.models[0].clone();
+    let network = tau_provider::OutboundNetworkPolicy::from_environment(BTreeMap::new(), None);
+    for (delta, expected) in [
+        (
+            serde_json::json!({"tool_calls": [], "function_call": {}, "refusal": ""}),
+            "tool_calls (array, 0 items); function_call (object, 0 keys); refusal (string, 0 bytes)",
+        ),
+        (
+            serde_json::json!({
+                "content": "private narrative",
+                "reasoning_content": "private reasoning",
+                "tool_calls": [{
+                    "index": 0,
+                    "function": {"name": "private tool", "arguments": "private args"}
+                }],
+                "function_call": {"private key": "private value"},
+                "refusal": "秘密"
+            }),
+            "tool_calls (array, 1 items); function_call (object, 1 keys); refusal (string, 6 bytes)",
+        ),
+        (
+            serde_json::json!({"tool_calls": false, "function_call": null, "refusal": 42}),
+            "tool_calls (boolean); refusal (number)",
+        ),
+    ] {
+        let event = serde_json::json!({
+            "choices": [{"index": 0, "delta": delta, "finish_reason": "stop"}]
+        });
+        let server = spawn_sse_server(format!("data: {event}\n\ndata: [DONE]\n\n"));
+        configured.base_url = format!("http://{}/v1", server.address());
+        let mut resolved = resolved_provider(&configured);
+        resolved.local_summary_compaction = LocalSummaryCompactionConfig::default_for(8192);
+        let outcome = run_attempt(
+            &created,
+            &resolved,
+            &model,
+            false,
+            &mut |_| {},
+            &mut || false,
+            &network,
+        );
+        server.finish();
+
+        let AttemptOutcome::Terminal(failure) = outcome else {
+            panic!("invalid compact shape must terminalize");
+        };
+        assert_eq!(
+            failure.failure_kind,
+            Some(tau_proto::ProviderFailureKind::RequestRejected)
+        );
+        assert_eq!(failure.stop_reason, ProviderStopReason::Error);
+        assert_eq!(
+            failure.message,
+            format!(
+                "LLM error: summary compactor returned unsupported semantic output: {expected}"
+            )
+        );
+    }
 }
 
 /// Missing, duplicated, wrong, and non-final terminals must not turn
