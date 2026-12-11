@@ -55,7 +55,7 @@ supply a selector or gain User authority.
 Extensions supply project AGENTS.md paths and text from their workdirs. The
 harness uses those paths and text as declared, without resolving or opening
 the paths on its host. If multiple producers declare the same path spelling,
-the exact path selector exposes the first eligible slot unless the harness has
+discovery presents the first eligible slot unless the harness has
 reserved that spelling for a directory-scoped user instruction.
 
 The harness reserves the canonical path it captured for a directory-scoped
@@ -152,12 +152,14 @@ does not activate inference or start an outer turn.
 Each item has a kind-qualified identity (skill name or canonical AGENTS.md path)
 and a digest of its exact model-facing content and authority. Loader scope and
 actual built-in identity survive frozen snapshots and durable projections.
-Deliveries include only items that are new or whose content or authority differs
-from the latest version announced to that agent, even across compaction, branch
-selection or restart. First exposures remain full; changed or reverted versions
-get one notice each. Removal alone causes no injection. Versioning includes the
-bounded model-readable body of each eligible advertised skill, without exposing
-that body or its digest. Legacy full updates retain their original rendering.
+Skill advertisements compare against the latest version announced to that agent,
+even across compaction, branch selection or restart. Instructions also check
+whether the current text is reconstructible in the selected context. First
+exposures remain full; changes, reversions, and repairs follow
+[SPEC-discovery-context-presentation](SPEC-discovery-context-presentation.md).
+Removal alone causes no injection. Versioning includes the bounded model-readable
+body of each eligible advertised skill, without exposing that body or its digest.
+Legacy updates retain their original rendering.
 
 Only canonical delivery facts establish announcement history, not text matching
 or whether the model read the item. Shell workdir receipts separately follow the

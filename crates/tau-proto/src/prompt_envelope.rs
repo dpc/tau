@@ -803,7 +803,7 @@ pub const WORKDIR_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayloa
 pub const AGENTS_MD_PAYLOAD_ENVELOPE: RegisteredPayloadEnvelope = RegisteredPayloadEnvelope {
     name: "agents_md",
     opening: PayloadEnvelopeOpening::Attributed("<agents_md "),
-    ordered_attributes: &["path", "applies_to", "updated"],
+    ordered_attributes: &["path", "applies_to", "updated", "format"],
     exact_close: "</agents_md>",
     visible_close: "&lt;/agents_md&gt;",
     carrier: PayloadEnvelopeCarrier::GenericUserText,

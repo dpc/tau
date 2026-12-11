@@ -68,6 +68,7 @@ fn agents_context_is_injected_when_agent_is_created() {
                 Some(
                     tau_proto::DiscoveryContextDelivery {
                         notice_only: false,
+                        instruction_diffs: None,
                         workdirs: vec![],
                         scope: context
                             .discovery_items

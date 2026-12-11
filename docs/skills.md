@@ -97,8 +97,11 @@ Check the lab queue before taking new work.
 the instructions if the agent's role matches and a bound workdir is the target
 directory or one of its descendants. The instructions retain User authority.
 The envelope shows the expanded target directory so the agent can identify the
-scope after changing workdirs. It omits the file's storage path. Tau delivers the
-full replacement text when the instructions change.
+scope after changing workdirs. It omits the file's storage path, so Tau can use a
+diff only if the target directory uniquely identifies the document. For an
+update, Tau sends a complete diff if the model can reconstruct the earlier body
+and the diff is strictly shorter than the full replacement. Otherwise, Tau
+sends the full replacement.
 
 Tau reads these files at harness startup. After about ten minutes, normal agent
 activity triggers a refresh without waking idle agents.
@@ -213,13 +216,20 @@ distinct query terms that matched, not an occurrence count.
 
 By default, Tau does not read skill bodies during search. For keyword queries, `search_content: true` also searches the first 64 KiB of the skill file after stripping frontmatter from that prefix.
 
-If the query is unambiguous, Tau returns `name`, `description`, full available `content` with frontmatter stripped, and truncation metadata:
+If one skill matches, Tau loads it and returns `name`, `description`, `content`,
+and truncation metadata at the top level. If several skills match, Tau returns
+up to 50 ranked hits with names, descriptions, `matched_terms`, and
+`matched_fields`.
 
-- exactly one matching skill was found; or
-- the whole query matches a skill name, ignoring case and surrounding whitespace, even if other skills also matched.
+Tau includes the loaded skill result under `loaded_skill` alongside the ranked
+hits when it can pick a winner. An exact name match takes priority (ignoring
+case and surrounding whitespace). Otherwise, Tau loads a skill only if it
+matches more terms than every other hit. Alphabetical order affects the list
+only.
 
-Otherwise Tau returns matching skill names, descriptions, `matched_terms`, `matched_fields`, and guidance. For ambiguous results, the agent should usually call `skill` again with only the exact skill name. If searching again, use a more distinctive term; adding generic terms may not narrow results because search uses OR semantics.
-
+To load a skill from a tied list, pass its exact name as `query`. To search
+again, try a more distinctive term; generic terms can add matches because the
+query uses OR semantics.
 
 ## Size limits
 

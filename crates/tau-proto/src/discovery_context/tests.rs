@@ -24,6 +24,7 @@ fn discovery_envelopes_are_compact_separate_and_escaped() {
     .to_vec();
     let delivery = DiscoveryContextDelivery {
         notice_only: false,
+        instruction_diffs: None,
         workdirs: vec![],
         scope: items.iter().map(DiscoveryContextItem::reference).collect(),
         items,
@@ -59,5 +60,52 @@ fn discovery_envelopes_are_compact_separate_and_escaped() {
         .render(),
         "",
         "scope-only changes have no model-visible text"
+    );
+}
+
+#[test]
+fn recorded_instruction_updates_distinguish_diff_full_and_legacy_marker() {
+    let original = DiscoveryContextItem {
+        applies_to: None,
+        authority: crate::ContextAuthority::ToolData,
+        identity: "agents:/repo/AGENTS.md".into(),
+        version: "original".into(),
+        content: format!("{}Old rule.\n", "Shared guidance.\n".repeat(20)),
+    };
+    let changed = DiscoveryContextItem {
+        version: "changed".into(),
+        content: original.content.replace("Old rule.", "Use </agents_md>."),
+        ..original.clone()
+    };
+    let diff = DiscoveryInstructionDiff::shorter_than_replacement(&original, &changed)
+        .expect("localized edit is shorter");
+    let delivery = DiscoveryContextDelivery {
+        notice_only: true,
+        scope: vec![changed.reference()],
+        updated: vec![changed.identity.clone()],
+        instruction_diffs: Some([(changed.identity.clone(), diff)].into()),
+        items: vec![changed.clone()],
+        ..Default::default()
+    };
+    let record = serde_json::to_string(&delivery).expect("serialize typed delivery");
+    let replay: DiscoveryContextDelivery = serde_json::from_str(&record).expect("replay delivery");
+    let actual = replay.render();
+    assert!(crate::AGENTS_MD_PAYLOAD_ENVELOPE.matches_whole(&actual));
+    assert!(actual.contains("updated=\"true\" format=\"diff\""));
+    assert!(actual.contains("-Old rule.\n+Use &lt;/agents_md&gt;.\n"));
+    assert_eq!(replay.items, [changed]);
+    assert_eq!(actual, delivery.render());
+
+    let mut no_body = replay;
+    no_body.items[0].content.clear();
+    no_body.instruction_diffs = None;
+    assert_eq!(
+        no_body.render(),
+        "<agents_md path=\"/repo/AGENTS.md\" updated=\"true\"/>"
+    );
+    no_body.instruction_diffs = Some(Default::default());
+    assert_eq!(
+        no_body.render(),
+        "<agents_md path=\"/repo/AGENTS.md\" updated=\"true\">\n\n</agents_md>"
     );
 }

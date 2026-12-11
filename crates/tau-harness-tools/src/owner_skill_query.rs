@@ -25,9 +25,6 @@ pub(super) fn start(
     call: &AgentToolCall,
     visible: &ToolName,
 ) -> bool {
-    if cbor_map_field(&call.arguments, "agents_md_path").is_some() {
-        return false;
-    }
     let Ok(query) = extract_skill_search_query(&call.arguments) else {
         return false;
     };
@@ -96,12 +93,8 @@ impl Query {
                             return self.fail(host, error);
                         }
                         self.merge(host, row);
-                        if self.exact.as_ref() == Some(&name)
-                            || (self.total == 1 && self.hits[0].name == name)
-                        {
+                        if self.winner() == Some(name.as_str()) {
                             self.selected_prefix = Some((name, read));
-                        } else if self.total > 1 && self.exact.is_none() {
-                            self.selected_prefix = None;
                         }
                         self.advance(host);
                     },
@@ -133,6 +126,15 @@ impl Query {
         }
         sort_skill_hits(&mut self.hits);
         self.hits.truncate(MAX_SKILL_SEARCH_MATCHES);
+        if let Some((name, _)) = &self.selected_prefix
+            && self.winner() != Some(name.as_str())
+        {
+            self.selected_prefix = None;
+        }
+    }
+
+    fn winner(&self) -> Option<&str> {
+        select_skill_hit(&self.hits, self.exact.as_deref())
     }
 
     fn fail(self, host: &mut InternalToolHost<'_>, message: String) {
@@ -152,12 +154,7 @@ impl Query {
     }
 
     fn finish(mut self, host: &mut InternalToolHost<'_>) {
-        let selected = if self.total == 1 {
-            self.hits.first().map(|hit| hit.name.clone())
-        } else {
-            self.exact.take()
-        };
-        if let Some(name) = selected {
+        if let Some(name) = self.winner().map(str::to_owned) {
             let skill = self
                 .skills
                 .iter()
@@ -168,7 +165,7 @@ impl Query {
                 && selected == name
             {
                 let result = render_loaded_skill(host, &skill, prefix);
-                self.complete(host, result);
+                self.complete_search(host, result.map(Some));
                 return;
             }
             if matches!(skill.source, InternalSkillSource::Owner { .. }) {
@@ -184,15 +181,25 @@ impl Query {
                                 Err((error.clone(), Some(skill_error_display(&name, &error))))
                             }
                         };
-                        self.complete(host, result);
+                        self.complete_search(host, result.map(Some));
                     },
                 );
             } else {
                 let result = read_skill_by_name(host, &[skill], &name);
-                self.complete(host, result);
+                self.complete_search(host, result.map(Some));
             }
         } else {
-            let result = skill_search_result(
+            self.complete_search(host, Ok(None));
+        }
+    }
+
+    fn complete_search(
+        mut self,
+        host: &mut InternalToolHost<'_>,
+        loaded: SkillResult<Option<SkillOutput>>,
+    ) {
+        let result = loaded.map(|loaded| {
+            skill_search_result(
                 &self.query,
                 self.content,
                 SkillSearchOutcome {
@@ -204,8 +211,9 @@ impl Query {
                     truncated: self.total > MAX_SKILL_SEARCH_MATCHES,
                     total_matches: self.total,
                 },
-            );
-            self.complete(host, Ok(result));
-        }
+                loaded,
+            )
+        });
+        self.complete(host, result);
     }
 }

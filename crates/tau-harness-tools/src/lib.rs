@@ -903,7 +903,8 @@ fn handle_skill_tool_call(
     Ok(())
 }
 
-type SkillResult = Result<(CborValue, Option<ToolUseState>), (String, Option<ToolUseState>)>;
+type SkillOutput = (CborValue, Option<ToolUseState>);
+type SkillResult<T = SkillOutput> = Result<T, (String, Option<ToolUseState>)>;
 
 fn finish_skill_query(
     host: &mut InternalToolHost<'_>,
@@ -940,26 +941,6 @@ fn handle_skill_query(
     conversation_id: &AgentId,
     arguments: &CborValue,
 ) -> Result<(CborValue, Option<ToolUseState>), (String, Option<ToolUseState>)> {
-    if let Some(selector) = cbor_map_field(arguments, "agents_md_path") {
-        let CborValue::Text(path) = selector else {
-            return Err(("agents_md_path must be a string".into(), None));
-        };
-        if cbor_map_field(arguments, "query").is_some()
-            || cbor_map_field(arguments, "search_content").is_some()
-        {
-            return Err((
-                "agents_md_path cannot be combined with a skill search".into(),
-                None,
-            ));
-        }
-        let content = host
-            .discovered_instruction(conversation_id, path)
-            .ok_or_else(|| ("no eligible AGENTS.md at that path".to_owned(), None))?;
-        return Ok((
-            CborValue::Text(content.to_owned()),
-            Some(skill_ok_display(path)),
-        ));
-    }
     let query = extract_skill_search_query(arguments).map_err(|message| {
         (
             message.clone(),
@@ -986,10 +967,12 @@ fn handle_skill_query(
             Some(skill_error_display("search:", &message)),
         ));
     }
-    if let Some(name) = outcome.auto_load_name.clone() {
-        return read_skill_by_name(host, &skills, &name);
-    }
-    Ok(skill_search_result(&query, search_content, outcome))
+    let loaded = outcome
+        .auto_load_name
+        .as_deref()
+        .map(|name| read_skill_by_name(host, &skills, name))
+        .transpose()?;
+    Ok(skill_search_result(&query, search_content, outcome, loaded))
 }
 
 #[allow(clippy::result_large_err)]
@@ -1097,7 +1080,6 @@ fn search_skill_inputs(
     let mut frontmatter_warnings = Vec::new();
     let mut hits = Vec::new();
     let mut total_matches = 0;
-    let mut only_hit_name = None;
     let mut incomplete = None;
     let mut exact_hit_name = None;
     for skill in skills {
@@ -1152,11 +1134,6 @@ fn search_skill_inputs(
             continue;
         }
         total_matches += 1;
-        only_hit_name = if total_matches == 1 {
-            Some(skill.name.clone())
-        } else {
-            None
-        };
         if skill.name == query.trimmed_name {
             exact_hit_name = Some(skill.name.clone());
         }
@@ -1173,31 +1150,45 @@ fn search_skill_inputs(
     }
     SkillSearchOutcome {
         frontmatter_warnings,
+        auto_load_name: if incomplete.is_none() {
+            select_skill_hit(&hits, exact_hit_name.as_deref()).map(str::to_owned)
+        } else {
+            None
+        },
         hits,
         total_matches,
         truncated: MAX_SKILL_SEARCH_MATCHES < total_matches,
-        auto_load_name: if incomplete.is_some() {
-            None
-        } else if total_matches == 1 {
-            only_hit_name
-        } else {
-            exact_hit_name
-        },
         incomplete,
         warnings,
     }
+}
+
+/// Select an exact name or the only hit with the best score. The name sort
+/// makes the list stable; it doesn't break ties for loading.
+fn select_skill_hit<'a>(hits: &'a [SkillSearchHit], exact: Option<&'a str>) -> Option<&'a str> {
+    exact.or(match hits {
+        [best] => Some(best.name.as_str()),
+        [best, next, ..] if best.matched_terms > next.matched_terms => Some(best.name.as_str()),
+        _ => None,
+    })
 }
 
 fn skill_search_result(
     query: &SkillSearchQuery,
     search_content: bool,
     outcome: SkillSearchOutcome,
-) -> (CborValue, Option<ToolUseState>) {
+    loaded: Option<SkillOutput>,
+) -> SkillOutput {
+    let total_matches = outcome.total_matches;
+    let loaded = match loaded {
+        Some(loaded) if total_matches == 1 => return loaded,
+        Some((value, _)) => Some(value),
+        None => None,
+    };
     let scope_label = if search_content { " [content]" } else { "" };
     let display_args = format!("{}{scope_label}", query.terms.join(" "));
     let mut display = skill_ok_display(&display_args);
     display.stats = skill_search_stats(&outcome.hits);
-    let total_matches = outcome.total_matches;
     let truncated = outcome.truncated;
     let matches = CborValue::Array(
         outcome
@@ -1245,32 +1236,34 @@ fn skill_search_result(
             Some(display),
         );
     }
-    (
-        CborValue::Map(vec![
-            (
-                CborValue::Text("queries".to_owned()),
-                CborValue::Array(query.terms.iter().cloned().map(CborValue::Text).collect()),
-            ),
-            (
-                CborValue::Text("search_content".to_owned()),
-                CborValue::Bool(search_content),
-            ),
-            (CborValue::Text("matches".to_owned()), matches),
-            (
-                CborValue::Text("total_matches".to_owned()),
-                CborValue::Integer((total_matches as u64).into()),
-            ),
-            (
-                CborValue::Text("truncated".to_owned()),
-                CborValue::Bool(truncated),
-            ),
-            (
-                CborValue::Text("guidance".to_owned()),
-                CborValue::Text(skill_search_guidance(total_matches, search_content)),
-            ),
-        ]),
-        Some(display),
-    )
+    let mut fields = vec![
+        (
+            CborValue::Text("queries".to_owned()),
+            CborValue::Array(query.terms.iter().cloned().map(CborValue::Text).collect()),
+        ),
+        (
+            CborValue::Text("search_content".to_owned()),
+            CborValue::Bool(search_content),
+        ),
+        (CborValue::Text("matches".to_owned()), matches),
+        (
+            CborValue::Text("total_matches".to_owned()),
+            CborValue::Integer((total_matches as u64).into()),
+        ),
+        (
+            CborValue::Text("truncated".to_owned()),
+            CborValue::Bool(truncated),
+        ),
+    ];
+    if let Some(value) = loaded {
+        fields.insert(0, (CborValue::Text("loaded_skill".to_owned()), value));
+    } else {
+        fields.push((
+            CborValue::Text("guidance".to_owned()),
+            CborValue::Text(skill_search_guidance(total_matches, search_content)),
+        ));
+    }
+    (CborValue::Map(fields), Some(display))
 }
 
 fn read_skill_source_prefix(
@@ -2222,9 +2215,9 @@ fn skill_tool_spec() -> ToolSpec {
         provider_scope: None,
         name: ToolName::new(SKILL_TOOL_NAME),
         model_visible_name: None,
-        description: Some("Discover available skills, or reread an eligible AGENTS.md by exact agents_md_path instead of query. If the search resolves to one skill, the full skill is loaded; otherwise matching skill names and descriptions are returned with guidance. Query terms are split on punctuation, lowercased, and deduplicated; hyphenated skill names are preserved. Use a trailing hyphen (such as `name-` or `name-*`) to search only for skill names with that prefix.".to_owned()),
+        description: Some("Find and load skills. An exact name or a single highest-scoring match loads that skill (up to 64 KiB). If several skills match, the result lists up to 50 ranked matches. Query terms are case-insensitive and split on punctuation, preserving hyphenated names. Use `name-` or `name-*` for a name prefix.".to_owned()),
         tool_type: ToolType::Function,
-        parameters: Some(serde_json::json!({"type":"object","properties":{"agents_md_path":{"type":"string","description":"Exact path from an AGENTS.md envelope; use instead of a search."},"query":{"type":"string","description":"Keywords matched case-insensitively against skill names and descriptions."},"search_content":{"type":"boolean","description":"When true, also search the first 64 KiB of the skill file (except the frontmatter) for keywords. Default false."}},"additionalProperties":false})),
+        parameters: Some(serde_json::json!({"type":"object","properties":{"query":{"type":"string","description":"An exact skill name to load, or keywords to search skill names and descriptions."},"search_content":{"type":"boolean","description":"When true, also search the first 64 KiB of the skill file (except the frontmatter) for keywords. Default false."}},"required":["query"],"additionalProperties":false})),
         format: None,
         tags: Vec::new(),
         enabled_by_default: true,

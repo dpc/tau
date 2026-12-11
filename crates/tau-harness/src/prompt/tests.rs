@@ -1210,6 +1210,7 @@ fn render_effective_prompt_wraps_system_and_agents_context() {
     let items = discovery_context_items(&[], &agents);
     let agents_context = tau_proto::DiscoveryContextDelivery {
         notice_only: false,
+        instruction_diffs: None,
         workdirs: vec![],
         scope: items
             .iter()

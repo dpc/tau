@@ -709,9 +709,10 @@ it does not itself append transcript messages. Before already-authorized
 inference, the harness appends a passive canonical user message with new or
 changed items, comparing each identity against its latest surviving delivery.
 Skill advertisements share one `skills` envelope; each instruction file has its
-own `agents_md` envelope. Changed or reverted items carry their full content and
-updated markers. Unchanged directory returns and removals alone cause no
-injection. Original context occurrences supply receipt authority; compaction
+own `agents_md` envelope. Changes and reversions carry update markers; instruction
+updates include the shorter usable representation. Unchanged instructions are
+redelivered only if their current bodies cannot be recovered from the retained
+context. Original context occurrences supply receipt authority; compaction
 replacement content does not.
 The harness delivers a workdir refresh in the existing continuation after the
 complete tool-results block, never in a tool body or system/developer template.

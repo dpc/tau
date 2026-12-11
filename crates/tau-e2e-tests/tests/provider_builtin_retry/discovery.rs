@@ -12,6 +12,7 @@ pub(super) fn expected_message() -> String {
     };
     tau_proto::DiscoveryContextDelivery {
         notice_only: false,
+        instruction_diffs: None,
         workdirs: vec![],
         scope: vec![item.reference()],
         items: vec![item],

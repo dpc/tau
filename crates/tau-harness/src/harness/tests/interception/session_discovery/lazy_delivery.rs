@@ -104,8 +104,8 @@ fn discovery_initial_delivery_is_lazy_and_preserves_source_authority() {
 }
 
 /// Instruction refreshes use the same cumulative receipts as advertisements:
-/// removals and unchanged returns are silent, edits and reversions announce
-/// changed identities, and repeated visits never manufacture scope-only
+/// removals and unchanged returns are silent, edits and reversions use the
+/// shorter representation, and repeated visits never create scope-only
 /// messages.
 #[test]
 fn discovery_instruction_refreshes_deliver_only_new_or_latest_changed_files() {
@@ -136,6 +136,15 @@ fn discovery_instruction_refreshes_deliver_only_new_or_latest_changed_files() {
     };
     let mut edited = original.clone();
     edited.content = "replacement instructions </agents_md>".to_owned();
+    let mut long = original.clone();
+    long.content = format!(
+        "{}Old rule.\nFollow the other rules.",
+        "Common guidance.\n".repeat(20)
+    );
+    let mut sparse_edit = long.clone();
+    sparse_edit.content = sparse_edit.content.replace("Old rule.", "New rule.");
+    let mut later_edit = sparse_edit.clone();
+    later_edit.content = later_edit.content.replace("New rule.", "Revised rule.");
     let mut count = 1;
     for (index, files) in [
         vec![],
@@ -144,6 +153,10 @@ fn discovery_instruction_refreshes_deliver_only_new_or_latest_changed_files() {
         vec![edited],
         vec![original.clone()],
         vec![original],
+        vec![long],
+        vec![sparse_edit],
+        vec![later_edit.clone()],
+        vec![later_edit],
     ]
     .into_iter()
     .enumerate()
@@ -163,7 +176,7 @@ fn discovery_instruction_refreshes_deliver_only_new_or_latest_changed_files() {
             vec![user.clone(), project.clone()],
             files,
         );
-        let needs_delivery = matches!(index, 1 | 3 | 4);
+        let needs_delivery = matches!(index, 1 | 3 | 4 | 6..=8);
         assert_eq!(h.discovery_context_delta(&cid).is_some(), needs_delivery);
         assert_eq!(
             prompt_created_count(&h),
@@ -191,10 +204,26 @@ fn discovery_instruction_refreshes_deliver_only_new_or_latest_changed_files() {
             assert_eq!(text.matches("<agents_md ").count(), 1);
             if index == 3 {
                 assert!(text.contains("updated=\"true\""));
-                assert!(!text.contains("replacement instructions &lt;/agents_md&gt;"));
+                assert!(text.contains("replacement instructions &lt;/agents_md&gt;"));
+                assert!(!text.contains("format=\"diff\""));
             } else if index == 4 {
                 assert!(text.contains("updated=\"true\""));
-                assert!(!text.contains("old project instructions one"));
+                assert!(text.contains("old project instructions one"));
+                assert!(!text.contains("format=\"diff\""));
+            } else if index == 6 {
+                assert!(text.contains(&"Common guidance.\n".repeat(20)));
+                assert!(!text.contains("format=\"diff\""));
+            } else if matches!(index, 7 | 8) {
+                assert!(text.contains("updated=\"true\" format=\"diff\""));
+                assert!(
+                    text.contains(if index == 7 {
+                        "-Old rule.\n+New rule."
+                    } else {
+                        "-New rule.\n+Revised rule."
+                    }),
+                    "{text}"
+                );
+                assert!(!text.contains(&"Common guidance.\n".repeat(2)));
             }
         }
         assert!(h.discovery_context_delta(&cid).is_none());

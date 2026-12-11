@@ -42,7 +42,7 @@ model-facing payload families:
 | `extension_output` | Generic user-role text | `publisher`; unclassified configured-extension content |
 | `user_command_output`, `directory_lock_lost`, `timer_fired` | Generic user-role text for ToolData; instruction role for typed timer Notices | `publisher`; user-run command result, lost directory update lock, or elapsed timer |
 | `skills` | Generic user-role text | Fieldless; one catalog list containing only new or latest-content-changed advertisements, with updated markers for changes |
-| `agents_md` | Generic user-role text | `path`, optional `updated`; full instructions from one new or latest-content-changed file, including reverted content |
+| `agents_md` | Generic user-role text | `path` or `applies_to`, optional `updated`, optional `format="diff"`; full instructions or an update diff |
 | `agent_update` | Generic user-role text | Typed agent and status/task attributes; observed prompt/response or long-wait events retain a distinct `event` attribute |
 | `agent_message`, `peer_message`, `cli_message` | Generic user-role text | Source-specific identity and reply-policy attributes; exact-close-framed body |
 | `agent_context`, `tool_completion`, `compaction_result` | Generic user-role text | Fieldless; bootstrap or typed lifecycle notice, never a second tool payload |

@@ -22,6 +22,7 @@ fn discovery_previews_use_shared_envelope_and_escape_instruction_closes() {
     ];
     let delivery = tau_proto::DiscoveryContextDelivery {
         notice_only: false,
+        instruction_diffs: None,
         workdirs: vec![tau_proto::ShellWorkdirContext {
             publisher: "shell".into(),
             tool: "workdir".into(),
@@ -40,6 +41,7 @@ fn discovery_previews_use_shared_envelope_and_escape_instruction_closes() {
         write_discovery(&mut output, delivery.clone(), agents).expect("preview");
         let expected = tau_proto::DiscoveryContextDelivery {
             notice_only: false,
+            instruction_diffs: None,
             workdirs: vec![],
             scope: vec![selected.reference()],
             items: vec![selected.clone()],

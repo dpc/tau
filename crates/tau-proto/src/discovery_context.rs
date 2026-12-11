@@ -1,8 +1,12 @@
 //! Model-facing discovery snapshots and canonical delivery receipts.
 
+mod instruction_diff;
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+
+pub use instruction_diff::DiscoveryInstructionDiff;
 use serde::{Deserialize, Serialize};
 
 /// A separately deduplicated piece of discovered guidance.
@@ -45,7 +49,8 @@ impl DiscoveryContextItem {
 /// One passive discovery update, delivered within an existing agent turn.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct DiscoveryContextDelivery {
-    /// Updated identities are notices rather than the historical full updates.
+    /// Render skill updates as names only; older instruction updates also used
+    /// this flag for bodyless notices.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notice_only: bool,
     /// Shell state newly visible at this inference, independent of file
@@ -59,6 +64,10 @@ pub struct DiscoveryContextDelivery {
     /// Item identities that replace previously delivered content.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub updated: Vec<String>,
+    /// Shorter instruction projections, indexed by qualified identity. An
+    /// empty map marks full replacements rather than legacy bodyless updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_diffs: Option<BTreeMap<String, DiscoveryInstructionDiff>>,
 }
 
 /// Remembered cwd of one configured shell instance, never a call-local
@@ -76,6 +85,16 @@ pub struct ShellWorkdirContext {
 }
 
 impl DiscoveryContextDelivery {
+    /// Whether a prior delivery carried only the legacy instruction marker.
+    #[must_use]
+    pub fn is_legacy_instruction_marker(&self, item: &DiscoveryContextItem) -> bool {
+        self.instruction_diffs.is_none()
+            && self.notice_only
+            && item.applies_to.is_none()
+            && item.content.is_empty()
+            && self.updated.contains(&item.identity)
+    }
+
     /// Render initial and post-workdir user guidance identically.
     #[must_use]
     pub fn render(&self) -> String {
@@ -176,22 +195,13 @@ impl DiscoveryContextDelivery {
         }
         for item in &self.items {
             if let Some(path) = item.identity.strip_prefix("agents:") {
-                let (label, value) = item
-                    .applies_to
+                let diff = self
+                    .instruction_diffs
                     .as_ref()
-                    .map_or(("path", path), |dir| ("applies_to", dir.as_str()));
-                let mut attributes = vec![(label, crate::visible_escape_metadata(value))];
-                if self.updated.contains(&item.identity) {
-                    attributes.push(("updated", "true".to_owned()));
-                }
-                let body = if item.applies_to.is_none()
-                    && self.notice_only
-                    && self.updated.contains(&item.identity)
-                {
-                    None
-                } else {
-                    Some(item.content.as_str())
-                };
+                    .and_then(|diffs| diffs.get(&item.identity));
+                let body = diff.map(|diff| diff.body.as_str()).or_else(|| {
+                    (!self.is_legacy_instruction_marker(item)).then_some(item.content.as_str())
+                });
                 envelopes.push(RenderedDiscoveryEnvelope {
                     authority: item.authority,
                     source: if let Some(dir) = &item.applies_to {
@@ -204,9 +214,13 @@ impl DiscoveryContextDelivery {
                         }
                     },
                     text: crate::AGENTS_MD_PAYLOAD_ENVELOPE.with_time(
-                        crate::AGENTS_MD_PAYLOAD_ENVELOPE
-                            .render_optional_payload(&attributes, &Default::default(), body)
-                            .expect("discovery attributes follow the shared registry"),
+                        render_instruction(
+                            item,
+                            path,
+                            body,
+                            self.updated.contains(&item.identity),
+                            diff.is_some(),
+                        ),
                         time,
                     ),
                 });
@@ -214,4 +228,27 @@ impl DiscoveryContextDelivery {
         }
         envelopes
     }
+}
+
+fn render_instruction(
+    item: &DiscoveryContextItem,
+    path: &str,
+    body: Option<&str>,
+    updated: bool,
+    diff: bool,
+) -> String {
+    let (label, value) = item
+        .applies_to
+        .as_deref()
+        .map_or(("path", path), |dir| ("applies_to", dir));
+    let mut attributes = vec![(label, crate::visible_escape_metadata(value))];
+    if updated {
+        attributes.push(("updated", "true".to_owned()));
+    }
+    if diff {
+        attributes.push(("format", "diff".to_owned()));
+    }
+    crate::AGENTS_MD_PAYLOAD_ENVELOPE
+        .render_optional_payload(&attributes, &Default::default(), body)
+        .expect("discovery attributes follow the shared registry")
 }

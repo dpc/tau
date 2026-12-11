@@ -98,11 +98,11 @@ fn configured_user_instructions_without_shell() {
     let cid = h.create_durable_user_agent(h.session_runtime.current_session_id.clone(), &role);
     let path = dirs::home_dir().expect("home").join(".agents/AGENTS.md");
     std::fs::remove_file(&path).expect("delete after capture");
-    assert_eq!(
-        InternalToolHost::new(&mut h)
-            .discovered_instruction(&cid, path.to_str().expect("test path")),
-        Some("harness user text")
-    );
+    let initial = h.discovery_context_delta(&cid).expect("captured discovery");
+    assert!(initial.render().contains(&format!(
+        "<agents_md path=\"{}\">\nharness user text\n</agents_md>",
+        path.display()
+    )));
     h.shutdown().expect("shutdown");
 }
 
@@ -904,6 +904,7 @@ fn agents_display_paths_preserve_canonical_identity_and_prompt() {
     let items = crate::prompt::discovery_context_items(&[], files);
     let prompt = tau_proto::DiscoveryContextDelivery {
         notice_only: false,
+        instruction_diffs: None,
         workdirs: vec![],
         scope: items
             .iter()

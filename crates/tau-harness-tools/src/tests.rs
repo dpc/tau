@@ -234,8 +234,14 @@ fn skill_prefix_search_lists_only_suffixed_names() {
             ["multipart-review-coordinator", "multipart-review-worker"],
             "{query:?}"
         );
-        let (result, display) = skill_search_result(&parsed, search_content, outcome);
+        let (result, display) = skill_search_result(&parsed, search_content, outcome, None);
         assert_eq!(cbor_map_bool(&result, "search_content"), Some(false));
+        assert!(
+            cbor_map_text(&result, "guidance")
+                .expect("ambiguous search guidance")
+                .contains("in `query`")
+        );
+        assert!(cbor_map_field(&result, "loaded_skill").is_none());
         assert_eq!(
             display.expect("search result display").args,
             "multipart-review-"
@@ -257,14 +263,14 @@ fn skill_prefix_search_lists_only_suffixed_names() {
     let outcome = search_discovered_skills(&skills, &query, false);
     assert_eq!(outcome.total_matches, 0);
     assert_eq!(outcome.auto_load_name, None);
-    let (result, _) = skill_search_result(&query, false, outcome);
+    let (result, _) = skill_search_result(&query, false, outcome, None);
     let guidance = cbor_map_text(&result, "output").expect("guidance payload");
     assert!(guidance.contains("shorter prefix"));
     assert!(!guidance.contains("search_content"));
 }
 
 #[test]
-fn skill_search_autoloads_exact_names_and_unique_hits() {
+fn skill_search_autoloads_exact_names_and_unique_winners() {
     let skills: Vec<_> = ["multipart-review", "multipart-review-worker"]
         .into_iter()
         .map(|name| InternalSkill {
@@ -280,7 +286,7 @@ fn skill_search_autoloads_exact_names_and_unique_hits() {
         ("multipart-review", 2, Some("multipart-review")),
         ("  MULTIPART-REVIEW  ", 2, Some("multipart-review")),
         ("multipart-review?", 2, None),
-        ("multipart*worker", 2, None),
+        ("multipart*worker", 2, Some("multipart-review-worker")),
         ("multipart-review-", 1, Some("multipart-review-worker")),
         ("worker", 1, Some("multipart-review-worker")),
     ] {
@@ -1728,6 +1734,7 @@ fn truncated_skill_search_uses_standard_success_status() {
             auto_load_name: None,
             warnings: Vec::new(),
         },
+        None,
     );
     let display = display.expect("skill search display");
 
@@ -1755,6 +1762,7 @@ fn skill_search_guidance_matches_content_search_branch() {
                 auto_load_name: None,
                 warnings: Vec::new(),
             },
+            None,
         );
 
         assert_eq!(cbor_map_bool(&result, "search_content"), None);

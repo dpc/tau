@@ -792,6 +792,7 @@ fn discovery_archives_keep_typed_sources_and_exact_payloads_after_replay() {
     .to_vec();
     let discovery = tau_proto::DiscoveryContextDelivery {
         notice_only: false,
+        instruction_diffs: None,
         workdirs: vec![],
         scope: items
             .iter()

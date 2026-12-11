@@ -304,19 +304,22 @@ but keep it in memory only; `agent.started.ephemeral` marks that boundary.
   like user input. It uses the same immutable harness-owned, default-false
   activation marker: false is passive/legacy context and cannot independently
   wake replay. Optional typed `discovery_context` carries a passive current-scope
-  listing, initial items, and notices of changed versions since the last
-  announcement to this agent. In that case, `text` is empty. Core renders the user
-  envelope and derives delivery receipts from the canonical occurrence.
+   listing, initial items, and later updates. The optional `instruction_diffs`
+   field stores a typed projection for display. Tau uses a complete diff when
+   the model can reconstruct the earlier body and the diff is strictly shorter
+   than the full replacement. The receipt keeps the complete body. When discovery
+   is present, `text` is empty. Core renders the user envelope and derives
+   delivery receipts from the canonical occurrence.
 - **`agent.initialization_context_set`** — Durable harness-authored replacement
   DTO carrying model-facing discovery items, frozen effective skills, ordered
   AGENTS.md summaries, and the initialization ID that produced the replacement.
   Every load appends one exact-ID replacement, including unchanged
   effective content refreshed during cold restore. The reducer folds the fact
   into replaceable side state without adding a transcript node. The snapshot is
-  not a provider prefix. Lazy passive delivery records only the versions needed
-  since the last announcement, independent of compaction. An unchanged soft
-  scan does not append another replacement. Tau still decodes legacy
-  `agents_message` but no longer produces or materializes it.
+   not a provider prefix. When ordinary inference resumes after compaction, Tau
+   passively redelivers missing instructions without repeating unchanged skill
+   ads. An unchanged soft scan does not append another replacement. Tau still
+  decodes legacy `agents_message` but no longer produces or materializes it.
 - **`agent.prompt_recalled`** — A queued prompt was recalled for editing.
 - **`agent.prompt_rejected`** — Harness-authored transient terminal for one
   ordinary queued prompt that cannot dispatch because provider initialization

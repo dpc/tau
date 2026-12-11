@@ -91,17 +91,10 @@ fn discovery_due_scan_replaces_only_project_inputs_without_a_wake() {
         .expect("changed identities")
         .render();
     assert!(delta.contains("<skills updated=\"true\">\n* `project`\n</skills>"));
-    assert!(delta.contains("updated=\"true\"/>"));
-    assert!(!delta.contains("updated instruction"));
-    let host = InternalToolHost::new(&mut h);
-    assert_eq!(
-        host.discovered_instruction(&cid, file.file_path.to_str().expect("test path")),
-        Some("updated instruction")
-    );
-    assert!(
-        host.discovered_instruction(&cid, "/another/AGENTS.md")
-            .is_none()
-    );
+    assert!(delta.contains(&format!(
+        "<agents_md path=\"{}\" updated=\"true\">\nupdated instruction\n</agents_md>",
+        file.file_path.display()
+    )));
     let revision = commit_cwd(&mut h, &id, "one", "after-full-scan");
     refresh_reply(&mut h, &id, "one", revision, vec![user]);
     h.shutdown().expect("shutdown");
@@ -965,9 +958,11 @@ fn old_shell_refreshes_captured_instructions_without_authorizing_legacy_skills()
     snapshot.agents_files[0].content = "replacement".into();
     h.apply_agent_discovery_snapshot(&owner, snapshot);
     assert!(h.agent_context_ready_for(&cid));
-    assert_eq!(
-        InternalToolHost::new(&mut h).discovered_instruction(&cid, "/remote/AGENTS.md"),
-        Some("replacement")
+    assert!(
+        h.discovery_context_delta(&cid)
+            .expect("replacement discovery")
+            .render()
+            .contains("<agents_md path=\"/remote/AGENTS.md\">\nreplacement\n</agents_md>")
     );
     assert!(
         !h.prompt_coordination.context_discovery.frozen_agents[&agent]
@@ -1000,21 +995,18 @@ fn workdir_refresh_is_source_local_revisioned_and_agent_local() {
         initialize_source(&mut h, target, "two", user.clone(), foreign.clone());
     }
     // The two configured sources contribute different contents for the same
-    // canonical path. Only the first source slot can be announced or reread.
+    // canonical path. Only the first source slot can be announced.
     let path = tmp.path().join("AGENTS.project.md");
     let path = path.to_str().expect("test path");
-    assert_eq!(
-        InternalToolHost::new(&mut h).discovered_instruction(&cid, path),
-        Some("old project instructions one")
-    );
     let initial = h.discovery_context_delta(&cid).expect("initial discovery");
     assert_eq!(
         initial
             .items
             .iter()
             .filter(|i| i.identity.strip_prefix("agents:") == Some(path))
-            .count(),
-        1
+            .map(|i| i.content.as_str())
+            .collect::<Vec<_>>(),
+        ["old project instructions one"]
     );
     let load = h.prompt_coordination.context_discovery.frozen_agents[&agent]
         .initialization_id
@@ -1895,6 +1887,12 @@ fn scoped_user_instructions_follow_committed_workdir_and_keep_provenance()
         nested.join("AGENTS.team.md"),
         "---\napplies_to: ~/lab/\n---\nScoped team guidance.",
     )?;
+    let sibling = nested.join("AGENTS.sibling.md");
+    let shared = "Keep routine notes in the log.\n".repeat(20);
+    std::fs::write(
+        &sibling,
+        format!("---\napplies_to: ~/lab/\n---\n{shared}Original tag."),
+    )?;
     std::fs::write(nested.join("AGENTS.ignored.md"), "unscoped nested")?;
     std::fs::write(
         nested.join("AGENTS.hidden.md"),
@@ -1905,6 +1903,12 @@ fn scoped_user_instructions_follow_committed_workdir_and_keep_provenance()
         "---\napplies_to: [relative]\n---\ninvalid selector",
     )?;
     let mut h = quiet_provider_harness(home)?;
+    enable_remote_compaction_for_test_model(&mut h);
+    h.provider_runtime
+        .model_info
+        .get_mut(&"test/model".into())
+        .expect("test model")
+        .supports_standalone_compaction = true;
     h.capture_user_instructions(home);
     assert!(h.runtime_io.replayable_harness_notices.iter().any(|n| {
         n.message.contains("AGENTS.invalid.md") && n.message.contains("invalid applies_to")
@@ -1985,12 +1989,51 @@ fn scoped_user_instructions_follow_committed_workdir_and_keep_provenance()
         }
         assert_eq!(text.contains("Scoped team guidance."), matches);
     }
-    assert!(h.deliver_discovery_for_activation(&cid));
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("before compaction".into()))?;
+    let first = read_nth_prompt_created(&h, 0);
+    h.handle_provider_response_finished(provider_text_response(
+        &first.agent_prompt_id,
+        first.agent_id,
+        "done",
+    ))?;
+    assert!(h.discovery_context_delta(&cid).is_none());
+    h.handle_compact_request(
+        crate::harness::harness_connection_id(),
+        h.session_runtime.current_session_id.clone(),
+        Some(agent.as_str()),
+    );
+    let compact = read_nth_prompt_created(&h, 1);
+    h.handle_provider_response_finished(standalone_compaction_success_response(
+        &compact,
+        "summary without the instruction text",
+    ))?;
+    assert_eq!(
+        prompt_created_count(&h),
+        2,
+        "compaction alone does not wake the model"
+    );
+    h.dispatch_prompt_for_agent(&cid, PendingPrompt::user("after compaction".into()))?;
+    let current = read_nth_prompt_created(&h, 2);
+    let context = serde_json::to_string(&current.context)?;
+    assert_eq!(context.matches("Scoped team guidance.").count(), 1);
+    assert!(context.contains("/repo/AGENTS.md"));
+    assert_eq!(context.matches("Project guidance.").count(), 1);
+    assert!(!context.contains("format=\\\"diff\\\""));
+    assert!(h.discovery_context_delta(&cid).is_none());
+    h.handle_provider_response_finished(provider_text_response(
+        &current.agent_prompt_id,
+        current.agent_id,
+        "done",
+    ))?;
     h.shutdown()?;
     drop(h);
     std::fs::write(
         nested.join("AGENTS.team.md"),
         "---\napplies_to: ~/lab/\n---\nRevised team guidance.",
+    )?;
+    std::fs::write(
+        &sibling,
+        format!("---\napplies_to: ~/lab/\n---\n{shared}Revised tag."),
     )?;
     let user_home = home.to_owned();
     let mut resumed = quiet_provider_harness_for_with_start_reason_storage_mode_and_hook(
@@ -2022,6 +2065,13 @@ fn scoped_user_instructions_follow_committed_workdir_and_keep_provenance()
         "<agents_md applies_to=\"{}\" updated=\"true\">\nRevised team guidance.\n</agents_md>",
         home.join("lab").display()
     )));
+    assert!(
+        updated.contains(&format!(
+            "<agents_md applies_to=\"{}\" updated=\"true\">\n{shared}Revised tag.\n</agents_md>",
+            home.join("lab").display()
+        )),
+        "a short diff can't identify one of two documents with the same target: {updated}"
+    );
     assert!(!updated.contains(".config/agents"));
     resumed.shutdown()?;
     Ok(())

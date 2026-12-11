@@ -26,8 +26,12 @@ this. The startup `<available_skills>` advertises *only names and descriptions*,
 not bodies. An agent loads a skill with `skill({"query":"example-workflow"})`.
 `skill({"query":"workflow tests"})` searches name/description with **OR**
 semantics, so more generic words can add results rather than narrow them.
-Ambiguous results list candidates; call again with the exact name. Use
-`search_content:true` to search the bounded body prefix when necessary.
+If one skill matches, Tau returns the loaded skill at the top level. If several
+match, Tau returns ranked hits and includes the loaded skill under
+`loaded_skill` when it can pick a winner. An exact name match takes priority;
+otherwise, the winner must match more terms than every other hit. To break a
+tie, pass the exact name of the skill you want as `query`.
+Use `search_content: true` to search the bounded body prefix when necessary.
 
 The harness captures user skill metadata at startup and checks it again on
 normal activity after about ten minutes. New and active agents share the

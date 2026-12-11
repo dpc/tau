@@ -15,6 +15,7 @@ fn discovery_delivery(identity: &str, content: &str) -> tau_proto::DiscoveryCont
     };
     tau_proto::DiscoveryContextDelivery {
         notice_only: false,
+        instruction_diffs: None,
         workdirs: vec![tau_proto::ShellWorkdirContext {
             publisher: "local-shell".into(),
             tool: "workdir".into(),

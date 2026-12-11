@@ -1,6 +1,63 @@
 //! Discovery user messages join existing inference, never creating activation.
 
+use std::collections::BTreeMap;
+
 use super::*;
+
+/// Track latest instruction bodies that the model can reconstruct from the
+/// retained window. A diff is usable only if its exact base is already there.
+fn visible_instruction_bodies<'a>(
+    receipts: &[&'a tau_proto::DiscoveryContextDelivery],
+) -> HashMap<&'a str, &'a tau_proto::DiscoveryContextItem> {
+    let mut visible: HashMap<&str, &tau_proto::DiscoveryContextItem> = HashMap::new();
+    for receipt in receipts {
+        for item in receipt
+            .items
+            .iter()
+            .filter(|i| i.identity.starts_with("agents:"))
+        {
+            let key = item.identity.as_str();
+            let diff = receipt
+                .instruction_diffs
+                .as_ref()
+                .and_then(|diffs| diffs.get(key));
+            let available = match diff {
+                Some(diff) => visible.get(key).is_some_and(|base| {
+                    base.version == diff.base_version && same_instruction_scope(base, item)
+                }),
+                None => !receipt.is_legacy_instruction_marker(item),
+            };
+            if available {
+                visible.insert(key, item);
+            } else {
+                visible.remove(key);
+            }
+        }
+    }
+    visible
+}
+
+fn same_instruction_scope(
+    left: &tau_proto::DiscoveryContextItem,
+    right: &tau_proto::DiscoveryContextItem,
+) -> bool {
+    left.authority == right.authority && left.applies_to == right.applies_to
+}
+
+/// Scoped instructions hide their source paths, so the target directory must
+/// identify a single document before its envelope can carry a diff.
+fn instruction_target_is_unique(
+    item: &tau_proto::DiscoveryContextItem,
+    current: &[tau_proto::DiscoveryContextItem],
+    receipts: &[&tau_proto::DiscoveryContextDelivery],
+) -> bool {
+    item.applies_to.is_none()
+        || receipts
+            .iter()
+            .flat_map(|receipt| &receipt.items)
+            .chain(current)
+            .all(|other| other.applies_to != item.applies_to || other.identity == item.identity)
+}
 
 impl Harness {
     /// Deduplicate discovery per agent and workdirs within the selected
@@ -36,20 +93,42 @@ impl Harness {
             .collect::<Vec<_>>();
         let mut items = Vec::new();
         let mut updated = Vec::new();
+        let mut instruction_diffs = None;
         let announced = tree.announced_discovery_versions();
+        let visible_instructions = visible_instruction_bodies(&receipts);
         for item in current {
-            let previous = announced.get(item.identity.as_str()).map(String::as_str);
-            if previous == Some(item.version.as_str()) {
+            let key = item.identity.as_str();
+            let previous = announced.get(key).map(String::as_str);
+            let is_instruction = key.starts_with("agents:");
+            let visible = visible_instructions
+                .get(key)
+                .copied()
+                .filter(|base| same_instruction_scope(base, item));
+            if previous == Some(item.version.as_str())
+                && (!is_instruction || visible.is_some_and(|base| base.version == item.version))
+            {
                 continue;
             }
-            if previous.is_some() {
+            if let Some(previous) = previous.filter(|version| *version != item.version) {
                 updated.push(item.identity.clone());
-                if item.applies_to.is_none() {
+                if !is_instruction {
                     items.push(tau_proto::DiscoveryContextItem {
                         content: String::new(),
                         ..item.clone()
                     });
                     continue;
+                }
+                let diffs = instruction_diffs.get_or_insert_with(BTreeMap::new);
+                if let Some(diff) = visible
+                    .filter(|base| {
+                        base.version == previous
+                            && instruction_target_is_unique(item, current, &receipts)
+                    })
+                    .and_then(|base| {
+                        tau_proto::DiscoveryInstructionDiff::shorter_than_replacement(base, item)
+                    })
+                {
+                    diffs.insert(item.identity.clone(), diff);
                 }
             }
             items.push(item.clone());
@@ -63,6 +142,7 @@ impl Harness {
             scope,
             items,
             updated,
+            instruction_diffs,
         })
     }
 

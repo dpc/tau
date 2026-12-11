@@ -383,8 +383,8 @@ fn deterministic_text_stream_and_final_response() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
-/// The production model tool reads a shell-owned skill for both name loading
-/// and a unique content match; neither metadata nor comments become the body.
+/// The production model tool can load a shell-owned skill by name or return
+/// the best content match and its ranked alternatives in one result.
 #[test]
 fn model_loads_and_content_searches_owned_project_skill() -> Result<(), Box<dyn std::error::Error>>
 {
@@ -408,13 +408,52 @@ fn model_loads_and_content_searches_owned_project_skill() -> Result<(), Box<dyn 
             dir.join("SKILL.md"),
             "---\ndescription: Project documentation\n---\nThe cormorant nests here.\n",
         )?;
+        if content {
+            let alternative = fixture.shell_base().join(".agents/skills/another-guide");
+            std::fs::create_dir_all(&alternative)?;
+            std::fs::write(
+                alternative.join("SKILL.md"),
+                "---\ndescription: Alternate guide\n---\nA cormorant swims here.\n",
+            )?;
+        }
         let outcome = fixture.run_turn("inspect project skill")?;
         let [result] = outcome.tool_results.as_slice() else {
             panic!("expected exactly one skill result")
         };
         assert_eq!(result.call_id.as_str(), "owner-skill");
-        let CborValue::Map(fields) = &result.result else {
-            panic!("missing skill result map: {:?}", result.result)
+        let loaded = if content {
+            let CborValue::Map(fields) = &result.result else {
+                panic!("missing skill search result map: {:?}", result.result)
+            };
+            let find = |field| {
+                fields
+                    .iter()
+                    .find_map(|(key, value)| (key.as_text() == Some(field)).then_some(value))
+            };
+            let Some(CborValue::Array(matches)) = find("matches") else {
+                panic!("missing ranked skill matches: {fields:?}")
+            };
+            let names: Vec<_> = matches
+                .iter()
+                .filter_map(|hit| {
+                    let CborValue::Map(hit) = hit else {
+                        return None;
+                    };
+                    hit.iter().find_map(|(key, value)| {
+                        (key.as_text() == Some("name"))
+                            .then(|| value.as_text())
+                            .flatten()
+                    })
+                })
+                .collect();
+            assert_eq!(names, ["project-guide", "another-guide"]);
+            assert!(find("guidance").is_none(), "{fields:?}");
+            find("loaded_skill").expect("same result includes the winner")
+        } else {
+            &result.result
+        };
+        let CborValue::Map(fields) = loaded else {
+            panic!("missing loaded skill map: {loaded:?}")
         };
         assert!(
             fields

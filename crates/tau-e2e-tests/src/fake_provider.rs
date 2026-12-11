@@ -1245,7 +1245,7 @@ impl FakeState {
                 {
                     return Err(self.mismatch(index, "missing skill tool"));
                 }
-                let args = serde_json::json!({"query": if content {"cormorant"} else {"project-guide"}, "search_content": content});
+                let args = serde_json::json!({"query": if content {"cormorant nests"} else {"project-guide"}, "search_content": content});
                 Event::ProviderResponseFinishedReported(finished(
                     prompt,
                     vec![ContextItem::ToolCall(ToolCallItem {

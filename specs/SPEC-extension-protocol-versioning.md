@@ -8,6 +8,11 @@ extension-visible event behavior.
 
 ## Revision scope
 
+Protocol 29.31 adds optional `instruction_diffs` to the discovery receipt in
+`agent.user_message_injected`. Older readers can ignore the field and still
+decode the complete instruction items. The harness renders the chosen
+projection in the model context.
+
 Host protocol revision 29.30 adds the optional `intended_recipient` field to
 `agent.message_received`. When both peer hosts support this behavior, an
 authorized exact send to a worker with no receive assignment can land on
