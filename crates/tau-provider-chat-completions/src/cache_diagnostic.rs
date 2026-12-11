@@ -261,21 +261,24 @@ fn retry_label(class: tau_provider::retry_policy::RetryClass) -> &'static str {
     }
 }
 
-/// Project only the exact route's supported counter shape. Absence is not zero;
-/// malformed values yield null and bounded closed field labels.
+/// Project the exact route's usage counters and allowlisted prefix diagnostics.
+/// Absence is not zero; malformed values yield null and closed field labels.
 fn reported_usage(usage: Option<&Value>, compat: CacheUsageCompat) -> Value {
     let mut malformed = Vec::new();
     if usage.is_some_and(|v| !v.is_null() && !v.is_object()) {
         malformed.push("reported_usage");
     }
-    for field in ["completion_tokens_details", "prompt_tokens_details"] {
-        if (field != "prompt_tokens_details" || compat == CacheUsageCompat::OpenAi)
-            && usage
-                .and_then(|v| v.get(field))
-                .is_some_and(|v| !v.is_null() && !v.is_object())
-        {
-            malformed.push(field);
-        }
+    let malformed_details = |field| {
+        usage
+            .and_then(|v| v.get(field))
+            .is_some_and(|v| !v.is_null() && !v.is_object())
+    };
+    if malformed_details("completion_tokens_details") {
+        malformed.push("completion_tokens_details");
+    }
+    let malformed_prompt_details = malformed_details("prompt_tokens_details");
+    if malformed_prompt_details && compat == CacheUsageCompat::OpenAi {
+        malformed.push("prompt_tokens_details");
     }
     let read = |path: &[&str], code, malformed: &mut Vec<&'static str>| {
         let value = path.iter().try_fold(usage?, |v, key| v.get(key))?;
@@ -317,12 +320,32 @@ fn reported_usage(usage: Option<&Value>, compat: CacheUsageCompat) -> Value {
             read(&["prompt_cache_miss_tokens"], "miss_tokens", &mut malformed),
         ),
     };
+    // Comparison diagnostics must not affect the existing usage/attribution
+    // grade.
+    let mut malformed_nearest_prefix = Vec::new();
+    if malformed_prompt_details {
+        malformed_nearest_prefix.push("prompt_tokens_details");
+    }
+    let mut nearest_prefix = |field| {
+        read(
+            &["prompt_tokens_details", field],
+            field,
+            &mut malformed_nearest_prefix,
+        )
+    };
+    let nearest_prefix_tokens = nearest_prefix("nearest_prefix_tokens");
+    let nearest_prefix_bytes = nearest_prefix("nearest_prefix_bytes");
+    let nearest_prefix_message = nearest_prefix("nearest_prefix_message");
     json!({
         "reported_usage": {
             "input_tokens": input, "read_tokens": cached, "write_tokens": write,
             "output_tokens": output, "reasoning_output_tokens": reasoning,
             "miss_tokens": miss, "storage_token_micros": null,
         },
+        "nearest_prefix_tokens": nearest_prefix_tokens,
+        "nearest_prefix_bytes": nearest_prefix_bytes,
+        "nearest_prefix_message": nearest_prefix_message,
+        "malformed_nearest_prefix_fields": malformed_nearest_prefix,
         "malformed_fields": malformed,
         "attribution_status": if usage.is_some() { "unsupported_shape" } else { "absent" },
         "attribution_total_check": "not_checkable", "attribution": [], "omitted_entries": 0,

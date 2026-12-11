@@ -247,8 +247,16 @@ miss.
 Chat Completions retains the latest observed allowlisted usage member, even on
 later failure, without merging or normalizing repeated members. Its raw cache
 counters follow the exact route's selected OpenAI or DeepSeek schema; unselected
-schemas do not become evidence. Its exact captures share the actual dispatch's
-attempt identity and index. Local-summary compaction preserves the existing
+schemas do not become evidence. In the private Chat Completions `attempt_end`
+record, Tau captures Renference's `nearest_prefix_tokens`,
+`nearest_prefix_bytes`, and `nearest_prefix_message` as top-level fields. Tau
+reads them from `usage.prompt_tokens_details` regardless of the selected usage
+schema. Each field holds an unsigned integer or `null` if the value is missing
+or malformed. Zero is valid, and `nearest_prefix_message` is a zero-based message
+index. Read these fields in the private record; usage accounting and
+cache-inspection summaries are separate. Chat Completions exact captures share
+the actual dispatch's attempt identity and index.
+Local-summary compaction preserves the existing
 scheduler ordinal in both logical and harness-attempt fields; its attempt end
 likewise precedes the built-in extension's final narrative validation.
 Entered Codex prewarm/cache-refresh backend calls produce scalar-only

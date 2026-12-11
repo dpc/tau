@@ -137,8 +137,8 @@ fn successful_attempt_correlates_exact_captures_and_raw_usage() {
 #[test]
 fn latest_usage_snapshot_survives_later_failure_without_merging() {
     let events = concat!(
-        "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"prompt_cache_hit_tokens\":99,\"prompt_cache_miss_tokens\":7}}\n\n",
-        "data: {\"usage\":{\"completion_tokens\":3,\"prompt_cache_miss_tokens\":88}}\n\n",
+        "data: {\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"prompt_cache_hit_tokens\":99,\"prompt_cache_miss_tokens\":7,\"prompt_tokens_details\":{\"nearest_prefix_tokens\":124}}}\n\n",
+        "data: {\"usage\":{\"completion_tokens\":3,\"prompt_cache_miss_tokens\":88,\"prompt_tokens_details\":{\"nearest_prefix_tokens\":-1,\"nearest_prefix_bytes\":3.5,\"nearest_prefix_message\":\"prefix-canary\"}}}\n\n",
         "data: not-json\n\n",
     ).to_owned();
     let (outcome, rows, exact) = run(
@@ -158,6 +158,19 @@ fn latest_usage_snapshot_survives_later_failure_without_merging() {
     assert!(rows[1]["reported_usage"]["input_tokens"].is_null());
     assert!(rows[1]["reported_usage"]["read_tokens"].is_null());
     assert_eq!(
+        rows[1]["malformed_nearest_prefix_fields"],
+        json!([
+            "nearest_prefix_tokens",
+            "nearest_prefix_bytes",
+            "nearest_prefix_message"
+        ])
+    );
+    assert_eq!(rows[1]["malformed_fields"], json!([]));
+    assert_eq!(rows[1].get("nearest_prefix_tokens"), Some(&Value::Null));
+    assert_eq!(rows[1].get("nearest_prefix_bytes"), Some(&Value::Null));
+    assert_eq!(rows[1].get("nearest_prefix_message"), Some(&Value::Null));
+    assert!(!rows[1].to_string().contains("prefix-canary"));
+    assert_eq!(
         exact.len(),
         1,
         "existing stream failures have no exact failure capture"
@@ -168,18 +181,36 @@ fn latest_usage_snapshot_survives_later_failure_without_merging() {
 /// not. Missing counters must not become a stale snapshot or fabricated zero.
 #[test]
 fn null_usage_replaces_snapshot_but_absent_usage_does_not() {
-    for (usage, expected) in [
-        (vec![json!({"prompt_tokens": 10})], json!(10)),
-        (vec![json!({"prompt_tokens": 10}), Value::Null], Value::Null),
+    let first = json!({"prompt_tokens": 10, "prompt_tokens_details": {"nearest_prefix_tokens": 0}});
+    for (usage, expected_input, expected_prefix, expected_malformed) in [
+        (vec![first.clone()], json!(10), json!(0), json!([])),
+        (
+            vec![first.clone(), Value::Null],
+            Value::Null,
+            Value::Null,
+            json!([]),
+        ),
+        (
+            vec![first, json!({"prompt_tokens_details": []})],
+            Value::Null,
+            Value::Null,
+            json!(["prompt_tokens_details"]),
+        ),
     ] {
         let (_, rows, _) = run(
             success_events(&usage),
-            CacheUsageCompat::OpenAi,
+            CacheUsageCompat::None,
             CacheDiagnostics::Metadata,
             true,
             tau_proto::PromptOperation::Inference,
         );
-        assert_eq!(rows[1]["reported_usage"]["input_tokens"], expected);
+        assert_eq!(rows[1]["reported_usage"]["input_tokens"], expected_input);
+        assert_eq!(rows[1]["nearest_prefix_tokens"], expected_prefix);
+        assert_eq!(
+            rows[1]["malformed_nearest_prefix_fields"],
+            expected_malformed
+        );
+        assert_eq!(rows[1]["malformed_fields"], json!([]));
     }
 }
 
@@ -360,7 +391,13 @@ fn http_failure_correlates_existing_exact_capture_without_copying_prose() {
 fn raw_event_ineligibility_does_not_disable_scalar_usage() {
     let mut events = over_bound_sse_events();
     events.push_str(&success_events(&[json!({
-        "prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": 99},
+        "prompt_tokens": 10,
+        "prompt_tokens_details": {
+            "cached_tokens": 99,
+            "nearest_prefix_tokens": 42,
+            "nearest_prefix_bytes": 183,
+            "nearest_prefix_message": 0,
+        },
     })]));
     let (outcome, rows, exact) = run(
         events,
@@ -372,6 +409,10 @@ fn raw_event_ineligibility_does_not_disable_scalar_usage() {
     assert!(matches!(outcome, AttemptOutcome::Completed(_)));
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[1]["reported_usage"]["read_tokens"], 99);
+    assert!(rows[0].get("nearest_prefix_tokens").is_none());
+    assert_eq!(rows[1]["nearest_prefix_tokens"], 42);
+    assert_eq!(rows[1]["nearest_prefix_bytes"], 183);
+    assert_eq!(rows[1]["nearest_prefix_message"], 0);
     assert_eq!(exact.len(), 1);
     assert!(exact[0].get("body").is_some());
 }
