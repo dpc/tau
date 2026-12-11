@@ -1428,6 +1428,7 @@ fn chatgpt_oauth_publishes_chatgpt_models() {
             "chatgpt/gpt-6-astra",
             "chatgpt/gpt-6.2-astra",
             "chatgpt/gpt-6.2-sol",
+            "chatgpt/gpt-6.3-astra",
             "chatgpt/gpt-5.3-codex"
         ]
     );
@@ -1461,6 +1462,7 @@ fn chatgpt_oauth_publishes_chatgpt_models() {
                     && !model.id.model.as_str().starts_with("gpt-6-")
                     && !model.id.model.as_str().starts_with("gpt-6.1-")
                     && !model.id.model.as_str().starts_with("gpt-6.2-")
+                    && model.id.model.as_str() != "gpt-6.3-astra"
             })
             .all(|model| model.supports_compaction)
     );
@@ -1514,6 +1516,7 @@ fn xhigh_metadata_is_model_specific() {
             "chatgpt/gpt-6-astra",
             "chatgpt/gpt-6.2-astra",
             "chatgpt/gpt-6.2-sol",
+            "chatgpt/gpt-6.3-astra",
             "chatgpt/gpt-5.3-codex"
         ]
     );

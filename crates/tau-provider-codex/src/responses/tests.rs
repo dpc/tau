@@ -733,11 +733,24 @@ fn build_request_lowers_new_model_ids_verbatim() {
     }
 }
 
-/// Released GPT-6.2 keeps ordinary client tools and legal reasoning controls,
-/// without inheriting unaudited Lite or inline compaction behavior.
+/// Released GPT-6.2 and GPT-6.3 keep ordinary client tools and legal reasoning
+/// controls, without inheriting unaudited Lite or inline compaction behavior.
 #[test]
-fn released_gpt_6_2_uses_standard_tools_and_reasoning() {
-    for model in ["gpt-6.2-astra", "gpt-6.2-sol"] {
+fn released_gpt_6_2_and_6_3_use_standard_tools_and_reasoning() {
+    let parameters = serde_json::json!({
+        "type": "object",
+        "properties": {"command": {"type": "string"}},
+        "required": ["command"]
+    });
+    let tools = [tau_proto::ToolDefinition {
+        name: tau_proto::ToolName::new("shell_command"),
+        model_visible_name: None,
+        description: Some("Run a shell command.".to_owned()),
+        tool_type: tau_proto::ToolType::Function,
+        parameters: Some(parameters.clone()),
+        format: None,
+    }];
+    for model in ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"] {
         for mode in [ResponsesMode::Standard, ResponsesMode::LiteCompatibility] {
             let config = crate::config_for_model_mode(
                 &tau_proto::ModelName::new(model),
@@ -746,6 +759,7 @@ fn released_gpt_6_2_uses_standard_tools_and_reasoning() {
                 mode,
             );
             let mut request = basic_prompt_payload();
+            request.tools = &tools;
             request.params.effort =
                 tau_proto::ReasoningSelection::native(tau_proto::NativeReasoningEffort::Low);
             request.compaction = Some(tau_proto::PromptCompactionContext {
@@ -756,6 +770,16 @@ fn released_gpt_6_2_uses_standard_tools_and_reasoning() {
             assert_eq!(body["model"], model);
             assert_eq!(config.mode, ResponsesMode::Standard);
             assert_eq!(body["parallel_tool_calls"], true);
+            assert_eq!(
+                body["tools"],
+                serde_json::json!([{
+                    "type": "function",
+                    "name": "shell_command",
+                    "description": "Run a shell command.",
+                    "parameters": parameters,
+                    "strict": null,
+                }])
+            );
             assert_eq!(body["reasoning"]["effort"], "low");
             assert!(body.get("text").is_none());
             assert!(body.get("context_management").is_none());

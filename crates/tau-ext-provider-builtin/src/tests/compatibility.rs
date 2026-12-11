@@ -409,6 +409,10 @@ fn model_routing_and_event_compatibility_snapshot() {
     let mut refresh_rejections = OAuthRefreshRejectionCache::default();
     let routes = [
         ModelId::new(ProviderName::new("chatgpt"), ModelName::new("gpt-5.6-sol")),
+        ModelId::new(
+            ProviderName::new("chatgpt"),
+            ModelName::new("gpt-6.3-astra"),
+        ),
         ModelId::new(ProviderName::new("local"), ModelName::new("local-model")),
         ModelId::new(ProviderName::new("router"), ModelName::new("vendor/model")),
         ModelId::new(ProviderName::new("local"), ModelName::new("missing")),

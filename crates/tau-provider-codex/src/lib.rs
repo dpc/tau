@@ -45,6 +45,7 @@ const CONTEMPORARY_RAW_CONTEXT_WINDOW: tau_proto::TokenCount =
 const GPT_6_SOL_LUNA_MAX_OUTPUT_TOKENS: tau_proto::TokenCount = tau_proto::TokenCount::new(128_000);
 const STANDALONE_COMPACTION_CONTEXT_WINDOW_PERCENT: u64 = 90;
 const EFFECTIVE_CONTEXT_WINDOW_PERCENT: u64 = 95;
+const GPT_6_3_ASTRA: &str = "gpt-6.3-astra";
 const CHATGPT_MODELS: &[&str] = &[
     "gpt-6-sol",
     "gpt-6.1-sol",
@@ -56,6 +57,7 @@ const CHATGPT_MODELS: &[&str] = &[
     "gpt-6-astra",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
+    GPT_6_3_ASTRA,
     "gpt-5.3-codex",
 ];
 
@@ -2031,7 +2033,7 @@ fn estimated_api_prices(model: &str) -> tau_proto::EstimatedApiCostRates {
 
     let (uncached, cached, output) = match model {
         "gpt-6.1-sol" | "gpt-6.2-sol" => (2_000_000, 100_000, 10_000_000),
-        "gpt-6.2-astra" => (8_000_000, 400_000, 40_000_000),
+        "gpt-6.2-astra" | GPT_6_3_ASTRA => (8_000_000, 400_000, 40_000_000),
         "gpt-6.1-terra" => (1_000_000, 50_000, 5_000_000),
         "gpt-6-astra" => (10_000_000, 1_000_000, 50_000_000),
         "gpt-6-sol" => (2_000_000, 200_000, 10_000_000),
@@ -2079,7 +2081,11 @@ fn default_affinity_for_model(model: &str) -> i32 {
 }
 
 fn raw_context_window_for_model(model: &str) -> tau_proto::TokenCount {
-    if is_gpt_5_6(model) || is_gpt_6(model) {
+    if model == GPT_6_3_ASTRA {
+        // Match the official Codex client default rather than the public API
+        // window.
+        tau_proto::TokenCount::new(272_000)
+    } else if is_gpt_5_6(model) || is_gpt_6(model) {
         CONTEMPORARY_RAW_CONTEXT_WINDOW
     } else {
         DEFAULT_RAW_CONTEXT_WINDOW
@@ -2129,6 +2135,7 @@ fn supports_image_tool_results(model: &str) -> bool {
             | "gpt-6-astra"
             | "gpt-6.2-astra"
             | "gpt-6.2-sol"
+            | GPT_6_3_ASTRA
             | "gpt-5.6-sol"
             | "gpt-5.6-terra"
             | "gpt-5.6-luna"
@@ -2147,7 +2154,7 @@ fn is_gpt_6_workhorse(model: &str) -> bool {
 }
 
 fn is_gpt_6(model: &str) -> bool {
-    model == "gpt-6-astra" || is_gpt_6_workhorse(model) || is_gpt_6_2(model)
+    matches!(model, "gpt-6-astra" | GPT_6_3_ASTRA) || is_gpt_6_workhorse(model) || is_gpt_6_2(model)
 }
 
 /// Exact audited models using the native Responses `compaction_trigger`
@@ -2167,7 +2174,12 @@ fn is_gpt_6_2(model: &str) -> bool {
 }
 
 fn efforts_for_model(model: &str) -> Vec<NativeReasoningEffort> {
-    if is_gpt_6_2(model) || matches!(model, "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-terra") {
+    if is_gpt_6_2(model)
+        || matches!(
+            model,
+            "gpt-6-astra" | "gpt-6.1-sol" | "gpt-6.1-terra" | GPT_6_3_ASTRA
+        )
+    {
         return vec![
             NativeReasoningEffort::Low,
             NativeReasoningEffort::Medium,

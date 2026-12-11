@@ -115,6 +115,16 @@ establishes native image function output. That checkout has no exact GPT-6.2 cat
 establish private Lite or native compaction support. Tau retains Standard client tools and local-summary
 compaction for these models.
 
+For GPT-6.3 Astra, its exact row in the [Codex 0.177.2 catalog](https://github.com/openai/codex/blob/50f488a05be806686c5a512dd32044d8ded0b3ac/codex-rs/models-manager/models.json)
+establishes text and image input, and [its image tool handler](https://github.com/openai/codex/blob/50f488a05be806686c5a512dd32044d8ded0b3ac/codex-rs/core/src/tools/handlers/view_image.rs)
+establishes native, typed image function output. Tau retains Standard client
+tools and local-summary compaction. It uses Codex’s default 272,000-token
+context window as its budget, rather than the public API limit.
+The upstream client selects Lite with code-mode tools for this model. Tau
+keeps Standard because its workflow requires top-level Function and Custom
+tools and Tau does not support upstream code-mode. The source comparison
+leaves Standard tool rounds on individual subscription accounts unverified.
+
 The Terra 6.1 audit uses the same modality and native function-output evidence from
 [Codex revision 19d730175](https://github.com/openai/codex/tree/19d730175f68d56aba23eae6c765b4e133299069)
 (October 27, 2026). Tau keeps its Standard client-tool workflow despite the

@@ -3065,25 +3065,41 @@ fn gpt_6_1_models_publish_conservative_private_capabilities() {
     }
 }
 
-/// Released GPT-6.2 models must expose verified budgets, legal effort levels
-/// and prices without changing defaults or inheriting unaudited private
-/// capabilities.
+/// Released GPT-6.2 and GPT-6.3 models must expose verified budgets, legal
+/// effort levels and prices without changing defaults or inheriting unaudited
+/// private capabilities.
 #[test]
-fn released_gpt_6_2_catalog_preserves_defaults_and_private_boundaries() {
+fn released_gpt_6_2_and_6_3_catalog_preserves_defaults_and_private_boundaries() {
     for provider in ["chatgpt", "work-chatgpt"] {
         for mode in [CodexMode::Standard, CodexMode::LiteCompatibility] {
-            for (id, prices) in [
+            for (id, raw, input, output, prices) in [
                 (
                     "gpt-6.2-astra",
+                    1_050_000,
+                    922_000,
+                    Some(128_000),
                     (8_000_000, 400_000, 10_000_000, 40_000_000),
                 ),
-                ("gpt-6.2-sol", (2_000_000, 100_000, 2_500_000, 10_000_000)),
+                (
+                    "gpt-6.2-sol",
+                    1_050_000,
+                    922_000,
+                    Some(128_000),
+                    (2_000_000, 100_000, 2_500_000, 10_000_000),
+                ),
+                (
+                    "gpt-6.3-astra",
+                    272_000,
+                    258_400,
+                    None,
+                    (8_000_000, 400_000, 10_000_000, 40_000_000),
+                ),
             ] {
                 let models = models_for_provider_mode(&ProviderName::new(provider), mode);
                 let model = models
                     .iter()
                     .find(|model| model.id.model.as_str() == id)
-                    .expect("released GPT-6.2");
+                    .unwrap_or_else(|| panic!("missing released model {provider}/{id}"));
                 assert_eq!(model.default_affinity, 0);
                 assert_eq!(
                     models
@@ -3095,26 +3111,22 @@ fn released_gpt_6_2_catalog_preserves_defaults_and_private_boundaries() {
                         .as_str(),
                     "gpt-6.1-sol"
                 );
-                assert_eq!(model.context_window.get(), 1_050_000);
+                assert_eq!(model.context_window.get(), raw);
                 assert_eq!(
-                    model
-                        .max_input_tokens
-                        .expect("documented input budget")
-                        .get(),
-                    922_000
+                    model.max_input_tokens.map(|tokens| tokens.get()),
+                    Some(input)
                 );
-                assert_eq!(model.max_output_tokens.expect("output cap").get(), 128_000);
-                for level in [
-                    NativeReasoningEffort::Low,
-                    NativeReasoningEffort::Medium,
-                    NativeReasoningEffort::High,
-                    NativeReasoningEffort::XHigh,
-                    NativeReasoningEffort::Max,
-                ] {
-                    assert!(model.efforts.contains(level));
-                }
-                assert!(!model.efforts.contains(NativeReasoningEffort::None));
-                assert!(!model.efforts.contains(NativeReasoningEffort::Minimal));
+                assert_eq!(model.max_output_tokens.map(|tokens| tokens.get()), output);
+                assert_eq!(
+                    model.efforts,
+                    tau_proto::ReasoningEffortCapability::mapped([
+                        NativeReasoningEffort::Low,
+                        NativeReasoningEffort::Medium,
+                        NativeReasoningEffort::High,
+                        NativeReasoningEffort::XHigh,
+                        NativeReasoningEffort::Max,
+                    ])
+                );
                 assert_eq!(
                     model.input_modalities,
                     vec![
@@ -3205,6 +3217,7 @@ fn publishes_chatgpt_model_metadata() {
             "work-chatgpt/gpt-6-astra",
             "work-chatgpt/gpt-6.2-astra",
             "work-chatgpt/gpt-6.2-sol",
+            "work-chatgpt/gpt-6.3-astra",
             "work-chatgpt/gpt-5.3-codex",
         ],
     );
@@ -3299,6 +3312,7 @@ fn publishes_chatgpt_model_metadata() {
                     && model.id.model.as_str() != "gpt-6-astra"
                     && model.id.model.as_str() != "gpt-6.2-astra"
                     && model.id.model.as_str() != "gpt-6.2-sol"
+                    && model.id.model.as_str() != "gpt-6.3-astra"
                     && !is_gpt_6_workhorse(model.id.model.as_str())
             })
             .all(|model| model.supports_compaction)
@@ -3348,6 +3362,7 @@ fn publishes_chatgpt_model_metadata() {
                 !model.id.model.as_str().starts_with("gpt-5.6-")
                     && model.id.model.as_str() != "gpt-6-astra"
                     && !is_gpt_6_2(model.id.model.as_str())
+                    && model.id.model.as_str() != "gpt-6.3-astra"
                     && !is_gpt_6_workhorse(model.id.model.as_str())
             })
             .all(|model| !model.efforts.contains(NativeReasoningEffort::Max))
@@ -3410,6 +3425,7 @@ fn image_modalities_follow_exact_audited_routes() {
                 );
             }
             for model in [
+                "gpt-6.3-astra-experimental",
                 "gpt-6.2-astra-experimental",
                 "gpt-6.2-sol-experimental",
                 "gpt-6-luna-experimental",
@@ -3500,6 +3516,7 @@ fn context_defaults_align_metadata_and_request_configuration() {
                 ("gpt-6-astra", 1_050_000, 997_500, Some(945_000)),
                 ("gpt-6.2-astra", 1_050_000, 922_000, None),
                 ("gpt-6.2-sol", 1_050_000, 922_000, None),
+                ("gpt-6.3-astra", 272_000, 258_400, None),
                 ("gpt-6-sol", 1_050_000, 997_500, None),
                 ("gpt-6-luna", 1_050_000, 997_500, None),
                 ("gpt-6.1-sol", 1_050_000, 997_500, None),
