@@ -3528,6 +3528,18 @@ impl Harness {
                 .empty
                 .input_wait_timeout_bounds(),
         );
+        let bare = matches!(parsed, Ok(WaitTarget::AnyBackground));
+        // Runtime-only peer requests have no provider terminal to commit
+        // plural reservations. Keep their existing FIFO collection path.
+        let peer_calls = &self.tool_routing.tool_runtime.peer_internal_tool_agents;
+        let parsed = if bare && !peer_calls.contains_key(&call_id) {
+            self.agent_runtime
+                .subagents
+                .tracker(agent_id)
+                .bare_target(agent_id, peer_calls)
+        } else {
+            parsed
+        };
         let wait_observation = call.call_ref.map(|_| tau_proto::ObservationId::random());
         let observed_mode = match &parsed {
             Ok(WaitTarget::Exact(target)) => self
@@ -3602,6 +3614,7 @@ impl Harness {
             Ok(WaitTarget::AnyInput(_)) | Err(_) => HashSet::new(),
         };
         let prospective_kind = match &parsed {
+            _ if bare => DeliveryDeadlineKind::WaitAny,
             Ok(WaitTarget::Exact(_) | WaitTarget::ExactAll(_)) => DeliveryDeadlineKind::WaitTool,
             Ok(WaitTarget::AnyInput(_))
                 if self.queue_prompt_can_activate(agent_id, Some(&call.id)) =>
@@ -3614,6 +3627,7 @@ impl Harness {
             Err(_) => self.notification_deadline_kind_for(agent_id),
         };
         let wait_can_be_preempted = match &parsed {
+            Err(_) if bare => false,
             Ok(WaitTarget::ExactAll(targets)) => self
                 .agent_runtime
                 .subagents
@@ -3624,6 +3638,17 @@ impl Harness {
         let complete_only = matches!(&call.arguments, CborValue::Map(entries) if entries.iter().any(
             |(key, value)| key == &CborValue::Text("complete_only".to_owned())
                 && value == &CborValue::Bool(true)));
+        let wait = WaitRequest {
+            bare,
+            complete_only,
+            call_id: call_id.clone(),
+            tool_name: visible_tool_name.clone(),
+            owner: agent_id.clone(),
+            display_args: String::new(),
+            call_ref: call.call_ref,
+            wait_observation,
+            registration: None,
+        };
         if wait_can_be_preempted
             && self.has_pending_wait_preempting_prompt_filtered(
                 agent_id,
@@ -3638,16 +3663,6 @@ impl Harness {
                 prospective_kind,
                 complete_only,
             );
-            let wait = WaitRequest {
-                complete_only,
-                call_id: call_id.clone(),
-                tool_name: visible_tool_name.clone(),
-                owner: agent_id.clone(),
-                display_args: String::new(),
-                call_ref: call.call_ref,
-                wait_observation,
-                registration: None,
-            };
             let settlement_outcome = activation.map(|activation| match &parsed {
                 Ok(WaitTarget::AnyInput(_)) => {
                     tau_proto::ToolWaitOutcome::InputAvailable { activation }
@@ -3741,14 +3756,7 @@ impl Harness {
             .agent_runtime
             .subagents
             .tracker_mut(agent_id)
-            .handle_wait_invoke_at(
-                agent_id,
-                call_id.clone(),
-                visible_tool_name,
-                &call.arguments,
-                now,
-                wait_observation,
-            );
+            .start_resolved_wait(wait, parsed, now);
         self.synchronize_work_waits_at(now);
         if let Some((observation_id, registration)) = start.registration.clone() {
             self.append_best_effort_observation(

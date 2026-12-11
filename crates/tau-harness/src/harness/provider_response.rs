@@ -4247,6 +4247,11 @@ impl Harness {
                     notice.render(&[]).expect("fixed harness notice"),
                 ));
         }
+        // Only change dispatch order. The published declarations, item indices
+        // and remaining-call order still belong to the provider.
+        normalized_tool_calls
+            .calls
+            .sort_by_key(|entry| entry.call.name.as_str() == super::subagents_tool::WAIT_TOOL_NAME);
         for entry in normalized_tool_calls.calls {
             let call = entry.call;
             if let Some(message) = normalized_tool_calls.invalid_errors.remove(&call.id) {

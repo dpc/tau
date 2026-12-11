@@ -109,14 +109,39 @@ its exact source `ToolCallRef` and canonical terminal. Reused display IDs do not
 coalesce notice obligations: suppression, restoration, and FIFO consumption affect
 only the matching generation's queued notice.
 
+## Selector-free waits
+
+Within a provider response, Tau dispatches all non-wait calls before wait
+calls. It preserves the relative order within each group and keeps the
+original declaration identities.
+
+Only a selector-free wait declared in a provider response uses this join.
+At dispatch, it snapshots the owner's outstanding non-wait provider calls:
+pending foreground calls, running background calls, and current unconsumed
+completions. Ordinary foreground calls that have returned need no receipt.
+Direct extension wait requests use the existing FIFO behavior.
+
+Tau rejects the entire join if it has more than 64 members. If the snapshot
+includes a pending foreground call or has multiple members, Tau uses the
+plural transaction below in lexical call-ID order and retains wait-any
+advice. A sole running background call keeps the singular receipt unless
+Tau has retained superseded generations after rollback. In that case, Tau
+uses the plural transaction to join the running call. If the snapshot
+contains only one unconsumed background completion, Tau uses the singular
+FIFO. A lone foreground receipt released by an interrupted join uses a
+one-member plural transaction.
+
+Tau can still collect superseded generations retained after rollback through
+the singular FIFO, but those generations cannot satisfy a join ahead of
+running work. If nothing is running or collectible, the wait fails.
+
 ## Plural exact waits
 
 `wait({"tool_call_ids":[...]})` selects a distinct transactional wait-all mode.
 The array contains one through 64 nonempty valid `ToolCallId` strings, contains
 no duplicates, and is mutually exclusive with `tool_call_id` and
 `timeout_minutes`. A one-member array retains plural result and durable
-correlation shapes. Singular exact, bare background, and activating-input waits
-retain their existing interfaces.
+correlation shapes.
 
 The event loop resolves the complete request-order list to exact stable
 declaration occurrences before changing runtime state. An unknown or

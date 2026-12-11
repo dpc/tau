@@ -2677,9 +2677,9 @@ fn successful_wait_preemption_installs_replacement_before_queued_activation() {
 
 /// If completion B is already queued, an exact wait for still-running A sees
 /// that activating input regardless of queue/register order and is preempted;
-/// a bare wait for B itself still consumes B by completion arbitration.
+/// an exact wait for B itself still consumes B by completion arbitration.
 #[test]
-fn queued_other_completion_preempts_exact_wait_but_remains_bare_waitable() {
+fn queued_other_completion_preempts_exact_wait_but_remains_waitable() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
     let cid = ensure_test_user_agent(&mut h);
@@ -2757,22 +2757,25 @@ fn queued_other_completion_preempts_exact_wait_but_remains_bare_waitable() {
                     if text.starts_with("interrupted: "))
     )));
 
-    let bare = wait_no_args_call("wait-bare-b");
-    h.handle_wait_tool_call(&cid, &bare, ToolName::new("wait"))
+    let second = AgentToolCall {
+        id: "wait-exact-b".into(),
+        arguments: CborValue::Map(vec![("tool_call_id".into(), call_b.to_string().into())]),
+        ..exact
+    };
+    h.handle_wait_tool_call(&cid, &second, ToolName::new("wait"))
         .expect("consume B");
     assert!(event_log_contains_any_source(&h, |event| matches!(
         event,
         Event::ToolResult(result)
-            if result.call_id == bare.id
+            if result.call_id == second.id
                 && cbor_map_text(&result.result, "cause")
                     == Some(call_b.as_str())
     )));
     h.shutdown().expect("shutdown");
 }
 
-/// A consumable completed candidate suppresses only its own queued notice for
-/// start-time arbitration; a second completed call's notice still preempts both
-/// exact and bare waits rather than being hidden by a coarse boolean.
+/// The second completion interrupts a singular wait but belongs to the bare
+/// join itself. Neither member notice can interrupt the join.
 #[test]
 fn distinct_queued_completion_preempts_wait_with_consumable_candidate() {
     for exact in [true, false] {
@@ -2782,6 +2785,14 @@ fn distinct_queued_completion_preempts_wait_with_consumable_candidate() {
         let call_a: ToolCallId = format!("completed-a-{exact}").into();
         let call_b: ToolCallId = format!("completed-b-{exact}").into();
         for call_id in [&call_a, &call_b] {
+            h.record_wait_tool_call_ref(
+                &cid,
+                call_id.clone(),
+                tau_proto::ToolCallRef {
+                    declaration: tau_proto::ObservationId::random(),
+                    item_index: 0,
+                },
+            );
             h.tool_routing
                 .tool_runtime
                 .background_completion_targets
@@ -2816,7 +2827,20 @@ fn distinct_queued_completion_preempts_wait_with_consumable_candidate() {
             wait_no_args_call("wait-completed-bare-a")
         };
         h.handle_wait_tool_call(&cid, &wait, ToolName::new("wait"))
-            .expect("other completion preempts wait");
+            .expect("wait with two queued completions");
+        if !exact {
+            assert!(event_log_contains_any_source(&h, |event| matches!(
+                event,
+                Event::ToolResult(result) if result.call_id == wait.id &&
+                    matches!(&result.result, CborValue::Map(root)
+                        if matches!(&root[0].1, CborValue::Array(members)
+                            if members.len() == 2
+                                && cbor_map_text(&members[0], "cause") == Some(call_a.as_str())
+                                && cbor_map_text(&members[1], "cause") == Some(call_b.as_str())))
+            )));
+            h.shutdown().expect("shutdown");
+            continue;
+        }
         assert!(event_log_contains_any_source(&h, |event| matches!(
             event,
             Event::ToolResult(result)

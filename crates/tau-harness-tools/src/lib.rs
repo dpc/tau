@@ -2353,15 +2353,18 @@ fn wait_tool_spec() -> ToolSpec {
         name: ToolName::new(WAIT_TOOL_NAME),
         model_visible_name: None,
         description: Some(
-            "Wait for one background call with tool_call_id, all listed calls with tool_call_ids, \
-             the oldest unconsumed completed call with no selector, or activating input with \
+            "Wait runs last. Batch calls with one selector-free wait to join all your outstanding \
+             calls, including same-turn calls, without first collecting IDs. This includes \
+             unconsumed completions but excludes calls already returned in foreground and waits. \
+             With no candidates or more than 64 it fails; split large sets with tool_call_ids. \
+             Multiple receipts are ordered by call ID. Alternatively wait for one call with \
+             tool_call_id, all listed calls with tool_call_ids, or activating input with \
              timeout_minutes. Selectors are mutually exclusive. Plural waits accept 1–64 distinct \
              nonempty IDs and settle only after every member terminates, returning receipts in \
              request order. All completion receipts are successful synchronization results with \
              outcome completed, error, or canceled; they never repeat target output. \
              Output arrives separately in ordered tool-origin context. \
-             Bare wait remains pending while an owned background \
-             call runs; with no available or running call it fails. Input timeouts are positive \
+             Input timeouts are positive \
              minutes clamped to configured bounds (normally 1–1,440), and consume no input or \
              completion. Activating input may interrupt any wait successfully without consuming \
              a completion or reserved member. Already-queued eligible input is also actionable. \

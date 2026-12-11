@@ -4,7 +4,7 @@
 //! pending through one terminal state and may be consumed at most once.
 //! `call_refs` and `terminal_observations` name durable declaration and
 //! terminal occurrences; absence means correlation is unavailable, never a
-//! synthetic zero identity. Completion order controls bare-wait delivery, while
+//! synthetic zero identity. Completion order controls FIFO delivery, while
 //! terminal order only bounds tombstone retention. Ownership changes never
 //! invent or rewrite durable identities.
 
@@ -154,6 +154,9 @@ enum WaitCallState {
 /// Installed wait invocation and its durable correlation identities.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct WaitRequest {
+    /// Bare joins retain wait-any delivery deadlines even with exact
+    /// reservations.
+    pub(super) bare: bool,
     /// Suppress only owner-wide nonterminal tool-output wake causes.
     pub(super) complete_only: bool,
     /// Wait tool display call ID.
@@ -539,15 +542,17 @@ impl WaitTracker {
             || self
                 .exact_all_waits
                 .values()
-                .any(|wait| &wait.request.owner == owner)
+                .any(|wait| &wait.request.owner == owner && !wait.request.bare)
             || matches!(
                 self.claimed_waits.get(owner),
-                Some(ClaimedWait::Exact { .. } | ClaimedWait::ExactAll { .. })
+                Some(ClaimedWait::Exact { .. })
             )
         {
             return Some(InstalledWaitKind::ExactTool);
         }
         (self.any_waiters.contains_key(owner)
+            // A compaction claim keeps its plural reservation installed.
+            || self.exact_all_waits.values().any(|wait| &wait.request.owner == owner)
             || self.input_waiters.contains_key(owner)
             || matches!(
                 self.claimed_waits.get(owner),
@@ -1088,9 +1093,67 @@ impl WaitTracker {
         )
     }
 
-    /// Resolve a wait invocation at the supplied monotonic `now`, returning an
-    /// immediate outcome or installing a waiter whose input timeout derives
-    /// from that exact clock value.
+    /// Snapshot this owner's current waitable declarations before checking
+    /// queued activation. Wait invocations themselves never enter `calls`.
+    pub(super) fn bare_target(
+        &self,
+        owner: &AgentId,
+        peer_calls: &HashMap<ToolCallId, AgentId>,
+    ) -> Result<WaitTarget, String> {
+        let mut targets = Vec::new();
+        for (id, state) in &self.calls {
+            // Peer calls share routing ownership but have no provider
+            // declaration. Resetting a reused ID also retires its terminal
+            // before dispatch, even when the new declaration is itself a wait.
+            let current = match state {
+                WaitCallState::Pending | WaitCallState::Backgrounded => true,
+                WaitCallState::NormalReturned | WaitCallState::Consumed => false,
+                WaitCallState::BackgroundResult(_) | WaitCallState::BackgroundError(..) => {
+                    self.completed_membership.contains_key(id)
+                }
+                WaitCallState::ReservedResult(_) | WaitCallState::ReservedError(..) => {
+                    self.terminal_observations.contains_key(id)
+                }
+            };
+            if !current || !self.call_is_owned_by(id, owner) || peer_calls.contains_key(id) {
+                continue;
+            }
+            if targets.len() == tau_proto::MAX_WAIT_ALL_MEMBERS {
+                return Err(format!(
+                    "more than {} outstanding calls; use tool_call_ids in batches",
+                    tau_proto::MAX_WAIT_ALL_MEMBERS
+                ));
+            }
+            targets.push(id.clone());
+        }
+        // Keep the singular FIFO receipt when it cannot short-circuit a
+        // running call. Reused IDs can leave earlier generations in the FIFO.
+        let join = match targets.as_slice() {
+            [] => false,
+            [id] => match self.calls[id] {
+                // Foreground receipts released by an interrupted join are
+                // retained by the transaction, not the background FIFO.
+                WaitCallState::Pending
+                | WaitCallState::ReservedResult(_)
+                | WaitCallState::ReservedError(..) => true,
+                WaitCallState::Backgrounded => self
+                    .released_completions
+                    .values()
+                    .any(|old| &old.owner == owner),
+                _ => false,
+            },
+            _ => true,
+        };
+        if !join {
+            return Ok(WaitTarget::AnyBackground);
+        }
+        targets.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+        Ok(WaitTarget::ExactAll(targets))
+    }
+
+    /// Exercise the underlying FIFO, exact and timed primitives independently
+    /// of the harness's owner-wide bare target selection.
+    #[cfg(test)]
     pub(super) fn handle_wait_invoke_at(
         &mut self,
         owner: &AgentId,
@@ -1100,7 +1163,9 @@ impl WaitTracker {
         now: Instant,
         wait_observation: Option<tau_proto::ObservationId>,
     ) -> WaitStart {
-        let mut wait = WaitRequest {
+        let parsed = parse_wait_args_with_bounds(arguments, self.input_wait_timeout_bounds);
+        let wait = WaitRequest {
+            bare: matches!(parsed, Ok(WaitTarget::AnyBackground)),
             complete_only: matches!(arguments, CborValue::Map(entries) if entries.iter().any(
                 |(key, value)| key == &CborValue::Text("complete_only".to_owned())
                     && value == &CborValue::Bool(true))),
@@ -1112,15 +1177,27 @@ impl WaitTracker {
             wait_observation,
             registration: None,
         };
-        let target = match parse_wait_args_with_bounds(arguments, self.input_wait_timeout_bounds) {
+        self.start_resolved_wait(wait, parsed, now)
+    }
+
+    /// Install exactly the set used for observation and activation filtering.
+    pub(super) fn start_resolved_wait(
+        &mut self,
+        mut wait: WaitRequest,
+        parsed: Result<WaitTarget, String>,
+        now: Instant,
+    ) -> WaitStart {
+        let target = match parsed {
             Ok(target) => target,
             Err(message) => {
-                let reply = wait_error_reply(call_id, tool_name, message, None).with_settlement(
-                    &wait,
-                    tau_proto::ToolWaitOutcome::Rejected {
-                        reason: tau_proto::WaitRejectionReason::InvalidArguments,
-                    },
-                );
+                let reply =
+                    wait_error_reply(wait.call_id.clone(), wait.tool_name.clone(), message, None)
+                        .with_settlement(
+                            &wait,
+                            tau_proto::ToolWaitOutcome::Rejected {
+                                reason: tau_proto::WaitRejectionReason::InvalidArguments,
+                            },
+                        );
                 return WaitStart::reply(reply);
             }
         };
@@ -1131,12 +1208,12 @@ impl WaitTracker {
         match target {
             WaitTarget::Exact(target) => self.start_exact_wait(target, wait),
             WaitTarget::ExactAll(targets) => self.start_exact_all_wait(targets, wait),
-            WaitTarget::AnyBackground => self.start_any_wait(owner.clone(), wait),
+            WaitTarget::AnyBackground => self.start_any_wait(wait.owner.clone(), wait),
             WaitTarget::AnyInput(timeout) => {
                 let Some(deadline) = now.checked_add(timeout) else {
                     let reply = wait_error_reply(
-                        call_id,
-                        tool_name,
+                        wait.call_id.clone(),
+                        wait.tool_name.clone(),
                         "input wait deadline exceeds monotonic clock range".to_owned(),
                         None,
                     )
@@ -1148,7 +1225,7 @@ impl WaitTracker {
                     );
                     return WaitStart::reply(reply);
                 };
-                self.start_input_wait(owner.clone(), wait, deadline, timeout)
+                self.start_input_wait(wait.owner.clone(), wait, deadline, timeout)
             }
         }
     }

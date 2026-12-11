@@ -620,6 +620,7 @@ fn discarded_owner_retires_source_exact_bare_and_input_wait_state() {
     );
     tracker.push_completed("source".into());
     let wait = |call_id: &str, wait_owner: AgentId| WaitRequest {
+        bare: false,
         call_id: call_id.into(),
         tool_name: wait_tool_name(),
         owner: wait_owner,
@@ -2687,6 +2688,37 @@ fn timeout_advice_is_additive_and_model_visible() {
         CborValue::Text("advice".to_owned()),
         CborValue::Text("prefer an event-driven wake".to_owned())
     )));
+}
+
+/// A foreground member completed before interruption has no background FIFO
+/// entry. A retry still has to collect it when all other work has returned.
+#[test]
+fn bare_wait_retries_released_foreground_member() {
+    let owner = conv("main");
+    let mut tracker = WaitTracker::default();
+    track_call(&mut tracker, &owner, "a", call_ref(1, 0));
+    track_call(&mut tracker, &owner, "b", call_ref(1, 1));
+    tracker.retain_call_ref("join".into(), call_ref(1, 2));
+    assert!(
+        start_wait_all(&mut tracker, &owner, "join", &["a", "b"])
+            .reply
+            .is_none()
+    );
+    tracker.record_tool_result(
+        &foreground_result("a", "first"),
+        owner.clone(),
+        observation(),
+    );
+    tracker.activate_waits_for(&owner, observation().expect("activation"));
+    tracker.record_tool_result(
+        &foreground_result("b", "last"),
+        owner.clone(),
+        observation(),
+    );
+    assert_eq!(
+        tracker.bare_target(&owner, &HashMap::new()),
+        Ok(WaitTarget::ExactAll(vec!["a".into()]))
+    );
 }
 
 /// Plural parsing enforces the approved bounded distinct-array interface

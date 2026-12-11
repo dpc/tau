@@ -209,10 +209,10 @@ fn restore_notice_is_not_duplicated_by_followups_or_later_resumes() {
     }
 }
 
-/// Restored no-arg waits must replay completions by durable completion order,
-/// not by the earlier provider-placeholder order.
+/// Bare joins include every restored completion once, regardless of the
+/// order in which the durable terminal events arrived.
 #[test]
-fn resumed_no_arg_wait_uses_restored_completion_event_order() {
+fn resumed_no_arg_wait_joins_restored_completions() {
     let td = TempDir::new().expect("tempdir");
     let sp = td.path().join("state");
     seed_background_placeholder(&sp, "restored-a", "slow_bg");
@@ -227,34 +227,47 @@ fn resumed_no_arg_wait_uses_restored_completion_event_order() {
     let mut h =
         quiet_provider_harness_with_start_reason(&sp, tau_proto::SessionStartReason::Resume)
             .expect("resume");
-    let cid = ensure_test_user_agent(&mut h);
-    h.handle_wait_tool_call(
-        &cid,
-        &wait_no_args_call("wait-restored-first"),
-        ToolName::new("wait"),
-    )
-    .expect("consume first restored completion");
-    h.handle_wait_tool_call(
-        &cid,
-        &wait_no_args_call("wait-restored-second"),
-        ToolName::new("wait"),
-    )
-    .expect("consume second restored completion");
+    h.submit_user_prompt(test_session_id("s1"), "collect restored calls".to_owned())
+        .expect("prompt");
+    for (index, id) in ["wait-restored-first", "wait-restored-second"]
+        .into_iter()
+        .enumerate()
+    {
+        let prompt = read_nth_prompt_created(&h, index);
+        h.handle_provider_response_finished(provider_tool_response(
+            &prompt,
+            id,
+            "wait",
+            CborValue::Map(Vec::new()),
+        ))
+        .expect("provider wait");
+    }
 
     assert!(event_log_contains_any_source(&h, |event| matches!(
         event,
         Event::ToolResult(result)
             if result.call_id.as_str() == "wait-restored-first"
-                && cbor_map_text(&result.result, "cause") == Some("restored-b")
-                && cbor_map_text(&result.result, "outcome") == Some("completed")
+                && matches!(&result.result, CborValue::Map(root)
+                    if matches!(&root[0].1, CborValue::Array(members)
+                        if members.len() == 2
+                            && cbor_map_text(&members[0], "cause") == Some("restored-a")
+                            && cbor_map_text(&members[1], "cause") == Some("restored-b")
+                            && members.iter().all(|m| cbor_map_text(m, "outcome") == Some("completed"))))
     )));
     assert!(event_log_contains_any_source(&h, |event| matches!(
         event,
-        Event::ToolResult(result)
-            if result.call_id.as_str() == "wait-restored-second"
-                && cbor_map_text(&result.result, "cause") == Some("restored-a")
-                && cbor_map_text(&result.result, "outcome") == Some("completed")
+        Event::ToolError(error) if error.call_id.as_str() == "wait-restored-second"
     )));
+    assert_eq!(
+        agent_event_count(&h, |event| matches!(
+            event,
+            Event::AgentToolWaitSettled(settled) if matches!(settled.outcome,
+                tau_proto::ToolWaitOutcome::Rejected {
+                    reason: tau_proto::WaitRejectionReason::NoBackgroundCandidate
+                })
+        )),
+        1
+    );
 
     h.shutdown().expect("shutdown");
 }

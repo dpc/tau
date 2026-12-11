@@ -3948,6 +3948,10 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
         1,
         "restored notice durably names the old released generation"
     );
+    h.record_wait_tool_result(
+        &final_tool_result(other.as_str(), "slow", "done"),
+        Some(tau_proto::ObservationId::random()),
+    );
     let bare = AgentToolCall {
         call_ref: Some(tau_proto::ToolCallRef {
             declaration: tau_proto::ObservationId::from_bytes([78; 16]),
@@ -3975,11 +3979,10 @@ fn plural_wait_old_generation_delivery_preserves_reused_notice() {
     h.shutdown().expect("shutdown");
 }
 
-/// If the reused generation is still running, consuming the released old
-/// generation removes only the stale restored notice. The new generation can
-/// later queue its own notice normally.
+/// The old receipt must not short-circuit a join on a running generation
+/// with the same ID. It remains collectible when the join has settled.
 #[test]
-fn plural_wait_old_generation_delivery_removes_stale_notice_until_reuse_completes() {
+fn bare_wait_joins_running_generation_before_collecting_released_receipt() {
     let td = TempDir::new().expect("tempdir");
     let mut h = echo_harness(td.path().join("state")).expect("start");
     let cid = ensure_test_user_agent(&mut h);
@@ -4060,6 +4063,13 @@ fn plural_wait_old_generation_delivery_removes_stale_notice_until_reuse_complete
     );
     h.record_wait_tool_request(&reused);
     h.activate_waits_for(&cid, tau_proto::ObservationId::from_bytes([86; 16]));
+    h.record_wait_tool_result(
+        &final_tool_result(other.as_str(), "slow", "done"),
+        Some(tau_proto::ObservationId::random()),
+    );
+    let mut placeholder = final_tool_result(reused.as_str(), "slow", "running");
+    placeholder.kind = tau_proto::ToolResultKind::BackgroundPlaceholder;
+    h.record_wait_tool_result(&placeholder, Some(tau_proto::ObservationId::random()));
 
     let notice = background_completion_prompt(&reused);
     // Keep the restored notice pending rather than letting this synthetic test
@@ -4095,16 +4105,10 @@ fn plural_wait_old_generation_delivery_removes_stale_notice_until_reuse_complete
     };
     seed_tools_running(&mut h, &cid, vec![bare.id.clone()]);
     h.handle_wait_tool_call(&cid, &bare, ToolName::new("wait"))
-        .expect("consume old generation");
+        .expect("join running generation");
     assert_eq!(
-        h.agent_runtime.agent_registry.agents[&cid]
-            .dispatch
-            .pending_prompts
-            .iter()
-            .filter(|prompt| prompt.text == notice)
-            .count(),
-        0,
-        "old notice must disappear while the reused generation is incomplete"
+        h.installed_notification_wait_kind(&cid),
+        Some(crate::harness::subagents_tool::InstalledWaitKind::Any)
     );
 
     h.record_wait_background_result(
@@ -4120,21 +4124,20 @@ fn plural_wait_old_generation_delivery_removes_stale_notice_until_reuse_complete
         },
         Some(tau_proto::ObservationId::from_bytes([88; 16])),
     );
-    h.tool_routing
-        .tool_runtime
-        .background_completion_targets
-        .insert(reused.clone(), cid.clone());
-    h.queue_passive_background_completion_prompt(&cid, &reused);
-    assert_eq!(
-        h.agent_runtime.agent_registry.agents[&cid]
-            .dispatch
-            .pending_prompts
-            .iter()
-            .filter(|prompt| prompt.text == notice)
-            .count(),
-        1,
-        "the reused generation queues its notice after its own completion"
-    );
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolResult(result) if result.call_id == bare.id
+            && matches!(&result.result, CborValue::Map(root)
+                if matches!(&root[0].1, CborValue::Array(members)
+                    if members.len() == 1 && completion_receipt_matches(&members[0], reused.as_str(), "completed")))
+    )));
+    let collect = wait_no_args_call("collect-old");
+    seed_tools_running(&mut h, &cid, vec![collect.id.clone()]);
+    h.handle_wait_tool_call(&cid, &collect, ToolName::new("wait"))
+        .expect("collect released generation");
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolResult(result) if result.call_id == collect.id
+            && completion_receipt_matches(&result.result, reused.as_str(), "completed")
+    )));
     h.shutdown().expect("shutdown");
 }
 
@@ -4307,6 +4310,12 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
         "each released generation retains its own completion notice"
     );
 
+    for id in [&first_other, &second_other, &reused] {
+        h.record_wait_tool_result(
+            &final_tool_result(id.as_str(), "slow", "done"),
+            Some(tau_proto::ObservationId::random()),
+        );
+    }
     for (index, expected_notices) in [1, 0].into_iter().enumerate() {
         let bare = AgentToolCall {
             call_ref: Some(tau_proto::ToolCallRef {
@@ -4335,6 +4344,15 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
         );
     }
 
+    h.record_wait_tool_call_ref(
+        &cid,
+        reused.clone(),
+        tau_proto::ToolCallRef {
+            declaration: tau_proto::ObservationId::random(),
+            item_index: 0,
+        },
+    );
+    h.record_wait_tool_request(&reused);
     h.record_wait_background_result(
         &cid,
         tau_proto::ToolBackgroundResult {
@@ -4342,7 +4360,7 @@ fn plural_wait_multi_generation_delivery_preserves_notice_until_last_release() {
             call_id: reused.clone(),
             tool_name: ToolName::new("slow"),
             tool_type: tau_proto::ToolType::Function,
-            result: CborValue::Text("generation three".to_owned()),
+            result: CborValue::Text("generation four".to_owned()),
             display: None,
             originator: tau_proto::PromptOriginator::User,
         },
@@ -4743,6 +4761,10 @@ fn current_generation_exact_waits_restore_released_generation_notice() {
             "{plural:?} current-generation wait must release display-ID suppression"
         );
 
+        h.record_wait_tool_result(
+            &final_tool_result(other.as_str(), "slow", "done"),
+            Some(tau_proto::ObservationId::random()),
+        );
         let bare = AgentToolCall {
             call_ref: Some(tau_proto::ToolCallRef {
                 declaration: tau_proto::ObservationId::from_bytes([120; 16]),
@@ -7971,6 +7993,168 @@ fn scheduler_wait_for_completed_background_call_retains_durable_correlation() {
         })
         .expect("wait settlement trace record");
     assert_eq!(settlement_record["output_ref"], source_terminal.to_string());
+}
+
+/// Overflow must reject the whole snapshot, leaving every receipt available
+/// to a direct peer FIFO wait and a subsequent maximum-sized provider join.
+#[test]
+fn bare_wait_limit_never_consumes_a_partial_set() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = echo_harness(td.path().join("state")).expect("start");
+    let cid = ensure_test_user_agent(&mut h);
+    for i in 0..=tau_proto::MAX_WAIT_ALL_MEMBERS {
+        let id = ToolCallId::from(format!("member-{i}"));
+        h.record_wait_tool_call_ref(
+            &cid,
+            id.clone(),
+            tau_proto::ToolCallRef {
+                declaration: tau_proto::ObservationId::random(),
+                item_index: 0,
+            },
+        );
+        h.record_wait_background_result(
+            &cid,
+            tau_proto::ToolBackgroundResult {
+                captured_output: None,
+                call_id: id,
+                tool_name: ToolName::new("slow"),
+                tool_type: tau_proto::ToolType::Function,
+                result: CborValue::Null,
+                display: None,
+                originator: tau_proto::PromptOriginator::User,
+            },
+            Some(tau_proto::ObservationId::random()),
+        );
+    }
+    h.tool_routing
+        .tool_runtime
+        .peer_internal_tool_agents
+        .insert("single".into(), cid.clone());
+    for id in ["overflow", "single", "maximum"] {
+        let wait = wait_no_args_call(id);
+        h.handle_wait_tool_call(&cid, &wait, ToolName::new("wait"))
+            .expect("wait");
+    }
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolResult(result) if result.call_id.as_str() == "single"
+            && completion_receipt_matches(&result.result, "member-0", "completed")
+    )));
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolError(error) if error.call_id.as_str() == "overflow"
+    )));
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolResult(result) if result.call_id.as_str() == "maximum"
+            && matches!(&result.result, CborValue::Map(root)
+                if matches!(&root[0].1, CborValue::Array(members)
+                    if members.len() == tau_proto::MAX_WAIT_ALL_MEMBERS))
+    )));
+    h.shutdown().expect("shutdown");
+}
+
+/// A wait declared first must join both a prior background call and its
+/// foreground siblings without another inference to collect IDs.
+#[test]
+fn bare_wait_joins_prior_background_and_same_turn_foreground_calls() {
+    let td = TempDir::new().expect("tempdir");
+    let mut h = quiet_provider_harness(td.path()).expect("harness");
+    let _events = connect_ready_configured_extension(
+        &mut h,
+        "join-worker",
+        "join-worker",
+        tau_proto::ClientKind::Tool,
+    );
+    let connection = crate::test_connection_id("join-worker");
+    h.tool_routing
+        .registry
+        .register(&connection, instant_background_test_tool_spec("earlier"));
+    h.tool_routing
+        .registry
+        .register(&connection, shared_test_tool_spec("sibling"));
+    let cid = ensure_test_user_agent(&mut h);
+    start_background_tool_and_finish_placeholder_turn(&mut h, &cid, "b", "earlier");
+    h.submit_user_prompt(test_session_id("s1"), "join all".to_owned())
+        .expect("prompt");
+    // Direct peer work shares the route but has no provider declaration.
+    let peer: ToolCallId = "peer".into();
+    h.tool_routing
+        .tool_runtime
+        .peer_internal_tool_agents
+        .insert(peer.clone(), cid.clone());
+    h.tool_routing.tool_runtime.pending_tools.insert(
+        peer.clone(),
+        PendingTool {
+            cancellable: false,
+            name: ToolName::new("message"),
+            internal_name: ToolName::new("message"),
+            tool_type: tau_proto::ToolType::Function,
+            allows_provider_image: false,
+            image_storage: Default::default(),
+        },
+    );
+    h.record_wait_tool_request(&peer);
+    let prompts = |h: &Harness| {
+        event_log_events(h)
+            .iter()
+            .filter(|event| matches!(event, Event::AgentPromptCreated(_)))
+            .count()
+    };
+    let before = prompts(&h);
+    let prompt = read_nth_prompt_created(&h, before - 1);
+    let mut response = provider_tool_response(
+        &prompt,
+        "join",
+        "wait",
+        CborValue::Map(vec![("complete_only".into(), true.into())]),
+    );
+    for id in ["c", "a"] {
+        response.output_items.extend(
+            provider_tool_response(&prompt, id, "sibling", CborValue::Map(Vec::new())).output_items,
+        );
+    }
+    h.handle_provider_response_finished(response)
+        .expect("dispatch batch");
+    let dispatch_order: Vec<_> = h
+        .session_runtime
+        .agent_store
+        .snapshot_agent_events_for_test(prompt.agent_id.as_str())
+        .expect("events")
+        .into_iter()
+        .filter_map(|record| match record.event {
+            Event::AgentToolDispatchObserved(dispatch) => Some(dispatch.call.item_index),
+            _ => None,
+        })
+        .collect();
+    assert!(dispatch_order.ends_with(&[1, 2, 0]), "{dispatch_order:?}");
+    for (index, id) in ["join", "c", "a"].into_iter().enumerate() {
+        assert_eq!(
+            h.persisted_tool_call_ref(&cid, &id.into())
+                .expect("declaration")
+                .item_index as usize,
+            index
+        );
+    }
+    for event in [
+        Event::ToolResultReported(final_tool_result("c", "sibling", "first")),
+        Event::ToolErrorReported(tool_error("a", "sibling", "second")),
+        Event::ToolResultReported(final_tool_result("b", "earlier", "last")),
+    ] {
+        assert_eq!(prompts(&h), before);
+        assert!(!event_log_contains_any_source(&h, |event| matches!(event,
+            Event::ToolResult(result) if result.call_id.as_str() == "join")));
+        h.handle_extension_event_inner(&connection, event)
+            .expect("complete member");
+    }
+    assert_eq!(prompts(&h), before + 1);
+    assert!(event_log_contains_any_source(&h, |event| matches!(event,
+        Event::ToolResult(result) if result.call_id.as_str() == "join"
+            && matches!(&result.result, CborValue::Map(root)
+                if matches!(&root[0].1, CborValue::Array(members)
+                    if members.len() == 3
+                        && completion_receipt_matches(&members[0], "a", "error")
+                        && completion_receipt_matches(&members[1], "b", "completed")
+                        && completion_receipt_matches(&members[2], "c", "completed")))
+    )));
+    h.shutdown().expect("shutdown");
 }
 
 /// A scheduled plural wait retains request-ordered multi-source durable
